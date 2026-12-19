@@ -240,7 +240,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let idx = pool.firstIndex(where: { $0.id == self.config.packId }) ?? -1
             let nextPack = pool[(idx + 1) % pool.count]
             self.applyConfigPatch(["packId": nextPack.id])
-            self.bubbleController.showToast("\(nextPack.emoji ?? "✨") \(nextPack.name)", duration: 2.2)
         }
 
         petController.onToggleShowcaseRequested = { [weak self] in
@@ -261,6 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         petController.onAckTasksRequested = { [weak self] in
             Task { await self?.daemon.ackCompletedTasks() }
+        }
+
+        petController.onPackTransitionEvent = { [weak self] phase, _, switchId in
+            self?.handlePackTransitionEvent(phase: phase, switchId: switchId)
         }
 
         petController.onContextMenuRequested = { [weak self] _ in
@@ -882,7 +885,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         daemon.onConfig = { [weak self] newCfg in
             guard let self = self, newCfg != self.config else { return }
             let packChanged = (newCfg.packId != self.config.packId)
-            self.applyConfigLocally(newCfg, updatePack: packChanged)
+            let shouldAnimate = packChanged && !self.config.packId.isEmpty
+            self.applyConfigLocally(newCfg, updatePack: packChanged, animatePackSwitch: shouldAnimate)
         }
 
         daemon.onMotionPlay = { [weak self] mp in
@@ -987,64 +991,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Config Sync
 
-    private var packSwitchTask: Task<Void, Never>?
+    private var packSwitchFallbackTask: Task<Void, Never>?
+    private var activePackSwitchId: String?
+    private var activePackSwitchNewPack: PackInfo?
+    private var packSwitchEnteredShown: Bool = false
+
+    private static func switchExitCandidates(for packId: String) -> [String] {
+        switch packId {
+        case "claude-ojou":
+            return ["ban_threat", "stomp_angry", "jealous"]
+        case "gpt-dragon":
+            return ["jealous_glare", "arms_crossed_deny", "stomp_angry", "jealous"]
+        case "doujie-heisi":
+            return ["jealous_stare", "arms_crossed", "stomp_angry", "jealous"]
+        case "doubao-hanpi":
+            return ["butt_wiggle", "stomp_angry", "jealous"]
+        case "dafeiyu":
+            return ["server_busy_slump", "stomp_angry", "jealous"]
+        default:
+            return ["tsundere_hump", "stomp_angry", "jealous"]
+        }
+    }
+
+    private static func switchEnterCandidates(for packId: String) -> [String] {
+        switch packId {
+        case "gemini-chan":
+            return ["spin_cheer", "cat_wave", "happy_bounce", "happy"]
+        case "dafeiyu":
+            return ["spin_happy", "happy_bounce", "eat_gobble", "happy"]
+        case "doubao-hanpi":
+            return ["dizzy_spin", "spin_dizzy", "happy_bounce", "happy"]
+        case "doujie-heisi":
+            return ["blow_kiss", "hair_flip", "happy"]
+        case "claude-ojou":
+            return ["curtsy_bow", "ban_threat", "happy"]
+        case "gpt-dragon":
+            return ["wing_hover", "arms_crossed_deny", "happy"]
+        default:
+            return ["happy"]
+        }
+    }
+
+    private func handlePackTransitionEvent(phase: String, switchId: String) {
+        guard !switchId.isEmpty, switchId == activePackSwitchId else { return }
+        if phase == "entered" {
+            guard !packSwitchEnteredShown else { return }
+            packSwitchEnteredShown = true
+            syncActivePackIdentity()
+            if let enterLines = activePackSwitchNewPack?.switchEnterLines,
+               let enterLine = enterLines.randomElement(),
+               !enterLine.isEmpty {
+                bubbleController.showBubble(BubblePayload(
+                    text: enterLine,
+                    emotion: "happy",
+                    ttlMs: 4200,
+                    kind: "interact"
+                ), replaceStack: true)
+            }
+        } else if phase == "finished" {
+            packSwitchFallbackTask?.cancel()
+            packSwitchFallbackTask = nil
+            activePackSwitchId = nil
+            activePackSwitchNewPack = nil
+            packSwitchEnteredShown = false
+            petController.resumePatrolAfterTransition()
+        }
+    }
 
     private func performPackSwitchDrama(from oldPackId: String, to newConfig: AppConfig) {
-        packSwitchTask?.cancel()
+        packSwitchFallbackTask?.cancel()
+        let switchId = UUID().uuidString
         let oldPack = packs.first(where: { $0.id == oldPackId }) ?? PackInfo.defaults.first(where: { $0.id == oldPackId })
         let newPack = packs.first(where: { $0.id == newConfig.packId }) ?? PackInfo.defaults.first(where: { $0.id == newConfig.packId })
 
-        // Act 1: Outgoing pet gets huffy / jealous with its viral meme exit line (~0.95s)
-        let exitClip: String
-        switch oldPackId {
-        case "claude-ojou": exitClip = "ban_threat"
-        case "gpt-dragon": exitClip = "jealous_glare"
-        case "doujie-heisi": exitClip = "jealous_stare"
-        case "doubao-hanpi": exitClip = "butt_wiggle"
-        case "dafeiyu": exitClip = "server_busy_slump"
-        default: exitClip = "tsundere_hump"
-        }
-        petController.playMotionClip(exitClip, label: "退场生气中💢")
-        petController.triggerBurstEffect("jealous")
+        activePackSwitchId = switchId
+        activePackSwitchNewPack = newPack
+        packSwitchEnteredShown = false
+
+        // Act 1 bubble belongs to the outgoing character; web side orchestrates Act 1 -> stage transition -> Act 2 deterministically.
         if let exitLines = oldPack?.switchExitLines, let exitLine = exitLines.randomElement(), !exitLine.isEmpty {
             bubbleController.showBubble(BubblePayload(
                 text: exitLine,
                 emotion: "jealous",
                 ttlMs: 2600,
                 kind: "jealous"
-            ))
+            ), replaceStack: true)
         }
 
-        // Act 2: After brief angry sendoff, swap to new pet with joyous entrance & victory line!
-        packSwitchTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 950_000_000)
-            guard !Task.isCancelled, let self = self else { return }
-            let resolvedArch = newPack?.resolvedArchetype
-            self.petController.setPack(packId: newConfig.packId, archetype: resolvedArch, daemonBaseURL: self.daemon.baseURL.absoluteString)
-            self.syncActivePackIdentity()
+        petController.switchPackWithTransition(
+            packId: newConfig.packId,
+            archetype: newPack?.resolvedArchetype,
+            daemonBaseURL: daemon.baseURL.absoluteString,
+            switchId: switchId,
+            exitCandidates: Self.switchExitCandidates(for: oldPackId),
+            enterCandidates: Self.switchEnterCandidates(for: newConfig.packId),
+            exitLabel: "退场生气中💢",
+            enterLabel: "闪亮登场✨",
+            exitHoldMs: 1150
+        )
 
-            try? await Task.sleep(nanoseconds: 420_000_000)
-            guard !Task.isCancelled else { return }
-            let enterClip: String
-            switch newConfig.packId {
-            case "gemini-chan": enterClip = "spin_cheer"
-            case "dafeiyu": enterClip = "spin_happy"
-            case "doubao-hanpi": enterClip = "dizzy_spin"
-            case "doujie-heisi": enterClip = "blow_kiss"
-            case "claude-ojou": enterClip = "curtsy_bow"
-            case "gpt-dragon": enterClip = "wing_hover"
-            default: enterClip = "happy"
-            }
-            self.petController.playMotionClip(enterClip, label: "闪亮登场✨")
-            self.petController.triggerBurstEffect("happy")
-            if let enterLines = newPack?.switchEnterLines, let enterLine = enterLines.randomElement(), !enterLine.isEmpty {
-                self.bubbleController.showBubble(BubblePayload(
-                    text: enterLine,
-                    emotion: "happy",
-                    ttlMs: 4200,
-                    kind: "interact"
-                ))
-            }
+        // Safety fallback in case WKWebView ever fails to emit the completion event.
+        packSwitchFallbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled, let self = self, self.activePackSwitchId == switchId else { return }
+            self.handlePackTransitionEvent(phase: "entered", switchId: switchId)
+            self.handlePackTransitionEvent(phase: "finished", switchId: switchId)
         }
     }
 
@@ -1067,15 +1118,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !newConfig.ttsEnabled && audioManager.playbackState.isActive {
             audioManager.bargeIn()
         }
+        var didStartAnimatedSwitch = false
         if updatePack {
             if animatePackSwitch && oldPackId != newConfig.packId && !oldPackId.isEmpty {
+                didStartAnimatedSwitch = true
                 performPackSwitchDrama(from: oldPackId, to: newConfig)
             } else {
                 let resolvedArch = activePack?.resolvedArchetype
                 petController.setPack(packId: newConfig.packId, archetype: resolvedArch, daemonBaseURL: daemon.baseURL.absoluteString)
             }
         }
-        syncActivePackIdentity()
+        if !didStartAnimatedSwitch {
+            syncActivePackIdentity()
+        }
         statusBarController.currentConfig = newConfig
         settingsController.updateConfig(newConfig)
     }

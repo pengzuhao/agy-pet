@@ -458,6 +458,7 @@
         ]
       },
       "dailyIdlePool": [
+        "drool_scuff",
         "geyou_lounge",
         "drool_wipe",
         "brain_freeze",
@@ -715,6 +716,21 @@
           "memeLine": "老大你在干嘛呢？俺凑近点看……阿巴阿巴看不太懂！",
           "biomechanics": "Curious shuffling step forward leaning torso and chubby face closer toward the camera lens with hands tucked behind her back, tilting her head side-to-side inspecting the viewer with wide innocent eyes, then stepping back cleanly.",
           "veoPrompt": "Static locked-off tripod camera, zero camera zoom, zero pan, zero tilt, zero camera shake. Completely flat uniform solid pure #00FF00 chroma-key green screen background filling the entire frame, no floor line, no horizon, no cast shadows, no drop shadows, soft even diffused front studio lighting with zero green spill. Maintain exact 3D plush-stylized chubby toddler girl look of Hanpi Doubao: side-parted dark brown bob hair, round rosy chubby cheeks, wide vacant innocent dark eyes, parted mouth with a thin glistening clear drool strand, chunky knit red wool scarf wrapped around her neck with one dangling end, oversized navy sweatshirt with tiny white chest doodle, dark navy sweatpants, and blue-and-white canvas sneakers. Curious close-up derpy peek ('突然怼脸呆看屏幕'): taking two tiny curious steps forward while leaning her torso and chubby rosy face closer toward the stationary camera with her stubby hands tucked playfully behind her back, she stares intently with wide clear innocent eyes, tilts her head 20 degrees left then 20 degrees right with two comical slow blinks, smiles foolishly, and shuffles cleanly backward into the exact neutral reference pose. Her chunky red knit scarf hangs slightly forward away from her chest during the lean-in, bob hair frames her round face softly, and her drool strand catches soft studio light. Smooth continuous 24fps full-body biomechanical animation with cohesive head, eyes, facial expression, arms, hands, torso, hips, knees, feet, and secondary hair and fabric physics moving naturally together; motion begins seamlessly from the exact neutral pose of the start frame and decelerates smoothly back into the exact same neutral reference pose of the end frame for a 100% seamless loop."
+        },
+        {
+          "id": "drool_scuff",
+          "name": "鞋底蹭地板口水",
+          "emoji": "💦",
+          "category": "signature",
+          "priority": 1,
+          "loop": false,
+          "durationSec": 4.2,
+          "mappedStates": [
+            "idle"
+          ],
+          "memeLine": "吸溜——哎呀哈喇子流衣服和地板上啦！嘿嘿趁老大没看见用鞋底蹭蹭~",
+          "biomechanics": "Thick glistening drool pours down across red scarf and navy sweatshirt into a floor puddle; wide-eyed startled notice -> sheepish half-lidded smirk leaning down -> vigorously rubbing and smearing the puddle sideways with her right canvas sneaker sole with wet splash droplets -> awkward blink settling back.",
+          "veoPrompt": "Static locked-off tripod camera, zero camera zoom, zero pan, zero tilt, zero camera shake. Completely flat uniform solid pure #00FF00 chroma-key green screen background filling the entire frame, no floor line, no horizon, no cast shadows, no drop shadows, soft even diffused front studio lighting with zero green spill. Maintain exact 3D plush-stylized chubby toddler girl look of Hanpi Doubao: thick glistening translucent icy-blue drool pours over her chunky knit red wool scarf and oversized navy sweatshirt down onto a shiny puddle on the floor by her sneaker. She stares down shocked, smirks sheepishly, then scrubs and smears the puddle sideways back-and-forth with the sole of her blue-and-white canvas sneaker while tiny glossy droplets splash around her shoe, before blinking innocently back into neutral pose."
         }
       ]
     },

@@ -4641,7 +4641,16 @@
         const rawPool = (this.manifest && Array.isArray(this.manifest.dailyIdlePool)) ? this.manifest.dailyIdlePool : [];
         const pool = rawPool.filter((c) => c !== 'idle' && !!this.videosMap[c]);
         if (pool.length > 0) {
-          const pick = pool[Math.floor(Math.random() * pool.length)];
+          let pick = pool[Math.floor(Math.random() * pool.length)];
+          if (
+            this.packId === 'doubao-hanpi' &&
+            this.videosMap.drool_scuff &&
+            typeof doubaoDroolState === 'object' &&
+            doubaoDroolState.puddleLevel >= 0.68 &&
+            Math.random() < 0.55
+          ) {
+            pick = 'drool_scuff';
+          }
           this.playClip(pick, { loop: false, returnToIdle: true });
         }
         this._scheduleIdleVariety();
@@ -5812,11 +5821,165 @@
     }
   }
 
-  function drawDoubaoDroolVideoFX(tSec) {
-    if (!videoCanvas || !videoEngine || videoEngine.packId !== 'doubao-hanpi') return;
+  // Silky physics-driven glass-liquid drool state for doubao-hanpi (strictly calm upright clips only)
+  const DOUBAO_DROOL_ALLOWED_CLIPS = new Set(['idle', 'brain_freeze', 'sleeping']);
+  const doubaoDroolState = {
+    visAlpha: 0,
+    strandLen: 0,
+    wetLevel: 0,
+    puddleLevel: 0,
+    sway: 0,
+    swayVel: 0,
+    beadPhase: 0,
+    dropStage: 'swell', // 'swell' -> 'fall'
+    dropTimer: 0,
+    dropY: 0,
+    dropVy: 0,
+    dropXOff: 0,
+    ripples: [],
+    splashes: [],
+    lastClip: ''
+  };
+
+  function resetDoubaoDroolFloor() {
+    doubaoDroolState.puddleLevel = 0;
+    doubaoDroolState.wetLevel = Math.min(doubaoDroolState.wetLevel, 0.28);
+    doubaoDroolState.ripples.length = 0;
+    doubaoDroolState.splashes.length = 0;
+    doubaoDroolState.dropStage = 'swell';
+    doubaoDroolState.dropTimer = 0;
+  }
+
+  function drawTaperedGlassRibbon(c, pts, widths, alpha, dir) {
+    if (pts.length < 2 || alpha <= 0.01) return;
+    const left = [];
+    const right = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const prev = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = next.x - prev.x;
+      let ty = next.y - prev.y;
+      const len = Math.hypot(tx, ty) || 1;
+      tx /= len;
+      ty /= len;
+      const nx = -ty;
+      const ny = tx;
+      const hw = widths[i];
+      left.push({ x: p.x + nx * hw, y: p.y + ny * hw });
+      right.push({ x: p.x - nx * hw, y: p.y - ny * hw });
+    }
+
+    // 1. Soft translucent glass body (no harsh saturated blue stroke!)
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    const grad = c.createLinearGradient(first.x, first.y, last.x, last.y);
+    grad.addColorStop(0.0, `rgba(242, 250, 255, ${0.72 * alpha})`);
+    grad.addColorStop(0.35, `rgba(222, 242, 252, ${0.52 * alpha})`);
+    grad.addColorStop(0.75, `rgba(204, 232, 248, ${0.42 * alpha})`);
+    grad.addColorStop(1.0, `rgba(228, 246, 255, ${0.56 * alpha})`);
+    c.fillStyle = grad;
+    c.beginPath();
+    c.moveTo(left[0].x, left[0].y);
+    for (let i = 1; i < left.length; i++) {
+      const xc = (left[i - 1].x + left[i].x) * 0.5;
+      const yc = (left[i - 1].y + left[i].y) * 0.5;
+      c.quadraticCurveTo(left[i - 1].x, left[i - 1].y, xc, yc);
+    }
+    c.lineTo(left[left.length - 1].x, left[left.length - 1].y);
+    c.lineTo(right[right.length - 1].x, right[right.length - 1].y);
+    for (let i = right.length - 2; i >= 0; i--) {
+      const xc = (right[i + 1].x + right[i].x) * 0.5;
+      const yc = (right[i + 1].y + right[i].y) * 0.5;
+      c.quadraticCurveTo(right[i + 1].x, right[i + 1].y, xc, yc);
+    }
+    c.closePath();
+    c.fill();
+
+    // 2. Whisper-soft refractive highlight edge
+    c.strokeStyle = `rgba(176, 214, 236, ${0.26 * alpha})`;
+    c.lineWidth = 0.65;
+    c.stroke();
+
+    // 3. Silky specular white glint hugging one side of the liquid filament
+    c.strokeStyle = `rgba(255, 255, 255, ${0.78 * alpha})`;
+    c.lineWidth = 0.75;
+    c.lineCap = 'round';
+    c.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const gx = pts[i].x - widths[i] * 0.34 * dir;
+      const gy = pts[i].y;
+      if (i === 0) c.moveTo(gx, gy);
+      else c.lineTo(gx, gy);
+    }
+    c.stroke();
+  }
+
+  function drawGlassTeardrop(c, x, y, rx, ry, alpha, dir) {
+    if (alpha <= 0.01 || rx <= 0.2) return;
+    c.save();
+    c.translate(x, y);
+    c.beginPath();
+    c.moveTo(0, -ry * 1.18);
+    c.bezierCurveTo(rx * 0.58, -ry * 0.45, rx * 1.08, ry * 0.25, 0, ry);
+    c.bezierCurveTo(-rx * 1.08, ry * 0.25, -rx * 0.58, -ry * 0.45, 0, -ry * 1.18);
+    c.closePath();
+
+    const g = c.createRadialGradient(-rx * 0.28 * dir, ry * 0.15, 0, 0, ry * 0.15, Math.max(rx, ry) * 1.15);
+    g.addColorStop(0.0, `rgba(255, 255, 255, ${0.76 * alpha})`);
+    g.addColorStop(0.45, `rgba(214, 238, 252, ${0.56 * alpha})`);
+    g.addColorStop(0.85, `rgba(168, 212, 238, ${0.42 * alpha})`);
+    g.addColorStop(1.0, `rgba(130, 186, 222, ${0.26 * alpha})`);
+    c.fillStyle = g;
+    c.fill();
+
+    // Subtle specular pearl glint inside teardrop
+    c.fillStyle = `rgba(255, 255, 255, ${0.90 * alpha})`;
+    c.beginPath();
+    c.ellipse(-rx * 0.30 * dir, ry * 0.12, Math.max(0.45, rx * 0.24), Math.max(0.65, ry * 0.32), -0.25 * dir, 0, Math.PI * 2);
+    c.fill();
+    c.restore();
+  }
+
+  function drawDoubaoDroolVideoFX(tSec, dt) {
+    if (!videoCanvas || !videoEngine || videoEngine.packId !== 'doubao-hanpi') {
+      doubaoDroolState.visAlpha = 0;
+      return;
+    }
+    const st = doubaoDroolState;
     const clip = videoEngine.currentClip || 'idle';
-    // Skip standing strand on poses where character leaves upright anchor (geyou_lounge, spin_dizzy, butt_wiggle, happy_bounce)
-    if (/geyou_lounge|spin_dizzy|butt_wiggle|happy_bounce|tiny_steps/.test(clip)) return;
+    const stepDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
+
+    // Continuity with real Pixar actions:
+    // - drool_scuff wipes the floor puddle clean!
+    // - drool_wipe clears the mouth strand so it regrows naturally afterward.
+    if (clip !== st.lastClip) {
+      if (clip === 'drool_scuff') {
+        resetDoubaoDroolFloor();
+        st.strandLen = 0.18;
+      } else if (clip === 'drool_wipe') {
+        st.strandLen = 0.06;
+      }
+      st.lastClip = clip;
+    }
+
+    // STRICT WHITELIST: only render enhanced live drool on calm, dazed upright poses!
+    const isAllowed = (
+      DOUBAO_DROOL_ALLOWED_CLIPS.has(clip) &&
+      currentBehavior === 'none' &&
+      !isDragging &&
+      !speechActive &&
+      !isSwitchingPack &&
+      !videoEngine.fading
+    );
+
+    const targetVis = isAllowed ? 1.0 : 0.0;
+    const fadeRate = isAllowed ? 2.4 : 6.0;
+    st.visAlpha += (targetVis - st.visAlpha) * Math.min(1, stepDt * fadeRate);
+    if (st.visAlpha < 0.015) {
+      st.visAlpha = 0;
+      return;
+    }
 
     const rect = videoCanvas.getBoundingClientRect();
     if (!rect || rect.width < 20 || rect.height < 20) return;
@@ -5827,234 +5990,238 @@
     const my = (ny) => rect.top + ny * rect.height;
     const dir = flip ? -1 : 1;
     const u = Math.max(0.55, Math.min(2.2, rect.width / 220));
+    const isHeavy = clip === 'brain_freeze' || clip === 'sleeping';
 
-    // drool_scuff.mp4 already bakes pixel-synced thick drool + puddle + shoe scuff smear; add only subtle live specular glints!
-    if (clip === 'drool_scuff') {
-      c.save();
-      const gx = mx(0.585 + 0.045 * Math.sin(tSec * 5.2));
-      const gy = my(0.934 + 0.008 * Math.cos(tSec * 6.0));
-      const p = 0.45 + 0.55 * Math.abs(Math.sin(tSec * 4.8));
-      c.fillStyle = `rgba(255, 255, 255, ${0.72 * p})`;
-      drawStar(c, gx, gy, (2.2 + 1.4 * p) * u, tSec * 1.4);
-      const gx2 = mx(0.555 + 0.015 * Math.sin(tSec * 3.5));
-      const gy2 = my(0.59 + ((tSec * 0.16) % 0.16));
-      c.fillStyle = `rgba(224, 247, 255, ${0.65 * p})`;
-      c.beginPath();
-      c.arc(gx2, gy2, 1.3 * u, 0, Math.PI * 2);
-      c.fill();
-      c.restore();
-      return;
+    // 1. Update silky liquid physics
+    const targetSway = Math.sin(tSec * 1.45) * 1.6 + Math.sin(tSec * 0.72) * 0.8 + (dragVelX || 0) * 0.08;
+    const kSpring = 18.0;
+    const kDamp = 6.2;
+    st.swayVel += ((targetSway - st.sway) * kSpring - st.swayVel * kDamp) * stepDt;
+    st.sway += st.swayVel * stepDt;
+
+    st.strandLen = Math.min(1.0, st.strandLen + stepDt * (isHeavy ? 0.36 : 0.24));
+    if (st.strandLen > 0.45) {
+      st.wetLevel = Math.min(1.0, st.wetLevel + stepDt * (isHeavy ? 0.22 : 0.14));
+    }
+    st.beadPhase = (st.beadPhase + stepDt * (isHeavy ? 0.36 : 0.28)) % 1.0;
+
+    // Landmarks calibrated 1:1 with idle.mp4 & drool_scuff.mp4 Frame 1
+    const lipX = mx(0.541);
+    const lipY = my(0.376);
+    const scarfX = mx(0.546) + st.sway * 0.32 * u * dir;
+    const scarfY = my(0.486);
+    const chestX = mx(0.551) + st.sway * 0.48 * u * dir;
+    const chestY = my(0.588);
+    const hemX = mx(0.552) + st.sway * 0.62 * u * dir;
+    const hemY = my(0.728);
+    const floorX = mx(0.584);
+    const floorY = my(0.935);
+
+    // Update swelling -> pinch-off -> gravity-fall teardrop lifecycle
+    const swellDur = isHeavy ? 1.55 : 2.15;
+    if (st.strandLen > 0.85) {
+      if (st.dropStage === 'swell') {
+        st.dropTimer += stepDt;
+        if (st.dropTimer >= swellDur) {
+          st.dropStage = 'fall';
+          st.dropY = hemY + 9.0 * u;
+          st.dropVy = 18.0 * u;
+          st.dropXOff = (Math.random() - 0.5) * 2.2 * u;
+        }
+      } else {
+        st.dropVy += 260.0 * u * stepDt;
+        st.dropY += st.dropVy * stepDt;
+        if (st.dropY >= floorY - 1.0 * u) {
+          st.dropStage = 'swell';
+          st.dropTimer = 0;
+          st.puddleLevel = Math.min(1.0, st.puddleLevel + (isHeavy ? 0.20 : 0.15));
+          const hitX = hemX + (floorX - hemX) * 0.62 + st.dropXOff;
+          st.ripples.push({ x: hitX, y: floorY, age: 0, maxAge: 0.72 });
+          for (const side of [-1, 1]) {
+            st.splashes.push({
+              x: hitX + side * 1.5 * u,
+              y: floorY - 0.5 * u,
+              vx: side * (16 + Math.random() * 12) * u,
+              vy: -(24 + Math.random() * 14) * u,
+              age: 0,
+              maxAge: 0.34
+            });
+          }
+        }
+      }
+    }
+    // Gentle floor puddle baseline even before first drop finishes
+    if (st.strandLen > 0.7) {
+      st.puddleLevel = Math.min(1.0, Math.max(st.puddleLevel, 0.18) + stepDt * 0.032);
     }
 
-    const isHeavy = currentState === 'sleeping' || /brain_freeze|sleeping/.test(clip);
-    const isWipe = /drool_wipe/.test(clip);
-    // Subtle organic sway synced with head drift
-    const sway = Math.sin(tSec * 2.9) * 2.2 * u * dir;
-    const lipX = mx(0.543);
-    const lipY = my(0.375);
-    const scarfX = mx(0.549) + sway * 0.35;
-    const scarfY = my(0.486);
-    const chestX = mx(0.556) + sway * 0.5;
-    const chestY = my(0.618);
-    const hemX = mx(0.554) + sway * 0.65;
-    const hemY = my(0.736);
-    const floorX = mx(0.588);
-    const floorY = my(0.936);
-    const puddleGrow = isHeavy ? 1.18 : 1.0;
+    // Advance splash ripples & micro-pearls
+    for (let i = st.ripples.length - 1; i >= 0; i--) {
+      st.ripples[i].age += stepDt;
+      if (st.ripples[i].age >= st.ripples[i].maxAge) st.ripples.splice(i, 1);
+    }
+    for (let i = st.splashes.length - 1; i >= 0; i--) {
+      const sp = st.splashes[i];
+      sp.age += stepDt;
+      sp.x += sp.vx * stepDt;
+      sp.y += sp.vy * stepDt;
+      sp.vy += 190 * u * stepDt;
+      if (sp.age >= sp.maxAge) st.splashes.splice(i, 1);
+    }
 
+    const A = st.visAlpha;
     c.save();
 
-    // 1. Glossy glistening floor puddle beneath/beside viewer-right sneaker
-    const px = floorX + 1.5 * u * dir;
-    const py = floorY;
-    const prx = (19.5 + Math.sin(tSec * 1.3) * 1.8) * u * puddleGrow;
-    const pry = (5.0 + Math.cos(tSec * 1.1) * 0.4) * u * puddleGrow;
+    // 2. Organic Pixar-style translucent floor puddle (matches drool_scuff.mp4 palette!)
+    if (st.puddleLevel > 0.02) {
+      const pScale = 0.35 + 0.65 * Math.sqrt(st.puddleLevel);
+      const px = floorX + 1.5 * u * dir;
+      const py = floorY;
+      const rx = 20.0 * u * pScale * (isHeavy ? 1.12 : 1.0);
+      const ry = 4.9 * u * pScale * (isHeavy ? 1.12 : 1.0);
+      const pa = A * Math.min(1.0, st.puddleLevel * 1.45);
 
-    // Cool refractive rim so puddle stays readable on bright & dark wallpapers
-    c.fillStyle = 'rgba(72, 154, 224, 0.38)';
-    c.beginPath();
-    c.ellipse(px, py + 0.5 * u, prx + 1.6 * u, pry + 1.1 * u, 0, 0, Math.PI * 2);
-    c.fill();
-
-    // Watery translucent icy-blue puddle body (irregular gentle lobes)
-    const pg = c.createRadialGradient(px - prx * 0.25, py - pry * 0.3, 0, px, py, prx * 1.15);
-    pg.addColorStop(0, 'rgba(232, 249, 255, 0.78)');
-    pg.addColorStop(0.65, 'rgba(176, 228, 255, 0.62)');
-    pg.addColorStop(1, 'rgba(126, 200, 248, 0.36)');
-    c.fillStyle = pg;
-    c.beginPath();
-    c.ellipse(px, py, prx, pry, 0, 0, Math.PI * 2);
-    c.fill();
-    c.beginPath();
-    c.ellipse(px - 12 * u * dir, py + 1.0 * u, prx * 0.44, pry * 0.64, -0.08 * dir, 0, Math.PI * 2);
-    c.fill();
-
-    // Specular white crescent highlights on puddle surface
-    c.fillStyle = 'rgba(255, 255, 255, 0.88)';
-    c.beginPath();
-    c.ellipse(px - prx * 0.34 * dir, py - pry * 0.28, prx * 0.28, pry * 0.26, -0.1 * dir, 0, Math.PI * 2);
-    c.fill();
-    c.beginPath();
-    c.ellipse(px + prx * 0.36 * dir, py + pry * 0.14, prx * 0.16, pry * 0.18, 0.12 * dir, 0, Math.PI * 2);
-    c.fill();
-
-    // 2. Wet soaked patches & glistening side trickles on red scarf + navy sweatshirt
-    const wetAlpha = isHeavy ? 0.42 : 0.30;
-    const scarfWet = c.createRadialGradient(scarfX, scarfY, 0, scarfX, scarfY, 8.5 * u);
-    scarfWet.addColorStop(0, `rgba(18, 8, 12, ${wetAlpha * 0.75})`);
-    scarfWet.addColorStop(1, 'rgba(18, 8, 12, 0)');
-    c.fillStyle = scarfWet;
-    c.beginPath();
-    c.ellipse(scarfX, scarfY, 7.2 * u, 9.2 * u, 0.06 * dir, 0, Math.PI * 2);
-    c.fill();
-
-    const chestWet = c.createRadialGradient(chestX, chestY, 0, chestX, chestY, 13 * u);
-    chestWet.addColorStop(0, `rgba(196, 236, 255, ${wetAlpha})`);
-    chestWet.addColorStop(0.6, `rgba(140, 206, 248, ${wetAlpha * 0.55})`);
-    chestWet.addColorStop(1, 'rgba(140, 206, 248, 0)');
-    c.fillStyle = chestWet;
-    c.beginPath();
-    c.ellipse(chestX, chestY, 10.5 * u, 16.5 * u, -0.04 * dir, 0, Math.PI * 2);
-    c.fill();
-
-    // Secondary wet sheen trickles across the sweatshirt front
-    c.lineCap = 'round';
-    c.strokeStyle = 'rgba(214, 243, 255, 0.52)';
-    c.lineWidth = 1.4 * u;
-    c.beginPath();
-    c.moveTo(scarfX + 2.5 * u * dir, scarfY + 2 * u);
-    c.quadraticCurveTo(chestX + 6.5 * u * dir, chestY - 4 * u, hemX + 4.5 * u * dir, hemY - 2 * u);
-    c.stroke();
-    c.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-    c.lineWidth = 0.9 * u;
-    c.beginPath();
-    c.moveTo(scarfX - 2.0 * u * dir, scarfY + 4 * u);
-    c.quadraticCurveTo(chestX - 5.2 * u * dir, chestY + 2 * u, hemX - 3.6 * u * dir, hemY - 1 * u);
-    c.stroke();
-
-    // 3. Flowing translucent drool ribbon from mouth -> scarf -> sweatshirt hem
-    const strandAlpha = isWipe ? 0.35 : (isHeavy ? 0.85 : 0.72);
-    const drawStrand = (x0, y0, cx1, cy1, x1, y1, w, alpha) => {
-      c.strokeStyle = `rgba(68, 152, 224, ${0.42 * alpha})`;
-      c.lineWidth = w + 1.4 * u;
+      // Soft multi-lobe smooth organic puddle silhouette (no harsh dark-blue ring!)
+      c.save();
+      c.translate(px, py);
       c.beginPath();
-      c.moveTo(x0, y0);
-      c.quadraticCurveTo(cx1, cy1, x1, y1);
+      const N = 28;
+      for (let i = 0; i <= N; i++) {
+        const th = (i / N) * Math.PI * 2;
+        const lobe = 1.0 + 0.14 * Math.sin(th * 3 + 0.4) + 0.07 * Math.cos(th * 5 - tSec * 0.5);
+        const vx = Math.cos(th) * rx * lobe;
+        const vy = Math.sin(th) * ry * lobe;
+        if (i === 0) c.moveTo(vx, vy);
+        else c.lineTo(vx, vy);
+      }
+      c.closePath();
+
+      const pg = c.createRadialGradient(-rx * 0.22 * dir, -ry * 0.25, 0, 0, 0, rx * 1.18);
+      pg.addColorStop(0.0, `rgba(226, 245, 255, ${0.58 * pa})`);
+      pg.addColorStop(0.55, `rgba(182, 224, 244, ${0.46 * pa})`);
+      pg.addColorStop(1.0, `rgba(148, 204, 232, ${0.30 * pa})`);
+      c.fillStyle = pg;
+      c.fill();
+      c.strokeStyle = `rgba(245, 252, 255, ${0.36 * pa})`;
+      c.lineWidth = 0.75 * u;
       c.stroke();
 
-      c.strokeStyle = `rgba(202, 238, 255, ${0.72 * alpha})`;
-      c.lineWidth = w;
+      // Soft glassy specular highlights resting on water surface
+      c.fillStyle = `rgba(255, 255, 255, ${0.68 * pa})`;
       c.beginPath();
-      c.moveTo(x0, y0);
-      c.quadraticCurveTo(cx1, cy1, x1, y1);
-      c.stroke();
-
-      c.strokeStyle = `rgba(255, 255, 255, ${0.92 * alpha})`;
-      c.lineWidth = Math.max(0.8, w * 0.36);
-      c.beginPath();
-      c.moveTo(x0 - 0.45 * u * dir, y0);
-      c.quadraticCurveTo(cx1 - 0.45 * u * dir, cy1, x1 - 0.4 * u * dir, y1);
-      c.stroke();
-    };
-
-    const ribbonW = (isHeavy ? 3.2 : 2.5) * u;
-    const midY = (lipY + hemY) * 0.5;
-    const endStrandY = isWipe ? scarfY + 2 * u : hemY + 3 * u;
-    drawStrand(lipX, lipY, scarfX + 3.2 * u * dir, midY, hemX, endStrandY, ribbonW, strandAlpha);
-
-    // Thin glistening lower drip thread stretching from sweatshirt hem toward puddle
-    if (!isWipe) {
-      drawStrand(hemX, hemY + 2 * u, hemX + sway * 0.8, (hemY + floorY) * 0.5, floorX - 4 * u * dir, floorY - 1 * u, 1.35 * u, strandAlpha * 0.68);
-    }
-
-    // Lip meniscus bead
-    if (!isWipe) {
-      c.fillStyle = `rgba(220, 245, 255, ${0.78 * strandAlpha})`;
-      c.beginPath();
-      c.ellipse(lipX, lipY + 1.2 * u, 2.2 * u, 2.7 * u, 0, 0, Math.PI * 2);
+      c.ellipse(-rx * 0.30 * dir, -ry * 0.24, rx * 0.24, ry * 0.24, -0.1 * dir, 0, Math.PI * 2);
       c.fill();
-      c.fillStyle = `rgba(255, 255, 255, ${0.95 * strandAlpha})`;
+      c.fillStyle = `rgba(255, 255, 255, ${0.48 * pa})`;
       c.beginPath();
-      c.arc(lipX - 0.6 * u * dir, lipY + 0.5 * u, 0.9 * u, 0, Math.PI * 2);
+      c.ellipse(rx * 0.32 * dir, ry * 0.15, rx * 0.14, ry * 0.18, 0.12 * dir, 0, Math.PI * 2);
       c.fill();
-    }
+      c.restore();
 
-    // 4. Sliding glossy bulge beads gliding down the drool ribbon
-    const beadSpeed = isHeavy ? 0.48 : 0.62;
-    for (let i = 0; i < 3; i++) {
-      const bp = (tSec * beadSpeed + i * 0.33) % 1.0;
-      const omt = 1 - bp;
-      const bx = omt * omt * lipX + 2 * omt * bp * (scarfX + 3.2 * u * dir) + bp * bp * hemX;
-      const by = omt * omt * lipY + 2 * omt * bp * midY + bp * bp * endStrandY;
-      const br = (1.7 + 0.9 * Math.sin(bp * Math.PI)) * u * (isWipe ? 0.55 : 1.0);
-      c.fillStyle = `rgba(216, 245, 255, ${0.84 * strandAlpha})`;
-      c.beginPath();
-      c.ellipse(bx, by, br * 0.86, br * 1.18, 0, 0, Math.PI * 2);
-      c.fill();
-      c.fillStyle = `rgba(255, 255, 255, ${0.96 * strandAlpha})`;
-      c.beginPath();
-      c.arc(bx - br * 0.28 * dir, by - br * 0.26, br * 0.36, 0, Math.PI * 2);
-      c.fill();
-    }
-
-    // 5. Fat hanging teardrop at sweatshirt hem + gravity falling drops splashing into floor puddle
-    const hemPulse = 1 + 0.25 * Math.sin(tSec * 4.5);
-    c.fillStyle = 'rgba(208, 242, 255, 0.82)';
-    c.beginPath();
-    c.ellipse(hemX, hemY + 4.8 * u, 2.3 * u * hemPulse, 3.6 * u * hemPulse, 0, 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = 'rgba(255, 255, 255, 0.95)';
-    c.beginPath();
-    c.arc(hemX - 0.8 * u * dir, hemY + 3.8 * u, 1.0 * u, 0, Math.PI * 2);
-    c.fill();
-
-    const dropCount = isHeavy ? 3 : 2;
-    for (let i = 0; i < dropCount; i++) {
-      const cycle = (tSec * (isHeavy ? 0.92 : 0.76) + i * (1 / dropCount)) % 1.0;
-      if (cycle < 0.74) {
-        const f = cycle / 0.74;
-        const dy = hemY + 5 * u + (floorY - hemY - 6 * u) * (f * f);
-        const dx = hemX + (floorX - 4 * u * dir - hemX) * f + Math.sin(tSec * 3.0 + i) * 1.4 * u;
-        const r = (2.2 + 0.6 * f) * u;
-        c.fillStyle = 'rgba(72, 154, 224, 0.42)';
+      // Delicate expanding water ripples
+      for (const rp of st.ripples) {
+        const prog = rp.age / rp.maxAge;
+        const ease = 1 - Math.pow(1 - prog, 2.2);
+        const ra = (1 - prog) * 0.62 * pa;
+        c.strokeStyle = `rgba(242, 250, 255, ${ra})`;
+        c.lineWidth = Math.max(0.6, (1.2 - prog * 0.7) * u);
         c.beginPath();
-        c.ellipse(dx, dy, r + 0.7 * u, r * 1.38 + 0.7 * u, 0, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = 'rgba(220, 246, 255, 0.86)';
-        c.beginPath();
-        c.ellipse(dx, dy, r, r * 1.35, 0, 0, Math.PI * 2);
-        c.fill();
-        c.fillStyle = 'rgba(255, 255, 255, 0.96)';
-        c.beginPath();
-        c.arc(dx - r * 0.32 * dir, dy - r * 0.35, r * 0.35, 0, Math.PI * 2);
-        c.fill();
-      } else {
-        // Expanding elliptical impact ripple + tiny splash crown droplets!
-        const s = (cycle - 0.74) / 0.26;
-        const hitX = floorX - 4 * u * dir;
-        const fade = Math.max(0, 1 - s);
-        c.strokeStyle = `rgba(255, 255, 255, ${0.88 * fade})`;
-        c.lineWidth = Math.max(0.8, 1.5 * u * fade);
-        c.beginPath();
-        c.ellipse(hitX, py, (4 + s * 13) * u, (1.3 + s * 3.8) * u, 0, 0, Math.PI * 2);
+        c.ellipse(rp.x, rp.y, (3.0 + ease * 13.5) * u, (1.0 + ease * 3.4) * u, 0, 0, Math.PI * 2);
         c.stroke();
-        for (const side of [-1, 1]) {
-          const sx = hitX + side * (3 + s * 9) * u;
-          const sy = py - (Math.sin(s * Math.PI) * 6.5) * u;
-          c.fillStyle = `rgba(228, 248, 255, ${0.9 * fade})`;
-          c.beginPath();
-          c.arc(sx, sy, Math.max(0.8, 1.7 * u * fade), 0, Math.PI * 2);
-          c.fill();
+      }
+
+      // Tiny splash micro-pearls
+      for (const sp of st.splashes) {
+        const prog = sp.age / sp.maxAge;
+        const sa = (1 - prog) * 0.78 * pa;
+        c.fillStyle = `rgba(235, 248, 255, ${sa})`;
+        c.beginPath();
+        c.arc(sp.x, sp.y, Math.max(0.6, (1.35 - prog * 0.6) * u), 0, Math.PI * 2);
+        c.fill();
+      }
+    }
+
+    // 3. Soft organic wet glossy splash/film on navy sweatshirt (matches drool_scuff.mp4 Frame 1!)
+    if (st.wetLevel > 0.02) {
+      const wa = A * st.wetLevel;
+      const wg = c.createRadialGradient(chestX, chestY, 0, chestX, chestY, 12.5 * u);
+      wg.addColorStop(0.0, `rgba(220, 238, 252, ${0.30 * wa})`);
+      wg.addColorStop(0.45, `rgba(182, 214, 238, ${0.16 * wa})`);
+      wg.addColorStop(1.0, 'rgba(182, 214, 238, 0)');
+      c.fillStyle = wg;
+      c.beginPath();
+      c.ellipse(chestX, chestY, 8.8 * u, 13.5 * u, -0.05 * dir, 0, Math.PI * 2);
+      c.fill();
+
+      // Secondary lower damp glow near hem
+      const hg = c.createRadialGradient(hemX, hemY - 6 * u, 0, hemX, hemY - 6 * u, 7.5 * u);
+      hg.addColorStop(0.0, `rgba(216, 236, 250, ${0.22 * wa})`);
+      hg.addColorStop(1.0, 'rgba(216, 236, 250, 0)');
+      c.fillStyle = hg;
+      c.beginPath();
+      c.ellipse(hemX, hemY - 5 * u, 5.5 * u, 8.5 * u, 0, 0, Math.PI * 2);
+      c.fill();
+
+      // Soft curved wet specular sheen on chest
+      c.fillStyle = `rgba(255, 255, 255, ${0.24 * wa})`;
+      c.beginPath();
+      c.ellipse(chestX - 1.5 * u * dir, chestY - 2.5 * u, 2.2 * u, 4.2 * u, -0.15 * dir, 0, Math.PI * 2);
+      c.fill();
+    }
+
+    // 4. Silky variable-width tapered glass drool ribbon (mouth -> red scarf -> sweatshirt -> hem)
+    const totalLen = Math.max(0.05, st.strandLen);
+    const samples = 16;
+    const pts = [];
+    const widths = [];
+    for (let i = 0; i <= samples; i++) {
+      const f = (i / samples) * totalLen;
+      const px = lipX + (hemX - lipX) * f + Math.sin(f * Math.PI) * (st.sway * 0.45 + 1.2) * u * dir;
+      const py = lipY + (hemY - lipY) * f;
+      pts.push({ x: px, y: py });
+      // Taper: soft lip meniscus -> slender silky filament -> subtle bead bulge gliding down
+      const lipTaper = 1.65 * Math.exp(-f * 9.0);
+      const baseW = (0.72 + 0.35 * (1 - f)) * u;
+      const dBead = Math.abs(f - st.beadPhase);
+      const beadBulge = 0.85 * u * Math.exp(-(dBead * dBead) / 0.0045);
+      widths.push(baseW + lipTaper * u + beadBulge);
+    }
+    drawTaperedGlassRibbon(c, pts, widths, A * (isHeavy ? 0.96 : 0.88), dir);
+
+    // 5. Swelling & elastic pinch-off teardrop below sweatshirt hem, or gravity-falling teardrop!
+    if (st.strandLen > 0.85) {
+      if (st.dropStage === 'swell') {
+        const p = Math.min(1, st.dropTimer / swellDur);
+        const ease = p * p * (3 - 2 * p);
+        const hangDist = (2.2 + ease * 7.8) * u;
+        const dropR = (0.95 + ease * 1.45) * u;
+        const neckPinch = Math.max(0.22, (1 - Math.max(0, (p - 0.55) / 0.45) * 0.78)) * u;
+        const neckPts = [
+          { x: hemX, y: hemY - 1 * u },
+          { x: hemX + st.sway * 0.12 * u * dir, y: hemY + hangDist * 0.48 },
+          { x: hemX + st.sway * 0.2 * u * dir, y: hemY + hangDist }
+        ];
+        drawTaperedGlassRibbon(c, neckPts, [1.05 * u, neckPinch * 0.55, dropR * 0.72], A * 0.84, dir);
+        drawGlassTeardrop(c, hemX + st.sway * 0.2 * u * dir, hemY + hangDist, dropR, dropR * (1.28 + ease * 0.22), A * 0.92, dir);
+      } else {
+        const fallProg = Math.max(0, Math.min(1, (st.dropY - hemY) / Math.max(1, floorY - hemY)));
+        const dx = hemX + (floorX - hemX) * 0.62 * fallProg + st.dropXOff;
+        const stretch = 1.32 + Math.min(0.45, (st.dropVy / (220 * u)) * 0.45);
+        const r = 2.05 * u;
+        // Subtle shrinking recoil stub at hem right after pinch-off
+        if (fallProg < 0.22) {
+          const stub = (1 - fallProg / 0.22) * 3.5 * u;
+          drawTaperedGlassRibbon(c, [{ x: hemX, y: hemY }, { x: hemX, y: hemY + stub }], [0.9 * u, 0.35 * u], A * 0.65, dir);
         }
+        drawGlassTeardrop(c, dx, st.dropY, r * 0.88, r * stretch, A * 0.94, dir);
       }
     }
 
     c.restore();
   }
 
-  function drawLivingFaceOverlay(tSec) {
+  function drawLivingFaceOverlay(tSec, dt) {
     if (activeEngine === 'video') {
-      drawDoubaoDroolVideoFX(tSec);
+      drawDoubaoDroolVideoFX(tSec, dt);
       return;
     }
     if (activeEngine !== 'vrm' || !vrmEngine || !vrmEngine.isGenericGlb) return;
@@ -6095,47 +6262,29 @@
       c.stroke();
     }
 
-    // 3. Signature character micro-gags (drool cascade on doubao-hanpi, dizzy halo, anger vein, sweatdrop)
-    if (pid === 'doubao-hanpi' && (st === 'idle' || /drool|brain_freeze|peek_derp|sleeping/.test(clip))) {
-      const sway = Math.sin(tSec * 2.9) * 2.0 * s;
+    // 3. Signature character micro-gags (silky drool on doubao-hanpi strictly in calm upright idle/freeze/sleep)
+    if (pid === 'doubao-hanpi' && currentBehavior === 'none' && !isDragging && (st === 'idle' || st === 'sleeping' || /brain_freeze/.test(clip))) {
+      const sway = Math.sin(tSec * 1.8) * 1.4 * s;
       const mouthX = head.x + 3.5 * s;
       const mouthY = head.y + 9 * s;
       const chestY = head.y + 32 * s;
       const floorY = head.y + 68 * s;
-      c.lineCap = 'round';
-      // Flowing ribbon onto clothes & down to floor puddle
-      c.strokeStyle = 'rgba(72, 154, 224, 0.40)';
-      c.lineWidth = Math.max(2.0, 3.0 * s);
-      c.beginPath();
-      c.moveTo(mouthX, mouthY);
-      c.quadraticCurveTo(mouthX + sway, (mouthY + chestY) * 0.5, mouthX + sway * 0.8, chestY);
-      c.stroke();
-      c.strokeStyle = 'rgba(214, 244, 255, 0.82)';
-      c.lineWidth = Math.max(1.4, 2.0 * s);
-      c.beginPath();
-      c.moveTo(mouthX, mouthY);
-      c.quadraticCurveTo(mouthX + sway, (mouthY + chestY) * 0.5, mouthX + sway * 0.8, chestY);
-      c.stroke();
-      c.strokeStyle = 'rgba(255, 255, 255, 0.90)';
-      c.lineWidth = Math.max(0.7, 0.85 * s);
-      c.beginPath();
-      c.moveTo(mouthX - 0.4 * s, mouthY);
-      c.quadraticCurveTo(mouthX + sway - 0.4 * s, (mouthY + chestY) * 0.5, mouthX + sway * 0.8 - 0.3 * s, chestY);
-      c.stroke();
-      // Falling drop + floor puddle
-      const cyc = (tSec * 0.78) % 1.0;
+      const pts = [
+        { x: mouthX, y: mouthY },
+        { x: mouthX + sway * 0.6, y: (mouthY + chestY) * 0.5 },
+        { x: mouthX + sway * 0.8, y: chestY }
+      ];
+      drawTaperedGlassRibbon(c, pts, [1.5 * s, 0.8 * s, 0.9 * s], 0.84, 1);
+      const cyc = (tSec * 0.55) % 1.0;
       const dropY = chestY + (floorY - chestY) * (cyc * cyc);
-      c.fillStyle = 'rgba(214, 244, 255, 0.88)';
+      drawGlassTeardrop(c, mouthX + sway * 0.8, dropY, 1.6 * s, 2.3 * s, 0.88, 1);
+      c.fillStyle = 'rgba(182, 224, 244, 0.45)';
       c.beginPath();
-      c.ellipse(mouthX + sway * 0.8, dropY, 1.9 * s, 2.6 * s, 0, 0, Math.PI * 2);
+      c.ellipse(mouthX + sway * 0.5, floorY, 11 * s, 2.8 * s, 0, 0, Math.PI * 2);
       c.fill();
-      c.fillStyle = 'rgba(176, 228, 255, 0.62)';
+      c.fillStyle = 'rgba(255, 255, 255, 0.65)';
       c.beginPath();
-      c.ellipse(mouthX + sway * 0.5, floorY, 12 * s, 3.2 * s, 0, 0, Math.PI * 2);
-      c.fill();
-      c.fillStyle = 'rgba(255, 255, 255, 0.82)';
-      c.beginPath();
-      c.ellipse(mouthX + sway * 0.5 - 3.5 * s, floorY - 0.8 * s, 3.8 * s, 1.0 * s, 0, 0, Math.PI * 2);
+      c.ellipse(mouthX + sway * 0.5 - 3.2 * s, floorY - 0.7 * s, 3.2 * s, 0.8 * s, 0, 0, Math.PI * 2);
       c.fill();
     }
 
@@ -6233,7 +6382,7 @@
     else if (activeEngine === 'sprite') shimejiEngine.update(dt, tSec, now, pointerRecentlyActive);
 
     renderFX(now, tSec);
-    drawLivingFaceOverlay(tSec);
+    drawLivingFaceOverlay(tSec, dt);
   }
 
   window.addEventListener('resize', () => {

@@ -622,14 +622,16 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
 
     private func reposition() {
         guard petFrame.width > 0 else { return }
-        let width = max(120, min(460, desiredSize.width.rounded(.up)))
-        let height = max(48, min(640, desiredSize.height.rounded(.up)))
 
         let center = NSPoint(x: petFrame.midX, y: petFrame.midY)
         let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         let margin: CGFloat = 12.0
+        let maxWidth = min(800, max(460, vf.width - margin * 2))
+        let width = max(120, min(maxWidth, desiredSize.width.rounded(.up)))
+        let height = max(48, min(640, desiredSize.height.rounded(.up)))
+
         var originX = petFrame.midX - width / 2.0
         originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
 
