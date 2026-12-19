@@ -366,6 +366,9 @@ func TestCompanionBrainShowcaseTagAndIntentDetection(t *testing.T) {
 		"帮我给 daemon 模块补个单测",
 		"今天天气怎么样",
 		"停止表情演示",
+		"为什么我点演示全部动作，它只给我展示 3 个？",
+		"为啥演示全部动作只有几个",
+		"查一下为什么动作轮播不对",
 	}
 	for _, n := range negatives {
 		if IsShowcaseIntent(n) {

@@ -4814,15 +4814,18 @@
       }
       clearTimeout(this.previewTimer);
       this.previewTimer = null;
-      const target = this._resolveBestClip(clipName, Array.isArray(clipName) ? (clipName[0] || 'idle') : clipName, { preferNonIdle: true });
+      const preferNonIdle = !(clipName === 'idle' || (Array.isArray(clipName) && clipName[0] === 'idle'));
+      const target = this._resolveBestClip(clipName, Array.isArray(clipName) ? (clipName[0] || 'idle') : clipName, { preferNonIdle });
       if (!target) {
         if (typeof onFinished === 'function') onFinished();
         return Promise.resolve(false);
       }
+      const effectiveLoop = isShowcase ? true : loop;
+      const effectiveReturn = isShowcase ? false : returnToIdle;
       if (label) flashEngineChip(`🎬 ${label}`);
       return this.playClip(target, {
-        loop,
-        returnToIdle,
+        loop: effectiveLoop,
+        returnToIdle: effectiveReturn,
         forceReplay,
         onFinished: () => {
           this.previewTimer = null;
@@ -4832,7 +4835,7 @@
     },
 
     onStateChanged(next) {
-      if (!this.ready || isSwitchingPack) return;
+      if (!this.ready || isSwitchingPack || isShowcase) return;
       clearTimeout(this.previewTimer);
       this.previewTimer = null;
       const clip = this._resolveStateClip(next);
@@ -5838,7 +5841,8 @@
     dropXOff: 0,
     ripples: [],
     splashes: [],
-    lastClip: ''
+    lastClip: '',
+    lastAutoScuffAt: -999
   };
 
   function resetDoubaoDroolFloor() {
@@ -6018,8 +6022,8 @@
     const floorY = my(0.935);
 
     // Update swelling -> pinch-off -> gravity-fall teardrop lifecycle
-    const swellDur = isHeavy ? 1.55 : 2.15;
-    if (st.strandLen > 0.85) {
+    const swellDur = isHeavy ? 1.35 : 1.65;
+    if (st.strandLen > 0.75) {
       if (st.dropStage === 'swell') {
         st.dropTimer += stepDt;
         if (st.dropTimer >= swellDur) {
@@ -6034,7 +6038,7 @@
         if (st.dropY >= floorY - 1.0 * u) {
           st.dropStage = 'swell';
           st.dropTimer = 0;
-          st.puddleLevel = Math.min(1.0, st.puddleLevel + (isHeavy ? 0.20 : 0.15));
+          st.puddleLevel = Math.min(1.0, st.puddleLevel + (isHeavy ? 0.26 : 0.22));
           const hitX = hemX + (floorX - hemX) * 0.62 + st.dropXOff;
           st.ripples.push({ x: hitX, y: floorY, age: 0, maxAge: 0.72 });
           for (const side of [-1, 1]) {
@@ -6051,8 +6055,23 @@
       }
     }
     // Gentle floor puddle baseline even before first drop finishes
-    if (st.strandLen > 0.7) {
-      st.puddleLevel = Math.min(1.0, Math.max(st.puddleLevel, 0.18) + stepDt * 0.032);
+    if (st.strandLen > 0.6) {
+      st.puddleLevel = Math.min(1.0, Math.max(st.puddleLevel, 0.20) + stepDt * 0.048);
+    }
+
+    // Natural physics-to-action cue: once the floor puddle fills up during idle, automatically wipe it with her sneaker sole!
+    if (
+      clip === 'idle' &&
+      currentState === 'idle' &&
+      !videoEngine.previewTimer &&
+      videoEngine.videosMap &&
+      videoEngine.videosMap.drool_scuff &&
+      st.puddleLevel >= 0.92 &&
+      (tSec - st.lastAutoScuffAt) >= 16.0
+    ) {
+      st.lastAutoScuffAt = tSec;
+      videoEngine._scheduleIdleVariety();
+      videoEngine.playClip('drool_scuff', { loop: false, returnToIdle: true });
     }
 
     // Advance splash ripples & micro-pearls
@@ -6663,12 +6682,16 @@
       window.agyPet.setSystemState(payload);
     },
     setShowcase(active) {
+      const wasShowcase = isShowcase;
       isShowcase = !!active;
       if (!isShowcase && standaloneShowcaseTimer) {
         clearInterval(standaloneShowcaseTimer);
         standaloneShowcaseTimer = null;
       }
       document.body.setAttribute('data-showcase', isShowcase ? 'true' : 'false');
+      if (wasShowcase && !isShowcase && activeEngine === 'video' && videoEngine && videoEngine.ready) {
+        videoEngine.onStateChanged(currentState || 'idle');
+      }
       if (showcaseBtn) {
         showcaseBtn.classList.toggle('active', isShowcase);
         showcaseBtn.textContent = isShowcase ? '⏹️' : '🎭';

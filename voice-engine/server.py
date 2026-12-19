@@ -427,18 +427,18 @@ def apply_voice_character_dsp(
     if preset in ("shinchan_nasal", "female_hanpi_nasal"):
         from scipy import signal as sp_signal
 
-        # Low, warm, goofy Crayon Shin-chan style cartoon stuffed-nose EQ:
-        # - Warm low-mid body (+2.8 dB @ 220 Hz) for plump chest/cheek thickness
-        # - Round muffled nasal resonance (+1.6 dB @ 540 Hz) instead of harsh 880 Hz honk
-        # - Attenuate piercing upper-mid sharpness (-2.0 dB @ 2500 Hz)
-        # - Soft high-shelf roll-off (-4.0 dB > 3600 Hz) to eliminate shrillness while keeping speech clear
+        # Warm goofy Crayon Shin-chan style cartoon nasal EQ:
+        # - Focused cheek/low-mid warmth (+1.8 dB @ 260 Hz, Q=1.10) without boosting 110-180 Hz male chest boom
+        # - Round muffled nasal resonance (+1.8 dB @ 560 Hz) for classic stuffed-nose cartoon feel
+        # - Soften piercing upper-mid sharpness (-2.0 dB @ 2550 Hz)
+        # - Gentle high-shelf roll-off (-3.5 dB > 3600 Hz) to remove shrillness while keeping articulation crisp
         if dsp_state is not None and "filters" in dsp_state:
             filters = dsp_state["filters"]
         else:
-            b1, a1 = _make_peaking_biquad(220.0, sample_rate, gain_db=2.8, q=0.85)
-            b2, a2 = _make_peaking_biquad(540.0, sample_rate, gain_db=1.6, q=1.25)
-            b3, a3 = _make_peaking_biquad(2500.0, sample_rate, gain_db=-2.0, q=1.1)
-            b4, a4 = _make_highshelf_biquad(3600.0, sample_rate, gain_db=-4.0)
+            b1, a1 = _make_peaking_biquad(260.0, sample_rate, gain_db=1.8, q=1.10)
+            b2, a2 = _make_peaking_biquad(560.0, sample_rate, gain_db=1.8, q=1.30)
+            b3, a3 = _make_peaking_biquad(2550.0, sample_rate, gain_db=-2.0, q=1.10)
+            b4, a4 = _make_highshelf_biquad(3600.0, sample_rate, gain_db=-3.5)
             filters = [
                 [b1, a1, sp_signal.lfilter_zi(b1, a1) * float(x[0])],
                 [b2, a2, sp_signal.lfilter_zi(b2, a2) * float(x[0])],
@@ -454,6 +454,25 @@ def apply_voice_character_dsp(
         return np.clip(y * 0.94, -1.0, 1.0).astype(np.float32)
 
     return x
+
+
+_HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def resolve_mlx_sampling(voice_cfg: dict[str, Any], text: str) -> dict[str, Any]:
+    """Resolve per-voice MLX VoiceDesign sampling & language settings with safe defaults."""
+    raw = voice_cfg.get("mlxSampling")
+    cfg = raw if isinstance(raw, dict) else {}
+    lang = str(cfg.get("language", "auto")).strip().lower() or "auto"
+    if lang == "chinese" and not _HAS_CJK_RE.search(text):
+        lang = "auto"
+    return {
+        "language": lang,
+        "temperature": float(cfg.get("temperature", MLX_TEMPERATURE)),
+        "top_p": float(cfg.get("topP", MLX_TOP_P)),
+        "top_k": int(cfg.get("topK", MLX_TOP_K)),
+        "repetition_penalty": float(cfg.get("repetitionPenalty", MLX_REPETITION_PENALTY)),
+    }
 
 
 def build_voice_design_instruct(
@@ -898,6 +917,8 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
 
         instruct = build_voice_design_instruct(voice_cfg, emotion_cfg, speed=speed)
         voice_seed = int(voice_cfg.get("seed", 1024))
+        sampling = resolve_mlx_sampling(voice_cfg, text)
+        max_tokens = min(MLX_MAX_TOKENS, max(360, len(text) * 32))
         mlx_cfg = voice_cfg.get("mlxCosyvoice", {})
         ref_rel = mlx_cfg.get("refAudio", "")
         ref_path = (BASE_DIR / ref_rel) if ref_rel else None
@@ -915,23 +936,23 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                     gen = self._model.generate_voice_design(
                         text=text,
                         instruct=instruct,
-                        language="auto",
-                        temperature=MLX_TEMPERATURE,
-                        top_p=MLX_TOP_P,
-                        top_k=MLX_TOP_K,
-                        repetition_penalty=MLX_REPETITION_PENALTY,
-                        max_tokens=MLX_MAX_TOKENS,
+                        language=sampling["language"],
+                        temperature=sampling["temperature"],
+                        top_p=sampling["top_p"],
+                        top_k=sampling["top_k"],
+                        repetition_penalty=sampling["repetition_penalty"],
+                        max_tokens=max_tokens,
                         stream=True,
                         streaming_interval=MLX_STREAMING_INTERVAL_SEC,
                     )
                 else:
                     kwargs: dict[str, Any] = {
                         "text": text,
-                        "lang_code": "auto",
-                        "temperature": MLX_TEMPERATURE,
-                        "top_p": MLX_TOP_P,
-                        "top_k": MLX_TOP_K,
-                        "repetition_penalty": MLX_REPETITION_PENALTY,
+                        "lang_code": sampling["language"],
+                        "temperature": sampling["temperature"],
+                        "top_p": sampling["top_p"],
+                        "top_k": sampling["top_k"],
+                        "repetition_penalty": sampling["repetition_penalty"],
                         "stream": True,
                         "streaming_interval": MLX_STREAMING_INTERVAL_SEC,
                     }

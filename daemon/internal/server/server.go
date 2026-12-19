@@ -798,9 +798,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 			}
 		}
 		if ctx.Err() == nil && s.voiceGen.Load() == gen {
-			s.deps.Machine.StartShowcase(state.ShowcaseOptions{
-				MotionOverrides: s.activePackMotionOverrides(),
-			})
+			s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
 			s.emitVoiceTurnDone(gen, emittedAudio, "showcase")
 		}
 		return
@@ -871,7 +869,7 @@ func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emo
 	voiceID = voices.ResolveVoiceID(voiceID)
 	cacheVer := "v2"
 	if voiceID == "hanpi_doubao" {
-		cacheVer = "v5-shinchan-low"
+		cacheVer = "v6-shinchan-locked"
 	}
 	cacheKey := fmt.Sprintf("%s|%s|%s|%s", voiceID, emotion, text, cacheVer)
 	if id, ok := s.deps.AudioCache.GetTTS(cacheKey); ok {
@@ -943,9 +941,7 @@ func (s *Server) runVoiceShowcase(ctx context.Context, gen uint64, cfg model.Con
 	if ctx.Err() != nil || s.voiceGen.Load() != gen {
 		return
 	}
-	s.deps.Machine.StartShowcase(state.ShowcaseOptions{
-		MotionOverrides: s.activePackMotionOverrides(),
-	})
+	s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
 	s.emitVoiceTurnDone(gen, audioHold > 0, "showcase")
 }
 
@@ -1193,9 +1189,7 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 	if action == "showcase" {
 		s.cancelVoiceTurn()
 		s.deps.Hub.Broadcast("audio_stop", model.AudioStopEvent{Reason: "showcase"})
-		res := s.deps.Machine.StartShowcase(state.ShowcaseOptions{
-			MotionOverrides: s.activePackMotionOverrides(),
-		})
+		res := s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
@@ -1378,10 +1372,7 @@ func (s *Server) handleShowcaseStart(w http.ResponseWriter, r *http.Request) {
 	s.cancelVoiceTurn()
 	s.deps.Hub.Broadcast("audio_stop", model.AudioStopEvent{Reason: "showcase"})
 
-	res := s.deps.Machine.StartShowcase(state.ShowcaseOptions{
-		StepInterval:    stepDur,
-		MotionOverrides: s.activePackMotionOverrides(),
-	})
+	res := s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(stepDur))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -1393,6 +1384,24 @@ func (s *Server) handleShowcaseStop(w http.ResponseWriter, r *http.Request) {
 		"showcaseActive": snap.ShowcaseActive,
 		"state":          snap.State,
 	})
+}
+
+func (s *Server) activePackShowcaseOptions(stepDur time.Duration) state.ShowcaseOptions {
+	opts := state.ShowcaseOptions{
+		StepInterval:    stepDur,
+		MotionOverrides: s.activePackMotionOverrides(),
+	}
+	cfg := s.deps.ConfigStore.Get()
+	for _, pk := range s.deps.PackLoader.List() {
+		if pk.ID == cfg.PackID {
+			opts.PackID = pk.ID
+			if len(pk.MotionCatalog) > 0 {
+				opts.MotionCatalog = pk.MotionCatalog
+			}
+			break
+		}
+	}
+	return opts
 }
 
 func (s *Server) activePackMotionOverrides() map[model.PetState]string {
