@@ -165,9 +165,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "silly_goof",
 		RecommendedVoiceID:   "hanpi_doubao",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🤤", Text: "嘿嘿嘿~ 俺刚才想说啥来着……吸溜，全忘光啦哦嚯嚯~", Prop: "boba"},
+			{Icon: "🤤", Text: "俺刚才想说啥来着……全忘光啦哦嚯嚯~", Prop: "boba"},
 			{Icon: "🧣", Text: "动感光波——哔哔哔~ 诶不对，红围巾捂得俺好困哦…", Prop: "zzz"},
-			{Icon: "🍜", Text: "吸溜……嘴角不是口水，是俺在想香喷喷的大肉包嘿嘿~", Prop: "ramen"},
+			{Icon: "🍜", Text: "嘴角不是口水，是俺在想香喷喷的大肉包嘿嘿~", Prop: "ramen"},
 		},
 	},
 	"claude-ojou": {

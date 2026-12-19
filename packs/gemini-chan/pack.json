@@ -67,6 +67,7 @@
     ],
     "happy": [
       "happy_bounce",
+      "spin_cheer",
       "cat_wave"
     ],
     "approval": [
@@ -187,6 +188,7 @@
     "shy_fidget",
     "cat_stretch",
     "peek_curious",
+    "spin_cheer",
     "tiny_steps"
   ],
   "motionCatalog": [
@@ -294,6 +296,13 @@
       "emoji": "⚡",
       "category": "emote",
       "memeLine": "喵呜！！别突然戳本喵尾巴根啦，吓得毛都要炸起来咯⚡"
+    },
+    {
+      "id": "spin_cheer",
+      "name": "星穹360度轻盈转圈圈",
+      "emoji": "🌟",
+      "category": "daily",
+      "memeLine": "星光转圈圈~ 原生头牌猫娘闪亮登场✨"
     }
   ],
   "switchExitLines": [
@@ -317,6 +326,7 @@
     "shy_fidget": "videos/shy_fidget.mp4",
     "sleeping": "videos/sleeping.mp4",
     "speaking": "videos/speaking.mp4",
+    "spin_cheer": "videos/spin_cheer.mp4",
     "star_magic": "videos/star_magic.mp4",
     "stomp_angry": "videos/stomp_angry.mp4",
     "thinking": "videos/thinking.mp4",

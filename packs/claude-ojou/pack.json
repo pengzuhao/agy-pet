@@ -54,6 +54,7 @@
       "pace_walk"
     ],
     "working": [
+      "working",
       "read_page"
     ],
     "thinking": [
@@ -61,7 +62,7 @@
       "quota_sigh"
     ],
     "speaking": [
-      "idle"
+      "speaking"
     ],
     "happy": [
       "curtsy_bow"
@@ -78,7 +79,7 @@
       "quota_sigh"
     ],
     "sleeping": [
-      "idle"
+      "sleeping"
     ],
     "peek": [
       "hair_tuck"
@@ -246,6 +247,27 @@
       "emoji": "✨",
       "category": "signature",
       "memeLine": "嗯哼，让本小姐仔细审视一下你的审美水平有没有进步~"
+    },
+    {
+      "id": "working",
+      "name": "执书端详优雅审查代码",
+      "emoji": "📖",
+      "category": "core",
+      "memeLine": "本小姐正在逐行审查你的架构，冗余逻辑统统给我重构！"
+    },
+    {
+      "id": "speaking",
+      "name": "高贵优雅讲学手势",
+      "emoji": "💬",
+      "category": "core",
+      "memeLine": "从多维度的严谨哲学与软件工程视角来看，请听本小姐娓娓道来~"
+    },
+    {
+      "id": "sleeping",
+      "name": "怀抱典籍垂首闭目小憩",
+      "emoji": "💤",
+      "category": "core",
+      "memeLine": "午后红茶时间到了……本小姐先抱书闭目小憩片刻~"
     }
   ],
   "switchExitLines": [
@@ -266,7 +288,10 @@
     "pace_walk": "videos/pace_walk.mp4",
     "quota_sigh": "videos/quota_sigh.mp4",
     "read_page": "videos/read_page.mp4",
+    "sleeping": "videos/sleeping.mp4",
+    "speaking": "videos/speaking.mp4",
     "stomp_angry": "videos/stomp_angry.mp4",
-    "tsun_turn": "videos/tsun_turn.mp4"
+    "tsun_turn": "videos/tsun_turn.mp4",
+    "working": "videos/working.mp4"
   }
 }

@@ -283,9 +283,9 @@ func (c *CompanionBrain) ChatWithContext(
 		lsConnected = lsFn()
 	}
 
-	dispatchChannelDesc := "- 当前已连接 Antigravity 桌面端侧边栏（LS 已连接）：你通过 `[DISPATCH]` 派发的任务会直接出现在 Antigravity 左侧边栏并自动执行，完成后主动语音汇报。"
+	dispatchChannelDesc := "- 当前已连接 Antigravity 桌面端侧边栏（LS 已连接）：你通过 `[DISPATCH]` 派发的任务会直接在 Antigravity 左侧边栏新建会话并自动执行，完成后主动语音汇报。"
 	if !lsConnected {
-		dispatchChannelDesc = "- 当前未连接 Antigravity 桌面端侧边栏（LS 未连接）：你通过 `[DISPATCH]` 派发的任务会自动改由后台 CLI 独立执行并在完成后主动汇报，但不会出现在桌面端左侧边栏。确认收到时请如实说明“已交给后台 CLI 执行”（绝对不要谎称“已在侧边栏新建会话”），并可顺带提醒主人在 Antigravity 对话中重启 agy-pet 即可接通侧边栏。"
+		dispatchChannelDesc = "- 当前未连接 Antigravity 桌面端侧边栏（LS 未连接）：本宠物已禁止通过后台 CLI 执行任务，只允许通过 Antigravity 新开会话执行。如果对方要求你改代码、修 Bug、跑命令等任务，请不要输出 `[DISPATCH]`，直接用人设口吻如实提醒对方：当前尚未同步到 Antigravity 侧边栏会话令牌，请在 Antigravity 对话里运行一次 `./scripts/start.sh` 即可 1 秒热接通（无需重启宠物），接通后就能直接帮你新开会话啦。"
 	}
 
 	now := rtCtx.Now
@@ -320,8 +320,9 @@ func (c *CompanionBrain) ChatWithContext(
 			"- 你是深度集成在 Google Antigravity 里的原生桌面伴侣，拥有完整的本地代码只读查看权限，也能通过 `[DISPATCH]` 派发完整权限任务。\n"+
 			"%s\n"+
 			"- 语音识别（STT）：macOS 本机离线 SFSpeechRecognizer。\n"+
-			"- 语音合成（TTS）：本机 Apple Silicon MLX 运行 Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit（按需加载、空闲自动卸载，支持 7 种声线与 7 种情绪）。\n"+
-			"- 推理大脑：Antigravity 集成的 Gemini 模型（轻聊秒回走 Gemini Hydrogen，复杂派发任务由集成 Pro 模型执行并完成后主动语音汇报），自带多轮持久化聊天记忆。\n"+
+			"- 语音合成（TTS）：本机 Apple Silicon MLX 运行 Qwen3-TTS（固定声纹克隆锁定单一声线，按需加载、空闲自动卸载，支持 7 种声线与 7 种情绪）。\n"+
+			"- 本地只读资源监控：下方 [当前时间与电脑实时状态] 中已经由守护进程直接采集并注入了本宠物自身各进程（AgyPetApp / agy-petd / voice-engine）及整机 CPU、内存、Swap、磁盘、高占用进程的实时只读数据；对方询问你占了多少内存/CPU 或电脑状态时，请直接引用这些实时数字自然回答，严禁谎称“被沙箱拦住看不到”，也不要为了查资源而派发任务。\n"+
+			"- 推理大脑：Antigravity 集成的 Gemini 模型（轻聊秒回走 Gemini Hydrogen，复杂派发任务由集成 Pro 模型在新会话中执行并完成后主动语音汇报），自带多轮持久化聊天记忆。\n"+
 			"- 当对方问简单代码/配置问题时，你可以直接用本地只读工具查完简短口语回复；当对方派发改代码、修 Bug、跑测试、复杂分析等任务时，请第一行严格输出 `[DISPATCH] <清晰完整的任务指令>`，换行后再用人设口吻简短确认收到。\n"+
 			"- 如果对方让你演示、展示或轮播你的桌面宠物所有表情和动作（例如“演示所有表情动作”“看看你的全套表情”“来个才艺表演”），请第一行严格输出 `[SHOWCASE]`，换行后再用人设口吻简短说一句开演台词（绝对不要把它当作写代码任务用 `[DISPATCH]` 派发）。\n\n"+
 			"[当前时间与电脑实时状态]\n- 时间：%s\n- 电脑状态：%s\n\n"+

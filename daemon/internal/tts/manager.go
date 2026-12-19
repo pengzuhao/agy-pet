@@ -97,6 +97,11 @@ func (m *Manager) Status() string {
 	return m.status
 }
 
+// BaseURL returns the configured local voice-engine HTTP base URL.
+func (m *Manager) BaseURL() string {
+	return m.baseURL
+}
+
 // Warmup pre-starts the local MLX voice-engine in the background so subsequent
 // voice chat and click interactions pay zero model cold-load latency.
 func (m *Manager) Warmup(ctx context.Context) error {

@@ -81,7 +81,7 @@ var BuiltinVoices = []model.VoicePreset{
 		Description:    "26岁成熟女配音员反串的经典蜡笔小新风格卡通声线，温暖圆润带厚实闷鼻音，锁死中音卡通区不漂男低音，憨批豆包专属",
 		DefaultEmotion: model.EmotionHappy,
 		Speed:          0.91,
-		SampleText:     "嘿嘿嘿~ 老大老大，俺刚才想跟你说啥来着……吸溜，一擦口水全忘光光啦哦嚯嚯~",
+		SampleText:     "老大老大，俺刚才想跟你说啥来着……一擦口水全忘光光啦哦嚯嚯~",
 	},
 }
 

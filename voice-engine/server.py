@@ -831,7 +831,7 @@ class SherpaVitsBackend(BaseTTSBackend):
 
 
 class MlxQwenVoiceDesignBackend(BaseTTSBackend):
-    """Primary Apple Silicon MLX backend for Qwen3-TTS VoiceDesign with true streaming & barge-in."""
+    """Primary Apple Silicon MLX backend for Qwen3-TTS (prefers Base ICL voice-clone lock, falls back to VoiceDesign)."""
 
     name = "mlx"
 
@@ -840,14 +840,33 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         self._model: Any = None
         self._model_id: str | None = None
         self._lock = threading.Lock()
+        self._ref_audio_cache: dict[str, Any] = {}
+
+    def _has_complete_model_dir(self, local_dir: Path) -> bool:
+        if not local_dir.is_dir():
+            return False
+        has_cfg = (local_dir / "config.json").is_file()
+        has_weights = (local_dir / "model.safetensors").is_file() or any(
+            local_dir.glob("model-*.safetensors")
+        )
+        return has_cfg and has_weights
+
+    def _has_voice_refs(self) -> bool:
+        refs_dir = BASE_DIR / "refs"
+        return refs_dir.is_dir() and any(refs_dir.glob("*.wav"))
 
     def _resolve_model_path(self) -> str | None:
         env_model = os.environ.get("AGY_PET_MLX_MODEL", "").strip()
         if env_model:
             return env_model
+        # Prefer Base voice-cloning model when complete weights + locked refs exist so every
+        # voice pack speaks with 100% consistent single-speaker identity across all utterances.
+        base_dir = self.models_dir / "qwen3-tts-base"
+        if self._has_complete_model_dir(base_dir) and self._has_voice_refs():
+            return str(base_dir)
         for subdir in ("qwen3-tts-voicedesign", "qwen3-tts", "mlx-cosyvoice"):
             local_dir = self.models_dir / subdir
-            if local_dir.is_dir() and any(local_dir.iterdir()):
+            if self._has_complete_model_dir(local_dir):
                 return str(local_dir)
         return None
 
@@ -885,6 +904,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
     def unload(self) -> None:
         with self._lock:
             self._model = None
+            self._ref_audio_cache.clear()
             self.loaded = False
         _clear_mlx_cache()
         gc.collect()
@@ -898,6 +918,23 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
             or "voicedesign" in (self._model_id or "").lower()
         )
 
+    def _is_base_clone_model(self) -> bool:
+        model_type = str(
+            getattr(getattr(self._model, "config", None), "tts_model_type", "")
+        ).lower()
+        return model_type == "base" or "base" in (self._model_id or "").lower()
+
+    def _load_ref_audio_mx(self, ref_path: Path) -> Any:
+        key = str(ref_path.resolve())
+        cached = self._ref_audio_cache.get(key)
+        if cached is not None:
+            return cached
+        from mlx_audio.utils import load_audio
+
+        arr = load_audio(str(ref_path), sample_rate=OUTPUT_SAMPLE_RATE)
+        self._ref_audio_cache[key] = arr
+        return arr
+
     def synthesize_stream(
         self,
         text: str,
@@ -906,7 +943,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         speed: float,
         is_cancelled: CancelCheck | None = None,
     ) -> Iterator[tuple[np.ndarray, int]]:
-        """Stream 0.5s audio chunks with fixed per-voice seed, auto language, and immediate barge-in."""
+        """Stream 0.5s audio chunks with single-speaker ICL lock (Base) or fixed-seed VoiceDesign."""
         if not self.loaded or self._model is None:
             raise RuntimeError("MLX backend not loaded")
 
@@ -920,9 +957,11 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         sampling = resolve_mlx_sampling(voice_cfg, text)
         max_tokens = min(MLX_MAX_TOKENS, max(360, len(text) * 32))
         mlx_cfg = voice_cfg.get("mlxCosyvoice", {})
-        ref_rel = mlx_cfg.get("refAudio", "")
+        ref_rel = str(voice_cfg.get("refAudio") or mlx_cfg.get("refAudio") or "").strip()
+        ref_text = str(voice_cfg.get("refText") or mlx_cfg.get("refText") or "").strip()
         ref_path = (BASE_DIR / ref_rel) if ref_rel else None
         is_voice_design = self._is_voice_design_model()
+        is_base_clone = (not is_voice_design) and self._is_base_clone_model()
 
         with self._lock:
             if is_cancelled and is_cancelled():
@@ -945,22 +984,41 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                         stream=True,
                         streaming_interval=MLX_STREAMING_INTERVAL_SEC,
                     )
-                else:
+                elif is_base_clone and ref_path and ref_path.is_file():
+                    ref_mx = self._load_ref_audio_mx(ref_path)
                     kwargs: dict[str, Any] = {
+                        "text": text,
+                        "lang_code": sampling["language"],
+                        "ref_audio": ref_mx,
+                        "temperature": min(sampling["temperature"], 0.60),
+                        "top_p": sampling["top_p"],
+                        "top_k": sampling["top_k"],
+                        "repetition_penalty": max(sampling["repetition_penalty"], 1.15),
+                        "max_tokens": max_tokens,
+                        "stream": True,
+                        "streaming_interval": MLX_STREAMING_INTERVAL_SEC,
+                    }
+                    if ref_text:
+                        kwargs["ref_text"] = ref_text
+                    # Base ICL voice-cloning rejects `instruct`/`voice`; speaker identity is locked via ref_audio+ref_text.
+                    gen = self._model.generate(**kwargs)
+                else:
+                    kwargs = {
                         "text": text,
                         "lang_code": sampling["language"],
                         "temperature": sampling["temperature"],
                         "top_p": sampling["top_p"],
                         "top_k": sampling["top_k"],
                         "repetition_penalty": sampling["repetition_penalty"],
+                        "max_tokens": max_tokens,
                         "stream": True,
                         "streaming_interval": MLX_STREAMING_INTERVAL_SEC,
                     }
                     if ref_path and ref_path.is_file():
                         kwargs["ref_audio"] = str(ref_path)
-                        if mlx_cfg.get("refText"):
-                            kwargs["ref_text"] = str(mlx_cfg["refText"])
-                    if instruct:
+                        if ref_text:
+                            kwargs["ref_text"] = ref_text
+                    elif instruct:
                         kwargs["instruct"] = instruct
                     gen = self._model.generate(**kwargs)
 
@@ -1354,6 +1412,14 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
     def health() -> JSONResponse:
         backend_name = engine.active_backend.name if engine.active_backend else "none"
         model_loaded = bool(engine.active_backend and engine.active_backend.loaded)
+        voice_locked = False
+        model_mode = backend_name
+        if isinstance(engine.active_backend, MlxQwenVoiceDesignBackend) and model_loaded:
+            if engine.active_backend._is_base_clone_model():
+                voice_locked = True
+                model_mode = "mlx_base_icl"
+            else:
+                model_mode = "mlx_voice_design"
         metal_active_mb, metal_peak_mb = _get_metal_memory_mb(
             mlx_active=(backend_name == "mlx" and model_loaded)
         )
@@ -1361,6 +1427,8 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
             {
                 "ok": model_loaded,
                 "backend": backend_name,
+                "modelMode": model_mode,
+                "voiceLocked": voice_locked,
                 "modelLoaded": model_loaded,
                 "availableBackends": engine.available_backend_names(),
                 "defaultVoiceId": engine.default_voice_id,

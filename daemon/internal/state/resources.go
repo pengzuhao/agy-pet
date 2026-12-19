@@ -1,0 +1,455 @@
+package state
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ProcessResource holds read-only CPU/RSS measurements for a single OS process.
+type ProcessResource struct {
+	PID    int     `json:"pid"`
+	Name   string  `json:"name"`
+	Role   string  `json:"role,omitempty"`
+	CPUPct float64 `json:"cpuPercent"`
+	RSSMB  float64 `json:"rssMb"`
+}
+
+// PetResourceSummary aggregates AGY-Pet's own running processes plus optional MLX Metal stats.
+type PetResourceSummary struct {
+	TotalRSSMB    float64           `json:"totalRssMb"`
+	TotalCPUPct   float64           `json:"totalCpuPercent"`
+	TTSStatus     string            `json:"ttsStatus,omitempty"`
+	TTSBackend    string            `json:"ttsBackend,omitempty"`
+	MetalActiveMB float64           `json:"metalActiveMb,omitempty"`
+	MetalPeakMB   float64           `json:"metalPeakMb,omitempty"`
+	Processes     []ProcessResource `json:"processes"`
+}
+
+// HostResourceSummary holds lightweight read-only macOS memory, swap, load, disk, and top-process stats.
+type HostResourceSummary struct {
+	TotalMemGB   float64           `json:"totalMemGb,omitempty"`
+	UsedMemGB    float64           `json:"usedMemGb,omitempty"`
+	MemPercent   float64           `json:"memPercent,omitempty"`
+	SwapUsedMB   int               `json:"swapUsedMb,omitempty"`
+	LoadAvg1m    float64           `json:"loadAvg1m,omitempty"`
+	DiskAvailGB  float64           `json:"diskAvailGb,omitempty"`
+	DiskUsedPct  int               `json:"diskUsedPercent,omitempty"`
+	TopMemProcs  []ProcessResource `json:"topMemProcs,omitempty"`
+	TopCPUProcs  []ProcessResource `json:"topCpuProcs,omitempty"`
+}
+
+// ResourceUsageSnapshot is returned by GET /api/system/resources and injected into CompanionBrain context.
+type ResourceUsageSnapshot struct {
+	CollectedAt time.Time           `json:"collectedAt"`
+	ReadOnly    bool                `json:"readOnly"`
+	Pet         PetResourceSummary  `json:"pet"`
+	Host        HostResourceSummary `json:"host"`
+}
+
+var (
+	resCacheMu   sync.Mutex
+	resCacheSnap ResourceUsageSnapshot
+	resCacheAt   time.Time
+)
+
+const resourceCacheTTL = 5 * time.Second
+
+// CollectReadOnlyResources gathers live read-only process and host metrics via standard macOS
+// read-only utilities (ps, sysctl, vm_stat, df) and optional local TTS /health, cached for 5s.
+func CollectReadOnlyResources(ctx context.Context, ttsBaseURL, ttsStatus string) ResourceUsageSnapshot {
+	resCacheMu.Lock()
+	if !resCacheAt.IsZero() && time.Since(resCacheAt) < resourceCacheTTL {
+		snap := resCacheSnap
+		resCacheMu.Unlock()
+		return snap
+	}
+	resCacheMu.Unlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	snap := ResourceUsageSnapshot{
+		CollectedAt: time.Now(),
+		ReadOnly:    true,
+		Pet: PetResourceSummary{
+			TTSStatus: ttsStatus,
+			Processes: []ProcessResource{},
+		},
+	}
+
+	if out, err := exec.CommandContext(probeCtx, "ps", "-axo", "pid=,pcpu=,rss=,ucomm=,args=").Output(); err == nil {
+		petProcs, topMem, topCPU := parsePSOutput(string(out))
+		snap.Pet.Processes = petProcs
+		for _, p := range petProcs {
+			snap.Pet.TotalRSSMB += p.RSSMB
+			snap.Pet.TotalCPUPct += p.CPUPct
+		}
+		snap.Pet.TotalRSSMB = round1(snap.Pet.TotalRSSMB)
+		snap.Pet.TotalCPUPct = round1(snap.Pet.TotalCPUPct)
+		snap.Host.TopMemProcs = topMem
+		snap.Host.TopCPUProcs = topCPU
+	}
+
+	if totalBytes := readSysctlUint64(probeCtx, "hw.memsize"); totalBytes > 0 {
+		snap.Host.TotalMemGB = round1(float64(totalBytes) / (1024 * 1024 * 1024))
+		if out, err := exec.CommandContext(probeCtx, "vm_stat").Output(); err == nil {
+			usedBytes := parseVMStatUsedBytes(string(out))
+			if usedBytes > 0 && usedBytes <= totalBytes {
+				snap.Host.UsedMemGB = round1(float64(usedBytes) / (1024 * 1024 * 1024))
+				snap.Host.MemPercent = round1(float64(usedBytes) * 100.0 / float64(totalBytes))
+			}
+		}
+	}
+
+	if out, err := exec.CommandContext(probeCtx, "sysctl", "-n", "vm.swapusage").Output(); err == nil {
+		snap.Host.SwapUsedMB = parseSwapUsedMB(string(out))
+	}
+	if out, err := exec.CommandContext(probeCtx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
+		snap.Host.LoadAvg1m = parseLoadAvg1m(string(out))
+	}
+	if out, err := exec.CommandContext(probeCtx, "df", "-k", "/").Output(); err == nil {
+		snap.Host.DiskAvailGB, snap.Host.DiskUsedPct = parseDFRoot(string(out))
+	}
+
+	if strings.TrimSpace(ttsBaseURL) != "" && ttsStatus != "sleeping" {
+		fetchTTSHealth(probeCtx, strings.TrimRight(ttsBaseURL, "/")+"/health", &snap.Pet)
+	}
+
+	resCacheMu.Lock()
+	resCacheSnap = snap
+	resCacheAt = time.Now()
+	resCacheMu.Unlock()
+	return snap
+}
+
+// FormatResourceSummary formats ResourceUsageSnapshot into a concise Chinese summary
+// suitable for injecting directly into CompanionBrain's real-time system status prompt.
+func FormatResourceSummary(s ResourceUsageSnapshot) string {
+	var parts []string
+
+	if len(s.Pet.Processes) > 0 {
+		var procBits []string
+		for _, p := range s.Pet.Processes {
+			label := p.Role
+			if label == "" {
+				label = p.Name
+			}
+			procBits = append(procBits, fmt.Sprintf("%s %.0fMB/CPU %.1f%%", label, p.RSSMB, p.CPUPct))
+		}
+		ttsBit := ""
+		if s.Pet.TTSStatus != "" {
+			if s.Pet.MetalActiveMB > 0 {
+				ttsBit = fmt.Sprintf("，TTS %s(%s，Metal 显存 %.0fMB)", s.Pet.TTSStatus, s.Pet.TTSBackend, s.Pet.MetalActiveMB)
+			} else {
+				ttsBit = fmt.Sprintf("，TTS 状态:%s", s.Pet.TTSStatus)
+			}
+		}
+		parts = append(parts, fmt.Sprintf("本宠物自身占用：共 %.0fMB 内存、CPU %.1f%%（%s%s）",
+			s.Pet.TotalRSSMB, s.Pet.TotalCPUPct, strings.Join(procBits, " + "), ttsBit))
+	} else if s.Pet.TTSStatus != "" {
+		parts = append(parts, fmt.Sprintf("本宠物 TTS 状态：%s", s.Pet.TTSStatus))
+	}
+
+	var hostBits []string
+	if s.Host.TotalMemGB > 0 && s.Host.UsedMemGB > 0 {
+		hostBits = append(hostBits, fmt.Sprintf("内存 %.1f/%.0fGB(%.0f%%)", s.Host.UsedMemGB, s.Host.TotalMemGB, s.Host.MemPercent))
+	}
+	if s.Host.SwapUsedMB > 0 {
+		hostBits = append(hostBits, fmt.Sprintf("Swap %dMB", s.Host.SwapUsedMB))
+	}
+	if s.Host.LoadAvg1m > 0 {
+		hostBits = append(hostBits, fmt.Sprintf("1分钟负载 %.2f", s.Host.LoadAvg1m))
+	}
+	if s.Host.DiskAvailGB > 0 {
+		hostBits = append(hostBits, fmt.Sprintf("系统盘剩余 %.0fGB(已用%d%%)", s.Host.DiskAvailGB, s.Host.DiskUsedPct))
+	}
+	if len(hostBits) > 0 {
+		parts = append(parts, "本机实时资源："+strings.Join(hostBits, "，"))
+	}
+
+	if len(s.Host.TopMemProcs) > 0 {
+		var topBits []string
+		for _, p := range s.Host.TopMemProcs {
+			if p.RSSMB >= 1024 {
+				topBits = append(topBits, fmt.Sprintf("%s(%.1fGB)", p.Name, p.RSSMB/1024.0))
+			} else {
+				topBits = append(topBits, fmt.Sprintf("%s(%.0fMB)", p.Name, p.RSSMB))
+			}
+		}
+		parts = append(parts, "内存占用前3："+strings.Join(topBits, "、"))
+	}
+
+	return strings.Join(parts, "；")
+}
+
+func parsePSOutput(raw string) (petProcs []ProcessResource, topMem []ProcessResource, topCPU []ProcessResource) {
+	allByNameMem := make(map[string]ProcessResource)
+	allByNameCPU := make(map[string]ProcessResource)
+
+	scanner := bufio.NewScanner(strings.NewReader(raw))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+		pid, err := strconv.Atoi(fields[0])
+		if err != nil {
+			continue
+		}
+		cpuPct, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil {
+			continue
+		}
+		rssKB, err := strconv.ParseFloat(fields[2], 64)
+		if err != nil {
+			continue
+		}
+		comm := filepath.Base(fields[3])
+		args := strings.Join(fields[4:], " ")
+		rssMB := round1(rssKB / 1024.0)
+
+		if role := classifyPetProcess(comm, args); role != "" {
+			petProcs = append(petProcs, ProcessResource{
+				PID:    pid,
+				Name:   comm,
+				Role:   role,
+				CPUPct: round1(cpuPct),
+				RSSMB:  rssMB,
+			})
+		}
+
+		// Aggregate host top processes by clean executable name for readability.
+		displayName := friendlyProcName(comm, args)
+		aggM := allByNameMem[displayName]
+		aggM.Name = displayName
+		aggM.RSSMB = round1(aggM.RSSMB + rssMB)
+		aggM.CPUPct = round1(aggM.CPUPct + cpuPct)
+		if aggM.PID == 0 {
+			aggM.PID = pid
+		}
+		allByNameMem[displayName] = aggM
+		allByNameCPU[displayName] = aggM
+	}
+
+	sort.Slice(petProcs, func(i, j int) bool { return petProcs[i].RSSMB > petProcs[j].RSSMB })
+
+	memList := make([]ProcessResource, 0, len(allByNameMem))
+	for _, p := range allByNameMem {
+		if p.RSSMB > 0 {
+			memList = append(memList, p)
+		}
+	}
+	sort.Slice(memList, func(i, j int) bool { return memList[i].RSSMB > memList[j].RSSMB })
+	if len(memList) > 3 {
+		memList = memList[:3]
+	}
+
+	cpuList := make([]ProcessResource, 0, len(allByNameCPU))
+	for _, p := range allByNameCPU {
+		if p.CPUPct >= 0.5 {
+			cpuList = append(cpuList, p)
+		}
+	}
+	sort.Slice(cpuList, func(i, j int) bool { return cpuList[i].CPUPct > cpuList[j].CPUPct })
+	if len(cpuList) > 3 {
+		cpuList = cpuList[:3]
+	}
+
+	return petProcs, memList, cpuList
+}
+
+func classifyPetProcess(comm, args string) string {
+	lowerComm := strings.ToLower(comm)
+	lowerArgs := strings.ToLower(args)
+	switch {
+	case lowerComm == "agypetapp" || strings.Contains(lowerArgs, "agypet.app/contents/macos/agypetapp"):
+		return "AgyPetApp(桌面端)"
+	case lowerComm == "agy-petd" || strings.Contains(lowerArgs, "/agy-petd"):
+		return "agy-petd(守护进程)"
+	case strings.Contains(lowerArgs, "voice-engine/server.py"):
+		return "voice-engine(语音引擎)"
+	default:
+		return ""
+	}
+}
+
+func friendlyProcName(comm, args string) string {
+	if strings.Contains(args, "voice-engine/server.py") {
+		return "AGY-Pet voice-engine"
+	}
+	if strings.Contains(args, "AgyPet.app") {
+		return "AgyPetApp"
+	}
+	if strings.Contains(args, "Google Chrome") {
+		return "Google Chrome"
+	}
+	if strings.Contains(args, "Antigravity.app") || strings.Contains(args, "/.gemini/bin/agy") {
+		return "Antigravity"
+	}
+	// Extract macOS .app bundle name from full command line when available (e.g. /Applications/Feishu.app/... -> Feishu).
+	if idx := strings.Index(args, ".app/"); idx > 0 {
+		prefix := args[:idx]
+		if slash := strings.LastIndex(prefix, "/"); slash >= 0 {
+			if appName := strings.TrimSpace(prefix[slash+1:]); appName != "" {
+				return appName
+			}
+		}
+	}
+	if args != "" {
+		first := strings.Fields(args)[0]
+		if base := filepath.Base(first); base != "" && base != "." && base != "/" {
+			return base
+		}
+	}
+	return comm
+}
+
+func readSysctlUint64(ctx context.Context, key string) uint64 {
+	out, err := exec.CommandContext(ctx, "sysctl", "-n", key).Output()
+	if err != nil {
+		return 0
+	}
+	v, _ := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64)
+	return v
+}
+
+func parseVMStatUsedBytes(raw string) uint64 {
+	pageSize := uint64(16384)
+	var active, wired, compressed uint64
+	scanner := bufio.NewScanner(strings.NewReader(raw))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.Contains(line, "page size of") {
+			for _, f := range strings.Fields(line) {
+				if n, err := strconv.ParseUint(f, 10, 64); err == nil && n >= 4096 {
+					pageSize = n
+					break
+				}
+			}
+			continue
+		}
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		n, err := strconv.ParseUint(strings.TrimRight(strings.TrimSpace(v), "."), 10, 64)
+		if err != nil {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "Pages active":
+			active = n
+		case "Pages wired down":
+			wired = n
+		case "Pages occupied by compressor":
+			compressed = n
+		}
+	}
+	return (active + wired + compressed) * pageSize
+}
+
+func parseSwapUsedMB(raw string) int {
+	// Example: total = 2048.00M  used = 512.50M  free = 1535.50M  (encrypted)
+	idx := strings.Index(raw, "used =")
+	if idx < 0 {
+		return 0
+	}
+	rest := strings.TrimSpace(raw[idx+len("used ="):])
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return 0
+	}
+	tok := fields[0]
+	mult := 1.0
+	if strings.HasSuffix(tok, "G") {
+		mult = 1024.0
+		tok = strings.TrimSuffix(tok, "G")
+	} else if strings.HasSuffix(tok, "M") {
+		tok = strings.TrimSuffix(tok, "M")
+	} else if strings.HasSuffix(tok, "K") {
+		mult = 1.0 / 1024.0
+		tok = strings.TrimSuffix(tok, "K")
+	}
+	v, err := strconv.ParseFloat(tok, 64)
+	if err != nil {
+		return 0
+	}
+	return int(math.Round(v * mult))
+}
+
+func parseLoadAvg1m(raw string) float64 {
+	// Example: { 2.41 2.15 2.04 }
+	cleaned := strings.Trim(strings.TrimSpace(raw), "{}")
+	fields := strings.Fields(cleaned)
+	if len(fields) == 0 {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(fields[0], 64)
+	return round2(v)
+}
+
+func parseDFRoot(raw string) (availGB float64, usedPct int) {
+	lines := strings.Split(strings.TrimSpace(raw), "\n")
+	if len(lines) < 2 {
+		return 0, 0
+	}
+	fields := strings.Fields(lines[len(lines)-1])
+	if len(fields) < 5 {
+		return 0, 0
+	}
+	availKB, _ := strconv.ParseFloat(fields[3], 64)
+	pctStr := strings.TrimSuffix(fields[4], "%")
+	pct, _ := strconv.Atoi(pctStr)
+	return round1(availKB / (1024 * 1024)), pct
+}
+
+func fetchTTSHealth(ctx context.Context, url string, pet *PetResourceSummary) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return
+	}
+	client := &http.Client{Timeout: 600 * time.Millisecond}
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	var payload struct {
+		Backend       string  `json:"backend"`
+		MetalActiveMB float64 `json:"metalActiveMb"`
+		MetalPeakMB   float64 `json:"metalPeakMb"`
+	}
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	if json.Unmarshal(buf.Bytes(), &payload) == nil {
+		pet.TTSBackend = payload.Backend
+		pet.MetalActiveMB = round1(payload.MetalActiveMB)
+		pet.MetalPeakMB = round1(payload.MetalPeakMB)
+	}
+}
+
+func round1(v float64) float64 { return math.Round(v*10) / 10 }
+func round2(v float64) float64 { return math.Round(v*100) / 100 }

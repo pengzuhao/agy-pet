@@ -326,10 +326,10 @@ final class VoiceRecognizer {
         tapBridge.endCurrentAudio()
         recognitionRequest?.endAudio()
 
-        // When endpointing has already observed >= 0.9s of clean silence and partial text is non-empty,
-        // SFSpeechRecognizer has already decoded the speech frames — cap post-endAudio wait to 0.25s!
-        let configuredWait = min(3.0, max(0.25, finalizeTimeoutSec))
-        let baseWait = (fastAfterSilence && !latestTranscript.isEmpty) ? min(0.25, configuredWait) : configuredWait
+        // When endpointing has already observed clean silence and partial text is non-empty,
+        // keep a 0.38s post-endAudio grace window so the final Chinese syllable is never clipped.
+        let configuredWait = min(3.0, max(0.35, finalizeTimeoutSec))
+        let baseWait = (fastAfterSilence && !latestTranscript.isEmpty) ? min(0.38, configuredWait) : configuredWait
         let waitSec = didRetryOnlineInSession ? max(baseWait, 1.5) : baseWait
         let waitNs = UInt64(waitSec * 1_000_000_000)
 

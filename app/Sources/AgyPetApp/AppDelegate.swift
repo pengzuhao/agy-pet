@@ -1574,22 +1574,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // 4. Very short unfinished 1-2 char fragment ("我", "这个", "今天") -> wait for rest of thought
-        if core.count <= 2 {
+        // 4. Very short unfinished 1-3 char fragment ("我", "处理", "这个", "有问题") -> wait for rest of thought
+        if core.count <= 3 {
             return .holdingForContinuation
         }
 
-        // 5. Explicit terminal punctuation or Chinese sentence-final particles / question endings -> FAST commit!
-        if let lastChar = trimmed.last, "？?。！!".contains(lastChar) && core.count >= 3 {
+        // 5. Explicit question punctuation or genuinely closed question endings -> crisp commit
+        // NOTE: Do NOT include loose clause-pause particles ("吧/啊/呀/呢/哦/啦") here because Mandarin
+        // speakers routinely pause briefly after "帮我处理这个问题吧…" or "有问题啊…" before continuing!
+        if let lastChar = trimmed.last, "？?".contains(lastChar) && core.count >= 4 {
             return .completeFast
         }
         let completeFastSuffixes = [
             "对不对", "好不好", "行不行", "是不是", "能不能", "可不可以", "有没有", "要不要",
             "怎么样", "怎么回事", "为什么", "干什么", "是什么", "叫什么", "吃什么", "做什么",
-            "几点了", "多少钱", "在哪里", "在哪儿", "是谁", "了没", "没有", "完了", "好了",
-            "吗", "呢", "吧", "呀", "啊", "啦", "哦", "嘛", "喽", "咯", "呗", "呐", "哇"
+            "几点了", "多少钱", "在哪里", "在哪儿", "是谁", "可以吗", "行吗", "对吗", "好吗"
         ]
-        if core.count >= 4 {
+        if core.count >= 5 {
             for suf in completeFastSuffixes {
                 if core.hasSuffix(suf) {
                     return .completeFast
@@ -1605,8 +1606,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let sinceTextChange = now.timeIntervalSince(chatLastTranscriptChangeAt)
         let sinceSpeechAudio = now.timeIntervalSince(chatLastSpeechAudioAt)
 
-        // Respect user's sensitivity preference (`sttSilenceTimeoutSec` default 2.8s -> scale 1.0)
-        let userScale = min(2.0, max(0.55, config.sttSilenceTimeoutSec / 2.8))
+        // Respect user's configured `sttSilenceTimeoutSec` (default 2.8s -> scale 1.0) without premature 0.88s cutoffs.
+        let userScale = min(2.2, max(0.65, config.sttSilenceTimeoutSec / 2.8))
         let completeness = Self.classifyTurnCompleteness(chatLastTranscriptText)
 
         let requiredTextQuiet: TimeInterval
@@ -1615,18 +1616,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         switch completeness {
         case .completeFast:
-            requiredTextQuiet = 0.88 * userScale
-            requiredAudioQuiet = 0.78 * userScale
-            maxSafetyCap = 1.65 * userScale
+            requiredTextQuiet = 1.65 * userScale
+            requiredAudioQuiet = 1.35 * userScale
+            maxSafetyCap = 2.65 * userScale
         case .completeNormal:
-            requiredTextQuiet = 1.42 * userScale
-            requiredAudioQuiet = 1.15 * userScale
-            maxSafetyCap = 2.45 * userScale
+            requiredTextQuiet = 2.45 * userScale
+            requiredAudioQuiet = 2.00 * userScale
+            maxSafetyCap = 3.60 * userScale
+            if sinceTextChange >= 1.35 && !chatShowingHoldHint {
+                chatShowingHoldHint = true
+                bubbleController.updateListeningTranscript("\(chatLastTranscriptText)  💭停顿中，说完自动发送…")
+            }
         case .holdingForContinuation:
-            // User paused mid-sentence ("我想问一下那个…", "如果…") — give generous ~4.5s thinking room!
-            requiredTextQuiet = max(4.2, 4.5 * userScale)
-            requiredAudioQuiet = max(3.4, 3.6 * userScale)
-            maxSafetyCap = max(5.6, 5.8 * userScale)
+            // User paused mid-sentence ("处理…", "我想问一下那个…", "如果…") — give generous ~4.8s thinking room!
+            requiredTextQuiet = max(4.5, 4.8 * userScale)
+            requiredAudioQuiet = max(3.6, 3.8 * userScale)
+            maxSafetyCap = max(6.0, 6.2 * userScale)
             if sinceTextChange >= 1.1 && !chatShowingHoldHint {
                 chatShowingHoldHint = true
                 bubbleController.updateListeningTranscript("\(chatLastTranscriptText)  💭等你继续说…")
@@ -1635,8 +1640,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Hard text-quiet safety fallback guarantees continuous room/fan noise never blocks endpoint commit indefinitely.
         return (sinceTextChange >= requiredTextQuiet && sinceSpeechAudio >= requiredAudioQuiet)
-            || (sinceTextChange >= maxSafetyCap && sinceSpeechAudio >= 0.85)
-            || (sinceTextChange >= maxSafetyCap + 1.5)
+            || (sinceTextChange >= maxSafetyCap && sinceSpeechAudio >= 1.1)
+            || (sinceTextChange >= maxSafetyCap + 1.6)
     }
 
     private func tickChatModeSilence() {

@@ -79,25 +79,28 @@ func TestLSCreateConversationAndCSRFRedaction(t *testing.T) {
 	}
 }
 
-func TestDispatchFallsBackToCLIWhenLSUnavailable(t *testing.T) {
+func TestDispatchRequiresLSAndNeverFallsBackToCLI(t *testing.T) {
 	d := NewDispatcher("agy", nil)
 	// Explicitly clear any inherited env.
 	d.mu.Lock()
 	d.lsCtx = LSContext{}
 	d.mu.Unlock()
 
-	var cliCalledWith string
+	cliCalled := false
 	d.SetCLIRunner(func(ctx context.Context, prompt string) (string, error) {
-		cliCalledWith = prompt
+		cliCalled = true
 		return "conv-cli-7", nil
 	})
 
 	route, convID, err := d.Dispatch(context.Background(), "跑一下单测", "app_sidebar")
-	if err != nil {
-		t.Fatalf("CLI fallback failed: %v", err)
+	if err == nil {
+		t.Fatalf("expected ErrLSNotConnected when LS unavailable, got route=%q convID=%q", route, convID)
 	}
-	if route != "dispatch_cli" || convID != "conv-cli-7" || cliCalledWith != "跑一下单测" {
-		t.Fatalf("unexpected fallback result: route=%q convID=%q prompt=%q", route, convID, cliCalledWith)
+	if cliCalled {
+		t.Fatal("Dispatch must never fall back to CLI")
+	}
+	if route != "dispatch_app" || convID != "" {
+		t.Fatalf("unexpected result: route=%q convID=%q err=%v", route, convID, err)
 	}
 }
 
@@ -411,16 +414,18 @@ func TestStaleLSMarksUnhealthyAndRecoversOnUpdate(t *testing.T) {
 
 	d := NewDispatcher("agy", client)
 	d.UpdateLSContext("127.0.0.1:42100", "stale-tok", "proj-1")
+	cliCalled := false
 	d.SetCLIRunner(func(ctx context.Context, prompt string) (string, error) {
+		cliCalled = true
 		return "cli-fallback-1", nil
 	})
 
 	route, convID, err := d.Dispatch(context.Background(), "检查一下日志", "app_sidebar")
-	if err != nil {
-		t.Fatalf("expected fallback to CLI, got err=%v", err)
+	if err == nil {
+		t.Fatalf("expected error on 401 stale token (no CLI fallback), got route=%q convID=%q", route, convID)
 	}
-	if route != "dispatch_cli" || convID != "cli-fallback-1" {
-		t.Fatalf("expected CLI fallback, got route=%q convID=%q", route, convID)
+	if cliCalled {
+		t.Fatal("Dispatch must never fall back to CLI on stale LS token")
 	}
 	if d.LSConnected() {
 		t.Fatal("expected LSConnected() == false after 401 stale token")
