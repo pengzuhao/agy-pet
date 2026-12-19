@@ -19,6 +19,7 @@ voice-engine/models/
 # Runtime state & logs (never commit tokens or local runtime state)
 .runtime/
 .worktrees/
+.archify/
 *.log
 *.pid
 auth.token
