@@ -1,0 +1,1653 @@
+#!/usr/bin/env python3
+"""Local on-demand moe emotional TTS server for AGY-Pet.
+
+Implements the HTTP contract:
+  - GET  /health             -> backend status, RSS, and Metal active/peak memory (MB)
+  - GET  /voices             -> 6-voice catalog, voiceAliases, 7 emotions, semantic cues
+  - POST /cancel             -> immediate barge-in cancellation (<600ms lock release)
+  - POST /synthesize         -> complete mono 16-bit PCM WAV (internally streaming + cancellable)
+  - POST /synthesize/stream  -> chunked streaming audio for low-TTFB playback
+  - POST /shutdown           -> graceful memory release & process exit
+
+Streaming wire format (`POST /synthesize/stream`):
+  - Default (`streamFormat="wav"` or `?format=wav`):
+      `Content-Type: audio/wav`, `Transfer-Encoding: chunked`.
+      First chunk starts with a standard 44-byte RIFF/WAVE PCM16 mono header whose
+      RIFF size and data subchunk size are set to `0xFFFFFFFF` (standard streaming WAV
+      convention for unknown length), immediately followed by raw `pcm_s16le` audio
+      samples at `X-TTS-Sample-Rate` Hz (24000 Hz, 1 channel, 16-bit signed little-endian).
+      Each subsequent HTTP chunk carries raw `pcm_s16le` frames (~0.5s intervals).
+  - Raw PCM (`streamFormat="pcm"` or `?format=pcm`):
+      `Content-Type: audio/pcm;rate=24000;channels=1;encoding=signed-integer;bits=16`,
+      `Transfer-Encoding: chunked`.
+      Every HTTP chunk carries raw `pcm_s16le` frames with no WAV header.
+
+Pluggable TTS backends (auto-selected in priority order):
+  1. mlx     (Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit on Apple Silicon MLX, streaming)
+  2. kokoro  (sherpa-onnx Kokoro v1.1 multilingual ZH/EN neural TTS, clean natural output)
+  3. sherpa  (optional sherpa-onnx Chinese VITS fallback)
+  4. say     (zero-download macOS native Chinese voice fallback, clean natural output)
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import gc
+import io
+import json
+import logging
+import math
+import os
+import re
+import resource
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import wave
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import soundfile as sf
+import uvicorn
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_VOICES_FILE = BASE_DIR / "voices.json"
+DEFAULT_MODELS_DIR = BASE_DIR / "models"
+OUTPUT_SAMPLE_RATE = 24000
+
+# Converged sampling parameters for Qwen3-TTS VoiceDesign voiceprint stability
+MLX_STREAMING_INTERVAL_SEC = 0.5
+MLX_TEMPERATURE = 0.65
+MLX_TOP_P = 0.85
+MLX_TOP_K = 30
+MLX_REPETITION_PENALTY = 1.12
+MLX_MAX_TOKENS = 2048
+
+DEFAULT_VOICE_ALIASES: dict[str, str] = {
+    "healing_loli": "mochi_moe",
+}
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [voice-engine] %(levelname)s %(message)s",
+)
+logger = logging.getLogger("agy-pet.voice-engine")
+
+
+# ---------------------------------------------------------------------------
+# Text normalization & audio DSP post-processing
+# ---------------------------------------------------------------------------
+
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:https?://|www\.)[^)]+\)")
+_URL_RE = re.compile(r"(?:https?://|www\.)[^\s)\]>]+", flags=re.IGNORECASE)
+# Compress deep Unix/Windows paths (3+ segments) to just the trailing filename (ASCII path chars only)
+_UNIX_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])(?:/|~/)?(?:[A-Za-z0-9._-]+/){2,}([A-Za-z0-9._-]+)")
+_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:\\(?:[A-Za-z0-9 ._-]+\\){2,}([A-Za-z0-9 ._-]+)")
+_MARKDOWN_NOISE_RE = re.compile(r"[`*_#\[\]<>]+")
+_SLASH_ACRONYM_RE = re.compile(r"(?<![A-Za-z])([A-Za-z]{2,12})/([A-Za-z]{2,12})(?![A-Za-z])")
+_CJK_TO_LATIN_RE = re.compile(r"([\u4e00-\u9fff])([A-Za-z])")
+_LATIN_TO_CJK_RE = re.compile(r"([A-Za-z])([\u4e00-\u9fff])")
+_MULTI_SPACE_RE = re.compile(r"\s+")
+_TILDE_RE = re.compile(r"[~～]+")
+_MULTI_COMMA_RE = re.compile(r"[，,]{2,}")
+# Remove emoji ranges that TTS frontends may skip poorly or pronounce awkwardly
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001f300-\U0001faff"
+    "\U00002600-\U000027bf"
+    "\U0001f1e0-\U0001f1ff"
+    "]+",
+    flags=re.UNICODE,
+)
+
+
+def sanitize_tts_text(text: str) -> str:
+    """Clean chat/bubble text for natural ZH+EN mixed neural TTS pronunciation."""
+    cleaned = text.strip()
+    cleaned = _FENCED_CODE_RE.sub(" ", cleaned)
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _URL_RE.sub(" ", cleaned)
+    cleaned = _UNIX_PATH_RE.sub(r" \1 ", cleaned)
+    cleaned = _WIN_PATH_RE.sub(r" \1 ", cleaned)
+    cleaned = _EMOJI_RE.sub("", cleaned)
+    cleaned = _MARKDOWN_NOISE_RE.sub(" ", cleaned)
+    cleaned = _SLASH_ACRONYM_RE.sub(r"\1 \2", cleaned)
+    # Turn trailing/inline '~' into soft natural pause punctuation instead of '波浪号'
+    cleaned = _TILDE_RE.sub("，", cleaned)
+    # Add clean word boundaries between Chinese characters and English technical terms
+    # so language="auto" pronounces git / PR / API / CPU / Bug / Cursor / daemon naturally.
+    cleaned = _CJK_TO_LATIN_RE.sub(r"\1 \2", cleaned)
+    cleaned = _LATIN_TO_CJK_RE.sub(r"\1 \2", cleaned)
+    cleaned = _MULTI_COMMA_RE.sub("，", cleaned)
+    cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
+    cleaned = cleaned.strip("，, ")
+    return cleaned
+
+
+def get_rss_mb() -> float:
+    """Return process peak resident memory in MB (macOS ru_maxrss is in bytes)."""
+    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        return round(usage / (1024 * 1024), 1)
+    return round(usage / 1024, 1)
+
+
+def _clear_mlx_cache() -> None:
+    """Safely release MLX Metal buffer cache across MLX versions."""
+    if "mlx.core" not in sys.modules:
+        return
+    try:
+        import mlx.core as mx
+
+        if hasattr(mx, "clear_cache"):
+            mx.clear_cache()
+        elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
+            mx.metal.clear_cache()
+    except Exception:
+        pass
+
+
+def _get_metal_memory_mb(mlx_active: bool) -> tuple[float, float]:
+    """Return (metalActiveMb, metalPeakMb) when MLX is loaded, else (0.0, 0.0)."""
+    if not mlx_active and "mlx.core" not in sys.modules:
+        return 0.0, 0.0
+    try:
+        import mlx.core as mx
+
+        active_fn = getattr(mx, "get_active_memory", None)
+        peak_fn = getattr(mx, "get_peak_memory", None)
+        if active_fn is None and hasattr(mx, "metal"):
+            active_fn = getattr(mx.metal, "get_active_memory", None)
+        if peak_fn is None and hasattr(mx, "metal"):
+            peak_fn = getattr(mx.metal, "get_peak_memory", None)
+        active_mb = round(float(active_fn()) / (1024 * 1024), 1) if active_fn else 0.0
+        peak_mb = round(float(peak_fn()) / (1024 * 1024), 1) if peak_fn else 0.0
+        return active_mb, peak_mb
+    except Exception:
+        return 0.0, 0.0
+
+
+def _float_to_pcm16_bytes(samples: np.ndarray) -> bytes:
+    """Convert mono float32 [-1, 1] numpy array to raw 16-bit little-endian PCM bytes."""
+    mono = np.asarray(samples, dtype=np.float32)
+    if mono.ndim > 1:
+        mono = mono.mean(axis=-1)
+    mono = np.nan_to_num(mono, nan=0.0, posinf=0.0, neginf=0.0)
+    mono = np.clip(mono, -1.0, 1.0)
+    return (mono * 32767.0).astype("<i2").tobytes()
+
+
+def _encode_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
+    """Encode mono float32 [-1, 1] numpy array as a complete 16-bit PCM WAV."""
+    pcm_bytes = _float_to_pcm16_bytes(samples)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _build_streaming_wav_header(
+    sample_rate: int,
+    channels: int = 1,
+    bits_per_sample: int = 16,
+) -> bytes:
+    """Build a 44-byte RIFF/WAVE header with unknown/streaming sizes (0xFFFFFFFF)."""
+    byte_rate = sample_rate * channels * (bits_per_sample // 8)
+    block_align = channels * (bits_per_sample // 8)
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        0xFFFFFFFF,
+        b"WAVE",
+        b"fmt ",
+        16,  # PCM format chunk size
+        1,  # AudioFormat = 1 (PCM)
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b"data",
+        0xFFFFFFFF,
+    )
+
+
+def _soft_limit_chunk(
+    samples: np.ndarray,
+    sample_rate: int,
+    gain_db: float = 0.0,
+    apply_fade_in: bool = False,
+) -> np.ndarray:
+    """Lightweight per-chunk conditioning for low-latency streaming output."""
+    x = np.asarray(samples, dtype=np.float32)
+    if x.ndim > 1:
+        x = x.mean(axis=-1)
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    if x.size == 0:
+        return x
+
+    if abs(gain_db) > 0.05:
+        x = x * float(10.0 ** (gain_db / 20.0))
+
+    knee = 0.85
+    headroom = 0.10
+    over = np.abs(x) > knee
+    if np.any(over):
+        mag = np.abs(x[over])
+        limited = knee + headroom * np.tanh((mag - knee) / headroom)
+        x = x.copy()
+        x[over] = np.sign(x[over]) * limited
+
+    if apply_fade_in:
+        fade_in = min(int(sample_rate * 0.005), x.size // 4)
+        if fade_in > 1:
+            x = x.copy()
+            x[:fade_in] *= 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_in, dtype=np.float32)))
+
+    return np.clip(x, -1.0, 1.0).astype(np.float32)
+
+
+def _compress_long_pauses(
+    x: np.ndarray,
+    sample_rate: int,
+    max_pause_sec: float = 0.28,
+    keep_pause_sec: float = 0.16,
+) -> np.ndarray:
+    """Shorten unnaturally long silent gaps (e.g. >280ms) while preserving natural breath cadence."""
+    win = max(1, int(sample_rate * 0.02))
+    if x.size < win * 4:
+        return x
+    peak = float(np.max(np.abs(x)))
+    if peak <= 1e-4:
+        return x
+
+    thresh = max(peak * 0.008, 0.0025)
+    n_blocks = x.size // win
+    blocks = x[: n_blocks * win].reshape(n_blocks, win)
+    silent = np.max(np.abs(blocks), axis=1) < thresh
+
+    max_blocks = max(1, int(round(max_pause_sec / 0.02)))
+    keep_blocks = max(1, int(round(keep_pause_sec / 0.02)))
+    fade_len = min(int(sample_rate * 0.012), win)
+
+    out_chunks: list[np.ndarray] = []
+    idx = 0
+    while idx < n_blocks:
+        if not silent[idx]:
+            end = idx + 1
+            while end < n_blocks and not silent[end]:
+                end += 1
+            out_chunks.append(x[idx * win : end * win])
+            idx = end
+        else:
+            end = idx + 1
+            while end < n_blocks and silent[end]:
+                end += 1
+            run_len = end - idx
+            if run_len > max_blocks and idx > 0 and end < n_blocks:
+                half = keep_blocks // 2
+                left = x[idx * win : (idx + half) * win].copy()
+                right = x[(end - (keep_blocks - half)) * win : end * win].copy()
+                if fade_len > 1 and left.size >= fade_len and right.size >= fade_len:
+                    left[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+                    right[:fade_len] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
+                out_chunks.append(left)
+                out_chunks.append(right)
+            else:
+                out_chunks.append(x[idx * win : end * win])
+            idx = end
+
+    rem = x[n_blocks * win :]
+    if rem.size > 0:
+        out_chunks.append(rem)
+    return np.concatenate(out_chunks) if out_chunks else x
+
+
+def _polish_waveform(
+    samples: np.ndarray,
+    sample_rate: int,
+    gain_db: float = 0.0,
+) -> np.ndarray:
+    """Trim dead silence, apply anti-pop fades, and normalize loudness transparently."""
+    if samples.size == 0:
+        return np.zeros(int(sample_rate * 0.1), dtype=np.float32)
+
+    x = np.asarray(samples, dtype=np.float32)
+    if x.ndim > 1:
+        x = x.mean(axis=-1)
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+
+    # Trim excessive leading/trailing silence while keeping natural breath padding
+    peak = float(np.max(np.abs(x)))
+    if peak > 1e-4:
+        thresh = max(peak * 0.012, 0.004)
+        active = np.flatnonzero(np.abs(x) > thresh)
+        if active.size > 0:
+            pad_start = int(sample_rate * 0.025)
+            pad_end = int(sample_rate * 0.055)
+            start = max(0, int(active[0]) - pad_start)
+            end = min(x.size, int(active[-1]) + pad_end)
+            x = x[start:end].copy()
+
+    x = _compress_long_pauses(x, sample_rate)
+
+    # Target RMS normalization over active frames so pauses don't skew loudness
+    active_samples = x[np.abs(x) > 0.005]
+    rms_src = active_samples if active_samples.size >= int(sample_rate * 0.05) else x
+    rms = float(np.sqrt(np.mean(rms_src * rms_src)) + 1e-8)
+    target_rms = 0.145 * (10.0 ** (gain_db / 20.0))
+    scale = min(target_rms / rms, 0.88 / max(float(np.max(np.abs(x))), 1e-6))
+    x = x * scale
+
+    # Transparent soft-knee peak limiter ONLY above 0.82
+    knee = 0.82
+    headroom = 0.10
+    over = np.abs(x) > knee
+    if np.any(over):
+        mag = np.abs(x[over])
+        limited = knee + headroom * np.tanh((mag - knee) / headroom)
+        x[over] = np.sign(x[over]) * limited
+
+    # Cosine fade-in (8ms) and fade-out (18ms) to eliminate clicks/pops
+    fade_in = min(int(sample_rate * 0.008), x.size // 4)
+    fade_out = min(int(sample_rate * 0.018), x.size // 3)
+    if fade_in > 1:
+        ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_in, dtype=np.float32)))
+        x[:fade_in] *= ramp
+    if fade_out > 1:
+        ramp = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out, dtype=np.float32)))
+        x[-fade_out:] *= ramp
+
+    return x.astype(np.float32)
+
+
+def _make_peaking_biquad(fc: float, sr: int, gain_db: float, q: float = 1.4) -> tuple[np.ndarray, np.ndarray]:
+    """Audio EQ Cookbook peaking biquad filter coefficients (b, a)."""
+    A = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * math.pi * fc / float(sr)
+    alpha = math.sin(w0) / (2.0 * q)
+    cos_w0 = math.cos(w0)
+    b0 = 1.0 + alpha * A
+    b1 = -2.0 * cos_w0
+    b2 = 1.0 - alpha * A
+    a0 = 1.0 + alpha / A
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha / A
+    b = np.array([b0 / a0, b1 / a0, b2 / a0], dtype=np.float64)
+    a = np.array([1.0, a1 / a0, a2 / a0], dtype=np.float64)
+    return b, a
+
+
+def _make_highshelf_biquad(fc: float, sr: int, gain_db: float, slope: float = 0.9) -> tuple[np.ndarray, np.ndarray]:
+    """Audio EQ Cookbook high-shelf biquad filter coefficients (b, a)."""
+    A = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * math.pi * fc / float(sr)
+    cos_w0 = math.cos(w0)
+    sin_w0 = math.sin(w0)
+    alpha = (sin_w0 / 2.0) * math.sqrt(max(1e-4, (A + 1.0 / A) * (1.0 / slope - 1.0) + 2.0))
+    two_sqrtA_alpha = 2.0 * math.sqrt(A) * alpha
+    b0 = A * ((A + 1.0) + (A - 1.0) * cos_w0 + two_sqrtA_alpha)
+    b1 = -2.0 * A * ((A - 1.0) + (A + 1.0) * cos_w0)
+    b2 = A * ((A + 1.0) + (A - 1.0) * cos_w0 - two_sqrtA_alpha)
+    a0 = (A + 1.0) - (A - 1.0) * cos_w0 + two_sqrtA_alpha
+    a1 = 2.0 * ((A - 1.0) - (A + 1.0) * cos_w0)
+    a2 = (A + 1.0) - (A - 1.0) * cos_w0 - two_sqrtA_alpha
+    b = np.array([b0 / a0, b1 / a0, b2 / a0], dtype=np.float64)
+    a = np.array([1.0, a1 / a0, a2 / a0], dtype=np.float64)
+    return b, a
+
+
+def apply_voice_character_dsp(
+    samples: np.ndarray,
+    sample_rate: int,
+    voice_cfg: dict[str, Any],
+    dsp_state: dict[str, Any] | None = None,
+) -> np.ndarray:
+    """Applies optional character-defining vocal tract / nasal resonance shaping (e.g. Crayon Shin-chan憨憨腔)."""
+    preset = str(voice_cfg.get("characterDsp", "")).strip()
+    if not preset or samples.size == 0:
+        return samples
+
+    x = np.asarray(samples, dtype=np.float32)
+    if preset in ("shinchan_nasal", "female_hanpi_nasal"):
+        from scipy import signal as sp_signal
+
+        # Low, warm, goofy Crayon Shin-chan style cartoon stuffed-nose EQ:
+        # - Warm low-mid body (+2.8 dB @ 220 Hz) for plump chest/cheek thickness
+        # - Round muffled nasal resonance (+1.6 dB @ 540 Hz) instead of harsh 880 Hz honk
+        # - Attenuate piercing upper-mid sharpness (-2.0 dB @ 2500 Hz)
+        # - Soft high-shelf roll-off (-4.0 dB > 3600 Hz) to eliminate shrillness while keeping speech clear
+        if dsp_state is not None and "filters" in dsp_state:
+            filters = dsp_state["filters"]
+        else:
+            b1, a1 = _make_peaking_biquad(220.0, sample_rate, gain_db=2.8, q=0.85)
+            b2, a2 = _make_peaking_biquad(540.0, sample_rate, gain_db=1.6, q=1.25)
+            b3, a3 = _make_peaking_biquad(2500.0, sample_rate, gain_db=-2.0, q=1.1)
+            b4, a4 = _make_highshelf_biquad(3600.0, sample_rate, gain_db=-4.0)
+            filters = [
+                [b1, a1, sp_signal.lfilter_zi(b1, a1) * float(x[0])],
+                [b2, a2, sp_signal.lfilter_zi(b2, a2) * float(x[0])],
+                [b3, a3, sp_signal.lfilter_zi(b3, a3) * float(x[0])],
+                [b4, a4, sp_signal.lfilter_zi(b4, a4) * float(x[0])],
+            ]
+            if dsp_state is not None:
+                dsp_state["filters"] = filters
+
+        y = x.astype(np.float64)
+        for filt in filters:
+            y, filt[2] = sp_signal.lfilter(filt[0], filt[1], y, zi=filt[2])
+        return np.clip(y * 0.94, -1.0, 1.0).astype(np.float32)
+
+    return x
+
+
+def build_voice_design_instruct(
+    voice_cfg: dict[str, Any],
+    emotion_cfg: dict[str, Any],
+    speed: float = 1.0,
+) -> str:
+    """Build emotion-decoupled VoiceDesign prompt locking fixed voice base separately from delivery."""
+    voice_base = str(
+        voice_cfg.get("instruct")
+        or voice_cfg.get("mlxCosyvoice", {}).get("instruct")
+        or "18岁清甜软萌的二次元年轻少女声线，自然流畅可爱。"
+    ).strip().rstrip("。.")
+    delivery_lock = str(voice_cfg.get("characterDeliveryLock", "")).strip().rstrip("。.")
+    if delivery_lock:
+        return f"固定音色基底：{voice_base}。{delivery_lock}。"
+
+    emotion_style = str(
+        emotion_cfg.get("emotionStyle")
+        or emotion_cfg.get("cosyvoiceInstruct")
+        or "情绪平稳自然、神态轻松亲切。"
+    ).strip().rstrip("。.")
+
+    parts = [
+        f"固定音色基底：{voice_base}。",
+        "请严格保持以上声线的年龄感、音域与音质不变，不要因情绪变化而拉尖或改变本色。",
+        f"当前情绪演绎：{emotion_style}。",
+    ]
+    if speed >= 1.18:
+        parts.append("语速略微加快，节奏更紧凑。")
+    elif speed <= 0.84:
+        parts.append("语速略微放缓，吐字更舒缓。")
+    return "".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Pluggable TTS Backends
+# ---------------------------------------------------------------------------
+
+
+class SynthesisCancelledError(Exception):
+    """Raised when an in-flight or queued TTS request is superseded by barge-in/cancel."""
+
+
+CancelCheck = Callable[[], bool]
+
+
+class BaseTTSBackend(ABC):
+    name: str = "base"
+
+    def __init__(self, models_dir: Path, num_threads: int = 4) -> None:
+        self.models_dir = models_dir
+        self.num_threads = num_threads
+        self.loaded = False
+
+    @abstractmethod
+    def is_available(self) -> bool:
+        """Return True if dependencies & model weights are present locally."""
+
+    @abstractmethod
+    def load(self) -> None:
+        """Load model weights into memory."""
+
+    def unload(self) -> None:
+        """Release model weights and reclaim memory."""
+        self.loaded = False
+
+    @abstractmethod
+    def synthesize(
+        self,
+        text: str,
+        voice_cfg: dict[str, Any],
+        emotion_cfg: dict[str, Any],
+        speed: float,
+        is_cancelled: CancelCheck | None = None,
+    ) -> tuple[np.ndarray, int]:
+        """Synthesize text into polished mono float32 samples + sample rate."""
+
+    def synthesize_stream(
+        self,
+        text: str,
+        voice_cfg: dict[str, Any],
+        emotion_cfg: dict[str, Any],
+        speed: float,
+        is_cancelled: CancelCheck | None = None,
+    ) -> Iterator[tuple[np.ndarray, int]]:
+        """Yield mono float32 audio chunks + sample rate. Non-streaming backends yield in slices."""
+        samples, sr = self.synthesize(
+            text=text,
+            voice_cfg=voice_cfg,
+            emotion_cfg=emotion_cfg,
+            speed=speed,
+            is_cancelled=is_cancelled,
+        )
+        chunk_len = max(1, int(sr * 0.5))
+        for start in range(0, samples.size, chunk_len):
+            if is_cancelled and is_cancelled():
+                raise SynthesisCancelledError("cancelled during stream emission")
+            yield samples[start : start + chunk_len], sr
+
+
+class KokoroSherpaBackend(BaseTTSBackend):
+    """Clean local CPU fallback via sherpa-onnx Kokoro v1.1 (no metallic pitch-shifting)."""
+
+    name = "kokoro"
+
+    def __init__(self, models_dir: Path, num_threads: int = 4) -> None:
+        super().__init__(models_dir, num_threads=num_threads)
+        self._tts: Any = None
+        self._model_dir: Path | None = None
+        self._lock = threading.Lock()
+
+    def _find_model_dir(self) -> Path | None:
+        candidates = [
+            self.models_dir / "kokoro-multi-lang-v1_1",
+            self.models_dir / "kokoro-int8-multi-lang-v1_1",
+        ]
+        if self.models_dir.exists():
+            for child in sorted(self.models_dir.iterdir()):
+                if child.is_dir() and "kokoro" in child.name.lower() and child not in candidates:
+                    candidates.append(child)
+
+        for cand in candidates:
+            if not cand.is_dir():
+                continue
+            has_model = (cand / "model.onnx").is_file() or (cand / "model.int8.onnx").is_file()
+            has_voices = (cand / "voices.bin").is_file()
+            has_tokens = (cand / "tokens.txt").is_file()
+            if has_model and has_voices and has_tokens:
+                return cand
+        return None
+
+    def is_available(self) -> bool:
+        try:
+            import sherpa_onnx  # noqa: F401
+        except Exception:
+            return False
+        return self._find_model_dir() is not None
+
+    def load(self) -> None:
+        import sherpa_onnx
+
+        model_dir = self._find_model_dir()
+        if model_dir is None:
+            raise RuntimeError(
+                f"Kokoro v1.1 model not found under {self.models_dir}. "
+                "Run voice-engine/setup.sh --download-model to install it."
+            )
+
+        model_file = (
+            model_dir / "model.onnx"
+            if (model_dir / "model.onnx").is_file()
+            else model_dir / "model.int8.onnx"
+        )
+        lexicons = [
+            str(p)
+            for p in (model_dir / "lexicon-us-en.txt", model_dir / "lexicon-zh.txt")
+            if p.is_file()
+        ]
+        data_dir = model_dir / "espeak-ng-data"
+        dict_dir = model_dir / "dict"
+        fst_files = [
+            str(model_dir / fname)
+            for fname in ("phone-zh.fst", "date-zh.fst", "number-zh.fst")
+            if (model_dir / fname).is_file()
+        ]
+
+        major_ver = 0
+        try:
+            major_ver = int(str(getattr(sherpa_onnx, "__version__", "0")).split(".")[0])
+        except ValueError:
+            major_ver = 0
+
+        kokoro_kwargs: dict[str, Any] = {
+            "model": str(model_file),
+            "voices": str(model_dir / "voices.bin"),
+            "tokens": str(model_dir / "tokens.txt"),
+            "lexicon": ",".join(lexicons),
+            "length_scale": 1.0,
+        }
+        if major_ver < 2:
+            if data_dir.is_dir():
+                kokoro_kwargs["data_dir"] = str(data_dir)
+            if dict_dir.is_dir():
+                kokoro_kwargs["dict_dir"] = str(dict_dir)
+
+        try:
+            kokoro_cfg = sherpa_onnx.OfflineTtsKokoroModelConfig(**kokoro_kwargs)
+        except TypeError:
+            kokoro_kwargs.pop("dict_dir", None)
+            kokoro_cfg = sherpa_onnx.OfflineTtsKokoroModelConfig(**kokoro_kwargs)
+
+        tts_cfg = sherpa_onnx.OfflineTtsConfig(
+            model=sherpa_onnx.OfflineTtsModelConfig(
+                kokoro=kokoro_cfg,
+                num_threads=self.num_threads,
+                debug=False,
+                provider="cpu",
+            ),
+            rule_fsts=",".join(fst_files),
+            max_num_sentences=1,
+        )
+        if not tts_cfg.validate():
+            raise RuntimeError(f"Invalid sherpa-onnx Kokoro config for {model_dir}")
+
+        t0 = time.perf_counter()
+        self._tts = sherpa_onnx.OfflineTts(tts_cfg)
+        self._model_dir = model_dir
+        self.loaded = True
+        elapsed_ms = (time.perf_counter() - t0) * 1000
+        logger.info(
+            "Loaded Kokoro fallback TTS (%s) with %d speakers @ %dHz in %.0fms",
+            model_dir.name,
+            self._tts.num_speakers,
+            self._tts.sample_rate,
+            elapsed_ms,
+        )
+
+    def unload(self) -> None:
+        with self._lock:
+            self._tts = None
+            self.loaded = False
+        gc.collect()
+
+    def synthesize(
+        self,
+        text: str,
+        voice_cfg: dict[str, Any],
+        emotion_cfg: dict[str, Any],
+        speed: float,
+        is_cancelled: CancelCheck | None = None,
+    ) -> tuple[np.ndarray, int]:
+        if not self.loaded or self._tts is None:
+            raise RuntimeError("Kokoro backend not loaded")
+        if is_cancelled and is_cancelled():
+            raise SynthesisCancelledError("cancelled before kokoro synthesis")
+
+        k_cfg = voice_cfg.get("kokoro", {})
+        sid = int(k_cfg.get("sid", 3))
+        if sid < 0 or sid >= self._tts.num_speakers:
+            sid = 3
+
+        base_speed = float(k_cfg.get("baseSpeed", 1.0))
+        emo_speed = float(emotion_cfg.get("speedScale", 1.0))
+        # Keep fallback speed natural (never drag to slow-motion)
+        eff_speed = max(0.84, min(1.35, base_speed * emo_speed * speed))
+
+        with self._lock:
+            if is_cancelled and is_cancelled():
+                raise SynthesisCancelledError("cancelled waiting for kokoro lock")
+            audio = self._tts.generate(text, sid=sid, speed=eff_speed)
+
+        samples = np.asarray(audio.samples, dtype=np.float32)
+        sr = int(audio.sample_rate)
+        samples = apply_voice_character_dsp(samples, sr, voice_cfg)
+        gain_db = float(emotion_cfg.get("gainDb", 0.0))
+        # No ffmpeg asetrate pitch-shifting: keep fallback audio clean and artifact-free.
+        return _polish_waveform(samples, sr, gain_db=gain_db), sr
+
+
+class SherpaVitsBackend(BaseTTSBackend):
+    """Optional sherpa-onnx Chinese VITS fallback (clean natural output)."""
+
+    name = "sherpa"
+
+    def __init__(self, models_dir: Path, num_threads: int = 4) -> None:
+        super().__init__(models_dir, num_threads=num_threads)
+        self._tts: Any = None
+        self._lock = threading.Lock()
+
+    def _find_model_dir(self) -> tuple[Path, Path] | None:
+        if not self.models_dir.exists():
+            return None
+        for child in sorted(self.models_dir.iterdir()):
+            if not child.is_dir() or "vits" not in child.name.lower():
+                continue
+            onnx_files = sorted(child.glob("*.onnx"))
+            tokens = child / "tokens.txt"
+            if onnx_files and tokens.is_file():
+                return child, onnx_files[0]
+        return None
+
+    def is_available(self) -> bool:
+        try:
+            import sherpa_onnx  # noqa: F401
+        except Exception:
+            return False
+        return self._find_model_dir() is not None
+
+    def load(self) -> None:
+        import sherpa_onnx
+
+        found = self._find_model_dir()
+        if found is None:
+            raise RuntimeError(f"No sherpa-onnx VITS model found in {self.models_dir}")
+        model_dir, onnx_path = found
+        lexicon = model_dir / "lexicon.txt"
+        dict_dir = model_dir / "dict"
+        fst_files = [
+            str(model_dir / fname)
+            for fname in ("phone.fst", "date.fst", "number.fst", "new_heteronym.fst")
+            if (model_dir / fname).is_file()
+        ]
+        vits_cfg = sherpa_onnx.OfflineTtsVitsModelConfig(
+            model=str(onnx_path),
+            lexicon=str(lexicon) if lexicon.is_file() else "",
+            tokens=str(model_dir / "tokens.txt"),
+            dict_dir=str(dict_dir) if dict_dir.is_dir() else "",
+        )
+        tts_cfg = sherpa_onnx.OfflineTtsConfig(
+            model=sherpa_onnx.OfflineTtsModelConfig(
+                vits=vits_cfg,
+                num_threads=self.num_threads,
+                provider="cpu",
+            ),
+            rule_fsts=",".join(fst_files),
+            max_num_sentences=1,
+        )
+        self._tts = sherpa_onnx.OfflineTts(tts_cfg)
+        self.loaded = True
+        logger.info("Loaded Sherpa VITS TTS from %s", model_dir.name)
+
+    def unload(self) -> None:
+        with self._lock:
+            self._tts = None
+            self.loaded = False
+        gc.collect()
+
+    def synthesize(
+        self,
+        text: str,
+        voice_cfg: dict[str, Any],
+        emotion_cfg: dict[str, Any],
+        speed: float,
+        is_cancelled: CancelCheck | None = None,
+    ) -> tuple[np.ndarray, int]:
+        if not self.loaded or self._tts is None:
+            raise RuntimeError("Sherpa VITS backend not loaded")
+        if is_cancelled and is_cancelled():
+            raise SynthesisCancelledError("cancelled before sherpa synthesis")
+
+        k_cfg = voice_cfg.get("kokoro", {})
+        sid = int(k_cfg.get("sid", 0)) % max(1, self._tts.num_speakers)
+        eff_speed = max(
+            0.84,
+            min(1.35, float(k_cfg.get("baseSpeed", 1.0)) * float(emotion_cfg.get("speedScale", 1.0)) * speed),
+        )
+        with self._lock:
+            if is_cancelled and is_cancelled():
+                raise SynthesisCancelledError("cancelled waiting for sherpa lock")
+            audio = self._tts.generate(text, sid=sid, speed=eff_speed)
+
+        samples = np.asarray(audio.samples, dtype=np.float32)
+        sr = int(audio.sample_rate)
+        return _polish_waveform(samples, sr, gain_db=float(emotion_cfg.get("gainDb", 0.0))), sr
+
+
+class MlxQwenVoiceDesignBackend(BaseTTSBackend):
+    """Primary Apple Silicon MLX backend for Qwen3-TTS VoiceDesign with true streaming & barge-in."""
+
+    name = "mlx"
+
+    def __init__(self, models_dir: Path, num_threads: int = 4) -> None:
+        super().__init__(models_dir, num_threads=num_threads)
+        self._model: Any = None
+        self._model_id: str | None = None
+        self._lock = threading.Lock()
+
+    def _resolve_model_path(self) -> str | None:
+        env_model = os.environ.get("AGY_PET_MLX_MODEL", "").strip()
+        if env_model:
+            return env_model
+        for subdir in ("qwen3-tts-voicedesign", "qwen3-tts", "mlx-cosyvoice"):
+            local_dir = self.models_dir / subdir
+            if local_dir.is_dir() and any(local_dir.iterdir()):
+                return str(local_dir)
+        return None
+
+    def is_available(self) -> bool:
+        if self._resolve_model_path() is None:
+            return False
+        try:
+            import mlx_audio  # noqa: F401
+        except Exception:
+            return False
+        return True
+
+    def load(self) -> None:
+        from mlx_audio.tts.utils import load_model
+
+        model_ref = self._resolve_model_path()
+        if not model_ref:
+            raise RuntimeError(
+                "MLX TTS model not configured. Set AGY_PET_MLX_MODEL or populate models/qwen3-tts-voicedesign/."
+            )
+        t0 = time.perf_counter()
+        self._model = load_model(model_ref)
+        self._model_id = model_ref
+        self.loaded = True
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        active_mb, peak_mb = _get_metal_memory_mb(mlx_active=True)
+        logger.info(
+            "Loaded MLX-Audio backend from %s in %.0fms (metal active=%.1fMB, peak=%.1fMB)",
+            model_ref,
+            elapsed_ms,
+            active_mb,
+            peak_mb,
+        )
+
+    def unload(self) -> None:
+        with self._lock:
+            self._model = None
+            self.loaded = False
+        _clear_mlx_cache()
+        gc.collect()
+
+    def _is_voice_design_model(self) -> bool:
+        model_type = str(
+            getattr(getattr(self._model, "config", None), "tts_model_type", "")
+        ).lower()
+        return hasattr(self._model, "generate_voice_design") and (
+            model_type == "voice_design"
+            or "voicedesign" in (self._model_id or "").lower()
+        )
+
+    def synthesize_stream(
+        self,
+        text: str,
+        voice_cfg: dict[str, Any],
+        emotion_cfg: dict[str, Any],
+        speed: float,
+        is_cancelled: CancelCheck | None = None,
+    ) -> Iterator[tuple[np.ndarray, int]]:
+        """Stream 0.5s audio chunks with fixed per-voice seed, auto language, and immediate barge-in."""
+        if not self.loaded or self._model is None:
+            raise RuntimeError("MLX backend not loaded")
+
+        if is_cancelled and is_cancelled():
+            raise SynthesisCancelledError("cancelled before lock")
+
+        import mlx.core as mx
+
+        instruct = build_voice_design_instruct(voice_cfg, emotion_cfg, speed=speed)
+        voice_seed = int(voice_cfg.get("seed", 1024))
+        mlx_cfg = voice_cfg.get("mlxCosyvoice", {})
+        ref_rel = mlx_cfg.get("refAudio", "")
+        ref_path = (BASE_DIR / ref_rel) if ref_rel else None
+        is_voice_design = self._is_voice_design_model()
+
+        with self._lock:
+            if is_cancelled and is_cancelled():
+                raise SynthesisCancelledError("cancelled while waiting for lock")
+
+            # Lock RNG seed per voice to stabilize voiceprint across sentences
+            mx.random.seed(voice_seed)
+            gen: Any = None
+            try:
+                if is_voice_design:
+                    gen = self._model.generate_voice_design(
+                        text=text,
+                        instruct=instruct,
+                        language="auto",
+                        temperature=MLX_TEMPERATURE,
+                        top_p=MLX_TOP_P,
+                        top_k=MLX_TOP_K,
+                        repetition_penalty=MLX_REPETITION_PENALTY,
+                        max_tokens=MLX_MAX_TOKENS,
+                        stream=True,
+                        streaming_interval=MLX_STREAMING_INTERVAL_SEC,
+                    )
+                else:
+                    kwargs: dict[str, Any] = {
+                        "text": text,
+                        "lang_code": "auto",
+                        "temperature": MLX_TEMPERATURE,
+                        "top_p": MLX_TOP_P,
+                        "top_k": MLX_TOP_K,
+                        "repetition_penalty": MLX_REPETITION_PENALTY,
+                        "stream": True,
+                        "streaming_interval": MLX_STREAMING_INTERVAL_SEC,
+                    }
+                    if ref_path and ref_path.is_file():
+                        kwargs["ref_audio"] = str(ref_path)
+                        if mlx_cfg.get("refText"):
+                            kwargs["ref_text"] = str(mlx_cfg["refText"])
+                    if instruct:
+                        kwargs["instruct"] = instruct
+                    gen = self._model.generate(**kwargs)
+
+                dsp_state: dict[str, Any] = {}
+                for result in gen:
+                    if is_cancelled and is_cancelled():
+                        raise SynthesisCancelledError("cancelled mid-generation")
+                    audio_chunk = np.asarray(result.audio, dtype=np.float32)
+                    if audio_chunk.ndim > 1:
+                        audio_chunk = audio_chunk.mean(axis=-1)
+                    if audio_chunk.size == 0:
+                        continue
+                    sr = int(getattr(result, "sample_rate", OUTPUT_SAMPLE_RATE))
+                    audio_chunk = apply_voice_character_dsp(audio_chunk, sr, voice_cfg, dsp_state=dsp_state)
+                    yield audio_chunk, sr
+                    if is_cancelled and is_cancelled():
+                        raise SynthesisCancelledError("cancelled after chunk yield")
+            finally:
+                if gen is not None and hasattr(gen, "close"):
+                    try:
+                        gen.close()
+                    except Exception:
+                        pass
+                _clear_mlx_cache()
+
+    def synthesize(
+        self,
+        text: str,
+        voice_cfg: dict[str, Any],
+        emotion_cfg: dict[str, Any],
+        speed: float,
+        is_cancelled: CancelCheck | None = None,
+    ) -> tuple[np.ndarray, int]:
+        """Collect streaming chunks into a complete polished waveform while supporting mid-sentence cancel."""
+        chunks: list[np.ndarray] = []
+        sr = OUTPUT_SAMPLE_RATE
+        for chunk, chunk_sr in self.synthesize_stream(
+            text=text,
+            voice_cfg=voice_cfg,
+            emotion_cfg=emotion_cfg,
+            speed=speed,
+            is_cancelled=is_cancelled,
+        ):
+            chunks.append(chunk)
+            sr = chunk_sr
+
+        if is_cancelled and is_cancelled():
+            raise SynthesisCancelledError("cancelled before polish")
+
+        samples = (
+            np.concatenate(chunks)
+            if chunks
+            else np.zeros(int(sr * 0.1), dtype=np.float32)
+        )
+        return _polish_waveform(samples, sr, gain_db=float(emotion_cfg.get("gainDb", 0.0))), sr
+
+
+# Backwards-compatible alias for any external import
+MlxCosyVoiceBackend = MlxQwenVoiceDesignBackend
+
+
+class MacOSSayBackend(BaseTTSBackend):
+    """Zero-download fallback using macOS native `say` (clean natural voice, no pitch warping)."""
+
+    name = "say"
+
+    def __init__(self, models_dir: Path, num_threads: int = 4) -> None:
+        super().__init__(models_dir, num_threads=num_threads)
+        self._available_voices: set[str] = set()
+
+    def is_available(self) -> bool:
+        return sys.platform == "darwin" and shutil.which("say") is not None
+
+    def load(self) -> None:
+        if not self.is_available():
+            raise RuntimeError("macOS `say` command is not available on this platform")
+        proc = subprocess.run(
+            ["say", "-v", "?"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        voices: set[str] = set()
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if parts:
+                voices.add(parts[0])
+        self._available_voices = voices
+        self.loaded = True
+        logger.info(
+            "Initialized macOS `say` fallback backend (zh voices available: %s)",
+            sorted(v for v in ("Tingting", "Meijia", "Sinji") if v in voices),
+        )
+
+    def _pick_say_voice(self, say_cfg: dict[str, Any]) -> str:
+        for candidate in (
+            say_cfg.get("voice"),
+            say_cfg.get("fallbackVoice"),
+            "Tingting",
+            "Meijia",
+        ):
+            if candidate and candidate in self._available_voices:
+                return str(candidate)
+        return "Tingting"
+
+    def synthesize(
+        self,
+        text: str,
+        voice_cfg: dict[str, Any],
+        emotion_cfg: dict[str, Any],
+        speed: float,
+        is_cancelled: CancelCheck | None = None,
+    ) -> tuple[np.ndarray, int]:
+        if not self.loaded:
+            raise RuntimeError("say backend not loaded")
+        if is_cancelled and is_cancelled():
+            raise SynthesisCancelledError("cancelled before say synthesis")
+
+        say_cfg = voice_cfg.get("say", {})
+        voice_name = self._pick_say_voice(say_cfg)
+        base_rate = float(say_cfg.get("rate", 190))
+        emo_speed = float(emotion_cfg.get("speedScale", 1.0))
+        rate = int(max(145, min(260, round(base_rate * emo_speed * speed))))
+
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
+            tmp_path = tmp.name
+
+        try:
+            cmd = [
+                "say",
+                "-v",
+                voice_name,
+                "-r",
+                str(rate),
+                "--file-format=WAVE",
+                "--data-format=LEI16@24000",
+                "-o",
+                tmp_path,
+                text,
+            ]
+            proc = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"macOS say failed: {proc.stderr.decode('utf-8', errors='ignore')}"
+                )
+            samples, sr = sf.read(tmp_path, dtype="float32", always_2d=False)
+            if samples.ndim > 1:
+                samples = samples.mean(axis=1)
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+        samples = apply_voice_character_dsp(
+            np.asarray(samples, dtype=np.float32),
+            int(sr),
+            voice_cfg,
+        )
+        return _polish_waveform(
+            samples,
+            int(sr),
+            gain_db=float(emotion_cfg.get("gainDb", 0.0)),
+        ), int(sr)
+
+
+# ---------------------------------------------------------------------------
+# Engine Manager & FastAPI App
+# ---------------------------------------------------------------------------
+
+
+class SynthesizeRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+    voiceId: str = Field(default="neko_sweet")
+    emotion: str = Field(default="neutral")
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    streamFormat: str = Field(default="wav", pattern="^(wav|pcm)$")
+
+
+class VoiceEngine:
+    def __init__(
+        self,
+        voices_file: Path,
+        models_dir: Path,
+        requested_backend: str = "auto",
+        num_threads: int = 4,
+    ) -> None:
+        self.voices_file = voices_file
+        self.models_dir = models_dir
+        self.requested_backend = requested_backend
+        self.num_threads = num_threads
+
+        with voices_file.open("r", encoding="utf-8") as fh:
+            self.catalog: dict[str, Any] = json.load(fh)
+
+        self.default_voice_id: str = self.catalog.get("defaultVoiceId", "neko_sweet")
+        self.voices_by_id: dict[str, dict[str, Any]] = {
+            v["id"]: v for v in self.catalog.get("voices", [])
+        }
+        self.voice_aliases: dict[str, str] = {
+            **DEFAULT_VOICE_ALIASES,
+            **{str(k): str(v) for k, v in self.catalog.get("voiceAliases", {}).items()},
+        }
+        self.emotions_by_id: dict[str, dict[str, Any]] = self.catalog.get("emotions", {})
+        self.cues: list[dict[str, Any]] = self.catalog.get("cues", [])
+        self.cue_aliases: dict[str, str] = {
+            str(k): str(v) for k, v in self.catalog.get("cueAliases", {}).items()
+        }
+
+        self.backends: dict[str, BaseTTSBackend] = {
+            "mlx": MlxQwenVoiceDesignBackend(models_dir, num_threads=num_threads),
+            "kokoro": KokoroSherpaBackend(models_dir, num_threads=num_threads),
+            "sherpa": SherpaVitsBackend(models_dir, num_threads=num_threads),
+            "say": MacOSSayBackend(models_dir, num_threads=num_threads),
+        }
+        self.active_backend: BaseTTSBackend | None = None
+        self._cancel_lock = threading.Lock()
+        self._cancel_gen = 0
+        self._select_and_load_backend()
+
+    def cancel_generation(self) -> int:
+        with self._cancel_lock:
+            return self._cancel_gen
+
+    def bump_cancel(self) -> int:
+        with self._cancel_lock:
+            self._cancel_gen += 1
+            return self._cancel_gen
+
+    def available_backend_names(self) -> list[str]:
+        return [name for name, b in self.backends.items() if b.is_available()]
+
+    def resolve_voice_id(self, voice_id: str) -> str:
+        """Resolve canonical voice ID with transparent backwards-compatible aliasing."""
+        mapped = self.voice_aliases.get(voice_id, voice_id)
+        if mapped in self.voices_by_id:
+            return mapped
+        return self.default_voice_id
+
+    def _select_and_load_backend(self) -> None:
+        order: list[str]
+        if self.requested_backend == "auto":
+            order = ["mlx", "kokoro", "sherpa", "say"]
+        elif self.requested_backend in self.backends:
+            order = [self.requested_backend]
+            if self.requested_backend != "say":
+                order.append("say")
+        else:
+            raise ValueError(f"Unsupported backend: {self.requested_backend}")
+
+        last_err: Exception | None = None
+        for name in order:
+            backend = self.backends[name]
+            if not backend.is_available():
+                if name == self.requested_backend:
+                    logger.warning(
+                        "Requested backend '%s' is not available locally; falling back...",
+                        name,
+                    )
+                continue
+            try:
+                backend.load()
+                self.active_backend = backend
+                return
+            except Exception as exc:
+                last_err = exc
+                logger.exception("Failed to load backend '%s': %s", name, exc)
+
+        raise RuntimeError(f"No usable TTS backend available (last error: {last_err})")
+
+    def unload(self) -> None:
+        if self.active_backend is not None:
+            logger.info("Unloading backend '%s' and releasing memory...", self.active_backend.name)
+            self.active_backend.unload()
+            self.active_backend = None
+        _clear_mlx_cache()
+        gc.collect()
+
+    def public_voices(self) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for v in self.catalog.get("voices", []):
+            result.append(
+                {
+                    "id": v["id"],
+                    "name": v["name"],
+                    "emoji": v.get("emoji", ""),
+                    "tagline": v.get("tagline", ""),
+                    "description": v.get("description", ""),
+                    "archetype": v.get("archetype", "moe"),
+                    "default": bool(v.get("default", False)),
+                    "tags": v.get("tags", []),
+                    "sampleText": v.get("sampleText", ""),
+                    "seed": int(v.get("seed", 1024)),
+                }
+            )
+        return result
+
+    def prepare_request(
+        self,
+        text: str,
+        voice_id: str,
+        emotion: str,
+        speed: float,
+    ) -> tuple[str, str, dict[str, Any], str, dict[str, Any], float]:
+        if self.active_backend is None or not self.active_backend.loaded:
+            raise RuntimeError("TTS engine is unloaded")
+
+        cleaned = sanitize_tts_text(text)
+        if not cleaned:
+            raise ValueError("Text is empty after sanitization")
+
+        resolved_voice_id = self.resolve_voice_id(voice_id)
+        resolved_emotion = emotion if emotion in self.emotions_by_id else "neutral"
+        voice_cfg = self.voices_by_id[resolved_voice_id]
+        emotion_cfg = self.emotions_by_id[resolved_emotion]
+        clamped_speed = max(0.6, min(1.8, float(speed)))
+        return cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed
+
+    def synthesize_wav(
+        self,
+        text: str,
+        voice_id: str,
+        emotion: str,
+        speed: float,
+        cancel_gen: int | None = None,
+    ) -> tuple[bytes, str, int, int, str, str]:
+        is_cancelled = (
+            (lambda: self.cancel_generation() != cancel_gen)
+            if cancel_gen is not None
+            else None
+        )
+        if is_cancelled and is_cancelled():
+            raise SynthesisCancelledError("cancelled before synthesis")
+
+        cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = (
+            self.prepare_request(text, voice_id, emotion, speed)
+        )
+        assert self.active_backend is not None
+
+        t0 = time.perf_counter()
+        ttfb_ms = 0
+        chunks: list[np.ndarray] = []
+        sr = OUTPUT_SAMPLE_RATE
+        for idx, (chunk, chunk_sr) in enumerate(
+            self.active_backend.synthesize_stream(
+                text=cleaned,
+                voice_cfg=voice_cfg,
+                emotion_cfg=emotion_cfg,
+                speed=clamped_speed,
+                is_cancelled=is_cancelled,
+            )
+        ):
+            if idx == 0:
+                ttfb_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            chunks.append(chunk)
+            sr = chunk_sr
+
+        if is_cancelled and is_cancelled():
+            raise SynthesisCancelledError("cancelled after synthesis")
+
+        samples = (
+            np.concatenate(chunks)
+            if chunks
+            else np.zeros(int(sr * 0.1), dtype=np.float32)
+        )
+        polished = _polish_waveform(
+            samples, sr, gain_db=float(emotion_cfg.get("gainDb", 0.0))
+        )
+        wav_bytes = _encode_wav_bytes(polished, sr)
+        duration_ms = int(round((polished.size / float(sr)) * 1000.0)) if sr > 0 else 0
+        return (
+            wav_bytes,
+            self.active_backend.name,
+            duration_ms,
+            ttfb_ms,
+            resolved_voice_id,
+            resolved_emotion,
+        )
+
+
+def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> FastAPI:
+    app = FastAPI(title="AGY-Pet Voice Engine", version="2.0.0")
+
+    @app.get("/health")
+    def health() -> JSONResponse:
+        backend_name = engine.active_backend.name if engine.active_backend else "none"
+        model_loaded = bool(engine.active_backend and engine.active_backend.loaded)
+        metal_active_mb, metal_peak_mb = _get_metal_memory_mb(
+            mlx_active=(backend_name == "mlx" and model_loaded)
+        )
+        return JSONResponse(
+            {
+                "ok": model_loaded,
+                "backend": backend_name,
+                "modelLoaded": model_loaded,
+                "availableBackends": engine.available_backend_names(),
+                "defaultVoiceId": engine.default_voice_id,
+                "voiceCount": len(engine.voices_by_id),
+                "rssMb": get_rss_mb(),
+                "metalActiveMb": metal_active_mb,
+                "metalPeakMb": metal_peak_mb,
+            }
+        )
+
+    @app.get("/voices")
+    def voices() -> JSONResponse:
+        return JSONResponse(
+            {
+                "defaultVoiceId": engine.default_voice_id,
+                "voiceAliases": engine.voice_aliases,
+                "voices": engine.public_voices(),
+                "emotions": [
+                    {"id": eid, "label": ecfg.get("label", eid)}
+                    for eid, ecfg in engine.emotions_by_id.items()
+                ],
+                "cues": engine.cues,
+                "cueAliases": engine.cue_aliases,
+            }
+        )
+
+    @app.post("/cancel")
+    async def cancel_synthesis() -> JSONResponse:
+        gen = engine.bump_cancel()
+        logger.info("Cancelled in-flight/queued TTS synthesis (gen=%d)", gen)
+        return JSONResponse({"ok": True, "generation": gen})
+
+    @app.post("/synthesize")
+    async def synthesize(req: SynthesizeRequest, request: Request) -> Response:
+        t0 = time.perf_counter()
+        req_gen = engine.cancel_generation()
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        try:
+            (
+                wav_bytes,
+                backend_name,
+                duration_ms,
+                ttfb_ms,
+                resolved_voice,
+                resolved_emotion,
+            ) = await asyncio.to_thread(
+                engine.synthesize_wav,
+                req.text,
+                req.voiceId,
+                req.emotion,
+                req.speed,
+                req_gen,
+            )
+        except SynthesisCancelledError:
+            return Response(status_code=499)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Synthesis failed: %s", exc)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        synth_ms = int(round((time.perf_counter() - t0) * 1000.0))
+        headers = {
+            "X-TTS-Backend": backend_name,
+            "X-TTS-Duration-Ms": str(duration_ms),
+            "X-TTS-Latency-Ms": str(synth_ms),
+            "X-TTS-TTFB-Ms": str(ttfb_ms),
+            "X-TTS-Voice-Id": resolved_voice,
+            "X-TTS-Emotion": resolved_emotion,
+            "Cache-Control": "no-store",
+        }
+        return Response(content=wav_bytes, media_type="audio/wav", headers=headers)
+
+    @app.post("/synthesize/stream")
+    async def synthesize_stream(
+        req: SynthesizeRequest,
+        request: Request,
+        format: str | None = Query(default=None, pattern="^(wav|pcm)$"),
+    ) -> Response:
+        """Stream low-latency chunked audio/wav (or raw audio/pcm) directly from Qwen3-TTS.
+
+        Wire format:
+          - `wav` (default): 44-byte RIFF/WAVE header (unknown length `0xFFFFFFFF`,
+            mono 16-bit PCM @ `X-TTS-Sample-Rate` Hz) prepended to the first audio chunk,
+            followed by raw `pcm_s16le` chunks at ~0.5s intervals.
+          - `pcm`: raw `pcm_s16le` chunks with no header.
+        """
+        t0 = time.perf_counter()
+        req_gen = engine.cancel_generation()
+        if await request.is_disconnected():
+            return Response(status_code=499)
+
+        stream_fmt = format or req.streamFormat or "wav"
+        try:
+            cleaned, resolved_voice, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = (
+                engine.prepare_request(req.text, req.voiceId, req.emotion, req.speed)
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        assert engine.active_backend is not None
+        backend = engine.active_backend
+        backend_name = backend.name
+        gain_db = float(emotion_cfg.get("gainDb", 0.0))
+
+        local_cancel = threading.Event()
+
+        def is_cancelled() -> bool:
+            return local_cancel.is_set() or engine.cancel_generation() != req_gen
+
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+        def _producer() -> None:
+            try:
+                for idx, (chunk, chunk_sr) in enumerate(
+                    backend.synthesize_stream(
+                        text=cleaned,
+                        voice_cfg=voice_cfg,
+                        emotion_cfg=emotion_cfg,
+                        speed=clamped_speed,
+                        is_cancelled=is_cancelled,
+                    )
+                ):
+                    conditioned = _soft_limit_chunk(
+                        chunk,
+                        chunk_sr,
+                        gain_db=gain_db,
+                        apply_fade_in=(idx == 0),
+                    )
+                    pcm_bytes = _float_to_pcm16_bytes(conditioned)
+                    if pcm_bytes:
+                        loop.call_soon_threadsafe(queue.put_nowait, ("chunk", (pcm_bytes, chunk_sr)))
+                loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+            except SynthesisCancelledError as exc:
+                loop.call_soon_threadsafe(queue.put_nowait, ("cancelled", exc))
+            except Exception as exc:
+                loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+
+        worker = threading.Thread(target=_producer, name="tts-stream-worker", daemon=True)
+        worker.start()
+
+        # Wait for the first playable chunk so TTFB is real and pre-first-byte errors return proper status codes
+        first_chunk_bytes: bytes | None = None
+        sample_rate = OUTPUT_SAMPLE_RATE
+        while True:
+            if await request.is_disconnected():
+                local_cancel.set()
+                return Response(status_code=499)
+            try:
+                kind, payload = await asyncio.wait_for(queue.get(), timeout=0.1)
+            except asyncio.TimeoutError:
+                continue
+            if kind == "chunk":
+                first_chunk_bytes, sample_rate = payload
+                break
+            if kind == "cancelled":
+                return Response(status_code=499)
+            if kind == "error":
+                logger.exception("Streaming synthesis failed: %s", payload)
+                raise HTTPException(status_code=500, detail=str(payload))
+            if kind == "done":
+                raise HTTPException(status_code=500, detail="TTS backend produced empty audio")
+
+        ttfb_ms = int(round((time.perf_counter() - t0) * 1000.0))
+
+        async def _body_iterator():
+            try:
+                if stream_fmt == "wav":
+                    header = _build_streaming_wav_header(sample_rate=sample_rate)
+                    yield header + (first_chunk_bytes or b"")
+                else:
+                    if first_chunk_bytes:
+                        yield first_chunk_bytes
+
+                while True:
+                    if await request.is_disconnected() or is_cancelled():
+                        local_cancel.set()
+                        break
+                    try:
+                        kind, payload = await asyncio.wait_for(queue.get(), timeout=0.1)
+                    except asyncio.TimeoutError:
+                        continue
+                    if kind == "chunk":
+                        pcm_bytes, _ = payload
+                        yield pcm_bytes
+                    elif kind in ("done", "cancelled"):
+                        break
+                    elif kind == "error":
+                        logger.error("Streaming synthesis error mid-stream: %s", payload)
+                        break
+            finally:
+                local_cancel.set()
+
+        media_type = (
+            "audio/wav"
+            if stream_fmt == "wav"
+            else f"audio/pcm;rate={sample_rate};channels=1;encoding=signed-integer;bits=16"
+        )
+        headers = {
+            "X-TTS-Backend": backend_name,
+            "X-TTS-TTFB-Ms": str(ttfb_ms),
+            "X-TTS-Voice-Id": resolved_voice,
+            "X-TTS-Emotion": resolved_emotion,
+            "X-TTS-Sample-Rate": str(sample_rate),
+            "X-TTS-Channels": "1",
+            "X-TTS-Bits-Per-Sample": "16",
+            "X-TTS-Stream-Format": stream_fmt,
+            "Cache-Control": "no-store",
+        }
+        return StreamingResponse(_body_iterator(), media_type=media_type, headers=headers)
+
+    @app.post("/shutdown")
+    async def shutdown() -> JSONResponse:
+        logger.info("Received /shutdown request; scheduling graceful exit...")
+
+        async def _graceful_exit() -> None:
+            await asyncio.sleep(0.08)
+            engine.unload()
+            if shutdown_callback is not None:
+                shutdown_callback()
+
+        asyncio.create_task(_graceful_exit())
+        return JSONResponse({"ok": True, "status": "shutting_down"})
+
+    return app
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="AGY-Pet local moe emotional TTS server")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=17389, help="Bind port (default: 17389)")
+    parser.add_argument(
+        "--backend",
+        default="auto",
+        choices=["auto", "kokoro", "sherpa", "mlx", "say"],
+        help="TTS backend to use (default: auto)",
+    )
+    parser.add_argument(
+        "--model-dir",
+        type=Path,
+        default=DEFAULT_MODELS_DIR,
+        help="Directory containing local neural TTS models",
+    )
+    parser.add_argument(
+        "--voices-file",
+        type=Path,
+        default=DEFAULT_VOICES_FILE,
+        help="Path to voices.json preset catalog",
+    )
+    parser.add_argument(
+        "--threads",
+        type=int,
+        default=4,
+        help="CPU inference threads for ONNX Runtime (default: 4)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    engine = VoiceEngine(
+        voices_file=args.voices_file.resolve(),
+        models_dir=args.model_dir.resolve(),
+        requested_backend=args.backend,
+        num_threads=max(1, args.threads),
+    )
+
+    server_holder: dict[str, uvicorn.Server] = {}
+
+    def _trigger_shutdown() -> None:
+        srv = server_holder.get("server")
+        if srv is not None:
+            srv.should_exit = True
+
+    app = create_app(engine, shutdown_callback=_trigger_shutdown)
+    config = uvicorn.Config(
+        app=app,
+        host=args.host,
+        port=args.port,
+        log_level="warning",
+        access_log=False,
+    )
+    server = uvicorn.Server(config)
+    server_holder["server"] = server
+
+    metal_active_mb, metal_peak_mb = _get_metal_memory_mb(
+        mlx_active=(engine.active_backend is not None and engine.active_backend.name == "mlx")
+    )
+    logger.info(
+        "Starting AGY-Pet voice-engine on http://%s:%d (backend=%s, rss=%.1fMB, metal=%.1f/%.1fMB)",
+        args.host,
+        args.port,
+        engine.active_backend.name if engine.active_backend else "none",
+        get_rss_mb(),
+        metal_active_mb,
+        metal_peak_mb,
+    )
+    try:
+        server.run()
+    finally:
+        engine.unload()
+        logger.info("AGY-Pet voice-engine stopped cleanly.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

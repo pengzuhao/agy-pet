@@ -1,0 +1,321 @@
+import Foundation
+import AppKit
+import WebKit
+import UniformTypeIdentifiers
+
+@MainActor
+final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDelegate {
+    private var window: NSWindow?
+    private var webView: TransparentWKWebView?
+    private var isWebLoaded = false
+
+    private var config: AppConfig = .default
+    private var personas: [PersonaPreset] = PersonaPreset.defaults
+    private var voices: [VoicePreset] = VoicePreset.defaults
+    private var packs: [PackInfo] = PackInfo.defaults
+    private var daemonConnected: Bool = false
+    private var isShowcaseActive: Bool = false
+    private var health: HealthResponse?
+    private var latestMetrics: SystemMetrics = .initial
+    private var hotkeyStatuses: [HotkeyRegistrationStatus] = []
+    private var daemonBaseURL: String = "http://127.0.0.1:17388"
+
+    var onConfigPatch: (([String: Any]) -> Void)?
+    var onLiveScalePreview: ((Double) -> Void)?
+    var onLiveBubbleScalePreview: ((Double) -> Void)?
+    var onAuditionRequested: ((String, String, String) -> Void)?
+    var onTestJealousRequested: (() -> Void)?
+    var onTestApprovalRequested: (() -> Void)?
+    var onTestSystemEventRequested: ((String, String) -> Void)?
+    var onShowSystemMonitorRequested: (() -> Void)?
+    var onToggleShowcaseRequested: (() -> Void)?
+    var onRefreshQuotaRequested: (() -> Void)?
+    var onRefreshPacksRequested: (() -> Void)?
+    var onPlayMotionRequested: ((_ clip: String, _ label: String, _ packId: String) -> Void)?
+    var onImport3DModelRequested: ((_ filePath: String, _ name: String, _ selfName: String, _ archetype: String, _ accessories: [String]) -> Void)?
+    var onPack3DImportedFromWeb: ((_ packId: String?) -> Void)?
+
+    func show() {
+        if window == nil {
+            createWindow()
+        }
+        guard let window = window else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        pushBootstrapState()
+    }
+
+    func updateData(
+        config: AppConfig,
+        personas: [PersonaPreset],
+        voices: [VoicePreset],
+        packs: [PackInfo],
+        daemonConnected: Bool,
+        health: HealthResponse?,
+        hotkeyStatuses: [HotkeyRegistrationStatus] = [],
+        daemonBaseURL: String = "http://127.0.0.1:17388"
+    ) {
+        self.config = config
+        self.personas = personas
+        self.voices = voices
+        self.packs = packs
+        self.daemonConnected = daemonConnected
+        self.health = health
+        if !hotkeyStatuses.isEmpty {
+            self.hotkeyStatuses = hotkeyStatuses
+        }
+        self.daemonBaseURL = daemonBaseURL
+        pushBootstrapState()
+    }
+
+    func updateConfig(_ config: AppConfig) {
+        self.config = config
+        if let json = JSONBridge.encodeToString(config) {
+            evalJS("window.agySettings && window.agySettings.updateConfig(\(json))")
+        }
+    }
+
+    func notifyAuditionResult(ok: Bool, message: String) {
+        if let json = JSONBridge.dictToJSONString(["ok": ok, "message": message]) {
+            evalJS("window.agySettings && window.agySettings.onAuditionDone(\(json))")
+        }
+    }
+
+    func notifyImport3DStarting(fileName: String) {
+        if let json = JSONBridge.dictToJSONString([
+            "busy": true,
+            "message": "✨ 正在校验并导入 3D 模型：\(fileName)…"
+        ]) {
+            evalJS("window.agySettings && window.agySettings.onImport3DProgress(\(json))")
+        }
+    }
+
+    func notifyImport3DResult(ok: Bool, message: String, packId: String? = nil) {
+        var payload: [String: Any] = [
+            "ok": ok,
+            "message": message
+        ]
+        if let packId = packId, !packId.isEmpty {
+            payload["packId"] = packId
+        }
+        if let json = JSONBridge.dictToJSONString(payload) {
+            evalJS("window.agySettings && window.agySettings.onImport3DDone(\(json))")
+        }
+    }
+
+    func updateShowcaseActive(_ active: Bool) {
+        self.isShowcaseActive = active
+        evalJS("window.agySettings && window.agySettings.setShowcaseActive(\(active ? "true" : "false"))")
+    }
+
+    func updateSystemMetrics(_ metrics: SystemMetrics) {
+        self.latestMetrics = metrics
+        guard isWebLoaded, window?.isVisible == true else { return }
+        if let json = JSONBridge.encodeToString(metrics) {
+            evalJS("window.agySettings && window.agySettings.updateSystemMetrics(\(json))")
+        }
+    }
+
+    private func createWindow() {
+        let rect = NSRect(x: 0, y: 0, width: 820, height: 680)
+        let win = NSWindow(
+            contentRect: rect,
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "AGY-Pet · 桌面伴侣设置中心"
+        win.titleVisibility = .hidden
+        win.titlebarAppearsTransparent = true
+        win.isMovableByWindowBackground = true
+        win.minSize = NSSize(width: 720, height: 580)
+        win.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.07, blue: 0.14, alpha: 0.98)
+        win.isOpaque = true
+        win.center()
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+
+        let wv = TransparentWKWebView(frame: win.contentView?.bounds ?? rect) { [weak self] name, body in
+            Task { @MainActor [weak self] in
+                self?.handleJSMessage(name: name, body: body)
+            }
+        }
+        wv.autoresizingMask = [.width, .height]
+        wv.navigationDelegate = self
+        win.contentView = wv
+
+        self.window = win
+        self.webView = wv
+        self.isWebLoaded = false
+
+        if let url = WebResources.url(forPage: "settings.html") {
+            wv.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        }
+    }
+
+    private func pushBootstrapState() {
+        guard isWebLoaded else { return }
+        let enc = JSONBridge.encoder
+        let cfgObj = (try? JSONSerialization.jsonObject(with: enc.encode(config))) ?? [:]
+        let personasObj = (try? JSONSerialization.jsonObject(with: enc.encode(personas))) ?? []
+        let voicesObj = (try? JSONSerialization.jsonObject(with: enc.encode(voices))) ?? []
+        let packsObj = (try? JSONSerialization.jsonObject(with: enc.encode(packs))) ?? []
+        var healthObj: Any = NSNull()
+        if let h = health, let data = try? enc.encode(h), let obj = try? JSONSerialization.jsonObject(with: data) {
+            healthObj = obj
+        }
+
+        let metricsObj = (try? JSONSerialization.jsonObject(with: enc.encode(latestMetrics))) ?? [:]
+        let hotkeysObj = (try? JSONSerialization.jsonObject(with: enc.encode(hotkeyStatuses))) ?? []
+
+        let payload: [String: Any] = [
+            "config": cfgObj,
+            "personas": personasObj,
+            "voices": voicesObj,
+            "packs": packsObj,
+            "connected": daemonConnected,
+            "showcaseActive": isShowcaseActive,
+            "health": healthObj,
+            "metrics": metricsObj,
+            "hotkeys": hotkeysObj,
+            "baseUrl": daemonBaseURL
+        ]
+        if let json = JSONBridge.dictToJSONString(payload) {
+            evalJS("window.agySettings && window.agySettings.bootstrap(\(json))")
+        }
+    }
+
+    private func handleJSMessage(name: String, body: Any) {
+        if name == "pick3DModel" {
+            let dict = (body as? [String: Any]) ?? [:]
+            present3DModelOpenPanel(options: dict)
+            return
+        }
+
+        guard name == "agyPet", let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
+        switch type {
+        case "ready":
+            pushBootstrapState()
+        case "pick3DModel":
+            present3DModelOpenPanel(options: dict)
+        case "pack3DImported":
+            let packId = dict["packId"] as? String
+            onPack3DImportedFromWeb?(packId)
+        case "previewScale":
+            if let s = dict["scale"] as? Double {
+                onLiveScalePreview?(s)
+            }
+        case "previewBubbleScale":
+            if let s = dict["bubbleScale"] as? Double {
+                onLiveBubbleScalePreview?(s)
+            }
+        case "updateConfig":
+            if let patch = dict["patch"] as? [String: Any] {
+                onConfigPatch?(patch)
+            }
+        case "audition":
+            let voiceId = (dict["voiceId"] as? String) ?? config.voiceId
+            let emotion = (dict["emotion"] as? String) ?? "tsundere"
+            let text = (dict["text"] as? String) ?? "哼，才不是特意来陪你写代码的呢~"
+            onAuditionRequested?(voiceId, emotion, text)
+        case "testJealous":
+            onTestJealousRequested?()
+        case "testApproval":
+            onTestApprovalRequested?()
+        case "testSystemEvent":
+            let ev = (dict["eventType"] as? String) ?? "overheat"
+            let detail = (dict["detail"] as? String) ?? ""
+            onTestSystemEventRequested?(ev, detail)
+        case "showSystemMonitor":
+            onShowSystemMonitorRequested?()
+        case "toggleShowcase":
+            onToggleShowcaseRequested?()
+        case "refreshQuota":
+            onRefreshQuotaRequested?()
+        case "refreshPacks":
+            onRefreshPacksRequested?()
+        case "playMotion":
+            let clip = (dict["clip"] as? String) ?? ""
+            let label = (dict["label"] as? String) ?? clip
+            let packId = (dict["packId"] as? String) ?? ""
+            if !clip.isEmpty {
+                onPlayMotionRequested?(clip, label, packId)
+            }
+        default:
+            break
+        }
+    }
+
+    private func present3DModelOpenPanel(options: [String: Any]) {
+        let rawName = ((options["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawSelfName = ((options["selfName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let archetype = ((options["archetype"] as? String) ?? "moe").lowercased()
+        let accessories: [String]
+        if let arr = options["accessories"] as? [String] {
+            accessories = arr.filter { !$0.isEmpty }
+        } else if let csv = options["accessories"] as? String {
+            accessories = csv.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        } else {
+            accessories = []
+        }
+
+        let panel = NSOpenPanel()
+        panel.title = "选择本地 3D 模型文件（.vrm / .glb / .fbx）"
+        panel.message = "支持 VRoid / Booth VRM 0.x & 1.0 模型，以及混元 3D / 通用骨骼 GLB / FBX 模型"
+        panel.prompt = "导入并切换为桌宠"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+
+        let allowedTypes = [
+            UTType(filenameExtension: "vrm"),
+            UTType(filenameExtension: "glb"),
+            UTType(filenameExtension: "fbx")
+        ].compactMap { $0 }
+        if !allowedTypes.isEmpty {
+            panel.allowedContentTypes = allowedTypes
+        }
+
+        let handleChoice: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self = self else { return }
+            guard response == .OK, let url = panel.url else {
+                return
+            }
+            let ext = url.pathExtension.lowercased()
+            guard ext == "vrm" || ext == "glb" || ext == "fbx" else {
+                self.notifyImport3DResult(ok: false, message: "请选择 .vrm、.glb 或 .fbx 格式的 3D 模型文件")
+                return
+            }
+
+            let baseFileName = url.deletingPathExtension().lastPathComponent
+            let effectiveName = rawName.isEmpty ? baseFileName : rawName
+            let effectiveSelfName = rawSelfName.isEmpty ? effectiveName : rawSelfName
+
+            self.notifyImport3DStarting(fileName: url.lastPathComponent)
+            self.onImport3DModelRequested?(
+                url.path,
+                effectiveName,
+                effectiveSelfName,
+                archetype,
+                accessories
+            )
+        }
+
+        if let win = window, win.isVisible {
+            panel.beginSheetModal(for: win, completionHandler: handleChoice)
+        } else {
+            panel.begin(completionHandler: handleChoice)
+        }
+    }
+
+    private func evalJS(_ script: String) {
+        guard isWebLoaded else { return }
+        webView?.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isWebLoaded = true
+        pushBootstrapState()
+    }
+}

@@ -1,0 +1,973 @@
+package agy
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// CompanionPromptMarker is embedded in companion brain user messages so hooks
+// firing with transcriptPath containing "antigravity-cli/" can be identified and
+// filtered immediately, even before stdout yields the companion's conversationId.
+const CompanionPromptMarker = "[AGY-PET-COMPANION]"
+
+// CompanionReply represents the outcome of one companion brain turn.
+type CompanionReply struct {
+	IsDispatch     bool
+	IsShowcase     bool
+	DispatchPrompt string
+	SpokenText     string
+}
+
+// CompanionContext carries dynamic pack identity, live system status, and clock context into CompanionBrain.
+type CompanionContext struct {
+	PackSelfName    string
+	PackBio         string
+	SystemSummary   string
+	SessionsSummary string
+	Now             time.Time
+}
+
+// CompanionBackend abstracts a turn against the companion brain for easy unit testing.
+type CompanionBackend interface {
+	SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (convID string, err error)
+	Close()
+}
+
+// CompanionMemoryTurn stores one historical user <-> pet turn so the pet remembers
+// multi-turn conversations even across barge-in interruptions, idle unloads, and restarts.
+type CompanionMemoryTurn struct {
+	Time      string `json:"time"`
+	Character string `json:"character,omitempty"`
+	User      string `json:"user"`
+	Assistant string `json:"assistant"`
+}
+
+const maxCompanionMemoryTurns = 16
+
+// CompanionBrain maintains a persistent `agy --input-format stream-json --output-format stream-json`
+// process (with auto-restart, model fallback & idle management), persistent multi-turn conversation memory,
+// and tracks its own conversation IDs to prevent hook self-loops.
+type CompanionBrain struct {
+	mu            sync.Mutex
+	backend       CompanionBackend
+	ownConvIDs    map[string]struct{}
+	memoryTurns   []CompanionMemoryTurn
+	memoryPath    string
+	activeTurns   int
+	idleTimeout   time.Duration
+	idleTimer     *time.Timer
+	closed        bool
+	lsConnectedFn func() bool
+}
+
+// EnablePersistentMemory loads rolling conversation history from filePath and persists future turns atomically.
+func (c *CompanionBrain) EnablePersistentMemory(filePath string) {
+	filePath = strings.TrimSpace(filePath)
+	if filePath == "" {
+		return
+	}
+	var loaded []CompanionMemoryTurn
+	if raw, err := os.ReadFile(filePath); err == nil && len(raw) > 0 {
+		_ = json.Unmarshal(raw, &loaded)
+		if len(loaded) > maxCompanionMemoryTurns {
+			loaded = loaded[len(loaded)-maxCompanionMemoryTurns:]
+		}
+	}
+	c.mu.Lock()
+	c.memoryPath = filePath
+	if len(loaded) > 0 {
+		c.memoryTurns = loaded
+	}
+	c.mu.Unlock()
+}
+
+func (c *CompanionBrain) formatRecentMemoryBlock(maxTurns int) string {
+	c.mu.Lock()
+	if len(c.memoryTurns) == 0 {
+		c.mu.Unlock()
+		return ""
+	}
+	start := 0
+	if maxTurns > 0 && len(c.memoryTurns) > maxTurns {
+		start = len(c.memoryTurns) - maxTurns
+	}
+	snapshot := make([]CompanionMemoryTurn, len(c.memoryTurns)-start)
+	copy(snapshot, c.memoryTurns[start:])
+	c.mu.Unlock()
+
+	var sb strings.Builder
+	sb.WriteString("\n[近期聊天记忆（请自然记住主人之前说过的信息并承接上下文，严禁机械复读上一句原话）]\n")
+	for _, turn := range snapshot {
+		charTag := turn.Character
+		if charTag == "" {
+			charTag = "你"
+		}
+		if turn.Time != "" {
+			sb.WriteString(fmt.Sprintf("- [%s] 主人：%s\n  %s：%s\n", turn.Time, turn.User, charTag, turn.Assistant))
+		} else {
+			sb.WriteString(fmt.Sprintf("- 主人：%s\n  %s：%s\n", turn.User, charTag, turn.Assistant))
+		}
+	}
+	return sb.String()
+}
+
+func (c *CompanionBrain) recordMemoryTurn(now time.Time, character, userText, assistantText string) {
+	u := strings.TrimSpace(userText)
+	a := strings.TrimSpace(assistantText)
+	if u == "" || a == "" {
+		return
+	}
+	c.mu.Lock()
+	c.memoryTurns = append(c.memoryTurns, CompanionMemoryTurn{
+		Time:      now.Format("15:04"),
+		Character: strings.TrimSpace(character),
+		User:      u,
+		Assistant: a,
+	})
+	if len(c.memoryTurns) > maxCompanionMemoryTurns {
+		c.memoryTurns = append([]CompanionMemoryTurn(nil), c.memoryTurns[len(c.memoryTurns)-maxCompanionMemoryTurns:]...)
+	}
+	memPath := c.memoryPath
+	var snapshot []CompanionMemoryTurn
+	if memPath != "" {
+		snapshot = make([]CompanionMemoryTurn, len(c.memoryTurns))
+		copy(snapshot, c.memoryTurns)
+	}
+	c.mu.Unlock()
+
+	if memPath != "" && len(snapshot) > 0 {
+		if data, err := json.MarshalIndent(snapshot, "", "  "); err == nil {
+			_ = os.MkdirAll(filepath.Dir(memPath), 0o755)
+			tmp := memPath + ".tmp"
+			if err := os.WriteFile(tmp, data, 0o644); err == nil {
+				_ = os.Rename(tmp, memPath)
+			}
+		}
+	}
+}
+
+// SetLSConnectedProvider injects a live check for whether Antigravity Desktop App sidebar LS is connected.
+func (c *CompanionBrain) SetLSConnectedProvider(fn func() bool) {
+	c.mu.Lock()
+	c.lsConnectedFn = fn
+	c.mu.Unlock()
+}
+
+// NewCompanionBrain creates a CompanionBrain backed by persistent agy flash_lite CLI.
+func NewCompanionBrain(agyBin string, idleTimeout time.Duration) *CompanionBrain {
+	if idleTimeout <= 0 {
+		idleTimeout = 10 * time.Minute
+	}
+	cb := &CompanionBrain{
+		ownConvIDs:  make(map[string]struct{}),
+		idleTimeout: idleTimeout,
+	}
+	cb.backend = newPersistentAGYProcess(agyBin, cb.RegisterOwnConversation)
+	return cb
+}
+
+// NewCompanionBrainWithBackend creates a CompanionBrain with a custom/mock backend (for unit tests).
+func NewCompanionBrainWithBackend(backend CompanionBackend) *CompanionBrain {
+	return &CompanionBrain{
+		backend:     backend,
+		ownConvIDs:  make(map[string]struct{}),
+		idleTimeout: 10 * time.Minute,
+	}
+}
+
+// RegisterOwnConversation records a conversationId belonging to the companion brain.
+func (c *CompanionBrain) RegisterOwnConversation(convID string) {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return
+	}
+	c.mu.Lock()
+	c.ownConvIDs[convID] = struct{}{}
+	c.mu.Unlock()
+}
+
+// IsOwnHook reports whether an incoming AGY hook event originated from the companion brain itself.
+// Matches either known companion conversationId OR transcriptPath containing "antigravity-cli/"
+// coupled with the companion prompt marker (recording convID on first sight).
+func (c *CompanionBrain) IsOwnHook(convID, transcriptPath, lastUserInput string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if convID != "" {
+		if _, ok := c.ownConvIDs[convID]; ok {
+			return true
+		}
+	}
+	if strings.Contains(transcriptPath, "antigravity-cli/") {
+		if strings.Contains(lastUserInput, CompanionPromptMarker) {
+			if convID != "" {
+				c.ownConvIDs[convID] = struct{}{}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// Chat sends a user utterance together with persona system prompt and active AGY context,
+// streaming spoken text deltas to onTextDelta (stripping routing prefix `[CHAT]`, `[SHOWCASE]`, or `[DISPATCH] ...`)
+// and invoking onRouteDecided once the first line clarifies the route ("chat", "dispatch", or "showcase").
+func (c *CompanionBrain) Chat(
+	ctx context.Context,
+	personaPrompt string,
+	sessionsSummary string,
+	userText string,
+	onRouteDecided func(route string, dispatchPrompt string),
+	onTextDelta func(delta string),
+) (CompanionReply, error) {
+	return c.ChatWithContext(ctx, personaPrompt, CompanionContext{
+		SessionsSummary: sessionsSummary,
+		Now:             time.Now(),
+	}, userText, onRouteDecided, onTextDelta)
+}
+
+// ChatWithContext sends a user utterance with full 4-layer persona prompt, active Pack identity,
+// live hardware/system status summary, current time-of-day, and active AGY sessions.
+func (c *CompanionBrain) ChatWithContext(
+	ctx context.Context,
+	personaPrompt string,
+	rtCtx CompanionContext,
+	userText string,
+	onRouteDecided func(route string, dispatchPrompt string),
+	onTextDelta func(delta string),
+) (CompanionReply, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return CompanionReply{}, errors.New("companion brain closed")
+	}
+	c.activeTurns++
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+	}
+	backend := c.backend
+	c.mu.Unlock()
+
+	defer func() {
+		c.mu.Lock()
+		c.activeTurns--
+		if c.activeTurns == 0 && !c.closed && c.idleTimeout > 0 {
+			c.idleTimer = time.AfterFunc(c.idleTimeout, func() {
+				c.mu.Lock()
+				if c.activeTurns == 0 && !c.closed {
+					if proc, ok := c.backend.(*persistentAGYProcess); ok {
+						proc.stopLocked()
+					}
+				}
+				c.mu.Unlock()
+			})
+		}
+		c.mu.Unlock()
+	}()
+
+	c.mu.Lock()
+	lsFn := c.lsConnectedFn
+	c.mu.Unlock()
+	lsConnected := true
+	if lsFn != nil {
+		lsConnected = lsFn()
+	}
+
+	dispatchChannelDesc := "- 当前已连接 Antigravity 桌面端侧边栏（LS 已连接）：你通过 `[DISPATCH]` 派发的任务会直接出现在 Antigravity 左侧边栏并自动执行，完成后主动语音汇报。"
+	if !lsConnected {
+		dispatchChannelDesc = "- 当前未连接 Antigravity 桌面端侧边栏（LS 未连接）：你通过 `[DISPATCH]` 派发的任务会自动改由后台 CLI 独立执行并在完成后主动汇报，但不会出现在桌面端左侧边栏。确认收到时请如实说明“已交给后台 CLI 执行”（绝对不要谎称“已在侧边栏新建会话”），并可顺带提醒主人在 Antigravity 对话中重启 agy-pet 即可接通侧边栏。"
+	}
+
+	now := rtCtx.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	timePeriod := companionTimePeriod(now)
+	timeLine := fmt.Sprintf("现在是%s %02d:%02d（%04d-%02d-%02d）", timePeriod, now.Hour(), now.Minute(), now.Year(), now.Month(), now.Day())
+
+	sysSummary := strings.TrimSpace(rtCtx.SystemSummary)
+	if sysSummary == "" {
+		sysSummary = "当前电脑硬件状态平稳，未收到过热、高负载或低电量异常。"
+	}
+	sessionsSummary := strings.TrimSpace(rtCtx.SessionsSummary)
+	if sessionsSummary == "" {
+		sessionsSummary = "当前没有正在运行的 AGY 任务，处于空闲状态。"
+	}
+	packIdentityBlock := ""
+	if strings.TrimSpace(rtCtx.PackSelfName) != "" {
+		bio := strings.TrimSpace(rtCtx.PackBio)
+		if bio != "" {
+			packIdentityBlock = fmt.Sprintf("\n[当前激活角色形象]\n你是「%s」——%s\n", strings.TrimSpace(rtCtx.PackSelfName), bio)
+		} else {
+			packIdentityBlock = fmt.Sprintf("\n[当前激活角色形象]\n你是「%s」\n", strings.TrimSpace(rtCtx.PackSelfName))
+		}
+	}
+
+	memoryBlock := c.formatRecentMemoryBlock(10)
+
+	fullPrompt := fmt.Sprintf(
+		"%s\n[角色设定]\n%s%s\n[自身运行与权限能力（必须如实了解，严禁谎称无法查看本地代码或虚构不存在的会话）]\n"+
+			"- 你是深度集成在 Google Antigravity 里的原生桌面伴侣，拥有完整的本地代码只读查看权限，也能通过 `[DISPATCH]` 派发完整权限任务。\n"+
+			"%s\n"+
+			"- 语音识别（STT）：macOS 本机离线 SFSpeechRecognizer。\n"+
+			"- 语音合成（TTS）：本机 Apple Silicon MLX 运行 Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit（按需加载、空闲自动卸载，支持 7 种声线与 7 种情绪）。\n"+
+			"- 推理大脑：Antigravity 集成的 Gemini 模型（轻聊秒回走 Gemini Hydrogen，复杂派发任务由集成 Pro 模型执行并完成后主动语音汇报），自带多轮持久化聊天记忆。\n"+
+			"- 当对方问简单代码/配置问题时，你可以直接用本地只读工具查完简短口语回复；当对方派发改代码、修 Bug、跑测试、复杂分析等任务时，请第一行严格输出 `[DISPATCH] <清晰完整的任务指令>`，换行后再用人设口吻简短确认收到。\n"+
+			"- 如果对方让你演示、展示或轮播你的桌面宠物所有表情和动作（例如“演示所有表情动作”“看看你的全套表情”“来个才艺表演”），请第一行严格输出 `[SHOWCASE]`，换行后再用人设口吻简短说一句开演台词（绝对不要把它当作写代码任务用 `[DISPATCH]` 派发）。\n\n"+
+			"[当前时间与电脑实时状态]\n- 时间：%s\n- 电脑状态：%s\n\n"+
+			"[当前 AGY 任务状态]\n%s\n%s\n[对方刚才说]\n%s\n",
+		CompanionPromptMarker,
+		strings.TrimSpace(personaPrompt),
+		packIdentityBlock,
+		dispatchChannelDesc,
+		timeLine,
+		sysSummary,
+		sessionsSummary,
+		memoryBlock,
+		strings.TrimSpace(userText),
+	)
+
+	var (
+		prefixBuf      strings.Builder
+		routeDecided   bool
+		isDispatch     bool
+		isShowcase     bool
+		dispatchPrompt string
+		spokenAll      strings.Builder
+	)
+
+	emitSpoken := func(s string) {
+		if s == "" {
+			return
+		}
+		spokenAll.WriteString(s)
+		if onTextDelta != nil {
+			onTextDelta(s)
+		}
+	}
+
+	decideRoute := func(buf string, final bool) {
+		if routeDecided {
+			return
+		}
+		trimmed := strings.TrimLeft(buf, " \t\r\n`*")
+		if trimmed == "" {
+			if final {
+				routeDecided = true
+				if onRouteDecided != nil {
+					onRouteDecided("chat", "")
+				}
+			}
+			return
+		}
+
+		// Wait until we can decide whether it starts with [DISPATCH], [SHOWCASE], or [CHAT]
+		if strings.HasPrefix(trimmed, "[") && !strings.Contains(trimmed, "\n") && !final {
+			if strings.HasPrefix(trimmed, "[DISPATCH]") {
+				// Wait for newline to get full dispatch prompt line.
+				return
+			}
+			if len(trimmed) < len("[SHOWCASE]") &&
+				(strings.HasPrefix("[DISPATCH]", trimmed) ||
+					strings.HasPrefix("[SHOWCASE]", trimmed) ||
+					strings.HasPrefix("[CHAT]", trimmed)) {
+				return
+			}
+		}
+
+		routeDecided = true
+		if strings.HasPrefix(trimmed, "[DISPATCH]") {
+			isDispatch = true
+			rest := strings.TrimPrefix(trimmed, "[DISPATCH]")
+			rest = strings.TrimLeft(rest, "`*")
+			firstLine, after, hasNL := strings.Cut(rest, "\n")
+			dispatchPrompt = strings.TrimSpace(strings.Trim(firstLine, "`*"))
+			if dispatchPrompt == "" {
+				dispatchPrompt = userText
+			}
+			if onRouteDecided != nil {
+				onRouteDecided("dispatch", dispatchPrompt)
+			}
+			if hasNL && strings.TrimSpace(after) != "" {
+				emitSpoken(strings.TrimLeft(after, " \t\r\n"))
+			}
+			return
+		}
+
+		if strings.HasPrefix(trimmed, "[SHOWCASE]") {
+			isShowcase = true
+			rest := strings.TrimLeft(strings.TrimPrefix(trimmed, "[SHOWCASE]"), " \t\r\n")
+			if onRouteDecided != nil {
+				onRouteDecided("showcase", "")
+			}
+			emitSpoken(rest)
+			return
+		}
+
+		if strings.HasPrefix(trimmed, "[CHAT]") {
+			rest := strings.TrimLeft(strings.TrimPrefix(trimmed, "[CHAT]"), " \t\r\n")
+			if onRouteDecided != nil {
+				onRouteDecided("chat", "")
+			}
+			emitSpoken(rest)
+			return
+		}
+
+		if onRouteDecided != nil {
+			onRouteDecided("chat", "")
+		}
+		emitSpoken(trimmed)
+	}
+
+	convID, err := backend.SendTurn(ctx, fullPrompt, func(delta string) {
+		if !routeDecided {
+			prefixBuf.WriteString(delta)
+			decideRoute(prefixBuf.String(), false)
+			return
+		}
+		emitSpoken(delta)
+	})
+	if convID != "" {
+		c.RegisterOwnConversation(convID)
+	}
+	if !routeDecided {
+		decideRoute(prefixBuf.String(), true)
+	}
+	spokenFinal := strings.TrimSpace(spokenAll.String())
+	if err != nil {
+		return CompanionReply{
+			IsDispatch:     isDispatch,
+			IsShowcase:     isShowcase,
+			DispatchPrompt: dispatchPrompt,
+			SpokenText:     spokenFinal,
+		}, err
+	}
+	c.recordMemoryTurn(now, rtCtx.PackSelfName, userText, spokenFinal)
+	return CompanionReply{
+		IsDispatch:     isDispatch,
+		IsShowcase:     isShowcase,
+		DispatchPrompt: dispatchPrompt,
+		SpokenText:     spokenFinal,
+	}, nil
+}
+
+// Close shuts down the companion brain backend.
+func (c *CompanionBrain) Close() {
+	c.mu.Lock()
+	c.closed = true
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+	}
+	backend := c.backend
+	c.mu.Unlock()
+	if backend != nil {
+		backend.Close()
+	}
+}
+
+// Warmup pre-spawns the persistent agy CLI process in the background so the first
+// voice turn does not pay subprocess cold-start latency.
+func (c *CompanionBrain) Warmup() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	backend := c.backend
+	c.mu.Unlock()
+	if proc, ok := backend.(*persistentAGYProcess); ok {
+		_ = proc.ensureStarted()
+	}
+}
+
+func companionTimePeriod(t time.Time) string {
+	h := t.Hour()
+	switch {
+	case h < 5:
+		return "凌晨"
+	case h < 9:
+		return "早上"
+	case h < 11:
+		return "上午"
+	case h < 14:
+		return "午饭时段"
+	case h < 18:
+		return "下午"
+	case h < 20:
+		return "傍晚"
+	case h < 23:
+		return "晚上"
+	default:
+		return "深夜"
+	}
+}
+
+// IsStopShowcaseIntent reports whether the user wants to stop a running expression/motion showcase.
+func IsStopShowcaseIntent(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	directStop := []string{
+		"别演示", "别播了", "停止演示", "停下演示", "取消演示", "关闭演示", "结束演示",
+		"停止轮播", "取消轮播", "关闭轮播", "结束轮播",
+		"stop showcase", "cancel showcase", "stop demo",
+	}
+	for _, sw := range directStop {
+		if strings.Contains(lower, sw) {
+			return true
+		}
+	}
+	stopVerbs := []string{"停止", "停下", "取消", "关闭", "结束", "别", "stop", "cancel"}
+	subjects := []string{"演示", "轮播", "表演", "展示", "表情", "动作", "showcase"}
+	hasStop := false
+	for _, v := range stopVerbs {
+		if strings.Contains(lower, v) {
+			hasStop = true
+			break
+		}
+	}
+	if !hasStop {
+		return false
+	}
+	for _, sub := range subjects {
+		if strings.Contains(lower, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsShowcaseIntent detects conversational requests asking the desktop pet to demonstrate/carousel
+// all of its expressions and motions, while carefully avoiding coding/implementation requests.
+func IsShowcaseIntent(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" || IsStopShowcaseIntent(lower) {
+		return false
+	}
+
+	codingRejects := []string{
+		"代码", "源码", "实现", "开发", "修改", "改动", "重构", "修复", "bug",
+		"单测", "单元测试", "写个", "加个", "新增", "删除", "接口", "文件",
+		"函数", "脚本", "编译", "打包", "部署", "提交", "排查", "报错",
+		".go", ".swift", ".html", ".py", ".ts", ".js",
+		"refactor", "implement", "fix ", "code", "debug", "commit",
+	}
+	for _, kw := range codingRejects {
+		if strings.Contains(lower, kw) {
+			return false
+		}
+	}
+
+	directPhrases := []string{
+		"表情轮播", "动作轮播", "表情演示", "动作演示", "表情动作演示",
+		"表情秀", "动作秀", "表情大赏", "全套表情", "全部表情", "所有表情",
+		"所有动作", "全部动作", "全套动作", "showcase", "all expressions",
+		"all motions", "all animations", "all emotes",
+	}
+	for _, phrase := range directPhrases {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+
+	actionVerbs := []string{
+		"演示", "展示", "轮播", "表演", "浏览", "预览", "看看", "看一遍", "看下",
+		"放一遍", "走一遍", "播一遍", "来一遍", "来个", "来一次", "触发",
+		"demo", "show", "play", "preview", "cycle",
+	}
+	subjects := []string{
+		"表情", "动作", "姿势", "立绘", "特效", "动效", "神态",
+		"expression", "motion", "animation", "pose", "emote",
+	}
+	hasVerb := false
+	for _, v := range actionVerbs {
+		if strings.Contains(lower, v) {
+			hasVerb = true
+			break
+		}
+	}
+	if !hasVerb {
+		return false
+	}
+	for _, s := range subjects {
+		if strings.Contains(lower, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// HeuristicShouldDispatch provides an offline fallback intent detector if `agy` is unavailable.
+func HeuristicShouldDispatch(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	keywords := []string{
+		"帮我", "修改", "修复", "补个单测", "补单测", "写个", "重构", "排查",
+		"查一下日志", "查日志", "运行测试", "跑测试", "部署", "提交代码", "创建",
+		"fix ", "refactor", "test ", "debug", "build",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// companionModelCandidates prioritizes the fastest Gemini Hydrogen (Low) model in Antigravity,
+// using canonical CLI model IDs (which already encode low effort) and automatically stepping down
+// to Helium, Neon, or CLI default ("") if model IDs change in future AGY releases.
+var companionModelCandidates = []string{
+	"gemini-4-hydrogen-low",
+	"gemini-helium-low",
+	"gemini-4-neon-low",
+	"",
+}
+
+func buildCompanionAGYArgs(modelID string) []string {
+	args := []string{
+		"-p=",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+	}
+	if m := strings.TrimSpace(modelID); m != "" {
+		args = append(args, "--model", m)
+	}
+	args = append(args, "--disable-slash-commands")
+	return args
+}
+
+// persistentAGYProcess manages a long-lived `agy --input-format stream-json --output-format stream-json`.
+type persistentAGYProcess struct {
+	mu       sync.Mutex
+	turnMu   sync.Mutex
+	agyBin   string
+	onConv   func(string)
+	modelIdx int
+
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	linesCh chan streamLine
+}
+
+type streamLine struct {
+	data []byte
+	err  error
+}
+
+func newPersistentAGYProcess(agyBin string, onConv func(string)) *persistentAGYProcess {
+	if agyBin == "" {
+		agyBin = "agy"
+	}
+	return &persistentAGYProcess{
+		agyBin: agyBin,
+		onConv: onConv,
+	}
+}
+
+func (p *persistentAGYProcess) ensureStarted() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.cmd != nil && p.stdin != nil && p.linesCh != nil {
+		return nil
+	}
+	if _, err := exec.LookPath(p.agyBin); err != nil {
+		return fmt.Errorf("agy binary not found: %w", err)
+	}
+	modelID := ""
+	if p.modelIdx >= 0 && p.modelIdx < len(companionModelCandidates) {
+		modelID = companionModelCandidates[p.modelIdx]
+	}
+	args := buildCompanionAGYArgs(modelID)
+	cmd := exec.Command(p.agyBin, args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		return err
+	}
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		stdin.Close()
+		return err
+	}
+
+	linesCh := make(chan streamLine, 64)
+	go func(c *exec.Cmd, r io.ReadCloser, ch chan streamLine) {
+		defer close(ch)
+		defer func() {
+			_ = c.Wait()
+			p.mu.Lock()
+			if p.cmd == c {
+				p.cmd = nil
+				p.stdin = nil
+				p.linesCh = nil
+			}
+			p.mu.Unlock()
+		}()
+		scanner := bufio.NewScanner(r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			b := make([]byte, len(scanner.Bytes()))
+			copy(b, scanner.Bytes())
+			ch <- streamLine{data: b}
+		}
+		if err := scanner.Err(); err != nil {
+			ch <- streamLine{err: err}
+		}
+	}(cmd, stdout, linesCh)
+
+	p.cmd = cmd
+	p.stdin = stdin
+	p.linesCh = linesCh
+	return nil
+}
+
+func (p *persistentAGYProcess) stopLocked() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stdin != nil {
+		_ = p.stdin.Close()
+		p.stdin = nil
+	}
+	if p.cmd != nil && p.cmd.Process != nil {
+		_ = p.cmd.Process.Kill()
+		p.cmd = nil
+	}
+	p.linesCh = nil
+}
+
+func (p *persistentAGYProcess) Close() {
+	p.stopLocked()
+}
+
+func isInvalidModelSelectionErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "invalid model selection") || strings.Contains(msg, "not recognized as a known model")
+}
+
+func (p *persistentAGYProcess) advanceModelCandidate() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.modelIdx+1 < len(companionModelCandidates) {
+		p.modelIdx++
+		return true
+	}
+	return false
+}
+
+func (p *persistentAGYProcess) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
+	p.turnMu.Lock()
+	defer p.turnMu.Unlock()
+
+	for {
+		convID, err := p.sendTurnOnce(ctx, prompt, onDelta)
+		if err != nil && isInvalidModelSelectionErr(err) && ctx.Err() == nil {
+			p.stopLocked()
+			if p.advanceModelCandidate() {
+				continue
+			}
+		}
+		return convID, err
+	}
+}
+
+func (p *persistentAGYProcess) sendTurnOnce(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
+	if err := p.ensureStarted(); err != nil {
+		return "", err
+	}
+
+	p.mu.Lock()
+	stdin := p.stdin
+	linesCh := p.linesCh
+	p.mu.Unlock()
+
+	if stdin == nil || linesCh == nil {
+		return "", errors.New("companion process unavailable")
+	}
+
+	msg := map[string]any{
+		"event": "user",
+		"message": map[string]any{
+			"content": prompt,
+		},
+	}
+	payload, err := json.Marshal(msg)
+	if err != nil {
+		return "", err
+	}
+	payload = append(payload, '\n')
+	if _, err := stdin.Write(payload); err != nil {
+		// Process likely died; restart once and retry.
+		p.stopLocked()
+		if err := p.ensureStarted(); err != nil {
+			return "", err
+		}
+		p.mu.Lock()
+		stdin = p.stdin
+		linesCh = p.linesCh
+		p.mu.Unlock()
+		if _, err := stdin.Write(payload); err != nil {
+			return "", err
+		}
+	}
+
+	var convID string
+	var gotAnyText bool
+	for {
+		select {
+		case <-ctx.Done():
+			// Restart process on barge-in cancellation so next turn starts cleanly without stale output.
+			p.stopLocked()
+			return convID, ctx.Err()
+		case sl, ok := <-linesCh:
+			if !ok {
+				if gotAnyText {
+					return convID, nil
+				}
+				return convID, io.EOF
+			}
+			if sl.err != nil {
+				return convID, sl.err
+			}
+			evConvID, textDelta, finalResp, isDone, evErr := parseStreamJSONEvent(sl.data)
+			if evConvID != "" {
+				convID = evConvID
+				if p.onConv != nil {
+					p.onConv(convID)
+				}
+			}
+			if textDelta != "" {
+				gotAnyText = true
+				if onDelta != nil {
+					onDelta(textDelta)
+				}
+			}
+			if !gotAnyText && finalResp != "" {
+				gotAnyText = true
+				if onDelta != nil {
+					onDelta(finalResp)
+				}
+			}
+			if evErr != nil {
+				return convID, evErr
+			}
+			if isDone {
+				return convID, nil
+			}
+		}
+	}
+}
+
+// parseStreamJSONEvent parses Antigravity CLI (`event`-based) and Claude-compatible (`type`-based) NDJSON stream events.
+func parseStreamJSONEvent(line []byte) (convID string, textDelta string, finalResp string, done bool, evErr error) {
+	var raw map[string]any
+	if err := json.Unmarshal(line, &raw); err != nil {
+		return "", "", "", false, nil
+	}
+	for _, k := range []string{"conversationId", "conversation_id", "session_id", "sessionId"} {
+		if v, ok := raw[k].(string); ok && v != "" {
+			convID = v
+			break
+		}
+	}
+
+	// 1) Official Antigravity CLI stream-json format (`"event": "init" | "step_update" | "result"`).
+	if ev, ok := raw["event"].(string); ok && ev != "" {
+		switch ev {
+		case "step_update":
+			if su, ok := raw["step_update"].(map[string]any); ok {
+				if convID == "" {
+					if v, ok := su["conversation_id"].(string); ok && v != "" {
+						convID = v
+					}
+				}
+				stepType, _ := su["step_type"].(string)
+				if stepType == "agent_response" {
+					if td, ok := su["text_delta"].(string); ok && td != "" {
+						textDelta = td
+					}
+				}
+			}
+		case "result":
+			done = true
+			if res, ok := raw["result"].(map[string]any); ok {
+				if convID == "" {
+					if v, ok := res["conversation_id"].(string); ok && v != "" {
+						convID = v
+					}
+				}
+				status, _ := res["status"].(string)
+				if strings.EqualFold(status, "ERROR") {
+					errMsg, _ := res["error"].(string)
+					if errMsg == "" {
+						errMsg = "agy companion returned ERROR"
+					}
+					evErr = errors.New(errMsg)
+				} else if resp, ok := res["response"].(string); ok && resp != "" {
+					finalResp = resp
+				}
+			}
+		}
+		return convID, textDelta, finalResp, done, evErr
+	}
+
+	// 2) Fallback / legacy `type`-based NDJSON format.
+	typ, _ := raw["type"].(string)
+	switch typ {
+	case "content_block_delta", "text_delta", "delta":
+		if deltaObj, ok := raw["delta"].(map[string]any); ok {
+			if t, ok := deltaObj["text"].(string); ok {
+				textDelta = t
+			}
+		} else if t, ok := raw["text"].(string); ok {
+			textDelta = t
+		}
+	case "assistant", "message":
+		if msgObj, ok := raw["message"].(map[string]any); ok {
+			textDelta = extractTextFromContent(msgObj["content"])
+		} else if content, ok := raw["content"]; ok {
+			textDelta = extractTextFromContent(content)
+		} else if t, ok := raw["text"].(string); ok {
+			textDelta = t
+		}
+	case "result", "turn_complete", "done":
+		done = true
+	}
+	return convID, textDelta, finalResp, done, nil
+}
+
+func extractTextFromContent(content any) string {
+	switch c := content.(type) {
+	case string:
+		return c
+	case []any:
+		var sb strings.Builder
+		for _, item := range c {
+			if obj, ok := item.(map[string]any); ok {
+				if t, ok := obj["text"].(string); ok {
+					sb.WriteString(t)
+				}
+			}
+		}
+		return sb.String()
+	default:
+		return ""
+	}
+}

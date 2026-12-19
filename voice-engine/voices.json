@@ -1,0 +1,295 @@
+{
+  "version": "2.0.0",
+  "defaultVoiceId": "neko_sweet",
+  "voiceAliases": {
+    "healing_loli": "mochi_moe"
+  },
+  "voices": [
+    {
+      "id": "neko_sweet",
+      "name": "软萌猫娘",
+      "tagline": "甜美软糯、娇俏猫系尾音",
+      "description": "默认声线，18岁软萌二次元猫娘音，甜美透亮带俏皮尾音",
+      "archetype": "moe",
+      "default": true,
+      "tags": ["极致萌", "猫娘", "甜美", "默认"],
+      "sampleText": "喵呜~主人，写代码累了的话，要摸摸我的耳朵再继续哦~",
+      "seed": 1024,
+      "instruct": "18岁二次元年轻少女声线，中高音区清澈透亮，带着微微甜甜的鼻音与娇俏猫系尾音，语速轻快自然，咬字圆润清晰，底色是爱撒娇又灵动可爱的软萌猫娘感，自然不刺耳。",
+      "kokoro": {
+        "sid": 11,
+        "speakerName": "zf_017",
+        "baseSpeed": 1.03,
+        "pitchSemitones": 0.0,
+        "eqPreset": "sweet_airy"
+      },
+      "mlxCosyvoice": {
+        "instruct": "18岁二次元年轻少女声线，中高音区清澈透亮，带着微微甜甜的鼻音与娇俏猫系尾音，语速轻快自然，咬字圆润清晰，底色是爱撒娇又灵动可爱的软萌猫娘感，自然不刺耳。"
+      },
+      "say": {
+        "voice": "Meijia",
+        "fallbackVoice": "Tingting",
+        "rate": 192,
+        "pitchSemitones": 0.0,
+        "eqPreset": "sweet_airy"
+      }
+    },
+    {
+      "id": "mochi_moe",
+      "name": "软糯团子音",
+      "tagline": "软绵治愈、元气干饭小团子",
+      "description": "16岁软糯治愈少女音，圆润绵软又吐字清晰，适配大肥鱼",
+      "archetype": "moe",
+      "default": false,
+      "tags": ["极致萌", "软糯", "治愈", "团子音"],
+      "sampleText": "主人辛苦啦~慢慢来没关系的，先一起干口热乎饭再继续写代码吧~",
+      "seed": 2048,
+      "instruct": "16岁软糯可爱的少女声线，音区清甜柔和、音质圆润绵软像小团子一样温暖治愈，语速偏舒缓自然，咬字清楚不含糊、不低龄娃娃腔，底色是乖巧粘人又带一点小馋嘴开心气息的极致萌感。",
+      "kokoro": {
+        "sid": 40,
+        "speakerName": "zf_073",
+        "baseSpeed": 0.98,
+        "pitchSemitones": 0.0,
+        "eqPreset": "soft_loli"
+      },
+      "mlxCosyvoice": {
+        "instruct": "16岁软糯可爱的少女声线，音区清甜柔和、音质圆润绵软像小团子一样温暖治愈，语速偏舒缓自然，咬字清楚不含糊、不低龄娃娃腔，底色是乖巧粘人又带一点小馋嘴开心气息的极致萌感。"
+      },
+      "say": {
+        "voice": "Meijia",
+        "fallbackVoice": "Tingting",
+        "rate": 182,
+        "pitchSemitones": 0.0,
+        "eqPreset": "soft_loli"
+      }
+    },
+    {
+      "id": "genki_girl",
+      "name": "元气甜妹",
+      "tagline": "明亮爽朗、活力满满损友搭子",
+      "description": "19岁元气活力少女音，清亮爽朗、节奏轻快不客服腔",
+      "archetype": "genki",
+      "default": false,
+      "tags": ["活力满满", "元气", "清亮", "搭子"],
+      "sampleText": "冲呀！这个需求咱们三下五除二就能搞定，今天的代码一定一把过！",
+      "seed": 3072,
+      "instruct": "19岁活力元气少女声线，音区明亮清脆、音质爽朗干净充满笑意，语速轻快有弹性，咬字干脆利落、尾音自然上扬，底色像热情逗趣的损友搭子，自然活泼绝不带低龄客服腔。",
+      "kokoro": {
+        "sid": 44,
+        "speakerName": "zf_077",
+        "baseSpeed": 1.08,
+        "pitchSemitones": 0.0,
+        "eqPreset": "bright_crisp"
+      },
+      "mlxCosyvoice": {
+        "instruct": "19岁活力元气少女声线，音区明亮清脆、音质爽朗干净充满笑意，语速轻快有弹性，咬字干脆利落、尾音自然上扬，底色像热情逗趣的损友搭子，自然活泼绝不带低龄客服腔。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 205,
+        "pitchSemitones": 0.0,
+        "eqPreset": "bright_crisp"
+      }
+    },
+    {
+      "id": "ojou_tsun",
+      "name": "傲娇大小姐",
+      "tagline": "清脆优雅、嘴硬心软反差萌",
+      "description": "20岁精致千金大小姐声线，清亮干练带点小骄傲",
+      "archetype": "ojou",
+      "default": false,
+      "tags": ["傲娇", "大小姐", "优雅", "反差萌"],
+      "sampleText": "哼，才不是特意来关心你的呢！只是顺路提醒你别忘了提交代码而已。",
+      "seed": 4096,
+      "instruct": "20岁精致优雅的大小姐女声，中偏高音区清脆明朗有辨识度，音质干净有质感，语速稳健利落，咬字清晰精准、收尾干脆，底色自带千金仪态与一点小骄傲、嘴硬心软的反差娇嗔感。",
+      "kokoro": {
+        "sid": 3,
+        "speakerName": "zf_001",
+        "baseSpeed": 1.04,
+        "pitchSemitones": 0.0,
+        "eqPreset": "crisp_clear"
+      },
+      "mlxCosyvoice": {
+        "instruct": "20岁精致优雅的大小姐女声，中偏高音区清脆明朗有辨识度，音质干净有质感，语速稳健利落，咬字清晰精准、收尾干脆，底色自带千金仪态与一点小骄傲、嘴硬心软的反差娇嗔感。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 198,
+        "pitchSemitones": 0.0,
+        "eqPreset": "crisp_clear"
+      }
+    },
+    {
+      "id": "lazy_oneesan",
+      "name": "慵懒御姐",
+      "tagline": "温柔磁性、从容松弛大姐姐",
+      "description": "25岁温柔知性御姐音，中低音饱满带微哑磁性与宠溺感",
+      "archetype": "ojou",
+      "default": false,
+      "tags": ["御姐", "慵懒", "磁性", "温柔"],
+      "sampleText": "哎呀，这么晚还在写代码吗？别太勉强自己哦，剩下的交给我吧。",
+      "seed": 5120,
+      "instruct": "25岁温柔知性的成熟御姐声线，中低音区饱满温润，音质柔和带着微微的磁性与轻柔气声，语速舒缓从容，咬字松弛优雅不急躁，句尾自带淡淡宠溺笑意，自然耐听不播音腔。",
+      "kokoro": {
+        "sid": 57,
+        "speakerName": "zf_099",
+        "baseSpeed": 0.94,
+        "pitchSemitones": 0.0,
+        "eqPreset": "warm_velvet"
+      },
+      "mlxCosyvoice": {
+        "instruct": "25岁温柔知性的成熟御姐声线，中低音区饱满温润，音质柔和带着微微的磁性与轻柔气声，语速舒缓从容，咬字松弛优雅不急躁，句尾自带淡淡宠溺笑意，自然耐听不播音腔。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 175,
+        "pitchSemitones": 0.0,
+        "eqPreset": "warm_velvet"
+      }
+    },
+    {
+      "id": "cool_queen",
+      "name": "清冷女王",
+      "tagline": "高贵清冽、克制沉稳反差温柔",
+      "description": "24岁清冷高贵御姐音，清冽通透有气场，偶露温柔反差",
+      "archetype": "ojou",
+      "default": false,
+      "tags": ["御姐", "清冷", "女王", "反差"],
+      "sampleText": "效率不错，不过别太逞强。接下来的日志由我盯着，你专心写核心逻辑。",
+      "seed": 6144,
+      "instruct": "24岁清冷高贵的女王御姐声线，中音区清冽通透、声线稳定克制，音质冷艳有气场，语速沉稳不疾不徐，吐字精准利落几乎不拖泥带水，底色高冷理性中偶尔透出一丝极克制的关切温柔。",
+      "kokoro": {
+        "sid": 57,
+        "speakerName": "zf_099",
+        "baseSpeed": 0.96,
+        "pitchSemitones": 0.0,
+        "eqPreset": "crisp_clear"
+      },
+      "mlxCosyvoice": {
+        "instruct": "24岁清冷高贵的女王御姐声线，中音区清冽通透、声线稳定克制，音质冷艳有气场，语速沉稳不疾不徐，吐字精准利落几乎不拖泥带水，底色高冷理性中偶尔透出一丝极克制的关切温柔。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 182,
+        "pitchSemitones": 0.0,
+        "eqPreset": "crisp_clear"
+      }
+    },
+    {
+      "id": "hanpi_doubao",
+      "name": "憨批豆包音",
+      "emoji": "🤤",
+      "tagline": "低沉呆萌闷鼻音，类似蜡笔小新风格的憨憨卡通腔",
+      "description": "音调低沉圆润带厚实闷鼻音，去除尖锐感，类似蜡笔小新风格的憨憨呆萌搞怪声线，憨批豆包专属",
+      "archetype": "moe",
+      "default": false,
+      "tags": ["低沉呆萌", "蜡笔小新味", "闷鼻音", "憨批豆包"],
+      "sampleText": "嘿嘿嘿~ 老大老大，俺刚才想跟你说啥来着……吸溜，一擦口水全忘光光啦哦嚯嚯~",
+      "seed": 3666,
+      "characterDsp": "shinchan_nasal",
+      "characterDeliveryLock": "全程锁住低沉浑圆的憨憨闷鼻音卡通腔（音调偏低稳柔和、绝不尖细拔高、绝不亮嗓），语气呆萌搞怪又憨厚喜感，语速自然流畅、吐字清晰干脆不拖长音",
+      "instruct": "经典蜡笔小新国语配音风格的卡通搞笑声线，中低音区厚实圆润、带着憨憨呆呆的闷鼻音，像嘴里含着软包子一样傻乎乎的，语速自然适中、吐字清楚不拖长音，绝不尖细刺耳。",
+      "kokoro": {
+        "sid": 40,
+        "speakerName": "zf_073",
+        "baseSpeed": 0.90,
+        "pitchSemitones": 0.0,
+        "eqPreset": "soft_loli"
+      },
+      "mlxCosyvoice": {
+        "instruct": "经典蜡笔小新国语配音风格的卡通搞笑声线，中低音区厚实圆润、带着憨憨呆呆的闷鼻音，像嘴里含着软包子一样傻乎乎的，语速自然适中、吐字清楚不拖长音，绝不尖细刺耳。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 162,
+        "pitchSemitones": 0.0,
+        "eqPreset": "soft_loli"
+      }
+    }
+  ],
+  "emotions": {
+    "neutral": {
+      "label": "平静自然",
+      "speedScale": 1.0,
+      "pitchDeltaSemitones": 0.0,
+      "gainDb": 0.0,
+      "brightnessDb": 0.0,
+      "emotionStyle": "情绪平稳自然、神态轻松亲切，按日常聊天节奏平稳陈述。",
+      "cosyvoiceInstruct": "情绪平稳自然、神态轻松亲切，按日常聊天节奏平稳陈述。"
+    },
+    "happy": {
+      "label": "开心雀跃",
+      "speedScale": 1.05,
+      "pitchDeltaSemitones": 0.0,
+      "gainDb": 0.6,
+      "brightnessDb": 1.2,
+      "emotionStyle": "情绪开心愉悦，语气中带着真诚的笑意和由衷的满意感，语调轻快上扬但不尖锐。",
+      "cosyvoiceInstruct": "情绪开心愉悦，语气中带着真诚的笑意和由衷的满意感，语调轻快上扬但不尖锐。"
+    },
+    "tsundere": {
+      "label": "傲娇别扭",
+      "speedScale": 1.03,
+      "pitchDeltaSemitones": 0.0,
+      "gainDb": 0.3,
+      "brightnessDb": 0.8,
+      "emotionStyle": "情绪略带别扭小脾气和轻哼，嘴硬心软、重音略带嗔怪却藏着关切。",
+      "cosyvoiceInstruct": "情绪略带别扭小脾气和轻哼，嘴硬心软、重音略带嗔怪却藏着关切。"
+    },
+    "jealous": {
+      "label": "吃醋炸毛",
+      "speedScale": 1.06,
+      "pitchDeltaSemitones": 0.0,
+      "gainDb": 0.6,
+      "brightnessDb": 1.0,
+      "emotionStyle": "情绪明显吃醋不满、带点小抗议与占有欲，重音干脆利落但保持原本成熟度不拔尖叫。",
+      "cosyvoiceInstruct": "情绪明显吃醋不满、带点小抗议与占有欲，重音干脆利落但保持原本成熟度不拔尖叫。"
+    },
+    "shy": {
+      "label": "害羞软糯",
+      "speedScale": 0.95,
+      "pitchDeltaSemitones": 0.0,
+      "gainDb": -0.8,
+      "brightnessDb": -0.4,
+      "emotionStyle": "情绪微微害羞、语气温柔放轻，略带不好意思的轻柔气息和停顿。",
+      "cosyvoiceInstruct": "情绪微微害羞、语气温柔放轻，略带不好意思的轻柔气息和停顿。"
+    },
+    "worried": {
+      "label": "委屈担心",
+      "speedScale": 0.95,
+      "pitchDeltaSemitones": 0.0,
+      "gainDb": -0.4,
+      "brightnessDb": -0.8,
+      "emotionStyle": "情绪认真关切、带点轻微焦急和小心翼翼的委屈提醒，吐字清晰克制不拉长叹气。",
+      "cosyvoiceInstruct": "情绪认真关切、带点轻微焦急和小心翼翼的委屈提醒，吐字清晰克制不拉长叹气。"
+    },
+    "sleepy": {
+      "label": "困倦迷糊",
+      "speedScale": 0.90,
+      "pitchDeltaSemitones": 0.0,
+      "gainDb": -1.2,
+      "brightnessDb": -1.4,
+      "emotionStyle": "情绪慵懒困倦、语速稍缓且轻声细语，带有一点放松柔和的睡意气息。",
+      "cosyvoiceInstruct": "情绪慵懒困倦、语速稍缓且轻声细语，带有一点放松柔和的睡意气息。"
+    }
+  },
+  "cueAliases": {
+    "meow": "pet",
+    "hm": "poke",
+    "hiss": "jealous"
+  },
+  "cues": [
+    { "id": "pet", "label": "摸头撒娇", "file": "cues/pet.wav" },
+    { "id": "poke", "label": "轻戳回应", "file": "cues/poke.wav" },
+    { "id": "poke_burst", "label": "连戳炸毛", "file": "cues/poke_burst.wav" },
+    { "id": "jealous", "label": "吃醋抗议", "file": "cues/jealous.wav" },
+    { "id": "happy", "label": "开心欢呼", "file": "cues/happy.wav" },
+    { "id": "error", "label": "委屈报错", "file": "cues/error.wav" },
+    { "id": "alert", "label": "需要审批", "file": "cues/alert.wav" },
+    { "id": "listen", "label": "开始录音提示", "file": "cues/listen.wav" }
+  ]
+}

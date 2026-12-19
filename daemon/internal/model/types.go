@@ -1,0 +1,644 @@
+package model
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const Version = "0.1.0"
+
+// PetState enumerates the 9 pet states defined in DESIGN.md 3.1.
+type PetState string
+
+const (
+	StateIdle     PetState = "idle"
+	StateThinking PetState = "thinking"
+	StateWorking  PetState = "working"
+	StateSpeaking PetState = "speaking"
+	StateApproval PetState = "approval"
+	StateHappy    PetState = "happy"
+	StateJealous  PetState = "jealous"
+	StateError    PetState = "error"
+	StateSleeping PetState = "sleeping"
+)
+
+// CanonicalPetStates enumerates all 9 pet states in showcase display order.
+var CanonicalPetStates = []PetState{
+	StateIdle,
+	StateThinking,
+	StateWorking,
+	StateSpeaking,
+	StateApproval,
+	StateHappy,
+	StateJealous,
+	StateError,
+	StateSleeping,
+}
+
+// Emotion enumerates the 7 emotion tags defined in DESIGN.md 3.4.
+type Emotion string
+
+const (
+	EmotionNeutral  Emotion = "neutral"
+	EmotionHappy    Emotion = "happy"
+	EmotionTsundere Emotion = "tsundere"
+	EmotionJealous  Emotion = "jealous"
+	EmotionShy      Emotion = "shy"
+	EmotionWorried  Emotion = "worried"
+	EmotionSleepy   Emotion = "sleepy"
+)
+
+// Cue enumerates short WAV sound cues (v2 semantic slots + v1 legacy aliases).
+type Cue string
+
+const (
+	// Semantic v2 cues
+	CuePet       Cue = "pet"
+	CuePoke      Cue = "poke"
+	CuePokeBurst Cue = "poke_burst"
+	CueJealous   Cue = "jealous"
+	CueHappy     Cue = "happy"
+	CueAlert     Cue = "alert"
+	CueError     Cue = "error"
+	CueListen    Cue = "listen"
+
+	// Legacy v1 aliases (transparently mapped in audio cache)
+	CueHiss Cue = "hiss"
+	CueHm   Cue = "hm"
+	CueMeow Cue = "meow"
+)
+
+// ValidCues lists all supported cue names (both v2 semantic slots and v1 aliases).
+var ValidCues = map[Cue]bool{
+	CuePet:       true,
+	CuePoke:      true,
+	CuePokeBurst: true,
+	CueJealous:   true,
+	CueHiss:      true,
+	CueHm:        true,
+	CueMeow:      true,
+	CueHappy:     true,
+	CueAlert:     true,
+	CueError:     true,
+	CueListen:    true,
+}
+
+// CanonicalCue maps legacy v1 cue aliases to v2 semantic cue slots.
+func CanonicalCue(c Cue) Cue {
+	switch strings.ToLower(strings.TrimSpace(string(c))) {
+	case "meow", "pet":
+		return CuePet
+	case "hm", "poke":
+		return CuePoke
+	case "poke_burst":
+		return CuePokeBurst
+	case "hiss", "jealous":
+		return CueJealous
+	case "happy":
+		return CueHappy
+	case "alert":
+		return CueAlert
+	case "error":
+		return CueError
+	case "listen":
+		return CueListen
+	default:
+		return Cue(strings.ToLower(strings.TrimSpace(string(c))))
+	}
+}
+
+// ChatterLevel controls autonomous thought frequency and conversational verbosity.
+const (
+	ChatterQuiet  = "quiet"
+	ChatterNormal = "normal"
+	ChatterLively = "lively"
+)
+
+// ValidChatterLevel reports whether level is one of quiet | normal | lively.
+func ValidChatterLevel(level string) bool {
+	switch level {
+	case ChatterQuiet, ChatterNormal, ChatterLively:
+		return true
+	default:
+		return false
+	}
+}
+
+// TaskReportMode controls how completed AGY tasks are announced.
+const (
+	TaskReportDispatched = "dispatched"  // voice TTS only for voice-dispatched tasks; concise silent bubble for normal IDE tasks
+	TaskReportAll        = "all"         // voice TTS for all completed tasks
+	TaskReportBubbleOnly = "bubble_only" // silent text bubble only for all completed tasks
+	TaskReportOff        = "off"         // disable task completion bubbles & TTS
+)
+
+// ValidTaskReportMode reports whether mode is one of the 4 supported task report modes.
+func ValidTaskReportMode(mode string) bool {
+	switch mode {
+	case TaskReportDispatched, TaskReportAll, TaskReportBubbleOnly, TaskReportOff:
+		return true
+	default:
+		return false
+	}
+}
+
+// Config is the persisted user configuration defined in DESIGN.md 4.2.
+type Config struct {
+	PackID                 string   `json:"packId"`
+	Scale                  float64  `json:"scale"`
+	BubbleScale            float64  `json:"bubbleScale"`
+	PersonaID              string   `json:"personaId"`
+	VoiceID                string   `json:"voiceId"`
+	UserNickname           string   `json:"userNickname"`
+	ChatterLevel           string   `json:"chatterLevel"`
+	AutoMatchPackPersona   bool     `json:"autoMatchPackPersona"`
+	TTSEnabled             bool     `json:"ttsEnabled"`
+	TTSIdleUnloadSec       int      `json:"ttsIdleUnloadSec"`
+	STTSilenceTimeoutSec   float64  `json:"sttSilenceTimeoutSec"`
+	STTFinalizeTimeoutSec  float64  `json:"sttFinalizeTimeoutSec"`
+	TaskReportMode         string   `json:"taskReportMode"`
+	JealousyEnabled      bool     `json:"jealousyEnabled"`
+	JealousyCooldownSec  int      `json:"jealousyCooldownSec"`
+	AntiScreenshare       bool     `json:"antiScreenshare"`
+	SceneBackground        bool     `json:"sceneBackground"`
+	AutonomousLife         bool     `json:"autonomousLife"`
+	PatrolEnabled          bool     `json:"patrolEnabled"`
+	SystemMonitorEnabled   bool     `json:"systemMonitorEnabled"`
+	MonitorPerfEnabled    bool     `json:"monitorPerfEnabled"`
+	MonitorPowerEnabled   bool     `json:"monitorPowerEnabled"`
+	MonitorNetworkEnabled bool     `json:"monitorNetworkEnabled"`
+	MonitorWellnessEnabled bool    `json:"monitorWellnessEnabled"`
+	MonitorSceneEnabled    bool     `json:"monitorSceneEnabled"`
+	MonitorSoundEnabled    bool     `json:"monitorSoundEnabled"`
+	TopPillMode            string   `json:"topPillMode"` // abnormal | hover | hidden
+	ManualMood             string   `json:"manualMood"`  // "" (auto) | focus | music | dnd
+	HideOnFullscreenApps   []string `json:"hideOnFullscreenApps"`
+	ApprovalEnabled        bool     `json:"approvalEnabled"`
+	ApprovalTimeoutSec     int      `json:"approvalTimeoutSec"`
+	HighRiskTools          []string `json:"highRiskTools"`
+	HighRiskPatterns       []string `json:"highRiskPatterns"`
+}
+
+// ConfigPatch represents a partial merge update for POST /api/config.
+type ConfigPatch struct {
+	PackID                 *string   `json:"packId,omitempty"`
+	Scale                  *float64  `json:"scale,omitempty"`
+	BubbleScale            *float64  `json:"bubbleScale,omitempty"`
+	PersonaID              *string   `json:"personaId,omitempty"`
+	VoiceID                *string   `json:"voiceId,omitempty"`
+	UserNickname           *string   `json:"userNickname,omitempty"`
+	ChatterLevel           *string   `json:"chatterLevel,omitempty"`
+	AutoMatchPackPersona   *bool     `json:"autoMatchPackPersona,omitempty"`
+	TTSEnabled             *bool     `json:"ttsEnabled,omitempty"`
+	TTSIdleUnloadSec       *int      `json:"ttsIdleUnloadSec,omitempty"`
+	STTSilenceTimeoutSec   *float64  `json:"sttSilenceTimeoutSec,omitempty"`
+	STTFinalizeTimeoutSec  *float64  `json:"sttFinalizeTimeoutSec,omitempty"`
+	TaskReportMode         *string   `json:"taskReportMode,omitempty"`
+	JealousyEnabled        *bool     `json:"jealousyEnabled,omitempty"`
+	JealousyCooldownSec    *int      `json:"jealousyCooldownSec,omitempty"`
+	AntiScreenshare        *bool     `json:"antiScreenshare,omitempty"`
+	SceneBackground        *bool     `json:"sceneBackground,omitempty"`
+	AutonomousLife         *bool     `json:"autonomousLife,omitempty"`
+	PatrolEnabled          *bool     `json:"patrolEnabled,omitempty"`
+	SystemMonitorEnabled   *bool     `json:"systemMonitorEnabled,omitempty"`
+	MonitorPerfEnabled     *bool     `json:"monitorPerfEnabled,omitempty"`
+	MonitorPowerEnabled    *bool     `json:"monitorPowerEnabled,omitempty"`
+	MonitorNetworkEnabled  *bool     `json:"monitorNetworkEnabled,omitempty"`
+	MonitorWellnessEnabled *bool     `json:"monitorWellnessEnabled,omitempty"`
+	MonitorSceneEnabled    *bool     `json:"monitorSceneEnabled,omitempty"`
+	MonitorSoundEnabled    *bool     `json:"monitorSoundEnabled,omitempty"`
+	TopPillMode            *string   `json:"topPillMode,omitempty"`
+	ManualMood             *string   `json:"manualMood,omitempty"`
+	HideOnFullscreenApps   *[]string `json:"hideOnFullscreenApps,omitempty"`
+	ApprovalEnabled        *bool     `json:"approvalEnabled,omitempty"`
+	ApprovalTimeoutSec     *int      `json:"approvalTimeoutSec,omitempty"`
+	HighRiskTools          *[]string `json:"highRiskTools,omitempty"`
+	HighRiskPatterns       *[]string `json:"highRiskPatterns,omitempty"`
+}
+
+// DefaultConfig returns the default configuration from DESIGN.md 4.2.
+func DefaultConfig() Config {
+	return Config{
+		PackID:                 "dafeiyu",
+		Scale:                  1.0,
+		BubbleScale:            1.0,
+		PersonaID:              "tsundere_cat",
+		VoiceID:                "neko_sweet",
+		UserNickname:           "",
+		ChatterLevel:           ChatterNormal,
+		AutoMatchPackPersona:   true,
+		TTSEnabled:             true,
+		TTSIdleUnloadSec:       180,
+		STTSilenceTimeoutSec:   2.8,
+		STTFinalizeTimeoutSec:  1.2,
+		TaskReportMode:         TaskReportDispatched,
+		JealousyEnabled:        true,
+		JealousyCooldownSec:    900,
+		AntiScreenshare:        true,
+		SceneBackground:        false,
+		AutonomousLife:         true,
+		PatrolEnabled:          true,
+		SystemMonitorEnabled:   true,
+		MonitorPerfEnabled:     true,
+		MonitorPowerEnabled:    true,
+		MonitorNetworkEnabled:  true,
+		MonitorWellnessEnabled: true,
+		MonitorSceneEnabled:    true,
+		MonitorSoundEnabled:    true,
+		TopPillMode:            "abnormal",
+		ManualMood:             "",
+		HideOnFullscreenApps: []string{
+			"com.apple.iWork.Keynote",
+			"com.colliderli.iina",
+			"org.videolan.vlc",
+		},
+		ApprovalEnabled:    false,
+		ApprovalTimeoutSec: 30,
+		HighRiskTools:      []string{"run_command"},
+		HighRiskPatterns: []string{
+			"git push",
+			"rm -rf /",
+			"rm -rf ~",
+			"kubectl delete",
+			"kubectl apply",
+			"drop table",
+			"mkfs",
+			"dd if=",
+		},
+	}
+}
+
+// Bubble represents the current pet speech/status bubble.
+type Bubble struct {
+	ID          string   `json:"id"`
+	Text        string   `json:"text"`
+	Emotion     Emotion  `json:"emotion"`
+	TTLMs       int      `json:"ttlMs"`
+	Kind        string   `json:"kind"` // status | chat | approval | jealous | error | interact | system | report | speech_sync
+	SystemEvent string   `json:"systemEvent,omitempty"`
+	Category    string   `json:"category,omitempty"` // perf | power | network | wellness | scene
+	Actions     []string `json:"actions,omitempty"`  // e.g. ["top_procs", "snooze_1h", "dismiss"] or ["snooze_1h", "dismiss"]
+}
+
+// SystemSnapshot holds the most recent hardware & desktop runtime context reported by the native monitor.
+type SystemSnapshot struct {
+	CPUPercent      float64   `json:"cpuPercent,omitempty"`
+	MemPercent      float64   `json:"memPercent,omitempty"`
+	SwapUsedMB      int       `json:"swapUsedMB,omitempty"`
+	TopProcess      string    `json:"topProcess,omitempty"`
+	ThermalState    string    `json:"thermalState,omitempty"` // nominal | fair | serious | critical
+	BatteryPercent  int       `json:"batteryPercent,omitempty"`
+	PluggedIn       *bool     `json:"pluggedIn,omitempty"`
+	NetworkOnline   *bool     `json:"networkOnline,omitempty"`
+	InMeeting       bool      `json:"inMeeting,omitempty"`
+	ForegroundApp   string    `json:"foregroundApp,omitempty"`
+	ForegroundScene string    `json:"foregroundScene,omitempty"`
+	Mood            string    `json:"mood,omitempty"`
+	LastEventType   string    `json:"lastEventType,omitempty"`
+	LastDetail      string    `json:"lastDetail,omitempty"`
+	UpdatedAt       time.Time `json:"updatedAt,omitempty"`
+}
+
+// SystemEventRequest is sent by the macOS native SystemMonitor via POST /api/system/event.
+type SystemEventRequest struct {
+	EventType  string          `json:"eventType"` // overheat | thermal_throttle | mem_stress | swap_stress | low_battery | battery_critical | power_plugged | power_unplugged | battery_full | offline | network_restored | headphones_connected | display_connected | wake_greeting | welcome_back | wellness | late_night | meeting | music | coding_focus | video_chill (+ legacy aliases)
+	Detail     string          `json:"detail,omitempty"`
+	TopProcess string          `json:"topProcess,omitempty"`
+	Proc       string          `json:"proc,omitempty"`
+	Severity   string          `json:"severity,omitempty"` // info | warn | urgent
+	InMeeting  bool            `json:"inMeeting,omitempty"`
+	Force      bool            `json:"force,omitempty"` // true for explicit manual test triggers in Settings
+	Snapshot   *SystemSnapshot `json:"snapshot,omitempty"`
+}
+
+// SystemEventResult is returned by POST /api/system/event.
+type SystemEventResult struct {
+	OK         bool     `json:"ok"`
+	EventType  string   `json:"eventType"`
+	Category   string   `json:"category,omitempty"`
+	Priority   int      `json:"priority,omitempty"`
+	State      PetState `json:"state"`
+	Mood       string   `json:"mood,omitempty"`
+	Effect     string   `json:"effect,omitempty"`
+	Bubble     *Bubble  `json:"bubble,omitempty"`
+	Cue        Cue      `json:"cue,omitempty"`
+	Suppressed bool     `json:"suppressed,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+}
+
+// SystemSnoozeRequest temporarily silences a system reminder category (or legacy event type) via POST /api/system/snooze.
+type SystemSnoozeRequest struct {
+	Category    string `json:"category,omitempty"`    // perf | power | network | wellness | scene | all
+	DurationSec int    `json:"durationSec,omitempty"` // default 3600 (1 hour)
+	EventType   string `json:"eventType,omitempty"`   // legacy v2 per-event compatibility
+	DurationMin int    `json:"durationMin,omitempty"` // legacy v2 duration compatibility
+}
+
+// ApprovalRequest represents a pending PreToolUse approval prompt.
+type ApprovalRequest struct {
+	RequestID      string `json:"requestId"`
+	ToolName       string `json:"toolName"`
+	Summary        string `json:"summary"`
+	Command        string `json:"command"`
+	TimeoutSec     int    `json:"timeoutSec"`
+	ConversationID string `json:"conversationId"`
+}
+
+// ApprovalResolved is broadcast via SSE when an approval completes.
+type ApprovalResolved struct {
+	RequestID string `json:"requestId"`
+	Decision  string `json:"decision"`
+}
+
+// AudioPlayEvent is broadcast via SSE to play synthesized TTS or a short cue WAV.
+type AudioPlayEvent struct {
+	ID        string  `json:"id"`
+	URL       string  `json:"url"`
+	Cue       string  `json:"cue"`
+	Text      string  `json:"text"`
+	Emotion   Emotion `json:"emotion"`
+	Interrupt bool    `json:"interrupt"`
+}
+
+// AudioStopEvent is broadcast via SSE to halt playback immediately.
+type AudioStopEvent struct {
+	Reason string `json:"reason"`
+}
+
+// VoiceTurnDoneEvent is broadcast via SSE when a companion voice turn finishes.
+type VoiceTurnDoneEvent struct {
+	Gen      uint64 `json:"gen"`
+	HasAudio bool   `json:"hasAudio"`
+	Route    string `json:"route"`
+}
+
+// QuotaItem represents one quota bucket.
+type QuotaItem struct {
+	Group          string `json:"group,omitempty"`
+	Label          string `json:"label"`
+	Percent        int    `json:"percent"`
+	ResetAt        string `json:"resetAt"`
+	ResetTimestamp string `json:"resetTimestamp,omitempty"`
+	ResetIn        string `json:"resetIn,omitempty"`
+}
+
+// QuotaInfo holds account quota status from `agy usage --json`.
+type QuotaInfo struct {
+	UpdatedAt string      `json:"updatedAt"`
+	Summary   string      `json:"summary"`
+	Items     []QuotaItem `json:"items"`
+}
+
+// CompletedTask records a recently finished AGY task for multi-task progress badge visibility.
+type CompletedTask struct {
+	ConversationID string    `json:"conversationId"`
+	Summary        string    `json:"summary"`
+	Status         string    `json:"status"` // done | error
+	CompletedAt    time.Time `json:"completedAt"`
+	DurationSec    int       `json:"durationSec,omitempty"`
+}
+
+// ActiveSession tracks an active AGY conversation reported via hooks.
+type ActiveSession struct {
+	ConversationID string    `json:"conversationId"`
+	ModelName      string    `json:"modelName,omitempty"`
+	Cwd            string    `json:"cwd,omitempty"`
+	LastTool       string    `json:"lastTool,omitempty"`
+	LastUserInput  string    `json:"lastUserInput,omitempty"`
+	Status         string    `json:"status"`
+	StartedAt      time.Time `json:"startedAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// StateSnapshot is returned by GET /api/state and pushed on SSE "state" events.
+type StateSnapshot struct {
+	State             PetState         `json:"state"`
+	Bubble            *Bubble          `json:"bubble"`
+	Approval          *ApprovalRequest `json:"approval"`
+	Quota             *QuotaInfo       `json:"quota"`
+	ActiveSessions    []ActiveSession  `json:"activeSessions"`
+	CompletedTasks    []CompletedTask  `json:"completedTasks"`
+	Config            Config           `json:"config"`
+	MoodScore         int              `json:"moodScore"`
+	SystemSnapshot    *SystemSnapshot  `json:"systemSnapshot,omitempty"`
+	SnoozedCategories []string         `json:"snoozedCategories"`
+	ShowcaseActive    bool             `json:"showcaseActive,omitempty"`
+	ShowcaseStep      int              `json:"showcaseStep,omitempty"`
+	ShowcaseTotal     int              `json:"showcaseTotal,omitempty"`
+}
+
+// HealthResponse is returned by GET /api/health.
+type HealthResponse struct {
+	OK          bool   `json:"ok"`
+	Version     string `json:"version"`
+	LSConnected bool   `json:"lsConnected"`
+	TTSStatus   string `json:"ttsStatus"` // sleeping | starting | ready
+}
+
+// VoicePreset describes one of the 6 voice presets in contract v2.
+type VoicePreset struct {
+	ID             string  `json:"id"`
+	Name           string  `json:"name"`
+	Tagline        string  `json:"tagline,omitempty"`
+	Archetype      string  `json:"archetype,omitempty"` // moe | genki | ojou
+	Description    string  `json:"description"`
+	DefaultEmotion Emotion `json:"defaultEmotion"`
+	Speed          float64 `json:"speed"`
+	SampleText     string  `json:"sampleText"`
+}
+
+// PackStateAsset describes one state entry in pack.json.
+// Supports string ("sprites/idle.png"), single-frame object ({"file", "blink", "motion"}),
+// and multi-frame Shimeji sequences ({"frames": [...], "fps": 7, "mode": "lipsync"}).
+type PackStateAsset struct {
+	Asset  string   `json:"asset,omitempty"`
+	File   string   `json:"file,omitempty"`
+	Frames []string `json:"frames,omitempty"`
+	FPS    float64  `json:"fps,omitempty"`
+	Blink  string   `json:"blink,omitempty"`
+	Mode   string   `json:"mode,omitempty"`
+	Type   string   `json:"type,omitempty"`
+	Motion string   `json:"motion,omitempty"`
+}
+
+func inferAssetType(rel string) string {
+	switch strings.ToLower(filepath.Ext(rel)) {
+	case ".mov", ".webm", ".mp4":
+		return "video"
+	default:
+		if rel != "" {
+			return "image"
+		}
+		return ""
+	}
+}
+
+// UnmarshalJSON decodes either a shorthand asset string or a structured single/multi-frame state object.
+func (p *PackStateAsset) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		p.Asset = s
+		p.File = s
+		p.Type = inferAssetType(s)
+		return nil
+	}
+	type rawStateAsset struct {
+		Asset  string   `json:"asset"`
+		File   string   `json:"file"`
+		Frames []string `json:"frames"`
+		FPS    float64  `json:"fps"`
+		Blink  string   `json:"blink"`
+		Mode   string   `json:"mode"`
+		Type   string   `json:"type"`
+		Motion string   `json:"motion"`
+	}
+	var raw rawStateAsset
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	p.Asset = raw.Asset
+	p.File = raw.File
+	p.Frames = raw.Frames
+	p.FPS = raw.FPS
+	p.Blink = raw.Blink
+	p.Mode = raw.Mode
+	if p.Asset == "" && p.File != "" {
+		p.Asset = p.File
+	}
+	if p.Asset == "" && len(p.Frames) > 0 {
+		p.Asset = p.Frames[0]
+	}
+	if p.File == "" && p.Asset != "" {
+		p.File = p.Asset
+	}
+	p.Type = raw.Type
+	if p.Type == "" {
+		p.Type = inferAssetType(p.Asset)
+	}
+	p.Motion = raw.Motion
+	return nil
+}
+
+// PackBaseSize describes the base logical size of a pack.
+type PackBaseSize struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+}
+
+// PackAnchor describes bubble offset anchor.
+type PackAnchor struct {
+	BubbleOffsetY int `json:"bubbleOffsetY"`
+}
+
+// PackIdleThought describes one autonomous micro-thought bubble & transparent prop cue.
+type PackIdleThought struct {
+	Icon string `json:"icon,omitempty"`
+	Text string `json:"text"`
+	Prop string `json:"prop,omitempty"` // steam | ramen | boba | music | stars | coffee | book | zzz
+}
+
+// PackFraming configures 3D/Live2D camera framing and placement in contract v3.
+type PackFraming struct {
+	Scale   float64 `json:"scale,omitempty"`
+	OffsetY float64 `json:"offsetY"`
+	CameraZ float64 `json:"cameraZ,omitempty"`
+	LookAtY float64 `json:"lookAtY,omitempty"`
+	FOV     float64 `json:"fov,omitempty"`
+}
+
+// PackCustomization configures v3 3D proportions, material tints, 3D bone accessories, and lighting.
+type PackCustomization struct {
+	ProportionPreset string   `json:"proportionPreset,omitempty"` // chibi | moe | standard | tall_queen
+	HairTint         string   `json:"hairTint,omitempty"`
+	EyeLeftTint      string   `json:"eyeLeftTint,omitempty"`
+	EyeRightTint     string   `json:"eyeRightTint,omitempty"`
+	Accessories      []string `json:"accessories"`
+	LightingPreset   string   `json:"lightingPreset,omitempty"` // soft_pastel | warm_anime | cool_cel
+}
+
+// PackMotionItem describes one selectable/previewable 3D animation clip in pack.json.
+type PackMotionItem struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Emoji    string `json:"emoji,omitempty"`
+	Category string `json:"category,omitempty"` // core | daily | emote | signature
+}
+
+// PackManifest matches contract v3/v4 pack.json schema with 4-layer persona identity + VRM / Live2D / sprite support.
+type PackManifest struct {
+	ID                   string                     `json:"id"`
+	Name                 string                     `json:"name"`
+	SelfName             string                     `json:"selfName,omitempty"`
+	CharacterBio         string                     `json:"characterBio,omitempty"`
+	Engine               string                     `json:"engine,omitempty"`    // video | vrm | live2d | sprite
+	Archetype            string                     `json:"archetype,omitempty"` // ojou | moe | genki
+	RecommendedPersonaID string                     `json:"recommendedPersonaId,omitempty"`
+	RecommendedVoiceID   string                     `json:"recommendedVoiceId,omitempty"`
+	IdleThoughts         []PackIdleThought          `json:"idleThoughts,omitempty"`
+	DailyIdlePool        []string                   `json:"dailyIdlePool,omitempty"`
+	MotionCatalog        []PackMotionItem           `json:"motionCatalog,omitempty"`
+	Videos               map[string]string          `json:"videos,omitempty"`
+	SwitchExitLines      []string                   `json:"switchExitLines,omitempty"`
+	SwitchEnterLines     []string                   `json:"switchEnterLines,omitempty"`
+	Model                string                     `json:"model,omitempty"`
+	ModelURL             string                     `json:"modelUrl,omitempty"`
+	TextureSource        string                     `json:"textureSource,omitempty"`
+	FlipTextureY         *bool                      `json:"flipTextureY,omitempty"`
+	CompanionProp        string                     `json:"companionProp,omitempty"`
+	CompanionPropConfig  json.RawMessage            `json:"companionPropConfig,omitempty"`
+	Framing              *PackFraming               `json:"framing,omitempty"`
+	Customization        *PackCustomization         `json:"customization,omitempty"`
+	Animations           map[string][]string        `json:"animations,omitempty"`
+	VRMA                 map[string]json.RawMessage `json:"vrma,omitempty"`
+	Tagline              string                     `json:"tagline,omitempty"`
+	Emoji                string                     `json:"emoji,omitempty"`
+	Category             string                     `json:"category,omitempty"`
+	Tags                 []string                   `json:"tags,omitempty"`
+	Accent               []string                   `json:"accent,omitempty"`
+	Author               string                     `json:"author"`
+	DefaultScale         float64                    `json:"defaultScale"`
+	BaseSize             PackBaseSize               `json:"baseSize"`
+	Anchor               PackAnchor                 `json:"anchor"`
+	States               map[string]PackStateAsset  `json:"states"`
+	Rig                  json.RawMessage            `json:"rig,omitempty"`
+	DailyScenes          json.RawMessage            `json:"dailyScenes,omitempty"`
+	PreviewURL           string                     `json:"previewUrl,omitempty"`
+}
+
+// HookPayload represents the stdin JSON received from AGY lifecycle hooks.
+type HookPayload struct {
+	ConversationID        string    `json:"conversationId"`
+	WorkspacePaths        []string  `json:"workspacePaths"`
+	TranscriptPath        string    `json:"transcriptPath"`
+	ArtifactDirectoryPath string    `json:"artifactDirectoryPath"`
+	ModelName             string    `json:"modelName"`
+	LastUserInput         string    `json:"lastUserInput"`
+	HookEventName         string    `json:"hookEventName"`
+	Cwd                   string    `json:"cwd"`
+	InvocationNum         int       `json:"invocationNum"`
+	InitialNumSteps       int       `json:"initialNumSteps"`
+	StepIdx               int       `json:"stepIdx"`
+	ExecutionNum          int       `json:"executionNum"`
+	TerminationReason     string    `json:"terminationReason"`
+	Error                 string    `json:"error"`
+	FullyIdle             bool      `json:"fullyIdle"`
+	ContinuationActive    bool      `json:"continuationActive"`
+	ToolCall              *ToolCall `json:"toolCall,omitempty"`
+}
+
+// ToolCall represents toolCall inside PreToolUse and PostToolUse payloads.
+type ToolCall struct {
+	ID   string         `json:"id"`
+	Name string         `json:"name"`
+	Args map[string]any `json:"args"`
+}

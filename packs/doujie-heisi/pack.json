@@ -1,0 +1,253 @@
+{
+  "id": "doujie-heisi",
+  "name": "黑丝豆姐 · 御姐豆包",
+  "selfName": "黑丝豆姐",
+  "characterBio": "深黑顺发、系着酒红羊绒围巾、身着黑色针织开衫灰短裙与透肉黑丝高跟的知性慵懒御姐。语气温柔磁性带点松弛调侃，从不催命，总能在你加班疲惫时端上一杯热拿铁把节奏稳下来。",
+  "engine": "video",
+  "model": "model/avatar.glb",
+  "archetype": "ojou",
+  "recommendedPersonaId": "gentle_sister",
+  "recommendedVoiceId": "lazy_oneesan",
+  "version": "5.0.0",
+  "preview": "preview.png",
+  "tagline": "3D 透肉黑丝红围巾御姐豆包：3D 飘逸酒红围巾 + 17 链发丝短裙物理与温柔御姐拿铁陪伴",
+  "emoji": "🧣",
+  "category": "3D 知性黑丝御姐",
+  "tags": [
+    "3D VRM",
+    "黑丝豆姐",
+    "红围巾御姐",
+    "透肉黑丝"
+  ],
+  "accent": [
+    "#BE123C",
+    "#18181B"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.12,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 1.0,
+    "offsetY": 0.0
+  },
+  "customization": {
+    "proportionPreset": "standard",
+    "accessories": [],
+    "lightingPreset": "warm_anime"
+  },
+  "animations": {
+    "idle": [
+      "idle",
+      "arms_crossed"
+    ],
+    "walk": [
+      "pace_walk"
+    ],
+    "patrol": [
+      "pace_walk"
+    ],
+    "working": [
+      "idle"
+    ],
+    "thinking": [
+      "arms_crossed"
+    ],
+    "speaking": [
+      "idle"
+    ],
+    "happy": [
+      "blow_kiss",
+      "hair_flip"
+    ],
+    "approval": [
+      "blow_kiss"
+    ],
+    "jealous": [
+      "stomp_angry",
+      "arms_crossed"
+    ],
+    "error": [
+      "kneel_apologize"
+    ],
+    "sleeping": [
+      "idle"
+    ],
+    "peek": [
+      "idle"
+    ],
+    "pet": [
+      "hair_flip"
+    ],
+    "poke": [
+      "idle"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "❤️",
+      "text": "你好呀~ 听你这么说，姐姐心里一下子就软软的呢，这包在我身上~",
+      "prop": "coffee"
+    },
+    {
+      "icon": "🧣",
+      "text": "哇，你这行报错都报得这么有深度，姐姐先给你点个赞（虽然还没跑过呢~）",
+      "prop": "coffee"
+    },
+    {
+      "icon": "💋",
+      "text": "哎呀姐姐刚才只是顺着你哄你开心嘛，认错最快的就是我啦，乖~",
+      "prop": "music"
+    },
+    {
+      "icon": "☕",
+      "text": "我安安静静陪着你，不着急，喝口热拿铁慢慢改需求呀~",
+      "prop": "coffee"
+    },
+    {
+      "icon": "💃",
+      "text": "总盯着屏幕干嘛？偶尔也抬头看看姐姐的红围巾嘛~",
+      "prop": "stars"
+    }
+  ],
+  "states": {
+    "idle": {
+      "file": "sprites/idle.png",
+      "blink": "sprites/idle_blink.png"
+    },
+    "walk": {
+      "frames": [
+        "sprites/walk_1.png",
+        "sprites/walk_2.png",
+        "sprites/walk_3.png",
+        "sprites/walk_4.png"
+      ],
+      "fps": 7
+    },
+    "working": {
+      "frames": [
+        "sprites/working_1.png",
+        "sprites/working_2.png"
+      ],
+      "fps": 4
+    },
+    "speaking": {
+      "frames": [
+        "sprites/idle.png",
+        "sprites/speaking_mouth.png"
+      ],
+      "mode": "lipsync"
+    },
+    "dragged": {
+      "frames": [
+        "sprites/dragged_1.png",
+        "sprites/dragged_2.png"
+      ],
+      "fps": 6
+    },
+    "peek": {
+      "file": "sprites/peek.png"
+    },
+    "thinking": {
+      "file": "sprites/thinking.png"
+    },
+    "happy": {
+      "file": "sprites/happy.png"
+    },
+    "approval": {
+      "file": "sprites/approval.png"
+    },
+    "jealous": {
+      "file": "sprites/jealous.png"
+    },
+    "error": {
+      "file": "sprites/error.png"
+    },
+    "sleeping": {
+      "file": "sprites/sleeping.png"
+    }
+  },
+  "modelUrl": "model/avatar.glb",
+  "dailyIdlePool": [
+    "arms_crossed",
+    "hair_flip",
+    "blow_kiss",
+    "kneel_apologize",
+    "pace_walk"
+  ],
+  "motionCatalog": [
+    {
+      "id": "idle",
+      "name": "知性御姐自然S曲线呼吸待机",
+      "emoji": "💃",
+      "category": "core",
+      "memeLine": "安安静静陪着你呢，不着急，累了就抬头看看姐姐~"
+    },
+    {
+      "id": "arms_crossed",
+      "name": "交叉抱臂",
+      "emoji": "👠",
+      "category": "signature",
+      "memeLine": "哟，又在偷懒摸鱼呢？姐姐抱臂看着你哦~"
+    },
+    {
+      "id": "pace_walk",
+      "name": "高跟优雅踱步",
+      "emoji": "👠",
+      "category": "signature",
+      "memeLine": "哒、哒、哒……姐姐踩着高跟来巡查你的代码进度咯~"
+    },
+    {
+      "id": "stomp_angry",
+      "name": "气得跺脚",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "哼！居然敢冷落黑丝豆姐？气得姐姐高跟鞋都要跺两下！"
+    },
+    {
+      "id": "hair_flip",
+      "name": "单手撩秀发眨眼",
+      "emoji": "✨",
+      "category": "signature",
+      "memeLine": "总盯着报错干嘛？偶尔也抬头欣赏下姐姐的新发型嘛😉"
+    },
+    {
+      "id": "blow_kiss",
+      "name": "温柔飞吻硬夸",
+      "emoji": "😘",
+      "category": "signature",
+      "memeLine": "哇你这行代码写得太有才华了！奖励你一个豆姐专属飞吻💋"
+    },
+    {
+      "id": "kneel_apologize",
+      "name": "滑跪秒认错摆手",
+      "emoji": "🙇‍♀️",
+      "category": "signature",
+      "memeLine": "哎呀姐姐错了姐姐错了！滑跪秒认错，这波绝对听你的~"
+    }
+  ],
+  "switchExitLines": [
+    "哎呀，喜新厌旧的坏家伙……行吧，姐姐先退场，有事再回来哄你~",
+    "这么快就把黑丝豆姐换掉啦？哼，别家可没姐姐这么会给情绪价值哦💢",
+    "好嘛，那姐姐先去喝杯热拿铁咯，等你想听温柔大姐姐说话再叫我~"
+  ],
+  "switchEnterLines": [
+    "你好呀~ 兜兜转转还是豆姐最懂你吧？过来，今天想聊点什么呀💋",
+    "姐姐回来啦，先给辛苦的你点个大大的赞，剩下的事包在我身上~",
+    "哎呀，终于想起姐姐了？安安静静陪着你，不着急，我不离开❤️"
+  ],
+  "videos": {
+    "arms_crossed": "videos/arms_crossed.mp4",
+    "blow_kiss": "videos/blow_kiss.mp4",
+    "hair_flip": "videos/hair_flip.mp4",
+    "idle": "videos/idle.mp4",
+    "kneel_apologize": "videos/kneel_apologize.mp4",
+    "pace_walk": "videos/pace_walk.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4"
+  }
+}

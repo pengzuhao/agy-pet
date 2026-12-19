@@ -1,0 +1,514 @@
+package agy
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func handlerClient(h http.Handler) *http.Client {
+	return &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			resp := rec.Result()
+			if resp.Body == nil {
+				resp.Body = io.NopCloser(strings.NewReader(""))
+			}
+			return resp, nil
+		}),
+	}
+}
+
+func TestLSCreateConversationAndCSRFRedaction(t *testing.T) {
+	var gotProto, gotCSRF string
+	var gotBody map[string]any
+
+	client := handlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/product.v1.ConversationService/CreateConversation" {
+			http.NotFound(w, r)
+			return
+		}
+		gotProto = r.Header.Get("Connect-Protocol-Version")
+		gotCSRF = r.Header.Get("x-antigravity-csrf-token")
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"conversation":{"id":"conv-app-123"}}`))
+	}))
+
+	d := NewDispatcher("agy", client)
+	secretToken := "super-secret-csrf-token-999"
+	d.UpdateLSContext("127.0.0.1:42100", secretToken, "proj-42")
+	if !d.LSConnected() {
+		t.Fatal("expected LSConnected() == true")
+	}
+
+	// Ensure LSContext.String() never leaks CSRF token.
+	if strings.Contains(d.lsCtx.String(), secretToken) {
+		t.Fatalf("LSContext.String leaked CSRF token: %s", d.lsCtx.String())
+	}
+
+	route, convID, err := d.Dispatch(context.Background(), "帮我给 daemon 模块补个单测", "app_sidebar")
+	if err != nil {
+		t.Fatalf("Dispatch failed: %v", err)
+	}
+	if route != "dispatch_app" || convID != "conv-app-123" {
+		t.Fatalf("expected (dispatch_app, conv-app-123), got (%q, %q)", route, convID)
+	}
+	if gotProto != "1" || gotCSRF != secretToken {
+		t.Fatalf("unexpected headers: proto=%q csrf=%q", gotProto, gotCSRF)
+	}
+	if gotBody["projectId"] != "proj-42" {
+		t.Fatalf("expected projectId proj-42, got %v", gotBody["projectId"])
+	}
+	prompts, ok := gotBody["prompt"].([]any)
+	if !ok || len(prompts) != 1 {
+		t.Fatalf("expected prompt array of length 1, got %#v", gotBody["prompt"])
+	}
+}
+
+func TestDispatchFallsBackToCLIWhenLSUnavailable(t *testing.T) {
+	d := NewDispatcher("agy", nil)
+	// Explicitly clear any inherited env.
+	d.mu.Lock()
+	d.lsCtx = LSContext{}
+	d.mu.Unlock()
+
+	var cliCalledWith string
+	d.SetCLIRunner(func(ctx context.Context, prompt string) (string, error) {
+		cliCalledWith = prompt
+		return "conv-cli-7", nil
+	})
+
+	route, convID, err := d.Dispatch(context.Background(), "跑一下单测", "app_sidebar")
+	if err != nil {
+		t.Fatalf("CLI fallback failed: %v", err)
+	}
+	if route != "dispatch_cli" || convID != "conv-cli-7" || cliCalledWith != "跑一下单测" {
+		t.Fatalf("unexpected fallback result: route=%q convID=%q prompt=%q", route, convID, cliCalledWith)
+	}
+}
+
+func TestSentenceSplitter(t *testing.T) {
+	sp := NewSentenceSplitter(6)
+	var got []string
+	got = append(got, sp.Feed("哼，")...) // only 2 runes -> wait
+	got = append(got, sp.Feed("才不是特意来陪你的呢！")...)
+	got = append(got, sp.Feed("不过你累了的话，")...)
+	got = append(got, sp.Feed("可以摸摸我的头喵")...)
+	if rem := sp.Flush(); rem != "" {
+		got = append(got, rem)
+	}
+
+	expected := []string{
+		"哼，才不是特意来陪你的呢！",
+		"不过你累了的话，",
+		"可以摸摸我的头喵",
+	}
+	if len(got) != len(expected) {
+		t.Fatalf("expected %d clauses %v, got %d %v", len(expected), expected, len(got), got)
+	}
+	for i := range expected {
+		if got[i] != expected[i] {
+			t.Errorf("clause %d: expected %q, got %q", i, expected[i], got[i])
+		}
+	}
+}
+
+type mockCompanionBackend struct {
+	convID string
+	chunks []string
+}
+
+func (m *mockCompanionBackend) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
+	for _, ch := range m.chunks {
+		if ctx.Err() != nil {
+			return m.convID, ctx.Err()
+		}
+		onDelta(ch)
+	}
+	return m.convID, nil
+}
+func (m *mockCompanionBackend) Close() {}
+
+func TestCompanionBrainRoutingAndAntiLoop(t *testing.T) {
+	// 1) Dispatch routing
+	cb := NewCompanionBrainWithBackend(&mockCompanionBackend{
+		convID: "companion-conv-1",
+		chunks: []string{"[DISPATCH] ", "给 daemon 补单测\n", "收到啦主人，", "我这就去给你开新会话喵！"},
+	})
+	defer cb.Close()
+
+	var routeName string
+	var routePrompt string
+	var streamed strings.Builder
+	reply, err := cb.Chat(
+		context.Background(),
+		"persona prompt",
+		"idle",
+		"帮我给 daemon 补单测",
+		func(route string, dispatchPrompt string) {
+			routeName = route
+			routePrompt = dispatchPrompt
+		},
+		func(delta string) {
+			streamed.WriteString(delta)
+		},
+	)
+	if err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+	if routeName != "dispatch" || !reply.IsDispatch || routePrompt != "给 daemon 补单测" {
+		t.Fatalf("expected dispatch route, got route=%q dispatch=%v prompt=%q", routeName, reply.IsDispatch, routePrompt)
+	}
+	if streamed.String() != "收到啦主人，我这就去给你开新会话喵！" {
+		t.Fatalf("unexpected spoken stream: %q", streamed.String())
+	}
+
+	// 2) Anti-self-loop check
+	if !cb.IsOwnHook("companion-conv-1", "/tmp/antigravity-cli/t.jsonl", "") {
+		t.Fatal("expected known companion convID to be filtered")
+	}
+	if !cb.IsOwnHook("companion-conv-new", "/home/u/.gemini/antigravity-cli/t.jsonl", CompanionPromptMarker+"\nhello") {
+		t.Fatal("expected first-turn companion hook with marker to be filtered")
+	}
+	// Newly seen companion convID should now also be remembered without marker.
+	if !cb.IsOwnHook("companion-conv-new", "/home/u/.gemini/antigravity-cli/t.jsonl", "") {
+		t.Fatal("expected newly registered companion convID to stay filtered")
+	}
+	// Normal user CLI session must NOT be filtered!
+	if cb.IsOwnHook("user-cli-conv-99", "/home/u/.gemini/antigravity-cli/t.jsonl", "帮我修个bug") {
+		t.Fatal("user CLI session must not be falsely filtered")
+	}
+}
+
+type inspectPromptBackend struct {
+	lastPrompt string
+	reply      string
+}
+
+func (b *inspectPromptBackend) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
+	b.lastPrompt = prompt
+	onDelta(b.reply)
+	return "conv-mem-test", nil
+}
+func (b *inspectPromptBackend) Close() {}
+
+func TestCompanionPersistentMemoryAcrossRestarts(t *testing.T) {
+	memFile := t.TempDir() + "/companion_memory.json"
+
+	b1 := &inspectPromptBackend{reply: "[CHAT] 记住啦，主人最喜欢吃生煎包~"}
+	cb1 := NewCompanionBrainWithBackend(b1)
+	cb1.EnablePersistentMemory(memFile)
+	_, err := cb1.ChatWithContext(
+		context.Background(),
+		"persona",
+		CompanionContext{PackSelfName: "大肥鱼", Now: time.Now()},
+		"记住我最喜欢吃生煎包",
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+	cb1.Close()
+
+	// Simulate daemon restart: new CompanionBrain loadscompanion_memory.json from disk!
+	b2 := &inspectPromptBackend{reply: "[CHAT] 当然记得呀，你刚刚才说最喜欢吃生煎包嘛~"}
+	cb2 := NewCompanionBrainWithBackend(b2)
+	cb2.EnablePersistentMemory(memFile)
+	defer cb2.Close()
+
+	_, err = cb2.ChatWithContext(
+		context.Background(),
+		"persona",
+		CompanionContext{PackSelfName: "大肥鱼", Now: time.Now()},
+		"你还记得我喜欢吃什么吗？",
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+	if !strings.Contains(b2.lastPrompt, "生煎包") || !strings.Contains(b2.lastPrompt, "[近期聊天记忆") {
+		t.Fatalf("expected persisted memory in turn 2 prompt, got:\n%s", b2.lastPrompt)
+	}
+}
+
+func TestParseQuotaJSON(t *testing.T) {
+	raw := `{
+		"windows": [
+			{"label": "5h 窗口", "remainingPercent": 92, "resetAt": "22:00"},
+			{"label": "7d 窗口", "usedPercent": 35, "resetAt": "周日"}
+		]
+	}`
+	q, err := ParseQuotaJSON([]byte(raw), time.Date(2026, 12, 18, 18, 30, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("ParseQuotaJSON failed: %v", err)
+	}
+	if q.Summary != "充足" || len(q.Items) != 2 {
+		t.Fatalf("unexpected quota: %+v", q)
+	}
+	if q.Items[0].Percent != 92 || q.Items[1].Percent != 65 {
+		t.Fatalf("unexpected quota percents: %+v", q.Items)
+	}
+}
+
+func TestParseQuotaJSONNestedGroupsAndResetCountdown(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 2, 0, 0, time.UTC)
+	raw := `{
+		"command": {
+			"name": "usage",
+			"data": {
+				"groups": [
+					{
+						"name": "Gemini Models",
+						"buckets": [
+							{"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.6865, "reset_time": "2026-12-23T07:35:50Z"},
+							{"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 0.99, "reset_time": "2026-12-19T16:59:27Z"}
+						]
+					},
+					{
+						"name": "Claude and GPT models",
+						"buckets": [
+							{"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1}
+						]
+					}
+				]
+			}
+		}
+	}`
+	q, err := ParseQuotaJSON([]byte(raw), now)
+	if err != nil {
+		t.Fatalf("ParseQuotaJSON failed: %v", err)
+	}
+	if len(q.Items) != 3 {
+		t.Fatalf("expected 3 items, got %d: %+v", len(q.Items), q.Items)
+	}
+	if q.Items[0].Label != "Gemini · 周额度" || q.Items[0].Percent != 69 || q.Items[0].ResetTimestamp != "2026-12-23T07:35:50Z" || !strings.Contains(q.Items[0].ResetIn, "3天19小时") {
+		t.Fatalf("unexpected item[0]: %+v", q.Items[0])
+	}
+	if q.Items[1].Label != "Gemini · 5小时额度" || !strings.Contains(q.Items[1].ResetIn, "4小时58分") {
+		t.Fatalf("unexpected item[1]: %+v", q.Items[1])
+	}
+	if q.Items[2].Label != "Claude/GPT · 周额度" || q.Items[2].ResetIn != "满额未消耗" {
+		t.Fatalf("unexpected item[2]: %+v", q.Items[2])
+	}
+}
+
+func TestExtractConversationIDNestedStreamJSON(t *testing.T) {
+	line := []byte(`{"event":"init","init":{"conversation_id":"conv-nested-42"}}`)
+	if got := extractConversationID(line); got != "conv-nested-42" {
+		t.Fatalf("expected conv-nested-42, got %q", got)
+	}
+}
+
+func TestCompanionBrainShowcaseTagAndIntentDetection(t *testing.T) {
+	cb := NewCompanionBrainWithBackend(&mockCompanionBackend{
+		convID: "companion-showcase-1",
+		chunks: []string{"[SHOW", "CASE]\n", "哼，看好了哦，", "本喵开演啦！"},
+	})
+	defer cb.Close()
+
+	var routeName string
+	var streamed strings.Builder
+	reply, err := cb.Chat(
+		context.Background(),
+		"persona prompt",
+		"idle",
+		"来个才艺表演",
+		func(route string, dispatchPrompt string) {
+			routeName = route
+		},
+		func(delta string) {
+			streamed.WriteString(delta)
+		},
+	)
+	if err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+	if routeName != "showcase" || !reply.IsShowcase || reply.IsDispatch {
+		t.Fatalf("expected showcase route, got route=%q reply=%+v", routeName, reply)
+	}
+	if streamed.String() != "哼，看好了哦，本喵开演啦！" {
+		t.Fatalf("unexpected spoken stream: %q", streamed.String())
+	}
+
+	positives := []string{
+		"演示一下所有表情和动作",
+		"帮我演示全部表情动作",
+		"触发一次完整的表情动作演示",
+		"开启表情轮播",
+		"看看你的全部表情",
+		"show all expressions and motions",
+	}
+	for _, p := range positives {
+		if !IsShowcaseIntent(p) {
+			t.Errorf("expected IsShowcaseIntent(%q) == true", p)
+		}
+	}
+
+	negatives := []string{
+		"帮我实现自动轮播表情的功能",
+		"修改一下 pet.html 动画代码",
+		"帮我给 daemon 模块补个单测",
+		"今天天气怎么样",
+		"停止表情演示",
+	}
+	for _, n := range negatives {
+		if IsShowcaseIntent(n) {
+			t.Errorf("expected IsShowcaseIntent(%q) == false", n)
+		}
+	}
+
+	if !IsStopShowcaseIntent("停止表情演示") || !IsStopShowcaseIntent("别演示了") {
+		t.Fatal("expected IsStopShowcaseIntent to match stop showcase phrases")
+	}
+	if IsStopShowcaseIntent("帮我停止 docker 服务") {
+		t.Fatal("expected IsStopShowcaseIntent not to match unrelated docker stop request")
+	}
+}
+
+type capturingCompanionBackend struct {
+	lastPrompt string
+	chunks     []string
+}
+
+func (c *capturingCompanionBackend) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
+	c.lastPrompt = prompt
+	for _, ch := range c.chunks {
+		onDelta(ch)
+	}
+	return "cap-conv-1", nil
+}
+func (c *capturingCompanionBackend) Close() {}
+
+func TestStaleLSMarksUnhealthyAndRecoversOnUpdate(t *testing.T) {
+	reject := true
+	client := handlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reject {
+			http.Error(w, "invalid csrf token", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"conversation":{"id":"app-conv-recovered"}}`))
+	}))
+
+	d := NewDispatcher("agy", client)
+	d.UpdateLSContext("127.0.0.1:42100", "stale-tok", "proj-1")
+	d.SetCLIRunner(func(ctx context.Context, prompt string) (string, error) {
+		return "cli-fallback-1", nil
+	})
+
+	route, convID, err := d.Dispatch(context.Background(), "检查一下日志", "app_sidebar")
+	if err != nil {
+		t.Fatalf("expected fallback to CLI, got err=%v", err)
+	}
+	if route != "dispatch_cli" || convID != "cli-fallback-1" {
+		t.Fatalf("expected CLI fallback, got route=%q convID=%q", route, convID)
+	}
+	if d.LSConnected() {
+		t.Fatal("expected LSConnected() == false after 401 stale token")
+	}
+
+	reject = false
+	changed := d.UpdateLSContext("127.0.0.1:42100", "fresh-tok", "proj-1")
+	if !changed || !d.LSConnected() {
+		t.Fatalf("expected LS to recover on UpdateLSContext, changed=%v connected=%v", changed, d.LSConnected())
+	}
+
+	route, convID, err = d.Dispatch(context.Background(), "检查一下日志", "app_sidebar")
+	if err != nil || route != "dispatch_app" || convID != "app-conv-recovered" {
+		t.Fatalf("expected recovered dispatch_app, got route=%q convID=%q err=%v", route, convID, err)
+	}
+}
+
+func TestCompanionPromptReflectsLSConnectionAndMarkdownDispatch(t *testing.T) {
+	cap := &capturingCompanionBackend{
+		chunks: []string{"**[DISPATCH]** 优化 STT 静音超时\n", "好哒，已交给后台 CLI 执行！"},
+	}
+	cb := NewCompanionBrainWithBackend(cap)
+	defer cb.Close()
+	cb.SetLSConnectedProvider(func() bool { return false })
+
+	var gotRoute, gotPrompt string
+	reply, err := cb.Chat(
+		context.Background(),
+		"persona",
+		"idle",
+		"帮我优化 STT",
+		func(route, dp string) {
+			gotRoute = route
+			gotPrompt = dp
+		},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("Chat failed: %v", err)
+	}
+	if !strings.Contains(cap.lastPrompt, "LS 未连接") {
+		t.Fatalf("expected disconnected LS guidance in prompt, got: %s", cap.lastPrompt)
+	}
+	if gotRoute != "dispatch" || !reply.IsDispatch || gotPrompt != "优化 STT 静音超时" {
+		t.Fatalf("expected markdown-wrapped dispatch parsed cleanly, got route=%q prompt=%q reply=%+v", gotRoute, gotPrompt, reply)
+	}
+}
+
+func TestCompanionChatWithContextInjectsPackTimeAndSystemSnapshot(t *testing.T) {
+	cap := &capturingCompanionBackend{
+		chunks: []string{"现在已经凌晨两点半了，电脑 CPU 飙到 94% 难怪发烫呢，快看看后台进程吧~"},
+	}
+	cb := NewCompanionBrainWithBackend(cap)
+	defer cb.Close()
+
+	_, err := cb.ChatWithContext(
+		context.Background(),
+		"动态四层人设 Prompt",
+		CompanionContext{
+			PackSelfName:    "大肥鱼",
+			PackBio:         "抱着巨无霸电饭煲的软萌团子。",
+			SystemSummary:   "CPU 94%，温度状态 严重过热，电量 35%（充电中）。",
+			SessionsSummary: "当前没有正在运行的 AGY 任务。",
+			Now:             time.Date(2026, 12, 19, 2, 30, 0, 0, time.Local),
+		},
+		"电脑怎么这么烫？现在几点了？",
+		nil,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("ChatWithContext failed: %v", err)
+	}
+	for _, want := range []string{"大肥鱼", "抱着巨无霸电饭煲", "凌晨 02:30", "CPU 94%", "严重过热", "7 种声线", "Gemini Hydrogen"} {
+		if !strings.Contains(cap.lastPrompt, want) {
+			t.Errorf("ChatWithContext prompt missing %q:\n%s", want, cap.lastPrompt)
+		}
+	}
+}
+
+func TestBuildCompanionAGYArgsOmitsInvalidEffortNone(t *testing.T) {
+	for _, modelID := range companionModelCandidates {
+		args := buildCompanionAGYArgs(modelID)
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "--effort none") {
+			t.Fatalf("buildCompanionAGYArgs(%q) must never pass invalid '--effort none': %v", modelID, args)
+		}
+		if modelID != "" && !strings.Contains(joined, "--model "+modelID) {
+			t.Fatalf("buildCompanionAGYArgs(%q) missing --model flag: %v", modelID, args)
+		}
+	}
+	if companionModelCandidates[0] != "gemini-4-hydrogen-low" {
+		t.Fatalf("expected primary model gemini-4-hydrogen-low, got %q", companionModelCandidates[0])
+	}
+}

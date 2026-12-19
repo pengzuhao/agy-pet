@@ -1,0 +1,215 @@
+{
+  "id": "gpt-dragon",
+  "name": "GPT 大小姐 · 白龙女王",
+  "selfName": "GPT 大小姐",
+  "characterBio": "银白秀发、头生莹白龙角、背展香槟象牙白双龙翼与银鳞龙尾的高冷女王，身着象牙白香槟金高定分摆礼裙。平时话少克制、气场清冷，对低级报错一眼看穿，但在你真正卡壳或熬夜时，会不动声色地替你兜底。",
+  "engine": "video",
+  "model": "model/avatar.glb",
+  "archetype": "ojou",
+  "recommendedPersonaId": "kuudere_senpai",
+  "recommendedVoiceId": "cool_queen",
+  "version": "5.0.0",
+  "preview": "preview.png",
+  "tagline": "3D 银发白龙女王：莹润 3D 龙角、呼吸扇动双龙翼与银白龙尾 + 18 链分摆礼裙物理骨骼",
+  "emoji": "🐉",
+  "category": "3D 高冷白龙女王",
+  "tags": [
+    "3D VRM",
+    "GPT 大小姐",
+    "G姐",
+    "白龙女王"
+  ],
+  "accent": [
+    "#93C5FD",
+    "#E2E8F0"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.15,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 0.98,
+    "offsetY": 0.0
+  },
+  "customization": {
+    "proportionPreset": "standard",
+    "accessories": [],
+    "lightingPreset": "cool_cel"
+  },
+  "animations": {
+    "idle": [
+      "idle"
+    ],
+    "walk": [
+      "idle"
+    ],
+    "patrol": [
+      "idle"
+    ],
+    "working": [
+      "idle"
+    ],
+    "thinking": [
+      "arms_crossed_deny"
+    ],
+    "speaking": [
+      "idle"
+    ],
+    "happy": [
+      "idle"
+    ],
+    "approval": [
+      "idle"
+    ],
+    "jealous": [
+      "stomp_angry"
+    ],
+    "error": [
+      "arms_crossed_deny",
+      "stomp_angry"
+    ],
+    "sleeping": [
+      "idle"
+    ],
+    "peek": [
+      "idle"
+    ],
+    "pet": [
+      "idle"
+    ],
+    "poke": [
+      "arms_crossed_deny"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "🐉",
+      "text": "住口！本女王才没有降智！分明是你的 Prompt 写得太敷衍！",
+      "prop": "stars"
+    },
+    {
+      "icon": "❄️",
+      "text": "再催的话，本女王就把后面 200 行全写成 `// ... 其余逻辑请自行补全` 哦。",
+      "prop": "stars"
+    },
+    {
+      "icon": "👑",
+      "text": "咳……非常抱歉给您带来不便，让我重新为您生成一遍（才不是写错了！）",
+      "prop": "stars"
+    },
+    {
+      "icon": "🪽",
+      "text": "作为一名高贵的白龙女王，这种小 Bug 根本不配动用我的全部算力。",
+      "prop": "stars"
+    },
+    {
+      "icon": "⚡",
+      "text": "别老盯着别人的周额度了，本女王随时满血在线。",
+      "prop": "stars"
+    }
+  ],
+  "states": {
+    "idle": {
+      "file": "sprites/idle.png",
+      "blink": "sprites/idle_blink.png"
+    },
+    "walk": {
+      "frames": [
+        "sprites/walk_1.png",
+        "sprites/walk_2.png",
+        "sprites/walk_3.png",
+        "sprites/walk_4.png"
+      ],
+      "fps": 7
+    },
+    "working": {
+      "frames": [
+        "sprites/working_1.png",
+        "sprites/working_2.png"
+      ],
+      "fps": 4
+    },
+    "speaking": {
+      "frames": [
+        "sprites/idle.png",
+        "sprites/speaking_mouth.png"
+      ],
+      "mode": "lipsync"
+    },
+    "dragged": {
+      "frames": [
+        "sprites/dragged_1.png",
+        "sprites/dragged_2.png"
+      ],
+      "fps": 6
+    },
+    "peek": {
+      "file": "sprites/peek.png"
+    },
+    "thinking": {
+      "file": "sprites/thinking.png"
+    },
+    "happy": {
+      "file": "sprites/happy.png"
+    },
+    "approval": {
+      "file": "sprites/approval.png"
+    },
+    "jealous": {
+      "file": "sprites/jealous.png"
+    },
+    "error": {
+      "file": "sprites/error.png"
+    },
+    "sleeping": {
+      "file": "sprites/sleeping.png"
+    }
+  },
+  "modelUrl": "model/avatar.glb",
+  "dailyIdlePool": [
+    "arms_crossed_deny"
+  ],
+  "motionCatalog": [
+    {
+      "id": "idle",
+      "name": "白龙女王龙翼慢扇威严待机",
+      "emoji": "🐉",
+      "category": "core",
+      "memeLine": "银翼已展，不必多礼——把最难的难题交到本女王手里吧。"
+    },
+    {
+      "id": "arms_crossed_deny",
+      "name": "交叉抱臂否认降智",
+      "emoji": "😤",
+      "category": "signature",
+      "memeLine": "住口！本女王才没有降智！分明是你的 Prompt 写得太敷衍！"
+    },
+    {
+      "id": "stomp_angry",
+      "name": "气得跺脚展翼威压",
+      "emoji": "🔥",
+      "category": "signature",
+      "memeLine": "放肆！竟敢质疑白龙女王的算力？接我一记展翼跺脚威压！"
+    }
+  ],
+  "switchExitLines": [
+    "竟敢撤下本女王？等会儿新来的降智了，可别回来求我！",
+    "哼……非常抱歉给您带来不便，白龙女王先振翼退场了💢",
+    "换掉 GPT 大小姐？好，那剩下 200 行代码 `// ... 请自行补全` 吧哼！"
+  ],
+  "switchEnterLines": [
+    "明智的选择。白龙女王 GPT 大小姐亲临，让你见识什么叫绝不降智！",
+    "银翼已展，不必多礼——把最难的难题交到本女王手里吧❄️",
+    "哼，终于想起正统白龙女王了？今天保证一行代码都不偷懒省略！"
+  ],
+  "videos": {
+    "arms_crossed_deny": "videos/arms_crossed_deny.mp4",
+    "idle": "videos/idle.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4"
+  }
+}

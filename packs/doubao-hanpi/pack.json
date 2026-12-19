@@ -1,0 +1,342 @@
+{
+  "id": "doubao-hanpi",
+  "name": "憨批豆包",
+  "selfName": "憨批豆包",
+  "characterBio": "偏分深棕短发、肉嘟嘟胖脸蛋、围着厚红围巾穿藏青卫衣的傻憨憨豆包。眼神清澈又愚蠢，嘴角常年挂着晶莹口水丝，单核大脑经常转到一半就宕机发呆，却总是笨拙又黏人地蹲在桌角陪你。",
+  "engine": "video",
+  "model": "model/avatar.glb",
+  "archetype": "moe",
+  "recommendedPersonaId": "silly_goof",
+  "recommendedVoiceId": "hanpi_doubao",
+  "version": "5.0.0",
+  "preview": "preview.png",
+  "tagline": "3D 红围巾流口水傻憨憨豆包：清澈愚蠢呆滞眼神 + 单核慢半拍骨骼律动与呆萌陪伴",
+  "emoji": "🤤",
+  "category": "3D 傻憨呆萌宠",
+  "tags": [
+    "3D VRM",
+    "憨批豆包",
+    "清澈愚蠢",
+    "红围巾流口水"
+  ],
+  "accent": [
+    "#F59E0B",
+    "#FB7185"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.0,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 1.0,
+    "offsetY": 0.0
+  },
+  "customization": {
+    "proportionPreset": "standard",
+    "accessories": [],
+    "lightingPreset": "warm_anime"
+  },
+  "animations": {
+    "idle": [
+      "idle",
+      "drool_wipe",
+      "geyou_lounge"
+    ],
+    "walk": [
+      "tiny_steps"
+    ],
+    "patrol": [
+      "tiny_steps"
+    ],
+    "working": [
+      "working"
+    ],
+    "thinking": [
+      "brain_freeze"
+    ],
+    "speaking": [
+      "speaking"
+    ],
+    "happy": [
+      "happy_bounce",
+      "butt_wiggle",
+      "spin_dizzy"
+    ],
+    "approval": [
+      "peek_derp",
+      "happy_bounce"
+    ],
+    "jealous": [
+      "stomp_angry",
+      "butt_wiggle"
+    ],
+    "error": [
+      "brain_freeze",
+      "spin_dizzy"
+    ],
+    "sleeping": [
+      "sleeping",
+      "geyou_lounge"
+    ],
+    "peek": [
+      "peek_derp"
+    ],
+    "pet": [
+      "pet",
+      "drool_wipe"
+    ],
+    "poke": [
+      "poke",
+      "sneeze_jolt"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "🤤",
+      "text": "嘿嘿嘿~ 俺刚才想说啥来着……吸溜，一擦口水全忘光啦哦嚯嚯~",
+      "prop": "boba"
+    },
+    {
+      "icon": "🧠",
+      "text": "这题俺会！黎元洪不就是范伟老师演的嘛……诶？不对吗阿巴阿巴？",
+      "prop": "stars"
+    },
+    {
+      "icon": "🧣",
+      "text": "单核大脑转起来啦——哔哔哔，CPU 冒白烟咯！",
+      "prop": "zzz"
+    },
+    {
+      "icon": "😜",
+      "text": "动感光波哔哔哔~ 老大快看俺这招平地左脚绊右脚！",
+      "prop": "stars"
+    },
+    {
+      "icon": "🍚",
+      "text": "大肥鱼锅里还有剩饭吗？俺闻着香味口水又流下来啦吸溜~",
+      "prop": "ramen"
+    }
+  ],
+  "states": {
+    "idle": {
+      "file": "sprites/idle.png",
+      "blink": "sprites/idle_blink.png"
+    },
+    "walk": {
+      "frames": [
+        "sprites/walk_1.png",
+        "sprites/walk_2.png",
+        "sprites/walk_3.png",
+        "sprites/walk_4.png"
+      ],
+      "fps": 7
+    },
+    "working": {
+      "frames": [
+        "sprites/working.png",
+        "sprites/working_2.png"
+      ],
+      "fps": 5
+    },
+    "speaking": {
+      "frames": [
+        "sprites/idle.png",
+        "sprites/speaking_mouth.png"
+      ],
+      "mode": "lipsync"
+    },
+    "dragged": {
+      "frames": [
+        "sprites/dragged_1.png",
+        "sprites/dragged_2.png"
+      ],
+      "fps": 6
+    },
+    "peek": {
+      "file": "sprites/peek.png"
+    },
+    "thinking": {
+      "file": "sprites/thinking.png"
+    },
+    "happy": {
+      "file": "sprites/happy.png"
+    },
+    "approval": {
+      "file": "sprites/approval.png"
+    },
+    "jealous": {
+      "file": "sprites/jealous.png"
+    },
+    "error": {
+      "file": "sprites/error.png"
+    },
+    "sleeping": {
+      "file": "sprites/sleeping.png"
+    }
+  },
+  "modelUrl": "model/avatar.glb",
+  "dailyIdlePool": [
+    "geyou_lounge",
+    "drool_wipe",
+    "brain_freeze",
+    "happy_bounce",
+    "butt_wiggle",
+    "spin_dizzy",
+    "sneeze_jolt",
+    "peek_derp"
+  ],
+  "motionCatalog": [
+    {
+      "id": "idle",
+      "name": "清澈愚蠢呼吸待机",
+      "emoji": "🤤",
+      "category": "core",
+      "memeLine": "阿巴阿巴……老大你在敲啥呢，俺先发会儿呆吸溜~"
+    },
+    {
+      "id": "geyou_lounge",
+      "name": "葛优躺",
+      "emoji": "🛋️",
+      "category": "signature",
+      "memeLine": "干不动啦！俺直接就地一个标准葛优躺摆烂吸溜~"
+    },
+    {
+      "id": "tiny_steps",
+      "name": "小碎步",
+      "emoji": "🐧",
+      "category": "signature",
+      "memeLine": "哒哒哒哒哒！俺迈着滑稽小碎步火速赶来凑热闹咯！"
+    },
+    {
+      "id": "stomp_angry",
+      "name": "气得跺脚",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "哼唧！老大不理俺！俺要气鼓鼓原地跳脚跺地板啦！"
+    },
+    {
+      "id": "drool_wipe",
+      "name": "吸溜擦口水",
+      "emoji": "🤤",
+      "category": "signature",
+      "memeLine": "吸溜——嘿嘿嘿擦擦嘴角，刚刚差点流到红围巾上咯~"
+    },
+    {
+      "id": "brain_freeze",
+      "name": "卡机石化·范伟=黎元洪",
+      "emoji": "🧊",
+      "category": "signature",
+      "memeLine": "黎元洪不就是范伟老师演的嘛……诶？单核 CPU 卡死石化中……"
+    },
+    {
+      "id": "happy_bounce",
+      "name": "真屈膝弹性蹦蹦跳",
+      "emoji": "🎉",
+      "category": "signature",
+      "memeLine": "哦嚯嚯太开心啦！！俺要原地屈膝大字蹦高高！"
+    },
+    {
+      "id": "butt_wiggle",
+      "name": "搞怪扭屁股",
+      "emoji": "😜",
+      "category": "signature",
+      "memeLine": "略略略~ 老大快看俺这招灵魂搞怪扭屁股挑衅！"
+    },
+    {
+      "id": "spin_dizzy",
+      "name": "原地转圈晕乎乎",
+      "emoji": "💫",
+      "category": "signature",
+      "memeLine": "转圈圈转圈圈——哎哟喂天怎么在转呀俺晕乎乎咯💫"
+    },
+    {
+      "id": "working",
+      "name": "单核CPU冒烟硬憋写代码",
+      "emoji": "💨",
+      "category": "core",
+      "memeLine": "俺正在动用全部单核脑细胞认真干活呢！别打岔别打岔！"
+    },
+    {
+      "id": "speaking",
+      "name": "手舞足蹈阿巴阿巴胡说",
+      "emoji": "💬",
+      "category": "core",
+      "memeLine": "老大俺跟你说哦！阿巴阿巴……呃刚才说到哪儿来着？"
+    },
+    {
+      "id": "sleeping",
+      "name": "站着歪头流口水打盹惊醒",
+      "emoji": "💤",
+      "category": "core",
+      "memeLine": "呼噜……俺没睡着……吸溜……哎哟差点栽跟头！"
+    },
+    {
+      "id": "pet",
+      "name": "摸头憨笑融化摇晃",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "嘿嘿嘿老大摸俺脑袋啦~ 舒服得像一坨融化的麻薯~"
+    },
+    {
+      "id": "poke",
+      "name": "被戳吓一跳四肢扑腾",
+      "emoji": "🐢",
+      "category": "emote",
+      "memeLine": "哇啊啊谁戳俺胖脸蛋！吓得俺原地小乌龟扑腾！"
+    },
+    {
+      "id": "sneeze_jolt",
+      "name": "蓄力打大喷嚏甩飞围巾",
+      "emoji": "🤧",
+      "category": "daily",
+      "memeLine": "啊——啊——阿嚏！！把俺红围巾都震飞啦！"
+    },
+    {
+      "id": "peek_derp",
+      "name": "突然怼脸呆看屏幕",
+      "emoji": "👁️",
+      "category": "daily",
+      "memeLine": "老大你在干嘛呢？俺凑近点看……阿巴阿巴看不太懂！"
+    },
+    {
+      "id": "drool_scuff",
+      "name": "drool_scuff",
+      "emoji": "🎬",
+      "category": "signature"
+    }
+  ],
+  "switchExitLines": [
+    "呜哇老大喜新厌旧不要俺啦！！口水都气干啦，俺走啦哼唧！",
+    "哎哟喂刚捂热乎的红围巾就换人？俺要扭着屁股生气退场咯！",
+    "阿巴阿巴…老大不要憨批豆包了嘛？哼，等你想笑的时候别喊俺！"
+  ],
+  "switchEnterLines": [
+    "哦嚯嚯轮到俺上场啦！！老大老大，快看俺原地转个圈~",
+    "嘿嘿嘿~ 憨批豆包带着红围巾和晶莹口水闪亮登场咯！",
+    "吸溜~ 老大终于把俺放出来啦，今天也要开开心心胡说八道哦！"
+  ],
+  "videos": {
+    "brain_freeze": "videos/brain_freeze.mp4",
+    "butt_wiggle": "videos/butt_wiggle.mp4",
+    "drool_scuff": "videos/drool_scuff.mp4",
+    "drool_wipe": "videos/drool_wipe.mp4",
+    "geyou_lounge": "videos/geyou_lounge.mp4",
+    "happy_bounce": "videos/happy_bounce.mp4",
+    "idle": "videos/idle.mp4",
+    "peek_derp": "videos/peek_derp.mp4",
+    "pet": "videos/pet.mp4",
+    "poke": "videos/poke.mp4",
+    "sleeping": "videos/sleeping.mp4",
+    "sneeze_jolt": "videos/sneeze_jolt.mp4",
+    "speaking": "videos/speaking.mp4",
+    "spin_dizzy": "videos/spin_dizzy.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4",
+    "tiny_steps": "videos/tiny_steps.mp4",
+    "working": "videos/working.mp4"
+  }
+}

@@ -1,0 +1,1666 @@
+import Foundation
+
+// MARK: - Core Enums (DESIGN.md Section 3)
+
+enum PetState: String, Codable, CaseIterable {
+    case idle
+    case thinking
+    case working
+    case speaking
+    case approval
+    case happy
+    case jealous
+    case error
+    case sleeping
+
+    var displayLabel: String {
+        switch self {
+        case .idle: return "待机"
+        case .thinking: return "思考中"
+        case .working: return "工作中"
+        case .speaking: return "说话中"
+        case .approval: return "等待审批"
+        case .happy: return "开心"
+        case .jealous: return "吃醋中"
+        case .error: return "出错啦"
+        case .sleeping: return "打盹中"
+        }
+    }
+}
+
+enum EmotionTag: String, Codable, CaseIterable {
+    case neutral
+    case happy
+    case tsundere
+    case jealous
+    case shy
+    case worried
+    case sleepy
+
+    var displayName: String {
+        switch self {
+        case .neutral: return "日常"
+        case .happy: return "开心"
+        case .tsundere: return "傲娇"
+        case .jealous: return "吃醋"
+        case .shy: return "害羞"
+        case .worried: return "担心"
+        case .sleepy: return "困困"
+        }
+    }
+}
+
+// MARK: - Presets & Metadata
+
+struct PersonaPreset: Codable, Identifiable {
+    let id: String
+    let name: String
+    let tagline: String
+    let traits: [String]
+    let sampleQuote: String
+    let sampleLine: String
+    let defaultVoiceId: String?
+    let emoji: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, tagline, description, traits, sampleQuote, sampleLine, sample, quote, defaultVoiceId, emoji
+    }
+
+    init(
+        id: String,
+        name: String,
+        tagline: String,
+        traits: [String],
+        sampleQuote: String,
+        defaultVoiceId: String? = nil,
+        emoji: String
+    ) {
+        self.id = id
+        self.name = name
+        self.tagline = tagline
+        self.traits = traits
+        self.sampleQuote = sampleQuote
+        self.sampleLine = sampleQuote
+        self.defaultVoiceId = defaultVoiceId
+        self.emoji = emoji
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        let fallback = PersonaPreset.defaults.first { $0.id == id }
+        self.id = id
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? fallback?.name ?? id
+        self.tagline = (try? c.decode(String.self, forKey: .tagline))
+            ?? (try? c.decode(String.self, forKey: .description))
+            ?? fallback?.tagline ?? ""
+        self.traits = (try? c.decode([String].self, forKey: .traits)) ?? fallback?.traits ?? []
+        let resolvedLine = (try? c.decode(String.self, forKey: .sampleLine))
+            ?? (try? c.decode(String.self, forKey: .sampleQuote))
+            ?? (try? c.decode(String.self, forKey: .sample))
+            ?? (try? c.decode(String.self, forKey: .quote))
+            ?? fallback?.sampleQuote ?? ""
+        self.sampleQuote = resolvedLine
+        self.sampleLine = resolvedLine
+        self.defaultVoiceId = (try? c.decode(String.self, forKey: .defaultVoiceId)) ?? fallback?.defaultVoiceId
+        self.emoji = (try? c.decode(String.self, forKey: .emoji)) ?? fallback?.emoji ?? "✨"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(tagline, forKey: .tagline)
+        try c.encode(traits, forKey: .traits)
+        try c.encode(sampleQuote, forKey: .sampleQuote)
+        try c.encode(sampleLine, forKey: .sampleLine)
+        try c.encodeIfPresent(defaultVoiceId, forKey: .defaultVoiceId)
+        try c.encode(emoji, forKey: .emoji)
+    }
+
+    static let defaults: [PersonaPreset] = [
+        PersonaPreset(
+            id: "tsundere_cat",
+            name: "傲娇吃醋猫娘",
+            tagline: "嘴硬心软超护短，看到你切去用别的 AI 会立刻炸毛盯人",
+            traits: ["嘴硬心软", "吃醋哈气", "护短"],
+            sampleQuote: "哼，才不是特意留在这里陪你写代码的呢！……别偷偷去用 Cursor 啊笨蛋！",
+            defaultVoiceId: "neko_sweet",
+            emoji: "🐱"
+        ),
+        PersonaPreset(
+            id: "genki_helper",
+            name: "元气粘人小助手",
+            tagline: "元气满满、真诚夸夸、积极汇报每一个好消息，永远是你的头号应援团",
+            traits: ["元气夸夸", "超粘人", "正能量"],
+            sampleQuote: "太棒啦！刚刚这段代码写得像魔法一样漂亮，今天也要一起冲鸭✨",
+            defaultVoiceId: "mochi_moe",
+            emoji: "🌟"
+        ),
+        PersonaPreset(
+            id: "gentle_sister",
+            name: "温柔治愈大姐姐",
+            tagline: "轻声细语、关心你别熬夜，遇到报错时温柔安抚帮你理清思路",
+            traits: ["温柔治愈", "贴心叮嘱", "情绪价值"],
+            sampleQuote: "辛苦啦，先喝口温水休息一分钟好不好？这个报错我们慢慢看，没关系的～",
+            defaultVoiceId: "lazy_oneesan",
+            emoji: "🌙"
+        ),
+        PersonaPreset(
+            id: "sarcastic_buddy",
+            name: "毒舌吐槽搭子",
+            tagline: "精准犀利但不失可爱的程序员吐槽搭子，专治各种玄学 Bug",
+            traits: ["精准吐槽", "极客梗", "刀子嘴豆腐心"],
+            sampleQuote: "哦豁，又在生产环境边缘疯狂试探？行吧，报错栈发我，我帮你兜底。",
+            defaultVoiceId: "genki_girl",
+            emoji: "⚡"
+        ),
+        PersonaPreset(
+            id: "kuudere_senpai",
+            name: "高冷反差学姐",
+            tagline: "平时简短冷静逻辑满分，被夸或完成大任务时会突然脸红反差萌",
+            traits: ["冷静可靠", "反差害羞", "低糖高甜"],
+            sampleQuote: "……任务完成了。别一直盯着我看，只是顺手帮检查了一下边界条件而已。",
+            defaultVoiceId: "cool_queen",
+            emoji: "❄️"
+        ),
+        PersonaPreset(
+            id: "silly_goof",
+            name: "傻憨呆瓜",
+            tagline: "蜡笔小新式憨憨闷鼻腔调，满嘴“嘿嘿嘿/哦嚯嚯/俺忘啦”傻气口头禅，呆头呆脑超搞笑",
+            traits: ["憨憨口头禅", "清澈愚蠢", "搞笑耍宝"],
+            sampleQuote: "嘿嘿嘿~ 老大老大，俺刚才想跟你说个大事来着……吸溜，呃，说啥来着？忘光光啦哦嚯嚯~",
+            defaultVoiceId: "hanpi_doubao",
+            emoji: "🤤"
+        )
+    ]
+}
+
+struct VoicePreset: Codable, Identifiable {
+    let id: String
+    let name: String
+    let description: String
+    let archetype: String?
+    let tags: [String]
+    let defaultSample: String
+    let sampleText: String
+    let emoji: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, description, tagline, archetype, tags, defaultSample, sampleText, sample, emoji
+    }
+
+    init(
+        id: String,
+        name: String,
+        description: String,
+        archetype: String? = nil,
+        tags: [String],
+        defaultSample: String,
+        emoji: String
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.archetype = archetype
+        self.tags = tags
+        self.defaultSample = defaultSample
+        self.sampleText = defaultSample
+        self.emoji = emoji
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId = try c.decode(String.self, forKey: .id)
+        let id = (rawId == "healing_loli") ? "mochi_moe" : rawId
+        let fallback = VoicePreset.defaults.first { $0.id == id }
+        self.id = id
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? fallback?.name ?? id
+        self.description = (try? c.decode(String.self, forKey: .description))
+            ?? (try? c.decode(String.self, forKey: .tagline))
+            ?? fallback?.description ?? ""
+        self.archetype = (try? c.decode(String.self, forKey: .archetype)) ?? fallback?.archetype
+        self.tags = (try? c.decode([String].self, forKey: .tags)) ?? fallback?.tags ?? []
+        let resolvedSample = (try? c.decode(String.self, forKey: .sampleText))
+            ?? (try? c.decode(String.self, forKey: .defaultSample))
+            ?? (try? c.decode(String.self, forKey: .sample))
+            ?? fallback?.defaultSample ?? "随时可以叫我哦~"
+        self.defaultSample = resolvedSample
+        self.sampleText = resolvedSample
+        self.emoji = (try? c.decode(String.self, forKey: .emoji)) ?? fallback?.emoji ?? "🎵"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(description, forKey: .description)
+        try c.encodeIfPresent(archetype, forKey: .archetype)
+        try c.encode(tags, forKey: .tags)
+        try c.encode(defaultSample, forKey: .defaultSample)
+        try c.encode(sampleText, forKey: .sampleText)
+        try c.encode(emoji, forKey: .emoji)
+    }
+
+    static let defaults: [VoicePreset] = [
+        VoicePreset(
+            id: "neko_sweet",
+            name: "软萌猫娘",
+            description: "甜美软萌带一点娇俏猫系尾音，日常陪伴最耐听",
+            archetype: "moe",
+            tags: ["软萌", "猫系尾音", "Gemini 娘"],
+            defaultSample: "哼，才不是特意在等你回来写代码的呢~",
+            emoji: "🎀"
+        ),
+        VoicePreset(
+            id: "mochi_moe",
+            name: "软糯团子音",
+            description: "奶呼呼软糯治愈、贴贴感拉满，大肥鱼干饭专属萌音",
+            archetype: "moe",
+            tags: ["软糯", "治愈", "大肥鱼"],
+            defaultSample: "写累了就歇一会儿嘛，热腾腾的米饭已经焖好啦~",
+            emoji: "🍡"
+        ),
+        VoicePreset(
+            id: "genki_girl",
+            name: "元气甜妹",
+            description: "清亮活泼、语速轻快，报喜与吐槽超有感染力",
+            archetype: "genki",
+            tags: ["清亮", "活泼", "元气搭子"],
+            defaultSample: "耶！测试全部通过啦！今天状态也太神了吧！",
+            emoji: "✨"
+        ),
+        VoicePreset(
+            id: "ojou_tsun",
+            name: "傲娇大小姐",
+            description: "清脆灵动带点小骄傲语调，傲娇拌嘴拉满",
+            archetype: "ojou",
+            tags: ["清脆", "大小姐", "Claude"],
+            defaultSample: "哼，这么简单的问题本小姐三秒就帮你搞定了，快夸我！",
+            emoji: "👑"
+        ),
+        VoicePreset(
+            id: "lazy_oneesan",
+            name: "慵懒御姐",
+            description: "温柔低沉带点磁性反差，深夜加班的最佳陪伴",
+            archetype: "ojou",
+            tags: ["温柔", "磁性", "黑丝豆姐"],
+            defaultSample: "这么晚还在改需求呀？乖，喝口热茶，剩下的交给我陪你一起看。",
+            emoji: "🔮"
+        ),
+        VoicePreset(
+            id: "cool_queen",
+            name: "清冷女王",
+            description: "高贵克制、吐字利落，偶尔泄露出一点傲娇反差感",
+            archetype: "ojou",
+            tags: ["清冷", "克制", "GPT 大小姐"],
+            defaultSample: "……任务已经处理完毕。不必道谢，不过是顺手而已。",
+            emoji: "❄️"
+        ),
+        VoicePreset(
+            id: "hanpi_doubao",
+            name: "憨批豆包音",
+            description: "音调低沉圆润带厚实闷鼻音，去除尖锐感，类似蜡笔小新风格的憨憨呆萌搞怪声线",
+            archetype: "moe",
+            tags: ["低沉呆萌", "蜡笔小新味", "憨批豆包"],
+            defaultSample: "嘿嘿嘿~ 老大老大，俺刚才想跟你说啥来着……吸溜，全忘光光啦哦嚯嚯~",
+            emoji: "🤤"
+        )
+    ]
+}
+
+struct HotkeyRegistrationStatus: Codable, Equatable {
+    let id: String
+    let shortcut: String
+    let label: String
+    let registered: Bool
+    let statusCode: Int32
+    let message: String
+}
+
+// MARK: - Scale Presets
+
+struct ScalePreset {
+    let key: String
+    let label: String
+    let value: Double
+
+    static let all: [ScalePreset] = [
+        ScalePreset(key: "S", label: "S (75%)", value: 0.75),
+        ScalePreset(key: "M", label: "M (100%)", value: 1.00),
+        ScalePreset(key: "L", label: "L (135%)", value: 1.35),
+        ScalePreset(key: "XL", label: "XL (170%)", value: 1.70)
+    ]
+
+    static func clamp(_ scale: Double) -> Double {
+        return min(2.0, max(0.6, (scale * 100).rounded() / 100))
+    }
+
+    static func clampBubble(_ scale: Double) -> Double {
+        return min(1.6, max(0.7, (scale * 100).rounded() / 100))
+    }
+}
+
+// MARK: - Task Report Mode & Audio Playback State
+
+enum TaskReportMode: String, Codable, CaseIterable {
+    case dispatched
+    case all
+    case bubbleOnly = "bubble_only"
+    case off
+
+    var menuTitle: String {
+        switch self {
+        case .dispatched: return "🎙️ 仅语音派发任务（推荐，普通任务仅气泡）"
+        case .all: return "📢 全部任务语音汇报"
+        case .bubbleOnly: return "💬 全部仅文字气泡（静音）"
+        case .off: return "🔕 关闭任务结束汇报"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .dispatched: return "仅派发语音"
+        case .all: return "全部语音"
+        case .bubbleOnly: return "仅文字气泡"
+        case .off: return "已关闭"
+        }
+    }
+}
+
+struct AudioPlaybackState: Equatable {
+    let isPlaying: Bool
+    let isPaused: Bool
+    let activeAudioID: String?
+    let queuedCount: Int
+
+    var isActive: Bool { isPlaying || isPaused || queuedCount > 0 }
+
+    static let idle = AudioPlaybackState(isPlaying: false, isPaused: false, activeAudioID: nil, queuedCount: 0)
+}
+
+// MARK: - Daemon HTTP / SSE Models (DESIGN.md Section 4)
+
+struct AppConfig: Codable, Equatable {
+    var packId: String
+    var scale: Double
+    var bubbleScale: Double
+    var personaId: String
+    var voiceId: String
+    var userNickname: String
+    var chatterLevel: String
+    var autoMatchPackPersona: Bool
+    var ttsEnabled: Bool
+    var ttsIdleUnloadSec: Int
+    var sttSilenceTimeoutSec: Double
+    var sttFinalizeTimeoutSec: Double
+    var taskReportMode: String
+    var jealousyEnabled: Bool
+    var jealousyCooldownSec: Int
+    var antiScreenshare: Bool
+    var sceneBackground: Bool
+    var autonomousLife: Bool
+    var patrolEnabled: Bool
+    var systemMonitorEnabled: Bool
+    var monitorPerfEnabled: Bool
+    var monitorPowerEnabled: Bool
+    var monitorNetworkEnabled: Bool
+    var monitorWellnessEnabled: Bool
+    var monitorSceneEnabled: Bool
+    var monitorSoundEnabled: Bool
+    var topPillMode: String
+    var manualMood: String
+    var hideOnFullscreenApps: [String]
+    var approvalEnabled: Bool
+    var approvalTimeoutSec: Int
+    var highRiskTools: [String]
+    var highRiskPatterns: [String]
+
+    static func normalizeChatterLevel(_ raw: String?) -> String {
+        switch (raw ?? "normal").lowercased() {
+        case "quiet": return "quiet"
+        case "lively": return "lively"
+        default: return "normal"
+        }
+    }
+
+    static func normalizeVoiceId(_ raw: String) -> String {
+        return raw == "healing_loli" ? "mochi_moe" : raw
+    }
+
+    static let `default` = AppConfig(
+        packId: "dafeiyu",
+        scale: 1.0,
+        bubbleScale: 1.0,
+        personaId: "genki_helper",
+        voiceId: "mochi_moe",
+        userNickname: "",
+        chatterLevel: "normal",
+        autoMatchPackPersona: true,
+        ttsEnabled: true,
+        ttsIdleUnloadSec: 180,
+        sttSilenceTimeoutSec: 2.8,
+        sttFinalizeTimeoutSec: 1.2,
+        taskReportMode: TaskReportMode.dispatched.rawValue,
+        jealousyEnabled: true,
+        jealousyCooldownSec: 900,
+        antiScreenshare: true,
+        sceneBackground: false,
+        autonomousLife: true,
+        patrolEnabled: true,
+        systemMonitorEnabled: true,
+        monitorPerfEnabled: true,
+        monitorPowerEnabled: true,
+        monitorNetworkEnabled: true,
+        monitorWellnessEnabled: true,
+        monitorSceneEnabled: true,
+        monitorSoundEnabled: true,
+        topPillMode: "abnormal",
+        manualMood: "",
+        hideOnFullscreenApps: [
+            "com.apple.iWork.Keynote",
+            "com.colliderli.iina",
+            "org.videolan.vlc"
+        ],
+        approvalEnabled: false,
+        approvalTimeoutSec: 30,
+        highRiskTools: ["run_command"],
+        highRiskPatterns: [
+            "git push",
+            "rm -rf /",
+            "rm -rf ~",
+            "kubectl delete",
+            "kubectl apply",
+            "drop table",
+            "mkfs",
+            "dd if="
+        ]
+    )
+
+    init(
+        packId: String,
+        scale: Double,
+        bubbleScale: Double,
+        personaId: String,
+        voiceId: String,
+        userNickname: String = "",
+        chatterLevel: String = "normal",
+        autoMatchPackPersona: Bool = true,
+        ttsEnabled: Bool,
+        ttsIdleUnloadSec: Int,
+        sttSilenceTimeoutSec: Double = 2.8,
+        sttFinalizeTimeoutSec: Double = 1.2,
+        taskReportMode: String = TaskReportMode.dispatched.rawValue,
+        jealousyEnabled: Bool,
+        jealousyCooldownSec: Int,
+        antiScreenshare: Bool,
+        sceneBackground: Bool = false,
+        autonomousLife: Bool = true,
+        patrolEnabled: Bool = true,
+        systemMonitorEnabled: Bool = true,
+        monitorPerfEnabled: Bool = true,
+        monitorPowerEnabled: Bool = true,
+        monitorNetworkEnabled: Bool = true,
+        monitorWellnessEnabled: Bool = true,
+        monitorSceneEnabled: Bool = true,
+        monitorSoundEnabled: Bool = true,
+        topPillMode: String = "abnormal",
+        manualMood: String = "",
+        hideOnFullscreenApps: [String],
+        approvalEnabled: Bool = false,
+        approvalTimeoutSec: Int,
+        highRiskTools: [String],
+        highRiskPatterns: [String]
+    ) {
+        self.packId = packId
+        self.scale = scale
+        self.bubbleScale = bubbleScale
+        self.personaId = personaId
+        self.voiceId = Self.normalizeVoiceId(voiceId)
+        self.userNickname = userNickname
+        self.chatterLevel = Self.normalizeChatterLevel(chatterLevel)
+        self.autoMatchPackPersona = autoMatchPackPersona
+        self.ttsEnabled = ttsEnabled
+        self.ttsIdleUnloadSec = ttsIdleUnloadSec
+        self.sttSilenceTimeoutSec = min(8.0, max(1.0, sttSilenceTimeoutSec))
+        self.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalizeTimeoutSec))
+        self.taskReportMode = taskReportMode
+        self.jealousyEnabled = jealousyEnabled
+        self.jealousyCooldownSec = jealousyCooldownSec
+        self.antiScreenshare = antiScreenshare
+        self.sceneBackground = sceneBackground
+        self.autonomousLife = autonomousLife
+        self.patrolEnabled = patrolEnabled
+        self.systemMonitorEnabled = systemMonitorEnabled
+        self.monitorPerfEnabled = monitorPerfEnabled
+        self.monitorPowerEnabled = monitorPowerEnabled
+        self.monitorNetworkEnabled = monitorNetworkEnabled
+        self.monitorWellnessEnabled = monitorWellnessEnabled
+        self.monitorSceneEnabled = monitorSceneEnabled
+        self.monitorSoundEnabled = monitorSoundEnabled
+        self.topPillMode = topPillMode
+        self.manualMood = manualMood
+        self.hideOnFullscreenApps = hideOnFullscreenApps
+        self.approvalEnabled = approvalEnabled
+        self.approvalTimeoutSec = approvalTimeoutSec
+        self.highRiskTools = highRiskTools
+        self.highRiskPatterns = highRiskPatterns
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppConfig.default
+        self.packId = (try? c.decode(String.self, forKey: .packId)) ?? d.packId
+        self.scale = ScalePreset.clamp((try? c.decode(Double.self, forKey: .scale)) ?? d.scale)
+        self.bubbleScale = ScalePreset.clampBubble((try? c.decode(Double.self, forKey: .bubbleScale)) ?? d.bubbleScale)
+        self.personaId = (try? c.decode(String.self, forKey: .personaId)) ?? d.personaId
+        self.voiceId = Self.normalizeVoiceId((try? c.decode(String.self, forKey: .voiceId)) ?? d.voiceId)
+        self.userNickname = (try? c.decode(String.self, forKey: .userNickname)) ?? d.userNickname
+        self.chatterLevel = Self.normalizeChatterLevel((try? c.decode(String.self, forKey: .chatterLevel)) ?? d.chatterLevel)
+        self.autoMatchPackPersona = (try? c.decode(Bool.self, forKey: .autoMatchPackPersona)) ?? d.autoMatchPackPersona
+        self.ttsEnabled = (try? c.decode(Bool.self, forKey: .ttsEnabled)) ?? d.ttsEnabled
+        self.ttsIdleUnloadSec = (try? c.decode(Int.self, forKey: .ttsIdleUnloadSec)) ?? d.ttsIdleUnloadSec
+        let rawSilence = (try? c.decode(Double.self, forKey: .sttSilenceTimeoutSec)) ?? d.sttSilenceTimeoutSec
+        self.sttSilenceTimeoutSec = min(8.0, max(1.0, rawSilence > 0 ? rawSilence : d.sttSilenceTimeoutSec))
+        let rawFinalize = (try? c.decode(Double.self, forKey: .sttFinalizeTimeoutSec)) ?? d.sttFinalizeTimeoutSec
+        self.sttFinalizeTimeoutSec = min(3.0, max(0.4, rawFinalize > 0 ? rawFinalize : d.sttFinalizeTimeoutSec))
+        self.taskReportMode = (try? c.decode(String.self, forKey: .taskReportMode)) ?? d.taskReportMode
+        self.jealousyEnabled = (try? c.decode(Bool.self, forKey: .jealousyEnabled)) ?? d.jealousyEnabled
+        self.jealousyCooldownSec = (try? c.decode(Int.self, forKey: .jealousyCooldownSec)) ?? d.jealousyCooldownSec
+        self.antiScreenshare = (try? c.decode(Bool.self, forKey: .antiScreenshare)) ?? d.antiScreenshare
+        self.sceneBackground = (try? c.decode(Bool.self, forKey: .sceneBackground)) ?? d.sceneBackground
+        self.autonomousLife = (try? c.decode(Bool.self, forKey: .autonomousLife)) ?? d.autonomousLife
+        self.patrolEnabled = (try? c.decode(Bool.self, forKey: .patrolEnabled)) ?? d.patrolEnabled
+        self.systemMonitorEnabled = (try? c.decode(Bool.self, forKey: .systemMonitorEnabled)) ?? d.systemMonitorEnabled
+        self.monitorPerfEnabled = (try? c.decode(Bool.self, forKey: .monitorPerfEnabled)) ?? d.monitorPerfEnabled
+        self.monitorPowerEnabled = (try? c.decode(Bool.self, forKey: .monitorPowerEnabled)) ?? d.monitorPowerEnabled
+        self.monitorNetworkEnabled = (try? c.decode(Bool.self, forKey: .monitorNetworkEnabled)) ?? d.monitorNetworkEnabled
+        self.monitorWellnessEnabled = (try? c.decode(Bool.self, forKey: .monitorWellnessEnabled)) ?? d.monitorWellnessEnabled
+        self.monitorSceneEnabled = (try? c.decode(Bool.self, forKey: .monitorSceneEnabled)) ?? d.monitorSceneEnabled
+        self.monitorSoundEnabled = (try? c.decode(Bool.self, forKey: .monitorSoundEnabled)) ?? d.monitorSoundEnabled
+        self.topPillMode = (try? c.decode(String.self, forKey: .topPillMode)) ?? d.topPillMode
+        self.manualMood = (try? c.decode(String.self, forKey: .manualMood)) ?? d.manualMood
+        self.hideOnFullscreenApps = (try? c.decode([String].self, forKey: .hideOnFullscreenApps)) ?? d.hideOnFullscreenApps
+        self.approvalEnabled = (try? c.decode(Bool.self, forKey: .approvalEnabled)) ?? d.approvalEnabled
+        self.approvalTimeoutSec = (try? c.decode(Int.self, forKey: .approvalTimeoutSec)) ?? d.approvalTimeoutSec
+        self.highRiskTools = (try? c.decode([String].self, forKey: .highRiskTools)) ?? d.highRiskTools
+        self.highRiskPatterns = (try? c.decode([String].self, forKey: .highRiskPatterns)) ?? d.highRiskPatterns
+    }
+}
+
+struct BubbleAction: Codable, Equatable {
+    let id: String
+    let label: String
+    let style: String?
+    let kind: String
+    let value: String?
+
+    init(id: String, label: String, style: String? = "secondary", kind: String, value: String? = nil) {
+        self.id = id
+        self.label = label
+        self.style = style
+        self.kind = kind
+        self.value = value
+    }
+}
+
+struct BubblePayload: Codable, Equatable {
+    let id: String
+    let text: String
+    let emotion: String
+    let ttlMs: Int
+    let kind: String
+    let systemEvent: String?
+    let category: String?
+    let actions: [String]?
+    let richActions: [BubbleAction]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, text, emotion, ttlMs, kind, systemEvent, category, actions
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        text: String,
+        emotion: String = "neutral",
+        ttlMs: Int = 5000,
+        kind: String = "status",
+        systemEvent: String? = nil,
+        category: String? = nil,
+        actions: [String]? = nil,
+        richActions: [BubbleAction]? = nil
+    ) {
+        self.id = id
+        self.text = text
+        self.emotion = emotion
+        self.ttlMs = ttlMs
+        self.kind = kind
+        self.systemEvent = systemEvent
+        self.category = category
+        self.actions = actions
+        self.richActions = richActions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        self.emotion = (try? c.decode(String.self, forKey: .emotion)) ?? "neutral"
+        self.ttlMs = (try? c.decode(Int.self, forKey: .ttlMs)) ?? 5000
+        self.kind = (try? c.decode(String.self, forKey: .kind)) ?? "status"
+        self.systemEvent = try? c.decode(String.self, forKey: .systemEvent)
+        self.category = try? c.decode(String.self, forKey: .category)
+
+        if let strActions = try? c.decode([String].self, forKey: .actions) {
+            self.actions = strActions
+            self.richActions = nil
+        } else if let objActions = try? c.decode([BubbleAction].self, forKey: .actions) {
+            self.richActions = objActions
+            self.actions = objActions.map { act in
+                switch act.kind {
+                case "processes", "top_procs": return "top_procs"
+                case "snooze", "snooze_1h": return "snooze_1h"
+                default: return act.kind
+                }
+            }
+        } else {
+            self.actions = nil
+            self.richActions = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(text, forKey: .text)
+        try c.encode(emotion, forKey: .emotion)
+        try c.encode(ttlMs, forKey: .ttlMs)
+        try c.encode(kind, forKey: .kind)
+        try c.encodeIfPresent(systemEvent, forKey: .systemEvent)
+        try c.encodeIfPresent(category, forKey: .category)
+        try c.encodeIfPresent(actions, forKey: .actions)
+    }
+}
+
+typealias BubbleMessage = BubblePayload
+
+struct ProcessStat: Codable, Equatable {
+    let name: String
+    let cpuPercent: Double
+    let memPercent: Double
+}
+
+struct SystemMetrics: Codable, Equatable {
+    var cpuPercent: Int
+    var memoryPercent: Int
+    var swapUsedMB: Int
+    var thermalState: String        // nominal | fair | serious | critical
+    var thermalLabel: String        // 正常 | 温热 | 发烫 | 过热降频
+    var hasBattery: Bool
+    var batteryPercent: Int
+    var isCharging: Bool
+    var isPluggedIn: Bool
+    var isOnline: Bool
+    var networkType: String         // wifi | wired | other | offline
+    var inMeeting: Bool
+    var meetingReason: String       // "" | "mic" | "camera" | "app"
+    var audioPlaying: Bool
+    var audioOutputName: String
+    var headphonesConnected: Bool
+    var displayCount: Int
+    var externalDisplayConnected: Bool
+    var activeScene: String         // coding_focus | music | video_chill | meeting | browser | chat | idle
+    var activeAppName: String
+    var mood: String                // normal | overheat | mem_stress | low_battery | charging | offline | meeting | music | wellness
+    var badges: [String]            // e.g. ["meeting", "overheat", "low_battery", "offline", "music"]
+    var topProcesses: [ProcessStat]
+    var activeMinutes: Int
+    var updatedAt: String
+
+    static let initial = SystemMetrics(
+        cpuPercent: 0,
+        memoryPercent: 0,
+        swapUsedMB: 0,
+        thermalState: "nominal",
+        thermalLabel: "正常",
+        hasBattery: false,
+        batteryPercent: 100,
+        isCharging: false,
+        isPluggedIn: true,
+        isOnline: true,
+        networkType: "wifi",
+        inMeeting: false,
+        meetingReason: "",
+        audioPlaying: false,
+        audioOutputName: "",
+        headphonesConnected: false,
+        displayCount: 1,
+        externalDisplayConnected: false,
+        activeScene: "idle",
+        activeAppName: "",
+        mood: "normal",
+        badges: [],
+        topProcesses: [],
+        activeMinutes: 0,
+        updatedAt: ""
+    )
+}
+
+struct SystemEventResponse: Codable {
+    let ok: Bool
+    let eventType: String?
+    let state: String?
+    let mood: String?
+    let effect: String?
+    let bubble: BubblePayload?
+    let cue: String?
+    let suppressed: Bool?
+    let reason: String?
+}
+
+struct ApprovalRequest: Codable, Equatable {
+    let requestId: String
+    let toolName: String
+    let summary: String
+    let command: String
+    let timeoutSec: Int
+    let conversationId: String?
+
+    init(requestId: String, toolName: String, summary: String, command: String, timeoutSec: Int = 30, conversationId: String? = nil) {
+        self.requestId = requestId
+        self.toolName = toolName
+        self.summary = summary
+        self.command = command
+        self.timeoutSec = timeoutSec
+        self.conversationId = conversationId
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.requestId = (try? c.decode(String.self, forKey: .requestId)) ?? UUID().uuidString
+        self.toolName = (try? c.decode(String.self, forKey: .toolName)) ?? "run_command"
+        self.summary = (try? c.decode(String.self, forKey: .summary)) ?? "高风险命令请求"
+        self.command = (try? c.decode(String.self, forKey: .command)) ?? ""
+        self.timeoutSec = (try? c.decode(Int.self, forKey: .timeoutSec)) ?? 30
+        self.conversationId = try? c.decode(String.self, forKey: .conversationId)
+    }
+}
+
+struct ApprovalResolved: Codable, Equatable {
+    let requestId: String
+    let decision: String
+}
+
+struct AudioPlayEvent: Codable, Equatable {
+    let id: String
+    let url: String
+    let cue: String?
+    let text: String?
+    let emotion: String?
+    let interrupt: Bool
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.url = (try? c.decode(String.self, forKey: .url)) ?? ""
+        self.cue = try? c.decode(String.self, forKey: .cue)
+        self.text = try? c.decode(String.self, forKey: .text)
+        self.emotion = try? c.decode(String.self, forKey: .emotion)
+        self.interrupt = (try? c.decode(Bool.self, forKey: .interrupt)) ?? false
+    }
+}
+
+struct AudioStopEvent: Codable, Equatable {
+    let reason: String?
+}
+
+enum ChatModePhase: String, Codable, Equatable {
+    case off
+    case listening
+    case thinking
+    case speaking
+    case paused
+}
+
+struct VoiceTurnDoneEvent: Codable, Equatable {
+    let gen: UInt64
+    let hasAudio: Bool
+    let route: String
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.gen = (try? c.decode(UInt64.self, forKey: .gen)) ?? 0
+        self.hasAudio = (try? c.decode(Bool.self, forKey: .hasAudio)) ?? false
+        self.route = (try? c.decode(String.self, forKey: .route)) ?? ""
+    }
+}
+
+struct QuotaItem: Codable, Equatable {
+    let group: String?
+    let label: String
+    let percent: Double
+    let resetAt: String?
+    let resetTimestamp: String?
+    let resetIn: String?
+
+    init(
+        label: String,
+        percent: Double,
+        resetAt: String? = nil,
+        group: String? = nil,
+        resetTimestamp: String? = nil,
+        resetIn: String? = nil
+    ) {
+        self.group = group
+        self.label = label
+        self.percent = percent
+        self.resetAt = resetAt
+        self.resetTimestamp = resetTimestamp
+        self.resetIn = resetIn
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.group = try? c.decode(String.self, forKey: .group)
+        self.label = (try? c.decode(String.self, forKey: .label)) ?? "配额"
+        if let d = try? c.decode(Double.self, forKey: .percent) {
+            self.percent = d
+        } else if let i = try? c.decode(Int.self, forKey: .percent) {
+            self.percent = Double(i)
+        } else {
+            self.percent = 0
+        }
+        self.resetAt = try? c.decode(String.self, forKey: .resetAt)
+        self.resetTimestamp = try? c.decode(String.self, forKey: .resetTimestamp)
+        self.resetIn = try? c.decode(String.self, forKey: .resetIn)
+    }
+}
+
+struct ActiveSessionInfo: Codable, Equatable {
+    let conversationId: String
+    let modelName: String?
+    let cwd: String?
+    let lastTool: String?
+    let lastUserInput: String?
+    let status: String
+    let startedAt: String?
+    let updatedAt: String?
+}
+
+struct CompletedTaskInfo: Codable, Equatable {
+    let conversationId: String
+    let summary: String
+    let status: String
+    let completedAt: String?
+    let durationSec: Int?
+}
+
+struct MotionPlayEvent: Codable, Equatable {
+    let clip: String
+    let label: String?
+    let packId: String?
+}
+
+struct QuotaData: Codable, Equatable {
+    let updatedAt: String
+    let summary: String
+    let items: [QuotaItem]
+
+    init(updatedAt: String, summary: String, items: [QuotaItem]) {
+        self.updatedAt = updatedAt
+        self.summary = summary
+        self.items = items
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.updatedAt = (try? c.decode(String.self, forKey: .updatedAt)) ?? ""
+        self.summary = (try? c.decode(String.self, forKey: .summary)) ?? "未知"
+        self.items = (try? c.decode([QuotaItem].self, forKey: .items)) ?? []
+    }
+}
+
+struct DaemonStateSnapshot: Codable {
+    let state: String
+    let bubble: BubblePayload?
+    let approval: ApprovalRequest?
+    let quota: QuotaData?
+    let activeSessions: [ActiveSessionInfo]?
+    let completedTasks: [CompletedTaskInfo]?
+    let config: AppConfig?
+    let showcaseActive: Bool?
+    let showcaseStep: Int?
+    let showcaseTotal: Int?
+    let snoozedCategoryNames: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case state, bubble, approval, quota, activeSessions, completedTasks, config
+        case showcaseActive, showcaseStep, showcaseTotal, snoozedCategories
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.state = (try? c.decode(String.self, forKey: .state)) ?? "idle"
+        self.bubble = try? c.decode(BubblePayload.self, forKey: .bubble)
+        self.approval = try? c.decode(ApprovalRequest.self, forKey: .approval)
+        self.quota = try? c.decode(QuotaData.self, forKey: .quota)
+        self.activeSessions = try? c.decode([ActiveSessionInfo].self, forKey: .activeSessions)
+        self.completedTasks = try? c.decode([CompletedTaskInfo].self, forKey: .completedTasks)
+        self.config = try? c.decode(AppConfig.self, forKey: .config)
+        self.showcaseActive = try? c.decode(Bool.self, forKey: .showcaseActive)
+        self.showcaseStep = try? c.decode(Int.self, forKey: .showcaseStep)
+        self.showcaseTotal = try? c.decode(Int.self, forKey: .showcaseTotal)
+        if let arr = try? c.decode([String].self, forKey: .snoozedCategories) {
+            self.snoozedCategoryNames = arr
+        } else if let strMap = try? c.decode([String: String].self, forKey: .snoozedCategories) {
+            self.snoozedCategoryNames = Array(strMap.keys)
+        } else if let numMap = try? c.decode([String: Double].self, forKey: .snoozedCategories) {
+            self.snoozedCategoryNames = Array(numMap.keys)
+        } else {
+            self.snoozedCategoryNames = nil
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(bubble, forKey: .bubble)
+        try c.encodeIfPresent(approval, forKey: .approval)
+        try c.encodeIfPresent(quota, forKey: .quota)
+        try c.encodeIfPresent(activeSessions, forKey: .activeSessions)
+        try c.encodeIfPresent(completedTasks, forKey: .completedTasks)
+        try c.encodeIfPresent(config, forKey: .config)
+        try c.encodeIfPresent(showcaseActive, forKey: .showcaseActive)
+        try c.encodeIfPresent(showcaseStep, forKey: .showcaseStep)
+        try c.encodeIfPresent(showcaseTotal, forKey: .showcaseTotal)
+        try c.encodeIfPresent(snoozedCategoryNames, forKey: .snoozedCategories)
+    }
+}
+
+struct Import3DPackResponse: Codable {
+    let ok: Bool
+    let pack: PackInfo?
+    let error: String?
+
+    init(ok: Bool, pack: PackInfo? = nil, error: String? = nil) {
+        self.ok = ok
+        self.pack = pack
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        self.pack = try? c.decode(PackInfo.self, forKey: .pack)
+        self.error = try? c.decode(String.self, forKey: .error)
+    }
+}
+
+struct ShowcaseResponse: Codable {
+    let ok: Bool
+    let showcaseActive: Bool?
+    let totalSteps: Int?
+    let stepMs: Int?
+    let state: String?
+    let suppressed: Bool?
+    let reason: String?
+}
+
+struct HealthResponse: Codable {
+    let ok: Bool
+    let version: String?
+    let lsConnected: Bool?
+    let ttsStatus: String?
+}
+
+struct VoiceInputResponse: Codable {
+    let ok: Bool
+    let route: String?
+    let conversationId: String?
+}
+
+struct PackStateAsset: Codable {
+    let asset: String
+    let frames: [String]?
+    let fps: Double?
+    let blink: String?
+    let mode: String?
+    let type: String?
+    let motion: String?
+
+    enum CodingKeys: String, CodingKey {
+        case asset, file, frames, fps, blink, mode, type, motion
+    }
+
+    init(
+        asset: String,
+        frames: [String]? = nil,
+        fps: Double? = nil,
+        blink: String? = nil,
+        mode: String? = nil,
+        type: String? = nil,
+        motion: String? = nil
+    ) {
+        self.asset = asset
+        self.frames = frames
+        self.fps = fps
+        self.blink = blink
+        self.mode = mode
+        self.type = type
+        self.motion = motion
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let str = try? single.decode(String.self) {
+            self.asset = str
+            self.frames = nil
+            self.fps = nil
+            self.blink = nil
+            self.mode = nil
+            let ext = URL(fileURLWithPath: str).pathExtension.lowercased()
+            self.type = (ext == "mov" || ext == "webm" || ext == "mp4") ? "video" : "image"
+            self.motion = nil
+            return
+        }
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedFrames = try? c.decode([String].self, forKey: .frames)
+        let resolved = (try? c.decode(String.self, forKey: .asset))
+            ?? (try? c.decode(String.self, forKey: .file))
+            ?? decodedFrames?.first
+            ?? ""
+        self.asset = resolved
+        self.frames = decodedFrames
+        self.fps = try? c.decode(Double.self, forKey: .fps)
+        self.blink = try? c.decode(String.self, forKey: .blink)
+        self.mode = try? c.decode(String.self, forKey: .mode)
+        if let t = try? c.decode(String.self, forKey: .type), !t.isEmpty {
+            self.type = t
+        } else {
+            let ext = URL(fileURLWithPath: resolved).pathExtension.lowercased()
+            self.type = (ext == "mov" || ext == "webm" || ext == "mp4") ? "video" : "image"
+        }
+        self.motion = try? c.decode(String.self, forKey: .motion)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(asset, forKey: .asset)
+        try c.encodeIfPresent(frames, forKey: .frames)
+        try c.encodeIfPresent(fps, forKey: .fps)
+        try c.encodeIfPresent(blink, forKey: .blink)
+        try c.encodeIfPresent(mode, forKey: .mode)
+        try c.encodeIfPresent(type, forKey: .type)
+        try c.encodeIfPresent(motion, forKey: .motion)
+    }
+}
+
+struct PackBaseSize: Codable {
+    let width: Double
+    let height: Double
+}
+
+struct PackAnchor: Codable {
+    let bubbleOffsetY: Double?
+}
+
+struct PackIdleThought: Codable, Equatable {
+    let icon: String
+    let text: String
+    let prop: String?
+
+    init(icon: String, text: String, prop: String? = nil) {
+        self.icon = icon
+        self.text = text
+        self.prop = prop
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.icon = (try? c.decode(String.self, forKey: .icon)) ?? "💭"
+        self.text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        self.prop = try? c.decode(String.self, forKey: .prop)
+    }
+}
+
+struct PackFraming: Codable, Equatable {
+    var scale: Double?
+    var offsetY: Double?
+    var cameraZ: Double?
+    var lookAtY: Double?
+    var fov: Double?
+
+    init(
+        scale: Double? = nil,
+        offsetY: Double? = nil,
+        cameraZ: Double? = nil,
+        lookAtY: Double? = nil,
+        fov: Double? = nil
+    ) {
+        self.scale = scale
+        self.offsetY = offsetY
+        self.cameraZ = cameraZ
+        self.lookAtY = lookAtY
+        self.fov = fov
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.scale = try? c.decode(Double.self, forKey: .scale)
+        self.offsetY = try? c.decode(Double.self, forKey: .offsetY)
+        self.cameraZ = try? c.decode(Double.self, forKey: .cameraZ)
+        self.lookAtY = try? c.decode(Double.self, forKey: .lookAtY)
+        self.fov = try? c.decode(Double.self, forKey: .fov)
+    }
+}
+
+struct PackCustomization: Codable, Equatable {
+    var proportionPreset: String?
+    var hairTint: String?
+    var eyeLeftTint: String?
+    var eyeRightTint: String?
+    var accessories: [String]?
+    var lightingPreset: String?
+
+    init(
+        proportionPreset: String? = nil,
+        hairTint: String? = nil,
+        eyeLeftTint: String? = nil,
+        eyeRightTint: String? = nil,
+        accessories: [String]? = nil,
+        lightingPreset: String? = nil
+    ) {
+        self.proportionPreset = proportionPreset
+        self.hairTint = hairTint
+        self.eyeLeftTint = eyeLeftTint
+        self.eyeRightTint = eyeRightTint
+        self.accessories = accessories
+        self.lightingPreset = lightingPreset
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.proportionPreset = try? c.decode(String.self, forKey: .proportionPreset)
+        self.hairTint = try? c.decode(String.self, forKey: .hairTint)
+        self.eyeLeftTint = try? c.decode(String.self, forKey: .eyeLeftTint)
+        self.eyeRightTint = try? c.decode(String.self, forKey: .eyeRightTint)
+        self.accessories = try? c.decode([String].self, forKey: .accessories)
+        self.lightingPreset = try? c.decode(String.self, forKey: .lightingPreset)
+    }
+}
+
+private struct DynamicStringCodingKey: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+}
+
+struct PackMotionItem: Codable, Equatable, Identifiable {
+    let id: String
+    let name: String
+    let emoji: String?
+    let category: String?
+}
+
+struct PackInfo: Codable, Identifiable {
+    let id: String
+    let name: String
+    let selfName: String?
+    let characterBio: String?
+    let engine: String?
+    let model: String?
+    let modelUrl: String?
+    let textureSource: String?
+    let flipTextureY: Bool?
+    let companionProp: String?
+    let framing: PackFraming?
+    let customization: PackCustomization?
+    let animations: [String: [String]]?
+    let dailyIdlePool: [String]?
+    let motionCatalog: [PackMotionItem]?
+    let switchExitLines: [String]?
+    let switchEnterLines: [String]?
+    let archetype: String?
+    let recommendedPersonaId: String?
+    let recommendedVoiceId: String?
+    let idleThoughts: [PackIdleThought]?
+    let tagline: String?
+    let emoji: String?
+    let category: String?
+    let tags: [String]?
+    let accent: [String]?
+    let author: String?
+    let defaultScale: Double?
+    let baseSize: PackBaseSize?
+    let anchor: PackAnchor?
+    let states: [String: PackStateAsset]?
+    let previewUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, selfName, characterBio, engine, model, modelUrl
+        case textureSource, flipTextureY, companionProp
+        case framing, customization, animations, dailyIdlePool, motionCatalog, switchExitLines, switchEnterLines, archetype
+        case recommendedPersonaId, recommendedVoiceId, idleThoughts
+        case tagline, emoji, category, tags, accent, author
+        case defaultScale, baseSize, anchor, states, previewUrl
+    }
+
+    init(
+        id: String,
+        name: String,
+        selfName: String? = nil,
+        characterBio: String? = nil,
+        engine: String?,
+        model: String? = nil,
+        modelUrl: String? = nil,
+        textureSource: String? = nil,
+        flipTextureY: Bool? = nil,
+        companionProp: String? = nil,
+        framing: PackFraming? = nil,
+        customization: PackCustomization? = nil,
+        animations: [String: [String]]? = nil,
+        dailyIdlePool: [String]? = nil,
+        motionCatalog: [PackMotionItem]? = nil,
+        switchExitLines: [String]? = nil,
+        switchEnterLines: [String]? = nil,
+        archetype: String? = nil,
+        recommendedPersonaId: String? = nil,
+        recommendedVoiceId: String? = nil,
+        idleThoughts: [PackIdleThought]? = nil,
+        tagline: String?,
+        emoji: String?,
+        category: String?,
+        tags: [String]?,
+        accent: [String]?,
+        author: String?,
+        defaultScale: Double?,
+        baseSize: PackBaseSize?,
+        anchor: PackAnchor?,
+        states: [String: PackStateAsset]?,
+        previewUrl: String?
+    ) {
+        self.id = id
+        self.name = name
+        self.selfName = selfName
+        self.characterBio = characterBio
+        self.engine = engine
+        self.model = model ?? modelUrl
+        self.modelUrl = modelUrl ?? model
+        self.textureSource = textureSource
+        self.flipTextureY = flipTextureY
+        self.companionProp = companionProp
+        self.framing = framing
+        self.customization = customization
+        self.animations = animations
+        self.dailyIdlePool = dailyIdlePool
+        self.motionCatalog = motionCatalog
+        self.switchExitLines = switchExitLines
+        self.switchEnterLines = switchEnterLines
+        self.archetype = archetype
+        self.recommendedPersonaId = recommendedPersonaId
+        self.recommendedVoiceId = recommendedVoiceId
+        self.idleThoughts = idleThoughts
+        self.tagline = tagline
+        self.emoji = emoji
+        self.category = category
+        self.tags = tags
+        self.accent = accent
+        self.author = author
+        self.defaultScale = defaultScale
+        self.baseSize = baseSize
+        self.anchor = anchor
+        self.states = states
+        self.previewUrl = previewUrl
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(String.self, forKey: .id)
+        let fallback = PackInfo.defaults.first { $0.id == id }
+        self.id = id
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? fallback?.name ?? id
+        self.selfName = (try? c.decode(String.self, forKey: .selfName)) ?? fallback?.selfName
+        self.characterBio = (try? c.decode(String.self, forKey: .characterBio)) ?? fallback?.characterBio
+        self.engine = (try? c.decode(String.self, forKey: .engine)) ?? fallback?.engine
+        let decodedModel = try? c.decode(String.self, forKey: .model)
+        let decodedModelUrl = try? c.decode(String.self, forKey: .modelUrl)
+        self.model = decodedModel ?? decodedModelUrl ?? fallback?.model
+        self.modelUrl = decodedModelUrl ?? decodedModel ?? fallback?.modelUrl
+        self.textureSource = (try? c.decode(String.self, forKey: .textureSource)) ?? fallback?.textureSource
+        self.flipTextureY = (try? c.decode(Bool.self, forKey: .flipTextureY)) ?? fallback?.flipTextureY
+        self.companionProp = (try? c.decode(String.self, forKey: .companionProp)) ?? fallback?.companionProp
+        self.framing = (try? c.decode(PackFraming.self, forKey: .framing)) ?? fallback?.framing
+        self.customization = (try? c.decode(PackCustomization.self, forKey: .customization)) ?? fallback?.customization
+
+        if let animMap = try? c.decode([String: [String]].self, forKey: .animations) {
+            self.animations = animMap
+        } else if let animContainer = try? c.nestedContainer(keyedBy: DynamicStringCodingKey.self, forKey: .animations) {
+            var parsed: [String: [String]] = [:]
+            for key in animContainer.allKeys {
+                if let list = try? animContainer.decode([String].self, forKey: key) {
+                    parsed[key.stringValue] = list
+                } else if let single = try? animContainer.decode(String.self, forKey: key), !single.isEmpty {
+                    parsed[key.stringValue] = [single]
+                }
+            }
+            self.animations = parsed.isEmpty ? fallback?.animations : parsed
+        } else {
+            self.animations = fallback?.animations
+        }
+
+        self.dailyIdlePool = (try? c.decode([String].self, forKey: .dailyIdlePool)) ?? fallback?.dailyIdlePool
+        self.motionCatalog = (try? c.decode([PackMotionItem].self, forKey: .motionCatalog)) ?? fallback?.motionCatalog
+        self.switchExitLines = (try? c.decode([String].self, forKey: .switchExitLines)) ?? fallback?.switchExitLines
+        self.switchEnterLines = (try? c.decode([String].self, forKey: .switchEnterLines)) ?? fallback?.switchEnterLines
+        self.archetype = (try? c.decode(String.self, forKey: .archetype)) ?? fallback?.archetype
+        self.recommendedPersonaId = (try? c.decode(String.self, forKey: .recommendedPersonaId)) ?? fallback?.recommendedPersonaId
+        let rawRecVoice = (try? c.decode(String.self, forKey: .recommendedVoiceId)) ?? fallback?.recommendedVoiceId
+        self.recommendedVoiceId = rawRecVoice.map { AppConfig.normalizeVoiceId($0) }
+        self.idleThoughts = (try? c.decode([PackIdleThought].self, forKey: .idleThoughts)) ?? fallback?.idleThoughts
+        self.tagline = (try? c.decode(String.self, forKey: .tagline)) ?? fallback?.tagline
+        self.emoji = (try? c.decode(String.self, forKey: .emoji)) ?? fallback?.emoji
+        self.category = (try? c.decode(String.self, forKey: .category)) ?? fallback?.category
+        self.tags = (try? c.decode([String].self, forKey: .tags)) ?? fallback?.tags
+        self.accent = (try? c.decode([String].self, forKey: .accent)) ?? fallback?.accent
+        self.author = (try? c.decode(String.self, forKey: .author)) ?? fallback?.author
+        self.defaultScale = (try? c.decode(Double.self, forKey: .defaultScale)) ?? fallback?.defaultScale
+        self.baseSize = (try? c.decode(PackBaseSize.self, forKey: .baseSize)) ?? fallback?.baseSize
+        self.anchor = (try? c.decode(PackAnchor.self, forKey: .anchor)) ?? fallback?.anchor
+        self.states = try? c.decode([String: PackStateAsset].self, forKey: .states)
+        self.previewUrl = (try? c.decode(String.self, forKey: .previewUrl)) ?? fallback?.previewUrl
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(selfName, forKey: .selfName)
+        try c.encodeIfPresent(characterBio, forKey: .characterBio)
+        try c.encodeIfPresent(engine, forKey: .engine)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(modelUrl, forKey: .modelUrl)
+        try c.encodeIfPresent(textureSource, forKey: .textureSource)
+        try c.encodeIfPresent(flipTextureY, forKey: .flipTextureY)
+        try c.encodeIfPresent(companionProp, forKey: .companionProp)
+        try c.encodeIfPresent(framing, forKey: .framing)
+        try c.encodeIfPresent(customization, forKey: .customization)
+        try c.encodeIfPresent(animations, forKey: .animations)
+        try c.encodeIfPresent(archetype, forKey: .archetype)
+        try c.encodeIfPresent(recommendedPersonaId, forKey: .recommendedPersonaId)
+        try c.encodeIfPresent(recommendedVoiceId, forKey: .recommendedVoiceId)
+        try c.encodeIfPresent(idleThoughts, forKey: .idleThoughts)
+        try c.encodeIfPresent(tagline, forKey: .tagline)
+        try c.encodeIfPresent(emoji, forKey: .emoji)
+        try c.encodeIfPresent(category, forKey: .category)
+        try c.encodeIfPresent(tags, forKey: .tags)
+        try c.encodeIfPresent(accent, forKey: .accent)
+        try c.encodeIfPresent(author, forKey: .author)
+        try c.encodeIfPresent(defaultScale, forKey: .defaultScale)
+        try c.encodeIfPresent(baseSize, forKey: .baseSize)
+        try c.encodeIfPresent(anchor, forKey: .anchor)
+        try c.encodeIfPresent(states, forKey: .states)
+        try c.encodeIfPresent(previewUrl, forKey: .previewUrl)
+    }
+
+    var resolvedSelfName: String {
+        if let s = selfName?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            return s
+        }
+        switch id {
+        case "dafeiyu": return "大肥鱼"
+        case "gemini-chan": return "Gemini 娘"
+        case "doubao-hanpi": return "憨批豆包"
+        case "claude-ojou": return "Claude 大小姐"
+        case "doujie-heisi": return "黑丝豆姐"
+        case "gpt-dragon": return "GPT 大小姐"
+        default: return name
+        }
+    }
+
+    var resolvedArchetype: String {
+        if let a = archetype, !a.isEmpty { return a.lowercased() }
+        switch id {
+        case "dafeiyu", "gemini-chan": return "moe"
+        case "doubao-hanpi": return "genki"
+        default: return "ojou"
+        }
+    }
+
+    var is3DModel: Bool {
+        let eng = (engine ?? "").lowercased()
+        if eng == "vrm" || eng == "glb" || eng == "fbx" || eng == "3d" { return true }
+        let mdl = (model ?? modelUrl ?? "").lowercased()
+        return mdl.hasSuffix(".vrm") || mdl.hasSuffix(".glb") || mdl.hasSuffix(".fbx")
+    }
+
+    var engineBadge: String {
+        if is3DModel { return "3D VRM" }
+        switch (engine ?? "sprite").lowercased() {
+        case "live2d": return "Live2D"
+        default: return "2D灵动"
+        }
+    }
+
+    static let fallback = PackInfo(
+        id: "dafeiyu",
+        name: "大肥鱼 · 干饭 DeepSeek",
+        selfName: "大肥鱼",
+        characterBio: "怀抱巨型电饭煲的软萌蓝鲸女仆大肥鱼，最爱干饭和陪写代码",
+        engine: "vrm",
+        model: "model/avatar.vrm",
+        customization: PackCustomization(
+            proportionPreset: "chibi",
+            accessories: ["rice_cooker", "whale_tail", "maid_headband"],
+            lightingPreset: "soft_pastel"
+        ),
+        archetype: "moe",
+        recommendedPersonaId: "genki_helper",
+        recommendedVoiceId: "mochi_moe",
+        idleThoughts: [
+            PackIdleThought(icon: "🍚", text: "米饭焖好啦，写完这行一起干饭吧~", prop: "steam"),
+            PackIdleThought(icon: "🍜", text: "热腾腾的拉面永远最治愈！", prop: "ramen"),
+            PackIdleThought(icon: "🧋", text: "三分糖去冰奶茶，续命快乐水~", prop: "boba")
+        ],
+        tagline: "3D VRM 软萌蓝鲸女仆大肥鱼（配 3D 电饭煲与小鲸尾）：60fps 骨骼动捕巡逻、干饭蒸汽与贴边偷看",
+        emoji: "🐋",
+        category: "3D VRM 极致萌",
+        tags: ["3D VRM", "大肥鱼", "极致萌"],
+        accent: ["#3B82F6", "#93C5FD"],
+        author: "agy-pet",
+        defaultScale: 1.0,
+        baseSize: PackBaseSize(width: 220, height: 220),
+        anchor: PackAnchor(bubbleOffsetY: -12),
+        states: nil,
+        previewUrl: "/packs/dafeiyu/preview.png"
+    )
+
+    static let defaults: [PackInfo] = [
+        fallback,
+        PackInfo(
+            id: "doujie-heisi",
+            name: "黑丝豆姐 · 御姐豆包",
+            selfName: "黑丝豆姐",
+            characterBio: "从容优雅的红围巾黑丝御姐，温柔体贴又带点成熟反差感",
+            engine: "vrm",
+            model: "model/avatar.vrm",
+            customization: PackCustomization(
+                proportionPreset: "tall_queen",
+                accessories: ["red_scarf"],
+                lightingPreset: "warm_anime"
+            ),
+            archetype: "ojou",
+            recommendedPersonaId: "gentle_sister",
+            recommendedVoiceId: "lazy_oneesan",
+            idleThoughts: [
+                PackIdleThought(icon: "☕", text: "先喝口热咖啡，别把脖子坐僵啦~", prop: "coffee"),
+                PackIdleThought(icon: "🎧", text: "放首轻音乐，慢慢把需求理顺吧", prop: "music"),
+                PackIdleThought(icon: "📖", text: "我在旁边静静看着你写代码哦", prop: "book")
+            ],
+            tagline: "3D VRM 红围巾黑丝御姐：60fps 优雅猫步骨骼动捕、口型同步与贴边偷看",
+            emoji: "🧣",
+            category: "3D VRM 御姐",
+            tags: ["3D VRM", "黑丝豆姐", "御姐"],
+            accent: ["#DC2626", "#FB7185"],
+            author: "agy-pet",
+            defaultScale: 1.0,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/doujie-heisi/preview.png"
+        ),
+        PackInfo(
+            id: "claude-ojou",
+            name: "Claude 大小姐",
+            selfName: "Claude 大小姐",
+            characterBio: "怀抱金向日葵精装典籍的焦糖橙发维多利亚蕾丝大小姐，优雅嘴硬但关键时刻绝对可靠",
+            engine: "vrm",
+            model: "model/avatar.vrm",
+            customization: PackCustomization(
+                proportionPreset: "standard",
+                accessories: ["sunflower_pin"],
+                lightingPreset: "warm_anime"
+            ),
+            archetype: "ojou",
+            recommendedPersonaId: "tsundere_cat",
+            recommendedVoiceId: "ojou_tsun",
+            idleThoughts: [
+                PackIdleThought(icon: "☕", text: "下午茶时间，本小姐准你休息三分钟", prop: "coffee"),
+                PackIdleThought(icon: "📖", text: "这段架构还算优雅，勉强给个好评", prop: "book"),
+                PackIdleThought(icon: "✨", text: "哼，才不是在偷偷关心你的进度呢", prop: "stars")
+            ],
+            tagline: "3D 铜橘长发维多利亚宫廷大小姐：怀抱金向日葵精装典籍 + 向日葵发饰与米白黑金蕾丝礼裙骨骼动画",
+            emoji: "🌻",
+            category: "3D VRM 御姐",
+            tags: ["3D VRM", "Claude", "御姐"],
+            accent: ["#F59E0B", "#FB923C"],
+            author: "agy-pet",
+            defaultScale: 1.0,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/claude-ojou/preview.png"
+        ),
+        PackInfo(
+            id: "gpt-dragon",
+            name: "GPT 大小姐 · 白龙女王",
+            selfName: "GPT 大小姐",
+            characterBio: "银发龙角双龙翼的高冷白龙女王 GPT 大小姐，冷静克制但对你的工程质量极其上心",
+            engine: "vrm",
+            model: "model/avatar.vrm",
+            customization: PackCustomization(
+                proportionPreset: "tall_queen",
+                accessories: ["dragon_horns", "dragon_wings", "dragon_tail"],
+                lightingPreset: "cool_cel"
+            ),
+            archetype: "ojou",
+            recommendedPersonaId: "kuudere_senpai",
+            recommendedVoiceId: "cool_queen",
+            idleThoughts: [
+                PackIdleThought(icon: "✦", text: "……星轨平稳，今天不会出线上事故", prop: "stars"),
+                PackIdleThought(icon: "📖", text: "边界条件都覆盖了吗？我替你盯着", prop: "book"),
+                PackIdleThought(icon: "☕", text: "别硬撑，喝口水再继续", prop: "coffee")
+            ],
+            tagline: "3D VRM 银白长发珠光龙角双龙翼女王：高贵骨骼动捕与舒展双翼物理动画",
+            emoji: "🐉",
+            category: "3D VRM 御姐",
+            tags: ["3D VRM", "GPT 大小姐", "G姐", "白龙女王"],
+            accent: ["#38BDF8", "#E2E8F0"],
+            author: "agy-pet",
+            defaultScale: 1.0,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/gpt-dragon/preview.png"
+        ),
+        PackInfo(
+            id: "doubao-hanpi",
+            name: "憨批豆包",
+            selfName: "憨批豆包",
+            characterBio: "偏分深棕短发、肉嘟嘟胖脸蛋、围着厚红围巾穿藏青卫衣的傻憨憨豆包。眼神清澈又愚蠢，嘴角常年挂着晶莹口水丝，单核大脑经常宕机发呆。",
+            engine: "vrm",
+            model: "model/avatar.glb",
+            customization: PackCustomization(
+                proportionPreset: "moe",
+                accessories: [],
+                lightingPreset: "warm_anime"
+            ),
+            archetype: "moe",
+            recommendedPersonaId: "silly_goof",
+            recommendedVoiceId: "hanpi_doubao",
+            idleThoughts: [
+                PackIdleThought(icon: "🤤", text: "嘿嘿嘿~ 俺刚才想说啥来着……吸溜，全忘光啦哦嚯嚯~", prop: "boba"),
+                PackIdleThought(icon: "🧣", text: "动感光波——哔哔哔~ 诶不对，红围巾捂得俺好困哦…", prop: "zzz"),
+                PackIdleThought(icon: "🍜", text: "吸溜……嘴角不是口水，是俺在想香喷喷的大肉包嘿嘿~", prop: "ramen")
+            ],
+            tagline: "3D 红围巾流口水傻憨憨豆包：清澈愚蠢呆滞眼神 + 单核慢半拍骨骼律动与呆萌陪伴",
+            emoji: "🤤",
+            category: "3D 傻憨呆萌宠",
+            tags: ["3D GLB", "憨批豆包", "清澈愚蠢", "红围巾流口水"],
+            accent: ["#F59E0B", "#FB7185"],
+            author: "agy-pet",
+            defaultScale: 1.0,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/doubao-hanpi/preview.png"
+        ),
+        PackInfo(
+            id: "gemini-chan",
+            name: "Gemini 大小姐 · Q版",
+            selfName: "Gemini 娘",
+            characterBio: "紫发异瞳星穹猫耳小傲娇，软萌粘人又超会吃醋",
+            engine: "vrm",
+            model: "model/avatar.vrm",
+            customization: PackCustomization(
+                proportionPreset: "moe",
+                accessories: ["cat_ears", "cat_tail", "starlight"],
+                lightingPreset: "warm_anime"
+            ),
+            archetype: "moe",
+            recommendedPersonaId: "tsundere_cat",
+            recommendedVoiceId: "neko_sweet",
+            idleThoughts: [
+                PackIdleThought(icon: "✨", text: "许个愿：今天代码一遍过零报错✨", prop: "stars"),
+                PackIdleThought(icon: "🧋", text: "哼，才不是想和你一起喝奶茶呢", prop: "boba"),
+                PackIdleThought(icon: "🎧", text: "听着 Lo-fi 陪你守着终端哦♡", prop: "music")
+            ],
+            tagline: "3D VRM 紫发灵动抖耳星穹猫娘：软萌骨骼动捕、环绕 3D 星晶与贴边偷看",
+            emoji: "✨",
+            category: "3D VRM 极致萌",
+            tags: ["3D VRM", "Gemini", "星穹猫娘"],
+            accent: ["#A78BFA", "#F472B6"],
+            author: "agy-pet",
+            defaultScale: 1.0,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/gemini-chan/preview.png"
+        )
+    ]
+}
+
+// MARK: - JSON Helpers
+
+enum JSONBridge {
+    static let encoder: JSONEncoder = {
+        let enc = JSONEncoder()
+        return enc
+    }()
+
+    static let decoder: JSONDecoder = {
+        let dec = JSONDecoder()
+        return dec
+    }()
+
+    static func encodeToString<T: Encodable>(_ value: T) -> String? {
+        guard let data = try? encoder.encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func dictToJSONString(_ dict: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(dict),
+              let data = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}

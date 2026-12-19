@@ -1,0 +1,189 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+)
+
+func TestStorePartialMergeAndPersistence(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "agy-pet", "config.json")
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+
+	got := store.Get()
+	if got.PersonaID != "tsundere_cat" || got.Scale != 1.0 || got.PackID != "dafeiyu" ||
+		got.ApprovalEnabled || got.SceneBackground || !got.PatrolEnabled ||
+		got.TTSIdleUnloadSec != 180 || got.UserNickname != "" ||
+		got.ChatterLevel != model.ChatterNormal || !got.AutoMatchPackPersona ||
+		got.STTSilenceTimeoutSec != 2.8 || got.STTFinalizeTimeoutSec != 1.2 {
+		t.Fatalf("unexpected defaults: %+v", got)
+	}
+
+	scale := 1.45
+	persona := "genki_helper"
+	sttSilence := 3.5
+	sttFinalize := 1.5
+	updated, err := store.Update(model.ConfigPatch{
+		Scale:                 &scale,
+		PersonaID:             &persona,
+		STTSilenceTimeoutSec:  &sttSilence,
+		STTFinalizeTimeoutSec: &sttFinalize,
+	})
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if updated.Scale != 1.45 || updated.PersonaID != "genki_helper" || updated.VoiceID != "neko_sweet" || updated.STTSilenceTimeoutSec != 3.5 || updated.STTFinalizeTimeoutSec != 1.5 {
+		t.Fatalf("unexpected updated config: %+v", updated)
+	}
+
+	// Reload from disk and verify persistence.
+	reloaded, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload NewStore failed: %v", err)
+	}
+	if reloaded.Get().PersonaID != "genki_helper" || reloaded.Get().Scale != 1.45 || reloaded.Get().STTSilenceTimeoutSec != 3.5 || reloaded.Get().STTFinalizeTimeoutSec != 1.5 {
+		t.Fatalf("reloaded config mismatch: %+v", reloaded.Get())
+	}
+
+	// Clamp out-of-range scale and STT timeouts and reject invalid persona.
+	huge := 5.0
+	hugeSilence := 99.0
+	tinyFinalize := 0.1
+	clamped, err := reloaded.Update(model.ConfigPatch{
+		Scale:                 &huge,
+		STTSilenceTimeoutSec:  &hugeSilence,
+		STTFinalizeTimeoutSec: &tinyFinalize,
+	})
+	if err != nil {
+		t.Fatalf("clamp update failed: %v", err)
+	}
+	if clamped.Scale != 2.0 || clamped.STTSilenceTimeoutSec != 8.0 || clamped.STTFinalizeTimeoutSec != 0.4 {
+		t.Fatalf("expected clamped scale=2.0 sttSilence=8.0 sttFinalize=0.4, got %+v", clamped)
+	}
+
+	badPersona := "nonexistent"
+	if _, err := reloaded.Update(model.ConfigPatch{PersonaID: &badPersona}); err == nil {
+		t.Fatalf("expected error for invalid personaId")
+	}
+
+	// New v2 fields: userNickname, chatterLevel, autoMatchPackPersona, and healing_loli alias normalization.
+	nick := "  老板  "
+	chatter := "lively"
+	autoMatch := false
+	legacyVoice := "healing_loli"
+	v2, err := reloaded.Update(model.ConfigPatch{
+		UserNickname:         &nick,
+		ChatterLevel:         &chatter,
+		AutoMatchPackPersona: &autoMatch,
+		VoiceID:              &legacyVoice,
+	})
+	if err != nil {
+		t.Fatalf("v2 config update failed: %v", err)
+	}
+	if v2.UserNickname != "老板" || v2.ChatterLevel != model.ChatterLively || v2.AutoMatchPackPersona || v2.VoiceID != "mochi_moe" {
+		t.Fatalf("unexpected v2 config: %+v", v2)
+	}
+
+	badChatter := "hyperactive"
+	if _, err := reloaded.Update(model.ConfigPatch{ChatterLevel: &badChatter}); err == nil {
+		t.Fatalf("expected error for invalid chatterLevel")
+	}
+}
+
+func TestStoreMigratesLegacyHealingLoliOnLoad(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	raw := `{"approvalEnabled":false,"voiceId":"healing_loli"}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	if got := store.Get(); got.VoiceID != "mochi_moe" || got.ChatterLevel != model.ChatterNormal || !got.AutoMatchPackPersona {
+		t.Fatalf("expected healing_loli migrated to mochi_moe with v2 defaults, got %+v", got)
+	}
+}
+
+func TestStoreSanitizesLegacyPatternsAndStalePack(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "agy-pet")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "config.json")
+	legacyJSON := `{
+		"packId": "doujie",
+		"sceneBackground": true,
+		"highRiskPatterns": ["git push", "rm ", "curl ", "BypassSandbox", "kubectl delete"]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore on legacy config failed: %v", err)
+	}
+	got := store.Get()
+	if got.ApprovalEnabled {
+		t.Fatalf("expected ApprovalEnabled=false by default on legacy config")
+	}
+	if !got.PatrolEnabled {
+		t.Fatalf("expected PatrolEnabled=true by default on legacy config")
+	}
+	if got.SceneBackground {
+		t.Fatalf("expected legacy sceneBackground=true migrated to false on one-time migration")
+	}
+	if got.PackID != "dafeiyu" {
+		t.Fatalf("expected deleted packId doujie healed to dafeiyu, got %q", got.PackID)
+	}
+	for _, pat := range got.HighRiskPatterns {
+		if pat == "BypassSandbox" || pat == "curl " || pat == "rm " {
+			t.Fatalf("legacy noisy pattern %q was not sanitized: %+v", pat, got.HighRiskPatterns)
+		}
+	}
+
+	// Verify migration was persisted atomically to disk.
+	rawDisk, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf("read persisted migrated config failed: %v", err)
+	}
+	diskStr := string(rawDisk)
+	if !containsAll(diskStr, `"approvalEnabled": false`, `"sceneBackground": false`, `"patrolEnabled": true`, `"packId": "dafeiyu"`) {
+		t.Fatalf("expected migrated config written to disk, got:\n%s", diskStr)
+	}
+
+	// Subsequent explicit user opt-in to sceneBackground=true must be preserved across reload.
+	wantGlow := true
+	if _, err := store.Update(model.ConfigPatch{SceneBackground: &wantGlow}); err != nil {
+		t.Fatalf("Update sceneBackground=true failed: %v", err)
+	}
+	reloaded, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload after explicit sceneBackground=true failed: %v", err)
+	}
+	if !reloaded.Get().SceneBackground {
+		t.Fatalf("expected explicit user sceneBackground=true preserved across reload")
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		found := false
+		for i := 0; i+len(sub) <= len(s); i++ {
+			if s[i:i+len(sub)] == sub {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}

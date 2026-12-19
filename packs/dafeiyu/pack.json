@@ -1,0 +1,252 @@
+{
+  "id": "dafeiyu",
+  "name": "大肥鱼 · 干饭 DeepSeek",
+  "selfName": "大肥鱼",
+  "characterBio": "1.5头身蓝发小鲸尾女仆团子，怀里永远死抱着一只冒着热气的巨无霸满锅电饭煲。软糯贪吃但写代码和盯后台任务意外靠谱，最喜欢一边干饭一边陪着码农干活。",
+  "engine": "video",
+  "model": "model/avatar.glb",
+  "archetype": "moe",
+  "recommendedPersonaId": "genki_helper",
+  "recommendedVoiceId": "mochi_moe",
+  "version": "5.0.0",
+  "preview": "preview.png",
+  "tagline": "3D 物理骨骼蓝发小鲸尾干饭女仆：怀抱冒热气 3D 巨无霸电饭煲 + 17 链发丝裙摆物理与软糯干饭日常",
+  "emoji": "🐋",
+  "category": "3D 极致萌干饭宠",
+  "tags": [
+    "3D VRM",
+    "大肥鱼",
+    "巨无霸电饭煲",
+    "物理发丝"
+  ],
+  "accent": [
+    "#2563EB",
+    "#60A5FA"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.05,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 0.96,
+    "offsetY": 0.0
+  },
+  "customization": {
+    "proportionPreset": "standard",
+    "accessories": [],
+    "lightingPreset": "soft_pastel"
+  },
+  "animations": {
+    "idle": [
+      "idle",
+      "eat_gobble"
+    ],
+    "walk": [
+      "idle"
+    ],
+    "patrol": [
+      "idle"
+    ],
+    "working": [
+      "idle"
+    ],
+    "thinking": [
+      "idle"
+    ],
+    "speaking": [
+      "idle"
+    ],
+    "happy": [
+      "happy_bounce",
+      "eat_gobble"
+    ],
+    "approval": [
+      "happy_bounce"
+    ],
+    "jealous": [
+      "stomp_angry"
+    ],
+    "error": [
+      "server_busy_slump"
+    ],
+    "sleeping": [
+      "full_lounge"
+    ],
+    "peek": [
+      "idle"
+    ],
+    "pet": [
+      "idle"
+    ],
+    "poke": [
+      "stomp_angry"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "🍚",
+      "text": "米饭焖好啦，大肥鱼先炫两大碗再帮你推导代码~",
+      "prop": "steam"
+    },
+    {
+      "icon": "💭",
+      "text": "深度思考中…（内心戏已加载 38000 字，别催锅要糊啦）",
+      "prop": "ramen"
+    },
+    {
+      "icon": "😵",
+      "text": "服务器繁忙，请稍后再试……哼，骗你的，我正在偷吃锅巴！",
+      "prop": "steam"
+    },
+    {
+      "icon": "🐳",
+      "text": "谁说我只是一条蓝色的肥鱼？我明明会算微积分的！",
+      "prop": "stars"
+    },
+    {
+      "icon": "🍜",
+      "text": "写累了就一起干饭嘛，吃饱才有力气修 Bug 呀~",
+      "prop": "ramen"
+    }
+  ],
+  "states": {
+    "idle": {
+      "file": "sprites/idle.png",
+      "blink": "sprites/idle_blink.png"
+    },
+    "walk": {
+      "frames": [
+        "sprites/walk_1.png",
+        "sprites/walk_2.png",
+        "sprites/walk_3.png",
+        "sprites/walk_4.png"
+      ],
+      "fps": 7
+    },
+    "working": {
+      "frames": [
+        "sprites/working_1.png",
+        "sprites/working_2.png"
+      ],
+      "fps": 5
+    },
+    "speaking": {
+      "frames": [
+        "sprites/idle.png",
+        "sprites/speaking_mouth.png"
+      ],
+      "mode": "lipsync"
+    },
+    "dragged": {
+      "frames": [
+        "sprites/dragged_1.png",
+        "sprites/dragged_2.png"
+      ],
+      "fps": 6
+    },
+    "peek": {
+      "file": "sprites/peek.png"
+    },
+    "thinking": {
+      "file": "sprites/thinking.png"
+    },
+    "happy": {
+      "file": "sprites/happy.png"
+    },
+    "approval": {
+      "file": "sprites/approval.png"
+    },
+    "jealous": {
+      "file": "sprites/jealous.png"
+    },
+    "error": {
+      "file": "sprites/error.png"
+    },
+    "sleeping": {
+      "file": "sprites/sleeping.png"
+    }
+  },
+  "modelUrl": "model/avatar.glb",
+  "companionProp": "model/prop_rice_cooker.glb",
+  "companionPropConfig": {
+    "heightRatio": 0.43,
+    "x": 0.24,
+    "y": 0.0,
+    "z": 0.42,
+    "rotationY": -0.2,
+    "steam": true
+  },
+  "dailyIdlePool": [
+    "eat_gobble",
+    "full_lounge",
+    "happy_bounce",
+    "server_busy_slump"
+  ],
+  "motionCatalog": [
+    {
+      "id": "idle",
+      "name": "软糯抱锅呼吸待机",
+      "emoji": "🐳",
+      "category": "core",
+      "memeLine": "米饭焖好啦，大肥鱼抱着锅乖乖等你开工~"
+    },
+    {
+      "id": "eat_gobble",
+      "name": "闷头干饭",
+      "emoji": "🍚",
+      "category": "signature",
+      "memeLine": "天大地大干饭最大！先炫两大勺白米饭再给你写代码！"
+    },
+    {
+      "id": "stomp_angry",
+      "name": "气得拍锅跺脚",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "不许动大肥鱼的电饭煲！再催我拍锅跺脚啦哼！"
+    },
+    {
+      "id": "server_busy_slump",
+      "name": "服务器繁忙瘫",
+      "emoji": "😵",
+      "category": "signature",
+      "memeLine": "服务器繁忙，请稍后再试……大肥鱼算力烧干瘫锅上啦😵"
+    },
+    {
+      "id": "happy_bounce",
+      "name": "干饭开心真屈膝弹性蹦跳",
+      "emoji": "🎉",
+      "category": "signature",
+      "memeLine": "开饭啦开饭啦！大肥鱼开心到原地起飞蹦哒！"
+    },
+    {
+      "id": "full_lounge",
+      "name": "吃饱葛优瘫拍肚皮",
+      "emoji": "😋",
+      "category": "signature",
+      "memeLine": "嗝~ 炫完一整锅白米饭，大肥鱼吃饱瘫平拍拍圆肚皮~"
+    }
+  ],
+  "switchExitLines": [
+    "唔哇！不留大肥鱼干饭啦？那巨无霸电饭煲我抱走了哼！",
+    "服务器繁忙，大肥鱼生气离场中……请稍后再哄我！",
+    "呜呜刚焖好一锅白米饭你就换别人，鱼尾都要气翘起来啦💢"
+  ],
+  "switchEnterLines": [
+    "耶！！热腾腾的电饭煲和干饭大肥鱼闪亮上岗，先炫两碗再写代码！",
+    "大肥鱼游回来啦~ 今天服务器不繁忙，保证陪你稳稳干完活🍚",
+    "嘿嘿，闻到干饭香了吧？大肥鱼带着满锅米饭来给你加血啦！"
+  ],
+  "videos": {
+    "eat_gobble": "videos/eat_gobble.mp4",
+    "full_lounge": "videos/full_lounge.mp4",
+    "happy_bounce": "videos/happy_bounce.mp4",
+    "idle": "videos/idle.mp4",
+    "server_busy_slump": "videos/server_busy_slump.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4"
+  }
+}

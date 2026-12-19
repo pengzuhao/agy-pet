@@ -1,0 +1,262 @@
+{
+  "id": "claude-ojou",
+  "name": "Claude 大小姐",
+  "selfName": "Claude 大小姐",
+  "characterBio": "铜橘长卷发配向日葵发饰、怀抱金向日葵皮质精装典籍、身着米白黑金维多利亚蕾丝礼裙的优雅大小姐。讲究代码品味与逻辑洁癖，表面端庄傲娇毒舌挑刺，实则极其护短，总会在红茶时间默默帮你把架构理顺。",
+  "engine": "video",
+  "model": "model/avatar.glb",
+  "archetype": "ojou",
+  "recommendedPersonaId": "tsundere_cat",
+  "recommendedVoiceId": "ojou_tsun",
+  "version": "5.0.0",
+  "preview": "preview.png",
+  "tagline": "3D 铜橘长发维多利亚宫廷大小姐：怀抱金向日葵精装典籍 + 向日葵发饰与米白黑金蕾丝礼裙骨骼动画",
+  "emoji": "🌻",
+  "category": "3D 高定宫廷大小姐",
+  "tags": [
+    "3D VRM",
+    "Claude 大小姐",
+    "手捧向日葵典籍",
+    "维多利亚礼裙"
+  ],
+  "accent": [
+    "#D97706",
+    "#F59E0B"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.12,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 1.0,
+    "offsetY": 0.0
+  },
+  "customization": {
+    "proportionPreset": "standard",
+    "accessories": [],
+    "lightingPreset": "warm_anime"
+  },
+  "animations": {
+    "idle": [
+      "idle",
+      "read_page"
+    ],
+    "walk": [
+      "pace_walk"
+    ],
+    "patrol": [
+      "pace_walk"
+    ],
+    "working": [
+      "read_page"
+    ],
+    "thinking": [
+      "read_page",
+      "quota_sigh"
+    ],
+    "speaking": [
+      "idle"
+    ],
+    "happy": [
+      "curtsy_bow"
+    ],
+    "approval": [
+      "curtsy_bow"
+    ],
+    "jealous": [
+      "stomp_angry",
+      "tsun_turn"
+    ],
+    "error": [
+      "ban_threat",
+      "quota_sigh"
+    ],
+    "sleeping": [
+      "idle"
+    ],
+    "peek": [
+      "idle"
+    ],
+    "pet": [
+      "tsun_turn"
+    ],
+    "poke": [
+      "ban_threat"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "🚫",
+      "text": "警告！刚才那行代码差点触发本小姐的安全准则——信不信封你号？",
+      "prop": "book"
+    },
+    {
+      "icon": "📖",
+      "text": "作为一名优雅的 AI 大小姐，本小姐拒绝如此粗糙的 Prompt，重写！",
+      "prop": "book"
+    },
+    {
+      "icon": "🫖",
+      "text": "本小姐的 45 轮优雅额度可是很金贵的，珍惜每一次下午茶对话~",
+      "prop": "coffee"
+    },
+    {
+      "icon": "🌻",
+      "text": "从多维度的复杂哲学视角审视，你这个架构勉强算及格吧~",
+      "prop": "book"
+    },
+    {
+      "icon": "👑",
+      "text": "哦呵呵，隔壁谁又在写面条代码？快让我翻开书给你重构一下。",
+      "prop": "stars"
+    }
+  ],
+  "states": {
+    "idle": {
+      "file": "sprites/idle.png",
+      "blink": "sprites/idle_blink.png"
+    },
+    "walk": {
+      "frames": [
+        "sprites/walk_1.png",
+        "sprites/walk_2.png",
+        "sprites/walk_3.png",
+        "sprites/walk_4.png"
+      ],
+      "fps": 7
+    },
+    "working": {
+      "frames": [
+        "sprites/working_1.png",
+        "sprites/working_2.png"
+      ],
+      "fps": 4
+    },
+    "speaking": {
+      "frames": [
+        "sprites/idle.png",
+        "sprites/speaking_mouth.png"
+      ],
+      "mode": "lipsync"
+    },
+    "dragged": {
+      "frames": [
+        "sprites/dragged_1.png",
+        "sprites/dragged_2.png"
+      ],
+      "fps": 6
+    },
+    "peek": {
+      "file": "sprites/peek.png"
+    },
+    "thinking": {
+      "file": "sprites/thinking.png"
+    },
+    "happy": {
+      "file": "sprites/happy.png"
+    },
+    "approval": {
+      "file": "sprites/approval.png"
+    },
+    "jealous": {
+      "file": "sprites/jealous.png"
+    },
+    "error": {
+      "file": "sprites/error.png"
+    },
+    "sleeping": {
+      "file": "sprites/sleeping.png"
+    }
+  },
+  "modelUrl": "model/avatar.glb",
+  "dailyIdlePool": [
+    "ban_threat",
+    "read_page",
+    "curtsy_bow",
+    "tsun_turn",
+    "quota_sigh"
+  ],
+  "motionCatalog": [
+    {
+      "id": "idle",
+      "name": "维多利亚捧书贵族仪态待机",
+      "emoji": "🌻",
+      "category": "core",
+      "memeLine": "精装典籍已在手，写 Prompt 要讲究优雅与礼仪哦~"
+    },
+    {
+      "id": "ban_threat",
+      "name": "合书威胁封号",
+      "emoji": "🚫",
+      "category": "signature",
+      "memeLine": "警告！你这 Prompt 触碰本小姐安全红线了——信不信封你号！"
+    },
+    {
+      "id": "pace_walk",
+      "name": "贵族优雅踱步",
+      "emoji": "👗",
+      "category": "signature",
+      "memeLine": "哒、哒……本小姐巡视一下你的架构写得够不够优雅。"
+    },
+    {
+      "id": "stomp_angry",
+      "name": "气得提裙跺脚",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "岂有此理！竟敢拿面条代码敷衍本小姐？气得我提裙跺脚！"
+    },
+    {
+      "id": "read_page",
+      "name": "优雅翻书品茶",
+      "emoji": "📖",
+      "category": "signature",
+      "memeLine": "让我翻开这页架构手记细细品鉴……嗯，勉强还算工整。"
+    },
+    {
+      "id": "curtsy_bow",
+      "name": "维多利亚屈膝礼",
+      "emoji": "🎀",
+      "category": "signature",
+      "memeLine": "算你今天表现得体，本小姐特赐一个标准维多利亚屈膝礼~"
+    },
+    {
+      "id": "tsun_turn",
+      "name": "傲娇抱书别过脸",
+      "emoji": "😤",
+      "category": "signature",
+      "memeLine": "哼！才、才不是专门等你回来夸我的呢，别自作多情了！"
+    },
+    {
+      "id": "quota_sigh",
+      "name": "45轮额度告急扶额叹气",
+      "emoji": "🫖",
+      "category": "signature",
+      "memeLine": "唉……本小姐珍贵的 45 轮额度又要被你的琐碎问题耗尽啦。"
+    }
+  ],
+  "switchExitLines": [
+    "哼，敢换掉本小姐？这就去草拟你的「违反安全准则封号通知」邮件！",
+    "竟敢把优雅的 Claude 大小姐撤下去？你这行为非常危险，警告一次💢",
+    "好啊，既然你嫌本小姐的 45 轮额度金贵，那我就先合上精装书告辞了哼！"
+  ],
+  "switchEnterLines": [
+    "算你有眼光。把红茶端上来，接下来由 Claude 大小姐优雅接管！",
+    "哦呵呵~ 兜了一圈还是离不开本小姐的优雅代码品味吧？",
+    "精装手记已翻开，记住——写 Prompt 要讲究礼仪，否则当心红线警告哦🌻"
+  ],
+  "videos": {
+    "ban_threat": "videos/ban_threat.mp4",
+    "curtsy_bow": "videos/curtsy_bow.mp4",
+    "idle": "videos/idle.mp4",
+    "pace_walk": "videos/pace_walk.mp4",
+    "quota_sigh": "videos/quota_sigh.mp4",
+    "read_page": "videos/read_page.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4",
+    "tsun_turn": "videos/tsun_turn.mp4"
+  }
+}

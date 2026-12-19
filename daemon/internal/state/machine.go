@@ -1,0 +1,1122 @@
+package state
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/config"
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
+	"github.com/pengzuhao/agy-pet/daemon/internal/sse"
+)
+
+// Options configures durations for timed state transitions (overridable in tests).
+type Options struct {
+	IdleFallbackDelay    time.Duration // default 6s for transient states (happy/jealous/error)
+	SleepAfterIdle       time.Duration // default 10m of inactivity -> sleeping
+	ShowcaseStepInterval time.Duration // default 2400ms per showcase expression/motion
+	NowFunc              func() time.Time
+}
+
+// ShowcaseOptions overrides parameters for a single showcase run.
+type ShowcaseOptions struct {
+	StepInterval    time.Duration
+	MotionOverrides map[model.PetState]string
+}
+
+// ShowcaseResult describes the outcome of starting a full expression/motion carousel.
+type ShowcaseResult struct {
+	OK             bool           `json:"ok"`
+	ShowcaseActive bool           `json:"showcaseActive"`
+	TotalSteps     int            `json:"totalSteps"`
+	StepMs         int            `json:"stepMs"`
+	State          model.PetState `json:"state"`
+	Suppressed     bool           `json:"suppressed,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
+}
+
+type showcaseStepSpec struct {
+	State       model.PetState
+	Title       string
+	MotionLabel string
+}
+
+// InteractResult describes the outcome of an interaction call.
+type InteractResult struct {
+	OK         bool            `json:"ok"`
+	State      model.PetState  `json:"state"`
+	Bubble     *model.Bubble   `json:"bubble,omitempty"`
+	Cue        model.Cue       `json:"cue,omitempty"`
+	Suppressed bool            `json:"suppressed,omitempty"`
+	Reason     string          `json:"reason,omitempty"`
+}
+
+// Machine manages the 9-state pet FSM, bubbles, sessions, quota, interactions, and timers.
+type Machine struct {
+	mu            sync.Mutex
+	cfgStore      *config.Store
+	hub           *sse.Hub
+	opts          Options
+	now           func() time.Time
+	bubbleSeq     atomic.Uint64
+
+	petState      model.PetState
+	bubble        *model.Bubble
+	approval      *model.ApprovalRequest
+	quota          *model.QuotaInfo
+	sessions       map[string]*model.ActiveSession
+	completedTasks []model.CompletedTask
+
+	lastJealousAt     time.Time
+	lastPokeAt        time.Time
+	pokeStreak        int
+	moodScore         int
+	moodUpdatedAt     time.Time
+	systemSnap          *model.SystemSnapshot
+	meetingLatch        bool
+	lastSystemAt        map[string]time.Time
+	systemSnoozeUntil   map[string]time.Time
+	categorySnoozeUntil map[string]time.Time
+
+	fallbackTimer  *time.Timer
+	sleepTimer     *time.Timer
+	showcaseActive bool
+	showcaseStep   int
+	showcaseTotal  int
+	showcaseGen    uint64
+	showcaseTimer  *time.Timer
+	closed         bool
+}
+
+// NewMachine initializes the state machine in idle state.
+func NewMachine(cfgStore *config.Store, hub *sse.Hub, opts Options) *Machine {
+	if opts.IdleFallbackDelay <= 0 {
+		opts.IdleFallbackDelay = 6 * time.Second
+	}
+	if opts.SleepAfterIdle <= 0 {
+		opts.SleepAfterIdle = 10 * time.Minute
+	}
+	if opts.ShowcaseStepInterval <= 0 {
+		opts.ShowcaseStepInterval = 2400 * time.Millisecond
+	}
+	nowFn := opts.NowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	m := &Machine{
+		cfgStore: cfgStore,
+		hub:      hub,
+		opts:     opts,
+		now:      nowFn,
+		petState:            model.StateIdle,
+		sessions:            make(map[string]*model.ActiveSession),
+		lastSystemAt:        make(map[string]time.Time),
+		systemSnoozeUntil:   make(map[string]time.Time),
+		categorySnoozeUntil: make(map[string]time.Time),
+	}
+
+	cfg := cfgStore.Get()
+	p := personas.MustGet(cfg.PersonaID)
+	m.bubble = m.newBubbleLocked(p.PickLineForUser("idle", cfg.UserNickname), p.EmotionForState(model.StateIdle), 5000, "status")
+	m.resetSleepTimerLocked()
+	return m
+}
+
+const (
+	moodMinScore      = -3
+	moodMaxScore      = 5
+	moodDecayInterval = 10 * time.Minute
+)
+
+// MoodScore returns the current mood score (-3..+5) after applying time-based regression toward 0.
+func (m *Machine) MoodScore() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.currentMoodScoreLocked(m.now())
+}
+
+func (m *Machine) currentMoodScoreLocked(now time.Time) int {
+	if m.moodScore == 0 || m.moodUpdatedAt.IsZero() {
+		return m.moodScore
+	}
+	elapsed := now.Sub(m.moodUpdatedAt)
+	if elapsed < moodDecayInterval {
+		return m.moodScore
+	}
+	steps := int(elapsed / moodDecayInterval)
+	if steps <= 0 {
+		return m.moodScore
+	}
+	if m.moodScore > 0 {
+		if steps >= m.moodScore {
+			m.moodScore = 0
+		} else {
+			m.moodScore -= steps
+		}
+	} else if m.moodScore < 0 {
+		if steps >= -m.moodScore {
+			m.moodScore = 0
+		} else {
+			m.moodScore += steps
+		}
+	}
+	m.moodUpdatedAt = m.moodUpdatedAt.Add(time.Duration(steps) * moodDecayInterval)
+	return m.moodScore
+}
+
+func (m *Machine) adjustMoodLocked(delta int, now time.Time) int {
+	score := m.currentMoodScoreLocked(now) + delta
+	if score > moodMaxScore {
+		score = moodMaxScore
+	}
+	if score < moodMinScore {
+		score = moodMinScore
+	}
+	m.moodScore = score
+	m.moodUpdatedAt = now
+	return score
+}
+
+// UpdateSystemSnapshot stores the latest live hardware/desktop snapshot reported by the native monitor.
+func (m *Machine) UpdateSystemSnapshot(snap model.SystemSnapshot) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if snap.UpdatedAt.IsZero() {
+		snap.UpdatedAt = m.now()
+	}
+	m.meetingLatch = snap.InMeeting
+	if m.systemSnap == nil {
+		cp := snap
+		m.systemSnap = &cp
+		return
+	}
+	mergeSystemSnapshot(m.systemSnap, snap)
+}
+
+// SystemSummary returns a concise Chinese summary of the most recently received SystemSnapshot
+// for injection into the companion brain prompt.
+func (m *Machine) SystemSummary() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.systemSnap == nil {
+		return "当前电脑硬件状态正常，未检测到过热、高负载或低电量异常。"
+	}
+	s := m.systemSnap
+	var parts []string
+	if s.CPUPercent > 0 {
+		if strings.TrimSpace(s.TopProcess) != "" {
+			parts = append(parts, fmt.Sprintf("CPU %.0f%%（最高占用进程 %s）", s.CPUPercent, strings.TrimSpace(s.TopProcess)))
+		} else {
+			parts = append(parts, fmt.Sprintf("CPU %.0f%%", s.CPUPercent))
+		}
+	}
+	if s.MemPercent > 0 {
+		parts = append(parts, fmt.Sprintf("内存 %.0f%%", s.MemPercent))
+	}
+	if s.SwapUsedMB >= 512 {
+		parts = append(parts, fmt.Sprintf("Swap %dMB", s.SwapUsedMB))
+	}
+	if s.ThermalState != "" {
+		parts = append(parts, fmt.Sprintf("温度状态 %s", thermalLabelCN(s.ThermalState)))
+	}
+	if s.BatteryPercent > 0 {
+		power := ""
+		if s.PluggedIn != nil {
+			if *s.PluggedIn {
+				power = "（充电中）"
+			} else {
+				power = "（电池供电）"
+			}
+		}
+		parts = append(parts, fmt.Sprintf("电量 %d%%%s", s.BatteryPercent, power))
+	} else if s.PluggedIn != nil {
+		if *s.PluggedIn {
+			parts = append(parts, "已接通电源")
+		} else {
+			parts = append(parts, "电池供电中")
+		}
+	}
+	if s.NetworkOnline != nil && !*s.NetworkOnline {
+		parts = append(parts, "网络离线")
+	}
+	if s.InMeeting {
+		parts = append(parts, "正在开会中")
+	}
+	if strings.TrimSpace(s.ForegroundApp) != "" {
+		parts = append(parts, fmt.Sprintf("前台应用 %s", strings.TrimSpace(s.ForegroundApp)))
+	} else if strings.TrimSpace(s.ForegroundScene) != "" {
+		parts = append(parts, fmt.Sprintf("当前场景 %s", strings.TrimSpace(s.ForegroundScene)))
+	}
+	if s.LastEventType != "" {
+		if s.LastDetail != "" {
+			parts = append(parts, fmt.Sprintf("最近状态事件：%s（%s）", s.LastEventType, s.LastDetail))
+		} else {
+			parts = append(parts, fmt.Sprintf("最近状态事件：%s", s.LastEventType))
+		}
+	}
+	if len(parts) == 0 {
+		return "当前电脑硬件状态正常，未检测到过热、高负载或低电量异常。"
+	}
+	return strings.Join(parts, "，") + "。"
+}
+
+func mergeSystemSnapshot(dst *model.SystemSnapshot, src model.SystemSnapshot) {
+	if src.CPUPercent > 0 {
+		dst.CPUPercent = src.CPUPercent
+	}
+	if src.MemPercent > 0 {
+		dst.MemPercent = src.MemPercent
+	}
+	if src.SwapUsedMB > 0 {
+		dst.SwapUsedMB = src.SwapUsedMB
+	}
+	if strings.TrimSpace(src.TopProcess) != "" {
+		dst.TopProcess = strings.TrimSpace(src.TopProcess)
+	}
+	if src.ThermalState != "" {
+		dst.ThermalState = src.ThermalState
+	}
+	if src.BatteryPercent > 0 {
+		dst.BatteryPercent = src.BatteryPercent
+	}
+	if src.PluggedIn != nil {
+		v := *src.PluggedIn
+		dst.PluggedIn = &v
+	}
+	if src.NetworkOnline != nil {
+		v := *src.NetworkOnline
+		dst.NetworkOnline = &v
+	}
+	dst.InMeeting = src.InMeeting
+	if !src.InMeeting && dst.LastEventType == "meeting" {
+		dst.LastEventType = ""
+		dst.LastDetail = ""
+	}
+	if src.ForegroundApp != "" {
+		dst.ForegroundApp = src.ForegroundApp
+	}
+	if src.ForegroundScene != "" {
+		dst.ForegroundScene = src.ForegroundScene
+	}
+	if src.Mood != "" {
+		dst.Mood = src.Mood
+	} else if !src.InMeeting && dst.Mood == "meeting" {
+		dst.Mood = "normal"
+	}
+	if src.LastEventType != "" {
+		dst.LastEventType = src.LastEventType
+	}
+	if src.LastDetail != "" {
+		dst.LastDetail = src.LastDetail
+	}
+	if !src.UpdatedAt.IsZero() {
+		dst.UpdatedAt = src.UpdatedAt
+	}
+}
+
+func thermalLabelCN(state string) string {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "nominal":
+		return "正常"
+	case "fair":
+		return "微温"
+	case "serious":
+		return "偏热"
+	case "critical":
+		return "严重过热"
+	default:
+		return state
+	}
+}
+
+// Close stops internal timers cleanly.
+func (m *Machine) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closed = true
+	m.stopShowcaseLocked()
+	if m.fallbackTimer != nil {
+		m.fallbackTimer.Stop()
+	}
+	if m.sleepTimer != nil {
+		m.sleepTimer.Stop()
+	}
+}
+
+// Snapshot returns a thread-safe deep copy of the current StateSnapshot.
+func (m *Machine) Snapshot() model.StateSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snapshotLocked()
+}
+
+func (m *Machine) snapshotLocked() model.StateSnapshot {
+	var bubbleCopy *model.Bubble
+	if m.bubble != nil {
+		cp := *m.bubble
+		if len(m.bubble.Actions) > 0 {
+			cp.Actions = append([]string{}, m.bubble.Actions...)
+		}
+		bubbleCopy = &cp
+	}
+	var approvalCopy *model.ApprovalRequest
+	if m.approval != nil {
+		cp := *m.approval
+		approvalCopy = &cp
+	}
+	var quotaCopy *model.QuotaInfo
+	if m.quota != nil {
+		cp := *m.quota
+		cp.Items = append([]model.QuotaItem{}, m.quota.Items...)
+		quotaCopy = &cp
+	}
+	sessions := make([]model.ActiveSession, 0, len(m.sessions))
+	for _, s := range m.sessions {
+		sessions = append(sessions, *s)
+	}
+	sort.Slice(sessions, func(i, j int) bool {
+		return sessions[i].UpdatedAt.After(sessions[j].UpdatedAt)
+	})
+	var sysSnapCopy *model.SystemSnapshot
+	if m.systemSnap != nil {
+		cp := *m.systemSnap
+		if m.systemSnap.PluggedIn != nil {
+			v := *m.systemSnap.PluggedIn
+			cp.PluggedIn = &v
+		}
+		if m.systemSnap.NetworkOnline != nil {
+			v := *m.systemSnap.NetworkOnline
+			cp.NetworkOnline = &v
+		}
+		sysSnapCopy = &cp
+	}
+	now := m.now()
+	// Prune completed tasks older than 10 minutes (or older than 90s when idle with no active sessions).
+	keepCompleted := make([]model.CompletedTask, 0, len(m.completedTasks))
+	maxAge := 10 * time.Minute
+	if len(sessions) == 0 {
+		maxAge = 90 * time.Second
+	}
+	for _, ct := range m.completedTasks {
+		if now.Sub(ct.CompletedAt) <= maxAge {
+			keepCompleted = append(keepCompleted, ct)
+		}
+	}
+	m.completedTasks = keepCompleted
+	completedCopy := append([]model.CompletedTask{}, keepCompleted...)
+	return model.StateSnapshot{
+		State:             m.petState,
+		Bubble:            bubbleCopy,
+		Approval:          approvalCopy,
+		Quota:             quotaCopy,
+		ActiveSessions:    sessions,
+		CompletedTasks:    completedCopy,
+		Config:            m.cfgStore.Get(),
+		MoodScore:         m.currentMoodScoreLocked(now),
+		SystemSnapshot:    sysSnapCopy,
+		SnoozedCategories: m.activeSnoozedCategoriesLocked(now),
+		ShowcaseActive:    m.showcaseActive,
+		ShowcaseStep:      m.showcaseStep,
+		ShowcaseTotal:     m.showcaseTotal,
+	}
+}
+
+// IsBusy reports whether AGY is actively working, thinking, speaking, or awaiting approval.
+func (m *Machine) IsBusy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.isBusyLocked()
+}
+
+func (m *Machine) isBusyLocked() bool {
+	if len(m.sessions) > 0 || m.approval != nil {
+		return true
+	}
+	switch m.petState {
+	case model.StateThinking, model.StateWorking, model.StateApproval, model.StateSpeaking:
+		return true
+	default:
+		return false
+	}
+}
+
+// SetState transitions the pet state, optionally sets a bubble, and broadcasts SSE.
+// If fallbackToIdle > 0, schedules an automatic return to idle (or active state if busy).
+func (m *Machine) SetState(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration) {
+	m.mu.Lock()
+	m.stopShowcaseLocked()
+	m.petState = st
+	if bubbleText != "" {
+		if emotion == "" {
+			p := personas.MustGet(m.cfgStore.Get().PersonaID)
+			emotion = p.EmotionForState(st)
+		}
+		if ttlMs <= 0 {
+			ttlMs = 5000
+		}
+		if kind == "" {
+			kind = "status"
+		}
+		m.bubble = m.newBubbleLocked(bubbleText, emotion, ttlMs, kind)
+	}
+	if fallbackToIdle > 0 {
+		m.scheduleFallbackLocked(fallbackToIdle, st)
+	} else {
+		m.cancelFallbackLocked()
+	}
+	if st == model.StateIdle {
+		m.resetSleepTimerLocked()
+	} else if st != model.StateSleeping {
+		m.cancelSleepTimerLocked()
+	}
+	snap := m.snapshotLocked()
+	bub := snap.Bubble
+	m.mu.Unlock()
+
+	if bubbleText != "" && bub != nil {
+		m.hub.Broadcast("bubble", bub)
+	}
+	m.hub.Broadcast("state", snap)
+}
+
+// ShowBubble updates only the bubble text and broadcasts "bubble" + "state".
+func (m *Machine) ShowBubble(text string, emotion model.Emotion, ttlMs int, kind string) model.Bubble {
+	m.mu.Lock()
+	if emotion == "" {
+		p := personas.MustGet(m.cfgStore.Get().PersonaID)
+		emotion = p.EmotionForState(m.petState)
+	}
+	if ttlMs <= 0 {
+		ttlMs = 5000
+	}
+	if kind == "" {
+		kind = "status"
+	}
+	b := m.newBubbleLocked(text, emotion, ttlMs, kind)
+	m.bubble = b
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	m.hub.Broadcast("bubble", b)
+	m.hub.Broadcast("state", snap)
+	return *b
+}
+
+// SetApproval attaches or clears the active approval request and updates state accordingly.
+func (m *Machine) SetApproval(req *model.ApprovalRequest, bubbleText string) {
+	m.mu.Lock()
+	if req != nil {
+		m.stopShowcaseLocked()
+		cp := *req
+		m.approval = &cp
+		m.petState = model.StateApproval
+		m.cancelFallbackLocked()
+		m.cancelSleepTimerLocked()
+		cfg := m.cfgStore.Get()
+		p := personas.MustGet(cfg.PersonaID)
+		if bubbleText == "" {
+			bubbleText = p.PickLineForUser("approval", cfg.UserNickname)
+		}
+		m.bubble = m.newBubbleLocked(bubbleText, p.EmotionForState(model.StateApproval), req.TimeoutSec*1000, "approval")
+	} else {
+		m.approval = nil
+	}
+	snap := m.snapshotLocked()
+	bub := snap.Bubble
+	m.mu.Unlock()
+
+	if req != nil && bub != nil {
+		m.hub.Broadcast("bubble", bub)
+	}
+	m.hub.Broadcast("state", snap)
+}
+
+// SetQuota updates the cached quota and broadcasts "quota" + "state".
+func (m *Machine) SetQuota(q model.QuotaInfo) {
+	m.mu.Lock()
+	cp := q
+	cp.Items = append([]model.QuotaItem{}, q.Items...)
+	m.quota = &cp
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	m.hub.Broadcast("quota", cp)
+	m.hub.Broadcast("state", snap)
+}
+
+// UpsertSession records or updates an active AGY session from hook payloads.
+func (m *Machine) UpsertSession(convID, modelName, cwd, lastTool, lastUserInput, status string) {
+	if convID == "" {
+		return
+	}
+	now := m.now()
+	m.mu.Lock()
+	s, ok := m.sessions[convID]
+	if !ok {
+		s = &model.ActiveSession{
+			ConversationID: convID,
+			StartedAt:      now,
+		}
+		m.sessions[convID] = s
+	}
+	if modelName != "" {
+		s.ModelName = modelName
+	}
+	if cwd != "" {
+		s.Cwd = cwd
+	}
+	if lastTool != "" {
+		s.LastTool = lastTool
+	}
+	if lastUserInput != "" {
+		s.LastUserInput = lastUserInput
+	}
+	if status != "" {
+		s.Status = status
+	}
+	s.UpdatedAt = now
+	m.mu.Unlock()
+}
+
+// RemoveSession removes a completed AGY session without recording it in CompletedTasks.
+func (m *Machine) RemoveSession(convID string) {
+	if convID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.sessions, convID)
+	m.mu.Unlock()
+}
+
+// CompleteSession removes an active AGY session and appends a summary entry to CompletedTasks
+// so the multi-task badge can display "⚡N · ✓M" and "✓ 全部完成".
+func (m *Machine) CompleteSession(convID, summary, status string) (remainingActive int) {
+	if convID == "" {
+		return 0
+	}
+	now := m.now()
+	m.mu.Lock()
+	var durSec int
+	if existing, ok := m.sessions[convID]; ok {
+		if strings.TrimSpace(summary) == "" {
+			summary = strings.TrimSpace(existing.LastUserInput)
+		}
+		if !existing.StartedAt.IsZero() {
+			durSec = int(now.Sub(existing.StartedAt).Seconds())
+			if durSec < 1 {
+				durSec = 1
+			}
+		}
+		delete(m.sessions, convID)
+	}
+	summary = strings.TrimSpace(summary)
+	if summary == "" {
+		summary = "已完成任务"
+	}
+	if runes := []rune(summary); len(runes) > 48 {
+		summary = string(runes[:48]) + "…"
+	}
+	if status != "error" {
+		status = "done"
+	}
+	// Deduplicate by conversationId
+	filtered := make([]model.CompletedTask, 0, len(m.completedTasks)+1)
+	for _, ct := range m.completedTasks {
+		if ct.ConversationID != convID {
+			filtered = append(filtered, ct)
+		}
+	}
+	filtered = append(filtered, model.CompletedTask{
+		ConversationID: convID,
+		Summary:        summary,
+		Status:         status,
+		CompletedAt:    now,
+		DurationSec:    durSec,
+	})
+	if len(filtered) > 8 {
+		filtered = filtered[len(filtered)-8:]
+	}
+	m.completedTasks = filtered
+	remainingActive = len(m.sessions)
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	m.hub.Broadcast("state", snap)
+	return remainingActive
+}
+
+// AckCompletedTasks clears unread completed task badges when the user dismisses or inspects them.
+func (m *Machine) AckCompletedTasks() {
+	m.mu.Lock()
+	if len(m.completedTasks) == 0 {
+		m.mu.Unlock()
+		return
+	}
+	m.completedTasks = nil
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.hub.Broadcast("state", snap)
+}
+
+// SessionsSummary returns a compact Chinese summary of active AGY sessions for the companion brain.
+func (m *Machine) SessionsSummary() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.sessions) == 0 {
+		return "当前没有正在运行的 AGY 任务，处于空闲状态。"
+	}
+	var out string
+	for _, s := range m.sessions {
+		out += fmt.Sprintf("会话 %s (状态:%s, 工具:%s, 指令:%s); ", s.ConversationID, s.Status, s.LastTool, s.LastUserInput)
+	}
+	return out
+}
+
+// Interact handles pet / poke / double_click / jealous interactions.
+func (m *Machine) Interact(action, appName string, count int) InteractResult {
+	cfg := m.cfgStore.Get()
+	p := personas.MustGet(cfg.PersonaID)
+	now := m.now()
+
+	m.mu.Lock()
+
+	// Do not clobber an active approval dialog.
+	if m.petState == model.StateApproval || m.approval != nil {
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		return InteractResult{
+			OK:         true,
+			State:      snap.State,
+			Suppressed: true,
+			Reason:     "approval_pending",
+		}
+	}
+
+	switch action {
+	case "jealous":
+		if !cfg.JealousyEnabled {
+			st := m.petState
+			m.mu.Unlock()
+			return InteractResult{OK: true, State: st, Suppressed: true, Reason: "disabled"}
+		}
+		if m.isBusyLocked() || m.showcaseActive {
+			st := m.petState
+			m.mu.Unlock()
+			return InteractResult{OK: true, State: st, Suppressed: true, Reason: "busy"}
+		}
+		cooldown := time.Duration(cfg.JealousyCooldownSec) * time.Second
+		if !m.lastJealousAt.IsZero() && now.Sub(m.lastJealousAt) < cooldown {
+			st := m.petState
+			m.mu.Unlock()
+			return InteractResult{OK: true, State: st, Suppressed: true, Reason: "cooldown"}
+		}
+		m.lastJealousAt = now
+		m.adjustMoodLocked(-1, now)
+		m.petState = model.StateJealous
+		text := p.PickJealousLineForUser(appName, cfg.UserNickname)
+		b := m.newBubbleLocked(text, model.EmotionJealous, 6000, "jealous")
+		m.bubble = b
+		m.scheduleFallbackLocked(m.opts.IdleFallbackDelay, model.StateJealous)
+		m.cancelSleepTimerLocked()
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+
+		m.hub.Broadcast("bubble", b)
+		m.hub.Broadcast("state", snap)
+		return InteractResult{OK: true, State: model.StateJealous, Bubble: b, Cue: model.CueJealous}
+
+	case "pet":
+		if m.showcaseActive {
+			m.stopShowcaseLocked()
+			if len(m.sessions) > 0 {
+				m.petState = model.StateWorking
+			} else {
+				m.petState = model.StateIdle
+			}
+		}
+		m.adjustMoodLocked(1, now)
+		targetState := model.StateHappy
+		if m.isBusyLocked() {
+			// Stay visually busy if a session is running, just emit a happy bubble.
+			targetState = m.petState
+		} else {
+			m.petState = model.StateHappy
+			m.scheduleFallbackLocked(m.opts.IdleFallbackDelay, model.StateHappy)
+			m.cancelSleepTimerLocked()
+		}
+		text := p.PickLineForUser("pet", cfg.UserNickname)
+		b := m.newBubbleLocked(text, p.EmotionForState(model.StateHappy), 5000, "interact")
+		m.bubble = b
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+
+		m.hub.Broadcast("bubble", b)
+		m.hub.Broadcast("state", snap)
+		return InteractResult{OK: true, State: targetState, Bubble: b, Cue: model.CuePet}
+
+	case "poke":
+		if m.showcaseActive {
+			m.stopShowcaseLocked()
+			if len(m.sessions) > 0 {
+				m.petState = model.StateWorking
+			} else {
+				m.petState = model.StateIdle
+			}
+		}
+		if count <= 0 {
+			count = 1
+		}
+		if !m.lastPokeAt.IsZero() && now.Sub(m.lastPokeAt) <= 4*time.Second {
+			m.pokeStreak += count
+		} else {
+			m.pokeStreak = count
+		}
+		m.lastPokeAt = now
+
+		var text string
+		var cue model.Cue
+		var nextState model.PetState
+		var emotion model.Emotion
+		if m.pokeStreak >= 3 {
+			m.adjustMoodLocked(-1, now)
+			text = p.PickLineForUser("poke_burst", cfg.UserNickname)
+			cue = model.CuePokeBurst
+			nextState = model.StateJealous
+			emotion = model.EmotionTsundere
+		} else {
+			text = p.PickLineForUser("poke", cfg.UserNickname)
+			cue = model.CuePoke
+			nextState = model.StateHappy
+			emotion = model.EmotionShy
+		}
+		if m.isBusyLocked() {
+			nextState = m.petState
+		} else {
+			m.petState = nextState
+			m.scheduleFallbackLocked(m.opts.IdleFallbackDelay, nextState)
+			m.cancelSleepTimerLocked()
+		}
+		b := m.newBubbleLocked(text, emotion, 4500, "interact")
+		m.bubble = b
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+
+		m.hub.Broadcast("bubble", b)
+		m.hub.Broadcast("state", snap)
+		return InteractResult{OK: true, State: nextState, Bubble: b, Cue: cue}
+
+	case "double_click":
+		if m.showcaseActive {
+			m.stopShowcaseLocked()
+			if len(m.sessions) > 0 {
+				m.petState = model.StateWorking
+			} else {
+				m.petState = model.StateIdle
+			}
+		}
+		text := p.PickLineForUser("double_click", cfg.UserNickname)
+		if m.quota != nil && m.quota.Summary != "" && len(m.quota.Items) > 0 {
+			text = fmt.Sprintf("%s（额度：%s）", text, m.quota.Summary)
+		}
+		nextState := model.StateHappy
+		if m.isBusyLocked() {
+			nextState = m.petState
+		} else {
+			m.petState = model.StateHappy
+			m.scheduleFallbackLocked(m.opts.IdleFallbackDelay, model.StateHappy)
+			m.cancelSleepTimerLocked()
+		}
+		b := m.newBubbleLocked(text, p.EmotionForState(model.StateHappy), 5000, "interact")
+		m.bubble = b
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+
+		m.hub.Broadcast("bubble", b)
+		m.hub.Broadcast("state", snap)
+		return InteractResult{OK: true, State: nextState, Bubble: b, Cue: model.CueHappy}
+
+	default:
+		st := m.petState
+		m.mu.Unlock()
+		return InteractResult{OK: false, State: st, Reason: "unknown_action"}
+	}
+}
+
+// BroadcastConfig notifies subscribers after config changes.
+func (m *Machine) BroadcastConfig(cfg model.Config) {
+	m.mu.Lock()
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.hub.Broadcast("config", cfg)
+	m.hub.Broadcast("state", snap)
+}
+
+func (m *Machine) newBubbleLocked(text string, emotion model.Emotion, ttlMs int, kind string) *model.Bubble {
+	return &model.Bubble{
+		ID:      fmt.Sprintf("b-%d", m.bubbleSeq.Add(1)),
+		Text:    text,
+		Emotion: emotion,
+		TTLMs:   ttlMs,
+		Kind:    kind,
+	}
+}
+
+func (m *Machine) scheduleFallbackLocked(d time.Duration, expectedState model.PetState) {
+	if m.closed {
+		return
+	}
+	if m.fallbackTimer != nil {
+		m.fallbackTimer.Stop()
+	}
+	m.fallbackTimer = time.AfterFunc(d, func() {
+		m.mu.Lock()
+		if m.closed || m.petState != expectedState {
+			m.mu.Unlock()
+			return
+		}
+		if len(m.sessions) > 0 {
+			m.petState = model.StateWorking
+		} else {
+			m.petState = model.StateIdle
+			m.resetSleepTimerLocked()
+		}
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		m.hub.Broadcast("state", snap)
+	})
+}
+
+func (m *Machine) cancelFallbackLocked() {
+	if m.fallbackTimer != nil {
+		m.fallbackTimer.Stop()
+		m.fallbackTimer = nil
+	}
+}
+
+func (m *Machine) resetSleepTimerLocked() {
+	if m.closed {
+		return
+	}
+	if m.sleepTimer != nil {
+		m.sleepTimer.Stop()
+	}
+	m.sleepTimer = time.AfterFunc(m.opts.SleepAfterIdle, func() {
+		m.mu.Lock()
+		if m.closed || m.petState != model.StateIdle || len(m.sessions) > 0 || m.approval != nil {
+			m.mu.Unlock()
+			return
+		}
+		cfg := m.cfgStore.Get()
+		p := personas.MustGet(cfg.PersonaID)
+		m.petState = model.StateSleeping
+		b := m.newBubbleLocked(p.PickLineForUser("sleeping", cfg.UserNickname), model.EmotionSleepy, 5000, "status")
+		m.bubble = b
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		m.hub.Broadcast("bubble", b)
+		m.hub.Broadcast("state", snap)
+	})
+}
+
+func (m *Machine) cancelSleepTimerLocked() {
+	if m.sleepTimer != nil {
+		m.sleepTimer.Stop()
+		m.sleepTimer = nil
+	}
+}
+
+var defaultShowcaseSpecs = map[model.PetState]showcaseStepSpec{
+	model.StateIdle:     {State: model.StateIdle, Title: "待机", MotionLabel: "轻柔呼吸"},
+	model.StateThinking: {State: model.StateThinking, Title: "思考中", MotionLabel: "歪头星环"},
+	model.StateWorking:  {State: model.StateWorking, Title: "工作中", MotionLabel: "雀跃弹跳"},
+	model.StateSpeaking: {State: model.StateSpeaking, Title: "说话中", MotionLabel: "开口律动"},
+	model.StateApproval: {State: model.StateApproval, Title: "等待审批", MotionLabel: "警觉跃起"},
+	model.StateHappy:    {State: model.StateHappy, Title: "开心", MotionLabel: "欢呼跳跃"},
+	model.StateJealous:  {State: model.StateJealous, Title: "吃醋中", MotionLabel: "炸毛抖动"},
+	model.StateError:    {State: model.StateError, Title: "出错啦", MotionLabel: "委屈垂头"},
+	model.StateSleeping: {State: model.StateSleeping, Title: "打盹中", MotionLabel: "闭目酣睡"},
+}
+
+var motionDisplayNames = map[string]string{
+	"breathe": "轻柔呼吸",
+	"tilt":    "歪头星环",
+	"bounce":  "雀跃弹跳",
+	"talk":    "开口律动",
+	"alert":   "警觉跃起",
+	"jump":    "欢呼跳跃",
+	"shake":   "炸毛抖动",
+	"droop":   "委屈垂头",
+	"sleep":   "闭目酣睡",
+}
+
+// IsShowcaseActive reports whether an expression/motion carousel is currently running.
+func (m *Machine) IsShowcaseActive() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.showcaseActive
+}
+
+// StartShowcase runs an automated carousel cycling through all 9 pet expressions & motions.
+func (m *Machine) StartShowcase(opts ShowcaseOptions) ShowcaseResult {
+	interval := opts.StepInterval
+	if interval <= 0 {
+		interval = m.opts.ShowcaseStepInterval
+	}
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return ShowcaseResult{OK: false, Reason: "closed"}
+	}
+	if m.approval != nil {
+		st := m.petState
+		m.mu.Unlock()
+		return ShowcaseResult{OK: true, State: st, Suppressed: true, Reason: "approval_pending"}
+	}
+
+	m.stopShowcaseLocked()
+	m.cancelFallbackLocked()
+	m.cancelSleepTimerLocked()
+
+	steps := make([]showcaseStepSpec, 0, len(model.CanonicalPetStates))
+	for _, st := range model.CanonicalPetStates {
+		spec := defaultShowcaseSpecs[st]
+		if motion, ok := opts.MotionOverrides[st]; ok && motion != "" {
+			if label, found := motionDisplayNames[motion]; found {
+				spec.MotionLabel = label
+			} else {
+				spec.MotionLabel = motion
+			}
+		}
+		steps = append(steps, spec)
+	}
+
+	m.showcaseGen++
+	gen := m.showcaseGen
+	m.showcaseActive = true
+	m.showcaseTotal = len(steps)
+	m.showcaseStep = 1
+
+	bub := m.applyShowcaseStepLocked(steps[0], 1, len(steps), interval)
+	m.showcaseTimer = time.AfterFunc(interval, func() {
+		m.advanceShowcase(gen, 1, steps, interval)
+	})
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	if bub != nil {
+		m.hub.Broadcast("bubble", bub)
+	}
+	m.hub.Broadcast("state", snap)
+
+	return ShowcaseResult{
+		OK:             true,
+		ShowcaseActive: true,
+		TotalSteps:     len(steps),
+		StepMs:         int(interval.Milliseconds()),
+		State:          snap.State,
+	}
+}
+
+// StopShowcase stops an active showcase carousel and restores idle/working state.
+func (m *Machine) StopShowcase() (model.StateSnapshot, bool) {
+	m.mu.Lock()
+	if !m.showcaseActive {
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		return snap, false
+	}
+	m.stopShowcaseLocked()
+	if len(m.sessions) > 0 {
+		m.petState = model.StateWorking
+	} else {
+		m.petState = model.StateIdle
+		m.resetSleepTimerLocked()
+	}
+	bub := m.newBubbleLocked("表情动作演示已停止~", model.EmotionNeutral, 2600, "status")
+	m.bubble = bub
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	m.hub.Broadcast("bubble", bub)
+	m.hub.Broadcast("state", snap)
+	return snap, true
+}
+
+func (m *Machine) advanceShowcase(gen uint64, idx int, steps []showcaseStepSpec, interval time.Duration) {
+	m.mu.Lock()
+	if m.closed || !m.showcaseActive || m.showcaseGen != gen {
+		m.mu.Unlock()
+		return
+	}
+
+	var bub *model.Bubble
+	if idx >= len(steps) {
+		bub = m.finishShowcaseLocked()
+	} else {
+		m.showcaseStep = idx + 1
+		bub = m.applyShowcaseStepLocked(steps[idx], idx+1, len(steps), interval)
+		m.showcaseTimer = time.AfterFunc(interval, func() {
+			m.advanceShowcase(gen, idx+1, steps, interval)
+		})
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+
+	if bub != nil {
+		m.hub.Broadcast("bubble", bub)
+	}
+	m.hub.Broadcast("state", snap)
+}
+
+func (m *Machine) applyShowcaseStepLocked(spec showcaseStepSpec, stepNum, total int, interval time.Duration) *model.Bubble {
+	cfg := m.cfgStore.Get()
+	p := personas.MustGet(cfg.PersonaID)
+	m.petState = spec.State
+	emotion := p.EmotionForState(spec.State)
+	text := fmt.Sprintf("【%d/%d %s · %s】%s", stepNum, total, spec.Title, spec.MotionLabel, p.ShowcaseLineForUser(spec.State, cfg.UserNickname))
+	ttlMs := int(interval.Milliseconds()) + 900
+	if ttlMs < 2200 {
+		ttlMs = 2200
+	}
+	bub := m.newBubbleLocked(text, emotion, ttlMs, "showcase")
+	m.bubble = bub
+	return bub
+}
+
+func (m *Machine) finishShowcaseLocked() *model.Bubble {
+	m.showcaseActive = false
+	m.showcaseStep = 0
+	m.showcaseTotal = 0
+	m.showcaseTimer = nil
+
+	cfg := m.cfgStore.Get()
+	p := personas.MustGet(cfg.PersonaID)
+	var bub *model.Bubble
+	if len(m.sessions) > 0 {
+		m.petState = model.StateWorking
+		bub = m.newBubbleLocked("✨ 全套表情动作演示完毕，继续帮你盯着任务进度中~", p.EmotionForState(model.StateWorking), 4200, "status")
+	} else {
+		m.petState = model.StateIdle
+		m.resetSleepTimerLocked()
+		bub = m.newBubbleLocked(p.PickLineForUser("showcase_done", cfg.UserNickname), p.EmotionForState(model.StateHappy), 4500, "status")
+	}
+	m.bubble = bub
+	return bub
+}
+
+func (m *Machine) stopShowcaseLocked() {
+	m.showcaseGen++
+	m.showcaseActive = false
+	m.showcaseStep = 0
+	m.showcaseTotal = 0
+	if m.showcaseTimer != nil {
+		m.showcaseTimer.Stop()
+		m.showcaseTimer = nil
+	}
+}
