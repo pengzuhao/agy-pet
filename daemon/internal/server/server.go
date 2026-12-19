@@ -133,6 +133,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/system/event", s.handleSystemEvent)
 	s.mux.HandleFunc("POST /api/system/snapshot", s.handleSystemSnapshot)
 	s.mux.HandleFunc("POST /api/system/snooze", s.handleSystemSnooze)
+	s.mux.HandleFunc("GET /api/system/resources", s.handleSystemResources)
 	s.mux.HandleFunc("POST /api/showcase/start", s.handleShowcaseStart)
 	s.mux.HandleFunc("POST /api/showcase/stop", s.handleShowcaseStop)
 	s.mux.HandleFunc("POST /api/approval/{requestId}", s.handleApprovalDecision)
@@ -476,7 +477,11 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	if mode == "dispatch" {
 		route, convID, err := s.deps.Dispatcher.Dispatch(r.Context(), text, target)
 		if err != nil {
-			s.deps.Machine.SetState(model.StateError, "派发任务失败了："+err.Error(), model.EmotionWorried, 5000, "error", 6*time.Second)
+			errMsg := "新开会话失败了：" + err.Error()
+			if errors.Is(err, agy.ErrLSNotConnected) {
+				errMsg = "还没同步到 Antigravity 侧边栏会话令牌，暂时无法新开会话哦~ 请在 Antigravity 对话里跑一下 ./scripts/start.sh 即可 1 秒热接通（不用重启宠物）！"
+			}
+			s.deps.Machine.SetState(model.StateError, errMsg, model.EmotionWorried, 6500, "error", 6*time.Second)
 			s.emitCue(model.CueError, "", model.EmotionWorried, true)
 			s.emitVoiceTurnDone(turnGen, cfg.TTSEnabled, "error")
 			writeError(w, http.StatusBadGateway, err.Error())
@@ -485,9 +490,6 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		log.Printf("voice input (mode=dispatch): target=%s route=%s convID=%s lsConnected=%v", target, route, convID, s.deps.Dispatcher.LSConnected())
 		s.trackDispatchedTask(convID, text, route)
 		ack := p.PickLineForUser("dispatch", cfg.UserNickname)
-		if target == "app_sidebar" && route == "dispatch_cli" {
-			ack = "收到啦！当前未连上桌面端侧边栏，已通过后台 CLI 帮你执行任务，完成后会向你汇报哦~"
-		}
 		s.deps.Machine.SetState(model.StateWorking, ack, p.EmotionForState(model.StateHappy), 5000, "chat", 0)
 		go func() {
 			hasAudio := s.speakSingle(turnCtx, turnGen, ack, cfg.VoiceID, p.EmotionForState(model.StateHappy), model.CueHappy, true)
@@ -546,10 +548,11 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now()
+	liveSystemSummary := s.enrichedSystemSummary(turnCtx)
 	rtCtx := personas.RuntimeContext{
 		Now:             now,
 		MoodScore:       s.deps.Machine.MoodScore(),
-		SystemSummary:   s.deps.Machine.SystemSummary(),
+		SystemSummary:   liveSystemSummary,
 		SessionsSummary: s.deps.Machine.SessionsSummary(),
 	}
 	dynamicPrompt := personas.BuildSystemPrompt(p, activePack, cfg, rtCtx)
@@ -565,7 +568,6 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(sentCh)
 
-		lsWasConnected := s.deps.Dispatcher.LSConnected()
 		var fullReply strings.Builder
 		reply, err := s.deps.Companion.ChatWithContext(
 			turnCtx,
@@ -579,14 +581,15 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 					if dErr == nil {
 						log.Printf("voice input (mode=auto): target=%s route=%s convID=%s lsConnected=%v", target, rName, convID, s.deps.Dispatcher.LSConnected())
 						s.trackDispatchedTask(convID, dispatchPrompt, rName)
-						if target == "app_sidebar" && lsWasConnected && rName == "dispatch_cli" {
-							// LS dropped mid-call after companion already assumed sidebar was connected.
-							s.deps.Machine.ShowBubble("ℹ️ 未能连上桌面端侧边栏，本次已改由后台 CLI 执行（完成后会自动汇报）", model.EmotionWorried, 7000, "status")
-						}
 						reportRoute(rName, convID)
 						return
 					}
-					log.Printf("dispatch failed (route fallback to chat): %v", dErr)
+					log.Printf("dispatch_app failed (CLI fallback disabled): %v", dErr)
+					if errors.Is(dErr, agy.ErrLSNotConnected) {
+						s.deps.Machine.ShowBubble("⚠️ 还没同步到 Antigravity 侧边栏令牌，无法新开会话（已禁用后台 CLI）。请在 Antigravity 对话里运行 ./scripts/start.sh 即可 1 秒热接通~", model.EmotionWorried, 8000, "error")
+					} else {
+						s.deps.Machine.ShowBubble("⚠️ 新开 Antigravity 会话失败："+dErr.Error(), model.EmotionWorried, 8000, "error")
+					}
 					reportRoute("chat", "")
 				case "showcase":
 					showcaseRequested.Store(true)
@@ -618,7 +621,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 				s.enqueueSentence(turnCtx, turnGen, sentCh, p.PickLineForUser("showcase_start", cfg.UserNickname), emotion)
 				return
 			}
-			// Offline / no-agy graceful fallback: use local heuristic router + persona line.
+			// Offline / no-agy graceful fallback: use local heuristic router + persona line (session-only, never CLI).
 			if agy.HeuristicShouldDispatch(text) {
 				route, convID, dErr := s.deps.Dispatcher.Dispatch(turnCtx, text, target)
 				if dErr == nil {
@@ -626,12 +629,12 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 					s.trackDispatchedTask(convID, text, route)
 					reportRoute(route, convID)
 					ack := p.PickLineForUser("dispatch", cfg.UserNickname)
-					if target == "app_sidebar" && route == "dispatch_cli" {
-						ack = "收到啦！当前未连上桌面端侧边栏，已通过后台 CLI 帮你执行任务，完成后会向你汇报哦~"
-					}
 					s.enqueueSentence(turnCtx, turnGen, sentCh, ack, p.EmotionForState(model.StateHappy))
 					return
 				}
+				reportRoute("chat", "")
+				s.enqueueSentence(turnCtx, turnGen, sentCh, "还没同步到 Antigravity 侧边栏令牌，暂时没法帮你开新会话哦，在 Antigravity 对话里运行一次 start.sh 就能 1 秒热接通！", model.EmotionWorried)
+				return
 			}
 			reportRoute("chat", "")
 			fallback := "唔…我刚刚大脑信号闪断了一下，没处理到你的问题，可以再跟我说一遍吗？"
@@ -1343,6 +1346,38 @@ func (s *Server) handleSystemSnooze(w http.ResponseWriter, r *http.Request) {
 		"snoozeUntil":       until.Format(time.RFC3339),
 		"snoozedCategories": s.deps.Machine.Snapshot().SnoozedCategories,
 	})
+}
+
+func (s *Server) handleSystemResources(w http.ResponseWriter, r *http.Request) {
+	ttsURL, ttsStatus := "", ""
+	if s.deps.TTS != nil {
+		ttsURL = s.deps.TTS.BaseURL()
+		ttsStatus = s.deps.TTS.Status()
+	}
+	res := state.CollectReadOnlyResources(r.Context(), ttsURL, ttsStatus)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"resources": res,
+		"summary":   state.FormatResourceSummary(res),
+	})
+}
+
+func (s *Server) enrichedSystemSummary(ctx context.Context) string {
+	base := strings.TrimSpace(s.deps.Machine.SystemSummary())
+	ttsURL, ttsStatus := "", ""
+	if s.deps.TTS != nil {
+		ttsURL = s.deps.TTS.BaseURL()
+		ttsStatus = s.deps.TTS.Status()
+	}
+	res := state.CollectReadOnlyResources(ctx, ttsURL, ttsStatus)
+	live := strings.TrimSpace(state.FormatResourceSummary(res))
+	if live == "" {
+		return base
+	}
+	if base == "" {
+		return live + "。"
+	}
+	return live + "。" + base
 }
 
 type showcaseStartRequest struct {

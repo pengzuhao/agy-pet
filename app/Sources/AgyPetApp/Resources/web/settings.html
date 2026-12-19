@@ -2067,7 +2067,7 @@
     stText.textContent = state.connected ? 'Daemon 已连接' : '离线预览模式';
 
     if (state.connected && state.health) {
-      const ls = state.health.lsConnected ? 'LS 已连接' : 'CLI 降级';
+      const ls = state.health.lsConnected ? 'LS 已连接' : '侧边栏未连';
       const tts = state.health.ttsStatus || 'sleeping';
       meta.textContent = `${ls} · TTS: ${tts}`;
     } else {

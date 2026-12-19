@@ -100,7 +100,7 @@ SYNTH_MATRIX = [
     ("ojou_tsun", "tsundere", "哼，才不是特意来关心你的呢！只是顺路提醒你别忘了提交 `git` 和检查 PR 而已。"),
     ("lazy_oneesan", "sleepy", "哎呀，都这么晚了还在看 daemon 日志吗？别太勉强自己哦，早点休息~"),
     ("cool_queen", "worried", "注意一下，刚刚 API 返回了一个 Bug，CPU 占用也有点高，先回 Cursor 看看。"),
-    ("hanpi_doubao", "happy", "吸溜……刚才我想说啥来着……忘啦嘿嘿，反正看着你敲代码就开心~"),
+    ("hanpi_doubao", "happy", "刚才我想说啥来着……忘啦嘿嘿，反正看着你敲代码就开心~"),
     ("healing_loli", "jealous", "喂！你刚刚是不是又切去看别的应用啦？快回来陪我！"),
 ]
 

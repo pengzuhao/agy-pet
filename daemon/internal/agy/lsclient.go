@@ -35,8 +35,8 @@ func (c LSContext) String() string {
 	return fmt.Sprintf("LSContext{LSAddress:%q, ProjectID:%q, HasToken:%v}", c.LSAddress, c.ProjectID, c.csrfToken != "")
 }
 
-// Dispatcher handles task dispatch to Antigravity Desktop App sidebar (primary)
-// or `agy -p ... --output-format stream-json` CLI (fallback).
+// Dispatcher handles task dispatch exclusively by creating Antigravity Desktop App
+// sidebar conversations via ConversationService/CreateConversation.
 type Dispatcher struct {
 	mu          sync.RWMutex
 	lsCtx       LSContext
@@ -305,32 +305,27 @@ func (d *Dispatcher) GetConversationState(ctx context.Context, convID string) (r
 	return parsed.State.RunState, parsed.State.Summary, nil
 }
 
-// Dispatch routes a user task to app_sidebar (preferred) or falls back to CLI.
-// Returns (route, conversationId, error) where route is "dispatch_app" or "dispatch_cli".
+// Dispatch routes a user task exclusively by opening a new Antigravity conversation
+// in the Desktop App sidebar (`CreateConversation`). It intentionally never falls back
+// to headless `agy -p` CLI execution.
+// Returns (route, conversationId, error) where route is "dispatch_app".
 func (d *Dispatcher) Dispatch(ctx context.Context, prompt, target string) (string, string, error) {
-	if target == "" {
-		target = "app_sidebar"
-	}
-	if target == "app_sidebar" {
-		if d.LSConnected() {
-			convID, err := d.CreateConversation(ctx, makeShortTitle(prompt), prompt)
-			if err == nil {
-				log.Printf("dispatch_app succeeded: convID=%s (%s)", convID, d.LSContextSummary())
-				return "dispatch_app", convID, nil
-			}
-			log.Printf("dispatch_app failed (falling back to CLI): %v (%s)", err, d.LSContextSummary())
-		} else {
-			log.Printf("dispatch_app skipped: LS not connected (%s); falling back to CLI", d.LSContextSummary())
-		}
+	d.mu.RLock()
+	hasCreds := d.lsCtx.LSAddress != "" && d.lsCtx.csrfToken != ""
+	d.mu.RUnlock()
+
+	if !hasCreds {
+		log.Printf("dispatch_app aborted: LS not connected (%s); CLI dispatch disabled", d.LSContextSummary())
+		return "dispatch_app", "", ErrLSNotConnected
 	}
 
-	convID, err := d.DispatchCLI(ctx, prompt)
+	convID, err := d.CreateConversation(ctx, makeShortTitle(prompt), prompt)
 	if err != nil {
-		log.Printf("dispatch_cli failed: %v", err)
-		return "dispatch_cli", "", err
+		log.Printf("dispatch_app failed (CLI fallback disabled): %v (%s)", err, d.LSContextSummary())
+		return "dispatch_app", "", err
 	}
-	log.Printf("dispatch_cli started: convID=%s", convID)
-	return "dispatch_cli", convID, nil
+	log.Printf("dispatch_app succeeded: convID=%s (%s)", convID, d.LSContextSummary())
+	return "dispatch_app", convID, nil
 }
 
 // DispatchCLI spawns `agy -p <prompt> --output-format stream-json` in the background.
@@ -350,15 +345,20 @@ func (d *Dispatcher) DispatchCLI(ctx context.Context, prompt string) (string, er
 		return "", fmt.Errorf("agy binary not found (%s): %w", agyBin, err)
 	}
 
-	cmd := exec.Command(agyBin, "-p", prompt, "--output-format", "stream-json")
+	// Bound headless CLI fallback tasks (prevent infinite hangs on network drops or interactive prompts).
+	taskCtx, cancelTask := context.WithTimeout(context.Background(), 5*time.Minute)
+	cmd := exec.CommandContext(taskCtx, agyBin, "-p", prompt, "--mode", "auto", "--print-timeout", "5m", "--output-format", "stream-json")
+	cmd.Stdin = nil
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		cancelTask()
 		return "", err
 	}
 	var stderrBuf limitedBuffer
 	stderrBuf.limit = 2048
 	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
+		cancelTask()
 		return "", err
 	}
 
@@ -367,6 +367,7 @@ func (d *Dispatcher) DispatchCLI(ctx context.Context, prompt string) (string, er
 	var timedOut atomic.Bool
 
 	go func() {
+		defer cancelTask()
 		scanner := bufio.NewScanner(stdout)
 		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 
@@ -405,7 +406,9 @@ func (d *Dispatcher) DispatchCLI(ctx context.Context, prompt string) (string, er
 
 		waitErr := cmd.Wait()
 		if waitErr != nil && errText == "" {
-			if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
+			if taskCtx.Err() == context.DeadlineExceeded {
+				errText = "CLI 任务超时（超过 5 分钟未返回，可能断网或卡在等待）"
+			} else if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
 				errText = fmt.Sprintf("%v: %s", waitErr, msg)
 			} else {
 				errText = waitErr.Error()
@@ -413,6 +416,8 @@ func (d *Dispatcher) DispatchCLI(ctx context.Context, prompt string) (string, er
 		}
 		if errText != "" {
 			log.Printf("dispatch_cli finished with error (task=%s conv=%s): %s", cliTaskID, realConvID, errText)
+		} else {
+			log.Printf("dispatch_cli completed (task=%s conv=%s replyChars=%d)", cliTaskID, realConvID, len([]rune(replyBuf.String())))
 		}
 		if onComplete != nil {
 			onComplete(cliTaskID, realConvID, replyBuf.String(), errText)

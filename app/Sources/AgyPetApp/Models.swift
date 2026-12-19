@@ -167,9 +167,9 @@ struct PersonaPreset: Codable, Identifiable {
         PersonaPreset(
             id: "silly_goof",
             name: "傻憨呆瓜",
-            tagline: "蜡笔小新式憨憨闷鼻腔调，满嘴“嘿嘿嘿/哦嚯嚯/俺忘啦”傻气口头禅，呆头呆脑超搞笑",
+            tagline: "蜡笔小新式憨憨闷鼻腔调，满嘴“哦嚯嚯/哔哔哔/俺忘啦”傻气口头禅，呆头呆脑超搞笑",
             traits: ["憨憨口头禅", "清澈愚蠢", "搞笑耍宝"],
-            sampleQuote: "嘿嘿嘿~ 老大老大，俺刚才想跟你说个大事来着……吸溜，呃，说啥来着？忘光光啦哦嚯嚯~",
+            sampleQuote: "老大老大，俺刚才想跟你说个大事来着……呃，说啥来着？忘光光啦哦嚯嚯~",
             defaultVoiceId: "hanpi_doubao",
             emoji: "🤤"
         )
@@ -303,7 +303,7 @@ struct VoicePreset: Codable, Identifiable {
             description: "肉乎乎带闷鼻音的憨憨搞怪卡通少女女声，傻乎乎慢半拍超可爱",
             archetype: "moe",
             tags: ["憨憨女声", "闷鼻呆萌", "憨批豆包"],
-            defaultSample: "嘿嘿嘿~ 老大老大，俺刚才想跟你说啥来着……吸溜，全忘光光啦哦嚯嚯~",
+            defaultSample: "老大老大，俺刚才想跟你说啥来着……全忘光光啦哦嚯嚯~",
             emoji: "🤤"
         )
     ]
@@ -1589,9 +1589,9 @@ struct PackInfo: Codable, Identifiable {
             recommendedPersonaId: "silly_goof",
             recommendedVoiceId: "hanpi_doubao",
             idleThoughts: [
-                PackIdleThought(icon: "🤤", text: "嘿嘿嘿~ 俺刚才想说啥来着……吸溜，全忘光啦哦嚯嚯~", prop: "boba"),
+                PackIdleThought(icon: "🤤", text: "俺刚才想说啥来着……全忘光啦哦嚯嚯~", prop: "boba"),
                 PackIdleThought(icon: "🧣", text: "动感光波——哔哔哔~ 诶不对，红围巾捂得俺好困哦…", prop: "zzz"),
-                PackIdleThought(icon: "🍜", text: "吸溜……嘴角不是口水，是俺在想香喷喷的大肉包嘿嘿~", prop: "ramen")
+                PackIdleThought(icon: "🍜", text: "嘴角不是口水，是俺在想香喷喷的大肉包嘿嘿~", prop: "ramen")
             ],
             tagline: "3D 红围巾流口水傻憨憨豆包：清澈愚蠢呆滞眼神 + 单核慢半拍骨骼律动与呆萌陪伴",
             emoji: "🤤",
