@@ -1,64 +1,407 @@
-# AGY-Pet · macOS Gemini 娘原生桌面伴侣
+<div align="center">
 
-专为 **macOS + Google Antigravity** 打造的轻量原生桌面伴侣：透明置顶在全屏 IDE 之上、零挡点双浮层、9 态高颜值紫发猫耳异色瞳 Gemini 娘、5 套可选性格脾气、5 套本地萌系情感声线、按需内存回收、支持直连 Antigravity App 侧边栏新建可见会话。
+# ✨ AGY-Pet
 
-## 核心亮点
+**专为 macOS + Google Antigravity 打造的 100% 本地离线原生桌面伴侣**
 
-- **颜值第一 & 无级缩放**：内置 9 态画风统一的 `512×512` 透明 Q 版 Gemini 娘素材包（`packs/gemini-chan/`）；角色支持 `60%–200%` 无级缩放（菜单栏 `S/M/L/XL`、设置页滑块、`⌘+滚轮`）；气泡大小独立可调。
-- **双 `NSPanel` 零挡点 + 防社死**：角色与气泡分离，空闲不挡 IDE 点击；全屏 IDE 之上可见，支持黑名单全屏避让与共享屏幕隐身（`sharingType = .none`）。
-- **5 套可选性格脾气**：傲娇吃醋猫娘 / 元气粘人小助手 / 温柔治愈大姐姐 / 毒舌吐槽搭子 / 高冷反差学姐；切到 Cursor / Claude / ChatGPT 停留 3 秒触发吃醋哈气彩蛋（内置 15 分钟冷却）。
-- **5 套本地萌系声线（按需省内存）**：软萌猫娘 / 元气甜妹 / 傲娇大小姐 / 治愈萝莉 / 慵懒御姐；基于本地 Kokoro-82M v1.1-zh 神经语音 + 7 个瞬发萌音 WAV 音效，平时休眠 `0 MB`，聊完空闲自动卸载释放内存。
-- **语音闭环 & 直连 App 侧边栏**：
-  - `⌥⌃Space`（一键开关，或点宠物身上的 `💬`）：**连续聊天模式（免每次唤醒）**，开口说完自动断句发送 → 宠物播报完毕自动继续听下一轮（半双工防回声），说“退出聊天 / 先不聊了”或再按一次即可结束；
-  - `⌥Space`（按住说话）：本地离线 `SFSpeechRecognizer` 实时转字 → `agy flash_lite` 陪伴脑自动区分闲聊/问进度/派活；
-  - `⌥⇧Space`（按住说话）：强制直接通过 Antigravity `ConversationService/CreateConversation` 往 App 侧边栏新建可见任务会话并执行；
-  - 说话瞬间硬打断当前播报，杜绝回声。
-- **AGY 实时状态 + 额度 + 气泡审批**：官方 Hooks 实时同步思考/读写/跑命令/完成/报错/后台任务；高风险命令气泡内直接点 **Allow / Deny / 交给 IDE**（30s 超时自动回退 `ask`）；原生 `agy usage --json` 查额度。
+透明置顶全屏 IDE 之上 · 零挡点双浮层 · 6 位内置角色与 80+ 透明动作视频 · 6 套灵魂性格 · 7 套本地情感声线 · 21 类电脑状态实时感知
 
-## 快速开始
+[![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)](https://www.apple.com/macos/)
+[![Swift](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](./app/Package.swift)
+[![Go](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)](./daemon/go.mod)
+[![Python](https://img.shields.io/badge/Python-3.12%20%C2%B7%20MLX-3776AB?logo=python&logoColor=white)](./voice-engine/pyproject.toml)
+[![Privacy](https://img.shields.io/badge/100%25%20Local-Zero%20Cloud%20API-10B981)](#-系统架构)
+[![License: MIT](https://img.shields.io/badge/License-MIT-6366F1.svg)](./LICENSE)
 
-### 1. 初始化本地语音引擎（仅首次，Python 3.12）
+<br/>
+
+<img src="./docs/assets/hero-cast.png" alt="AGY-Pet 6位内置角色阵容：大肥鱼、Gemini娘、黑丝豆姐、Claude大小姐、GPT白龙女王、憨批豆包" width="100%" />
+
+<p>
+  <a href="#-角色与素材展示">角色与素材</a> •
+  <a href="#-动作动图展示">动作动图</a> •
+  <a href="#-性格脾气与本地声线">性格与声线</a> •
+  <a href="#-核心交互与系统感知">核心功能</a> •
+  <a href="#-系统架构">系统架构</a> •
+  <a href="#-项目结构">项目结构</a> •
+  <a href="#-快速开始">快速开始</a>
+</p>
+
+</div>
+
+---
+
+## 🌟 角色与素材展示
+
+内置 **6 套高颜值透明角色素材包**，每个角色均配备 **Stacked-Alpha 透明动作视频（共 80 条）**、**1:1 本地骨骼蒙皮 3D `.glb` 模型**、**多状态精灵帧** 以及共享 **38 套 3D 动捕动作库（20 `.vrma` + 18 `.bvh`）**，并支持在设置页直接拖放导入自定义 `.vrm` / `.glb` / `.fbx` 模型。
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./packs/dafeiyu/preview.png" alt="大肥鱼" height="170" /><br/>
+      <b>🐳 大肥鱼 · 干饭 DeepSeek</b><br/>
+      <code>dafeiyu</code> · 16 条动作视频<br/>
+      <sub>默认：元气软萌小伙伴 × 软糯团子音</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./packs/gemini-chan/preview.png" alt="Gemini 娘" height="170" /><br/>
+      <b>✨ Gemini 娘 · 星穹猫娘</b><br/>
+      <code>gemini-chan</code> · 15 条动作视频<br/>
+      <sub>默认：傲娇吃醋猫娘 × 软萌猫娘</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./packs/doujie-heisi/preview.png" alt="黑丝豆姐" height="170" /><br/>
+      <b>💃 黑丝豆姐 · 御姐豆包</b><br/>
+      <code>doujie-heisi</code> · 16 条动作视频<br/>
+      <sub>默认：温柔慵懒大姐姐 × 慵懒御姐</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./packs/claude-ojou/preview.png" alt="Claude 大小姐" height="170" /><br/>
+      <b>🌻 Claude 大小姐</b><br/>
+      <code>claude-ojou</code> · 9 条动作视频<br/>
+      <sub>默认：傲娇吃醋猫娘 × 傲娇大小姐</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./packs/gpt-dragon/preview.png" alt="GPT 大小姐 · 白龙女王" height="170" /><br/>
+      <b>🐉 GPT 大小姐 · 白龙女王</b><br/>
+      <code>gpt-dragon</code> · 7 条动作视频<br/>
+      <sub>默认：高冷反差学姐 × 清冷女王</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./packs/doubao-hanpi/preview.png" alt="憨批豆包" height="170" /><br/>
+      <b>🤤 憨批豆包</b><br/>
+      <code>doubao-hanpi</code> · 17 条动作视频<br/>
+      <sub>默认：傻憨呆瓜 × 憨批豆包音</sub>
+    </td>
+  </tr>
+</table>
+
+> 切换角色时支持自动联动推荐性格与声线（也可在设置页关闭联动、自由混搭），并支持右键 / 悬停栏一键触发 **🎭 完整动作轮播演示**。
+
+---
+
+## 🎬 动作动图展示
+
+所有动图均直接由仓库内真实 `512×1024` Stacked-Alpha 透明动作视频导出，桌面运行时以硬件加速透明渲染，深浅壁纸与全屏 IDE 上均无白边/绿边。
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/dafeiyu-eat.gif" alt="大肥鱼闷头干饭" width="165" /><br/>
+      <b>大肥鱼 · 闷头干饭</b><br/>
+      <sub><code>eat_gobble</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/dafeiyu-busy.gif" alt="大肥鱼服务器繁忙瘫" width="165" /><br/>
+      <b>大肥鱼 · 服务器繁忙瘫</b><br/>
+      <sub><code>server_busy_slump</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/gemini-chan-wave.gif" alt="Gemini 娘双爪招财" width="165" /><br/>
+      <b>Gemini 娘 · 双爪招财</b><br/>
+      <sub><code>cat_wave</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/gemini-chan-bounce.gif" alt="Gemini 娘弹性蹦蹦跳" width="165" /><br/>
+      <b>Gemini 娘 · 弹性蹦蹦跳</b><br/>
+      <sub><code>happy_bounce</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/doujie-heisi-kiss.gif" alt="黑丝豆姐温柔飞吻" width="165" /><br/>
+      <b>黑丝豆姐 · 温柔飞吻</b><br/>
+      <sub><code>blow_kiss</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/doujie-heisi-hair.gif" alt="黑丝豆姐单手撩发" width="165" /><br/>
+      <b>黑丝豆姐 · 单手撩秀发</b><br/>
+      <sub><code>hair_flip</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/claude-ojou-curtsy.gif" alt="Claude 大小姐维多利亚屈膝礼" width="165" /><br/>
+      <b>Claude 大小姐 · 屈膝礼</b><br/>
+      <sub><code>curtsy_bow</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/claude-ojou-ban.gif" alt="Claude 大小姐合书威胁封号" width="165" /><br/>
+      <b>Claude 大小姐 · 威胁封号</b><br/>
+      <sub><code>ban_threat</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/gpt-dragon-wing.gif" alt="GPT 白龙女王振翼悬浮" width="165" /><br/>
+      <b>GPT 女王 · 振翼悬浮</b><br/>
+      <sub><code>wing_hover</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/gpt-dragon-deny.gif" alt="GPT 白龙女王否认降智" width="165" /><br/>
+      <b>GPT 女王 · 抱臂否认降智</b><br/>
+      <sub><code>arms_crossed_deny</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/doubao-hanpi-wiggle.gif" alt="憨批豆包搞怪扭屁股" width="165" /><br/>
+      <b>憨批豆包 · 搞怪扭屁股</b><br/>
+      <sub><code>butt_wiggle</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/doubao-hanpi-geyou.gif" alt="憨批豆包葛优躺" width="165" /><br/>
+      <b>憨批豆包 · 葛优躺</b><br/>
+      <sub><code>geyou_lounge</code></sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>📋 展开查看全部 6 角色内置特色动作目录（共 80 条动作视频）</summary>
+
+| 角色 | 核心状态动作 | 招牌趣味 / 日常动作 |
+|---|---|---|
+| **大肥鱼 (`dafeiyu`)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `eat_gobble`（闷头干饭）、`server_busy_slump`（服务器繁忙瘫）、`deep_think_r1`（R1 思考冒烟）、`hug_cooker`（护食蹭锅）、`full_lounge`（吃饱拍肚）、`hungry_beg`、`happy_bounce`、`tiny_steps`、`stomp_angry`、`spin_cheer` |
+| **Gemini 娘 (`gemini-chan`)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `cat_wave`（双爪招财）、`star_magic`（百万上下文星光护主）、`shy_fidget`（害羞戳手指）、`cat_stretch`（猫猫伸懒腰）、`peek_curious`、`happy_bounce`、`tiny_steps`、`stomp_angry` |
+| **黑丝豆姐 (`doujie-heisi`)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `blow_kiss`（温柔飞吻）、`hair_flip`（撩发眨眼）、`kneel_apologize`（滑跪秒认错）、`lean_tease`（俯身调侃）、`scarf_adjust`（整理围巾）、`runway_turn`（模特回眸）、`arms_crossed`、`pace_walk`、`stomp_angry` |
+| **Claude 大小姐 (`claude-ojou`)** | `idle` | `ban_threat`（合书威胁封号）、`curtsy_bow`（维多利亚屈膝礼）、`read_page`（翻书品茶）、`tsun_turn`（傲娇别过脸）、`quota_sigh`（45 轮额度告急叹气）、`hair_tuck`、`pace_walk`、`stomp_angry` |
+| **GPT 白龙女王 (`gpt-dragon`)** | `idle` | `wing_hover`（振翼悬浮俯视）、`arms_crossed_deny`（交叉抱臂否认降智）、`queen_command`（抬手敕令省略代码）、`tail_lash_jealous`（甩尾展翼吃醋）、`pace_walk`、`stomp_angry` |
+| **憨批豆包 (`doubao-hanpi`)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `geyou_lounge`（葛优躺）、`butt_wiggle`（扭屁股）、`brain_freeze`（卡机石化）、`drool_wipe`（擦口水）、`drool_scuff`（鞋底蹭口水）、`sneeze_jolt`（打喷嚏甩围巾）、`spin_dizzy`、`peek_derp`、`happy_bounce`、`tiny_steps`、`stomp_angry` |
+
+</details>
+
+---
+
+## 🎭 性格脾气与本地声线
+
+### 6 套独立灵魂性格（支持跨重启 16 轮持久记忆）
+
+所有性格均剥离 AI 客服腔与模板腔，内置多场景防复读台词库，并自动将最近 16 轮对话持久化到 `~/.config/agy-pet/companion_memory.json`；支持自定义用户称呼、调节主动搭话频率（`quiet` / `normal` / `chatty`）。
+
+| 性格 ID | 名称 | 默认搭配声线 | 风格特点 |
+|---|---|---|---|
+| `tsundere_cat` | **傲娇吃醋猫娘** | `neko_sweet` | 嘴硬心软、超护短；切到 Cursor / Claude / ChatGPT 停留会触发吃醋炸毛彩蛋（内置冷却） |
+| `genki_helper` | **元气软萌小伙伴** | `mochi_moe` | 像坐在身边的软萌好友，爱接梗打气、真心替你开心，绝无客服腔 |
+| `gentle_sister` | **温柔慵懒大姐姐** | `lazy_oneesan` | 松弛从容、温柔体贴，写报错或深夜加班时稳稳托住节奏 |
+| `sarcastic_buddy` | **毒舌吐槽搭子** | `genki_girl` | 嘴毒心善、懂程序员日常梗，吐槽精准但永远站你这边 |
+| `kuudere_senpai` | **高冷反差学姐** | `cool_queen` | 平时寡言冷静、切中要害，被夸或摸头时瞬间耳红破防 |
+| `silly_goof` | **傻憨呆瓜** | `hanpi_doubao` | 憨头憨脑、单核慢半拍的搞笑小呆瓜，满嘴「嘿嘿嘿 / 哦嚯嚯 / 俺忘啦」 |
+
+### 7 套全本地离线声线 + 7 维情绪 + 8 类瞬发短音效
+
+本地 `voice-engine` 坚持 **100% 离线、按需启停、闲置自动卸载显存/内存（休眠 0 MB）**，按硬件能力自动选择最佳后端：
+
+`Apple Silicon MLX (Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit)` ➔ `Kokoro v1.1-zh (sherpa-onnx)` ➔ `Sherpa VITS` ➔ `macOS say`
+
+| 声线 ID | 名称 | 气质定位 | 默认适配角色 | 示例试听台词 |
+|---|---|---|---|---|
+| `neko_sweet` | **软萌猫娘**（默认） | 甜美透亮、娇俏猫系尾音 | Gemini 娘 | 「喵呜~主人，写代码累了的话，要摸摸我的耳朵再继续哦~」 |
+| `mochi_moe` | **软糯团子音** | 圆润绵软、治愈干饭少女 | 大肥鱼 | 「主人辛苦啦~慢慢来没关系的，先一起干口热乎饭再继续写代码吧~」 |
+| `genki_girl` | **元气甜妹** | 明亮爽朗、活力损友搭子 | 毒舌/元气人设 | 「冲呀！这个需求咱们三下五除二就能搞定，今天的代码一定一把过！」 |
+| `ojou_tsun` | **傲娇大小姐** | 清脆优雅、嘴硬心软反差萌 | Claude 大小姐 | 「哼，才不是特意来关心你的呢！只是顺路提醒你别忘了提交代码而已。」 |
+| `lazy_oneesan` | **慵懒御姐** | 温柔知性、微哑磁性宠溺感 | 黑丝豆姐 | 「哎呀，这么晚还在写代码吗？别太勉强自己哦，剩下的交给我吧。」 |
+| `cool_queen` | **清冷女王** | 高贵清冽、沉稳克制气场 | GPT 白龙女王 | 「效率不错，不过别太逞强。接下来的日志由我盯着，你专心写核心逻辑。」 |
+| `hanpi_doubao` | **憨批豆包音** | 低沉圆润、搞笑闷鼻卡通腔 | 憨批豆包 | 「嘿嘿嘿~ 老大老大，俺刚才想跟你说啥来着……吸溜，全忘光光啦哦嚯嚯~」 |
+
+- **7 维情感实时调制**：`neutral`（平静）/ `happy`（开心）/ `tsundere`（傲娇）/ `jealous`（吃醋）/ `shy`（害羞）/ `worried`（担心）/ `sleepy`（困倦），设置页支持「声线 × 情绪」实时试听且热生效。
+- **8 类瞬发 WAV 短音效（按声线独立生成）**：`pet`（摸头）、`poke`（轻戳）、`poke_burst`（连戳炸毛）、`jealous`（吃醋）、`happy`（开心）、`error`（报错）、`alert`（审批/告警）、`listen`（开始听写）。
+- **编程词读音优化**：内置文本清洗器自动清理 Markdown/URL/本机路径并修正 `git / PR / API / CPU / Bug / Cursor` 等中英混读停顿。
+
+---
+
+## ⚡ 核心交互与系统感知
+
+### 全局快捷键与交互闭环
+
+| 快捷键 / 手势 | 功能说明 |
+|---|---|
+| `⌥ ⌃ Space`（或点宠物 `💬`） | **连续聊天模式（免唤醒）**：开口说完自动语义+韵律断句发送 → 播报完毕自动继续听下一轮（半双工防回声），说「退出聊天」或再按一次结束 |
+| `⌥ Space`（按住说话） | **语音对话（自动分流）**：macOS 离线 `SFSpeechRecognizer` 实时转字 → 陪伴脑自动判断闲聊 / 问进度 / 自动派活 |
+| `⌥ ⇧ Space`（按住说话） | **语音直发任务**：直接调用 `ConversationService/CreateConversation` 往 Antigravity App 侧边栏新建可见任务会话（断连时平滑降级 CLI 并如实提示） |
+| `⌘ + 滚轮` | 悬停宠物无级缩放（`60%–200%`），气泡大小独立可调 |
+| `Esc` / 点朗读气泡 `×` | **硬打断（Barge-in）**：立刻停播音频并取消后端 TTS 推理队列 |
+| 摸头 / 轻戳 / 连戳 / 拖拽 / 贴边 | 差异化语音+动作反馈、拖拽记位、贴边隐藏与偷看、点击 `✦` 或悬停查看 `agy usage` 实时额度卡 |
+
+### Antigravity 深度集成
+- **官方 Hooks 实时联动**：通过 `~/.gemini/config/hooks.json` 安全挂载 `SessionStart` / `PreInvocation` / `PreToolUse` / `PostToolUse` / `PostInvocation` / `Stop`，自带防自回环过滤。
+- **可控不阻塞的任务汇报**：垂直 3 气泡上推高亮、音画同步分句播报；提供 **4 档汇报模式**（`全部` / `仅派发`（默认）/ `仅文字` / `关闭`），设置页与菜单栏随时切换。
+- **双 `NSPanel` 零挡点 + 防社死**：角色与气泡分离，全屏 IDE 之上可见，支持全屏应用自动避让（Keynote / IINA / VLC）与屏幕共享隐身（`sharingType = .none`）。
+- **可选高危命令气泡审批**：默认关闭（`approvalEnabled: false` 防打扰），开启后可在气泡内直接点 Allow / Deny / 交给 IDE，超时自动回退 `ask`。
+
+### 21 类电脑硬件与场景实时感知（6 级优先级仲裁）
+
+> 优先级仲裁：`1. AGY 审批` > `2. 语音对话` > `3. AGY 干活` > `4. 紧急硬件告警` > `5. 日常环境反应` > `6. 待机/睡觉`
+
+| 监控分类 | 感知事件 | 表现与交互 |
+|---|---|---|
+| **性能与散热 (`perf`)** | CPU 飙高（带出 Top 进程）、内存吃紧、Swap 暴涨、机器过热/降频 | 告警气泡附带「看谁在吃资源」展开 Top 3 进程 + 「1 小时内别提醒」 |
+| **电源与外设 (`power`)** | 低电量（<20% / <10%）、插电/拔电、充满电、AirPods/蓝牙耳机接入、外接显示器 | 连蓝牙耳机自动戴上 3D 耳机挂件；低电量带一键「知道了」 |
+| **网络 (`network`)** | 断网告警、恢复联网 | 断网即时提醒，恢复联网自动清除告警 |
+| **作息关怀 (`wellness`)** | 休眠唤醒问候、久别归来迎接、90 分钟久坐提醒、凌晨熬夜催睡 | 按时段问候，冷却防刷屏 |
+| **前台场景 (`scene`)** | 写代码专注、听歌（Apple Music/Spotify/网易云）、看视频、**开会防社死** | 通过 `CoreAudio` / `CoreMediaIO` 监测麦/摄占用与会议软件，自动进入**零弹窗、零出声**安静模式 |
+
+---
+
+## 🏗️ 系统架构
+
+三进程全本地架构（均监听 `127.0.0.1` 回环地址，无任何外部云端 API 依赖）：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/architecture-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/architecture-light.png" />
+  <img src="./docs/assets/architecture-light.png" alt="AGY-Pet 本地多进程系统架构图" width="100%" />
+</picture>
+
+- 完整 HTTP / SSE 接口契约、状态机流转与 Hook 协议详见 [DESIGN.md](./DESIGN.md)。
+
+---
+
+## 📂 项目结构
+
+```text
+agy-pet/
+├── app/                                # macOS 原生 SwiftPM 浮层客户端 (Swift 6)
+│   ├── Package.swift                   # SwiftPM 清单（无第三方 Swift 依赖）
+│   ├── bundle.sh                       # Release 编译、打包 AgyPet.app 与 ad-hoc 签名
+│   └── Sources/AgyPetApp/
+│       ├── AppDelegate.swift           # 主控、连续聊天状态机、语音断句与生命周期
+│       ├── PetPanelController.swift    # 透明宠物 NSPanel（全屏置顶 / 拖拽 / 缩放 / 防录屏）
+│       ├── BubblePanelController.swift # 独立气泡 NSPanel（垂直 3 气泡 / 播控 / 审批 / 额度卡）
+│       ├── SettingsWindowController.swift # 设置中心窗口
+│       ├── StatusBarController.swift   # macOS 顶部菜单栏控制入口
+│       ├── SystemMonitor.swift         # 21 类硬件/电源/网络/麦摄开会感知
+│       ├── AppWatcher.swift            # 前台应用切换、全屏避让与吃醋彩蛋检测
+│       ├── VoiceRecognizer.swift       # macOS 离线 SFSpeechRecognizer 语音识别
+│       ├── HotkeyManager.swift         # Carbon 全局快捷键注册 (⌥Space / ⌥⇧Space / ⌥⌃Space)
+│       ├── AudioManager.swift          # 音频顺序播放、硬打断与实时口型振幅回传
+│       ├── DaemonClient.swift          # HTTP & 原生字节流 SSE 客户端
+│       └── Resources/web/              # 透明舞台 pet.html、气泡 bubble.html、设置页 settings.html
+├── daemon/                             # Go 本地核心服务 (127.0.0.1:17388，纯标准库)
+│   ├── cmd/agy-petd/main.go            # 服务入口与各模块装配
+│   └── internal/
+│       ├── agy/                        # Antigravity LS 侧边栏直连、陪伴脑、转录解析与额度查询
+│       ├── state/                      # 状态机、21 类系统事件 6 级优先级仲裁与轮播控制
+│       ├── personas/                   # 6 套灵魂性格 Prompt、台词库与系统事件文案
+│       ├── voices/                     # 7 套声线元数据与兼容别名映射
+│       ├── packs/                      # 素材包扫描、防路径穿越静态服务与 3D 模型热导入
+│       ├── tts/                        # voice-engine 进程按需拉起、流式代理与闲置卸载
+│       ├── approval/                   # PreToolUse 高危命令气泡审批挂起与超时回退
+│       ├── audio/                      # TTS WAV 缓存与按声线短音效路由
+│       ├── config/                     # ~/.config/agy-pet/config.json 原子持久化
+│       ├── sse/                        # 实时事件广播中心
+│       └── server/                     # 全量 HTTP API 与 SSE 路由
+├── voice-engine/                       # 本地离线情感 TTS 引擎 (127.0.0.1:17389，Python 3.12)
+│   ├── pyproject.toml                  # uv 依赖声明（支持 optional [mlx]）
+│   ├── setup.sh                        # 一键建 venv 与按需下载 MLX Qwen3-TTS / Kokoro 模型
+│   ├── server.py                       # FastAPI 服务（MLX / Kokoro / Sherpa / say 四级降级）
+│   ├── voices.json                     # 7 套声线、7 维情绪与 8 类短音效配置
+│   ├── cues/                           # 8 套声线专属瞬发 WAV 音效库
+│   └── test_smoke.py                   # 端到端语音与声学 QA 冒烟测试
+├── packs/                              # 热插拔角色素材包目录
+│   ├── dafeiyu/                        # 大肥鱼（16 条视频 + 3D GLB + 巨无霸电饭煲道具 + 精灵帧）
+│   ├── gemini-chan/                    # Gemini 娘（15 条视频 + 3D GLB + 精灵帧）
+│   ├── doujie-heisi/                   # 黑丝豆姐（16 条视频 + 3D GLB + 精灵帧）
+│   ├── claude-ojou/                    # Claude 大小姐（9 条视频 + 3D GLB + 精灵帧）
+│   ├── gpt-dragon/                     # GPT 白龙女王（7 条视频 + 3D GLB + 精灵帧）
+│   ├── doubao-hanpi/                   # 憨批豆包（17 条视频 + 3D GLB + 精灵帧）
+│   ├── _animations/                    # 38 套共享 3D 动捕库（20 .vrma + 18 .bvh）
+│   └── _vendor/                        # MIT 开源浏览器 3D/渲染模块（Three.js / three-vrm / Pixi）
+├── scripts/                            # 运维与素材工具脚本
+│   ├── start.sh / stop.sh              # 一键构建、同步 LS 上下文、启动与优雅停止
+│   ├── install-hooks.sh                # 安全备份并合并/卸载 ~/.gemini/config/hooks.json
+│   ├── hook-bridge.sh                  # AGY Hook stdin/stdout 桥接脚本
+│   ├── convert-pack.sh                 # 社区透明 .webm / APNG / WebP 动图包转码脚本
+│   └── regen_cues.py                   # 批量重生成全声线短音效 + 声学 QA 脚本
+├── docs/assets/                        # README 角色头图、12 条动作 GIF 与 Light/Dark 架构图
+├── DESIGN.md                           # 架构设计与接口契约文档
+├── LICENSE                             # MIT License
+└── THIRD_PARTY_NOTICES.md              # 第三方开源组件许可声明
+```
+
+---
+
+## 🚀 快速开始
+
+### 环境要求
+- **系统**：macOS 13+（推荐 Apple Silicon M 系列芯片以启用 MLX 本地神经语音）
+- **工具链**：Xcode / Command Line Tools（Swift 6）、Go 1.24+、Python 3.12 + [`uv`](https://docs.astral.sh/uv/)
+- **可选**：[Google Antigravity](https://antigravity.google/)（用于实时工作状态、额度与侧边栏派活）；`ffmpeg`（仅转换自定义动图包时需要）
+
+### 1. 克隆仓库并初始化本地语音引擎（仅首次）
+
 ```bash
-./voice-engine/setup.sh
+git clone https://github.com/pengzuhao/agy-pet.git
+cd agy-pet
+
+# Apple Silicon 推荐：安装 mlx-audio 并下载 Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit (~1.7GB)
+./voice-engine/setup.sh --with-mlx
+
+# 或轻量模式：仅下载 Kokoro v1.1-zh int8 (~147MB)
+# ./voice-engine/setup.sh
 ```
 
 ### 2. 一键构建并启动
+
 ```bash
 ./scripts/start.sh
 ```
-停止全部服务：
+
+脚本会自动编译 `daemon/bin/agy-petd`、打包并签名 `app/dist/AgyPet.app`、拉起常驻守护进程并打开透明桌面伴侣。首次使用语音功能时，macOS 会弹出麦克风与语音识别授权提示。
+
+停止全部服务（同步等待进程优雅退出）：
+
 ```bash
 ./scripts/stop.sh
 ```
 
-### 3. 挂载 AGY 官方 Hooks（开启实时状态、气泡审批与 App 侧边栏直连）
-先预览变更（不写文件）：
+### 3. 挂载 Antigravity 官方 Hooks（可选，强烈推荐）
+
+先预览 JSON 变更（不改文件）：
+
 ```bash
 ./scripts/install-hooks.sh --dry-run
 ```
-确认无误后安装（自动备份原 `~/.gemini/config/hooks.json`，安全合并保留已有 hooks）：
+
+确认后安装（自动备份原 `~/.gemini/config/hooks.json`，安全合并保留你已有的其他 hooks）：
+
 ```bash
 ./scripts/install-hooks.sh
 ```
-随时卸载还原：
+
+随时一键卸载还原：
+
 ```bash
 ./scripts/install-hooks.sh --uninstall
 ```
 
-### 4. 导入社区透明 `.webm` 动图包（可选）
+> **提示**：若希望直接往 Antigravity Desktop App 侧边栏新建可见会话，请在 Antigravity 内置终端运行一次 `./scripts/start.sh`（或触发任意 Hook），Daemon 会在内存中自动同步当前 LS 上下文（绝不落盘、绝不写日志）。
+
+---
+
+## 🎨 自定义角色与素材包
+
+- **一键热导入 3D 模型**：打开设置页 → 角色素材包 → 直接拖放或选择 `.vrm` / `.glb` / `.fbx` 文件，自动接入共享 38 套 3D 动捕库。
+- **导入社区透明动图包（`.webm` / APNG / WebP / GIF）**：
+  ```bash
+  ./scripts/convert-pack.sh --input /path/to/webm_dir --pack-id my-pet --name "我的角色" --format hevc
+  ```
+- **可选 Live2D Cubism 4 支持**：出于许可合规原因，闭源的 `live2dcubismcore.min.js` 未随本仓库分发。如你需要导入 Live2D Cubism 4 模型包，请自行从 Live2D 官网下载 Cubism SDK for Web，并将 `live2dcubismcore.min.js` 放入 `packs/_vendor/`。
+
+---
+
+## 🛠️ 开发与测试
+
 ```bash
-./scripts/convert-pack.sh --input /path/to/webm_dir --pack-id my-pet --name "我的角色" --format hevc
+# 运行 Go Daemon 全量单测
+go test -C daemon -count=1 ./...
+
+# 运行语音引擎端到端冒烟与声学 QA（需先完成 setup.sh）
+voice-engine/.venv/bin/python voice-engine/test_smoke.py
 ```
 
-## 目录结构
+---
 
-- `DESIGN.md` — 完整架构与接口契约
-- `daemon/` — Go 本地核心服务（`127.0.0.1:17388`，纯标准库）
-- `app/` — macOS 原生 SwiftPM 浮层壳与玻璃拟态 UI（`app/dist/AgyPet.app`）
-- `voice-engine/` — Python 3.12 (`uv`) 按需萌系情感 TTS 服务（`127.0.0.1:17389`）与短 WAV 音效库
-- `packs/` — 内置角色素材包、3D 动画库与渲染模块（如需使用外部 Live2D Cubism 4 模型，请自行从 Live2D 官网下载 `live2dcubismcore.min.js` 放入 `packs/_vendor/`）
-- `scripts/` — 启动/停止、AGY Hooks 桥接与安装、素材转换脚本
+## 📄 开源协议与致谢
 
-## License
-
-MIT License — 详见 [LICENSE](./LICENSE) 与 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+- 本项目代码采用 **MIT License** 开源，详见 [LICENSE](./LICENSE)。
+- 第三方前端渲染库与开源依赖许可详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+- 角色素材包仅供个人桌面学习、交流与非商业展示使用；如需二次分发请遵循对应素材及品牌规范。
