@@ -1304,6 +1304,26 @@
           <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
               <div>
+                <div class="sw-title">🧠 本地高精度语音识别引擎（STT）</div>
+                <div class="sw-sub">实时草稿走 macOS 原生，松手后由本地 MLX 精转校对（按需加载、闲置自动卸载释放内存）</div>
+              </div>
+              <select id="sel-stt-backend" style="min-width:190px; padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:var(--panel-2); color:var(--text); font-size:12px;">
+                <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐 · 快+准）</option>
+                <option value="sensevoice">SenseVoiceSmall（极速超轻）</option>
+                <option value="apple">仅 macOS 系统原生</option>
+              </select>
+            </div>
+          </div>
+          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:6px;">
+            <div>
+              <div class="sw-title">🏷️ 语音识别技术热词（逗号分隔）</div>
+              <div class="sw-sub">提升中英混说专有名词命中率，同时作用于系统实时预览与本地精转</div>
+            </div>
+            <input type="text" id="inp-stt-hotwords" placeholder="Antigravity, K8s, Docker, PR, API, Daemon, Bug..." style="width:100%; padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--panel-2); color:var(--text); font-size:12px; box-sizing:border-box;" />
+          </div>
+          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+              <div>
                 <div class="sw-title">🎙️ 连续聊天断句等待时间（STT 静音超时）</div>
                 <div class="sw-sub">免唤醒连续聊天（⌥⌃Space）停顿多久后自动发送，语速慢或边想边说时建议调大（默认 2.8s）</div>
               </div>
@@ -1357,6 +1377,8 @@
       chatterLevel: 'normal',
       autoMatchPackPersona: true,
       ttsEnabled: true,
+      sttBackend: 'qwen3_asr',
+      sttHotwords: ['Antigravity', 'AGY-Pet', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'PR', 'API', 'CPU', 'RAM', 'MLX', 'Qwen3', 'Daemon', 'Cursor', 'Bug', 'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'],
       sttSilenceTimeoutSec: 2.8,
       sttFinalizeTimeoutSec: 1.2,
       jealousyEnabled: true,
@@ -1920,6 +1942,8 @@
   const swSysScene = document.getElementById('sw-sys-scene');
   const swSysSound = document.getElementById('sw-sys-sound');
   const selTaskReport = document.getElementById('sel-task-report');
+  const selSTTBackend = document.getElementById('sel-stt-backend');
+  const inpSTTHotwords = document.getElementById('inp-stt-hotwords');
   const selTopPillMode = document.getElementById('sel-top-pill-mode');
   const selManualMood = document.getElementById('sel-manual-mood');
   const sttSilenceSlider = document.getElementById('stt-silence-slider');
@@ -1934,6 +1958,11 @@
     swJealous.checked = !!state.config.jealousyEnabled;
     swTts.checked = !!state.config.ttsEnabled;
     if (selTaskReport) selTaskReport.value = state.config.taskReportMode || 'dispatched';
+    if (selSTTBackend) selSTTBackend.value = state.config.sttBackend || 'qwen3_asr';
+    if (inpSTTHotwords && document.activeElement !== inpSTTHotwords) {
+      const hw = Array.isArray(state.config.sttHotwords) ? state.config.sttHotwords : [];
+      inpSTTHotwords.value = hw.join(', ');
+    }
     if (selTopPillMode) selTopPillMode.value = state.config.topPillMode || 'abnormal';
     if (selManualMood) selManualMood.value = state.config.manualMood || '';
     if (sttSilenceSlider) {
@@ -1958,6 +1987,16 @@
   swJealous.onchange = () => postNative({ type: 'updateConfig', patch: { jealousyEnabled: swJealous.checked } });
   swTts.onchange = () => postNative({ type: 'updateConfig', patch: { ttsEnabled: swTts.checked } });
   if (selTaskReport) selTaskReport.onchange = () => postNative({ type: 'updateConfig', patch: { taskReportMode: selTaskReport.value } });
+  if (selSTTBackend) selSTTBackend.onchange = () => {
+    state.config.sttBackend = selSTTBackend.value;
+    postNative({ type: 'updateConfig', patch: { sttBackend: selSTTBackend.value } });
+  };
+  if (inpSTTHotwords) inpSTTHotwords.onchange = () => {
+    const words = inpSTTHotwords.value.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean).slice(0, 64);
+    state.config.sttHotwords = words;
+    inpSTTHotwords.value = words.join(', ');
+    postNative({ type: 'updateConfig', patch: { sttHotwords: words } });
+  };
   if (selTopPillMode) selTopPillMode.onchange = () => postNative({ type: 'updateConfig', patch: { topPillMode: selTopPillMode.value } });
   if (selManualMood) selManualMood.onchange = () => postNative({ type: 'updateConfig', patch: { manualMood: selManualMood.value } });
   if (sttSilenceSlider) {

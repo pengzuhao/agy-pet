@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import gc
 import io
 import json
@@ -61,10 +62,18 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from stt import DEFAULT_MLX_CACHE_LIMIT_MB, DEFAULT_STT_IDLE_UNLOAD_SEC, LocalSTTEngine
+
+DEFAULT_TTS_IDLE_UNLOAD_SEC = 180
+
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_VOICES_FILE = BASE_DIR / "voices.json"
 DEFAULT_MODELS_DIR = BASE_DIR / "models"
 OUTPUT_SAMPLE_RATE = 24000
+
+# Process-wide lock serializing MLX Metal GPU execution across TTS and STT
+# so Qwen3-TTS and Qwen3-ASR never collide on unified GPU memory.
+METAL_LOCK = threading.Lock()
 
 # Converged sampling parameters for Qwen3-TTS VoiceDesign voiceprint stability
 MLX_STREAMING_INTERVAL_SEC = 0.5
@@ -136,12 +145,63 @@ def sanitize_tts_text(text: str) -> str:
     return cleaned
 
 
-def get_rss_mb() -> float:
+def get_peak_rss_mb() -> float:
     """Return process peak resident memory in MB (macOS ru_maxrss is in bytes)."""
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if sys.platform == "darwin":
         return round(usage / (1024 * 1024), 1)
     return round(usage / 1024, 1)
+
+
+def get_rss_mb() -> float:
+    """Return current resident memory in MB (falls back to peak RSS if unavailable)."""
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+
+            class _MachTaskBasicInfo(ctypes.Structure):
+                _fields_ = [
+                    ("virtual_size", ctypes.c_uint64),
+                    ("resident_size", ctypes.c_uint64),
+                    ("resident_size_max", ctypes.c_uint64),
+                    ("user_time", ctypes.c_uint32 * 2),
+                    ("system_time", ctypes.c_uint32 * 2),
+                    ("policy", ctypes.c_int32),
+                    ("suspend_count", ctypes.c_int32),
+                ]
+
+            info = _MachTaskBasicInfo()
+            count = ctypes.c_uint32(ctypes.sizeof(info) // ctypes.sizeof(ctypes.c_uint32))
+            libc = ctypes.CDLL("/usr/lib/libc.dylib")
+            # MACH_TASK_BASIC_INFO = 20
+            kr = libc.task_info(
+                libc.mach_task_self(),
+                20,
+                ctypes.byref(info),
+                ctypes.byref(count),
+            )
+            if kr == 0:
+                return round(float(info.resident_size) / (1024 * 1024), 1)
+        except Exception:
+            pass
+    return get_peak_rss_mb()
+
+
+def _configure_mlx_limits() -> None:
+    """Cap MLX Metal buffer cache so freed intermediates don't inflate unified memory."""
+    if "mlx.core" not in sys.modules:
+        return
+    try:
+        import mlx.core as mx
+
+        limit_mb = int(os.environ.get("AGY_PET_MLX_CACHE_LIMIT_MB", str(DEFAULT_MLX_CACHE_LIMIT_MB)))
+        limit_bytes = max(0, limit_mb) * 1024 * 1024
+        if hasattr(mx, "set_cache_limit"):
+            mx.set_cache_limit(limit_bytes)
+        elif hasattr(mx, "metal") and hasattr(mx.metal, "set_cache_limit"):
+            mx.metal.set_cache_limit(limit_bytes)
+    except Exception:
+        pass
 
 
 def _clear_mlx_cache() -> None:
@@ -159,24 +219,28 @@ def _clear_mlx_cache() -> None:
         pass
 
 
-def _get_metal_memory_mb(mlx_active: bool) -> tuple[float, float]:
-    """Return (metalActiveMb, metalPeakMb) when MLX is loaded, else (0.0, 0.0)."""
+def _get_metal_memory_mb(mlx_active: bool) -> tuple[float, float, float]:
+    """Return (metalActiveMb, metalPeakMb, metalCacheMb) when MLX is loaded, else (0.0, 0.0, 0.0)."""
     if not mlx_active and "mlx.core" not in sys.modules:
-        return 0.0, 0.0
+        return 0.0, 0.0, 0.0
     try:
         import mlx.core as mx
 
         active_fn = getattr(mx, "get_active_memory", None)
         peak_fn = getattr(mx, "get_peak_memory", None)
+        cache_fn = getattr(mx, "get_cache_memory", None)
         if active_fn is None and hasattr(mx, "metal"):
             active_fn = getattr(mx.metal, "get_active_memory", None)
         if peak_fn is None and hasattr(mx, "metal"):
             peak_fn = getattr(mx.metal, "get_peak_memory", None)
+        if cache_fn is None and hasattr(mx, "metal"):
+            cache_fn = getattr(mx.metal, "get_cache_memory", None)
         active_mb = round(float(active_fn()) / (1024 * 1024), 1) if active_fn else 0.0
         peak_mb = round(float(peak_fn()) / (1024 * 1024), 1) if peak_fn else 0.0
-        return active_mb, peak_mb
+        cache_mb = round(float(cache_fn()) / (1024 * 1024), 1) if cache_fn else 0.0
+        return active_mb, peak_mb, cache_mb
     except Exception:
-        return 0.0, 0.0
+        return 0.0, 0.0, 0.0
 
 
 def _float_to_pcm16_bytes(samples: np.ndarray) -> bytes:
@@ -835,11 +899,16 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
 
     name = "mlx"
 
-    def __init__(self, models_dir: Path, num_threads: int = 4) -> None:
+    def __init__(
+        self,
+        models_dir: Path,
+        num_threads: int = 4,
+        metal_lock: threading.Lock | None = None,
+    ) -> None:
         super().__init__(models_dir, num_threads=num_threads)
         self._model: Any = None
         self._model_id: str | None = None
-        self._lock = threading.Lock()
+        self._lock = metal_lock or METAL_LOCK
         self._ref_audio_cache: dict[str, Any] = {}
 
     def _has_complete_model_dir(self, local_dir: Path) -> bool:
@@ -882,6 +951,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
     def load(self) -> None:
         from mlx_audio.tts.utils import load_model
 
+        _configure_mlx_limits()
         model_ref = self._resolve_model_path()
         if not model_ref:
             raise RuntimeError(
@@ -892,12 +962,13 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         self._model_id = model_ref
         self.loaded = True
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        active_mb, peak_mb = _get_metal_memory_mb(mlx_active=True)
+        active_mb, peak_mb, cache_mb = _get_metal_memory_mb(mlx_active=True)
         logger.info(
-            "Loaded MLX-Audio backend from %s in %.0fms (metal active=%.1fMB, peak=%.1fMB)",
+            "Loaded MLX-Audio backend from %s in %.0fms (metal active=%.1fMB, cache=%.1fMB, peak=%.1fMB)",
             model_ref,
             elapsed_ms,
             active_mb,
+            cache_mb,
             peak_mb,
         )
 
@@ -1211,11 +1282,16 @@ class VoiceEngine:
         models_dir: Path,
         requested_backend: str = "auto",
         num_threads: int = 4,
+        lazy: bool = False,
+        tts_idle_unload_sec: int = DEFAULT_TTS_IDLE_UNLOAD_SEC,
+        stt_idle_unload_sec: int = DEFAULT_STT_IDLE_UNLOAD_SEC,
     ) -> None:
         self.voices_file = voices_file
         self.models_dir = models_dir
         self.requested_backend = requested_backend
         self.num_threads = num_threads
+        self.lazy = bool(lazy)
+        self._tts_idle_unload_sec = max(15, int(tts_idle_unload_sec))
 
         with voices_file.open("r", encoding="utf-8") as fh:
             self.catalog: dict[str, Any] = json.load(fh)
@@ -1235,15 +1311,30 @@ class VoiceEngine:
         }
 
         self.backends: dict[str, BaseTTSBackend] = {
-            "mlx": MlxQwenVoiceDesignBackend(models_dir, num_threads=num_threads),
+            "mlx": MlxQwenVoiceDesignBackend(
+                models_dir, num_threads=num_threads, metal_lock=METAL_LOCK
+            ),
             "kokoro": KokoroSherpaBackend(models_dir, num_threads=num_threads),
             "sherpa": SherpaVitsBackend(models_dir, num_threads=num_threads),
             "say": MacOSSayBackend(models_dir, num_threads=num_threads),
         }
+        self.stt = LocalSTTEngine(
+            models_dir=models_dir,
+            metal_lock=METAL_LOCK,
+            idle_unload_sec=stt_idle_unload_sec,
+            num_threads=num_threads,
+        )
         self.active_backend: BaseTTSBackend | None = None
+        self._tts_state_lock = threading.Lock()
+        self._tts_in_flight = 0
+        self._tts_last_used = 0.0
+        self._tts_idle_timer: threading.Timer | None = None
         self._cancel_lock = threading.Lock()
         self._cancel_gen = 0
-        self._select_and_load_backend()
+        if not self.lazy:
+            self.ensure_tts_loaded()
+        elif not self.available_backend_names():
+            raise RuntimeError("No usable TTS backend available")
 
     def cancel_generation(self) -> int:
         with self._cancel_lock:
@@ -1264,44 +1355,106 @@ class VoiceEngine:
             return mapped
         return self.default_voice_id
 
-    def _select_and_load_backend(self) -> None:
-        order: list[str]
+    def has_usable_backend(self) -> bool:
+        return len(self.available_backend_names()) > 0
+
+    def _candidate_order(self) -> list[str]:
         if self.requested_backend == "auto":
-            order = ["mlx", "kokoro", "sherpa", "say"]
-        elif self.requested_backend in self.backends:
+            return ["mlx", "kokoro", "sherpa", "say"]
+        if self.requested_backend in self.backends:
             order = [self.requested_backend]
             if self.requested_backend != "say":
                 order.append("say")
-        else:
-            raise ValueError(f"Unsupported backend: {self.requested_backend}")
+            return order
+        raise ValueError(f"Unsupported backend: {self.requested_backend}")
 
-        last_err: Exception | None = None
-        for name in order:
-            backend = self.backends[name]
-            if not backend.is_available():
-                if name == self.requested_backend:
-                    logger.warning(
-                        "Requested backend '%s' is not available locally; falling back...",
-                        name,
-                    )
-                continue
-            try:
-                backend.load()
-                self.active_backend = backend
+    def preferred_backend_name(self) -> str:
+        for name in self._candidate_order():
+            if self.backends[name].is_available():
+                return name
+        return "none"
+
+    def _touch_tts_idle_timer_locked(self) -> None:
+        self._tts_last_used = time.monotonic()
+        if self._tts_idle_timer is not None:
+            self._tts_idle_timer.cancel()
+            self._tts_idle_timer = None
+        if self._tts_in_flight > 0 or self.active_backend is None or not self.active_backend.loaded:
+            return
+        timer = threading.Timer(self._tts_idle_unload_sec, self._on_tts_idle_timeout)
+        timer.daemon = True
+        timer.start()
+        self._tts_idle_timer = timer
+
+    def _on_tts_idle_timeout(self) -> None:
+        with self._tts_state_lock:
+            if self._tts_in_flight > 0 or self.active_backend is None or not self.active_backend.loaded:
                 return
-            except Exception as exc:
-                last_err = exc
-                logger.exception("Failed to load backend '%s': %s", name, exc)
+            elapsed = time.monotonic() - self._tts_last_used
+            if elapsed < self._tts_idle_unload_sec - 1.0:
+                return
+        logger.info(
+            "TTS idle for >=%ds; unloading TTS model to reclaim memory",
+            self._tts_idle_unload_sec,
+        )
+        self.unload_tts()
 
-        raise RuntimeError(f"No usable TTS backend available (last error: {last_err})")
+    def ensure_tts_loaded(self) -> BaseTTSBackend:
+        with self._tts_state_lock:
+            if self.active_backend is not None and self.active_backend.loaded:
+                self._touch_tts_idle_timer_locked()
+                return self.active_backend
 
-    def unload(self) -> None:
-        if self.active_backend is not None:
-            logger.info("Unloading backend '%s' and releasing memory...", self.active_backend.name)
-            self.active_backend.unload()
+            last_err: Exception | None = None
+            for name in self._candidate_order():
+                backend = self.backends[name]
+                if not backend.is_available():
+                    if name == self.requested_backend:
+                        logger.warning(
+                            "Requested backend '%s' is not available locally; falling back...",
+                            name,
+                        )
+                    continue
+                try:
+                    backend.load()
+                    self.active_backend = backend
+                    self._touch_tts_idle_timer_locked()
+                    return backend
+                except Exception as exc:
+                    last_err = exc
+                    logger.exception("Failed to load backend '%s': %s", name, exc)
+
+            raise RuntimeError(f"No usable TTS backend available (last error: {last_err})")
+
+    def begin_tts_use(self) -> None:
+        with self._tts_state_lock:
+            self._tts_in_flight += 1
+            if self._tts_idle_timer is not None:
+                self._tts_idle_timer.cancel()
+                self._tts_idle_timer = None
+
+    def end_tts_use(self) -> None:
+        with self._tts_state_lock:
+            if self._tts_in_flight > 0:
+                self._tts_in_flight -= 1
+            self._touch_tts_idle_timer_locked()
+
+    def unload_tts(self) -> None:
+        with self._tts_state_lock:
+            if self._tts_idle_timer is not None:
+                self._tts_idle_timer.cancel()
+                self._tts_idle_timer = None
+            backend = self.active_backend
             self.active_backend = None
+        if backend is not None:
+            logger.info("Unloading TTS backend '%s' and releasing memory...", backend.name)
+            backend.unload()
         _clear_mlx_cache()
         gc.collect()
+
+    def unload(self) -> None:
+        self.stt.unload()
+        self.unload_tts()
 
     def public_voices(self) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
@@ -1329,8 +1482,7 @@ class VoiceEngine:
         emotion: str,
         speed: float,
     ) -> tuple[str, str, dict[str, Any], str, dict[str, Any], float]:
-        if self.active_backend is None or not self.active_backend.loaded:
-            raise RuntimeError("TTS engine is unloaded")
+        self.ensure_tts_loaded()
 
         cleaned = sanitize_tts_text(text)
         if not cleaned:
@@ -1359,50 +1511,55 @@ class VoiceEngine:
         if is_cancelled and is_cancelled():
             raise SynthesisCancelledError("cancelled before synthesis")
 
-        cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = (
-            self.prepare_request(text, voice_id, emotion, speed)
-        )
-        assert self.active_backend is not None
-
-        t0 = time.perf_counter()
-        ttfb_ms = 0
-        chunks: list[np.ndarray] = []
-        sr = OUTPUT_SAMPLE_RATE
-        for idx, (chunk, chunk_sr) in enumerate(
-            self.active_backend.synthesize_stream(
-                text=cleaned,
-                voice_cfg=voice_cfg,
-                emotion_cfg=emotion_cfg,
-                speed=clamped_speed,
-                is_cancelled=is_cancelled,
+        self.begin_tts_use()
+        try:
+            cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = (
+                self.prepare_request(text, voice_id, emotion, speed)
             )
-        ):
-            if idx == 0:
-                ttfb_ms = int(round((time.perf_counter() - t0) * 1000.0))
-            chunks.append(chunk)
-            sr = chunk_sr
+            backend = self.active_backend
+            assert backend is not None
 
-        if is_cancelled and is_cancelled():
-            raise SynthesisCancelledError("cancelled after synthesis")
+            t0 = time.perf_counter()
+            ttfb_ms = 0
+            chunks: list[np.ndarray] = []
+            sr = OUTPUT_SAMPLE_RATE
+            for idx, (chunk, chunk_sr) in enumerate(
+                backend.synthesize_stream(
+                    text=cleaned,
+                    voice_cfg=voice_cfg,
+                    emotion_cfg=emotion_cfg,
+                    speed=clamped_speed,
+                    is_cancelled=is_cancelled,
+                )
+            ):
+                if idx == 0:
+                    ttfb_ms = int(round((time.perf_counter() - t0) * 1000.0))
+                chunks.append(chunk)
+                sr = chunk_sr
 
-        samples = (
-            np.concatenate(chunks)
-            if chunks
-            else np.zeros(int(sr * 0.1), dtype=np.float32)
-        )
-        polished = _polish_waveform(
-            samples, sr, gain_db=float(emotion_cfg.get("gainDb", 0.0))
-        )
-        wav_bytes = _encode_wav_bytes(polished, sr)
-        duration_ms = int(round((polished.size / float(sr)) * 1000.0)) if sr > 0 else 0
-        return (
-            wav_bytes,
-            self.active_backend.name,
-            duration_ms,
-            ttfb_ms,
-            resolved_voice_id,
-            resolved_emotion,
-        )
+            if is_cancelled and is_cancelled():
+                raise SynthesisCancelledError("cancelled after synthesis")
+
+            samples = (
+                np.concatenate(chunks)
+                if chunks
+                else np.zeros(int(sr * 0.1), dtype=np.float32)
+            )
+            polished = _polish_waveform(
+                samples, sr, gain_db=float(emotion_cfg.get("gainDb", 0.0))
+            )
+            wav_bytes = _encode_wav_bytes(polished, sr)
+            duration_ms = int(round((polished.size / float(sr)) * 1000.0)) if sr > 0 else 0
+            return (
+                wav_bytes,
+                backend.name,
+                duration_ms,
+                ttfb_ms,
+                resolved_voice_id,
+                resolved_emotion,
+            )
+        finally:
+            self.end_tts_use()
 
 
 def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> FastAPI:
@@ -1410,34 +1567,149 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
 
     @app.get("/health")
     def health() -> JSONResponse:
-        backend_name = engine.active_backend.name if engine.active_backend else "none"
-        model_loaded = bool(engine.active_backend and engine.active_backend.loaded)
+        active = engine.active_backend
+        backend_name = active.name if active else engine.preferred_backend_name()
+        model_loaded = bool(active and active.loaded)
         voice_locked = False
         model_mode = backend_name
-        if isinstance(engine.active_backend, MlxQwenVoiceDesignBackend) and model_loaded:
-            if engine.active_backend._is_base_clone_model():
+        if isinstance(active, MlxQwenVoiceDesignBackend) and model_loaded:
+            if active._is_base_clone_model():
                 voice_locked = True
                 model_mode = "mlx_base_icl"
             else:
                 model_mode = "mlx_voice_design"
-        metal_active_mb, metal_peak_mb = _get_metal_memory_mb(
-            mlx_active=(backend_name == "mlx" and model_loaded)
+        stt_status = engine.stt.status()
+        metal_active_mb, metal_peak_mb, metal_cache_mb = _get_metal_memory_mb(
+            mlx_active=(
+                (backend_name == "mlx" and model_loaded)
+                or (stt_status["impl"] == "mlx" and stt_status["modelLoaded"])
+            )
         )
         return JSONResponse(
             {
-                "ok": model_loaded,
+                "ok": bool(model_loaded or engine.has_usable_backend()),
+                "lazy": engine.lazy,
                 "backend": backend_name,
                 "modelMode": model_mode,
                 "voiceLocked": voice_locked,
                 "modelLoaded": model_loaded,
+                "ttsIdleUnloadSec": engine._tts_idle_unload_sec,
                 "availableBackends": engine.available_backend_names(),
                 "defaultVoiceId": engine.default_voice_id,
                 "voiceCount": len(engine.voices_by_id),
                 "rssMb": get_rss_mb(),
+                "peakRssMb": get_peak_rss_mb(),
                 "metalActiveMb": metal_active_mb,
+                "metalCacheMb": metal_cache_mb,
+                "metalPeakMb": metal_peak_mb,
+                "stt": stt_status,
+            }
+        )
+
+    @app.post("/tts/unload")
+    async def tts_unload() -> JSONResponse:
+        await asyncio.to_thread(engine.unload_tts)
+        return JSONResponse({"ok": True, "modelLoaded": False})
+
+    @app.get("/stt/health")
+    def stt_health() -> JSONResponse:
+        st = engine.stt.status()
+        metal_active_mb, metal_peak_mb, metal_cache_mb = _get_metal_memory_mb(
+            mlx_active=(st["impl"] == "mlx" and st["modelLoaded"])
+        )
+        return JSONResponse(
+            {
+                **st,
+                "rssMb": get_rss_mb(),
+                "peakRssMb": get_peak_rss_mb(),
+                "metalActiveMb": metal_active_mb,
+                "metalCacheMb": metal_cache_mb,
                 "metalPeakMb": metal_peak_mb,
             }
         )
+
+    @app.post("/stt/warmup")
+    async def stt_warmup(request: Request) -> JSONResponse:
+        backend = "auto"
+        try:
+            body = await request.body()
+            if body:
+                parsed = json.loads(body.decode("utf-8"))
+                if isinstance(parsed, dict) and parsed.get("backend"):
+                    backend = str(parsed["backend"])
+        except Exception:
+            pass
+        try:
+            active = await asyncio.to_thread(engine.stt.ensure_loaded, backend)
+            return JSONResponse({"ok": True, "backend": active, **engine.stt.status()})
+        except Exception as exc:
+            logger.warning("STT warmup skipped/failed: %s", exc)
+            return JSONResponse(
+                {"ok": False, "error": str(exc), **engine.stt.status()},
+                status_code=503,
+            )
+
+    @app.post("/stt/unload")
+    async def stt_unload() -> JSONResponse:
+        await asyncio.to_thread(engine.stt.unload)
+        return JSONResponse({"ok": True, **engine.stt.status()})
+
+    @app.post("/stt/transcribe")
+    async def stt_transcribe(
+        request: Request,
+        backend: str = Query(default="auto"),
+        language: str = Query(default="auto"),
+        hotwords: str = Query(default=""),
+    ) -> JSONResponse:
+        content_type = (request.headers.get("content-type") or "").lower()
+        req_backend = backend
+        req_language = language
+        req_hotwords: list[str] | None = (
+            [w.strip() for w in hotwords.split(",") if w.strip()] if hotwords else None
+        )
+
+        if "application/json" in content_type:
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
+            b64 = str(payload.get("audioBase64") or "").strip()
+            if not b64:
+                raise HTTPException(status_code=400, detail="audioBase64 is required")
+            try:
+                audio_bytes = base64.b64decode(b64)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid base64: {exc}") from exc
+            if payload.get("backend"):
+                req_backend = str(payload["backend"])
+            if payload.get("language"):
+                req_language = str(payload["language"])
+            hw = payload.get("hotwords")
+            if isinstance(hw, list):
+                req_hotwords = [str(w).strip() for w in hw if str(w).strip()]
+        else:
+            audio_bytes = await request.body()
+            if not audio_bytes:
+                raise HTTPException(status_code=400, detail="empty audio body")
+
+        if len(audio_bytes) > 16 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="audio payload too large")
+
+        try:
+            res = await asyncio.to_thread(
+                engine.stt.transcribe,
+                audio_bytes,
+                req_backend,
+                req_language,
+                req_hotwords,
+            )
+            return JSONResponse(res)
+        except RuntimeError as exc:
+            logger.warning("STT unavailable: %s", exc)
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("STT transcription failed: %s", exc)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.get("/voices")
     def voices() -> JSONResponse:
@@ -1523,21 +1795,37 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
             return Response(status_code=499)
 
         stream_fmt = format or req.streamFormat or "wav"
+        engine.begin_tts_use()
         try:
             cleaned, resolved_voice, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = (
-                engine.prepare_request(req.text, req.voiceId, req.emotion, req.speed)
+                await asyncio.to_thread(
+                    engine.prepare_request,
+                    req.text,
+                    req.voiceId,
+                    req.emotion,
+                    req.speed,
+                )
             )
         except ValueError as exc:
+            engine.end_tts_use()
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
+            engine.end_tts_use()
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-        assert engine.active_backend is not None
         backend = engine.active_backend
+        assert backend is not None
         backend_name = backend.name
         gain_db = float(emotion_cfg.get("gainDb", 0.0))
 
         local_cancel = threading.Event()
+        released_use = False
+
+        def _release_use() -> None:
+            nonlocal released_use
+            if not released_use:
+                released_use = True
+                engine.end_tts_use()
 
         def is_cancelled() -> bool:
             return local_cancel.is_set() or engine.cancel_generation() != req_gen
@@ -1570,6 +1858,8 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
                 loop.call_soon_threadsafe(queue.put_nowait, ("cancelled", exc))
             except Exception as exc:
                 loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+            finally:
+                _release_use()
 
         worker = threading.Thread(target=_producer, name="tts-stream-worker", daemon=True)
         worker.start()
@@ -1688,6 +1978,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=4,
         help="CPU inference threads for ONNX Runtime (default: 4)",
     )
+    parser.add_argument(
+        "--lazy",
+        action="store_true",
+        help="Start HTTP server with 0MB model memory and load TTS/STT lazily on demand",
+    )
+    parser.add_argument(
+        "--tts-idle-unload-sec",
+        type=int,
+        default=DEFAULT_TTS_IDLE_UNLOAD_SEC,
+        help="Unload TTS model after N seconds of inactivity (default: 180)",
+    )
+    parser.add_argument(
+        "--stt-idle-unload-sec",
+        type=int,
+        default=DEFAULT_STT_IDLE_UNLOAD_SEC,
+        help="Unload STT model after N seconds of inactivity (default: 60)",
+    )
     return parser.parse_args(argv)
 
 
@@ -1698,6 +2005,9 @@ def main(argv: list[str] | None = None) -> int:
         models_dir=args.model_dir.resolve(),
         requested_backend=args.backend,
         num_threads=max(1, args.threads),
+        lazy=bool(args.lazy),
+        tts_idle_unload_sec=max(15, int(args.tts_idle_unload_sec)),
+        stt_idle_unload_sec=max(15, int(args.stt_idle_unload_sec)),
     )
 
     server_holder: dict[str, uvicorn.Server] = {}
@@ -1718,16 +2028,20 @@ def main(argv: list[str] | None = None) -> int:
     server = uvicorn.Server(config)
     server_holder["server"] = server
 
-    metal_active_mb, metal_peak_mb = _get_metal_memory_mb(
+    metal_active_mb, metal_peak_mb, metal_cache_mb = _get_metal_memory_mb(
         mlx_active=(engine.active_backend is not None and engine.active_backend.name == "mlx")
     )
     logger.info(
-        "Starting AGY-Pet voice-engine on http://%s:%d (backend=%s, rss=%.1fMB, metal=%.1f/%.1fMB)",
+        "Starting AGY-Pet voice-engine on http://%s:%d (backend=%s, lazy=%s, ttsIdle=%ds, sttIdle=%ds, rss=%.1fMB, metal=%.1f/%.1f/%.1fMB)",
         args.host,
         args.port,
-        engine.active_backend.name if engine.active_backend else "none",
+        engine.active_backend.name if engine.active_backend else engine.preferred_backend_name(),
+        engine.lazy,
+        engine._tts_idle_unload_sec,
+        engine.stt._idle_unload_sec,
         get_rss_mb(),
         metal_active_mb,
+        metal_cache_mb,
         metal_peak_mb,
     )
     try:

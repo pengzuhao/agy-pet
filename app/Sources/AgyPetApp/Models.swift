@@ -368,6 +368,28 @@ enum TaskReportMode: String, Codable, CaseIterable {
     }
 }
 
+enum STTBackendMode: String, Codable, CaseIterable {
+    case qwen3ASR = "qwen3_asr"
+    case senseVoice = "sensevoice"
+    case apple = "apple"
+
+    var menuTitle: String {
+        switch self {
+        case .qwen3ASR: return "Qwen3-ASR 0.6B（本地精转 · 推荐）"
+        case .senseVoice: return "SenseVoiceSmall（极速超轻）"
+        case .apple: return "仅 macOS 系统原生"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .qwen3ASR: return "Qwen3-ASR"
+        case .senseVoice: return "SenseVoice"
+        case .apple: return "系统原生"
+        }
+    }
+}
+
 struct AudioPlaybackState: Equatable {
     let isPlaying: Bool
     let isPaused: Bool
@@ -392,6 +414,8 @@ struct AppConfig: Codable, Equatable {
     var autoMatchPackPersona: Bool
     var ttsEnabled: Bool
     var ttsIdleUnloadSec: Int
+    var sttBackend: String
+    var sttHotwords: [String]
     var sttSilenceTimeoutSec: Double
     var sttFinalizeTimeoutSec: Double
     var taskReportMode: String
@@ -428,6 +452,21 @@ struct AppConfig: Codable, Equatable {
         return raw == "healing_loli" ? "mochi_moe" : raw
     }
 
+    static func normalizeSTTBackend(_ raw: String?) -> String {
+        switch (raw ?? "qwen3_asr").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "sensevoice": return "sensevoice"
+        case "apple": return "apple"
+        default: return "qwen3_asr"
+        }
+    }
+
+    static let defaultSTTHotwords: [String] = [
+        "Antigravity", "AGY-Pet", "Kubernetes", "K8s", "Docker",
+        "GitHub", "PR", "API", "CPU", "RAM", "MLX", "Qwen3",
+        "Daemon", "Cursor", "Bug", "Commit", "Deploy", "Swift",
+        "Go", "Python", "SSE", "Pod", "MCP"
+    ]
+
     static let `default` = AppConfig(
         packId: "dafeiyu",
         scale: 1.0,
@@ -439,6 +478,8 @@ struct AppConfig: Codable, Equatable {
         autoMatchPackPersona: true,
         ttsEnabled: true,
         ttsIdleUnloadSec: 180,
+        sttBackend: STTBackendMode.qwen3ASR.rawValue,
+        sttHotwords: AppConfig.defaultSTTHotwords,
         sttSilenceTimeoutSec: 2.8,
         sttFinalizeTimeoutSec: 1.2,
         taskReportMode: TaskReportMode.dispatched.rawValue,
@@ -488,6 +529,8 @@ struct AppConfig: Codable, Equatable {
         autoMatchPackPersona: Bool = true,
         ttsEnabled: Bool,
         ttsIdleUnloadSec: Int,
+        sttBackend: String = STTBackendMode.qwen3ASR.rawValue,
+        sttHotwords: [String] = AppConfig.defaultSTTHotwords,
         sttSilenceTimeoutSec: Double = 2.8,
         sttFinalizeTimeoutSec: Double = 1.2,
         taskReportMode: String = TaskReportMode.dispatched.rawValue,
@@ -522,6 +565,8 @@ struct AppConfig: Codable, Equatable {
         self.autoMatchPackPersona = autoMatchPackPersona
         self.ttsEnabled = ttsEnabled
         self.ttsIdleUnloadSec = ttsIdleUnloadSec
+        self.sttBackend = Self.normalizeSTTBackend(sttBackend)
+        self.sttHotwords = sttHotwords
         self.sttSilenceTimeoutSec = min(8.0, max(1.0, sttSilenceTimeoutSec))
         self.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalizeTimeoutSec))
         self.taskReportMode = taskReportMode
@@ -560,6 +605,8 @@ struct AppConfig: Codable, Equatable {
         self.autoMatchPackPersona = (try? c.decode(Bool.self, forKey: .autoMatchPackPersona)) ?? d.autoMatchPackPersona
         self.ttsEnabled = (try? c.decode(Bool.self, forKey: .ttsEnabled)) ?? d.ttsEnabled
         self.ttsIdleUnloadSec = (try? c.decode(Int.self, forKey: .ttsIdleUnloadSec)) ?? d.ttsIdleUnloadSec
+        self.sttBackend = Self.normalizeSTTBackend((try? c.decode(String.self, forKey: .sttBackend)) ?? d.sttBackend)
+        self.sttHotwords = (try? c.decode([String].self, forKey: .sttHotwords)) ?? d.sttHotwords
         let rawSilence = (try? c.decode(Double.self, forKey: .sttSilenceTimeoutSec)) ?? d.sttSilenceTimeoutSec
         self.sttSilenceTimeoutSec = min(8.0, max(1.0, rawSilence > 0 ? rawSilence : d.sttSilenceTimeoutSec))
         let rawFinalize = (try? c.decode(Double.self, forKey: .sttFinalizeTimeoutSec)) ?? d.sttFinalizeTimeoutSec
@@ -1017,6 +1064,16 @@ struct VoiceInputResponse: Codable {
     let ok: Bool
     let route: String?
     let conversationId: String?
+}
+
+struct VoiceTranscribeResponse: Codable {
+    let ok: Bool
+    let text: String
+    let backend: String?
+    let durationSec: Double?
+    let latencyMs: Int?
+    let language: String?
+    let emotion: String?
 }
 
 struct PackStateAsset: Codable {

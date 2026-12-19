@@ -145,6 +145,12 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.TTSIdleUnloadSec != nil {
 		cfg.TTSIdleUnloadSec = *p.TTSIdleUnloadSec
 	}
+	if p.STTBackend != nil {
+		cfg.STTBackend = *p.STTBackend
+	}
+	if p.STTHotwords != nil {
+		cfg.STTHotwords = append([]string{}, (*p.STTHotwords)...)
+	}
 	if p.STTSilenceTimeoutSec != nil {
 		cfg.STTSilenceTimeoutSec = *p.STTSilenceTimeoutSec
 	}
@@ -297,6 +303,35 @@ func validateAndNormalize(cfg *model.Config) error {
 	if cfg.TTSIdleUnloadSec < 10 {
 		cfg.TTSIdleUnloadSec = 10
 	}
+	cfg.STTBackend = strings.ToLower(strings.TrimSpace(cfg.STTBackend))
+	if cfg.STTBackend == "" {
+		cfg.STTBackend = model.STTBackendQwen3ASR
+	}
+	if !model.ValidSTTBackend(cfg.STTBackend) {
+		return fmt.Errorf("invalid sttBackend %q", cfg.STTBackend)
+	}
+	if cfg.STTHotwords == nil {
+		cfg.STTHotwords = model.DefaultSTTHotwords()
+	} else {
+		cleaned := make([]string, 0, len(cfg.STTHotwords))
+		seen := make(map[string]struct{}, len(cfg.STTHotwords))
+		for _, w := range cfg.STTHotwords {
+			w = strings.TrimSpace(w)
+			if w == "" {
+				continue
+			}
+			key := strings.ToLower(w)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			cleaned = append(cleaned, w)
+			if len(cleaned) >= 64 {
+				break
+			}
+		}
+		cfg.STTHotwords = cleaned
+	}
 	if cfg.STTSilenceTimeoutSec <= 0 {
 		cfg.STTSilenceTimeoutSec = model.DefaultConfig().STTSilenceTimeoutSec
 	}
@@ -349,6 +384,7 @@ func validateAndNormalize(cfg *model.Config) error {
 }
 
 func cloneConfig(c model.Config) model.Config {
+	c.STTHotwords = append([]string{}, c.STTHotwords...)
 	c.HideOnFullscreenApps = append([]string{}, c.HideOnFullscreenApps...)
 	c.HighRiskTools = append([]string{}, c.HighRiskTools...)
 	c.HighRiskPatterns = append([]string{}, c.HighRiskPatterns...)

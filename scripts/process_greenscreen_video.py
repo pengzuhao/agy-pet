@@ -268,6 +268,58 @@ def encode_stacked_mp4(stacked_frames: list[np.ndarray], fps: float, out_path: s
         raise RuntimeError(f"ffmpeg encode failed with code {rc}")
 
 
+def decode_vision_matte(in_path: str, target_fps: float, max_dim: int = 960) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Uses Apple Silicon Vision VNGenerateForegroundInstanceMaskRequest for clean AI matting on ANY background."""
+    matte_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vision_matte")
+    if not os.path.exists(matte_bin):
+        raise RuntimeError(f"vision_matte binary not found at {matte_bin}")
+    with tempfile.TemporaryDirectory(prefix="agy_vmatte_") as td:
+        prefix = os.path.join(td, "out")
+        out = subprocess.check_output(
+            [matte_bin, in_path, prefix, f"{target_fps:.3f}", str(max_dim)],
+            text=True,
+        ).strip()
+        meta = json.loads(out.splitlines()[-1])
+        w, h, n = int(meta["width"]), int(meta["height"]), int(meta["frames"])
+        rgb_all = np.fromfile(prefix + ".rgb", dtype=np.uint8).reshape(n, h, w, 3)
+        alp_all = np.fromfile(prefix + ".alpha", dtype=np.uint8).reshape(n, h, w)
+
+    rgbs, alphas = [], []
+    for i in range(n):
+        f_rgb = rgb_all[i].astype(np.float32) / 255.0
+        a = alp_all[i].astype(np.float32) / 255.0
+        # Zero out top-left watermark corner (Jimeng 'AI生成' badge) if any tiny speck slips in
+        a[: int(h * 0.08), : int(w * 0.25)] = 0.0
+        # Keep main connected components >= 1.5% of largest foreground
+        fg_mask = a > 0.12
+        flbl, fnum = ndimage.label(fg_mask)
+        if fnum > 1:
+            sizes = ndimage.sum(fg_mask, flbl, range(1, fnum + 1))
+            max_sz = float(np.max(sizes))
+            keep_ids = [idx + 1 for idx, s in enumerate(sizes) if s >= max_sz * 0.015]
+            a = np.where(np.isin(flbl, keep_ids), a, 0.0)
+        # Subtle anti-aliased feather + despill if slight green edge exists
+        a = ndimage.gaussian_filter(a, sigma=0.5)
+        a = np.clip((a - 0.05) / 0.90, 0.0, 1.0)
+
+        r, g, b = f_rgb[:, :, 0], f_rgb[:, :, 1], f_rgb[:, :, 2]
+        rb_max = np.maximum(r, b)
+        spill = np.maximum(0.0, g - rb_max)
+        g_clean = np.where(a < 0.95, g - spill * 0.75, g - spill * 0.35)
+        clean_rgb = np.stack([r, np.clip(g_clean, 0.0, 1.0), b], axis=2)
+
+        # Color bleed into transparent margin to eliminate dark/grey edge halos!
+        solid = a > 0.45
+        if np.any(solid) and not np.all(solid):
+            _, indices = ndimage.distance_transform_edt(~solid, return_indices=True)
+            bled_rgb = clean_rgb[indices[0], indices[1]]
+            clean_rgb = np.where(a[:, :, None] > 0.70, clean_rgb, bled_rgb)
+
+        rgbs.append(np.clip(clean_rgb * 255.0, 0, 255).astype(np.uint8))
+        alphas.append(np.clip(a * 255.0, 0, 255).astype(np.uint8))
+    return rgbs, alphas
+
+
 def process_one(
     in_path: str,
     out_path: str,
@@ -279,15 +331,19 @@ def process_one(
     lo: float = 0.09,
     hi: float = 0.28,
     fixed_framing: dict | None = None,
+    matte: str = "chroma",
 ) -> dict:
-    frames, w, h = decode_frames_rgb(in_path, target_fps=fps, trim_start=trim_start, trim_end=trim_end)
-    key_rgb = sample_backdrop_key(frames)
+    if matte == "vision":
+        rgbs, alphas = decode_vision_matte(in_path, target_fps=fps)
+    else:
+        frames, w, h = decode_frames_rgb(in_path, target_fps=fps, trim_start=trim_start, trim_end=trim_end)
+        key_rgb = sample_backdrop_key(frames)
 
-    rgbs, alphas = [], []
-    for i in range(len(frames)):
-        c_rgb, c_a = key_greenscreen_frame(frames[i], key_rgb, lo=lo, hi=hi)
-        rgbs.append(c_rgb)
-        alphas.append(c_a)
+        rgbs, alphas = [], []
+        for i in range(len(frames)):
+            c_rgb, c_a = key_greenscreen_frame(frames[i], key_rgb, lo=lo, hi=hi)
+            rgbs.append(c_rgb)
+            alphas.append(c_a)
 
     framing = fixed_framing or compute_global_framing(alphas)
     sq_rgbs, sq_alphas = [], []
@@ -340,6 +396,7 @@ def main():
     p.add_argument("--loop-blend", type=int, default=4, help="Crossfade frames across loop seam (0 to disable)")
     p.add_argument("--lo", type=float, default=0.09, help="Chroma key low threshold")
     p.add_argument("--hi", type=float, default=0.28, help="Chroma key high threshold")
+    p.add_argument("--matte", choices=["chroma", "vision"], default="chroma", help="Matting engine: chroma (green-screen) or vision (macOS Neural Engine AI foreground mask)")
     args = p.parse_args()
 
     if args.batch:
@@ -364,6 +421,7 @@ def main():
                 loop_blend_frames=args.loop_blend,
                 lo=args.lo,
                 hi=args.hi,
+                matte=args.matte,
             )
     else:
         process_one(
@@ -376,6 +434,7 @@ def main():
             loop_blend_frames=args.loop_blend,
             lo=args.lo,
             hi=args.hi,
+            matte=args.matte,
         )
 
 

@@ -565,6 +565,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.applyConfigPatch(["taskReportMode": mode])
         }
 
+        statusBarController.onSelectSTTBackend = { [weak self] backend in
+            self?.applyConfigPatch(["sttBackend": backend])
+        }
+
         statusBarController.onShowQuota = { [weak self] in
             self?.triggerShowQuota()
         }
@@ -1115,6 +1119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bubbleController.setBubbleScale(newConfig.bubbleScale)
         bubbleController.setTTSEnabled(newConfig.ttsEnabled)
         voiceRecognizer.finalizeTimeoutSec = newConfig.sttFinalizeTimeoutSec
+        voiceRecognizer.contextualStrings = newConfig.sttHotwords.isEmpty ? AppConfig.defaultSTTHotwords : newConfig.sttHotwords
         if !newConfig.ttsEnabled && audioManager.playbackState.isActive {
             audioManager.bargeIn()
         }
@@ -1176,6 +1181,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let manMood = patch["manualMood"] as? String { next.manualMood = manMood }
         if let jealous = patch["jealousyEnabled"] as? Bool { next.jealousyEnabled = jealous }
         if let tts = patch["ttsEnabled"] as? Bool { next.ttsEnabled = tts }
+        if let sttBackend = patch["sttBackend"] as? String {
+            next.sttBackend = AppConfig.normalizeSTTBackend(sttBackend)
+        }
+        if let hotwords = patch["sttHotwords"] as? [String] {
+            next.sttHotwords = hotwords
+        }
         if let sttSilence = patch["sttSilenceTimeoutSec"] as? Double {
             next.sttSilenceTimeoutSec = min(8.0, max(1.0, sttSilence))
         }
@@ -1295,6 +1306,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Refines the Apple SFSpeechRecognizer draft with local MLX Qwen3-ASR / SenseVoice
+    /// when configured and daemon is connected; seamlessly falls back to the Apple draft on timeout/error.
+    private func refineTranscriptIfNeeded(appleDraft: String, wavData: Data?, durationSec: Double) async -> String {
+        let draft = appleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard config.sttBackend != STTBackendMode.apple.rawValue,
+              daemonConnected,
+              let wav = wavData,
+              durationSec >= 0.25 else {
+            return draft
+        }
+
+        let hint = draft.isEmpty ? "✨ 正在本地高精度识别…" : "\(draft)  ✨ 本地精转校对中…"
+        bubbleController.updateListeningTranscript(hint)
+
+        let hotwords = config.sttHotwords.isEmpty ? AppConfig.defaultSTTHotwords : config.sttHotwords
+        if let resp = await daemon.transcribeAudio(
+            wavData: wav,
+            backend: config.sttBackend,
+            hotwords: hotwords,
+            language: "auto",
+            timeout: 8.0
+        ) {
+            let refined = resp.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if resp.ok && !refined.isEmpty {
+                return refined
+            }
+        }
+        return draft
+    }
+
     private func endVoiceCapture(mode: VoiceHotkeyMode, fastAfterSilence: Bool = false) {
         guard activeVoiceMode != nil else { return }
         let effectiveMode = activeVoiceMode ?? mode
@@ -1306,7 +1347,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task {
             let tailGrace = fastAfterSilence ? 0.0 : VoiceRecognizer.pushToTalkTailGraceSec
-            let transcript = await voiceRecognizer.stopAndFinalize(tailGraceSec: tailGrace, fastAfterSilence: fastAfterSilence)
+            let useLocalRefinement = (self.config.sttBackend != STTBackendMode.apple.rawValue) && self.daemonConnected
+            let appleDraft = await voiceRecognizer.stopAndFinalize(
+                tailGraceSec: tailGrace,
+                fastAfterSilence: fastAfterSilence || useLocalRefinement
+            )
+            let wavData = voiceRecognizer.lastRecordedWAV
+            let wavDur = voiceRecognizer.lastRecordedDurationSec
+            voiceRecognizer.clearRecordedWAV()
+            let transcript = await self.refineTranscriptIfNeeded(
+                appleDraft: appleDraft,
+                wavData: wavData,
+                durationSec: wavDur
+            )
             self.bubbleController.endListening()
             self.petController.setBusyKeepingVisible(self.isChatModeActive)
 
@@ -1693,7 +1746,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task { @MainActor [weak self] in
             guard let self = self else { return }
-            let transcript = await self.voiceRecognizer.stopAndFinalize(fastAfterSilence: true)
+            let appleDraft = await self.voiceRecognizer.stopAndFinalize(fastAfterSilence: true)
+            let wavData = self.voiceRecognizer.lastRecordedWAV
+            let wavDur = self.voiceRecognizer.lastRecordedDurationSec
+            guard self.chatModeSessionToken == token, self.isChatModeActive else { return }
+
+            let transcript = await self.refineTranscriptIfNeeded(
+                appleDraft: appleDraft,
+                wavData: wavData,
+                durationSec: wavDur
+            )
             guard self.chatModeSessionToken == token, self.isChatModeActive else { return }
 
             self.bubbleController.endListening()

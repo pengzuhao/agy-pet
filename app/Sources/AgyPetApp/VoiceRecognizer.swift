@@ -8,15 +8,24 @@ private final class VoiceTapBridge: @unchecked Sendable {
     private var recentBuffers: [AVAudioPCMBuffer] = []
     private let maxCachedBuffers = 200 // ~4.5s at 1024 frames / 44.1-48kHz
 
+    // Compact 16kHz mono PCM16 accumulator for high-accuracy local ASR refinement (max 60s ~= 1.92 MB).
+    private static let targetSampleRate: Double = 16000.0
+    private static let maxRecordedSamples: Int = 16000 * 60
+    private var recordedPCM16: [Int16] = []
+    private var resamplePhase: Double = 0.0
+
     func reset(request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock()
         currentRequest = request
         recentBuffers.removeAll(keepingCapacity: true)
+        recordedPCM16.removeAll(keepingCapacity: true)
+        resamplePhase = 0.0
         lock.unlock()
     }
 
     func appendAndRecord(_ buffer: AVAudioPCMBuffer) {
         let copy = Self.cloneBuffer(buffer)
+        let pcm16Chunk = Self.extract16kMonoPCM16(from: buffer, phase: &resamplePhase)
         lock.lock()
         let req = currentRequest
         if let copy = copy {
@@ -25,8 +34,24 @@ private final class VoiceTapBridge: @unchecked Sendable {
                 recentBuffers.removeFirst(recentBuffers.count - maxCachedBuffers)
             }
         }
+        if !pcm16Chunk.isEmpty {
+            recordedPCM16.append(contentsOf: pcm16Chunk)
+            if recordedPCM16.count > Self.maxRecordedSamples {
+                recordedPCM16.removeFirst(recordedPCM16.count - Self.maxRecordedSamples)
+            }
+        }
         lock.unlock()
         req?.append(buffer)
+    }
+
+    func exportRecordedWAV() -> (data: Data, durationSec: Double)? {
+        lock.lock()
+        let snapshot = recordedPCM16
+        lock.unlock()
+        guard !snapshot.isEmpty else { return nil }
+        let durationSec = Double(snapshot.count) / Self.targetSampleRate
+        let wav = Self.encodeWAV(pcm16: snapshot, sampleRate: UInt32(Self.targetSampleRate))
+        return (wav, durationSec)
     }
 
     func swapRequestAndReplay(_ newRequest: SFSpeechAudioBufferRecognitionRequest, endAudioImmediately: Bool) {
@@ -56,8 +81,103 @@ private final class VoiceTapBridge: @unchecked Sendable {
         let req = currentRequest
         currentRequest = nil
         recentBuffers.removeAll(keepingCapacity: false)
+        recordedPCM16.removeAll(keepingCapacity: false)
+        resamplePhase = 0.0
         lock.unlock()
         req?.endAudio()
+    }
+
+    private static func extract16kMonoPCM16(from buffer: AVAudioPCMBuffer, phase: inout Double) -> [Int16] {
+        let frameCount = Int(buffer.frameLength)
+        let srcRate = buffer.format.sampleRate
+        guard frameCount > 0, srcRate > 0 else { return [] }
+
+        var mono = [Float](repeating: 0, count: frameCount)
+        let channels = max(1, Int(buffer.format.channelCount))
+        if let floatData = buffer.floatChannelData {
+            if channels == 1 {
+                let src = floatData[0]
+                for i in 0..<frameCount { mono[i] = src[i] }
+            } else {
+                let invCh = 1.0 / Float(channels)
+                for i in 0..<frameCount {
+                    var sum: Float = 0
+                    for ch in 0..<channels { sum += floatData[ch][i] }
+                    mono[i] = sum * invCh
+                }
+            }
+        } else if let int16Data = buffer.int16ChannelData {
+            let scale: Float = 1.0 / 32768.0
+            let src = int16Data[0]
+            for i in 0..<frameCount { mono[i] = Float(src[i]) * scale }
+        } else {
+            return []
+        }
+
+        let step = srcRate / targetSampleRate
+        if abs(step - 1.0) < 0.001 {
+            return mono.map { s in
+                let clamped = max(-1.0, min(1.0, s))
+                return Int16((clamped * 32767.0).rounded())
+            }
+        }
+
+        var out: [Int16] = []
+        out.reserveCapacity(Int(Double(frameCount) / step) + 2)
+        var pos = phase
+        let limit = Double(frameCount - 1)
+        while pos <= limit {
+            let idx = Int(pos)
+            let frac = Float(pos - Double(idx))
+            let s0 = mono[idx]
+            let s1 = (idx + 1 < frameCount) ? mono[idx + 1] : s0
+            let interp = s0 + (s1 - s0) * frac
+            let clamped = max(-1.0, min(1.0, interp))
+            out.append(Int16((clamped * 32767.0).rounded()))
+            pos += step
+        }
+        phase = pos - Double(frameCount)
+        if phase < 0 { phase = 0 }
+        return out
+    }
+
+    private static func encodeWAV(pcm16: [Int16], sampleRate: UInt32) -> Data {
+        let numChannels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let byteRate = sampleRate * UInt32(numChannels) * UInt32(bitsPerSample / 8)
+        let blockAlign = numChannels * (bitsPerSample / 8)
+        let dataSize = UInt32(pcm16.count * MemoryLayout<Int16>.size)
+        let riffSize = UInt32(36) + dataSize
+
+        var data = Data(capacity: 44 + Int(dataSize))
+        data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        var leRiff = riffSize.littleEndian
+        data.append(Data(bytes: &leRiff, count: 4))
+        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        var fmtSize = UInt32(16).littleEndian
+        data.append(Data(bytes: &fmtSize, count: 4))
+        var audioFormat = UInt16(1).littleEndian
+        data.append(Data(bytes: &audioFormat, count: 2))
+        var ch = numChannels.littleEndian
+        data.append(Data(bytes: &ch, count: 2))
+        var sr = sampleRate.littleEndian
+        data.append(Data(bytes: &sr, count: 4))
+        var br = byteRate.littleEndian
+        data.append(Data(bytes: &br, count: 4))
+        var ba = blockAlign.littleEndian
+        data.append(Data(bytes: &ba, count: 2))
+        var bps = bitsPerSample.littleEndian
+        data.append(Data(bytes: &bps, count: 2))
+        data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        var ds = dataSize.littleEndian
+        data.append(Data(bytes: &ds, count: 4))
+        pcm16.withUnsafeBufferPointer { ptr in
+            if let base = ptr.baseAddress {
+                data.append(UnsafeBufferPointer(start: UnsafeRawPointer(base).assumingMemoryBound(to: UInt8.self), count: Int(dataSize)))
+            }
+        }
+        return data
     }
 
     private static func cloneBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -94,6 +214,9 @@ final class VoiceRecognizer {
 
     private(set) var isListening = false
     private(set) var latestTranscript = ""
+    private(set) var lastRecordedWAV: Data?
+    private(set) var lastRecordedDurationSec: Double = 0
+    var contextualStrings: [String] = AppConfig.defaultSTTHotwords
     private var pendingFinalizeContinuation: CheckedContinuation<String, Never>?
     private var lastLevelEmitTime: TimeInterval = 0
     private var activeSessionID: UInt64 = 0
@@ -175,6 +298,8 @@ final class VoiceRecognizer {
         activeSessionID &+= 1
         let sessionID = activeSessionID
         latestTranscript = ""
+        lastRecordedWAV = nil
+        lastRecordedDurationSec = 0
         didRetryOnlineInSession = false
 
         let request = makeRecognitionRequest(recognizer: recognizer, allowOnDevice: preferOnDevice)
@@ -226,6 +351,9 @@ final class VoiceRecognizer {
             request.requiresOnDeviceRecognition = false
         }
         request.taskHint = .dictation
+        if !contextualStrings.isEmpty {
+            request.contextualStrings = contextualStrings
+        }
         return request
     }
 
@@ -323,6 +451,13 @@ final class VoiceRecognizer {
 
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.stop()
+        if let exported = tapBridge.exportRecordedWAV() {
+            self.lastRecordedWAV = exported.data
+            self.lastRecordedDurationSec = exported.durationSec
+        } else {
+            self.lastRecordedWAV = nil
+            self.lastRecordedDurationSec = 0
+        }
         tapBridge.endCurrentAudio()
         recognitionRequest?.endAudio()
 
@@ -346,6 +481,11 @@ final class VoiceRecognizer {
             cleanupEngine()
         }
         return finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func clearRecordedWAV() {
+        lastRecordedWAV = nil
+        lastRecordedDurationSec = 0
     }
 
     func cancel() {

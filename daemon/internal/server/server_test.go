@@ -129,6 +129,23 @@ func newTestHarness(t *testing.T, compBackend agy.CompanionBackend) *testHarness
 		case "/synthesize":
 			w.Header().Set("Content-Type", "audio/wav")
 			_, _ = w.Write([]byte("RIFF-SYNTH-WAV"))
+		case "/stt/warmup":
+			_, _ = w.Write([]byte(`{"ok":true,"backend":"qwen3_asr","modelLoaded":true}`))
+		case "/stt/transcribe":
+			var req struct {
+				AudioBase64 string   `json:"audioBase64"`
+				Backend     string   `json:"backend"`
+				Hotwords    []string `json:"hotwords"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":          true,
+				"text":        "帮我检查 K8s 里 agy-petd 的 Pod 日志",
+				"backend":     req.Backend,
+				"durationSec": 2.4,
+				"latencyMs":   210,
+				"language":    "Chinese",
+			})
 		case "/shutdown":
 			w.WriteHeader(http.StatusOK)
 		default:
@@ -1587,4 +1604,56 @@ func TestImport3DEndpointJSONAndMultipartAndStatic3DMimeCORS(t *testing.T) {
 		t.Fatalf("expected 400 Bad Request for corrupt VRM header, got err=%v resp=%v", err, respBad)
 	}
 	respBad.Body.Close()
+}
+
+func TestVoiceTranscribeAndSTTConfig(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	// 1) Default config uses qwen3_asr with populated developer hotwords.
+	cfg := h.srv.deps.ConfigStore.Get()
+	if cfg.STTBackend != model.STTBackendQwen3ASR || len(cfg.STTHotwords) == 0 {
+		t.Fatalf("unexpected default STT config: backend=%q hotwords=%v", cfg.STTBackend, cfg.STTHotwords)
+	}
+
+	// 2) JSON audioBase64 transcribe succeeds via voice-engine proxy.
+	resp, err := h.client.Post(
+		h.baseURL+"/api/voice/transcribe",
+		"application/json",
+		strings.NewReader(`{"audioBase64":"UklGRg==","language":"auto"}`),
+	)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/voice/transcribe failed: err=%v resp=%v", err, resp)
+	}
+	var out tts.TranscribeResponse
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+	if !out.OK || out.Backend != model.STTBackendQwen3ASR || !strings.Contains(out.Text, "K8s") {
+		t.Fatalf("unexpected transcribe response: %+v", out)
+	}
+
+	// 3) Switching sttBackend to apple disables local transcribe endpoint with 400.
+	rCfg, err := h.client.Post(
+		h.baseURL+"/api/config",
+		"application/json",
+		strings.NewReader(`{"sttBackend":"apple","sttHotwords":["Antigravity","K8s","k8s"]}`),
+	)
+	if err != nil || rCfg.StatusCode != http.StatusOK {
+		t.Fatalf("update sttBackend=apple failed: err=%v resp=%v", err, rCfg)
+	}
+	var updated model.Config
+	_ = json.NewDecoder(rCfg.Body).Decode(&updated)
+	rCfg.Body.Close()
+	if updated.STTBackend != model.STTBackendApple || len(updated.STTHotwords) != 2 {
+		t.Fatalf("expected deduplicated hotwords and apple backend, got %+v", updated)
+	}
+
+	respOff, err := h.client.Post(
+		h.baseURL+"/api/voice/transcribe",
+		"application/json",
+		strings.NewReader(`{"audioBase64":"UklGRg=="}`),
+	)
+	if err != nil || respOff.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when sttBackend=apple, got err=%v resp=%v", err, respOff)
+	}
+	respOff.Body.Close()
 }

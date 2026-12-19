@@ -88,15 +88,8 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	// Best-effort initial quota fetch + companion/TTS background pre-warm without blocking startup.
-	go func() {
-		companion.Warmup()
-		if cfgStore.Get().TTSEnabled {
-			wCtx, wCancel := context.WithTimeout(context.Background(), 35*time.Second)
-			_ = ttsMgr.Warmup(wCtx)
-			wCancel()
-		}
-	}()
+	// Best-effort initial quota fetch + companion warmup without eagerly loading heavy MLX models.
+	go companion.Warmup()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()

@@ -319,7 +319,7 @@ func (c *CompanionBrain) ChatWithContext(
 		"%s\n[角色设定]\n%s%s\n[自身运行与权限能力（必须如实了解，严禁谎称无法查看本地代码或虚构不存在的会话）]\n"+
 			"- 你是深度集成在 Google Antigravity 里的原生桌面伴侣，拥有完整的本地代码只读查看权限，也能通过 `[DISPATCH]` 派发完整权限任务。\n"+
 			"%s\n"+
-			"- 语音识别（STT）：macOS 本机离线 SFSpeechRecognizer。\n"+
+			"- 语音识别（STT）：macOS 本机实时预览 + 本机 Apple Silicon MLX Qwen3-ASR 0.6B（8bit，按需加载、闲置自动卸载）双轨中英混说高精度识别。\n"+
 			"- 语音合成（TTS）：本机 Apple Silicon MLX 运行 Qwen3-TTS（固定声纹克隆锁定单一声线，按需加载、空闲自动卸载，支持 7 种声线与 7 种情绪）。\n"+
 			"- 本地只读资源监控：下方 [当前时间与电脑实时状态] 中已经由守护进程直接采集并注入了本宠物自身各进程（AgyPetApp / agy-petd / voice-engine）及整机 CPU、内存、Swap、磁盘、高占用进程的实时只读数据；对方询问你占了多少内存/CPU 或电脑状态时，请直接引用这些实时数字自然回答，严禁谎称“被沙箱拦住看不到”，也不要为了查资源而派发任务。\n"+
 			"- 推理大脑：Antigravity 集成的 Gemini 模型（轻聊秒回走 Gemini Hydrogen，复杂派发任务由集成 Pro 模型在新会话中执行并完成后主动语音汇报），自带多轮持久化聊天记忆。\n"+

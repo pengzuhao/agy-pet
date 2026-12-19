@@ -53,7 +53,6 @@
     left: 16%;
     border-radius: 50%;
     background: radial-gradient(circle at 50% 54%, var(--glow-a) 0%, var(--glow-b) 42%, rgba(0, 0, 0, 0) 72%);
-    filter: blur(18px);
     opacity: 0;
     pointer-events: none;
     z-index: 1;
@@ -4388,6 +4387,16 @@
     oneShotFallbackTimer: null,
     flipX: false,
     ready: false,
+    locs: null,
+    _cachedRect: null,
+    _lastTimeA: -1,
+    _lastTimeB: -1,
+    _lastSrcA: '',
+    _lastSrcB: '',
+    _lastFlipX: null,
+    _lastMixVal: -1,
+    _lastHasA: null,
+    _lastHasB: null,
 
     _initGL() {
       if (this.gl || !videoCanvas) return !!this.gl;
@@ -4437,6 +4446,15 @@
       gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
       gl.linkProgram(prog);
       this.program = prog;
+      this.locs = {
+        aPos: gl.getAttribLocation(prog, 'aPos'),
+        uTexA: gl.getUniformLocation(prog, 'uTexA'),
+        uTexB: gl.getUniformLocation(prog, 'uTexB'),
+        uMix: gl.getUniformLocation(prog, 'uMix'),
+        uFlipX: gl.getUniformLocation(prog, 'uFlipX'),
+        uHasA: gl.getUniformLocation(prog, 'uHasA'),
+        uHasB: gl.getUniformLocation(prog, 'uHasB')
+      };
 
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -4469,15 +4487,44 @@
       return true;
     },
 
+    _resetRenderCache() {
+      this._lastTimeA = -1;
+      this._lastTimeB = -1;
+      this._lastSrcA = '';
+      this._lastSrcB = '';
+      this._lastFlipX = null;
+      this._lastMixVal = -1;
+      this._lastHasA = null;
+      this._lastHasB = null;
+    },
+
+    _releaseVideo(vid) {
+      if (!vid) return;
+      this._detachClipListeners(vid);
+      try {
+        vid.pause();
+        if (vid.getAttribute('src')) {
+          vid.removeAttribute('src');
+          vid.load();
+        }
+      } catch (e) {}
+    },
+
     resize() {
       if (!videoCanvas) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      const w = Math.max(1, Math.floor((videoCanvas.clientWidth || window.innerWidth) * dpr));
-      const h = Math.max(1, Math.floor((videoCanvas.clientHeight || window.innerHeight) * dpr));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+      const cw = videoCanvas.clientWidth || window.innerWidth;
+      const ch = videoCanvas.clientHeight || window.innerHeight;
+      // Avoid upscaling the WebGL canvas beyond the native stacked video frame (512x512 in bundled packs).
+      const srcCap = Math.max(512, (this.vidA && this.vidA.videoWidth) || 0, (this.vidB && this.vidB.videoWidth) || 0);
+      const w = Math.max(1, Math.min(srcCap, Math.floor(cw * dpr)));
+      const h = Math.max(1, Math.min(srcCap, Math.floor(ch * dpr)));
       if (videoCanvas.width !== w || videoCanvas.height !== h) {
         videoCanvas.width = w;
         videoCanvas.height = h;
       }
+      this._cachedRect = videoCanvas.getBoundingClientRect();
+      this._lastMixVal = -1;
       if (this.gl) this.gl.viewport(0, 0, w, h);
     },
 
@@ -4618,10 +4665,9 @@
       this.idleVarietyTimer = null;
       this.oneShotFallbackTimer = null;
       for (const v of [this.vidA, this.vidB]) {
-        if (!v) continue;
-        this._detachClipListeners(v);
-        try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {}
+        this._releaseVideo(v);
       }
+      this._resetRenderCache();
       if (this.gl) {
         this.gl.clearColor(0, 0, 0, 0);
         this.gl.clear(this.gl.COLOR_BUFFER_BIT);
@@ -4682,10 +4728,7 @@
         if (this.fading && this.fadeT >= 0.5 && this._hasUsableFrame(fadingVid)) {
           const prevVid = this.activeSlot === 0 ? this.vidA : this.vidB;
           this.activeSlot = fadingSlot;
-          if (prevVid) {
-            this._detachClipListeners(prevVid);
-            try { prevVid.pause(); } catch (e) {}
-          }
+          this._releaseVideo(prevVid);
         }
         this.fading = false;
         this.fadeT = 0;
@@ -4744,6 +4787,9 @@
             this.fadeT = 0;
             this.fadeWaitingForFrame = false;
             this.pendingTargetSlot = -1;
+            const otherVid = targetSlot === 0 ? this.vidB : this.vidA;
+            this._releaseVideo(otherVid);
+            this._resetRenderCache();
           } else if (this._hasUsableFrame(vid)) {
             this.fading = true;
             this.fadeT = 0;
@@ -4858,19 +4904,38 @@
     },
 
     update(dt) {
-      if (!this.ready || !this.gl || !this.program) return;
-      this.resize();
+      if (!this.ready || !this.gl || !this.program || !this.locs) return;
+      if (!this._cachedRect) this._cachedRect = videoCanvas.getBoundingClientRect();
       const gl = this.gl;
 
-      const upload = (tex, vid) => {
+      const needA = this.activeSlot === 0 || this.fading || this.fadeWaitingForFrame;
+      const needB = this.activeSlot === 1 || this.fading || this.fadeWaitingForFrame;
+
+      let uploadedAny = false;
+      const syncSlot = (tex, vid, isA, needed) => {
+        if (!needed) return false;
         if (!vid || vid.readyState < 2 || vid.videoWidth === 0) return false;
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
+        const src = vid.currentSrc || vid.src || '';
+        const ct = vid.currentTime;
+        const lastSrc = isA ? this._lastSrcA : this._lastSrcB;
+        const lastTime = isA ? this._lastTimeA : this._lastTimeB;
+        if (src !== lastSrc || ct !== lastTime) {
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
+          if (isA) {
+            this._lastSrcA = src;
+            this._lastTimeA = ct;
+          } else {
+            this._lastSrcB = src;
+            this._lastTimeB = ct;
+          }
+          uploadedAny = true;
+        }
         return true;
       };
 
-      const hasA = upload(this.texA, this.vidA);
-      const hasB = upload(this.texB, this.vidB);
+      const hasA = syncSlot(this.texA, this.vidA, true, needA);
+      const hasB = syncSlot(this.texB, this.vidB, false, needB);
       if (!hasA && !hasB) return;
 
       if (this.fadeWaitingForFrame) {
@@ -4900,9 +4965,13 @@
             this.activeSlot = 1 - this.activeSlot;
             this.fading = false;
             this.fadeT = 0;
-            if (oldVid) {
-              this._detachClipListeners(oldVid);
-              try { oldVid.pause(); } catch (e) {}
+            this._releaseVideo(oldVid);
+            if (oldVid === this.vidA) {
+              this._lastSrcA = '';
+              this._lastTimeA = -1;
+            } else {
+              this._lastSrcB = '';
+              this._lastTimeB = -1;
             }
           }
         }
@@ -4912,27 +4981,40 @@
         ? (this.fading ? Math.min(1.0, this.fadeT) : 0.0)
         : (this.fading ? (1.0 - Math.min(1.0, this.fadeT)) : 1.0);
 
+      if (
+        !uploadedAny &&
+        mixVal === this._lastMixVal &&
+        this.flipX === this._lastFlipX &&
+        hasA === this._lastHasA &&
+        hasB === this._lastHasB
+      ) {
+        return;
+      }
+      this._lastMixVal = mixVal;
+      this._lastFlipX = this.flipX;
+      this._lastHasA = hasA;
+      this._lastHasB = hasB;
+
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.useProgram(this.program);
 
-      const posLoc = gl.getAttribLocation(this.program, 'aPos');
       gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
-      gl.enableVertexAttribArray(posLoc);
-      gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+      gl.enableVertexAttribArray(this.locs.aPos);
+      gl.vertexAttribPointer(this.locs.aPos, 2, gl.FLOAT, false, 0, 0);
 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.texA);
-      gl.uniform1i(gl.getUniformLocation(this.program, 'uTexA'), 0);
+      gl.uniform1i(this.locs.uTexA, 0);
 
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.texB);
-      gl.uniform1i(gl.getUniformLocation(this.program, 'uTexB'), 1);
+      gl.uniform1i(this.locs.uTexB, 1);
 
-      gl.uniform1f(gl.getUniformLocation(this.program, 'uMix'), mixVal);
-      gl.uniform1f(gl.getUniformLocation(this.program, 'uFlipX'), this.flipX ? 1.0 : 0.0);
-      gl.uniform1f(gl.getUniformLocation(this.program, 'uHasA'), hasA ? 1.0 : 0.0);
-      gl.uniform1f(gl.getUniformLocation(this.program, 'uHasB'), hasB ? 1.0 : 0.0);
+      gl.uniform1f(this.locs.uMix, mixVal);
+      gl.uniform1f(this.locs.uFlipX, this.flipX ? 1.0 : 0.0);
+      gl.uniform1f(this.locs.uHasA, hasA ? 1.0 : 0.0);
+      gl.uniform1f(this.locs.uHasB, hasB ? 1.0 : 0.0);
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
@@ -5985,7 +6067,7 @@
       return;
     }
 
-    const rect = videoCanvas.getBoundingClientRect();
+    const rect = videoEngine._cachedRect || videoCanvas.getBoundingClientRect();
     if (!rect || rect.width < 20 || rect.height < 20) return;
 
     const c = fxCtx;
@@ -6334,11 +6416,39 @@
   // MASTER 60FPS ANIMATION LOOP (With Smart Idle/Hidden Power-Saving Throttle)
   // =========================================================================
   let lastMs = performance.now();
-  let lastRenderedMs = 0;
+  let ecoFrameTimer = null;
+  let rafScheduled = false;
+  function scheduleNextFrame(isCalmEcoMode) {
+    if (isCalmEcoMode) {
+      if (ecoFrameTimer || rafScheduled) return;
+      // Avoid spinning rAF at 60-120Hz when deeply idle; ~24fps matches MP4 clip cadence.
+      ecoFrameTimer = setTimeout(() => {
+        ecoFrameTimer = null;
+        if (!rafScheduled) {
+          rafScheduled = true;
+          requestAnimationFrame(mainLoop);
+        }
+      }, 41);
+    } else if (!rafScheduled) {
+      rafScheduled = true;
+      requestAnimationFrame(mainLoop);
+    }
+  }
+  function wakeLoop() {
+    if (ecoFrameTimer) {
+      clearTimeout(ecoFrameTimer);
+      ecoFrameTimer = null;
+      if (!rafScheduled) {
+        rafScheduled = true;
+        requestAnimationFrame(mainLoop);
+      }
+    }
+  }
   function mainLoop(now) {
-    requestAnimationFrame(mainLoop);
+    rafScheduled = false;
     if (document.hidden) {
       lastMs = now;
+      scheduleNextFrame(true);
       return;
     }
 
@@ -6355,13 +6465,8 @@
       (currentState === 'idle' || currentState === 'sleeping') &&
       pointerIdleMs > 12000
     );
-    // Full 60fps during any motion/interaction/hover; gentle 30fps (~32ms) when deeply idle to save battery
-    if (isCalmEcoMode && (now - lastRenderedMs) < 31.0) {
-      return;
-    }
-    lastRenderedMs = now;
 
-    const dt = Math.min(0.05, Math.max(0.001, (now - lastMs) / 1000));
+    const dt = Math.min(0.08, Math.max(0.001, (now - lastMs) / 1000));
     lastMs = now;
     const tSec = now * 0.001;
 
@@ -6402,6 +6507,7 @@
 
     renderFX(now, tSec);
     drawLivingFaceOverlay(tSec, dt);
+    scheduleNextFrame(isCalmEcoMode);
   }
 
   window.addEventListener('resize', () => {
@@ -6410,10 +6516,15 @@
     live2d.resize();
     vrmEngine.resize();
     shimejiEngine.resize(true);
+    wakeLoop();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) wakeLoop();
   });
   resizeFX();
   shimejiEngine.resize(true);
   scheduleAutonomousLife(true);
+  rafScheduled = true;
   requestAnimationFrame(mainLoop);
 
   // =========================================================================
@@ -6423,6 +6534,7 @@
     lastPointerAt = performance.now();
     pointerNX = Math.max(-1, Math.min(1, (ev.clientX / Math.max(1, window.innerWidth)) * 2 - 1));
     pointerNY = Math.max(-1, Math.min(1, (ev.clientY / Math.max(1, window.innerHeight)) * 2 - 1));
+    wakeLoop();
   });
 
   let singleClickTimer = null;
@@ -6568,6 +6680,7 @@
         currentFacing = facing > 0 ? 1 : -1;
       }
       document.body.setAttribute('data-behavior', currentBehavior);
+      wakeLoop();
       if (currentBehavior !== 'none') hideThought();
       if (activeEngine === 'video') {
         videoEngine.onBehaviorChanged(prev, currentBehavior);
@@ -6593,16 +6706,19 @@
     setHover(hovering) {
       isHovering = !!hovering;
       document.body.classList.toggle('hovering', isHovering);
+      wakeLoop();
       updateSystemPill();
     },
     setPointer(nx, ny) {
       lastPointerAt = performance.now();
       pointerNX = Math.max(-1, Math.min(1, Number(nx) || 0));
       pointerNY = Math.max(-1, Math.min(1, Number(ny) || 0));
+      wakeLoop();
     },
     setDragging(dragging) {
       isDragging = !!dragging;
       stage.classList.toggle('dragging', isDragging);
+      wakeLoop();
       if (isDragging) hideThought();
       syncShadowVisibility();
       updateSystemPill();
@@ -6628,6 +6744,7 @@
     setSpeechActive(active) {
       speechActive = !!active;
       document.body.classList.toggle('speech-active', speechActive);
+      wakeLoop();
       if (speechActive) hideThought();
       else currentAmp = 0;
     },

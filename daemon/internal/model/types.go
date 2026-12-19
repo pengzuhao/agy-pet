@@ -145,6 +145,33 @@ func ValidTaskReportMode(mode string) bool {
 	}
 }
 
+// STTBackend enumerates supported speech-to-text backends.
+const (
+	STTBackendQwen3ASR  = "qwen3_asr"  // local MLX Qwen3-ASR-0.6B-8bit refinement + Apple partial preview
+	STTBackendSenseVoice = "sensevoice" // ultra-light local SenseVoiceSmall refinement + Apple partial preview
+	STTBackendApple     = "apple"      // macOS SFSpeechRecognizer only
+)
+
+// ValidSTTBackend reports whether backend is one of qwen3_asr | sensevoice | apple.
+func ValidSTTBackend(backend string) bool {
+	switch backend {
+	case STTBackendQwen3ASR, STTBackendSenseVoice, STTBackendApple:
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultSTTHotwords provides common bilingual developer vocabulary for ASR biasing.
+func DefaultSTTHotwords() []string {
+	return []string{
+		"Antigravity", "AGY-Pet", "Kubernetes", "K8s", "Docker",
+		"GitHub", "PR", "API", "CPU", "RAM", "MLX", "Qwen3",
+		"Daemon", "Cursor", "Bug", "Commit", "Deploy", "Swift",
+		"Go", "Python", "SSE", "Pod", "MCP",
+	}
+}
+
 // Config is the persisted user configuration defined in DESIGN.md 4.2.
 type Config struct {
 	PackID                 string   `json:"packId"`
@@ -157,6 +184,8 @@ type Config struct {
 	AutoMatchPackPersona   bool     `json:"autoMatchPackPersona"`
 	TTSEnabled             bool     `json:"ttsEnabled"`
 	TTSIdleUnloadSec       int      `json:"ttsIdleUnloadSec"`
+	STTBackend             string   `json:"sttBackend"`
+	STTHotwords            []string `json:"sttHotwords"`
 	STTSilenceTimeoutSec   float64  `json:"sttSilenceTimeoutSec"`
 	STTFinalizeTimeoutSec  float64  `json:"sttFinalizeTimeoutSec"`
 	TaskReportMode         string   `json:"taskReportMode"`
@@ -194,6 +223,8 @@ type ConfigPatch struct {
 	AutoMatchPackPersona   *bool     `json:"autoMatchPackPersona,omitempty"`
 	TTSEnabled             *bool     `json:"ttsEnabled,omitempty"`
 	TTSIdleUnloadSec       *int      `json:"ttsIdleUnloadSec,omitempty"`
+	STTBackend             *string   `json:"sttBackend,omitempty"`
+	STTHotwords            *[]string `json:"sttHotwords,omitempty"`
 	STTSilenceTimeoutSec   *float64  `json:"sttSilenceTimeoutSec,omitempty"`
 	STTFinalizeTimeoutSec  *float64  `json:"sttFinalizeTimeoutSec,omitempty"`
 	TaskReportMode         *string   `json:"taskReportMode,omitempty"`
@@ -232,6 +263,8 @@ func DefaultConfig() Config {
 		AutoMatchPackPersona:   true,
 		TTSEnabled:             true,
 		TTSIdleUnloadSec:       180,
+		STTBackend:             STTBackendQwen3ASR,
+		STTHotwords:            DefaultSTTHotwords(),
 		STTSilenceTimeoutSec:   2.8,
 		STTFinalizeTimeoutSec:  1.2,
 		TaskReportMode:         TaskReportDispatched,
