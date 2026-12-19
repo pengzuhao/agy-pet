@@ -25,6 +25,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onSkipSpeech: (() -> Void)?
     var onToggleTTS: (() -> Void)?
     var onSelectTaskReportMode: ((String) -> Void)?
+    var onSelectSTTBackend: ((String) -> Void)?
     var onShowQuota: (() -> Void)?
     var onShowSystemMonitor: (() -> Void)?
     var onToggleShowcase: (() -> Void)?
@@ -88,101 +89,194 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func buildContextMenu() -> NSMenu {
         let context = NSMenu()
+        context.autoenablesItems = false
         populate(menu: context)
         return context
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.autoenablesItems = false
         populate(menu: menu)
     }
+
+    // MARK: - SF Symbol & Menu Helpers
+
+    private func symbolImage(_ name: String, tint: NSColor? = nil) -> NSImage? {
+        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) else {
+            return nil
+        }
+        if let tint = tint {
+            let colored = base.withSymbolConfiguration(.init(hierarchicalColor: tint)) ?? base
+            colored.isTemplate = false
+            return colored
+        }
+        base.isTemplate = true
+        return base
+    }
+
+    private func makeItem(
+        title: String,
+        symbol: String? = nil,
+        tint: NSColor? = nil,
+        action: Selector? = nil,
+        keyEquivalent: String = "",
+        modifiers: NSEvent.ModifierFlags = [],
+        state: NSControl.StateValue = .off,
+        representedObject: Any? = nil,
+        toolTip: String? = nil
+    ) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
+        item.target = (action != nil) ? self : nil
+        if !keyEquivalent.isEmpty && !modifiers.isEmpty {
+            item.keyEquivalentModifierMask = modifiers
+        }
+        item.state = state
+        item.representedObject = representedObject
+        if let symbol = symbol {
+            item.image = symbolImage(symbol, tint: tint)
+        }
+        if let toolTip = toolTip {
+            item.toolTip = toolTip
+        }
+        return item
+    }
+
+    private func addSectionHeader(_ title: String, to targetMenu: NSMenu) {
+        if #available(macOS 14.0, *) {
+            targetMenu.addItem(NSMenuItem.sectionHeader(title: title))
+        } else {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            targetMenu.addItem(item)
+        }
+    }
+
+    // MARK: - Menu Population (Compact Native macOS HIG Layout)
 
     private func populate(menu: NSMenu) {
         menu.removeAllItems()
 
-        let statusDot = daemonConnected ? "●" : "○"
+        // 1. Minimal Status Header
         let activePack = packs.first(where: { $0.id == currentConfig.packId })
         let packLabel = activePack?.name ?? "桌面伴侣"
-        let personaName = personas.first(where: { $0.id == currentConfig.personaId })?.name ?? currentConfig.personaId
-        let header = NSMenuItem(
-            title: "\(statusDot) \(packLabel) · \(currentState.displayLabel)（\(personaName)）",
-            action: nil,
-            keyEquivalent: ""
+        let stateText = isChatModeActive ? "连续聊天中" : currentState.displayLabel
+        let headerTitle = daemonConnected ? "\(packLabel) · \(stateText)" : "\(packLabel) · 离线"
+        let header = makeItem(
+            title: headerTitle,
+            symbol: "circle.fill",
+            tint: daemonConnected ? .systemGreen : .tertiaryLabelColor
         )
         header.isEnabled = false
         menu.addItem(header)
         menu.addItem(.separator())
 
-        // Active speech playback controls
+        // 2. Dynamic Speech Controls (only shown while actively speaking)
         if isSpeechActive {
-            let stopItem = NSMenuItem(title: "⏹️ 立即停止播报（闭嘴）", action: #selector(handleStopSpeech), keyEquivalent: "")
-            stopItem.target = self
-            menu.addItem(stopItem)
-
-            let pauseTitle = isSpeechPaused ? "▶️ 继续朗读" : "⏸️ 暂停朗读"
-            let pauseItem = NSMenuItem(title: pauseTitle, action: #selector(handleTogglePauseSpeech), keyEquivalent: "")
-            pauseItem.target = self
-            menu.addItem(pauseItem)
-
-            let skipItem = NSMenuItem(title: "⏭️ 跳过当前句", action: #selector(handleSkipSpeech), keyEquivalent: "")
-            skipItem.target = self
-            menu.addItem(skipItem)
-
+            menu.addItem(makeItem(
+                title: "停止朗读",
+                symbol: "stop.circle",
+                action: #selector(handleStopSpeech)
+            ))
+            menu.addItem(makeItem(
+                title: isSpeechPaused ? "继续朗读" : "暂停朗读",
+                symbol: isSpeechPaused ? "play.circle" : "pause.circle",
+                action: #selector(handleTogglePauseSpeech)
+            ))
+            menu.addItem(makeItem(
+                title: "跳过本句",
+                symbol: "forward.end",
+                action: #selector(handleSkipSpeech)
+            ))
             menu.addItem(.separator())
         }
 
-        // Voice actions
-        let chatModeTitle = isChatModeActive
-            ? "⏹️ 退出连续聊天模式（⌥⌃Space）"
-            : "💬 开启连续聊天模式（免唤醒 · ⌥⌃Space）"
-        let chatModeItem = NSMenuItem(title: chatModeTitle, action: #selector(handleToggleChatMode), keyEquivalent: "")
-        chatModeItem.target = self
-        chatModeItem.state = isChatModeActive ? .on : .off
-        menu.addItem(chatModeItem)
+        // 3. Primary Voice Actions (native right-aligned shortcuts)
+        menu.addItem(makeItem(
+            title: isChatModeActive ? "退出连续聊天" : "连续聊天模式",
+            symbol: isChatModeActive ? "waveform.circle.fill" : "bubble.left.and.bubble.right",
+            action: #selector(handleToggleChatMode),
+            keyEquivalent: " ",
+            modifiers: [.control, .option],
+            state: isChatModeActive ? .on : .off,
+            toolTip: "免唤醒多轮语音对话"
+        ))
 
-        let talkItem = NSMenuItem(title: "🎙️ 按住语音对话（⌥Space）", action: #selector(handleVoiceAuto), keyEquivalent: "")
-        talkItem.target = self
-        menu.addItem(talkItem)
+        menu.addItem(makeItem(
+            title: "语音对话",
+            symbol: "mic",
+            action: #selector(handleVoiceAuto),
+            keyEquivalent: " ",
+            modifiers: [.option],
+            toolTip: "按住说话或点击触发一次语音对话"
+        ))
 
-        let dispatchItem = NSMenuItem(title: "🚀 语音直发侧边栏任务（⌥⇧Space）", action: #selector(handleVoiceDispatch), keyEquivalent: "")
-        dispatchItem.target = self
-        menu.addItem(dispatchItem)
-
-        let quotaItem = NSMenuItem(title: "📊 查看实时额度", action: #selector(handleShowQuota), keyEquivalent: "")
-        quotaItem.target = self
-        menu.addItem(quotaItem)
-
-        let sysItem = NSMenuItem(title: "💻 查看电脑实时状态", action: #selector(handleShowSystemMonitor), keyEquivalent: "")
-        sysItem.target = self
-        menu.addItem(sysItem)
-
-        let showcaseTitle = isShowcaseActive ? "⏹️ 停止表情动作演示" : "🎭 演示全部表情与动作"
-        let showcaseItem = NSMenuItem(title: showcaseTitle, action: #selector(handleToggleShowcase), keyEquivalent: "")
-        showcaseItem.target = self
-        menu.addItem(showcaseItem)
+        menu.addItem(makeItem(
+            title: "语音直发任务",
+            symbol: "paperplane",
+            action: #selector(handleVoiceDispatch),
+            keyEquivalent: " ",
+            modifiers: [.shift, .option],
+            toolTip: "直接派发任务到 Antigravity 侧边栏新建会话"
+        ))
 
         menu.addItem(.separator())
 
-        // Scale submenu
-        let pct = Int((currentConfig.scale * 100).rounded())
-        let sizeParent = NSMenuItem(title: "📐 人物大小（当前 \(pct)%）", action: nil, keyEquivalent: "")
-        let sizeMenu = NSMenu()
-        for preset in ScalePreset.all {
-            let item = NSMenuItem(title: preset.label, action: #selector(handleSelectScale(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = preset.value
-            if abs(currentConfig.scale - preset.value) < 0.04 {
-                item.state = .on
-            }
-            sizeMenu.addItem(item)
-        }
-        sizeMenu.addItem(.separator())
-        let hintItem = NSMenuItem(title: "提示：悬停宠物按 ⌘+滚轮 无级缩放", action: nil, keyEquivalent: "")
-        hintItem.isEnabled = false
-        sizeMenu.addItem(hintItem)
-        sizeParent.submenu = sizeMenu
-        menu.addItem(sizeParent)
+        // 4. Quick Glance Cards
+        menu.addItem(makeItem(
+            title: "查看额度",
+            symbol: "chart.bar",
+            action: #selector(handleShowQuota)
+        ))
 
-        // Pack / Character submenu (6 studio-grade multi-frame Shimeji characters)
+        menu.addItem(makeItem(
+            title: "电脑状态",
+            symbol: "laptopcomputer",
+            action: #selector(handleShowSystemMonitor)
+        ))
+
+        menu.addItem(.separator())
+
+        // 5. Organized Submenus (keeps top-level crisp and scannable)
+        menu.addItem(buildAppearanceSubmenu())
+        menu.addItem(buildInteractionSubmenu())
+        menu.addItem(buildPersonaVoiceSubmenu())
+
+        menu.addItem(.separator())
+
+        // 6. App Controls
+        menu.addItem(makeItem(
+            title: "设置中心…",
+            symbol: "gearshape",
+            action: #selector(handleOpenSettings),
+            keyEquivalent: ",",
+            modifiers: [.command]
+        ))
+
+        menu.addItem(makeItem(
+            title: isPetHidden ? "显示桌宠" : "暂时隐藏桌宠",
+            symbol: isPetHidden ? "eye" : "eye.slash",
+            action: #selector(handleTogglePetVisible)
+        ))
+
+        menu.addItem(.separator())
+
+        menu.addItem(makeItem(
+            title: "退出 AGY-Pet",
+            action: #selector(handleQuit),
+            keyEquivalent: "q",
+            modifiers: [.command]
+        ))
+    }
+
+    // MARK: - Submenu Builders
+
+    private func buildAppearanceSubmenu() -> NSMenuItem {
+        let parent = makeItem(title: "角色与外观", symbol: "person.crop.circle")
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+
+        addSectionHeader("切换角色", to: sub)
         let sortedPacks = packs.sorted { a, b in
             let rank: (PackInfo) -> Int = { p in
                 switch p.id {
@@ -198,121 +292,179 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             let ra = rank(a), rb = rank(b)
             return ra != rb ? ra < rb : a.id < b.id
         }
-        let packParent = NSMenuItem(title: "🎨 切换桌宠角色（大肥鱼 / 黑丝豆姐 / Claude / G姐…）", action: nil, keyEquivalent: "")
-        let packMenu = NSMenu()
         for pk in sortedPacks {
-            let icon = pk.emoji ?? "✨"
-            let item = NSMenuItem(title: "[\(pk.engineBadge)] \(icon) \(pk.name)", action: #selector(handleSelectPack(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = pk.id
-            if pk.id == currentConfig.packId {
-                item.state = .on
-            }
-            packMenu.addItem(item)
+            let suffix = (pk.engineBadge == "3D") ? "（3D）" : ""
+            sub.addItem(makeItem(
+                title: "\(pk.name)\(suffix)",
+                action: #selector(handleSelectPack(_:)),
+                state: pk.id == currentConfig.packId ? .on : .off,
+                representedObject: pk.id
+            ))
         }
-        packParent.submenu = packMenu
-        menu.addItem(packParent)
 
-        // Daily scene quick actions
-        let nextSceneItem = NSMenuItem(title: "🎬 换一个日常小剧场（干饭/逛街/看书…）", action: #selector(handleNextDailyScene), keyEquivalent: "")
-        nextSceneItem.target = self
-        menu.addItem(nextSceneItem)
+        sub.addItem(.separator())
 
-        let patrolItem = NSMenuItem(title: "🐾 桌面自由巡逻（走动 / 重力 / 贴边偷看）", action: #selector(handleTogglePatrol), keyEquivalent: "")
-        patrolItem.target = self
-        patrolItem.state = currentConfig.patrolEnabled ? .on : .off
-        menu.addItem(patrolItem)
+        // Scale nested submenu
+        let pct = Int((currentConfig.scale * 100).rounded())
+        let sizeParent = makeItem(title: "人物大小（\(pct)%）", symbol: "arrow.up.left.and.arrow.down.right")
+        let sizeMenu = NSMenu()
+        sizeMenu.autoenablesItems = false
+        for preset in ScalePreset.all {
+            sizeMenu.addItem(makeItem(
+                title: preset.label,
+                action: #selector(handleSelectScale(_:)),
+                state: abs(currentConfig.scale - preset.value) < 0.04 ? .on : .off,
+                representedObject: preset.value
+            ))
+        }
+        sizeMenu.addItem(.separator())
+        let hintItem = NSMenuItem(title: "悬停宠物按 ⌘+滚轮 可无级缩放", action: nil, keyEquivalent: "")
+        hintItem.isEnabled = false
+        sizeMenu.addItem(hintItem)
+        sizeParent.submenu = sizeMenu
+        sub.addItem(sizeParent)
 
-        let sceneBgItem = NSMenuItem(title: "✨ 桌面微光投影（极轻）", action: #selector(handleToggleSceneBackground), keyEquivalent: "")
-        sceneBgItem.target = self
-        sceneBgItem.state = currentConfig.sceneBackground ? .on : .off
-        menu.addItem(sceneBgItem)
+        sub.addItem(makeItem(
+            title: "桌面微光投影",
+            symbol: "sun.max",
+            action: #selector(handleToggleSceneBackground),
+            state: currentConfig.sceneBackground ? .on : .off
+        ))
 
-        menu.addItem(.separator())
+        sub.addItem(makeItem(
+            title: "防社死隐身",
+            symbol: "shield",
+            action: #selector(handleToggleAntiScreenshare),
+            state: currentConfig.antiScreenshare ? .on : .off,
+            toolTip: "共享屏幕或录屏时自动隐藏桌宠"
+        ))
 
-        // Persona submenu
-        let personaParent = NSMenuItem(title: "💖 切换性格脾气", action: nil, keyEquivalent: "")
+        parent.submenu = sub
+        return parent
+    }
+
+    private func buildInteractionSubmenu() -> NSMenuItem {
+        let parent = makeItem(title: "互动与动作", symbol: "sparkles")
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+
+        sub.addItem(makeItem(
+            title: isShowcaseActive ? "停止表情动作演示" : "演示全部表情与动作",
+            symbol: isShowcaseActive ? "stop.circle" : "theatermasks",
+            action: #selector(handleToggleShowcase)
+        ))
+
+        sub.addItem(makeItem(
+            title: "换一个日常小剧场",
+            symbol: "film",
+            action: #selector(handleNextDailyScene),
+            toolTip: "切换干饭、逛街、看书等桌面小剧场"
+        ))
+
+        sub.addItem(.separator())
+
+        sub.addItem(makeItem(
+            title: "桌面自由巡逻",
+            symbol: "pawprint",
+            action: #selector(handleTogglePatrol),
+            state: currentConfig.patrolEnabled ? .on : .off,
+            toolTip: "允许桌宠在桌面自由走动、重力下落与贴边偷看"
+        ))
+
+        parent.submenu = sub
+        return parent
+    }
+
+    private func buildPersonaVoiceSubmenu() -> NSMenuItem {
+        let parent = makeItem(title: "性格与语音", symbol: "waveform")
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+
+        // Persona nested submenu
+        let curPersonaName = personas.first(where: { $0.id == currentConfig.personaId })?.name ?? currentConfig.personaId
+        let personaParent = makeItem(title: "性格脾气（\(curPersonaName)）", symbol: "heart")
         let personaMenu = NSMenu()
+        personaMenu.autoenablesItems = false
         for p in personas {
-            let item = NSMenuItem(title: "\(p.emoji) \(p.name)", action: #selector(handleSelectPersona(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = p.id
-            if p.id == currentConfig.personaId {
-                item.state = .on
-            }
-            personaMenu.addItem(item)
+            personaMenu.addItem(makeItem(
+                title: p.name,
+                action: #selector(handleSelectPersona(_:)),
+                state: p.id == currentConfig.personaId ? .on : .off,
+                representedObject: p.id
+            ))
         }
         personaParent.submenu = personaMenu
-        menu.addItem(personaParent)
+        sub.addItem(personaParent)
 
-        // Voice submenu
-        let voiceParent = NSMenuItem(title: "🎵 切换萌系声线", action: nil, keyEquivalent: "")
+        // Voice nested submenu
+        let curVoiceName = voices.first(where: { $0.id == currentConfig.voiceId })?.name ?? currentConfig.voiceId
+        let voiceParent = makeItem(title: "萌系声线（\(curVoiceName)）", symbol: "music.note")
         let voiceMenu = NSMenu()
+        voiceMenu.autoenablesItems = false
         for v in voices {
-            let item = NSMenuItem(title: "\(v.emoji) \(v.name)", action: #selector(handleSelectVoice(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = v.id
-            if v.id == currentConfig.voiceId {
-                item.state = .on
-            }
-            voiceMenu.addItem(item)
+            voiceMenu.addItem(makeItem(
+                title: v.name,
+                action: #selector(handleSelectVoice(_:)),
+                state: v.id == currentConfig.voiceId ? .on : .off,
+                representedObject: v.id
+            ))
         }
         voiceParent.submenu = voiceMenu
-        menu.addItem(voiceParent)
+        sub.addItem(voiceParent)
 
-        // TTS mute & task completion reporting mode
-        let ttsItem = NSMenuItem(
-            title: currentConfig.ttsEnabled ? "🔊 语音朗读已开启" : "🔇 已静音（仅显示文字气泡）",
+        sub.addItem(.separator())
+
+        // TTS toggle
+        sub.addItem(makeItem(
+            title: "语音朗读",
+            symbol: currentConfig.ttsEnabled ? "speaker.wave.2" : "speaker.slash",
             action: #selector(handleToggleTTS),
-            keyEquivalent: ""
-        )
-        ttsItem.target = self
-        ttsItem.state = currentConfig.ttsEnabled ? .on : .off
-        menu.addItem(ttsItem)
+            state: currentConfig.ttsEnabled ? .on : .off
+        ))
 
+        // Local STT backend switcher
+        let curSTT = STTBackendMode(rawValue: currentConfig.sttBackend) ?? .qwen3ASR
+        let sttParent = makeItem(title: "语音识别（\(curSTT.shortLabel)）", symbol: "mic.badge.plus")
+        let sttMenu = NSMenu()
+        sttMenu.autoenablesItems = false
+        for mode in STTBackendMode.allCases {
+            sttMenu.addItem(makeItem(
+                title: mode.menuTitle,
+                action: #selector(handleSelectSTTBackend(_:)),
+                state: mode == curSTT ? .on : .off,
+                representedObject: mode.rawValue
+            ))
+        }
+        sttParent.submenu = sttMenu
+        sub.addItem(sttParent)
+
+        // Task completion report mode
         let curReportMode = TaskReportMode(rawValue: currentConfig.taskReportMode) ?? .dispatched
-        let reportParent = NSMenuItem(title: "📢 任务结束汇报（\(curReportMode.shortLabel)）", action: nil, keyEquivalent: "")
+        let reportParent = makeItem(title: "任务完成汇报（\(curReportMode.shortLabel)）", symbol: "bell")
         let reportMenu = NSMenu()
-        for mode in TaskReportMode.allCases {
-            let item = NSMenuItem(title: mode.menuTitle, action: #selector(handleSelectTaskReportMode(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            if mode == curReportMode {
-                item.state = .on
-            }
-            reportMenu.addItem(item)
+        reportMenu.autoenablesItems = false
+        let cleanReportTitles: [(TaskReportMode, String)] = [
+            (.dispatched, "仅语音派发任务（推荐）"),
+            (.all, "全部任务语音汇报"),
+            (.bubbleOnly, "仅文字气泡（静音）"),
+            (.off, "关闭任务汇报")
+        ]
+        for (mode, title) in cleanReportTitles {
+            reportMenu.addItem(makeItem(
+                title: title,
+                action: #selector(handleSelectTaskReportMode(_:)),
+                state: mode == curReportMode ? .on : .off,
+                representedObject: mode.rawValue
+            ))
         }
         reportParent.submenu = reportMenu
-        menu.addItem(reportParent)
+        sub.addItem(reportParent)
 
-        menu.addItem(.separator())
-
-        // Anti-screenshare toggle
-        let antiItem = NSMenuItem(title: "🛡️ 防社死隐身（共享屏幕不可见）", action: #selector(handleToggleAntiScreenshare), keyEquivalent: "")
-        antiItem.target = self
-        antiItem.state = currentConfig.antiScreenshare ? .on : .off
-        menu.addItem(antiItem)
-
-        // Settings window
-        let settingsItem = NSMenuItem(title: "⚙️ 设置中心...", action: #selector(handleOpenSettings), keyEquivalent: ",")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-
-        // Hide/Show Pet
-        let toggleVisItem = NSMenuItem(
-            title: isPetHidden ? "👀 显示桌宠" : "🫥 暂时隐藏桌宠",
-            action: #selector(handleTogglePetVisible),
-            keyEquivalent: ""
-        )
-        toggleVisItem.target = self
-        menu.addItem(toggleVisItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(title: "退出 AGY-Pet", action: #selector(handleQuit), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
+        parent.submenu = sub
+        return parent
     }
+
+    // MARK: - Actions
 
     @objc private func handleVoiceAuto() {
         onStartVoice?(.auto)
@@ -337,6 +489,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleSelectTaskReportMode(_ sender: NSMenuItem) {
         if let mode = sender.representedObject as? String {
             onSelectTaskReportMode?(mode)
+        }
+    }
+
+    @objc private func handleSelectSTTBackend(_ sender: NSMenuItem) {
+        if let backend = sender.representedObject as? String {
+            onSelectSTTBackend?(backend)
         }
     }
 

@@ -43,7 +43,8 @@
   },
   "animations": {
     "idle": [
-      "idle"
+      "idle",
+      "hair_sweep"
     ],
     "walk": [
       "pace_walk",
@@ -54,18 +55,23 @@
       "wing_hover"
     ],
     "working": [
-      "idle"
+      "working"
     ],
     "thinking": [
+      "thinking",
       "arms_crossed_deny"
     ],
     "speaking": [
+      "speaking",
       "queen_command"
     ],
     "happy": [
-      "wing_hover"
+      "wing_hover",
+      "royal_spin",
+      "noble_nod"
     ],
     "approval": [
+      "noble_nod",
       "queen_command"
     ],
     "jealous": [
@@ -77,15 +83,17 @@
       "stomp_angry"
     ],
     "sleeping": [
-      "idle"
+      "sleeping"
     ],
     "peek": [
-      "wing_hover"
+      "wing_hover",
+      "hair_sweep"
     ],
     "pet": [
-      "idle"
+      "pet"
     ],
     "poke": [
+      "poke",
       "arms_crossed_deny"
     ]
   },
@@ -179,6 +187,9 @@
     "wing_hover",
     "queen_command",
     "tail_lash_jealous",
+    "hair_sweep",
+    "noble_nod",
+    "royal_spin",
     "pace_walk"
   ],
   "motionCatalog": [
@@ -230,6 +241,69 @@
       "emoji": "💢",
       "category": "signature",
       "memeLine": "哼，又跑去问隔壁那只小猫和大小姐了？本女王的银尾可不答应！"
+    },
+    {
+      "id": "hair_sweep",
+      "name": "银发轻拂冷笑",
+      "emoji": "❄️",
+      "category": "signature",
+      "memeLine": "呵，这种小 Bug 也值得动用本女王的满血算力？"
+    },
+    {
+      "id": "noble_nod",
+      "name": "勉强点头恩准",
+      "emoji": "✨",
+      "category": "signature",
+      "memeLine": "嗯……勉强还算像样。本女王准你合并这条 PR 了。"
+    },
+    {
+      "id": "working",
+      "name": "俯瞰统筹审阅全局",
+      "emoji": "⚡",
+      "category": "core",
+      "memeLine": "本女王正在全盘统筹架构，区区并发难题不足挂齿。"
+    },
+    {
+      "id": "thinking",
+      "name": "抱臂龙尾轻拍冷静深思",
+      "emoji": "💭",
+      "category": "core",
+      "memeLine": "容本女王沉思三秒……推理链已锁定最优解。"
+    },
+    {
+      "id": "speaking",
+      "name": "女王从容抬手优雅号令",
+      "emoji": "💬",
+      "category": "core",
+      "memeLine": "咳……非常抱歉给您带来不便，且听本女王重新为您阐明方案。"
+    },
+    {
+      "id": "sleeping",
+      "name": "双翼轻拢闭目静谧休眠",
+      "emoji": "💤",
+      "category": "core",
+      "memeLine": "夜深了……白龙女王拢翼休眠，明日再战。"
+    },
+    {
+      "id": "pet",
+      "name": "微垂龙角拢翼害羞反差破防",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "住、住手！龙角很敏感的……哼，就只准你摸这一秒！"
+    },
+    {
+      "id": "poke",
+      "name": "振翼威慑警觉闪避",
+      "emoji": "⚡",
+      "category": "emote",
+      "memeLine": "大胆！竟敢戳白龙女王？小心龙威震慑！"
+    },
+    {
+      "id": "royal_spin",
+      "name": "展翼360度女王威严旋身",
+      "emoji": "🌟",
+      "category": "daily",
+      "memeLine": "银翼与龙尾共舞——此乃白龙女王最高规格的嘉许！"
     }
   ],
   "switchExitLines": [
@@ -244,11 +318,20 @@
   ],
   "videos": {
     "arms_crossed_deny": "videos/arms_crossed_deny.mp4",
+    "hair_sweep": "videos/hair_sweep.mp4",
     "idle": "videos/idle.mp4",
+    "noble_nod": "videos/noble_nod.mp4",
     "pace_walk": "videos/pace_walk.mp4",
+    "pet": "videos/pet.mp4",
+    "poke": "videos/poke.mp4",
     "queen_command": "videos/queen_command.mp4",
+    "royal_spin": "videos/royal_spin.mp4",
+    "sleeping": "videos/sleeping.mp4",
+    "speaking": "videos/speaking.mp4",
     "stomp_angry": "videos/stomp_angry.mp4",
     "tail_lash_jealous": "videos/tail_lash_jealous.mp4",
-    "wing_hover": "videos/wing_hover.mp4"
+    "thinking": "videos/thinking.mp4",
+    "wing_hover": "videos/wing_hover.mp4",
+    "working": "videos/working.mp4"
   }
 }

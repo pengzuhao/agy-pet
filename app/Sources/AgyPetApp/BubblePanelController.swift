@@ -20,9 +20,10 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
     }
 
     let panel: OverlayPanel
-    let webView: TransparentWKWebView
+    private(set) var webView: TransparentWKWebView?
 
     private var isWebLoaded = false
+    private var hasStartedLoad = false
     private var pendingJS: [String] = []
 
     private var petFrame: NSRect = .zero
@@ -74,21 +75,24 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
     override init() {
         let initialRect = NSRect(x: 0, y: 0, width: 310, height: 110)
         self.panel = OverlayPanel(contentRect: initialRect)
-        var messageHandlerRef: ((String, Any) -> Void)?
-        self.webView = TransparentWKWebView(frame: NSRect(origin: .zero, size: initialRect.size)) { name, body in
-            messageHandlerRef?(name, body)
-        }
         super.init()
 
-        messageHandlerRef = { [weak self] name, body in
+        panel.alphaValue = 0.0
+        panel.orderOut(nil) // Completely hidden by default; WKWebView lazy-creates on first show
+    }
+
+    private func ensureWebViewLoaded() {
+        guard !hasStartedLoad else { return }
+        hasStartedLoad = true
+
+        let wv = TransparentWKWebView(frame: NSRect(origin: .zero, size: panel.contentLayoutRect.size)) { [weak self] name, body in
             Task { @MainActor [weak self] in
                 self?.handleJSMessage(name: name, body: body)
             }
         }
-
-        webView.autoresizingMask = [.width, .height]
-        webView.navigationDelegate = self
-        webView.onHoverChanged = { [weak self] hovering in
+        wv.autoresizingMask = [.width, .height]
+        wv.navigationDelegate = self
+        wv.onHoverChanged = { [weak self] hovering in
             guard let self = self else { return }
             self.isHoveringBubble = hovering
             if hovering {
@@ -103,16 +107,11 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
                 self.scheduleBubbleDismissIfNeeded()
             }
         }
-        panel.contentView = webView
-        panel.alphaValue = 0.0
-        panel.orderOut(nil) // Completely hidden by default -> zero blocked IDE clicks
+        panel.contentView = wv
+        self.webView = wv
 
-        loadHTML()
-    }
-
-    private func loadHTML() {
         if let url = WebResources.url(forPage: "bubble.html") {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            wv.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
     }
 
@@ -610,6 +609,7 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
     }
 
     private func presentPanel() {
+        ensureWebViewLoaded()
         isVisible = true
         guard !isSuppressed else { return }
         reposition()
@@ -788,11 +788,11 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
     }
 
     private func evalJS(_ script: String) {
-        guard isWebLoaded else {
+        guard isWebLoaded, let wv = webView else {
             pendingJS.append(script)
             return
         }
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        wv.evaluateJavaScript(script, completionHandler: nil)
     }
 
     // MARK: - WKNavigationDelegate

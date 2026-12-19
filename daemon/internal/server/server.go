@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -126,6 +127,7 @@ func (s *Server) registerRoutes() {
 
 	// 4.3 Voice, Interaction, Approval, Quota
 	s.mux.HandleFunc("POST /api/voice/input", s.handleVoiceInput)
+	s.mux.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
 	s.mux.HandleFunc("POST /api/voice/warmup", s.handleVoiceWarmup)
 	s.mux.HandleFunc("POST /api/voice/barge-in", s.handleVoiceBargeIn)
 	s.mux.HandleFunc("POST /api/voice/audition", s.handleVoiceAudition)
@@ -1036,26 +1038,116 @@ func (s *Server) cancelVoiceTurn() {
 	}
 }
 
+type voiceWarmupRequest struct {
+	Target string `json:"target"` // stt | tts | both (default: stt when local STT is active)
+}
+
 func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.ConfigStore.Get()
+	var req voiceWarmupRequest
+	if r.Body != nil {
+		_ = decodeJSON(r.Body, &req)
+	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
 	if s.deps.Companion != nil {
 		go s.deps.Companion.Warmup()
 	}
-	if cfg.TTSEnabled && s.deps.TTS != nil {
-		go func() {
-			wCtx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-			defer cancel()
-			_ = s.deps.TTS.Warmup(wCtx)
-		}()
+	if s.deps.TTS != nil {
+		wantSTT := cfg.STTBackend != "" && cfg.STTBackend != model.STTBackendApple && (target == "" || target == "stt" || target == "both")
+		wantTTS := cfg.TTSEnabled && (target == "tts" || target == "both")
+		if wantSTT || wantTTS {
+			go func(doTTS, doSTT bool, sttBackend string) {
+				wCtx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+				defer cancel()
+				if doSTT {
+					_ = s.deps.TTS.WarmupSTT(wCtx, sttBackend)
+				} else if doTTS {
+					_ = s.deps.TTS.Warmup(wCtx)
+				}
+			}(wantTTS, wantSTT, cfg.STTBackend)
+		}
 	}
 	status := tts.StatusSleeping
 	if s.deps.TTS != nil {
 		status = s.deps.TTS.Status()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"ttsStatus": status,
+		"ok":         true,
+		"ttsStatus":  status,
+		"sttBackend": cfg.STTBackend,
 	})
+}
+
+type voiceTranscribeRequest struct {
+	AudioBase64 string   `json:"audioBase64"`
+	Backend     string   `json:"backend"`
+	Language    string   `json:"language"`
+	Hotwords    []string `json:"hotwords"`
+}
+
+func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
+	if s.deps.TTS == nil {
+		writeError(w, http.StatusServiceUnavailable, "voice engine unavailable")
+		return
+	}
+	cfg := s.deps.ConfigStore.Get()
+	backend := cfg.STTBackend
+	language := "auto"
+	hotwords := cfg.STTHotwords
+	var audioBytes []byte
+
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "application/json") {
+		var req voiceTranscribeRequest
+		if err := decodeJSON(r.Body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.AudioBase64))
+		if err != nil || len(decoded) == 0 {
+			writeError(w, http.StatusBadRequest, "valid audioBase64 is required")
+			return
+		}
+		audioBytes = decoded
+		if strings.TrimSpace(req.Backend) != "" {
+			backend = strings.TrimSpace(req.Backend)
+		}
+		if strings.TrimSpace(req.Language) != "" {
+			language = strings.TrimSpace(req.Language)
+		}
+		if len(req.Hotwords) > 0 {
+			hotwords = req.Hotwords
+		}
+	} else {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || len(raw) == 0 {
+			writeError(w, http.StatusBadRequest, "non-empty audio body is required")
+			return
+		}
+		audioBytes = raw
+		if q := strings.TrimSpace(r.URL.Query().Get("backend")); q != "" {
+			backend = q
+		}
+		if q := strings.TrimSpace(r.URL.Query().Get("language")); q != "" {
+			language = q
+		}
+	}
+
+	if backend == model.STTBackendApple {
+		writeError(w, http.StatusBadRequest, "local STT disabled (sttBackend=apple)")
+		return
+	}
+
+	tCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	res, err := s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, hotwords)
+	if err != nil {
+		log.Printf("voice transcribe failed (backend=%s): %v", backend, err)
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleVoiceBargeIn(w http.ResponseWriter, r *http.Request) {
@@ -1246,13 +1338,6 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 				}
 			}()
 		} else {
-			if cfg.TTSEnabled && s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusSleeping {
-				go func() {
-					wCtx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
-					defer cancel()
-					_ = s.deps.TTS.Warmup(wCtx)
-				}()
-			}
 			s.emitCueForVoice(res.Cue, cfg.VoiceID, "", em, interrupt)
 		}
 	}

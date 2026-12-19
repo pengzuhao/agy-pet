@@ -65,10 +65,13 @@
       "speaking"
     ],
     "happy": [
-      "curtsy_bow"
+      "curtsy_bow",
+      "waltz_spin",
+      "ojou_laugh"
     ],
     "approval": [
-      "curtsy_bow"
+      "curtsy_bow",
+      "ojou_laugh"
     ],
     "jealous": [
       "stomp_angry",
@@ -82,12 +85,15 @@
       "sleeping"
     ],
     "peek": [
+      "ojou_laugh",
       "hair_tuck"
     ],
     "pet": [
+      "pet",
       "tsun_turn"
     ],
     "poke": [
+      "poke",
       "ban_threat"
     ]
   },
@@ -182,7 +188,9 @@
     "curtsy_bow",
     "tsun_turn",
     "quota_sigh",
-    "hair_tuck"
+    "hair_tuck",
+    "ojou_laugh",
+    "waltz_spin"
   ],
   "motionCatalog": [
     {
@@ -268,6 +276,34 @@
       "emoji": "💤",
       "category": "core",
       "memeLine": "午后红茶时间到了……本小姐先抱书闭目小憩片刻~"
+    },
+    {
+      "id": "pet",
+      "name": "脸红傲娇轻护向日葵发饰",
+      "emoji": "🌸",
+      "category": "emote",
+      "memeLine": "唔…别弄乱本小姐的向日葵发饰啦！真是拿你没办法……"
+    },
+    {
+      "id": "poke",
+      "name": "被戳惊愕护书后退一步",
+      "emoji": "⚡",
+      "category": "emote",
+      "memeLine": "呀！无礼之徒竟敢戳本小姐？！当心吃我一记红线警告！"
+    },
+    {
+      "id": "ojou_laugh",
+      "name": "哦呵呵呵单手掩嘴娇笑",
+      "emoji": "👑",
+      "category": "daily",
+      "memeLine": "哦呵呵呵呵~ 兜了一圈果然还是离不开本小姐的优雅代码品味吧？"
+    },
+    {
+      "id": "waltz_spin",
+      "name": "宫廷华尔兹提裙360度慢旋",
+      "emoji": "🌟",
+      "category": "daily",
+      "memeLine": "既然大功告成，就让本小姐为你献上一曲宫廷华尔兹旋转吧~"
     }
   ],
   "switchExitLines": [
@@ -285,13 +321,17 @@
     "curtsy_bow": "videos/curtsy_bow.mp4",
     "hair_tuck": "videos/hair_tuck.mp4",
     "idle": "videos/idle.mp4",
+    "ojou_laugh": "videos/ojou_laugh.mp4",
     "pace_walk": "videos/pace_walk.mp4",
+    "pet": "videos/pet.mp4",
+    "poke": "videos/poke.mp4",
     "quota_sigh": "videos/quota_sigh.mp4",
     "read_page": "videos/read_page.mp4",
     "sleeping": "videos/sleeping.mp4",
     "speaking": "videos/speaking.mp4",
     "stomp_angry": "videos/stomp_angry.mp4",
     "tsun_turn": "videos/tsun_turn.mp4",
+    "waltz_spin": "videos/waltz_spin.mp4",
     "working": "videos/working.mp4"
   }
 }

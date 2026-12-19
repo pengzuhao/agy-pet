@@ -390,6 +390,25 @@ final class DaemonClient: @unchecked Sendable {
         _ = await postJSON(path: "api/voice/warmup", body: [:], timeout: 4)
     }
 
+    func transcribeAudio(
+        wavData: Data,
+        backend: String,
+        hotwords: [String],
+        language: String = "auto",
+        timeout: TimeInterval = 6.0
+    ) async -> VoiceTranscribeResponse? {
+        let body: [String: Any] = [
+            "audioBase64": wavData.base64EncodedString(),
+            "backend": backend,
+            "language": language,
+            "hotwords": hotwords
+        ]
+        guard let data = await postJSON(path: "api/voice/transcribe", body: body, timeout: timeout) else {
+            return nil
+        }
+        return try? JSONBridge.decoder.decode(VoiceTranscribeResponse.self, from: data)
+    }
+
     func auditionVoice(voiceId: String, emotion: String, text: String) async -> Bool {
         let body: [String: Any] = [
             "voiceId": voiceId,

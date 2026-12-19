@@ -3,6 +3,7 @@ package tts
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,6 +37,17 @@ type SynthesizeRequest struct {
 	Speed   float64 `json:"speed"`
 }
 
+// TranscribeResponse matches voice-engine POST /stt/transcribe output.
+type TranscribeResponse struct {
+	OK          bool    `json:"ok"`
+	Text        string  `json:"text"`
+	Backend     string  `json:"backend"`
+	DurationSec float64 `json:"durationSec"`
+	LatencyMs   int     `json:"latencyMs"`
+	Language    string  `json:"language,omitempty"`
+	Emotion     string  `json:"emotion,omitempty"`
+}
+
 // Options configures the on-demand TTS manager.
 type Options struct {
 	BaseURL         string // default http://127.0.0.1:17389
@@ -61,6 +73,7 @@ type Manager struct {
 	status       string
 	cmd          *exec.Cmd
 	lastUsed     time.Time
+	inFlight     int
 	idleTimer    *time.Timer
 	closed       bool
 }
@@ -108,11 +121,94 @@ func (m *Manager) Warmup(ctx context.Context) error {
 	return m.ensureRunning(ctx)
 }
 
+// WarmupSTT ensures voice-engine is running and lazily loads the requested local STT model.
+func (m *Manager) WarmupSTT(ctx context.Context, backend string) error {
+	if strings.EqualFold(strings.TrimSpace(backend), model.STTBackendApple) {
+		return nil
+	}
+	m.beginUse()
+	defer m.endUse()
+	if err := m.ensureRunning(ctx); err != nil {
+		return err
+	}
+	payload, _ := json.Marshal(map[string]string{"backend": backend})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/stt/warmup", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		m.markSleepingIfUnhealthy()
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: stt warmup status %d", ErrUnavailable, resp.StatusCode)
+	}
+	return nil
+}
+
+// Transcribe sends WAV audio bytes to local voice-engine POST /stt/transcribe for high-accuracy ASR.
+func (m *Manager) Transcribe(
+	ctx context.Context,
+	wavBytes []byte,
+	backend string,
+	language string,
+	hotwords []string,
+) (TranscribeResponse, error) {
+	if len(wavBytes) == 0 {
+		return TranscribeResponse{}, errors.New("empty audio")
+	}
+	m.beginUse()
+	defer m.endUse()
+	if err := m.ensureRunning(ctx); err != nil {
+		return TranscribeResponse{}, err
+	}
+	reqBody := map[string]any{
+		"audioBase64": base64.StdEncoding.EncodeToString(wavBytes),
+		"backend":     backend,
+		"language":    language,
+		"hotwords":    hotwords,
+	}
+	raw, err := json.Marshal(reqBody)
+	if err != nil {
+		return TranscribeResponse{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/stt/transcribe", bytes.NewReader(raw))
+	if err != nil {
+		return TranscribeResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		m.markSleepingIfUnhealthy()
+		return TranscribeResponse{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return TranscribeResponse{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return TranscribeResponse{}, fmt.Errorf("%w: stt status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+	var out TranscribeResponse
+	if err := json.Unmarshal(respBytes, &out); err != nil {
+		return TranscribeResponse{}, err
+	}
+	return out, nil
+}
+
 // Synthesize ensures voice-engine is running (spawning on demand if available) and synthesizes WAV bytes.
 func (m *Manager) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte, error) {
 	if req.Speed <= 0 {
 		req.Speed = 1.0
 	}
+	m.beginUse()
+	defer m.endUse()
 	if err := m.ensureRunning(ctx); err != nil {
 		return nil, err
 	}
@@ -144,7 +240,6 @@ func (m *Manager) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 	if len(wav) == 0 {
 		return nil, fmt.Errorf("%w: empty wav response", ErrUnavailable)
 	}
-	m.touchIdleTimer()
 	return wav, nil
 }
 
@@ -281,7 +376,23 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 			return fmt.Errorf("%w: server.py not found at %s", ErrUnavailable, serverPy)
 		}
 
-		args := []string{serverPy}
+		idleSec := 180
+		if m.cfgStore != nil {
+			idleSec = m.cfgStore.Get().TTSIdleUnloadSec
+		}
+		if idleSec < 15 {
+			idleSec = 180
+		}
+		sttIdleSec := 60
+		if idleSec < sttIdleSec {
+			sttIdleSec = idleSec
+		}
+		args := []string{
+			serverPy,
+			"--lazy",
+			"--tts-idle-unload-sec", fmt.Sprintf("%d", idleSec),
+			"--stt-idle-unload-sec", fmt.Sprintf("%d", sttIdleSec),
+		}
 		if u, err := url.Parse(m.baseURL); err == nil {
 			if p := u.Port(); p != "" {
 				args = append(args, "--port", p)
@@ -358,6 +469,28 @@ func (m *Manager) markSleepingIfUnhealthy() {
 	}
 }
 
+func (m *Manager) beginUse() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.inFlight++
+	if m.idleTimer != nil {
+		m.idleTimer.Stop()
+		m.idleTimer = nil
+	}
+}
+
+func (m *Manager) endUse() {
+	m.mu.Lock()
+	if m.inFlight > 0 {
+		m.inFlight--
+	}
+	stillBusy := m.inFlight > 0
+	m.mu.Unlock()
+	if !stillBusy {
+		m.touchIdleTimer()
+	}
+}
+
 func (m *Manager) touchIdleTimer() {
 	idleSec := 180
 	if m.cfgStore != nil {
@@ -370,7 +503,7 @@ func (m *Manager) touchIdleTimer() {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	if m.closed || m.inFlight > 0 || m.status != StatusReady {
 		return
 	}
 	m.lastUsed = time.Now()
@@ -378,6 +511,12 @@ func (m *Manager) touchIdleTimer() {
 		m.idleTimer.Stop()
 	}
 	m.idleTimer = time.AfterFunc(d, func() {
+		m.mu.Lock()
+		busy := m.inFlight > 0
+		m.mu.Unlock()
+		if busy {
+			return
+		}
 		m.Shutdown(context.Background())
 	})
 }

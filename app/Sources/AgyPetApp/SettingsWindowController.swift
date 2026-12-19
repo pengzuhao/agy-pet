@@ -318,4 +318,18 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         isWebLoaded = true
         pushBootstrapState()
     }
+
+    func windowWillClose(_ notification: Notification) {
+        // Release WKWebView/WebContent process when Settings closes to avoid idle memory bloat.
+        if let wv = webView {
+            wv.stopLoading()
+            wv.navigationDelegate = nil
+            wv.removeFromSuperview()
+        }
+        window?.contentView = nil
+        window?.delegate = nil
+        webView = nil
+        window = nil
+        isWebLoaded = false
+    }
 }
