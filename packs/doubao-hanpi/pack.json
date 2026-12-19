@@ -181,6 +181,7 @@
   },
   "modelUrl": "model/avatar.glb",
   "dailyIdlePool": [
+    "drool_scuff",
     "geyou_lounge",
     "drool_wipe",
     "brain_freeze",
@@ -305,9 +306,10 @@
     },
     {
       "id": "drool_scuff",
-      "name": "drool_scuff",
-      "emoji": "🎬",
-      "category": "signature"
+      "name": "鞋底蹭地板口水",
+      "emoji": "💦",
+      "category": "signature",
+      "memeLine": "吸溜——哎呀哈喇子流衣服和地板上啦！嘿嘿趁老大没看见用鞋底蹭蹭~"
     }
   ],
   "switchExitLines": [

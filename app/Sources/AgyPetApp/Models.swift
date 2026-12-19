@@ -300,9 +300,9 @@ struct VoicePreset: Codable, Identifiable {
         VoicePreset(
             id: "hanpi_doubao",
             name: "憨批豆包音",
-            description: "音调低沉圆润带厚实闷鼻音，去除尖锐感，类似蜡笔小新风格的憨憨呆萌搞怪声线",
+            description: "肉乎乎带闷鼻音的憨憨搞怪卡通少女女声，傻乎乎慢半拍超可爱",
             archetype: "moe",
-            tags: ["低沉呆萌", "蜡笔小新味", "憨批豆包"],
+            tags: ["憨憨女声", "闷鼻呆萌", "憨批豆包"],
             defaultSample: "嘿嘿嘿~ 老大老大，俺刚才想跟你说啥来着……吸溜，全忘光光啦哦嚯嚯~",
             emoji: "🤤"
         )

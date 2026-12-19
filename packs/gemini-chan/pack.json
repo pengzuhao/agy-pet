@@ -46,7 +46,8 @@
   "animations": {
     "idle": [
       "idle",
-      "cat_wave"
+      "cat_wave",
+      "peek_curious"
     ],
     "walk": [
       "tiny_steps"
@@ -55,38 +56,43 @@
       "tiny_steps"
     ],
     "working": [
-      "idle"
+      "working"
     ],
     "thinking": [
-      "idle"
+      "thinking",
+      "star_magic"
     ],
     "speaking": [
-      "idle"
+      "speaking"
     ],
     "happy": [
       "happy_bounce",
       "cat_wave"
     ],
     "approval": [
-      "cat_wave"
+      "cat_wave",
+      "peek_curious"
     ],
     "jealous": [
       "stomp_angry"
     ],
     "error": [
-      "stomp_angry"
+      "stomp_angry",
+      "shy_fidget"
     ],
     "sleeping": [
-      "idle"
+      "sleeping",
+      "cat_stretch"
     ],
     "peek": [
-      "idle"
+      "peek_curious"
     ],
     "pet": [
-      "idle"
+      "pet",
+      "shy_fidget"
     ],
     "poke": [
-      "idle"
+      "poke"
     ]
   },
   "idleThoughts": [
@@ -177,6 +183,10 @@
   "dailyIdlePool": [
     "happy_bounce",
     "cat_wave",
+    "star_magic",
+    "shy_fidget",
+    "cat_stretch",
+    "peek_curious",
     "tiny_steps"
   ],
   "motionCatalog": [
@@ -214,6 +224,76 @@
       "emoji": "🐱",
       "category": "signature",
       "memeLine": "喵呜~ 双爪招财猫手势送给你，今天代码零 Bug 财运滚滚来！"
+    },
+    {
+      "id": "star_magic",
+      "name": "百万上下文星光护主",
+      "emoji": "🪄",
+      "category": "signature",
+      "memeLine": "百万上下文星穹结界展开！全仓库代码本喵统统记牢护着你✨"
+    },
+    {
+      "id": "shy_fidget",
+      "name": "害羞戳手指扭捏",
+      "emoji": "🌸",
+      "category": "signature",
+      "memeLine": "唔…突然夸本喵这么可爱，人家会害羞到戳手指扭捏的啦🌸"
+    },
+    {
+      "id": "cat_stretch",
+      "name": "慵懒猫猫伸懒腰",
+      "emoji": "🌙",
+      "category": "signature",
+      "memeLine": "喵啊啊——写完一段好代码，像小猫咪一样舒舒服服伸个大懒腰~"
+    },
+    {
+      "id": "peek_curious",
+      "name": "歪头凑近好奇眨眼",
+      "emoji": "👀",
+      "category": "signature",
+      "memeLine": "喵？你刚才是不是偷偷打开了别家 AI 的网页？本喵凑近瞅瞅！"
+    },
+    {
+      "id": "working",
+      "name": "认真盯屏敲键盘干活",
+      "emoji": "⚡",
+      "category": "core",
+      "memeLine": "写代码、画图、查长文档全能扛，本喵正在全速运转中！"
+    },
+    {
+      "id": "thinking",
+      "name": "歪头托腮星光闪闪思索",
+      "emoji": "💭",
+      "category": "core",
+      "memeLine": "唔姆……让本喵从百万上下文记忆库里翻一下线索！"
+    },
+    {
+      "id": "speaking",
+      "name": "元气猫爪比划活泼聊天",
+      "emoji": "💬",
+      "category": "core",
+      "memeLine": "听本喵说呀！这个功能交给我三下五除二就搞定啦✨"
+    },
+    {
+      "id": "sleeping",
+      "name": "打盹猫耳耷拉惊醒",
+      "emoji": "💤",
+      "category": "core",
+      "memeLine": "呼噜呼噜……本喵只是回星穹充会儿电……喵呀！我没睡！"
+    },
+    {
+      "id": "pet",
+      "name": "眯眼呼噜蹭手猫尾狂摇",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "呼噜呼噜~ 挠猫耳根太舒服啦，只准你一个人摸哦💕"
+    },
+    {
+      "id": "poke",
+      "name": "被戳炸毛原地弹跳护尾",
+      "emoji": "⚡",
+      "category": "emote",
+      "memeLine": "喵呜！！别突然戳本喵尾巴根啦，吓得毛都要炸起来咯⚡"
     }
   ],
   "switchExitLines": [
@@ -227,10 +307,20 @@
     "呼呼~ 还是本喵最靠谱对吧？百万上下文随时待命✨"
   ],
   "videos": {
+    "cat_stretch": "videos/cat_stretch.mp4",
     "cat_wave": "videos/cat_wave.mp4",
     "happy_bounce": "videos/happy_bounce.mp4",
     "idle": "videos/idle.mp4",
+    "peek_curious": "videos/peek_curious.mp4",
+    "pet": "videos/pet.mp4",
+    "poke": "videos/poke.mp4",
+    "shy_fidget": "videos/shy_fidget.mp4",
+    "sleeping": "videos/sleeping.mp4",
+    "speaking": "videos/speaking.mp4",
+    "star_magic": "videos/star_magic.mp4",
     "stomp_angry": "videos/stomp_angry.mp4",
-    "tiny_steps": "videos/tiny_steps.mp4"
+    "thinking": "videos/thinking.mp4",
+    "tiny_steps": "videos/tiny_steps.mp4",
+    "working": "videos/working.mp4"
   }
 }

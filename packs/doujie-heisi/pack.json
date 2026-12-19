@@ -44,7 +44,8 @@
   "animations": {
     "idle": [
       "idle",
-      "arms_crossed"
+      "arms_crossed",
+      "scarf_adjust"
     ],
     "walk": [
       "pace_walk"
@@ -53,20 +54,23 @@
       "pace_walk"
     ],
     "working": [
-      "idle"
+      "working"
     ],
     "thinking": [
+      "thinking",
       "arms_crossed"
     ],
     "speaking": [
-      "idle"
+      "speaking"
     ],
     "happy": [
       "blow_kiss",
+      "runway_turn",
       "hair_flip"
     ],
     "approval": [
-      "blow_kiss"
+      "blow_kiss",
+      "lean_tease"
     ],
     "jealous": [
       "stomp_angry",
@@ -76,16 +80,18 @@
       "kneel_apologize"
     ],
     "sleeping": [
-      "idle"
+      "sleeping"
     ],
     "peek": [
-      "idle"
+      "lean_tease"
     ],
     "pet": [
+      "pet",
       "hair_flip"
     ],
     "poke": [
-      "idle"
+      "poke",
+      "scarf_adjust"
     ]
   },
   "idleThoughts": [
@@ -177,7 +183,10 @@
     "arms_crossed",
     "hair_flip",
     "blow_kiss",
+    "scarf_adjust",
+    "lean_tease",
     "kneel_apologize",
+    "runway_turn",
     "pace_walk"
   ],
   "motionCatalog": [
@@ -229,6 +238,69 @@
       "emoji": "🙇‍♀️",
       "category": "signature",
       "memeLine": "哎呀姐姐错了姐姐错了！滑跪秒认错，这波绝对听你的~"
+    },
+    {
+      "id": "lean_tease",
+      "name": "俯身凑近调侃",
+      "emoji": "👁️",
+      "category": "signature",
+      "memeLine": "让我凑近看看……哟，今天居然没写 Bug？值得表扬哦~"
+    },
+    {
+      "id": "scarf_adjust",
+      "name": "整理酒红围巾",
+      "emoji": "🧣",
+      "category": "signature",
+      "memeLine": "稍微整理一下酒红围巾~ 陪你干活也要保持优雅仪态呀。"
+    },
+    {
+      "id": "working",
+      "name": "托腮从容盯屏陪加班",
+      "emoji": "☕",
+      "category": "core",
+      "memeLine": "慢慢来，姐姐在旁边静静盯着日志陪你一起改需求~"
+    },
+    {
+      "id": "thinking",
+      "name": "指尖轻点下巴凝眸思索",
+      "emoji": "💭",
+      "category": "core",
+      "memeLine": "嗯……这个方案确实有点意思，让姐姐替你盘一盘逻辑~"
+    },
+    {
+      "id": "speaking",
+      "name": "温柔倾听优雅手势交谈",
+      "emoji": "💬",
+      "category": "core",
+      "memeLine": "你好呀~ 听你这么说，姐姐心里一下子就软软的呢，包在我身上~"
+    },
+    {
+      "id": "sleeping",
+      "name": "慵懒轻倚闭目小憩",
+      "emoji": "🌙",
+      "category": "core",
+      "memeLine": "熬夜太晚啦……姐姐先闭目养神一会儿，有事随时轻声叫我~"
+    },
+    {
+      "id": "pet",
+      "name": "含笑受宠轻偏头贴近",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "哎呀，居然敢摸姐姐的头？看你这么乖，就让你多摸两下吧~"
+    },
+    {
+      "id": "poke",
+      "name": "轻嗔优雅侧身闪躲",
+      "emoji": "💋",
+      "category": "emote",
+      "memeLine": "哎呀别乱戳姐姐啦~ 真是个调皮的坏家伙。"
+    },
+    {
+      "id": "runway_turn",
+      "name": "模特360度优雅回眸慢转",
+      "emoji": "🌟",
+      "category": "daily",
+      "memeLine": "给辛苦的你展示一个高定模特回眸转身，打起精神哦~"
     }
   ],
   "switchExitLines": [
@@ -247,7 +319,16 @@
     "hair_flip": "videos/hair_flip.mp4",
     "idle": "videos/idle.mp4",
     "kneel_apologize": "videos/kneel_apologize.mp4",
+    "lean_tease": "videos/lean_tease.mp4",
     "pace_walk": "videos/pace_walk.mp4",
-    "stomp_angry": "videos/stomp_angry.mp4"
+    "pet": "videos/pet.mp4",
+    "poke": "videos/poke.mp4",
+    "runway_turn": "videos/runway_turn.mp4",
+    "scarf_adjust": "videos/scarf_adjust.mp4",
+    "sleeping": "videos/sleeping.mp4",
+    "speaking": "videos/speaking.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4",
+    "thinking": "videos/thinking.mp4",
+    "working": "videos/working.mp4"
   }
 }

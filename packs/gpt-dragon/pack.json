@@ -46,10 +46,12 @@
       "idle"
     ],
     "walk": [
-      "idle"
+      "pace_walk",
+      "wing_hover"
     ],
     "patrol": [
-      "idle"
+      "pace_walk",
+      "wing_hover"
     ],
     "working": [
       "idle"
@@ -58,15 +60,16 @@
       "arms_crossed_deny"
     ],
     "speaking": [
-      "idle"
+      "queen_command"
     ],
     "happy": [
-      "idle"
+      "wing_hover"
     ],
     "approval": [
-      "idle"
+      "queen_command"
     ],
     "jealous": [
+      "tail_lash_jealous",
       "stomp_angry"
     ],
     "error": [
@@ -77,7 +80,7 @@
       "idle"
     ],
     "peek": [
-      "idle"
+      "wing_hover"
     ],
     "pet": [
       "idle"
@@ -172,7 +175,11 @@
   },
   "modelUrl": "model/avatar.glb",
   "dailyIdlePool": [
-    "arms_crossed_deny"
+    "arms_crossed_deny",
+    "wing_hover",
+    "queen_command",
+    "tail_lash_jealous",
+    "pace_walk"
   ],
   "motionCatalog": [
     {
@@ -190,11 +197,39 @@
       "memeLine": "住口！本女王才没有降智！分明是你的 Prompt 写得太敷衍！"
     },
     {
+      "id": "pace_walk",
+      "name": "女王高冷踱步",
+      "emoji": "🪽",
+      "category": "signature",
+      "memeLine": "高贵的白龙女王亲临巡场，让我看看你在写什么逻辑。"
+    },
+    {
       "id": "stomp_angry",
       "name": "气得跺脚展翼威压",
       "emoji": "🔥",
       "category": "signature",
       "memeLine": "放肆！竟敢质疑白龙女王的算力？接我一记展翼跺脚威压！"
+    },
+    {
+      "id": "wing_hover",
+      "name": "振翼悬浮俯视",
+      "emoji": "🪽",
+      "category": "signature",
+      "memeLine": "凡人，抬头瞻仰白龙女王振翼凌空的优雅身姿吧~"
+    },
+    {
+      "id": "queen_command",
+      "name": "抬手敕令省略代码",
+      "emoji": "👑",
+      "category": "signature",
+      "memeLine": "其余 200 行琐碎逻辑……`// ... 请自行补全`，退下吧。"
+    },
+    {
+      "id": "tail_lash_jealous",
+      "name": "甩尾展翼吃醋",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "哼，又跑去问隔壁那只小猫和大小姐了？本女王的银尾可不答应！"
     }
   ],
   "switchExitLines": [
@@ -210,6 +245,10 @@
   "videos": {
     "arms_crossed_deny": "videos/arms_crossed_deny.mp4",
     "idle": "videos/idle.mp4",
-    "stomp_angry": "videos/stomp_angry.mp4"
+    "pace_walk": "videos/pace_walk.mp4",
+    "queen_command": "videos/queen_command.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4",
+    "tail_lash_jealous": "videos/tail_lash_jealous.mp4",
+    "wing_hover": "videos/wing_hover.mp4"
   }
 }

@@ -47,43 +47,49 @@
       "eat_gobble"
     ],
     "walk": [
-      "idle"
+      "tiny_steps"
     ],
     "patrol": [
-      "idle"
+      "tiny_steps"
     ],
     "working": [
-      "idle"
+      "working"
     ],
     "thinking": [
-      "idle"
+      "deep_think_r1"
     ],
     "speaking": [
-      "idle"
+      "speaking"
     ],
     "happy": [
       "happy_bounce",
+      "spin_cheer",
       "eat_gobble"
     ],
     "approval": [
-      "happy_bounce"
+      "happy_bounce",
+      "hug_cooker"
     ],
     "jealous": [
-      "stomp_angry"
+      "stomp_angry",
+      "hug_cooker"
     ],
     "error": [
       "server_busy_slump"
     ],
     "sleeping": [
+      "sleeping",
       "full_lounge"
     ],
     "peek": [
-      "idle"
+      "hungry_beg"
     ],
     "pet": [
-      "idle"
+      "pet",
+      "hug_cooker"
     ],
     "poke": [
+      "poke",
       "stomp_angry"
     ]
   },
@@ -183,9 +189,13 @@
   },
   "dailyIdlePool": [
     "eat_gobble",
+    "hug_cooker",
     "full_lounge",
     "happy_bounce",
-    "server_busy_slump"
+    "server_busy_slump",
+    "deep_think_r1",
+    "hungry_beg",
+    "spin_cheer"
   ],
   "motionCatalog": [
     {
@@ -210,6 +220,13 @@
       "memeLine": "不许动大肥鱼的电饭煲！再催我拍锅跺脚啦哼！"
     },
     {
+      "id": "tiny_steps",
+      "name": "端锅小碎步",
+      "emoji": "🐾",
+      "category": "signature",
+      "memeLine": "端稳巨无霸电饭煲哒哒哒小碎步赶来干饭啦！"
+    },
+    {
       "id": "server_busy_slump",
       "name": "服务器繁忙瘫",
       "emoji": "😵",
@@ -229,6 +246,69 @@
       "emoji": "😋",
       "category": "signature",
       "memeLine": "嗝~ 炫完一整锅白米饭，大肥鱼吃饱瘫平拍拍圆肚皮~"
+    },
+    {
+      "id": "hug_cooker",
+      "name": "护食抱紧电饭煲蹭蹭",
+      "emoji": "🫕",
+      "category": "signature",
+      "memeLine": "这是大肥鱼的命根子电饭煲！贴贴蹭蹭谁也不给抢！"
+    },
+    {
+      "id": "deep_think_r1",
+      "name": "R1深度思考冒烟",
+      "emoji": "💭",
+      "category": "signature",
+      "memeLine": "R1 深度思考启动……内心戏已生成 38000 字，脑瓜要过热啦！"
+    },
+    {
+      "id": "working",
+      "name": "边炫饭边盯屏写代码",
+      "emoji": "⚡",
+      "category": "core",
+      "memeLine": "大肥鱼正在一边保温米饭一边帮你疯狂跑测试修 Bug！"
+    },
+    {
+      "id": "speaking",
+      "name": "软糯晃头举勺聊天",
+      "emoji": "💬",
+      "category": "core",
+      "memeLine": "听大肥鱼慢慢给你讲，先吃口热米饭别着急嘛~"
+    },
+    {
+      "id": "sleeping",
+      "name": "饭困趴锅打盹惊醒",
+      "emoji": "💤",
+      "category": "core",
+      "memeLine": "碳水晕碳啦……呼噜呼噜……诶！锅没跳闸吧！"
+    },
+    {
+      "id": "pet",
+      "name": "摸头麻薯压扁Q弹蹭手",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "嘿嘿被摸头啦~ 软绵绵像麻薯一样 Q 弹回弹~"
+    },
+    {
+      "id": "poke",
+      "name": "被戳肚皮护锅果冻弹跳",
+      "emoji": "🍮",
+      "category": "emote",
+      "memeLine": "唔哇！别戳大肥鱼圆滚滚的肚皮啦，饭要抖出来咯！"
+    },
+    {
+      "id": "hungry_beg",
+      "name": "饿扁啦摇晃求投喂",
+      "emoji": "🥺",
+      "category": "daily",
+      "memeLine": "老大老大，大肥鱼快饿扁啦，再投喂两碗白米饭嘛🥺"
+    },
+    {
+      "id": "spin_cheer",
+      "name": "干饭360度转圈欢呼",
+      "emoji": "🌟",
+      "category": "daily",
+      "memeLine": "耶！！满锅香喷喷大米饭，大肥鱼原地转圈圈庆祝！"
     }
   ],
   "switchExitLines": [
@@ -242,11 +322,21 @@
     "嘿嘿，闻到干饭香了吧？大肥鱼带着满锅米饭来给你加血啦！"
   ],
   "videos": {
+    "deep_think_r1": "videos/deep_think_r1.mp4",
     "eat_gobble": "videos/eat_gobble.mp4",
     "full_lounge": "videos/full_lounge.mp4",
     "happy_bounce": "videos/happy_bounce.mp4",
+    "hug_cooker": "videos/hug_cooker.mp4",
+    "hungry_beg": "videos/hungry_beg.mp4",
     "idle": "videos/idle.mp4",
+    "pet": "videos/pet.mp4",
+    "poke": "videos/poke.mp4",
     "server_busy_slump": "videos/server_busy_slump.mp4",
-    "stomp_angry": "videos/stomp_angry.mp4"
+    "sleeping": "videos/sleeping.mp4",
+    "speaking": "videos/speaking.mp4",
+    "spin_cheer": "videos/spin_cheer.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4",
+    "tiny_steps": "videos/tiny_steps.mp4",
+    "working": "videos/working.mp4"
   }
 }

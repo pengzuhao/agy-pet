@@ -223,7 +223,9 @@
   }
 
   .card.quota-card {
-    width: calc(312px * var(--b-scale));
+    min-width: calc(416px * var(--b-scale));
+    width: max-content;
+    max-width: calc(500px * var(--b-scale));
   }
 
   .card.toast-card {
@@ -507,26 +509,38 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: calc(12px * var(--b-scale));
     font-size: calc(12px * var(--b-scale));
     margin-bottom: 4px;
+    white-space: nowrap;
   }
 
   .quota-label {
     font-weight: 600;
     color: #FAF5FF;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
 
   .quota-meta {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: calc(8px * var(--b-scale));
     font-size: calc(11px * var(--b-scale));
     color: var(--text-sub);
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
   }
 
   .quota-pct {
     font-weight: 700;
     color: #FDE68A;
+    min-width: calc(34px * var(--b-scale));
+    text-align: right;
+    font-variant-numeric: tabular-nums;
   }
 
   .quota-bar-track {

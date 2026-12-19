@@ -44,7 +44,8 @@
   "animations": {
     "idle": [
       "idle",
-      "read_page"
+      "read_page",
+      "hair_tuck"
     ],
     "walk": [
       "pace_walk"
@@ -80,7 +81,7 @@
       "idle"
     ],
     "peek": [
-      "idle"
+      "hair_tuck"
     ],
     "pet": [
       "tsun_turn"
@@ -179,7 +180,8 @@
     "read_page",
     "curtsy_bow",
     "tsun_turn",
-    "quota_sigh"
+    "quota_sigh",
+    "hair_tuck"
   ],
   "motionCatalog": [
     {
@@ -237,6 +239,13 @@
       "emoji": "🫖",
       "category": "signature",
       "memeLine": "唉……本小姐珍贵的 45 轮额度又要被你的琐碎问题耗尽啦。"
+    },
+    {
+      "id": "hair_tuck",
+      "name": "优雅捋发审视",
+      "emoji": "✨",
+      "category": "signature",
+      "memeLine": "嗯哼，让本小姐仔细审视一下你的审美水平有没有进步~"
     }
   ],
   "switchExitLines": [
@@ -252,6 +261,7 @@
   "videos": {
     "ban_threat": "videos/ban_threat.mp4",
     "curtsy_bow": "videos/curtsy_bow.mp4",
+    "hair_tuck": "videos/hair_tuck.mp4",
     "idle": "videos/idle.mp4",
     "pace_walk": "videos/pace_walk.mp4",
     "quota_sigh": "videos/quota_sigh.mp4",
