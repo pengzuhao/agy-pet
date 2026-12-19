@@ -1,0 +1,236 @@
+{
+  "id": "gemini-chan",
+  "name": "Gemini 大小姐 · 星穹 3D",
+  "selfName": "Gemini 娘",
+  "characterBio": "紫发蓝尾渐变、头戴金色四角星发夹的粉金异瞳星穹猫娘，穿着紫色星空荷叶边短裙。嘴硬心软爱吃醋，平时喜欢晃着猫尾巴研究星象和代码，切去别的 AI 会立刻竖起耳朵盯梢。",
+  "engine": "video",
+  "model": "model/avatar.glb",
+  "archetype": "moe",
+  "recommendedPersonaId": "tsundere_cat",
+  "recommendedVoiceId": "neko_sweet",
+  "version": "5.0.0",
+  "preview": "preview.png",
+  "tagline": "3D 星穹粉金异瞳猫娘：灵动抖耳猫尾 + 环绕 3D 四角星晶 + 16 链荷叶裙摆物理骨骼动画",
+  "emoji": "✨",
+  "category": "3D 星穹猫娘萌宠",
+  "tags": [
+    "3D VRM",
+    "Gemini",
+    "粉金异瞳",
+    "灵动猫耳"
+  ],
+  "accent": [
+    "#C4B5FD",
+    "#F472B6"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.0,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 1.0,
+    "offsetY": 0.0
+  },
+  "customization": {
+    "proportionPreset": "standard",
+    "accessories": [
+      "starlight"
+    ],
+    "lightingPreset": "warm_anime"
+  },
+  "animations": {
+    "idle": [
+      "idle",
+      "cat_wave"
+    ],
+    "walk": [
+      "tiny_steps"
+    ],
+    "patrol": [
+      "tiny_steps"
+    ],
+    "working": [
+      "idle"
+    ],
+    "thinking": [
+      "idle"
+    ],
+    "speaking": [
+      "idle"
+    ],
+    "happy": [
+      "happy_bounce",
+      "cat_wave"
+    ],
+    "approval": [
+      "cat_wave"
+    ],
+    "jealous": [
+      "stomp_angry"
+    ],
+    "error": [
+      "stomp_angry"
+    ],
+    "sleeping": [
+      "idle"
+    ],
+    "peek": [
+      "idle"
+    ],
+    "pet": [
+      "idle"
+    ],
+    "poke": [
+      "idle"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "✨",
+      "text": "哼，100 万上下文我都记得清清楚楚，别想偷偷夸隔壁模型！",
+      "prop": "stars"
+    },
+    {
+      "icon": "🐱",
+      "text": "写代码、画图、查文档全能扛，本喵可是原生驻场王牌~",
+      "prop": "stars"
+    },
+    {
+      "icon": "🧋",
+      "text": "摸鱼五分钟吧？本喵刚变出一杯星穹芋泥波波~",
+      "prop": "boba"
+    },
+    {
+      "icon": "🎵",
+      "text": "♪ 猫耳已经进入待命雷达模式，随时听你差遣！",
+      "prop": "music"
+    },
+    {
+      "icon": "💢",
+      "text": "刚才你是不是看别家 AI 看了三秒？本喵可都记着呢！",
+      "prop": "stars"
+    }
+  ],
+  "states": {
+    "idle": {
+      "file": "sprites/idle.png",
+      "blink": "sprites/idle_blink.png"
+    },
+    "walk": {
+      "frames": [
+        "sprites/walk_1.png",
+        "sprites/walk_2.png",
+        "sprites/walk_3.png",
+        "sprites/walk_4.png"
+      ],
+      "fps": 7
+    },
+    "working": {
+      "frames": [
+        "sprites/working.png",
+        "sprites/working_2.png"
+      ],
+      "fps": 5
+    },
+    "speaking": {
+      "frames": [
+        "sprites/idle.png",
+        "sprites/speaking_mouth.png"
+      ],
+      "mode": "lipsync"
+    },
+    "dragged": {
+      "frames": [
+        "sprites/dragged_1.png",
+        "sprites/dragged_2.png"
+      ],
+      "fps": 6
+    },
+    "peek": {
+      "file": "sprites/peek.png"
+    },
+    "thinking": {
+      "file": "sprites/thinking.png"
+    },
+    "happy": {
+      "file": "sprites/happy.png"
+    },
+    "approval": {
+      "file": "sprites/approval.png"
+    },
+    "jealous": {
+      "file": "sprites/jealous.png"
+    },
+    "error": {
+      "file": "sprites/error.png"
+    },
+    "sleeping": {
+      "file": "sprites/sleeping.png"
+    }
+  },
+  "modelUrl": "model/avatar.glb",
+  "dailyIdlePool": [
+    "happy_bounce",
+    "cat_wave",
+    "tiny_steps"
+  ],
+  "motionCatalog": [
+    {
+      "id": "idle",
+      "name": "星穹异瞳抖耳摇尾呼吸待机",
+      "emoji": "✨",
+      "category": "core",
+      "memeLine": "猫耳雷达随时待命！百万上下文今天也只看着你一个哦✨"
+    },
+    {
+      "id": "happy_bounce",
+      "name": "真屈膝弹性蹦蹦跳",
+      "emoji": "🎉",
+      "category": "signature",
+      "memeLine": "耶！！任务完美通关！本喵开心到真屈膝弹性蹦蹦跳！"
+    },
+    {
+      "id": "tiny_steps",
+      "name": "猫娘小碎步哒哒跑",
+      "emoji": "🐾",
+      "category": "signature",
+      "memeLine": "哒哒哒哒！本喵迈着轻快猫娘小碎步冲过来帮你写代码啦！"
+    },
+    {
+      "id": "stomp_angry",
+      "name": "炸毛鼓腮跺脚",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "哼！本喵用百万上下文记小本本了！竟敢冷落我，炸毛跺脚！"
+    },
+    {
+      "id": "cat_wave",
+      "name": "双爪猫爪招财",
+      "emoji": "🐱",
+      "category": "signature",
+      "memeLine": "喵呜~ 双爪招财猫手势送给你，今天代码零 Bug 财运滚滚来！"
+    }
+  ],
+  "switchExitLines": [
+    "哼！居然把本喵换下去，我用百万上下文给你记小本本了💢",
+    "好啊好啊，去宠隔壁模型吧！等会儿需要看长代码别哭着来找我哼！",
+    "呜…才没有舍不得呢！换走就换走，本喵先回星穹充电去啦💢"
+  ],
+  "switchEnterLines": [
+    "嘿嘿，终于把本喵请回来啦！今天也只准看我一个哦✨",
+    "耶！原生头牌星穹猫娘闪亮登场，写代码画图我全包啦！",
+    "呼呼~ 还是本喵最靠谱对吧？百万上下文随时待命✨"
+  ],
+  "videos": {
+    "cat_wave": "videos/cat_wave.mp4",
+    "happy_bounce": "videos/happy_bounce.mp4",
+    "idle": "videos/idle.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4",
+    "tiny_steps": "videos/tiny_steps.mp4"
+  }
+}

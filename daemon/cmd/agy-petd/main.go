@@ -1,0 +1,159 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
+	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
+	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
+	"github.com/pengzuhao/agy-pet/daemon/internal/config"
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+	"github.com/pengzuhao/agy-pet/daemon/internal/packs"
+	"github.com/pengzuhao/agy-pet/daemon/internal/server"
+	"github.com/pengzuhao/agy-pet/daemon/internal/sse"
+	"github.com/pengzuhao/agy-pet/daemon/internal/state"
+	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
+)
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:17388", "HTTP listen address")
+	configPath := flag.String("config", config.DefaultPath(), "Path to config.json")
+	repoRoot := flag.String("repo-root", detectRepoRoot(), "Path to agy-pet repository root (for packs/ and voice-engine/)")
+	ttsAddr := flag.String("tts-addr", "http://127.0.0.1:17389", "Local voice-engine HTTP address")
+	agyBin := flag.String("agy-bin", "agy", "Path to agy CLI binary")
+	flag.Parse()
+
+	cfgStore, err := config.NewStore(*configPath)
+	if err != nil {
+		log.Fatalf("init config store: %v", err)
+	}
+
+	hub := sse.NewHub()
+	defer hub.Close()
+
+	machine := state.NewMachine(cfgStore, hub, state.Options{
+		IdleFallbackDelay: 6 * time.Second,
+		SleepAfterIdle:    10 * time.Minute,
+	})
+	defer machine.Close()
+
+	approvalMgr := approval.NewManager()
+	audioCache := audio.NewCache(64, *repoRoot)
+	packLoader := packs.NewLoader(*repoRoot)
+	if curPack := cfgStore.Get().PackID; curPack != "" {
+		if validPack := packLoader.ResolveValidPackID(curPack); validPack != curPack {
+			log.Printf("persisted packId %q not found on disk; falling back to %q", curPack, validPack)
+			_, _ = cfgStore.Update(model.ConfigPatch{PackID: &validPack})
+		}
+	}
+	ttsMgr := tts.NewManager(tts.Options{
+		BaseURL:  *ttsAddr,
+		RepoRoot: *repoRoot,
+		CfgStore: cfgStore,
+	})
+	defer ttsMgr.Close()
+
+	dispatcher := agy.NewDispatcher(*agyBin, nil)
+	companion := agy.NewCompanionBrain(*agyBin, 10*time.Minute)
+	companion.EnablePersistentMemory(filepath.Join(filepath.Dir(*configPath), "companion_memory.json"))
+	defer companion.Close()
+
+	quotaFetcher := agy.NewQuotaFetcher(*agyBin)
+
+	srv := server.New(server.Dependencies{
+		ConfigStore: cfgStore,
+		Hub:         hub,
+		Machine:     machine,
+		Approvals:   approvalMgr,
+		AudioCache:  audioCache,
+		PackLoader:  packLoader,
+		TTS:         ttsMgr,
+		Dispatcher:  dispatcher,
+		Companion:   companion,
+		Quota:       quotaFetcher,
+	})
+	defer srv.Close()
+
+	httpServer := &http.Server{
+		Addr:              *addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	// Best-effort initial quota fetch + companion/TTS background pre-warm without blocking startup.
+	go func() {
+		companion.Warmup()
+		if cfgStore.Get().TTSEnabled {
+			wCtx, wCancel := context.WithTimeout(context.Background(), 35*time.Second)
+			_ = ttsMgr.Warmup(wCtx)
+			wCancel()
+		}
+	}()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if q, err := quotaFetcher.Fetch(ctx); err == nil {
+			machine.SetQuota(q)
+		}
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("agy-petd listening on http://%s (repo-root=%s, lsConnected=%v)", *addr, *repoRoot, dispatcher.LSConnected())
+		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			errCh <- err
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	select {
+	case sig := <-sigCh:
+		log.Printf("received signal %s, shutting down...", sig)
+	case err := <-errCh:
+		log.Fatalf("http server error: %v", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpServer.Shutdown(shutdownCtx)
+}
+
+func detectRepoRoot() string {
+	candidates := []string{}
+	if cwd, err := os.Getwd(); err == nil {
+		candidates = append(candidates, cwd)
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Dir(exe))
+	}
+	for _, start := range candidates {
+		dir := start
+		for i := 0; i < 6; i++ {
+			if _, err := os.Stat(filepath.Join(dir, "packs")); err == nil {
+				return dir
+			}
+			if _, err := os.Stat(filepath.Join(dir, "DESIGN.md")); err == nil {
+				return dir
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		return cwd
+	}
+	return "."
+}

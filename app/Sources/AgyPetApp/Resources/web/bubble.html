@@ -1,0 +1,1447 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AGY-Pet Bubble</title>
+<style>
+  :root {
+    --b-scale: 1;
+    --glass-bg: linear-gradient(145deg, rgba(27, 20, 48, 0.88), rgba(45, 28, 72, 0.85));
+    --glass-border: rgba(233, 213, 255, 0.34);
+    --highlight: rgba(255, 255, 255, 0.24);
+    --text-main: #FAF5FF;
+    --text-sub: rgba(233, 213, 255, 0.78);
+    --accent-lav: #C4B5FD;
+    --accent-pink: #F472B6;
+    --accent-gold: #FDE68A;
+  }
+
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "SF Pro Rounded", sans-serif;
+    color: var(--text-main);
+  }
+
+  #root {
+    display: inline-block;
+    padding: 8px 10px 16px 10px;
+    transform-origin: bottom center;
+  }
+
+  #root.tail-top {
+    padding: 16px 10px 8px 10px;
+  }
+
+  .card {
+    position: relative;
+    width: calc(296px * var(--b-scale));
+    max-width: calc(384px * var(--b-scale));
+    border-radius: calc(18px * var(--b-scale));
+    padding: calc(12px * var(--b-scale)) calc(14px * var(--b-scale));
+    background: var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+      0 14px 32px rgba(17, 10, 38, 0.48),
+      0 0 22px rgba(167, 139, 250, 0.22),
+      inset 0 1px 0 var(--highlight);
+    backdrop-filter: blur(22px) saturate(185%);
+    -webkit-backdrop-filter: blur(22px) saturate(185%);
+    transition: opacity 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+  }
+
+  .card.pop-in {
+    animation: popIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Vertical Stacked Multi-Bubble Stream */
+  .bubble-stack {
+    display: flex;
+    flex-direction: column;
+    gap: calc(7px * var(--b-scale));
+  }
+
+  .card.stack-older {
+    opacity: 0.84;
+    padding: calc(9px * var(--b-scale)) calc(13px * var(--b-scale));
+    box-shadow:
+      0 8px 20px rgba(17, 10, 38, 0.36),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+
+  .card.stack-older:hover {
+    opacity: 1;
+  }
+
+  .card.speaking-active {
+    border-color: rgba(244, 114, 182, 0.72);
+    box-shadow:
+      0 14px 32px rgba(17, 10, 38, 0.52),
+      0 0 24px rgba(244, 114, 182, 0.34),
+      inset 0 1px 0 rgba(255, 255, 255, 0.30);
+  }
+
+  .card.speaking-paused {
+    border-color: rgba(253, 224, 71, 0.58);
+  }
+
+  .header-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .speaking-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: calc(10.5px * var(--b-scale));
+    font-weight: 700;
+    background: linear-gradient(135deg, rgba(236, 72, 153, 0.34), rgba(139, 92, 246, 0.34));
+    border: 1px solid rgba(249, 168, 212, 0.52);
+    color: #FFF1F2;
+  }
+
+  .speaking-pill.paused {
+    background: rgba(251, 191, 36, 0.22);
+    border-color: rgba(253, 224, 71, 0.45);
+    color: #FEF3C7;
+  }
+
+  .eq-bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 1.5px;
+    height: 9px;
+  }
+
+  .eq-bars span {
+    width: 2px;
+    border-radius: 999px;
+    background: #FDE68A;
+    animation: eqBounce 0.75s ease-in-out infinite;
+  }
+
+  .eq-bars span:nth-child(2) { animation-delay: 0.16s; }
+  .eq-bars span:nth-child(3) { animation-delay: 0.32s; }
+
+  @keyframes eqBounce {
+    0%, 100% { height: 3px; }
+    50% { height: 9px; }
+  }
+
+  /* Inline Playback & Stack Control Dock */
+  .speech-controls {
+    margin-top: calc(9px * var(--b-scale));
+    padding-top: calc(8px * var(--b-scale));
+    border-top: 1px solid rgba(233, 213, 255, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .ctrl-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .ctrl-btn {
+    border: 1px solid rgba(233, 213, 255, 0.24);
+    outline: none;
+    cursor: pointer;
+    background: rgba(255, 255, 255, 0.09);
+    color: #FAF5FF;
+    border-radius: 999px;
+    padding: 3px 8px;
+    font-size: calc(11px * var(--b-scale));
+    font-weight: 600;
+    line-height: 1.2;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    transition: background 0.15s ease, transform 0.12s ease, border-color 0.15s ease;
+  }
+
+  .ctrl-btn:hover {
+    background: rgba(196, 181, 253, 0.28);
+    border-color: rgba(233, 213, 255, 0.45);
+    transform: translateY(-0.5px);
+  }
+
+  .ctrl-btn:active {
+    transform: scale(0.95);
+  }
+
+  .ctrl-btn.danger {
+    background: rgba(244, 63, 94, 0.24);
+    border-color: rgba(251, 113, 133, 0.50);
+    color: #FFE4E6;
+  }
+
+  .ctrl-btn.danger:hover {
+    background: rgba(244, 63, 94, 0.45);
+  }
+
+  .ctrl-btn.muted {
+    background: rgba(251, 191, 36, 0.18);
+    border-color: rgba(253, 224, 71, 0.42);
+    color: #FEF3C7;
+  }
+
+  .queue-badge {
+    font-size: calc(10px * var(--b-scale));
+    padding: 0 4px;
+    border-radius: 999px;
+    background: rgba(244, 114, 182, 0.35);
+    color: #FFF1F2;
+  }
+
+  .card.approval-card {
+    width: calc(336px * var(--b-scale));
+    border-color: rgba(251, 191, 36, 0.45);
+    box-shadow:
+      0 14px 34px rgba(17, 10, 38, 0.54),
+      0 0 24px rgba(244, 114, 182, 0.28),
+      inset 0 1px 0 rgba(254, 240, 138, 0.32);
+  }
+
+  .card.quota-card {
+    width: calc(312px * var(--b-scale));
+  }
+
+  .card.toast-card {
+    width: auto;
+    min-width: 120px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    text-align: center;
+    font-size: calc(12.5px * var(--b-scale));
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    color: #F5F3FF;
+  }
+
+  @keyframes popIn {
+    0% { opacity: 0; transform: translateY(6px) scale(0.95); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  /* Crystal Bubble Tail */
+  .tail {
+    position: absolute;
+    width: 12px;
+    height: 12px;
+    background: rgba(38, 25, 62, 0.90);
+    border-right: 1px solid var(--glass-border);
+    border-bottom: 1px solid var(--glass-border);
+    transform: translateX(-50%) rotate(45deg);
+    bottom: -7px;
+    left: 50%;
+    pointer-events: none;
+  }
+
+  #root.tail-top .tail {
+    bottom: auto;
+    top: -7px;
+    transform: translateX(-50%) rotate(225deg);
+    background: rgba(30, 22, 52, 0.90);
+  }
+
+  .toast-card .tail { display: none; }
+
+  /* Header Row */
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: calc(7px * var(--b-scale));
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: calc(11px * var(--b-scale));
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    background: rgba(196, 181, 253, 0.18);
+    border: 1px solid rgba(233, 213, 255, 0.28);
+    color: #F3E8FF;
+  }
+
+  .badge.emotion-happy { background: rgba(244, 114, 182, 0.22); border-color: rgba(249, 168, 212, 0.42); color: #FCE7F3; }
+  .badge.emotion-tsundere { background: rgba(232, 121, 249, 0.22); border-color: rgba(240, 171, 252, 0.42); color: #FAE8FF; }
+  .badge.emotion-jealous { background: rgba(251, 113, 133, 0.26); border-color: rgba(253, 164, 175, 0.48); color: #FFE4E6; }
+  .badge.emotion-shy { background: rgba(251, 146, 198, 0.24); border-color: rgba(251, 207, 232, 0.45); color: #FDF2F8; }
+  .badge.emotion-worried { background: rgba(251, 191, 36, 0.22); border-color: rgba(253, 224, 71, 0.42); color: #FEF3C7; }
+  .badge.emotion-sleepy { background: rgba(129, 140, 248, 0.22); border-color: rgba(199, 210, 254, 0.36); color: #E0E7FF; }
+  .badge.mode-dispatch { background: linear-gradient(135deg, rgba(236, 72, 153, 0.35), rgba(139, 92, 246, 0.35)); border-color: rgba(249, 168, 212, 0.52); color: #FFF1F2; }
+
+  .close-btn {
+    border: none;
+    outline: none;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(233, 213, 255, 0.72);
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .close-btn:hover {
+    background: rgba(244, 114, 182, 0.34);
+    color: #FFFFFF;
+  }
+
+  /* Speech Text */
+  .bubble-text {
+    font-size: calc(13.5px * var(--b-scale));
+    line-height: 1.56;
+    color: var(--text-main);
+    word-break: break-word;
+    white-space: pre-wrap;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+
+  /* Live Voice Listening Waveform */
+  .wave-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3.5px;
+    height: calc(30px * var(--b-scale));
+    margin: calc(6px * var(--b-scale)) 0 calc(8px * var(--b-scale));
+  }
+
+  .wave-bar {
+    width: calc(4px * var(--b-scale));
+    height: 22%;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #FDE68A 0%, #F472B6 48%, #A78BFA 100%);
+    box-shadow: 0 0 8px rgba(244, 114, 182, 0.45);
+    transition: height 0.07s ease-out;
+  }
+
+  .transcript-box {
+    min-height: calc(22px * var(--b-scale));
+    padding: calc(7px * var(--b-scale)) calc(10px * var(--b-scale));
+    border-radius: 10px;
+    background: rgba(15, 10, 30, 0.48);
+    border: 1px solid rgba(233, 213, 255, 0.18);
+    font-size: calc(13px * var(--b-scale));
+    line-height: 1.48;
+    color: #F5F3FF;
+  }
+
+  .transcript-placeholder {
+    color: rgba(216, 180, 254, 0.62);
+    font-size: calc(12px * var(--b-scale));
+  }
+
+  /* High-Risk Approval Card */
+  .approval-summary {
+    font-size: calc(12.5px * var(--b-scale));
+    color: #FCE7F3;
+    margin-bottom: calc(8px * var(--b-scale));
+    line-height: 1.45;
+  }
+
+  .cmd-box {
+    font-family: ui-monospace, "SF Mono", Menlo, Monaco, monospace;
+    font-size: calc(11.5px * var(--b-scale));
+    line-height: 1.48;
+    color: #FDE68A;
+    background: rgba(10, 7, 22, 0.72);
+    border: 1px solid rgba(233, 213, 255, 0.22);
+    border-radius: 10px;
+    padding: calc(8px * var(--b-scale)) calc(10px * var(--b-scale));
+    max-height: calc(108px * var(--b-scale));
+    overflow-y: auto;
+    word-break: break-all;
+    white-space: pre-wrap;
+    margin-bottom: calc(9px * var(--b-scale));
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .countdown-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: calc(11px * var(--b-scale));
+    color: var(--text-sub);
+    margin-bottom: 5px;
+  }
+
+  .countdown-track {
+    width: 100%;
+    height: 5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+    margin-bottom: calc(11px * var(--b-scale));
+  }
+
+  .countdown-fill {
+    height: 100%;
+    width: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #F472B6, #FBBF24, #A78BFA);
+    transition: width 0.25s linear;
+  }
+
+  .approval-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 7px;
+  }
+
+  .act-btn {
+    border: none;
+    outline: none;
+    cursor: pointer;
+    padding: calc(7px * var(--b-scale)) 6px;
+    border-radius: 10px;
+    font-size: calc(12px * var(--b-scale));
+    font-weight: 600;
+    color: #FFFFFF;
+    transition: transform 0.14s ease, filter 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .act-btn:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.08);
+  }
+  .act-btn:active {
+    transform: scale(0.96);
+  }
+
+  .btn-allow {
+    background: linear-gradient(135deg, #10B981, #059669);
+    box-shadow: 0 4px 12px rgba(16, 185, 129, 0.34);
+  }
+
+  .btn-deny {
+    background: linear-gradient(135deg, #F43F5E, #E11D48);
+    box-shadow: 0 4px 12px rgba(244, 63, 94, 0.34);
+  }
+
+  .btn-ide {
+    background: rgba(233, 213, 255, 0.16);
+    border: 1px solid rgba(233, 213, 255, 0.30);
+    color: #F3E8FF;
+  }
+
+  /* Quota Card */
+  .quota-head-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .refresh-btn {
+    border: none;
+    outline: none;
+    cursor: pointer;
+    background: rgba(196, 181, 253, 0.18);
+    border: 1px solid rgba(233, 213, 255, 0.28);
+    color: #F3E8FF;
+    font-size: calc(11px * var(--b-scale));
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 0.16s ease;
+  }
+
+  .refresh-btn:hover {
+    background: rgba(196, 181, 253, 0.34);
+  }
+
+  .refresh-btn.spinning .spin-icon {
+    display: inline-block;
+    animation: spin360 0.8s linear infinite;
+  }
+
+  @keyframes spin360 {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  .quota-list {
+    display: flex;
+    flex-direction: column;
+    gap: calc(9px * var(--b-scale));
+    margin-top: 4px;
+  }
+
+  .quota-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: calc(12px * var(--b-scale));
+    margin-bottom: 4px;
+  }
+
+  .quota-label {
+    font-weight: 600;
+    color: #FAF5FF;
+  }
+
+  .quota-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: calc(11px * var(--b-scale));
+    color: var(--text-sub);
+  }
+
+  .quota-pct {
+    font-weight: 700;
+    color: #FDE68A;
+  }
+
+  .quota-bar-track {
+    width: 100%;
+    height: calc(7px * var(--b-scale));
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+  }
+
+  .quota-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .quota-footer {
+    margin-top: calc(9px * var(--b-scale));
+    font-size: calc(10.5px * var(--b-scale));
+    color: rgba(216, 180, 254, 0.62);
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Interactive Plan B Minimalist Capsule Quick Actions */
+  .bubble-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-top: calc(9px * var(--b-scale));
+    padding-top: calc(7px * var(--b-scale));
+    border-top: 1px solid rgba(233, 213, 255, 0.14);
+  }
+
+  .bub-act-btn {
+    flex: 0 1 auto;
+    outline: none;
+    cursor: pointer;
+    padding: calc(4.5px * var(--b-scale)) calc(10px * var(--b-scale));
+    border-radius: 999px;
+    font-size: calc(11px * var(--b-scale));
+    font-weight: 600;
+    color: #F5F3FF;
+    background: rgba(233, 213, 255, 0.13);
+    border: 1px solid rgba(233, 213, 255, 0.26);
+    transition: transform 0.14s ease, filter 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+    white-space: nowrap;
+  }
+  .bub-act-btn:hover {
+    background: rgba(196, 181, 253, 0.28);
+    border-color: rgba(233, 213, 255, 0.46);
+  }
+  .bub-act-btn:active { transform: scale(0.95); }
+  .bub-act-btn.style-primary {
+    background: linear-gradient(135deg, rgba(167, 139, 250, 0.68), rgba(244, 114, 182, 0.68));
+    border-color: rgba(249, 168, 212, 0.58);
+    color: #FFFFFF;
+    box-shadow: 0 3px 10px rgba(236, 72, 153, 0.22);
+  }
+  .bub-act-btn.style-ghost {
+    margin-left: auto;
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(233, 213, 255, 0.20);
+    color: rgba(245, 243, 255, 0.90);
+  }
+
+  .inline-procs-drawer {
+    margin-top: calc(8px * var(--b-scale));
+    padding: calc(7px * var(--b-scale)) calc(8px * var(--b-scale));
+    border-radius: 11px;
+    background: rgba(12, 8, 26, 0.56);
+    border: 1px solid rgba(233, 213, 255, 0.18);
+    animation: popIn 0.18s ease;
+  }
+
+  .inline-procs-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: calc(10.5px * var(--b-scale));
+    font-weight: 600;
+    color: var(--text-sub);
+    margin-bottom: 5px;
+  }
+
+  .inline-procs-more {
+    border: none;
+    background: transparent;
+    color: #F9A8D4;
+    font-size: calc(10.5px * var(--b-scale));
+    font-weight: 600;
+    cursor: pointer;
+    padding: 0;
+  }
+  .inline-procs-more:hover {
+    text-decoration: underline;
+  }
+
+  /* Live System Monitor Card */
+  .card.sys-card {
+    width: calc(330px * var(--b-scale));
+  }
+
+  .sys-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin: 4px 0 9px;
+  }
+
+  .sys-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: calc(10.5px * var(--b-scale));
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(233, 213, 255, 0.22);
+    color: #F3E8FF;
+  }
+  .sys-chip.warn {
+    background: rgba(249, 115, 22, 0.24);
+    border-color: rgba(251, 146, 60, 0.50);
+    color: #FFEDD5;
+  }
+  .sys-chip.good {
+    background: rgba(16, 185, 129, 0.22);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: #D1FAE5;
+  }
+  .sys-chip.meeting {
+    background: rgba(99, 102, 241, 0.26);
+    border-color: rgba(129, 140, 248, 0.50);
+    color: #E0E7FF;
+  }
+
+  .proc-section {
+    margin-top: calc(10px * var(--b-scale));
+    padding-top: calc(8px * var(--b-scale));
+    border-top: 1px solid rgba(233, 213, 255, 0.16);
+  }
+
+  .proc-title {
+    font-size: calc(11px * var(--b-scale));
+    font-weight: 600;
+    color: var(--text-sub);
+    margin-bottom: 5px;
+  }
+
+  .proc-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 7px;
+    border-radius: 8px;
+    background: rgba(15, 10, 30, 0.42);
+    font-size: calc(11.5px * var(--b-scale));
+    margin-bottom: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+  .proc-row:last-child { margin-bottom: 0; }
+  .proc-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 165px;
+    font-weight: 600;
+    color: #FAF5FF;
+  }
+  .proc-metrics {
+    display: flex;
+    gap: 8px;
+    font-size: calc(11px * var(--b-scale));
+    color: #FDE68A;
+    flex-shrink: 0;
+  }
+</style>
+</head>
+<body>
+  <div id="root"></div>
+
+<script>
+(function() {
+  const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPet;
+  const snoozeBridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.snoozeSystemCategory;
+  function postNative(payload) {
+    if (bridge) {
+      try { bridge.postMessage(payload); } catch (e) {}
+    }
+  }
+  function postSnoozeCategory(payload) {
+    if (snoozeBridge) {
+      try {
+        snoozeBridge.postMessage(payload);
+        return;
+      } catch (e) {}
+    }
+    postNative(Object.assign({ type: 'snoozeSystemCategory' }, payload));
+  }
+
+  function inferCategoryFromEvent(sysEvent) {
+    const ev = String(sysEvent || '').toLowerCase();
+    if (!ev) return '';
+    if (['overheat', 'thermal_throttle', 'mem_stress', 'swap_stress', 'cpu_high', 'mem_high', 'thermal_high'].includes(ev)) return 'perf';
+    if (['low_battery', 'battery_critical', 'power_plugged', 'power_unplugged', 'battery_full', 'headphones_connected', 'display_connected', 'battery_low', 'headphone_connected'].includes(ev)) return 'power';
+    if (['offline', 'network_restored', 'network_offline', 'network_online'].includes(ev)) return 'network';
+    if (['wake_greeting', 'welcome_back', 'wellness', 'late_night', 'system_wake', 'sedentary_break'].includes(ev)) return 'wellness';
+    if (['meeting', 'music', 'coding_focus', 'video_chill', 'meeting_started'].includes(ev)) return 'scene';
+    return '';
+  }
+
+  function normalizeCapsuleActions(item, resolvedCategory) {
+    const rawActions = Array.isArray(item.actions) ? item.actions : [];
+    const hasMeta = !!resolvedCategory || rawActions.length > 0;
+    if (!hasMeta) return [];
+
+    // If actions are structured legacy objects with custom labels/kinds outside Plan B tokens
+    const tokens = new Set();
+    for (const entry of rawActions) {
+      if (typeof entry === 'string') {
+        tokens.add(entry.toLowerCase());
+      } else if (entry && typeof entry === 'object') {
+        const k = String(entry.kind || entry.id || '').toLowerCase();
+        if (k === 'processes' || k === 'top_procs') tokens.add('top_procs');
+        else if (k === 'snooze' || k === 'snooze_1h') tokens.add('snooze_1h');
+        else if (k === 'dismiss' || k === 'ok') tokens.add('dismiss');
+      }
+    }
+
+    // Plan B canonical 3-button capsule bar:
+    // 1. 🔍 看谁在吃资源 (only for `perf` category)
+    // 2. 🔕 1小时内别提醒
+    // 3. 知道了
+    const isPerf = resolvedCategory === 'perf' || (!resolvedCategory && tokens.has('top_procs'));
+    const capsules = [];
+    if (isPerf) {
+      capsules.push({
+        action: 'top_procs',
+        label: item.expandedTopProcs ? '🔼 收起耗资源进程' : '🔍 看谁在吃资源',
+        style: 'primary'
+      });
+    }
+    if (resolvedCategory || tokens.has('snooze_1h') || rawActions.length > 0) {
+      capsules.push({
+        action: 'snooze_1h',
+        label: '🔕 1小时内别提醒',
+        style: isPerf ? 'secondary' : 'primary'
+      });
+    }
+    capsules.push({
+      action: 'dismiss',
+      label: '知道了',
+      style: 'ghost'
+    });
+    return capsules;
+  }
+
+  function renderInlineProcsRows(procs) {
+    const list = Array.isArray(procs) ? procs.slice(0, 3) : [];
+    if (!list.length) {
+      return '<div class="proc-row"><span class="proc-name">正在实时采样 Top 3 进程…</span></div>';
+    }
+    return list.map((p) => `
+      <div class="proc-row">
+        <span class="proc-name">${escapeHtml(p.name)}</span>
+        <span class="proc-metrics">
+          <span>CPU ${Number(p.cpuPercent || 0).toFixed(1)}%</span>
+          <span>MEM ${Number(p.memPercent || 0).toFixed(1)}%</span>
+        </span>
+      </div>
+    `).join('');
+  }
+
+  const root = document.getElementById('root');
+  let tailOffsetX = null;
+  let countdownInterval = null;
+  let waveBars = [];
+  let characterSelfName = '桌面伴侣';
+  let characterEmoji = '✦';
+  let lastStackPayload = null;
+  let cachedTopProcesses = [];
+  let renderedBubbleIds = new Set();
+  let lastBubbleScaleStr = '';
+  let resizeRafId = null;
+  let lastReportedW = 0;
+  let lastReportedH = 0;
+
+  const emotionMeta = {
+    neutral: { icon: '✦', label: null },
+    happy: { icon: '♥', label: '超开心' },
+    tsundere: { icon: '✨', label: '傲娇' },
+    jealous: { icon: '💢', label: '吃醋中' },
+    shy: { icon: '🌸', label: '害羞' },
+    worried: { icon: '🛡️', label: '注意' },
+    sleepy: { icon: '🌙', label: '困困' }
+  };
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function clearTimers() {
+    if (countdownInterval) {
+      clearInterval(countdownInterval);
+      countdownInterval = null;
+    }
+  }
+
+  function applyTailPosition() {
+    const tail = root.querySelector('.tail');
+    if (tail && tailOffsetX !== null) {
+      tail.style.left = `${Math.round(tailOffsetX)}px`;
+    }
+  }
+
+  function reportSize(force = false) {
+    if (resizeRafId !== null) return;
+    resizeRafId = requestAnimationFrame(() => {
+      resizeRafId = null;
+      const rect = root.getBoundingClientRect();
+      if (rect.width > 10 && rect.height > 10) {
+        const w = Math.ceil(rect.width) + 2;
+        const h = Math.ceil(rect.height) + 2;
+        if (!force && w === lastReportedW && h === lastReportedH) return;
+        lastReportedW = w;
+        lastReportedH = h;
+        postNative({ type: 'resize', width: w, height: h });
+      }
+    });
+  }
+
+  const ro = new ResizeObserver(() => reportSize());
+  ro.observe(root);
+
+  function showBubble(payload) {
+    showBubbleStack({
+      items: [Object.assign({ id: payload.id || 'single', isSpeaking: false, isPaused: false }, payload)],
+      playback: { isPlaying: false, isPaused: false, isActive: false, queuedCount: 0 },
+      ttsEnabled: true
+    });
+  }
+
+  function showBubbleStack({ items, playback, ttsEnabled, topProcesses }) {
+    clearTimers();
+    if (Array.isArray(topProcesses) && topProcesses.length > 0) {
+      cachedTopProcesses = topProcesses;
+    }
+    lastStackPayload = { items, playback, ttsEnabled, topProcesses: cachedTopProcesses };
+    const list = Array.isArray(items) ? items : [];
+    if (!list.length) {
+      lastStackPayload = null;
+      renderedBubbleIds.clear();
+      root.innerHTML = '';
+      reportSize();
+      return;
+    }
+    const prevBubbleIds = renderedBubbleIds;
+    const nextBubbleIds = new Set();
+    const pb = playback || { isPlaying: false, isPaused: false, isActive: false, queuedCount: 0 };
+    const showControls = !!pb.isActive || list.length >= 2;
+
+    const cardsHtml = list.map((item, cardIdx) => {
+      nextBubbleIds.add(item.id);
+      const isNewCard = !prevBubbleIds.has(item.id);
+      const isLast = cardIdx === list.length - 1;
+      const emo = emotionMeta[item.emotion] || emotionMeta.neutral;
+      const emoClass = `emotion-${item.emotion || 'neutral'}`;
+      const neutralLabel = characterSelfName || '桌面伴侣';
+      const emoLabel = emo.label ? `${neutralLabel} · ${emo.label}` : neutralLabel;
+      const badgeIcon = (item.emotion === 'neutral' || !item.emotion) ? (characterEmoji || emo.icon) : emo.icon;
+      let badgeLabel = `${badgeIcon} ${emoLabel}`;
+      if (item.kind === 'system') badgeLabel = `💻 ${emoLabel}`;
+      else if (item.kind === 'report') badgeLabel = `✦ ${neutralLabel} · 任务完成`;
+
+      let statusPill = '';
+      if (item.isSpeaking) {
+        statusPill = `<span class="speaking-pill"><span class="eq-bars"><span></span><span></span><span></span></span>朗读中</span>`;
+      } else if (item.isPaused) {
+        statusPill = `<span class="speaking-pill paused">⏸ 已暂停</span>`;
+      }
+
+      const resolvedCategory = String(item.category || '').toLowerCase() || inferCategoryFromEvent(item.systemEvent);
+      const capsules = normalizeCapsuleActions(item, resolvedCategory);
+
+      const inlineProcsHtml = (resolvedCategory === 'perf' && item.expandedTopProcs) ? `
+        <div class="inline-procs-drawer" data-procs-for="${escapeHtml(item.id)}">
+          <div class="inline-procs-head">
+            <span>🔥 当前耗资源 Top 3 进程</span>
+            <button class="inline-procs-more" data-open-full-sys="1">打开完整状态卡 ↗</button>
+          </div>
+          <div class="inline-procs-list">${renderInlineProcsRows(cachedTopProcesses)}</div>
+        </div>
+      ` : '';
+
+      const actionsHtml = capsules.length ? `
+        <div class="bubble-actions">
+          ${capsules.map((cap) => `
+            <button
+              class="bub-act-btn style-${escapeHtml(cap.style)}"
+              data-card-idx="${cardIdx}"
+              data-capsule-act="${escapeHtml(cap.action)}"
+              data-category="${escapeHtml(resolvedCategory)}"
+            >${escapeHtml(cap.label)}</button>
+          `).join('')}
+        </div>
+      ` : '';
+
+      const cardClasses = [
+        'card',
+        isNewCard ? 'pop-in' : '',
+        !isLast && !item.isSpeaking && !item.isPaused ? 'stack-older' : '',
+        item.isSpeaking ? 'speaking-active' : '',
+        item.isPaused ? 'speaking-paused' : ''
+      ].filter(Boolean).join(' ');
+
+      let controlsHtml = '';
+      if (isLast && showControls) {
+        const pauseLabel = pb.isPaused ? '▶ 继续' : '⏸ 暂停';
+        const queueBadge = pb.queuedCount > 0 ? `<span class="queue-badge">+${pb.queuedCount}</span>` : '';
+        const muteClass = ttsEnabled === false ? 'muted' : '';
+        const muteLabel = ttsEnabled === false ? '🔇 已静音' : '🔊';
+        controlsHtml = `
+          <div class="speech-controls">
+            <div class="ctrl-group">
+              ${pb.isActive ? `<button class="ctrl-btn" id="btn-pause" title="暂停/继续朗读">${pauseLabel}</button>` : ''}
+              ${pb.isActive ? `<button class="ctrl-btn" id="btn-skip" title="跳过当前句">⏭ 下一句${queueBadge}</button>` : ''}
+              ${pb.isActive ? `<button class="ctrl-btn danger" id="btn-stop" title="立即停止播报">⏹ 停止</button>` : ''}
+            </div>
+            <div class="ctrl-group">
+              <button class="ctrl-btn ${muteClass}" id="btn-mute" title="开关语音朗读">${muteLabel}</button>
+              ${list.length >= 2 ? `<button class="ctrl-btn" id="btn-clear" title="清空全部气泡">清空</button>` : ''}
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="${cardClasses}" data-bubble-id="${escapeHtml(item.id)}">
+          <div class="card-header">
+            <span class="header-left">
+              <span class="badge ${emoClass}">${badgeLabel}</span>
+              ${statusPill}
+            </span>
+            <button class="close-btn" data-dismiss-id="${escapeHtml(item.id)}" title="${item.isSpeaking || item.isPaused ? '关闭并停止播报' : '关闭'}">×</button>
+          </div>
+          <div class="bubble-text">${escapeHtml(item.text)}</div>
+          ${inlineProcsHtml}
+          ${actionsHtml}
+          ${controlsHtml}
+          ${isLast ? '<div class="tail"></div>' : ''}
+        </div>
+      `;
+    }).join('');
+
+    root.innerHTML = `<div class="bubble-stack">${cardsHtml}</div>`;
+    renderedBubbleIds = nextBubbleIds;
+    applyTailPosition();
+
+    root.querySelectorAll('[data-dismiss-id]').forEach((btn) => {
+      btn.onclick = () => postNative({ type: 'dismissBubble', id: btn.getAttribute('data-dismiss-id') });
+    });
+    root.querySelectorAll('[data-open-full-sys]').forEach((btn) => {
+      btn.onclick = () => postNative({ type: 'refreshSystem' });
+    });
+    root.querySelectorAll('[data-capsule-act]').forEach((btn) => {
+      btn.onclick = () => {
+        const cIdx = Number(btn.getAttribute('data-card-idx'));
+        const actType = btn.getAttribute('data-capsule-act') || 'dismiss';
+        const category = btn.getAttribute('data-category') || '';
+        const item = list[cIdx];
+        if (!item) return;
+
+        if (actType === 'top_procs') {
+          const nextExpanded = !item.expandedTopProcs;
+          item.expandedTopProcs = nextExpanded;
+          showBubbleStack(lastStackPayload);
+          postNative({
+            type: 'requestTopProcesses',
+            id: item.id,
+            expanded: nextExpanded,
+            systemEvent: item.systemEvent || '',
+            category
+          });
+        } else if (actType === 'snooze_1h') {
+          postSnoozeCategory({
+            id: item.id,
+            category: category || inferCategoryFromEvent(item.systemEvent) || 'all',
+            systemEvent: item.systemEvent || '',
+            durationSec: 3600
+          });
+        } else {
+          postNative({ type: 'dismissBubble', id: item.id });
+        }
+      };
+    });
+
+    const pauseBtn = document.getElementById('btn-pause');
+    if (pauseBtn) pauseBtn.onclick = () => postNative({ type: 'togglePause' });
+    const skipBtn = document.getElementById('btn-skip');
+    if (skipBtn) skipBtn.onclick = () => postNative({ type: 'skipAudio' });
+    const stopBtn = document.getElementById('btn-stop');
+    if (stopBtn) stopBtn.onclick = () => postNative({ type: 'stopSpeech' });
+    const muteBtn = document.getElementById('btn-mute');
+    if (muteBtn) muteBtn.onclick = () => postNative({ type: 'toggleMute' });
+    const clearBtn = document.getElementById('btn-clear');
+    if (clearBtn) clearBtn.onclick = () => postNative({ type: 'clearAll' });
+
+    reportSize();
+  }
+
+  window.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') {
+      postNative({ type: 'clearAll' });
+    }
+  });
+
+  function showListening({ mode, transcript, chatMode }) {
+    clearTimers();
+    const isDispatch = mode === 'dispatch';
+    const isChatMode = !!chatMode;
+    const badgeClass = isDispatch ? 'mode-dispatch' : 'emotion-happy';
+    const badgeText = isChatMode
+      ? '💬 连续聊天中 · 说完自动发送'
+      : (isDispatch ? '🚀 直发侧边栏任务 · ⌥⇧Space' : '🎙️ 语音对话中 · ⌥Space');
+    const placeholderText = isChatMode
+      ? '直接开口说话即可，停顿片刻自动发送（说“退出聊天”或点 × 结束）'
+      : '松开快捷键即发送，正在聆听…';
+    const closeTitle = isChatMode ? '退出连续聊天模式（⌥⌃Space）' : '取消';
+
+    let barsHtml = '';
+    for (let i = 0; i < 16; i++) {
+      barsHtml += `<div class="wave-bar" data-idx="${i}"></div>`;
+    }
+
+    renderedBubbleIds.clear();
+    root.innerHTML = `
+      <div class="card pop-in">
+        <div class="card-header">
+          <span class="badge ${badgeClass}">${badgeText}</span>
+          <button class="close-btn" id="btn-close" title="${closeTitle}">×</button>
+        </div>
+        <div class="wave-wrap">${barsHtml}</div>
+        <div class="transcript-box" id="transcript-box">
+          ${transcript ? escapeHtml(transcript) : `<span class="transcript-placeholder">${placeholderText}</span>`}
+        </div>
+        <div class="tail"></div>
+      </div>
+    `;
+    waveBars = Array.from(root.querySelectorAll('.wave-bar'));
+    applyTailPosition();
+    const closeBtn = document.getElementById('btn-close');
+    if (closeBtn) closeBtn.onclick = () => postNative({ type: 'dismiss' });
+    reportSize();
+  }
+
+  function updateTranscript({ transcript }) {
+    const box = document.getElementById('transcript-box');
+    if (!box) return;
+    box.innerHTML = transcript
+      ? escapeHtml(transcript)
+      : '<span class="transcript-placeholder">正在聆听…</span>';
+    reportSize();
+  }
+
+  function setAudioLevel(level) {
+    if (!waveBars.length) return;
+    const lvl = Math.max(0, Math.min(1, Number(level) || 0));
+    const now = Date.now() * 0.012;
+    waveBars.forEach((bar, i) => {
+      const centerWeight = 1 - Math.abs(i - 7.5) / 8.5;
+      const harmonic = 0.55 + 0.45 * Math.sin(now + i * 0.85);
+      const pct = Math.max(16, Math.min(100, Math.round(18 + lvl * 84 * centerWeight * harmonic)));
+      bar.style.height = `${pct}%`;
+    });
+  }
+
+  function showApproval(req) {
+    clearTimers();
+    const totalSec = Math.max(5, Number(req.timeoutSec) || 30);
+    let remainSec = totalSec;
+
+    renderedBubbleIds.clear();
+    root.innerHTML = `
+      <div class="card approval-card pop-in">
+        <div class="card-header">
+          <span class="badge emotion-worried">🛡️ 高风险审批 · ${escapeHtml(req.toolName)}</span>
+          <button class="close-btn" id="btn-ide-x" title="交给 IDE">×</button>
+        </div>
+        <div class="approval-summary">${escapeHtml(req.summary || '请确认是否执行以下高风险操作')}</div>
+        <div class="cmd-box">${escapeHtml(req.command || '(无命令详情)')}</div>
+        <div class="countdown-meta">
+          <span>超时将自动回退至 IDE 确认</span>
+          <span id="cd-label">${remainSec}s</span>
+        </div>
+        <div class="countdown-track">
+          <div class="countdown-fill" id="cd-fill"></div>
+        </div>
+        <div class="approval-actions">
+          <button class="act-btn btn-allow" id="btn-allow">✓ 允许 Allow</button>
+          <button class="act-btn btn-deny" id="btn-deny">✕ 拒绝 Deny</button>
+          <button class="act-btn btn-ide" id="btn-ide">交给 IDE</button>
+        </div>
+        <div class="tail"></div>
+      </div>
+    `;
+    applyTailPosition();
+
+    const sendDecision = (decision) => {
+      clearTimers();
+      postNative({ type: 'approval', requestId: req.requestId, decision });
+    };
+
+    document.getElementById('btn-allow').onclick = () => sendDecision('allow');
+    document.getElementById('btn-deny').onclick = () => sendDecision('deny');
+    document.getElementById('btn-ide').onclick = () => sendDecision('ask');
+    document.getElementById('btn-ide-x').onclick = () => sendDecision('ask');
+
+    const startTime = Date.now();
+    const fillEl = document.getElementById('cd-fill');
+    const labelEl = document.getElementById('cd-label');
+
+    countdownInterval = setInterval(() => {
+      const elapsed = (Date.now() - startTime) / 1000;
+      remainSec = Math.max(0, totalSec - elapsed);
+      const pct = Math.max(0, (remainSec / totalSec) * 100);
+      if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+      if (labelEl) labelEl.textContent = `${Math.ceil(remainSec)}s`;
+      if (remainSec <= 0) {
+        sendDecision('ask');
+      }
+    }, 200);
+
+    reportSize();
+  }
+
+  function formatLiveCountdown(tsStr, fallbackResetIn, fallbackResetAt, pct) {
+    if (tsStr) {
+      const targetMs = Date.parse(tsStr);
+      if (Number.isFinite(targetMs)) {
+        const diffMs = targetMs - Date.now();
+        let remText = '';
+        if (diffMs <= 60000) {
+          remText = '即将重置';
+        } else {
+          const totalMin = Math.ceil(diffMs / 60000);
+          const days = Math.floor(totalMin / (24 * 60));
+          const hours = Math.floor((totalMin % (24 * 60)) / 60);
+          const mins = totalMin % 60;
+          if (days > 0 && hours > 0) remText = `${days}天${hours}小时后`;
+          else if (days > 0) remText = `${days}天后`;
+          else if (hours > 0 && mins > 0) remText = `${hours}小时${mins}分后`;
+          else if (hours > 0) remText = `${hours}小时后`;
+          else remText = `${mins}分钟后`;
+        }
+        return fallbackResetAt ? `${remText}重置 (${fallbackResetAt})` : `${remText}重置`;
+      }
+    }
+    if (fallbackResetIn) {
+      if (fallbackResetIn === '满额未消耗') return '满额未消耗';
+      return fallbackResetAt ? `${fallbackResetIn}重置 (${fallbackResetAt})` : `${fallbackResetIn}重置`;
+    }
+    if (fallbackResetAt) return `重置 ${fallbackResetAt}`;
+    return pct >= 100 ? '满额未消耗' : '';
+  }
+
+  function showQuota(quota) {
+    clearTimers();
+    const renderQuotaCard = () => {
+      const items = Array.isArray(quota.items) ? quota.items : [];
+      const itemsHtml = items.length ? items.map((item) => {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(item.percent) || 0)));
+        const barBg = pct >= 55
+          ? 'linear-gradient(90deg, #A78BFA, #F472B6)'
+          : (pct >= 25 ? 'linear-gradient(90deg, #F59E0B, #FDE047)' : 'linear-gradient(90deg, #FB7185, #EF4444)');
+        const resetText = formatLiveCountdown(item.resetTimestamp, item.resetIn, item.resetAt, pct);
+        return `
+          <div class="quota-item">
+            <div class="quota-item-row">
+              <span class="quota-label">${escapeHtml(item.label)}</span>
+              <span class="quota-meta">
+                ${resetText ? `<span>${escapeHtml(resetText)}</span>` : ''}
+                <span class="quota-pct">${pct}%</span>
+              </span>
+            </div>
+            <div class="quota-bar-track">
+              <div class="quota-bar-fill" style="width:${pct}%; background:${barBg};"></div>
+            </div>
+          </div>
+        `;
+      }).join('') : '<div class="bubble-text">暂无详细配额条目</div>';
+
+      const updatedLabel = quota.updatedAt ? quota.updatedAt.replace('T', ' ').replace('Z', '') : '刚刚';
+      const quotaAnimClass = root.querySelector('.quota-card') ? '' : ' pop-in';
+      renderedBubbleIds.clear();
+
+      root.innerHTML = `
+        <div class="card quota-card${quotaAnimClass}">
+          <div class="card-header">
+            <span class="badge emotion-happy">✦ 实时额度 · ${escapeHtml(quota.summary || '未知')}</span>
+            <div class="quota-head-right">
+              <button class="refresh-btn ${quota.refreshing ? 'spinning' : ''}" id="btn-refresh">
+                <span class="spin-icon">↻</span> 刷新
+              </button>
+              <button class="close-btn" id="btn-close" title="关闭">×</button>
+            </div>
+          </div>
+          <div class="quota-list">${itemsHtml}</div>
+          <div class="quota-footer">
+            <span>AGY Usage</span>
+            <span>更新：${escapeHtml(updatedLabel)}</span>
+          </div>
+          <div class="tail"></div>
+        </div>
+      `;
+      applyTailPosition();
+      document.getElementById('btn-refresh').onclick = () => {
+        const btn = document.getElementById('btn-refresh');
+        if (btn) btn.classList.add('spinning');
+        postNative({ type: 'refreshQuota' });
+      };
+      document.getElementById('btn-close').onclick = () => postNative({ type: 'dismiss' });
+      reportSize();
+    };
+
+    renderQuotaCard();
+    // Auto-tick live reset countdown every 30s while the quota card stays open
+    activeInterval = setInterval(renderQuotaCard, 30000);
+  }
+
+  function showToast({ text }) {
+    clearTimers();
+    renderedBubbleIds.clear();
+    root.innerHTML = `
+      <div class="card toast-card pop-in">${escapeHtml(text)}</div>
+    `;
+    reportSize();
+  }
+
+  function showSystemMonitor(m) {
+    clearTimers();
+    const cpu = Math.max(0, Math.min(100, Math.round(Number(m.cpuPercent) || 0)));
+    const mem = Math.max(0, Math.min(100, Math.round(Number(m.memoryPercent) || 0)));
+    const swapMB = Number(m.swapUsedMB) || 0;
+    const cpuBg = cpu >= 80 ? 'linear-gradient(90deg, #FB7185, #EF4444)' : (cpu >= 55 ? 'linear-gradient(90deg, #F59E0B, #FDE047)' : 'linear-gradient(90deg, #A78BFA, #F472B6)');
+    const memBg = mem >= 85 ? 'linear-gradient(90deg, #FB7185, #EF4444)' : (mem >= 70 ? 'linear-gradient(90deg, #F59E0B, #FDE047)' : 'linear-gradient(90deg, #38BDF8, #A78BFA)');
+
+    const chips = [];
+    const thermalWarn = m.thermalState === 'serious' || m.thermalState === 'critical';
+    chips.push(`<span class="sys-chip ${thermalWarn ? 'warn' : ''}">🌡️ ${escapeHtml(m.thermalLabel || '正常')}</span>`);
+    if (m.hasBattery) {
+      const bat = Math.round(Number(m.batteryPercent) || 0);
+      const batWarn = !m.isPluggedIn && bat <= 20;
+      const batIcon = m.isCharging ? '⚡' : (batWarn ? '🪫' : '🔋');
+      chips.push(`<span class="sys-chip ${batWarn ? 'warn' : (m.isCharging ? 'good' : '')}">${batIcon} ${bat}%${m.isCharging ? ' 充电中' : ''}</span>`);
+    }
+    const netLabel = !m.isOnline ? '📡 离线' : (m.networkType === 'wired' ? '🔌 有线在线' : '📶 Wi-Fi 在线');
+    chips.push(`<span class="sys-chip ${!m.isOnline ? 'warn' : 'good'}">${netLabel}</span>`);
+    if (m.inMeeting) {
+      chips.push(`<span class="sys-chip meeting">🤫 开会静音中</span>`);
+    } else if (m.headphonesConnected) {
+      chips.push(`<span class="sys-chip good">🎧 ${escapeHtml(m.audioOutputName || '蓝牙耳机')}</span>`);
+    } else if (m.audioPlaying) {
+      chips.push(`<span class="sys-chip">🎵 音频播放中</span>`);
+    }
+
+    const sceneNames = {
+      coding_focus: '专注写代码',
+      coding: '写代码',
+      music: '听音乐',
+      video_chill: '看视频放松',
+      video: '看视频',
+      meeting: '开会静音',
+      browser: '浏览网页',
+      chat: '沟通聊天',
+      idle: '桌面空闲'
+    };
+    const sceneText = sceneNames[m.activeScene] || '日常使用';
+
+    const procs = Array.isArray(m.topProcesses) ? m.topProcesses : [];
+    const procHtml = procs.length ? procs.map((p) => `
+      <div class="proc-row">
+        <span class="proc-name">${escapeHtml(p.name)}</span>
+        <span class="proc-metrics">
+          <span>CPU ${Number(p.cpuPercent || 0).toFixed(1)}%</span>
+          <span>MEM ${Number(p.memPercent || 0).toFixed(1)}%</span>
+        </span>
+      </div>
+    `).join('') : '<div class="proc-row"><span class="proc-name">正在采样 Top 进程…</span></div>';
+
+    const sysAnimClass = root.querySelector('.sys-card') ? '' : ' pop-in';
+    renderedBubbleIds.clear();
+
+    root.innerHTML = `
+      <div class="card sys-card${sysAnimClass}">
+        <div class="card-header">
+          <span class="badge emotion-happy">💻 电脑实时状态 · ${escapeHtml(sceneText)}</span>
+          <div class="quota-head-right">
+            <button class="refresh-btn ${m.refreshing ? 'spinning' : ''}" id="btn-sys-refresh">
+              <span class="spin-icon">↻</span> 刷新
+            </button>
+            <button class="close-btn" id="btn-close" title="关闭">×</button>
+          </div>
+        </div>
+        <div class="sys-chips">${chips.join('')}</div>
+        <div class="quota-list">
+          <div class="quota-item">
+            <div class="quota-item-row">
+              <span class="quota-label">CPU 负载</span>
+              <span class="quota-meta"><span class="quota-pct">${cpu}%</span></span>
+            </div>
+            <div class="quota-bar-track"><div class="quota-bar-fill" style="width:${cpu}%; background:${cpuBg};"></div></div>
+          </div>
+          <div class="quota-item">
+            <div class="quota-item-row">
+              <span class="quota-label">内存压力</span>
+              <span class="quota-meta">
+                ${swapMB >= 256 ? `<span>Swap ${(swapMB / 1024).toFixed(1)}G</span>` : ''}
+                <span class="quota-pct">${mem}%</span>
+              </span>
+            </div>
+            <div class="quota-bar-track"><div class="quota-bar-fill" style="width:${mem}%; background:${memBg};"></div></div>
+          </div>
+        </div>
+        <div class="proc-section">
+          <div class="proc-title">🔥 资源占用 Top 3 进程</div>
+          ${procHtml}
+        </div>
+        <div class="quota-footer">
+          <span>连续专注 ${Number(m.activeMinutes) || 0}m · ${Number(m.displayCount) || 1} 屏</span>
+          <span>更新：${escapeHtml(m.updatedAt || '刚刚')}</span>
+        </div>
+        <div class="tail"></div>
+      </div>
+    `;
+    applyTailPosition();
+    const refBtn = document.getElementById('btn-sys-refresh');
+    if (refBtn) {
+      refBtn.onclick = () => {
+        refBtn.classList.add('spinning');
+        postNative({ type: 'refreshSystem' });
+      };
+    }
+    const closeBtn = document.getElementById('btn-close');
+    if (closeBtn) closeBtn.onclick = () => postNative({ type: 'dismiss' });
+    reportSize();
+  }
+
+  window.agyBubble = {
+    showBubble,
+    showBubbleStack,
+    showListening,
+    updateTranscript,
+    setAudioLevel,
+    showApproval,
+    clearApproval() {
+      clearTimers();
+      lastStackPayload = null;
+      renderedBubbleIds.clear();
+      root.innerHTML = '';
+    },
+    showQuota,
+    showSystemMonitor,
+    showToast,
+    updateInlineTopProcesses({ bubbleId, processes } = {}) {
+      if (Array.isArray(processes)) {
+        cachedTopProcesses = processes;
+      }
+      if (lastStackPayload && Array.isArray(lastStackPayload.items)) {
+        lastStackPayload.topProcesses = cachedTopProcesses;
+        if (bubbleId) {
+          const matched = lastStackPayload.items.find((it) => it.id === bubbleId);
+          if (matched) matched.expandedTopProcs = true;
+        }
+      }
+      root.querySelectorAll('.inline-procs-list').forEach((el) => {
+        el.innerHTML = renderInlineProcsRows(cachedTopProcesses);
+      });
+      reportSize();
+    },
+    setCharacter({ selfName, emoji } = {}) {
+      let changed = false;
+      if (typeof selfName === 'string' && selfName.trim() && selfName.trim() !== characterSelfName) {
+        characterSelfName = selfName.trim();
+        changed = true;
+      }
+      if (typeof emoji === 'string' && emoji.trim() && emoji.trim() !== characterEmoji) {
+        characterEmoji = emoji.trim();
+        changed = true;
+      }
+      if (changed && lastStackPayload && root.querySelector('.bubble-stack')) {
+        showBubbleStack(lastStackPayload);
+      }
+    },
+    setScale(scale) {
+      const nextStr = String(scale || 1);
+      if (nextStr === lastBubbleScaleStr) return;
+      lastBubbleScaleStr = nextStr;
+      document.documentElement.style.setProperty('--b-scale', nextStr);
+      reportSize();
+    },
+    setTail({ position, offsetX }) {
+      root.classList.toggle('tail-top', position === 'top');
+      tailOffsetX = typeof offsetX === 'number' ? offsetX : null;
+      applyTailPosition();
+    }
+  };
+})();
+</script>
+</body>
+</html>

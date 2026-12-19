@@ -1,0 +1,2187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AGY-Pet · 设置中心</title>
+<style>
+  :root {
+    --bg-deep: #120E21;
+    --bg-panel: rgba(30, 22, 54, 0.72);
+    --bg-card: rgba(41, 30, 72, 0.56);
+    --bg-card-hover: rgba(56, 40, 96, 0.72);
+    --border-soft: rgba(216, 180, 254, 0.20);
+    --border-active: rgba(244, 114, 182, 0.68);
+    --text-main: #FAF5FF;
+    --text-muted: rgba(221, 214, 254, 0.72);
+    --lav: #C4B5FD;
+    --violet: #8B5CF6;
+    --pink: #F472B6;
+    --gold: #FDE68A;
+    --mint: #34D399;
+  }
+
+  * {
+    box-sizing: border-box;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background:
+      radial-gradient(circle at 12% 16%, rgba(168, 85, 247, 0.22), transparent 44%),
+      radial-gradient(circle at 88% 82%, rgba(244, 114, 182, 0.18), transparent 46%),
+      linear-gradient(155deg, #120E21 0%, #1B1333 55%, #160F29 100%);
+    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "SF Pro Rounded", sans-serif;
+    color: var(--text-main);
+  }
+
+  .app-shell {
+    display: grid;
+    grid-template-columns: 204px 1fr;
+    height: 100vh;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    padding: 44px 14px 18px;
+    background: rgba(17, 12, 32, 0.68);
+    border-right: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    -webkit-app-region: drag;
+  }
+
+  .brand {
+    padding: 4px 10px 16px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .brand-orb {
+    width: 34px;
+    height: 34px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #A855F7, #EC4899, #FBBF24);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 17px;
+    box-shadow: 0 6px 18px rgba(236, 72, 153, 0.36);
+  }
+
+  .brand-title {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+
+  .nav-btn {
+    -webkit-app-region: no-drag;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    padding: 10px 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    transition: all 0.18s ease;
+  }
+
+  .nav-btn:hover {
+    background: rgba(196, 181, 253, 0.10);
+    color: var(--text-main);
+  }
+
+  .nav-btn.active {
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.34), rgba(244, 114, 182, 0.24));
+    border-color: rgba(233, 213, 255, 0.30);
+    color: #FFFFFF;
+    box-shadow: 0 4px 14px rgba(139, 92, 246, 0.22);
+  }
+
+  .sidebar-footer {
+    margin-top: auto;
+    padding: 10px;
+    border-radius: 12px;
+    background: rgba(41, 30, 72, 0.45);
+    border: 1px solid var(--border-soft);
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 1.5;
+  }
+
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    color: var(--text-main);
+    margin-bottom: 3px;
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #F59E0B;
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.7);
+  }
+  .dot.online {
+    background: var(--mint);
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
+  }
+
+  /* Main Content */
+  .main {
+    padding: 36px 26px 24px;
+    overflow-y: auto;
+  }
+
+  .section {
+    display: none;
+    animation: fadeUp 0.2s ease;
+  }
+  .section.active {
+    display: block;
+  }
+
+  @keyframes fadeUp {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .sec-title {
+    font-size: 20px;
+    font-weight: 700;
+    margin: 0 0 4px;
+    background: linear-gradient(90deg, #FAF5FF, #FBCFE8, #FDE68A);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .sec-desc {
+    font-size: 12.5px;
+    color: var(--text-muted);
+    margin: 0 0 18px;
+  }
+
+  /* Glass Panels */
+  .panel {
+    background: var(--bg-panel);
+    border: 1px solid var(--border-soft);
+    border-radius: 16px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+
+  .panel-label {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .value-pill {
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    background: rgba(167, 139, 250, 0.22);
+    border: 1px solid rgba(233, 213, 255, 0.30);
+    color: var(--gold);
+  }
+
+  /* Range Sliders */
+  input[type="range"] {
+    -webkit-appearance: none;
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(139, 92, 246, 0.45), rgba(244, 114, 182, 0.55));
+    outline: none;
+    margin: 8px 0 12px;
+  }
+
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #FFFFFF, #FBCFE8);
+    border: 2px solid #A855F7;
+    box-shadow: 0 2px 10px rgba(244, 114, 182, 0.55);
+    cursor: pointer;
+    transition: transform 0.14s ease;
+  }
+
+  input[type="range"]::-webkit-slider-thumb:hover {
+    transform: scale(1.12);
+  }
+
+  .preset-row {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+
+  .preset-btn {
+    border: 1px solid var(--border-soft);
+    background: var(--bg-card);
+    color: var(--text-main);
+    padding: 9px 10px;
+    border-radius: 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+
+  .preset-btn:hover {
+    background: var(--bg-card-hover);
+    border-color: rgba(233, 213, 255, 0.42);
+  }
+
+  .preset-btn.active {
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.52), rgba(236, 72, 153, 0.44));
+    border-color: var(--border-active);
+    box-shadow: 0 4px 14px rgba(236, 72, 153, 0.28);
+  }
+
+  .tip-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--text-muted);
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(139, 92, 246, 0.12);
+    border: 1px dashed rgba(216, 180, 254, 0.28);
+  }
+
+  /* Persona & Voice Cards */
+  .card-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 11px;
+  }
+
+  .choice-card {
+    position: relative;
+    padding: 13px 14px;
+    border-radius: 15px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-soft);
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+
+  .choice-card:hover {
+    background: var(--bg-card-hover);
+    transform: translateY(-1px);
+  }
+
+  .choice-card.selected {
+    background: linear-gradient(145deg, rgba(124, 58, 237, 0.36), rgba(219, 39, 119, 0.24));
+    border-color: var(--border-active);
+    box-shadow: 0 8px 22px rgba(236, 72, 153, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  }
+
+  .choice-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+  }
+
+  .choice-name {
+    font-size: 14px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .check-pill {
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #EC4899, #8B5CF6);
+    color: #fff;
+    font-weight: 700;
+    opacity: 0;
+    transition: opacity 0.16s ease;
+  }
+
+  .choice-card.selected .check-pill { opacity: 1; }
+
+  .choice-desc {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    line-height: 1.48;
+    margin-bottom: 8px;
+  }
+
+  .tag-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 8px;
+  }
+
+  .tag {
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(233, 213, 255, 0.12);
+    color: #EDE9FE;
+  }
+
+  .quote {
+    font-size: 11.5px;
+    font-style: italic;
+    color: #FBCFE8;
+    padding: 6px 8px;
+    border-radius: 9px;
+    background: rgba(15, 10, 30, 0.42);
+    line-height: 1.45;
+  }
+
+  /* Audition Bar */
+  .audition-bar {
+    margin-top: 14px;
+    padding: 14px 16px;
+    border-radius: 15px;
+    background: linear-gradient(135deg, rgba(46, 26, 78, 0.85), rgba(68, 28, 76, 0.72));
+    border: 1px solid rgba(244, 114, 182, 0.36);
+  }
+
+  .audition-controls {
+    display: grid;
+    grid-template-columns: 124px 1fr auto;
+    gap: 8px;
+    margin-top: 9px;
+  }
+
+  select, input[type="text"] {
+    background: rgba(15, 10, 30, 0.68);
+    border: 1px solid rgba(216, 180, 254, 0.28);
+    border-radius: 10px;
+    padding: 8px 10px;
+    color: #FAF5FF;
+    font-size: 12.5px;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  select:focus, input[type="text"]:focus {
+    border-color: var(--pink);
+  }
+
+  .primary-btn {
+    border: none;
+    outline: none;
+    cursor: pointer;
+    padding: 8px 16px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #FFFFFF;
+    background: linear-gradient(135deg, #EC4899, #8B5CF6);
+    box-shadow: 0 4px 14px rgba(236, 72, 153, 0.36);
+    transition: transform 0.14s ease, filter 0.16s ease;
+  }
+
+  .primary-btn:hover { filter: brightness(1.1); transform: translateY(-1px); }
+  .primary-btn:active { transform: scale(0.96); }
+  .primary-btn:disabled { opacity: 0.55; cursor: default; }
+
+  .secondary-btn {
+    border: 1px solid rgba(233, 213, 255, 0.28);
+    background: rgba(233, 213, 255, 0.12);
+    color: #FAF5FF;
+    padding: 8px 13px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+  .secondary-btn:hover {
+    background: rgba(233, 213, 255, 0.22);
+  }
+
+  .audition-msg {
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: var(--gold);
+    min-height: 16px;
+  }
+
+  /* Packs Gallery */
+  .pack-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+  }
+
+  .pack-card {
+    padding: 14px;
+    border-radius: 16px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-soft);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+
+  .pack-card:hover { background: var(--bg-card-hover); }
+  .pack-card.selected {
+    border-color: var(--border-active);
+    background: linear-gradient(145deg, rgba(124, 58, 237, 0.35), rgba(219, 39, 119, 0.22));
+  }
+
+  .pack-thumb {
+    width: 64px;
+    height: 64px;
+    border-radius: 14px;
+    background: radial-gradient(circle, rgba(196, 181, 253, 0.28), rgba(20, 14, 38, 0.65));
+    border: 1px solid rgba(233, 213, 255, 0.24);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+    font-size: 26px;
+  }
+
+  .pack-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .pack-thumb {
+    position: relative;
+  }
+
+  .badge-3d-vrm {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.35px;
+    color: #FFFFFF;
+    background: linear-gradient(135deg, #8B5CF6 0%, #EC4899 55%, #F59E0B 100%);
+    border: 1px solid rgba(254, 240, 138, 0.55);
+    box-shadow: 0 2px 10px rgba(236, 72, 153, 0.36);
+  }
+
+  .pack-thumb-badge {
+    position: absolute;
+    bottom: 3px;
+    right: 3px;
+    padding: 1.5px 5.5px;
+    border-radius: 6px;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.3px;
+    color: #FFFFFF;
+    background: linear-gradient(135deg, rgba(124, 58, 237, 0.92), rgba(236, 72, 153, 0.92));
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+  }
+
+  /* 3D VRM / GLB One-Click Glass Importer Card */
+  .import-3d-card {
+    position: relative;
+    margin-bottom: 16px;
+    padding: 16px 18px;
+    border-radius: 18px;
+    background: linear-gradient(145deg, rgba(44, 28, 84, 0.68), rgba(28, 19, 56, 0.76));
+    border: 1.5px dashed rgba(216, 180, 254, 0.38);
+    box-shadow:
+      0 10px 28px rgba(12, 8, 28, 0.36),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    backdrop-filter: blur(20px) saturate(170%);
+    -webkit-backdrop-filter: blur(20px) saturate(170%);
+    transition: border-color 0.18s ease, background 0.18s ease, transform 0.16s ease, box-shadow 0.18s ease;
+  }
+
+  .import-3d-card.drag-over {
+    border-style: solid;
+    border-color: #F472B6;
+    background: linear-gradient(145deg, rgba(91, 33, 182, 0.46), rgba(190, 24, 93, 0.34));
+    box-shadow:
+      0 12px 32px rgba(236, 72, 153, 0.32),
+      0 0 0 3px rgba(244, 114, 182, 0.18),
+      inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    transform: translateY(-1px);
+  }
+
+  .import-3d-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 11px;
+    flex-wrap: wrap;
+  }
+
+  .import-3d-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #FAF5FF;
+  }
+
+  .import-3d-sub {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+
+  .import-3d-dropzone {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: 13px;
+    background: rgba(15, 10, 30, 0.46);
+    border: 1px solid rgba(216, 180, 254, 0.20);
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+
+  .import-3d-drop-hint {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: #EDE9FE;
+  }
+
+  .import-3d-orb {
+    width: 34px;
+    height: 34px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, rgba(168, 85, 247, 0.36), rgba(236, 72, 153, 0.36));
+    border: 1px solid rgba(244, 114, 182, 0.42);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 17px;
+    flex-shrink: 0;
+  }
+
+  .import-3d-form {
+    display: grid;
+    grid-template-columns: 180px 1fr;
+    gap: 10px;
+    align-items: center;
+    margin-bottom: 9px;
+  }
+
+  .import-3d-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+
+  .import-3d-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-right: 2px;
+  }
+
+  .acc-chip {
+    border: 1px solid rgba(216, 180, 254, 0.24);
+    background: rgba(15, 10, 30, 0.48);
+    color: var(--text-muted);
+    padding: 4.5px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .acc-chip:hover {
+    background: rgba(139, 92, 246, 0.22);
+    color: #FAF5FF;
+    border-color: rgba(233, 213, 255, 0.42);
+  }
+
+  .acc-chip.active {
+    background: linear-gradient(135deg, rgba(168, 85, 247, 0.52), rgba(236, 72, 153, 0.46));
+    border-color: rgba(249, 168, 212, 0.72);
+    color: #FFFFFF;
+    box-shadow: 0 3px 10px rgba(236, 72, 153, 0.24);
+  }
+
+  .import-3d-status {
+    margin-top: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--gold);
+    min-height: 16px;
+  }
+  .import-3d-status.err {
+    color: #FDA4AF;
+  }
+  .import-3d-status.ok {
+    color: #6EE7B7;
+  }
+
+  /* Switch Rows */
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 0;
+    border-bottom: 1px solid rgba(216, 180, 254, 0.12);
+  }
+  .switch-row:last-child { border-bottom: none; padding-bottom: 2px; }
+  .switch-row:first-child { padding-top: 2px; }
+
+  .sw-title { font-size: 13.5px; font-weight: 600; margin-bottom: 2px; }
+  .sw-sub { font-size: 11.5px; color: var(--text-muted); }
+
+  .toggle {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .toggle input { opacity: 0; width: 0; height: 0; }
+  .toggle-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    cursor: pointer;
+    transition: background 0.2s ease;
+  }
+  .toggle-track::before {
+    content: "";
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    left: 3px;
+    top: 3px;
+    border-radius: 50%;
+    background: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+    transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  .toggle input:checked + .toggle-track {
+    background: linear-gradient(135deg, #EC4899, #8B5CF6);
+  }
+  .toggle input:checked + .toggle-track::before {
+    transform: translateX(20px);
+  }
+
+  .test-btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px;
+    margin-top: 10px;
+  }
+
+  .shortcut-list {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .kbd-item {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(15, 10, 30, 0.48);
+    border: 1px solid rgba(216, 180, 254, 0.14);
+    font-size: 12px;
+  }
+
+  .kbd-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .kbd-status {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+  }
+
+  .kbd-status.ok {
+    background: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(52, 211, 153, 0.36);
+    color: #A7F3D0;
+  }
+
+  .kbd-status.err {
+    background: rgba(244, 63, 94, 0.22);
+    border: 1px solid rgba(251, 113, 133, 0.48);
+    color: #FECDD3;
+  }
+
+  /* Capsule Segmented Controls */
+  .capsule-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .capsule-btn {
+    border: 1px solid rgba(216, 180, 254, 0.24);
+    background: rgba(15, 10, 30, 0.52);
+    color: var(--text-muted);
+    padding: 6px 13px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.16s ease;
+  }
+
+  .capsule-btn:hover {
+    background: rgba(139, 92, 246, 0.22);
+    color: var(--text-main);
+    border-color: rgba(233, 213, 255, 0.42);
+  }
+
+  .capsule-btn.active {
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.58), rgba(236, 72, 153, 0.50));
+    border-color: var(--border-active);
+    color: #FFFFFF;
+    box-shadow: 0 4px 12px rgba(236, 72, 153, 0.26);
+  }
+
+  .nick-custom-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 160px;
+    min-width: 150px;
+  }
+
+  .nick-custom-wrap input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+  }
+
+  .persona-pref-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 11px 0;
+    border-bottom: 1px solid rgba(216, 180, 254, 0.12);
+  }
+
+  .persona-pref-row:first-child { padding-top: 2px; }
+  .persona-pref-row:last-child { border-bottom: none; padding-bottom: 2px; }
+
+  .persona-pref-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  kbd {
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(196, 181, 253, 0.18);
+    border: 1px solid rgba(233, 213, 255, 0.28);
+    font-family: ui-monospace, "SF Mono", monospace;
+    font-size: 11px;
+    color: var(--gold);
+  }
+</style>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-orb" id="brand-orb">✦</div>
+        <div>
+          <div class="brand-title">AGY-Pet</div>
+          <div class="brand-sub" id="brand-sub">桌面伴侣设置中心</div>
+        </div>
+      </div>
+
+      <button class="nav-btn active" data-tab="size">📐 外观与尺寸</button>
+      <button class="nav-btn" data-tab="persona">💖 性格脾气</button>
+      <button class="nav-btn" data-tab="voice">🎵 萌系声线</button>
+      <button class="nav-btn" data-tab="packs">🎨 素材画廊</button>
+      <button class="nav-btn" data-tab="sysmon">💻 电脑状态感知</button>
+      <button class="nav-btn" data-tab="privacy">🛡️ 隐私与互动</button>
+
+      <div class="sidebar-footer">
+        <div class="status-line">
+          <span class="dot" id="daemon-dot"></span>
+          <span id="daemon-status">连接检测中…</span>
+        </div>
+        <div id="daemon-meta">等待本地 agy-petd</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- 1. Sizing Tab -->
+      <section class="section active" id="tab-size">
+        <h1 class="sec-title">外观与无级缩放</h1>
+        <p class="sec-desc">实时调节桌宠人物大小与水晶气泡尺寸，拖动滑块即刻生效并自动同步保存。</p>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-label">人物大小（60% – 200%）</span>
+            <span class="value-pill" id="scale-pill">100% · 220×220 pt</span>
+          </div>
+          <input type="range" id="scale-slider" min="60" max="200" step="1" value="100" />
+          <div class="preset-row" id="scale-presets">
+            <button class="preset-btn" data-scale="0.75">S · 75%</button>
+            <button class="preset-btn active" data-scale="1.0">M · 100%</button>
+            <button class="preset-btn" data-scale="1.35">L · 135%</button>
+            <button class="preset-btn" data-scale="1.7">XL · 170%</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-label">气泡与审批卡缩放（70% – 160%）</span>
+            <span class="value-pill" id="bubble-scale-pill">100%</span>
+          </div>
+          <input type="range" id="bubble-scale-slider" min="70" max="160" step="1" value="100" />
+        </div>
+
+        <div class="tip-box">
+          <span>✨</span>
+          <span>小技巧：鼠标悬停在桌宠身上按住 <strong>⌘ + 滚轮</strong> 可随时无级缩放；拖到屏幕左右边缘会自动贴边半隐藏，鼠标划过就会探头出来！</span>
+        </div>
+      </section>
+
+      <!-- 2. Persona Tab -->
+      <section class="section" id="tab-persona">
+        <h1 class="sec-title">性格脾气与互动风格</h1>
+        <p class="sec-desc">四层动态人设（角色身份 × 性格内核 × 称呼与话痨度 × 实时上下文），告别千篇一律的 AI 腔。</p>
+
+        <div class="panel">
+          <div class="persona-pref-row">
+            <div class="persona-pref-head">
+              <div>
+                <div class="sw-title">🏷️ 称呼方式（希望她怎么叫你）</div>
+                <div class="sw-sub">选“自动”会按当前性格自然称呼，也可以选预设或填自定义昵称</div>
+              </div>
+              <span class="value-pill" id="nick-pill">自动</span>
+            </div>
+            <div class="capsule-group" id="nick-capsules">
+              <button class="capsule-btn active" data-nick="">自动</button>
+              <button class="capsule-btn" data-nick="主人">主人</button>
+              <button class="capsule-btn" data-nick="老板">老板</button>
+              <button class="capsule-btn" data-nick="哥们">哥们</button>
+              <div class="nick-custom-wrap">
+                <input type="text" id="nick-custom-input" maxlength="12" placeholder="自定义称呼，回车生效…" />
+                <button class="secondary-btn" id="nick-custom-save" style="padding:5px 11px; border-radius:999px; font-size:11.5px;">应用</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="persona-pref-row">
+            <div class="persona-pref-head">
+              <div>
+                <div class="sw-title">💬 话痨频率（自主小剧场与碎碎念节奏）</div>
+                <div class="sw-sub">控制空闲时冒出角色小想法与透明微道具动画的频率</div>
+              </div>
+              <span class="value-pill" id="chatter-pill">适中 · 22-38s</span>
+            </div>
+            <div class="capsule-group" id="chatter-capsules">
+              <button class="capsule-btn" data-chatter="quiet">🤫 安静（55-80s）</button>
+              <button class="capsule-btn active" data-chatter="normal">✨ 适中（22-38s）</button>
+              <button class="capsule-btn" data-chatter="lively">🎉 爱唠嗑（12-22s）</button>
+            </div>
+          </div>
+
+          <div class="switch-row" style="padding-top:10px;">
+            <div>
+              <div class="sw-title">🔗 切换角色时自动联动推荐性格与声线</div>
+              <div class="sw-sub">开启后，切到大肥鱼自动配元气+团子音、切黑丝豆姐自动配温柔+御姐音、切憨批豆包自动配傻憨呆瓜+蜡笔小新音、切 GPT 大小姐自动配高冷+清冷女王音</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-auto-match-pack" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card-grid" id="persona-grid"></div>
+      </section>
+
+      <!-- 3. Voice Tab -->
+      <section class="section" id="tab-voice">
+        <h1 class="sec-title">6 套萌系与御姐声线试听</h1>
+        <p class="sec-desc">本地 Qwen3-TTS 情感声线库（含声纹锁与 L1 磁盘缓存），点击声线即同步角色专属试听句。</p>
+        <div class="card-grid" id="voice-grid"></div>
+
+        <div class="audition-bar">
+          <div class="panel-label">🎧 实时情绪试听台</div>
+          <div class="audition-controls">
+            <select id="audition-emotion">
+              <option value="tsundere">✨ 傲娇</option>
+              <option value="happy">♥ 开心</option>
+              <option value="jealous">💢 吃醋</option>
+              <option value="shy">🌸 害羞</option>
+              <option value="neutral">✦ 日常</option>
+              <option value="worried">🛡️ 担心</option>
+              <option value="sleepy">🌙 困困</option>
+            </select>
+            <input type="text" id="audition-text" value="哼，才不是特意来陪你写代码的呢~" placeholder="输入想试听的台词…" />
+            <button class="primary-btn" id="audition-btn">🔊 一键试听</button>
+          </div>
+          <div class="audition-msg" id="audition-msg"></div>
+        </div>
+      </section>
+
+      <!-- 4. Packs Tab -->
+      <section class="section" id="tab-packs">
+        <div class="panel-head" style="margin-bottom:4px;">
+          <h1 class="sec-title" style="margin:0;">3D VRM 骨骼与灵动桌宠画廊</h1>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button class="secondary-btn" id="packs-showcase-btn">🎭 演示全部表情动作</button>
+            <button class="secondary-btn" id="refresh-packs-btn">↻ 刷新画廊</button>
+          </div>
+        </div>
+        <p class="sec-desc">6 位全 3D 骨骼动捕桌宠 + 一键导入任意自定义 <code>.vrm</code> / <code>.glb</code> / <code>.fbx</code> 模型：支持 60fps 真动捕巡逻、物理发丝裙摆、3D 配饰道具、音频口型与视线跟随。</p>
+
+        <!-- Minimalist Glass 3D Model Importer Card -->
+        <div class="import-3d-card" id="import-3d-card">
+          <div class="import-3d-head">
+            <div>
+              <div class="import-3d-title">
+                <span>✨ 导入自定义 3D 模型（.vrm / .glb / .fbx）</span>
+                <span class="badge-3d-vrm">3D VRM / GLB / FBX</span>
+              </div>
+              <div class="import-3d-sub">直接将 VRoid / Booth <code>.vrm</code> 或混元 3D 骨骼 <code>.glb</code> / <code>.fbx</code> 拖入下方区域，或点击按钮选本地文件，即刻化身你的桌面伴侣</div>
+            </div>
+            <button class="primary-btn" id="btn-pick-3d-model">📂 选择本地 3D 模型文件…</button>
+          </div>
+
+          <div class="import-3d-dropzone" id="import-3d-dropzone">
+            <div class="import-3d-drop-hint">
+              <div class="import-3d-orb">🧊</div>
+              <div>
+                <div style="font-weight:700; color:#FAF5FF;">拖放 .vrm / .glb / .fbx 3D 模型文件到这里一键导入</div>
+                <div style="font-size:11px; color:var(--text-muted);">自动校验 3D 二进制文件头、匹配全身骨骼动捕与智能构图，导入后立即激活</div>
+              </div>
+            </div>
+            <span class="tag" style="border:1px solid rgba(233,213,255,0.28);">上限 120MB · 离线零上传云端</span>
+          </div>
+
+          <div class="import-3d-form">
+            <input type="text" id="import-3d-name" maxlength="24" placeholder="角色昵称（可选，如：星奈）" style="border-radius:999px; padding:6px 12px; font-size:12px;" />
+            <div class="import-3d-row" id="import-3d-archetypes">
+              <span class="import-3d-label">气质：</span>
+              <button type="button" class="capsule-btn" data-import-arch="ojou" style="padding:4.5px 11px; font-size:11.5px;">👑 御姐 ojou</button>
+              <button type="button" class="capsule-btn active" data-import-arch="moe" style="padding:4.5px 11px; font-size:11.5px;">🍡 软萌 moe</button>
+              <button type="button" class="capsule-btn" data-import-arch="genki" style="padding:4.5px 11px; font-size:11.5px;">⚡ 活力 genki</button>
+            </div>
+          </div>
+
+          <div class="import-3d-row" id="import-3d-accessories">
+            <span class="import-3d-label">可选 3D 配饰：</span>
+            <button type="button" class="acc-chip" data-import-acc="cat_ears">🐱 猫耳</button>
+            <button type="button" class="acc-chip" data-import-acc="dragon_wings">🐉 龙翼</button>
+            <button type="button" class="acc-chip" data-import-acc="red_scarf">🧣 红围巾</button>
+            <button type="button" class="acc-chip" data-import-acc="rice_cooker">🍚 电饭煲</button>
+            <button type="button" class="acc-chip" data-import-acc="sunflower_pin">🌻 向日葵发饰</button>
+          </div>
+
+          <div class="import-3d-status" id="import-3d-status"></div>
+        </div>
+
+        <div class="pack-grid" id="pack-grid"></div>
+
+        <div class="panel" id="motion-preview-panel" style="margin-top:12px;">
+          <div class="panel-head">
+            <div>
+              <div class="panel-label" id="motion-preview-title" style="margin:0;">🎬 当前角色 20 动作预览与点播</div>
+              <div class="sw-sub" style="margin-top:2px;">点击任意动作标签，桌面上的宠物会立刻演绎对应 3D 骨骼动作与表情</div>
+            </div>
+            <button class="secondary-btn" id="btn-motion-theater">🎭 动作剧场轮播</button>
+          </div>
+          <div class="test-btn-row" id="motion-preview-grid" style="margin-top:10px; gap:6px;"></div>
+        </div>
+      </section>
+
+      <!-- 4.5 Computer System Monitor Tab -->
+      <section class="section" id="tab-sysmon">
+        <div class="panel-head" style="margin-bottom:4px;">
+          <h1 class="sec-title" style="margin:0;">电脑状态实时感知</h1>
+          <button class="secondary-btn" id="btn-open-sys-card">💻 展开桌面状态卡</button>
+        </div>
+        <p class="sec-desc">让宠物实时感知 macOS 性能、电量、网络、蓝牙耳机/外屏、开会麦克风摄像头与作息状态，按当前性格做出对应动作与提示。</p>
+
+        <div class="panel" id="sys-live-panel">
+          <div class="panel-head">
+            <span class="panel-label">📡 当前电脑实时快照</span>
+            <span class="value-pill" id="sys-live-scene">检测中…</span>
+          </div>
+          <div class="shortcut-list" id="sys-live-grid">
+            <div class="kbd-item"><span>CPU / 内存</span><kbd id="sys-live-cpu">CPU --% · MEM --%</kbd></div>
+            <div class="kbd-item"><span>温度 / 屏幕</span><kbd id="sys-live-thermal">正常 · 1 屏</kbd></div>
+            <div class="kbd-item"><span>电源 / 电池</span><kbd id="sys-live-power">--</kbd></div>
+            <div class="kbd-item"><span>网络 / 会议</span><kbd id="sys-live-net">在线</kbd></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-label">🏷️ 头顶状态标签与手动心情</div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">头顶状态标签显示策略</div>
+              <div class="sw-sub">默认仅在异常提醒（过热/低电/真实开会）时显示，平时桌面清爽无遮挡</div>
+            </div>
+            <select id="sel-top-pill-mode" class="select-input">
+              <option value="abnormal">仅异常提醒时显示（默认）</option>
+              <option value="hover">鼠标悬停时显示</option>
+              <option value="hidden">始终隐藏头顶标签</option>
+            </select>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">当前心情 / 状态模式</div>
+              <div class="sw-sub">飞书聊天不再误判开会、普通网页出声不再误判听歌；也可随时手动切换心情</div>
+            </div>
+            <select id="sel-manual-mood" class="select-input">
+              <option value="">自动感知（推荐）</option>
+              <option value="focus">🔥 专注干活中</option>
+              <option value="music">🎵 听歌摸鱼中</option>
+              <option value="dnd">🤫 请勿打扰（静音）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">💻 电脑状态实时感知总开关</div>
+              <div class="sw-sub">悬停宠物顶部可查看实时状态药丸，点击即展开详细诊断与 Top 3 耗资源进程</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-sys-enabled" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🔥 性能与温度告警（CPU 飙升 / 内存吃紧 / 机身发烫）</div>
+              <div class="sw-sub">带滞回防刷屏：持续高负载 12 秒才触发红温冒汗动画，气泡可直接查看 Top 3 进程</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-sys-perf" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🔋 电源与外设联动（低电量 / 插拔电源 / 满电 / 耳机 / 外接屏幕）</div>
+              <div class="sw-sub">低于 20% 蔫掉提醒充电，插电满血跳跃，连上蓝牙耳机或外接大屏给彩蛋问候</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-sys-power" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">📡 网络状态感知（断网提醒 / 恢复连网）</div>
+              <div class="sw-sub">防抖 2 秒过滤瞬时切换，离线时挂失联徽章并提醒排查 Wi-Fi 或代理</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-sys-network" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">☕ 作息与健康关怀（休眠唤醒 / 离开回来 / 久坐 90m / 深夜熬夜）</div>
+              <div class="sw-sub">连续专注 90 分钟提醒喝水起身，凌晨 00:30 后温柔催睡，不打断 AGY 工作</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-sys-wellness" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🤫 场景识别与开会免打扰（摄像头/麦克风/会议软件自动闭嘴）</div>
+              <div class="sw-sub">检测到开会时自动静音且不弹告警气泡防社死；平时放歌时宠物会跟着节拍摇摆飘音符</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-sys-scene" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🔔 紧急状态轻提示音（短 WAV 音效）</div>
+              <div class="sw-sub">仅低电量、断网、过热等关键提醒播放轻量短音效，开会期间自动强制静音</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-sys-sound" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-label">🧪 一键预览电脑状态动作与人设提示</div>
+          <div class="test-btn-row">
+            <button class="secondary-btn" data-sys-test="overheat" data-sys-detail="CPU 94% · node 182%">🔥 模拟 CPU 飙升</button>
+            <button class="secondary-btn" data-sys-test="swap_stress" data-sys-detail="Swap 4.8GB · 内存 89%">🧠 模拟 Swap 暴涨</button>
+            <button class="secondary-btn" data-sys-test="low_battery" data-sys-detail="16%">🪫 模拟低电量</button>
+            <button class="secondary-btn" data-sys-test="power_plugged" data-sys-detail="电量 68%">⚡ 模拟插上电源</button>
+            <button class="secondary-btn" data-sys-test="offline" data-sys-detail="网络已断开">📡 模拟断网</button>
+            <button class="secondary-btn" data-sys-test="headphones_connected" data-sys-detail="AirPods Pro">🎧 模拟连上耳机</button>
+            <button class="secondary-btn" data-sys-test="meeting" data-sys-detail="mic">🤫 模拟开会静音</button>
+            <button class="secondary-btn" data-sys-test="wellness" data-sys-detail="90 分钟">☕ 模拟久坐提醒</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Privacy & Interaction Tab -->
+      <section class="section" id="tab-privacy">
+        <h1 class="sec-title">隐私防护与自主生活</h1>
+        <p class="sec-desc">柔和微缩场景光窗、自主日常生活开关、防社死隐身与快捷键速览。</p>
+
+        <div class="panel">
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">✨ 桌面微光投影（极轻氛围光晕）</div>
+              <div class="sw-sub">默认关闭保持纯透明极简桌宠；开启后仅在角色身后浮现极轻羽化微光，无任何不透明底图与边框</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-scene-bg" />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🌈 自主日常生活小剧场（闲置时自动活动与内心独白）</div>
+              <div class="sw-sub">空闲时她会自动切换干饭、喝奶茶、逛街、发呆思考、听歌、赏夜景等动作并冒出轻柔小想法</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-auto-life" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🐾 桌面自由巡逻（走动 / 拎起重力 / 贴边偷看）</div>
+              <div class="sw-sub">空闲时沿屏幕底部悠闲散步，拎起会晃脚挣扎、松手带重力微弹落地，贴近屏幕左右边会自动探头偷看</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-patrol-enabled" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🛡️ 高危指令弹窗拦截（默认关闭，免打扰）</div>
+              <div class="sw-sub">关闭后桌宠不再拦截或催促点击 Allow；仅在你主动开启时，才对 git push / rm -rf / 等危险命令弹窗确认</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-approval-enabled" />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🛡️ 防社死隐身（共享屏幕完全不可见）</div>
+              <div class="sw-sub">开启后对双悬浮窗设置 macOS 原生 sharingType = .none，腾讯会议/飞书/录屏均隐身</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-anti" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">💢 吃醋彩蛋（切到 Cursor / Claude / ChatGPT 停留 ≥3s）</div>
+              <div class="sw-sub">监测到你在用别的 AI 编辑器时，她会炸毛哈气并醋意大发地提醒你</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-jealous" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🔊 本地语音合成总开关（TTS）</div>
+              <div class="sw-sub">按需拉起本地语音服务，空闲自动卸载释放内存；关闭后仅显示文字气泡</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-tts" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">📢 任务结束自动汇报策略</div>
+              <div class="sw-sub">默认仅语音播报通过桌宠派发的任务，普通 IDE 任务仅静默文字气泡，避免阻塞与刷屏</div>
+            </div>
+            <select id="sel-task-report" style="min-width:176px;">
+              <option value="dispatched">🎙️ 仅派发任务语音（推荐）</option>
+              <option value="all">📢 全部任务语音汇报</option>
+              <option value="bubble_only">💬 全部仅文字气泡（静音）</option>
+              <option value="off">🔕 关闭任务结束汇报</option>
+            </select>
+          </div>
+
+          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+              <div>
+                <div class="sw-title">🎙️ 连续聊天断句等待时间（STT 静音超时）</div>
+                <div class="sw-sub">免唤醒连续聊天（⌥⌃Space）停顿多久后自动发送，语速慢或边想边说时建议调大（默认 2.8s）</div>
+              </div>
+              <span class="value-pill" id="stt-silence-pill">2.8s</span>
+            </div>
+            <input type="range" id="stt-silence-slider" min="1.0" max="8.0" step="0.2" value="2.8" />
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-label">🧪 互动与浮层自检</div>
+          <div class="test-btn-row">
+            <button class="secondary-btn" id="btn-test-showcase">🎭 轮播演示全部表情动作</button>
+            <button class="secondary-btn" id="btn-test-jealous">💢 测试吃醋反应</button>
+            <button class="secondary-btn" id="btn-test-approval">🛡️ 测试高风险审批卡</button>
+            <button class="secondary-btn" id="btn-test-quota">📊 刷新并展示额度卡</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-label">⌨️ 全局快捷键与手势（含冲突检测）</div>
+          <div class="shortcut-list" id="shortcut-list">
+            <div class="kbd-item"><div class="kbd-row"><span>开启/关闭连续聊天模式（免唤醒）</span><kbd>⌥ ⌃ Space</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>按住语音对话（自动判断）</span><kbd>⌥ Space</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>按住直发侧边栏任务</span><kbd>⌥ ⇧ Space</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>拖到屏幕左右边贴边隐身</span><kbd>拖拽贴边</kbd></div></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+<script>
+(function() {
+  const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPet;
+  function postNative(payload) {
+    if (bridge) {
+      try { bridge.postMessage(payload); } catch (e) {}
+    }
+  }
+
+  let state = {
+    config: {
+      packId: 'dafeiyu',
+      scale: 1.0,
+      bubbleScale: 1.0,
+      personaId: 'genki_helper',
+      voiceId: 'mochi_moe',
+      userNickname: '',
+      chatterLevel: 'normal',
+      autoMatchPackPersona: true,
+      ttsEnabled: true,
+      sttSilenceTimeoutSec: 2.8,
+      sttFinalizeTimeoutSec: 1.2,
+      jealousyEnabled: true,
+      antiScreenshare: true,
+      approvalEnabled: false,
+      sceneBackground: false,
+      autonomousLife: true,
+      patrolEnabled: true,
+      systemMonitorEnabled: true,
+      monitorPerfEnabled: true,
+      monitorPowerEnabled: true,
+      monitorNetworkEnabled: true,
+      monitorWellnessEnabled: true,
+      monitorSceneEnabled: true,
+      monitorSoundEnabled: true
+    },
+    personas: [],
+    voices: [],
+    packs: [],
+    hotkeys: [],
+    connected: false,
+    showcaseActive: false,
+    health: null,
+    metrics: null,
+    baseUrl: 'http://127.0.0.1:17388'
+  };
+
+  const emotionSamples = {
+    tsundere: '哼，才不是特意来陪你写代码的呢~',
+    happy: '耶！测试全部通过啦，主人超厉害的✨',
+    jealous: '喂！你刚刚是不是又偷偷切去用 Cursor 了💢',
+    shy: '呜…别、别突然摸头啦，笨蛋主人♥',
+    neutral: '主人，随时按住 Option 加空格就可以叫我哦~',
+    worried: '这条命令看起来风险有点高，主人确认要执行吗？',
+    sleepy: '哈欠…有点困了呢，主人写完这行也早点休息哦…'
+  };
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // Tabs
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.getAttribute('data-tab');
+      document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.section').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${tab}`));
+    });
+  });
+
+  // Scale Controls
+  const scaleSlider = document.getElementById('scale-slider');
+  const scalePill = document.getElementById('scale-pill');
+  const bubbleSlider = document.getElementById('bubble-scale-slider');
+  const bubblePill = document.getElementById('bubble-scale-pill');
+
+  function syncScaleUI() {
+    const pct = Math.round((state.config.scale || 1.0) * 100);
+    const pt = Math.round(220 * (state.config.scale || 1.0));
+    scaleSlider.value = String(pct);
+    scalePill.textContent = `${pct}% · ${pt}×${pt} pt`;
+
+    document.querySelectorAll('#scale-presets .preset-btn').forEach((btn) => {
+      const val = parseFloat(btn.getAttribute('data-scale'));
+      btn.classList.toggle('active', Math.abs((state.config.scale || 1.0) - val) < 0.04);
+    });
+
+    const bPct = Math.round((state.config.bubbleScale || 1.0) * 100);
+    bubbleSlider.value = String(bPct);
+    bubblePill.textContent = `${bPct}%`;
+  }
+
+  scaleSlider.addEventListener('input', () => {
+    const val = Number(scaleSlider.value) / 100;
+    state.config.scale = val;
+    syncScaleUI();
+    postNative({ type: 'previewScale', scale: val });
+  });
+
+  document.querySelectorAll('#scale-presets .preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = parseFloat(btn.getAttribute('data-scale'));
+      state.config.scale = val;
+      syncScaleUI();
+      postNative({ type: 'updateConfig', patch: { scale: val } });
+    });
+  });
+
+  bubbleSlider.addEventListener('input', () => {
+    const val = Number(bubbleSlider.value) / 100;
+    state.config.bubbleScale = val;
+    syncScaleUI();
+    postNative({ type: 'previewBubbleScale', bubbleScale: val });
+  });
+
+  // Personas & Personalization Capsules
+  const presetNicks = ['', '主人', '老板', '哥们'];
+  const nickCustomInput = document.getElementById('nick-custom-input');
+  const nickCustomSave = document.getElementById('nick-custom-save');
+  const nickPill = document.getElementById('nick-pill');
+  const chatterPill = document.getElementById('chatter-pill');
+  const swAutoMatchPack = document.getElementById('sw-auto-match-pack');
+
+  function syncPersonaPrefs() {
+    const nick = String(state.config.userNickname || '').trim();
+    if (nickPill) nickPill.textContent = nick || '自动';
+    document.querySelectorAll('#nick-capsules .capsule-btn').forEach((btn) => {
+      const val = btn.getAttribute('data-nick') || '';
+      btn.classList.toggle('active', val === nick);
+    });
+    if (nickCustomInput) {
+      nickCustomInput.value = presetNicks.includes(nick) ? '' : nick;
+    }
+
+    const chatter = state.config.chatterLevel || 'normal';
+    const chatterLabels = { quiet: '安静 · 55-80s', normal: '适中 · 22-38s', lively: '爱唠嗑 · 12-22s' };
+    if (chatterPill) chatterPill.textContent = chatterLabels[chatter] || chatterLabels.normal;
+    document.querySelectorAll('#chatter-capsules .capsule-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-chatter') === chatter);
+    });
+
+    if (swAutoMatchPack) {
+      swAutoMatchPack.checked = state.config.autoMatchPackPersona !== false;
+    }
+  }
+
+  document.querySelectorAll('#nick-capsules .capsule-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nick = btn.getAttribute('data-nick') || '';
+      state.config.userNickname = nick;
+      syncPersonaPrefs();
+      postNative({ type: 'updateConfig', patch: { userNickname: nick } });
+    });
+  });
+
+  function commitCustomNickname() {
+    if (!nickCustomInput) return;
+    const nick = nickCustomInput.value.trim().slice(0, 12);
+    state.config.userNickname = nick;
+    syncPersonaPrefs();
+    postNative({ type: 'updateConfig', patch: { userNickname: nick } });
+  }
+  if (nickCustomSave) nickCustomSave.addEventListener('click', commitCustomNickname);
+  if (nickCustomInput) {
+    nickCustomInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        commitCustomNickname();
+      }
+    });
+  }
+
+  document.querySelectorAll('#chatter-capsules .capsule-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const level = btn.getAttribute('data-chatter') || 'normal';
+      state.config.chatterLevel = level;
+      syncPersonaPrefs();
+      postNative({ type: 'updateConfig', patch: { chatterLevel: level } });
+    });
+  });
+
+  if (swAutoMatchPack) {
+    swAutoMatchPack.onchange = () => {
+      state.config.autoMatchPackPersona = swAutoMatchPack.checked;
+      postNative({ type: 'updateConfig', patch: { autoMatchPackPersona: swAutoMatchPack.checked } });
+    };
+  }
+
+  function renderPersonas() {
+    syncPersonaPrefs();
+    const grid = document.getElementById('persona-grid');
+    grid.innerHTML = state.personas.map((p) => {
+      const selected = p.id === state.config.personaId;
+      const tags = (p.traits || []).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('');
+      const sample = p.sampleLine || p.sampleQuote || '';
+      return `
+        <div class="choice-card ${selected ? 'selected' : ''}" data-persona="${escapeHtml(p.id)}">
+          <div class="choice-top">
+            <div class="choice-name"><span>${escapeHtml(p.emoji || '✨')}</span><span>${escapeHtml(p.name)}</span></div>
+            <span class="check-pill">使用中</span>
+          </div>
+          <div class="choice-desc">${escapeHtml(p.tagline || '')}</div>
+          <div class="tag-row">${tags}</div>
+          ${sample ? `<div class="quote">“${escapeHtml(sample)}”</div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('.choice-card').forEach((card) => {
+      card.onclick = () => {
+        const id = card.getAttribute('data-persona');
+        state.config.personaId = id;
+        renderPersonas();
+        postNative({ type: 'updateConfig', patch: { personaId: id } });
+      };
+    });
+  }
+
+  // Voices (6 studio voices including mochi_moe & cool_queen)
+  const archetypeBadgeMap = { moe: '极致萌', genki: '活力满满', ojou: '优雅御姐' };
+  function renderVoices() {
+    const grid = document.getElementById('voice-grid');
+    const activeVoiceId = state.config.voiceId === 'healing_loli' ? 'mochi_moe' : state.config.voiceId;
+    grid.innerHTML = state.voices.map((v) => {
+      const selected = v.id === activeVoiceId;
+      const rawTags = Array.isArray(v.tags) ? [...v.tags] : [];
+      if (v.archetype && archetypeBadgeMap[v.archetype] && !rawTags.includes(archetypeBadgeMap[v.archetype])) {
+        rawTags.unshift(archetypeBadgeMap[v.archetype]);
+      }
+      const tags = rawTags.slice(0, 4).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('');
+      const sample = v.sampleText || v.defaultSample || '';
+      return `
+        <div class="choice-card ${selected ? 'selected' : ''}" data-voice="${escapeHtml(v.id)}">
+          <div class="choice-top">
+            <div class="choice-name"><span>${escapeHtml(v.emoji || '🎵')}</span><span>${escapeHtml(v.name)}</span></div>
+            <span class="check-pill">已选</span>
+          </div>
+          <div class="choice-desc">${escapeHtml(v.description || v.tagline || '')}</div>
+          <div class="tag-row">${tags}</div>
+          ${sample ? `<div class="quote">“${escapeHtml(sample)}”</div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('.choice-card').forEach((card) => {
+      card.onclick = () => {
+        const id = card.getAttribute('data-voice');
+        state.config.voiceId = id;
+        renderVoices();
+        const voiceObj = state.voices.find((x) => x.id === id);
+        const sample = voiceObj && (voiceObj.sampleText || voiceObj.defaultSample);
+        if (sample) {
+          document.getElementById('audition-text').value = sample;
+        }
+        postNative({ type: 'updateConfig', patch: { voiceId: id } });
+      };
+    });
+  }
+
+  const emotionSelect = document.getElementById('audition-emotion');
+  emotionSelect.addEventListener('change', () => {
+    const sample = emotionSamples[emotionSelect.value];
+    if (sample) document.getElementById('audition-text').value = sample;
+  });
+
+  const auditionBtn = document.getElementById('audition-btn');
+  const auditionMsg = document.getElementById('audition-msg');
+  auditionBtn.addEventListener('click', () => {
+    const text = document.getElementById('audition-text').value.trim() || '主人，随时可以叫我哦~';
+    auditionBtn.disabled = true;
+    auditionMsg.textContent = '✨ 正在请求本地语音引擎合成试听…';
+    postNative({
+      type: 'audition',
+      voiceId: state.config.voiceId,
+      emotion: emotionSelect.value,
+      text
+    });
+  });
+
+  // Packs Gallery & Custom 3D (.vrm / .glb) One-Click Importer
+  let import3DArchetype = 'moe';
+  let import3DAccessories = new Set();
+  let import3DBusy = false;
+
+  const importCard = document.getElementById('import-3d-card');
+  const importNameInput = document.getElementById('import-3d-name');
+  const importPickBtn = document.getElementById('btn-pick-3d-model');
+  const importStatusEl = document.getElementById('import-3d-status');
+
+  function setImport3DStatus(message, kind = '') {
+    if (!importStatusEl) return;
+    importStatusEl.textContent = message || '';
+    importStatusEl.classList.remove('err', 'ok');
+    if (kind === 'err') importStatusEl.classList.add('err');
+    else if (kind === 'ok') importStatusEl.classList.add('ok');
+  }
+
+  function getImport3DOptions(fallbackFileName = '') {
+    const rawName = (importNameInput ? importNameInput.value : '').trim();
+    const baseName = fallbackFileName.replace(/\.(vrm|glb|fbx)$/i, '').trim();
+    const name = rawName || baseName;
+    return {
+      name,
+      selfName: rawName || name,
+      archetype: import3DArchetype,
+      accessories: Array.from(import3DAccessories)
+    };
+  }
+
+  document.querySelectorAll('[data-import-arch]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      import3DArchetype = btn.getAttribute('data-import-arch') || 'moe';
+      document.querySelectorAll('[data-import-arch]').forEach((b) => {
+        b.classList.toggle('active', b === btn);
+      });
+    });
+  });
+
+  document.querySelectorAll('[data-import-acc]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const acc = chip.getAttribute('data-import-acc');
+      if (!acc) return;
+      if (import3DAccessories.has(acc)) {
+        import3DAccessories.delete(acc);
+        chip.classList.remove('active');
+      } else {
+        import3DAccessories.add(acc);
+        chip.classList.add('active');
+      }
+    });
+  });
+
+  if (importPickBtn) {
+    importPickBtn.addEventListener('click', () => {
+      if (import3DBusy) return;
+      const opts = getImport3DOptions('');
+      const pickBridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pick3DModel;
+      if (pickBridge) {
+        try {
+          pickBridge.postMessage(opts);
+          return;
+        } catch (e) {}
+      }
+      postNative(Object.assign({ type: 'pick3DModel' }, opts));
+    });
+  }
+
+  // Prevent accidental browser navigation when dragging files anywhere over the settings window
+  window.addEventListener('dragover', (ev) => ev.preventDefault());
+  window.addEventListener('drop', (ev) => ev.preventDefault());
+
+  async function uploadDropped3DFile(file) {
+    if (!file || import3DBusy) return;
+    const fileName = String(file.name || '');
+    if (!/\.(vrm|glb|fbx)$/i.test(fileName)) {
+      setImport3DStatus('⚠️ 仅支持导入 .vrm、.glb 或 .fbx 格式的 3D 模型文件', 'err');
+      return;
+    }
+
+    const opts = getImport3DOptions(fileName);
+    const formData = new FormData();
+    formData.append('file', file);
+    if (opts.name) formData.append('name', opts.name);
+    if (opts.selfName) formData.append('selfName', opts.selfName);
+    formData.append('archetype', opts.archetype);
+    if (opts.accessories.length > 0) {
+      formData.append('accessories', opts.accessories.join(','));
+    }
+    formData.append('activate', 'true');
+
+    import3DBusy = true;
+    if (importPickBtn) importPickBtn.disabled = true;
+    setImport3DStatus(`✨ 正在上传并校验 3D 模型：${fileName}…`);
+
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    try {
+      const resp = await fetch(`${base}/api/packs/import-3d`, {
+        method: 'POST',
+        body: formData
+      });
+      let data = null;
+      try { data = await resp.json(); } catch (e) {}
+      if (!resp.ok || !data || !data.ok) {
+        const errMsg = (data && (data.error || data.message)) || `导入失败（HTTP ${resp.status}）`;
+        setImport3DStatus(`⚠️ ${errMsg}`, 'err');
+        return;
+      }
+
+      const importedPack = data.pack;
+      if (importedPack && importedPack.id) {
+        const existingIdx = state.packs.findIndex((p) => p.id === importedPack.id);
+        if (existingIdx >= 0) state.packs[existingIdx] = importedPack;
+        else state.packs.unshift(importedPack);
+        state.config.packId = importedPack.id;
+        renderPacks();
+        renderBrandAndHotkeys();
+        postNative({ type: 'pack3DImported', packId: importedPack.id });
+      } else {
+        postNative({ type: 'refreshPacks' });
+      }
+
+      if (importNameInput) importNameInput.value = '';
+      const displayLabel = (importedPack && importedPack.name) || opts.name || fileName;
+      setImport3DStatus(`🎉 导入成功！已立即切换至 3D 桌宠「${displayLabel}」`, 'ok');
+    } catch (err) {
+      setImport3DStatus(`⚠️ 无法连接本地 Daemon（127.0.0.1:17388）：${err && err.message ? err.message : '网络错误'}`, 'err');
+    } finally {
+      import3DBusy = false;
+      if (importPickBtn) importPickBtn.disabled = false;
+    }
+  }
+
+  if (importCard) {
+    let dragDepth = 0;
+    importCard.addEventListener('dragenter', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragDepth += 1;
+      importCard.classList.add('drag-over');
+    });
+    importCard.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+      importCard.classList.add('drag-over');
+    });
+    importCard.addEventListener('dragleave', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) importCard.classList.remove('drag-over');
+    });
+    importCard.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragDepth = 0;
+      importCard.classList.remove('drag-over');
+      const files = ev.dataTransfer && ev.dataTransfer.files;
+      if (files && files.length > 0) {
+        uploadDropped3DFile(files[0]);
+      }
+    });
+  }
+
+  function isPack3D(pack) {
+    const eng = String(pack.engine || '').toLowerCase();
+    if (eng === 'vrm' || eng === 'glb' || eng === 'fbx' || eng === '3d') return true;
+    const mdl = String(pack.model || pack.modelUrl || '').toLowerCase();
+    return mdl.endsWith('.vrm') || mdl.endsWith('.glb') || mdl.endsWith('.fbx');
+  }
+
+  function renderPacks() {
+    const grid = document.getElementById('pack-grid');
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan'];
+    const rank = (p) => {
+      // Newly imported custom 3D packs appear right at the top or right after built-ins?
+      // Putting active / custom 3D packs prominently makes them immediately visible!
+      if (String(p.id || '').startsWith('custom-')) return -1;
+      const idx = order.indexOf(p.id);
+      return idx >= 0 ? idx : order.length;
+    };
+    const sorted = [...state.packs].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+    grid.innerHTML = sorted.map((pack) => {
+      const selected = pack.id === state.config.packId;
+      const is3D = isPack3D(pack);
+      const eng = (pack.engine || 'sprite').toLowerCase();
+      const isVideo = eng === 'video';
+      const engLabel = isVideo ? '🎬 电影级动作' : (is3D ? '3D VRM' : (eng === 'live2d' ? 'Live2D 真分层' : '2D 灵动'));
+      const idleEntry = pack.states && pack.states.idle;
+      const idleAsset = typeof idleEntry === 'string'
+        ? idleEntry
+        : (idleEntry && (idleEntry.asset || idleEntry.file));
+      const emoji = escapeHtml(pack.emoji || (is3D ? '🧊' : '✨'));
+      const hasPreview = !!(pack.previewUrl || idleAsset);
+      const previewSrc = pack.previewUrl
+        ? (pack.previewUrl.startsWith('http') ? pack.previewUrl : `${base}${pack.previewUrl}`)
+        : (idleAsset ? `${base}/packs/${encodeURIComponent(pack.id)}/${idleAsset}` : '');
+      const thumbCornerBadge = isVideo
+        ? `<span class="pack-thumb-badge">🎬 电影级</span>`
+        : (is3D ? `<span class="pack-thumb-badge">3D VRM</span>` : '');
+      const thumbHtml = hasPreview
+        ? `<img src="${previewSrc}" onerror="this.style.display='none';this.parentElement.insertAdjacentHTML('afterbegin','<span style=&quot;font-size:32px;&quot;>${emoji}</span>')" />${thumbCornerBadge}`
+        : `<span style="font-size:32px;">${emoji}</span>${thumbCornerBadge}`;
+      const filteredPackTags = (pack.tags || []).filter((t) => String(t).toUpperCase() !== '3D VRM').slice(0, 2);
+      const engineTagHtml = isVideo
+        ? `<span class="badge-3d-vrm">🎬 电影级真动作</span>`
+        : (is3D ? `<span class="badge-3d-vrm">✦ 3D VRM</span>` : `<span class="tag">${escapeHtml(engLabel)}</span>`);
+      const accCount = (pack.customization && Array.isArray(pack.customization.accessories))
+        ? pack.customization.accessories.length
+        : 0;
+      const accTagHtml = accCount > 0 ? `<span class="tag">✨ ${accCount} 件 3D 配饰</span>` : '';
+      const otherTagsHtml = filteredPackTags
+        .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
+        .join('');
+      const subtitle = pack.tagline || pack.characterBio || `ID: ${pack.id} · ${pack.author || 'custom-3d'}`;
+      return `
+        <div class="pack-card ${selected ? 'selected' : ''}" data-pack="${escapeHtml(pack.id)}">
+          <div class="pack-thumb" style="width:74px;height:74px;">${thumbHtml}</div>
+          <div style="flex:1; min-width:0;">
+            <div class="choice-top" style="margin-bottom:4px;">
+              <div class="choice-name" style="font-size:13.5px;"><span>${emoji}</span><span>${escapeHtml(pack.name)}</span></div>
+              <span class="check-pill">使用中</span>
+            </div>
+            <div class="choice-desc" style="margin-bottom:6px;">${escapeHtml(subtitle)}</div>
+            <div class="tag-row" style="margin-bottom:0; align-items:center;">
+              ${engineTagHtml}${accTagHtml}${otherTagsHtml}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    grid.querySelectorAll('.pack-card').forEach((card) => {
+      card.onclick = () => {
+        const packId = card.getAttribute('data-pack');
+        state.config.packId = packId;
+        renderPacks();
+        postNative({ type: 'updateConfig', patch: { packId } });
+      };
+    });
+    renderMotionPreview();
+  }
+
+  function renderMotionPreview() {
+    const panel = document.getElementById('motion-preview-panel');
+    const titleEl = document.getElementById('motion-preview-title');
+    const gridEl = document.getElementById('motion-preview-grid');
+    if (!panel || !gridEl) return;
+    const activePack = state.packs.find((p) => p.id === state.config.packId);
+    const catalog = (activePack && Array.isArray(activePack.motionCatalog)) ? activePack.motionCatalog : [];
+    if (!catalog.length) {
+      panel.style.display = 'none';
+      return;
+    }
+    panel.style.display = 'block';
+    if (titleEl) {
+      titleEl.textContent = `🎬 ${activePack.emoji || '✨'} ${activePack.selfName || activePack.name} · ${catalog.length} 个 3D 动作实时点播`;
+    }
+    gridEl.innerHTML = catalog.map((m) => {
+      const isSig = m.category === 'signature';
+      const style = isSig ? 'border-color: rgba(244, 114, 182, 0.55); background: rgba(236, 72, 153, 0.14);' : '';
+      return `<button type="button" class="secondary-btn motion-chip-btn" data-clip="${escapeHtml(m.id)}" data-label="${escapeHtml(m.name)}" style="padding:5px 10px; font-size:11.5px; ${style}">${escapeHtml(m.emoji || '✨')} ${escapeHtml(m.name)}</button>`;
+    }).join('');
+    gridEl.querySelectorAll('.motion-chip-btn').forEach((btn) => {
+      btn.onclick = () => {
+        const clip = btn.getAttribute('data-clip');
+        const label = btn.getAttribute('data-label') || clip;
+        gridEl.querySelectorAll('.motion-chip-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        postNative({ type: 'playMotion', clip, label, packId: activePack.id });
+      };
+    });
+    const theaterBtn = document.getElementById('btn-motion-theater');
+    if (theaterBtn) {
+      theaterBtn.onclick = () => postNative({ type: 'toggleShowcase' });
+    }
+  }
+
+  document.getElementById('refresh-packs-btn').onclick = () => {
+    postNative({ type: 'refreshPacks' });
+  };
+
+  // Switches
+  const swSceneBg = document.getElementById('sw-scene-bg');
+  const swAutoLife = document.getElementById('sw-auto-life');
+  const swPatrolEnabled = document.getElementById('sw-patrol-enabled');
+  const swApprovalEnabled = document.getElementById('sw-approval-enabled');
+  const swAnti = document.getElementById('sw-anti');
+  const swJealous = document.getElementById('sw-jealous');
+  const swTts = document.getElementById('sw-tts');
+  const swSysEnabled = document.getElementById('sw-sys-enabled');
+  const swSysPerf = document.getElementById('sw-sys-perf');
+  const swSysPower = document.getElementById('sw-sys-power');
+  const swSysNetwork = document.getElementById('sw-sys-network');
+  const swSysWellness = document.getElementById('sw-sys-wellness');
+  const swSysScene = document.getElementById('sw-sys-scene');
+  const swSysSound = document.getElementById('sw-sys-sound');
+  const selTaskReport = document.getElementById('sel-task-report');
+  const selTopPillMode = document.getElementById('sel-top-pill-mode');
+  const selManualMood = document.getElementById('sel-manual-mood');
+  const sttSilenceSlider = document.getElementById('stt-silence-slider');
+  const sttSilencePill = document.getElementById('stt-silence-pill');
+
+  function syncSwitches() {
+    if (swSceneBg) swSceneBg.checked = !!state.config.sceneBackground;
+    if (swAutoLife) swAutoLife.checked = state.config.autonomousLife !== false;
+    if (swPatrolEnabled) swPatrolEnabled.checked = state.config.patrolEnabled !== false;
+    if (swApprovalEnabled) swApprovalEnabled.checked = !!state.config.approvalEnabled;
+    swAnti.checked = !!state.config.antiScreenshare;
+    swJealous.checked = !!state.config.jealousyEnabled;
+    swTts.checked = !!state.config.ttsEnabled;
+    if (selTaskReport) selTaskReport.value = state.config.taskReportMode || 'dispatched';
+    if (selTopPillMode) selTopPillMode.value = state.config.topPillMode || 'abnormal';
+    if (selManualMood) selManualMood.value = state.config.manualMood || '';
+    if (sttSilenceSlider) {
+      const sec = Math.min(8.0, Math.max(1.0, Number(state.config.sttSilenceTimeoutSec) || 2.8));
+      sttSilenceSlider.value = sec.toFixed(1);
+      if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
+    }
+    if (swSysEnabled) swSysEnabled.checked = state.config.systemMonitorEnabled !== false;
+    if (swSysPerf) swSysPerf.checked = state.config.monitorPerfEnabled !== false;
+    if (swSysPower) swSysPower.checked = state.config.monitorPowerEnabled !== false;
+    if (swSysNetwork) swSysNetwork.checked = state.config.monitorNetworkEnabled !== false;
+    if (swSysWellness) swSysWellness.checked = state.config.monitorWellnessEnabled !== false;
+    if (swSysScene) swSysScene.checked = state.config.monitorSceneEnabled !== false;
+    if (swSysSound) swSysSound.checked = state.config.monitorSoundEnabled !== false;
+  }
+
+  if (swSceneBg) swSceneBg.onchange = () => postNative({ type: 'updateConfig', patch: { sceneBackground: swSceneBg.checked } });
+  if (swAutoLife) swAutoLife.onchange = () => postNative({ type: 'updateConfig', patch: { autonomousLife: swAutoLife.checked } });
+  if (swPatrolEnabled) swPatrolEnabled.onchange = () => postNative({ type: 'updateConfig', patch: { patrolEnabled: swPatrolEnabled.checked } });
+  if (swApprovalEnabled) swApprovalEnabled.onchange = () => postNative({ type: 'updateConfig', patch: { approvalEnabled: swApprovalEnabled.checked } });
+  swAnti.onchange = () => postNative({ type: 'updateConfig', patch: { antiScreenshare: swAnti.checked } });
+  swJealous.onchange = () => postNative({ type: 'updateConfig', patch: { jealousyEnabled: swJealous.checked } });
+  swTts.onchange = () => postNative({ type: 'updateConfig', patch: { ttsEnabled: swTts.checked } });
+  if (selTaskReport) selTaskReport.onchange = () => postNative({ type: 'updateConfig', patch: { taskReportMode: selTaskReport.value } });
+  if (selTopPillMode) selTopPillMode.onchange = () => postNative({ type: 'updateConfig', patch: { topPillMode: selTopPillMode.value } });
+  if (selManualMood) selManualMood.onchange = () => postNative({ type: 'updateConfig', patch: { manualMood: selManualMood.value } });
+  if (sttSilenceSlider) {
+    sttSilenceSlider.oninput = () => {
+      const sec = Math.min(8.0, Math.max(1.0, parseFloat(sttSilenceSlider.value) || 2.8));
+      if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
+    };
+    sttSilenceSlider.onchange = () => {
+      const sec = Math.min(8.0, Math.max(1.0, parseFloat(sttSilenceSlider.value) || 2.8));
+      state.config.sttSilenceTimeoutSec = sec;
+      if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
+      postNative({ type: 'updateConfig', patch: { sttSilenceTimeoutSec: sec } });
+    };
+  }
+  if (swSysEnabled) swSysEnabled.onchange = () => postNative({ type: 'updateConfig', patch: { systemMonitorEnabled: swSysEnabled.checked } });
+  if (swSysPerf) swSysPerf.onchange = () => postNative({ type: 'updateConfig', patch: { monitorPerfEnabled: swSysPerf.checked } });
+  if (swSysPower) swSysPower.onchange = () => postNative({ type: 'updateConfig', patch: { monitorPowerEnabled: swSysPower.checked } });
+  if (swSysNetwork) swSysNetwork.onchange = () => postNative({ type: 'updateConfig', patch: { monitorNetworkEnabled: swSysNetwork.checked } });
+  if (swSysWellness) swSysWellness.onchange = () => postNative({ type: 'updateConfig', patch: { monitorWellnessEnabled: swSysWellness.checked } });
+  if (swSysScene) swSysScene.onchange = () => postNative({ type: 'updateConfig', patch: { monitorSceneEnabled: swSysScene.checked } });
+  if (swSysSound) swSysSound.onchange = () => postNative({ type: 'updateConfig', patch: { monitorSoundEnabled: swSysSound.checked } });
+
+  document.querySelectorAll('[data-sys-test]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      postNative({
+        type: 'testSystemEvent',
+        eventType: btn.getAttribute('data-sys-test'),
+        detail: btn.getAttribute('data-sys-detail') || ''
+      });
+    });
+  });
+
+  const btnOpenSysCard = document.getElementById('btn-open-sys-card');
+  if (btnOpenSysCard) {
+    btnOpenSysCard.onclick = () => postNative({ type: 'showSystemMonitor' });
+  }
+
+  function renderSystemMetrics() {
+    const m = state.metrics;
+    if (!m) return;
+    const sceneMap = {
+      coding_focus: '专注写代码',
+      coding: '写代码',
+      music: '听音乐',
+      video_chill: '看视频放松',
+      video: '看视频',
+      meeting: '开会中',
+      browser: '浏览网页',
+      chat: '聊天沟通',
+      idle: '桌面空闲'
+    };
+    const scenePill = document.getElementById('sys-live-scene');
+    const cpuEl = document.getElementById('sys-live-cpu');
+    const thermEl = document.getElementById('sys-live-thermal');
+    const powerEl = document.getElementById('sys-live-power');
+    const netEl = document.getElementById('sys-live-net');
+    if (scenePill) scenePill.textContent = `${sceneMap[m.activeScene] || '日常'}${m.activeAppName ? ' · ' + m.activeAppName : ''}`;
+    if (cpuEl) {
+      const swapTag = (Number(m.swapUsedMB) || 0) >= 512 ? ` · Swap ${(Number(m.swapUsedMB) / 1024).toFixed(1)}G` : '';
+      cpuEl.textContent = `CPU ${m.cpuPercent}% · MEM ${m.memoryPercent}%${swapTag}`;
+    }
+    if (thermEl) thermEl.textContent = `${m.thermalLabel || '正常'} · ${m.displayCount || 1} 屏${m.headphonesConnected ? ' · 🎧耳机' : ''}`;
+    if (powerEl) {
+      powerEl.textContent = m.hasBattery
+        ? `${m.isCharging ? '⚡充电' : (m.isPluggedIn ? '🔌接电' : '🔋电池')} ${m.batteryPercent}%`
+        : '🔌 外接电源';
+    }
+    if (netEl) {
+      const net = m.isOnline ? (m.networkType === 'wired' ? '有线在线' : 'Wi-Fi 在线') : '已离线';
+      netEl.textContent = m.inMeeting ? `${net} · 🤫开会静音中` : (m.audioPlaying ? `${net} · 🎵音频播放` : net);
+    }
+  }
+
+  // Test Buttons & Showcase
+  const btnTestShowcase = document.getElementById('btn-test-showcase');
+  const btnPacksShowcase = document.getElementById('packs-showcase-btn');
+
+  function syncShowcaseButtons() {
+    const active = !!state.showcaseActive;
+    const label = active ? '⏹️ 停止表情动作演示' : '🎭 轮播演示全部表情动作';
+    const packLabel = active ? '⏹️ 停止表情演示' : '🎭 演示全部表情动作';
+    if (btnTestShowcase) {
+      btnTestShowcase.textContent = label;
+      btnTestShowcase.classList.toggle('primary-btn', active);
+      btnTestShowcase.classList.toggle('secondary-btn', !active);
+    }
+    if (btnPacksShowcase) {
+      btnPacksShowcase.textContent = packLabel;
+      btnPacksShowcase.classList.toggle('primary-btn', active);
+      btnPacksShowcase.classList.toggle('secondary-btn', !active);
+    }
+  }
+
+  if (btnTestShowcase) btnTestShowcase.onclick = () => postNative({ type: 'toggleShowcase' });
+  if (btnPacksShowcase) btnPacksShowcase.onclick = () => postNative({ type: 'toggleShowcase' });
+
+  document.getElementById('btn-test-jealous').onclick = () => postNative({ type: 'testJealous' });
+  document.getElementById('btn-test-approval').onclick = () => postNative({ type: 'testApproval' });
+  document.getElementById('btn-test-quota').onclick = () => postNative({ type: 'refreshQuota' });
+
+  function syncDaemonStatus() {
+    const dot = document.getElementById('daemon-dot');
+    const stText = document.getElementById('daemon-status');
+    const meta = document.getElementById('daemon-meta');
+
+    dot.classList.toggle('online', !!state.connected);
+    stText.textContent = state.connected ? 'Daemon 已连接' : '离线预览模式';
+
+    if (state.connected && state.health) {
+      const ls = state.health.lsConnected ? 'LS 已连接' : 'CLI 降级';
+      const tts = state.health.ttsStatus || 'sleeping';
+      meta.textContent = `${ls} · TTS: ${tts}`;
+    } else {
+      meta.textContent = '127.0.0.1:17388 未响应';
+    }
+  }
+
+  function renderBrandAndHotkeys() {
+    const activePack = state.packs.find((p) => p.id === state.config.packId);
+    const brandSub = document.getElementById('brand-sub');
+    const brandOrb = document.getElementById('brand-orb');
+    if (brandSub) {
+      const name = activePack ? (activePack.selfName || activePack.name) : '桌面伴侣';
+      brandSub.textContent = `${name} · 设置中心`;
+    }
+    if (brandOrb && activePack && activePack.emoji) {
+      brandOrb.textContent = activePack.emoji;
+    }
+
+    const listEl = document.getElementById('shortcut-list');
+    if (!listEl) return;
+    const hks = Array.isArray(state.hotkeys) && state.hotkeys.length > 0
+      ? state.hotkeys
+      : [
+          { shortcut: '⌥ ⌃ Space', label: '开启/关闭连续聊天模式（免唤醒）', registered: true, message: '已生效' },
+          { shortcut: '⌥ Space', label: '按住语音对话（自动判断）', registered: true, message: '已生效' },
+          { shortcut: '⌥ ⇧ Space', label: '按住直发侧边栏任务', registered: true, message: '已生效' }
+        ];
+    const hkHtml = hks.map((hk) => {
+      const ok = !!hk.registered;
+      const badge = ok
+        ? `<span class="kbd-status ok">✓ ${escapeHtml(hk.message || '已生效')}</span>`
+        : `<span class="kbd-status err">⚠ ${escapeHtml(hk.message || '注册冲突')}</span>`;
+      return `
+        <div class="kbd-item">
+          <div class="kbd-row"><span>${escapeHtml(hk.label)}</span><kbd>${escapeHtml(hk.shortcut)}</kbd></div>
+          ${badge}
+        </div>
+      `;
+    }).join('');
+    const gestureHtml = `
+      <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
+      <div class="kbd-item"><div class="kbd-row"><span>拖到屏幕左右边贴边隐身</span><kbd>拖拽贴边</kbd></div></div>
+    `;
+    listEl.innerHTML = hkHtml + gestureHtml;
+  }
+
+  function renderAll() {
+    syncScaleUI();
+    renderPersonas();
+    renderVoices();
+    renderPacks();
+    syncSwitches();
+    syncShowcaseButtons();
+    syncDaemonStatus();
+    renderSystemMetrics();
+    renderBrandAndHotkeys();
+  }
+
+  window.agySettings = {
+    bootstrap(data) {
+      if (data.config) state.config = Object.assign({}, state.config, data.config);
+      if (Array.isArray(data.personas)) state.personas = data.personas;
+      if (Array.isArray(data.voices)) state.voices = data.voices;
+      if (Array.isArray(data.packs)) state.packs = data.packs;
+      if (Array.isArray(data.hotkeys)) state.hotkeys = data.hotkeys;
+      state.connected = !!data.connected;
+      if (typeof data.showcaseActive === 'boolean') state.showcaseActive = data.showcaseActive;
+      state.health = data.health || null;
+      if (data.metrics) state.metrics = data.metrics;
+      if (data.baseUrl) state.baseUrl = data.baseUrl;
+      renderAll();
+    },
+    updateSystemMetrics(metrics) {
+      state.metrics = metrics;
+      renderSystemMetrics();
+    },
+    setShowcaseActive(active) {
+      state.showcaseActive = !!active;
+      syncShowcaseButtons();
+    },
+    updateConfig(cfg) {
+      state.config = Object.assign({}, state.config, cfg);
+      syncScaleUI();
+      renderPersonas();
+      renderVoices();
+      renderPacks();
+      syncSwitches();
+      renderBrandAndHotkeys();
+    },
+    onAuditionDone({ ok, message }) {
+      auditionBtn.disabled = false;
+      auditionMsg.textContent = (ok ? '🎵 ' : '⚠️ ') + (message || '');
+    },
+    onImport3DProgress({ busy, message }) {
+      import3DBusy = !!busy;
+      if (importPickBtn) importPickBtn.disabled = import3DBusy;
+      setImport3DStatus(message || '');
+    },
+    onImport3DDone({ ok, message, packId }) {
+      import3DBusy = false;
+      if (importPickBtn) importPickBtn.disabled = false;
+      if (ok && importNameInput) importNameInput.value = '';
+      if (ok && packId) {
+        state.config.packId = packId;
+        renderPacks();
+        renderBrandAndHotkeys();
+      }
+      setImport3DStatus(message || (ok ? '🎉 3D 模型导入成功！' : '⚠️ 导入失败'), ok ? 'ok' : 'err');
+    }
+  };
+
+  postNative({ type: 'ready' });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,599 @@
+import Foundation
+
+final class DaemonClient: @unchecked Sendable {
+    let baseURL: URL
+    private let session: URLSession
+    private let sseSession: URLSession
+    private var sseTask: Task<Void, Never>?
+    private var isStopped = false
+    private var spawnedDaemonProcess: Process?
+
+    var onConnectionChanged: ((Bool) -> Void)?
+    var onState: ((DaemonStateSnapshot) -> Void)?
+    var onBubble: ((BubblePayload) -> Void)?
+    var onApprovalRequest: ((ApprovalRequest) -> Void)?
+    var onApprovalResolved: ((ApprovalResolved) -> Void)?
+    var onAudioPlay: ((AudioPlayEvent) -> Void)?
+    var onAudioStop: ((AudioStopEvent) -> Void)?
+    var onVoiceTurnDone: ((VoiceTurnDoneEvent) -> Void)?
+    var onQuota: ((QuotaData) -> Void)?
+    var onConfig: ((AppConfig) -> Void)?
+    var onMotionPlay: ((MotionPlayEvent) -> Void)?
+
+    init(baseURLString: String = "http://127.0.0.1:17388") {
+        self.baseURL = URL(string: baseURLString)!
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 60
+        cfg.waitsForConnectivity = false
+        self.session = URLSession(configuration: cfg)
+
+        let sseCfg = URLSessionConfiguration.default
+        sseCfg.timeoutIntervalForRequest = 300
+        sseCfg.timeoutIntervalForResource = 60 * 60 * 24
+        sseCfg.waitsForConnectivity = false
+        sseCfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        self.sseSession = URLSession(configuration: sseCfg)
+    }
+
+    deinit {
+        stop()
+    }
+
+    func stop() {
+        isStopped = true
+        sseTask?.cancel()
+        sseTask = nil
+    }
+
+    // MARK: - Daemon Auto-Launch
+
+    func ensureDaemonRunning() async -> HealthResponse? {
+        if let health = await checkHealth(), health.ok {
+            return health
+        }
+
+        // Attempt to spawn agy-petd from common relative locations
+        if trySpawnDaemon() {
+            for _ in 0..<15 {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if let health = await checkHealth(), health.ok {
+                    return health
+                }
+            }
+        }
+        return await checkHealth()
+    }
+
+    private func trySpawnDaemon() -> Bool {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+
+        if let envBin = ProcessInfo.processInfo.environment["AGY_PETD_BIN"], !envBin.isEmpty {
+            candidates.append(URL(fileURLWithPath: envBin))
+        }
+
+        // Relative to executable / .app bundle
+        let execURL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        let execDir = execURL.deletingLastPathComponent()
+        candidates.append(execDir.appendingPathComponent("agy-petd"))
+        candidates.append(execDir.appendingPathComponent("../Helpers/agy-petd").standardizedFileURL)
+        candidates.append(execDir.appendingPathComponent("../Resources/agy-petd").standardizedFileURL)
+
+        // Walk up to 6 parent directories looking for daemon/bin/agy-petd
+        var probeDir = execDir
+        for _ in 0..<6 {
+            candidates.append(probeDir.appendingPathComponent("daemon/bin/agy-petd"))
+            candidates.append(probeDir.appendingPathComponent("agy-petd"))
+            probeDir = probeDir.deletingLastPathComponent()
+        }
+
+        // Relative to CWD
+        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
+        candidates.append(cwd.appendingPathComponent("daemon/bin/agy-petd"))
+        candidates.append(cwd.appendingPathComponent("../daemon/bin/agy-petd").standardizedFileURL)
+        candidates.append(URL(fileURLWithPath: "/usr/local/bin/agy-petd"))
+        candidates.append(URL(fileURLWithPath: "/opt/homebrew/bin/agy-petd"))
+
+        var seen = Set<String>()
+        for url in candidates {
+            let path = url.standardizedFileURL.path
+            guard !seen.contains(path) else { continue }
+            seen.insert(path)
+            if fm.isExecutableFile(atPath: path) {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: path)
+                // Set working directory to repo root if path matches .../daemon/bin/agy-petd
+                let parentBin = url.deletingLastPathComponent()
+                if parentBin.lastPathComponent == "bin" && parentBin.deletingLastPathComponent().lastPathComponent == "daemon" {
+                    proc.currentDirectoryURL = parentBin.deletingLastPathComponent().deletingLastPathComponent()
+                }
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                do {
+                    try proc.run()
+                    self.spawnedDaemonProcess = proc
+                    return true
+                } catch {
+                    continue
+                }
+            }
+        }
+        return false
+    }
+
+    // MARK: - SSE Event Loop
+
+    func startSSE() {
+        isStopped = false
+        sseTask?.cancel()
+        sseTask = Task { [weak self] in
+            var backoffSec: Double = 1.0
+            while let self = self, !self.isStopped, !Task.isCancelled {
+                do {
+                    try await self.runSSEOnce(onConnected: {
+                        backoffSec = 1.0
+                    })
+                } catch {
+                    // Connection dropped or refused; retry with backoff
+                }
+                await MainActor.run { [weak self] in
+                    self?.onConnectionChanged?(false)
+                }
+                if self.isStopped || Task.isCancelled { break }
+                try? await Task.sleep(nanoseconds: UInt64(backoffSec * 1_000_000_000))
+                backoffSec = min(backoffSec * 1.6, 5.0)
+            }
+        }
+    }
+
+    private func runSSEOnce(onConnected: () -> Void) async throws {
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/events"))
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        req.timeoutInterval = 60 * 60 * 24
+
+        let (bytes, response) = try await sseSession.bytes(for: req)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+
+        onConnected()
+        await MainActor.run { [weak self] in
+            self?.onConnectionChanged?(true)
+        }
+
+        // Parse SSE at the raw byte level because Foundation's AsyncBytes.lines
+        // skips empty lines ("\n\n"), which would swallow SSE event delimiters!
+        var eventName = "message"
+        var dataLines: [String] = []
+        var lineBuffer: [UInt8] = []
+        lineBuffer.reserveCapacity(1024)
+
+        for try await byte in bytes {
+            if isStopped || Task.isCancelled { break }
+            if byte == 0x0A { // '\n'
+                if lineBuffer.last == 0x0D { // strip trailing '\r'
+                    lineBuffer.removeLast()
+                }
+                let line = String(decoding: lineBuffer, as: UTF8.self)
+                lineBuffer.removeAll(keepingCapacity: true)
+
+                if line.isEmpty {
+                    if !dataLines.isEmpty {
+                        let payload = dataLines.joined(separator: "\n")
+                        let currentEvent = eventName
+                        eventName = "message"
+                        dataLines.removeAll(keepingCapacity: true)
+                        await dispatchSSE(event: currentEvent, data: payload)
+                    } else {
+                        eventName = "message"
+                    }
+                    continue
+                }
+
+                if line.hasPrefix(":") {
+                    continue
+                }
+
+                if line.hasPrefix("event:") {
+                    eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                } else if line.hasPrefix("data:") {
+                    let value = line.dropFirst(5)
+                    if value.hasPrefix(" ") {
+                        dataLines.append(String(value.dropFirst()))
+                    } else {
+                        dataLines.append(String(value))
+                    }
+                }
+            } else {
+                lineBuffer.append(byte)
+            }
+        }
+    }
+
+    private func dispatchSSE(event: String, data: String) async {
+        guard let jsonData = data.data(using: .utf8) else { return }
+        let decoder = JSONBridge.decoder
+
+        switch event {
+        case "state":
+            if let snapshot = try? decoder.decode(DaemonStateSnapshot.self, from: jsonData) {
+                await MainActor.run { self.onState?(snapshot) }
+            }
+        case "bubble":
+            if let bubble = try? decoder.decode(BubblePayload.self, from: jsonData) {
+                await MainActor.run { self.onBubble?(bubble) }
+            }
+        case "approval_request":
+            if let req = try? decoder.decode(ApprovalRequest.self, from: jsonData) {
+                await MainActor.run { self.onApprovalRequest?(req) }
+            }
+        case "approval_resolved":
+            if let resolved = try? decoder.decode(ApprovalResolved.self, from: jsonData) {
+                await MainActor.run { self.onApprovalResolved?(resolved) }
+            }
+        case "audio_play":
+            if let audio = try? decoder.decode(AudioPlayEvent.self, from: jsonData) {
+                await MainActor.run { self.onAudioPlay?(audio) }
+            }
+        case "audio_stop":
+            let stop = (try? decoder.decode(AudioStopEvent.self, from: jsonData)) ?? AudioStopEvent(reason: "barge_in")
+            await MainActor.run { self.onAudioStop?(stop) }
+        case "voice_turn_done":
+            if let done = try? decoder.decode(VoiceTurnDoneEvent.self, from: jsonData) {
+                await MainActor.run { self.onVoiceTurnDone?(done) }
+            }
+        case "quota":
+            if let quota = try? decoder.decode(QuotaData.self, from: jsonData) {
+                await MainActor.run { self.onQuota?(quota) }
+            }
+        case "config":
+            if let cfg = try? decoder.decode(AppConfig.self, from: jsonData) {
+                await MainActor.run { self.onConfig?(cfg) }
+            }
+        case "motion_play":
+            if let mp = try? decoder.decode(MotionPlayEvent.self, from: jsonData) {
+                await MainActor.run { self.onMotionPlay?(mp) }
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: - REST Endpoints
+
+    func checkHealth() async -> HealthResponse? {
+        return await getJSON(path: "api/health", as: HealthResponse.self, timeout: 1.5)
+    }
+
+    func fetchState() async -> DaemonStateSnapshot? {
+        return await getJSON(path: "api/state", as: DaemonStateSnapshot.self)
+    }
+
+    func fetchConfig() async -> AppConfig? {
+        return await getJSON(path: "api/config", as: AppConfig.self)
+    }
+
+    @discardableResult
+    func updateConfig(_ patch: [String: Any]) async -> AppConfig? {
+        guard let data = await postJSON(path: "api/config", body: patch) else { return nil }
+        return Self.decodeConfig(from: data)
+    }
+
+    @discardableResult
+    func updateConfigData(_ jsonData: Data) async -> AppConfig? {
+        guard let data = await postRawJSON(path: "api/config", jsonData: jsonData) else { return nil }
+        return Self.decodeConfig(from: data)
+    }
+
+    func fetchPersonas() async -> [PersonaPreset] {
+        guard let data = await getRaw(path: "api/personas") else { return PersonaPreset.defaults }
+        if let list = try? JSONBridge.decoder.decode([PersonaPreset].self, from: data), !list.isEmpty {
+            return list
+        }
+        struct Wrapped: Decodable { let personas: [PersonaPreset]? }
+        if let w = try? JSONBridge.decoder.decode(Wrapped.self, from: data), let list = w.personas, !list.isEmpty {
+            return list
+        }
+        return PersonaPreset.defaults
+    }
+
+    func fetchVoices() async -> [VoicePreset] {
+        guard let data = await getRaw(path: "api/voices") else { return VoicePreset.defaults }
+        if let list = try? JSONBridge.decoder.decode([VoicePreset].self, from: data), !list.isEmpty {
+            return list
+        }
+        struct Wrapped: Decodable { let voices: [VoicePreset]? }
+        if let w = try? JSONBridge.decoder.decode(Wrapped.self, from: data), let list = w.voices, !list.isEmpty {
+            return list
+        }
+        return VoicePreset.defaults
+    }
+
+    func fetchPacks() async -> [PackInfo] {
+        guard let data = await getRaw(path: "api/packs") else { return PackInfo.defaults }
+        if let list = try? JSONBridge.decoder.decode([PackInfo].self, from: data), !list.isEmpty {
+            return list
+        }
+        struct Wrapped: Decodable { let packs: [PackInfo]? }
+        if let w = try? JSONBridge.decoder.decode(Wrapped.self, from: data), let list = w.packs, !list.isEmpty {
+            return list
+        }
+        return PackInfo.defaults
+    }
+
+    @discardableResult
+    func import3DPack(
+        filePath: String,
+        name: String = "",
+        selfName: String = "",
+        archetype: String = "moe",
+        accessories: [String] = [],
+        activate: Bool = true
+    ) async -> Import3DPackResponse? {
+        var body: [String: Any] = [
+            "filePath": filePath,
+            "archetype": archetype,
+            "accessories": accessories,
+            "activate": activate
+        ]
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty {
+            body["name"] = trimmedName
+        }
+        let trimmedSelf = selfName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSelf.isEmpty {
+            body["selfName"] = trimmedSelf
+        } else if !trimmedName.isEmpty {
+            body["selfName"] = trimmedName
+        }
+
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/packs/import-3d"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            if let decoded = try? JSONBridge.decoder.decode(Import3DPackResponse.self, from: data) {
+                return decoded
+            }
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                let errText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return Import3DPackResponse(ok: false, pack: nil, error: errText?.isEmpty == false ? errText : "HTTP \(http.statusCode)")
+            }
+            return nil
+        } catch {
+            return Import3DPackResponse(ok: false, pack: nil, error: error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func sendVoiceInput(text: String, mode: String, target: String = "app_sidebar") async -> VoiceInputResponse? {
+        let body: [String: Any] = [
+            "text": text,
+            "mode": mode,
+            "target": target
+        ]
+        guard let data = await postJSON(path: "api/voice/input", body: body, timeout: 20) else { return nil }
+        return try? JSONBridge.decoder.decode(VoiceInputResponse.self, from: data)
+    }
+
+    func sendBargeIn() async {
+        _ = await postJSON(path: "api/voice/barge-in", body: [:], timeout: 3)
+    }
+
+    func sendVoiceWarmup() async {
+        _ = await postJSON(path: "api/voice/warmup", body: [:], timeout: 4)
+    }
+
+    func auditionVoice(voiceId: String, emotion: String, text: String) async -> Bool {
+        let body: [String: Any] = [
+            "voiceId": voiceId,
+            "emotion": emotion,
+            "text": text
+        ]
+        return await postJSON(path: "api/voice/audition", body: body, timeout: 45) != nil
+    }
+
+    func sendInteract(action: String, appName: String? = nil, count: Int = 1) async {
+        var body: [String: Any] = [
+            "action": action,
+            "count": count
+        ]
+        if let appName = appName {
+            body["appName"] = appName
+        }
+        _ = await postJSON(path: "api/interact", body: body, timeout: 6)
+    }
+
+    @discardableResult
+    func sendSystemEvent(
+        eventType: String,
+        detail: String = "",
+        severity: String = "info",
+        inMeeting: Bool = false,
+        topProcess: String? = nil,
+        metrics: SystemMetrics? = nil,
+        force: Bool = false
+    ) async -> SystemEventResponse? {
+        var body: [String: Any] = [
+            "eventType": eventType,
+            "detail": detail,
+            "severity": severity,
+            "inMeeting": inMeeting,
+            "force": force
+        ]
+        if let topProcess = topProcess, !topProcess.isEmpty {
+            body["topProcess"] = topProcess
+        }
+        if let m = metrics {
+            body["snapshot"] = Self.makeSnapshotPayload(from: m, inMeetingOverride: inMeeting, topProcess: topProcess)
+        } else {
+            body["snapshot"] = ["inMeeting": inMeeting]
+        }
+        guard let data = await postJSON(path: "api/system/event", body: body, timeout: 6) else { return nil }
+        return try? JSONBridge.decoder.decode(SystemEventResponse.self, from: data)
+    }
+
+    func sendSystemSnapshot(_ metrics: SystemMetrics) async {
+        let body = Self.makeSnapshotPayload(from: metrics, inMeetingOverride: metrics.inMeeting, topProcess: metrics.topProcesses.first?.name)
+        _ = await postJSON(path: "api/system/snapshot", body: body, timeout: 4)
+    }
+
+    private static func makeSnapshotPayload(from m: SystemMetrics, inMeetingOverride: Bool, topProcess: String?) -> [String: Any] {
+        var snap: [String: Any] = [
+            "cpuPercent": Double(m.cpuPercent),
+            "memPercent": Double(m.memoryPercent),
+            "thermalState": m.thermalState,
+            "batteryPercent": m.batteryPercent,
+            "pluggedIn": m.isPluggedIn,
+            "networkOnline": m.isOnline,
+            "inMeeting": inMeetingOverride,
+            "foregroundApp": m.activeAppName,
+            "foregroundScene": m.activeScene,
+            "mood": m.mood
+        ]
+        if let tp = topProcess, !tp.isEmpty {
+            snap["topProcess"] = tp
+        }
+        return snap
+    }
+
+    @discardableResult
+    func snoozeSystemCategory(category: String, durationSec: Int = 3600, eventType: String? = nil) async -> Bool {
+        var body: [String: Any] = [
+            "category": category,
+            "durationSec": durationSec,
+            "durationMin": max(1, durationSec / 60)
+        ]
+        if let ev = eventType, !ev.isEmpty {
+            body["eventType"] = ev
+        } else {
+            body["eventType"] = category
+        }
+        return await postJSON(path: "api/system/snooze", body: body, timeout: 5) != nil
+    }
+
+    @discardableResult
+    func snoozeSystemEvent(eventType: String, durationMin: Int = 60) async -> Bool {
+        return await snoozeSystemCategory(category: eventType, durationSec: durationMin * 60, eventType: eventType)
+    }
+
+    @discardableResult
+    func startShowcase(stepMs: Int? = nil) async -> ShowcaseResponse? {
+        var body: [String: Any] = [:]
+        if let stepMs = stepMs {
+            body["stepMs"] = stepMs
+        }
+        guard let data = await postJSON(path: "api/showcase/start", body: body, timeout: 6) else { return nil }
+        return try? JSONBridge.decoder.decode(ShowcaseResponse.self, from: data)
+    }
+
+    @discardableResult
+    func stopShowcase() async -> ShowcaseResponse? {
+        guard let data = await postJSON(path: "api/showcase/stop", body: [:], timeout: 5) else { return nil }
+        return try? JSONBridge.decoder.decode(ShowcaseResponse.self, from: data)
+    }
+
+    func resolveApproval(requestId: String, decision: String) async -> Bool {
+        let encodedId = requestId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestId
+        let body: [String: Any] = ["decision": decision]
+        return await postJSON(path: "api/approval/\(encodedId)", body: body, timeout: 5) != nil
+    }
+
+    @discardableResult
+    func refreshQuota() async -> QuotaData? {
+        guard let data = await postJSON(path: "api/quota/refresh", body: [:], timeout: 15) else { return nil }
+        if let q = try? JSONBridge.decoder.decode(QuotaData.self, from: data) {
+            return q
+        }
+        struct Wrapped: Decodable { let quota: QuotaData? }
+        return (try? JSONBridge.decoder.decode(Wrapped.self, from: data))?.quota
+    }
+
+    func ackCompletedTasks() async {
+        _ = await postJSON(path: "api/tasks/ack", body: [:], timeout: 4)
+    }
+
+    func playMotion(clip: String, label: String = "", packId: String = "") async {
+        _ = await postJSON(path: "api/motion/play", body: ["clip": clip, "label": label, "packId": packId], timeout: 4)
+    }
+
+    private static func decodeConfig(from data: Data) -> AppConfig? {
+        if let cfg = try? JSONBridge.decoder.decode(AppConfig.self, from: data) {
+            return cfg
+        }
+        struct Wrapped: Decodable { let config: AppConfig? }
+        return (try? JSONBridge.decoder.decode(Wrapped.self, from: data))?.config
+    }
+
+    func downloadAudio(urlString: String) async -> Data? {
+        let targetURL: URL
+        if urlString.hasPrefix("http://") || urlString.hasPrefix("https://"), let parsed = URL(string: urlString) {
+            targetURL = parsed
+        } else {
+            let trimmed = urlString.hasPrefix("/") ? String(urlString.dropFirst()) : urlString
+            targetURL = baseURL.appendingPathComponent(trimmed)
+        }
+
+        var req = URLRequest(url: targetURL)
+        req.timeoutInterval = 12
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else {
+                return nil
+            }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    // MARK: - Internal HTTP Helpers
+
+    private func getRaw(path: String, timeout: TimeInterval = 6) async -> Data? {
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = "GET"
+        req.timeoutInterval = timeout
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    private func getJSON<T: Decodable>(path: String, as type: T.Type, timeout: TimeInterval = 6) async -> T? {
+        guard let data = await getRaw(path: path, timeout: timeout) else { return nil }
+        return try? JSONBridge.decoder.decode(T.self, from: data)
+    }
+
+    private func postJSON(path: String, body: [String: Any], timeout: TimeInterval = 8) async -> Data? {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        return await postRawJSON(path: path, jsonData: jsonData, timeout: timeout)
+    }
+
+    private func postRawJSON(path: String, jsonData: Data, timeout: TimeInterval = 8) async -> Data? {
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = "POST"
+        req.timeoutInterval = timeout
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return data
+        } catch {
+            return nil
+        }
+    }
+}

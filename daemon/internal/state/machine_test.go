@@ -1,0 +1,288 @@
+package state
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/config"
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+	"github.com/pengzuhao/agy-pet/daemon/internal/sse"
+)
+
+func TestMachineTransitionsAndJealousyRules(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	defer hub.Close()
+
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curTime = curTime.Add(d)
+		clockMu.Unlock()
+	}
+
+	m := NewMachine(store, hub, Options{
+		IdleFallbackDelay: 40 * time.Millisecond,
+		SleepAfterIdle:    120 * time.Millisecond,
+		NowFunc:           nowFn,
+	})
+	defer m.Close()
+
+	// 1) Jealousy triggers when idle with dedicated CueJealous
+	res := m.Interact("jealous", "Cursor", 1)
+	if !res.OK || res.Suppressed || res.State != model.StateJealous || res.Cue != model.CueJealous {
+		t.Fatalf("expected jealous trigger with CueJealous, got %+v", res)
+	}
+
+	// 2) Within 15 min cooldown, jealousy must be suppressed
+	res2 := m.Interact("jealous", "ChatGPT", 1)
+	if !res2.Suppressed || res2.Reason != "cooldown" {
+		t.Fatalf("expected cooldown suppression, got %+v", res2)
+	}
+
+	// Wait for fallback back to idle
+	time.Sleep(70 * time.Millisecond)
+	if st := m.Snapshot().State; st != model.StateIdle {
+		t.Fatalf("expected fallback to idle, got %s", st)
+	}
+
+	// Wait for sleep timer
+	time.Sleep(150 * time.Millisecond)
+	if st := m.Snapshot().State; st != model.StateSleeping {
+		t.Fatalf("expected sleeping after idle timeout, got %s", st)
+	}
+
+	// 3) Advance past cooldown, but mark AGY busy -> jealousy suppressed!
+	advance(16 * time.Minute)
+	m.UpsertSession("conv-busy", "pro", "/tmp", "run_command", "test", "working")
+	m.SetState(model.StateWorking, "工作中", model.EmotionNeutral, 3000, "status", 0)
+	res3 := m.Interact("jealous", "Cursor", 1)
+	if !res3.Suppressed || res3.Reason != "busy" {
+		t.Fatalf("expected busy suppression, got %+v", res3)
+	}
+
+	// 4) Clear session and go idle -> jealousy works again
+	m.RemoveSession("conv-busy")
+	m.SetState(model.StateIdle, "", model.EmotionNeutral, 3000, "status", 0)
+	res4 := m.Interact("jealous", "Cursor", 1)
+	if res4.Suppressed || res4.State != model.StateJealous {
+		t.Fatalf("expected jealous to trigger after cooldown and idle, got %+v", res4)
+	}
+}
+
+func TestPokeBurstAndPetAndMoodScore(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	defer hub.Close()
+
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 18, 15, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curTime = curTime.Add(d)
+		clockMu.Unlock()
+	}
+
+	m := NewMachine(store, hub, Options{
+		IdleFallbackDelay: time.Hour,
+		SleepAfterIdle:    time.Hour,
+		NowFunc:           nowFn,
+	})
+	defer m.Close()
+
+	// Pet uses CuePet and increments moodScore (+1)
+	petRes := m.Interact("pet", "", 1)
+	if !petRes.OK || petRes.State != model.StateHappy || petRes.Cue != model.CuePet {
+		t.Fatalf("unexpected pet result: %+v", petRes)
+	}
+	if got := m.MoodScore(); got != 1 {
+		t.Fatalf("expected moodScore=1 after pet, got %d", got)
+	}
+	if snap := m.Snapshot(); snap.MoodScore != 1 {
+		t.Fatalf("expected snapshot.MoodScore=1, got %d", snap.MoodScore)
+	}
+
+	// Single poke (count=1) enters normal poke pool with CuePoke; 3rd rapid poke triggers poke_burst with CuePokeBurst and mood -1
+	r1 := m.Interact("poke", "", 1)
+	r2 := m.Interact("poke", "", 1)
+	r3 := m.Interact("poke", "", 1)
+	if r1.Cue != model.CuePoke || r2.Cue != model.CuePoke || r3.Cue != model.CuePokeBurst {
+		t.Fatalf("expected poke, poke, poke_burst on rapid pokes, got %s, %s, %s", r1.Cue, r2.Cue, r3.Cue)
+	}
+	if r1.State != model.StateHappy || r3.State != model.StateJealous {
+		t.Fatalf("expected happy on single poke and jealous on burst, got r1=%s r3=%s", r1.State, r3.State)
+	}
+	if got := m.MoodScore(); got != 0 {
+		t.Fatalf("expected moodScore=0 after poke_burst (-1), got %d", got)
+	}
+
+	// After >4s pause, next single poke resets streak and hits normal CuePoke again!
+	advance(5 * time.Second)
+	r4 := m.Interact("poke", "", 1)
+	if r4.Cue != model.CuePoke || r4.State != model.StateHappy {
+		t.Fatalf("expected single poke after pause to hit normal poke pool, got %+v", r4)
+	}
+
+	// Mood clamping (+5 cap) and time-based regression back toward 0 (1 step per 10m)
+	for i := 0; i < 8; i++ {
+		m.Interact("pet", "", 1)
+	}
+	if got := m.MoodScore(); got != 5 {
+		t.Fatalf("expected moodScore capped at +5, got %d", got)
+	}
+	advance(25 * time.Minute) // 2 decay steps -> +3
+	if got := m.MoodScore(); got != 3 {
+		t.Fatalf("expected moodScore decayed to 3 after 25m, got %d", got)
+	}
+	advance(60 * time.Minute) // decays all the way back to 0
+	if got := m.MoodScore(); got != 0 {
+		t.Fatalf("expected moodScore regressed to 0, got %d", got)
+	}
+
+	// SystemSnapshot summary reflects real hardware metrics
+	plugged := true
+	m.UpdateSystemSnapshot(model.SystemSnapshot{
+		CPUPercent:     92,
+		MemPercent:     84,
+		ThermalState:   "serious",
+		BatteryPercent: 68,
+		PluggedIn:      &plugged,
+		ForegroundApp:  "Xcode",
+	})
+	sum := m.SystemSummary()
+	for _, want := range []string{"CPU 92%", "内存 84%", "偏热", "电量 68%（充电中）", "Xcode"} {
+		if !containsSub(sum, want) {
+			t.Fatalf("SystemSummary missing %q: %s", want, sum)
+		}
+	}
+}
+
+func containsSub(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
+}
+
+func TestShowcaseFullCarouselAndPreemption(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	defer hub.Close()
+
+	m := NewMachine(store, hub, Options{
+		IdleFallbackDelay:    time.Hour,
+		SleepAfterIdle:       time.Hour,
+		ShowcaseStepInterval: 15 * time.Millisecond,
+	})
+	defer m.Close()
+
+	sseCh, unsub := hub.Subscribe()
+	defer unsub()
+
+	res := m.StartShowcase(ShowcaseOptions{})
+	if !res.OK || !res.ShowcaseActive || res.TotalSteps != len(model.CanonicalPetStates) {
+		t.Fatalf("unexpected StartShowcase result: %+v", res)
+	}
+
+	// Jealousy should be suppressed while showcase is running.
+	jRes := m.Interact("jealous", "Cursor", 1)
+	if !jRes.Suppressed || jRes.Reason != "busy" {
+		t.Fatalf("expected jealousy to be suppressed during showcase, got %+v", jRes)
+	}
+
+	var visited []model.PetState
+	done := false
+	deadline := time.After(2 * time.Second)
+	for !done {
+		select {
+		case ev := <-sseCh:
+			if ev.Type != "state" {
+				continue
+			}
+			var snap model.StateSnapshot
+			if err := snapUnmarshal(ev.Data, &snap); err != nil {
+				t.Fatal(err)
+			}
+			if snap.ShowcaseActive {
+				if len(visited) == 0 || visited[len(visited)-1] != snap.State {
+					visited = append(visited, snap.State)
+				}
+			} else if len(visited) == len(model.CanonicalPetStates) {
+				if snap.State != model.StateIdle {
+					t.Fatalf("expected restore to idle after showcase, got %s", snap.State)
+				}
+				done = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for full showcase; visited=%v", visited)
+		}
+	}
+
+	if len(visited) != len(model.CanonicalPetStates) {
+		t.Fatalf("expected %d showcase states, got %d: %v", len(model.CanonicalPetStates), len(visited), visited)
+	}
+	for i, want := range model.CanonicalPetStates {
+		if visited[i] != want {
+			t.Fatalf("step %d: expected %s, got %s (all=%v)", i, want, visited[i], visited)
+		}
+	}
+
+	// Test StopShowcase mid-run and SetState preemption.
+	m.StartShowcase(ShowcaseOptions{StepInterval: time.Second})
+	if !m.IsShowcaseActive() {
+		t.Fatal("expected showcase active")
+	}
+	snap, stopped := m.StopShowcase()
+	if !stopped || snap.ShowcaseActive || snap.State != model.StateIdle {
+		t.Fatalf("expected clean StopShowcase, got stopped=%v snap=%+v", stopped, snap)
+	}
+
+	// Explicit user pet interaction cancels showcase immediately.
+	m.StartShowcase(ShowcaseOptions{StepInterval: time.Second})
+	petRes := m.Interact("pet", "", 1)
+	if !petRes.OK || petRes.Suppressed || m.IsShowcaseActive() {
+		t.Fatalf("expected pet to cancel showcase, got res=%+v active=%v", petRes, m.IsShowcaseActive())
+	}
+
+	// Pending approval blocks starting a showcase.
+	m.SetApproval(&model.ApprovalRequest{
+		RequestID:  "req-block",
+		ToolName:   "run_command",
+		Summary:    "danger",
+		Command:    "rm -rf /",
+		TimeoutSec: 30,
+	}, "confirm")
+	sup := m.StartShowcase(ShowcaseOptions{})
+	if !sup.Suppressed || sup.Reason != "approval_pending" || m.IsShowcaseActive() {
+		t.Fatalf("expected showcase suppressed during pending approval, got %+v", sup)
+	}
+}
+
+func snapUnmarshal(raw []byte, dst *model.StateSnapshot) error {
+	return json.Unmarshal(raw, dst)
+}

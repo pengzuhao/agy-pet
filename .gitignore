@@ -1,0 +1,39 @@
+# macOS & IDE
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+
+# Go
+daemon/bin/
+*.test
+
+# Python / uv / MLX models
+voice-engine/.venv/
+voice-engine/__pycache__/
+voice-engine/.cache/
+voice-engine/models/
+*.pyc
+
+# Runtime state & logs (never commit tokens or local runtime state)
+.runtime/
+.worktrees/
+*.log
+*.pid
+auth.token
+config.local.json
+companion_memory.json
+.env
+.env.*
+
+# Personal notes & local staging / raw media assets
+REQUIREMENTS.md
+packs/_originals/
+packs/_flow_b64/
+packs/*/video_raw/
+
+# Proprietary third-party runtime (user-supplied if using Live2D packs)
+packs/_vendor/live2dcubismcore.min.js
+
+
