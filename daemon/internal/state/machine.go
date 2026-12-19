@@ -26,6 +26,8 @@ type Options struct {
 type ShowcaseOptions struct {
 	StepInterval    time.Duration
 	MotionOverrides map[model.PetState]string
+	PackID          string
+	MotionCatalog   []model.PackMotionItem
 }
 
 // ShowcaseResult describes the outcome of starting a full expression/motion carousel.
@@ -43,6 +45,10 @@ type showcaseStepSpec struct {
 	State       model.PetState
 	Title       string
 	MotionLabel string
+	ClipID      string
+	Emoji       string
+	MemeLine    string
+	PackID      string
 }
 
 // InteractResult describes the outcome of an interaction call.
@@ -983,17 +989,43 @@ func (m *Machine) StartShowcase(opts ShowcaseOptions) ShowcaseResult {
 	m.cancelFallbackLocked()
 	m.cancelSleepTimerLocked()
 
-	steps := make([]showcaseStepSpec, 0, len(model.CanonicalPetStates))
-	for _, st := range model.CanonicalPetStates {
-		spec := defaultShowcaseSpecs[st]
-		if motion, ok := opts.MotionOverrides[st]; ok && motion != "" {
-			if label, found := motionDisplayNames[motion]; found {
-				spec.MotionLabel = label
-			} else {
-				spec.MotionLabel = motion
-			}
+	steps := make([]showcaseStepSpec, 0, max(len(opts.MotionCatalog), len(model.CanonicalPetStates)))
+	if len(opts.MotionCatalog) > 0 {
+		if opts.StepInterval <= 0 && interval < 3600*time.Millisecond {
+			interval = 3800 * time.Millisecond
 		}
-		steps = append(steps, spec)
+		for _, item := range opts.MotionCatalog {
+			clipID := strings.TrimSpace(item.ID)
+			if clipID == "" {
+				continue
+			}
+			title := strings.TrimSpace(item.Name)
+			if title == "" {
+				title = clipID
+			}
+			steps = append(steps, showcaseStepSpec{
+				State:       showcaseStateForClip(clipID),
+				Title:       title,
+				MotionLabel: clipID,
+				ClipID:      clipID,
+				Emoji:       strings.TrimSpace(item.Emoji),
+				MemeLine:    strings.TrimSpace(item.MemeLine),
+				PackID:      opts.PackID,
+			})
+		}
+	}
+	if len(steps) == 0 {
+		for _, st := range model.CanonicalPetStates {
+			spec := defaultShowcaseSpecs[st]
+			if motion, ok := opts.MotionOverrides[st]; ok && motion != "" {
+				if label, found := motionDisplayNames[motion]; found {
+					spec.MotionLabel = label
+				} else {
+					spec.MotionLabel = motion
+				}
+			}
+			steps = append(steps, spec)
+		}
 	}
 
 	m.showcaseGen++
@@ -1002,7 +1034,8 @@ func (m *Machine) StartShowcase(opts ShowcaseOptions) ShowcaseResult {
 	m.showcaseTotal = len(steps)
 	m.showcaseStep = 1
 
-	bub := m.applyShowcaseStepLocked(steps[0], 1, len(steps), interval)
+	firstSpec := steps[0]
+	bub := m.applyShowcaseStepLocked(firstSpec, 1, len(steps), interval)
 	m.showcaseTimer = time.AfterFunc(interval, func() {
 		m.advanceShowcase(gen, 1, steps, interval)
 	})
@@ -1013,6 +1046,13 @@ func (m *Machine) StartShowcase(opts ShowcaseOptions) ShowcaseResult {
 		m.hub.Broadcast("bubble", bub)
 	}
 	m.hub.Broadcast("state", snap)
+	if firstSpec.ClipID != "" {
+		m.hub.Broadcast("motion_play", map[string]any{
+			"clip":   firstSpec.ClipID,
+			"label":  firstSpec.Title,
+			"packId": firstSpec.PackID,
+		})
+	}
 
 	return ShowcaseResult{
 		OK:             true,
@@ -1056,11 +1096,13 @@ func (m *Machine) advanceShowcase(gen uint64, idx int, steps []showcaseStepSpec,
 	}
 
 	var bub *model.Bubble
+	var curSpec showcaseStepSpec
 	if idx >= len(steps) {
 		bub = m.finishShowcaseLocked()
 	} else {
+		curSpec = steps[idx]
 		m.showcaseStep = idx + 1
-		bub = m.applyShowcaseStepLocked(steps[idx], idx+1, len(steps), interval)
+		bub = m.applyShowcaseStepLocked(curSpec, idx+1, len(steps), interval)
 		m.showcaseTimer = time.AfterFunc(interval, func() {
 			m.advanceShowcase(gen, idx+1, steps, interval)
 		})
@@ -1072,6 +1114,35 @@ func (m *Machine) advanceShowcase(gen uint64, idx int, steps []showcaseStepSpec,
 		m.hub.Broadcast("bubble", bub)
 	}
 	m.hub.Broadcast("state", snap)
+	if curSpec.ClipID != "" {
+		m.hub.Broadcast("motion_play", map[string]any{
+			"clip":   curSpec.ClipID,
+			"label":  curSpec.Title,
+			"packId": curSpec.PackID,
+		})
+	}
+}
+
+func showcaseStateForClip(clipID string) model.PetState {
+	lower := strings.ToLower(strings.TrimSpace(clipID))
+	switch {
+	case strings.Contains(lower, "sleep") || strings.Contains(lower, "lounge") || strings.Contains(lower, "nap"):
+		return model.StateSleeping
+	case strings.Contains(lower, "angry") || strings.Contains(lower, "stomp") || strings.Contains(lower, "jealous") || strings.Contains(lower, "ban_threat") || strings.Contains(lower, "tsun") || strings.Contains(lower, "deny"):
+		return model.StateJealous
+	case strings.Contains(lower, "busy") || strings.Contains(lower, "freeze") || strings.Contains(lower, "sigh") || strings.Contains(lower, "error") || strings.Contains(lower, "dizzy"):
+		return model.StateError
+	case strings.Contains(lower, "think"):
+		return model.StateThinking
+	case strings.Contains(lower, "work"):
+		return model.StateWorking
+	case strings.Contains(lower, "speak"):
+		return model.StateSpeaking
+	case strings.Contains(lower, "happy") || strings.Contains(lower, "bounce") || strings.Contains(lower, "spin") || strings.Contains(lower, "kiss") || strings.Contains(lower, "eat") || strings.Contains(lower, "pet") || strings.Contains(lower, "wiggle") || strings.Contains(lower, "wave") || strings.Contains(lower, "curtsy") || strings.Contains(lower, "magic"):
+		return model.StateHappy
+	default:
+		return model.StateIdle
+	}
 }
 
 func (m *Machine) applyShowcaseStepLocked(spec showcaseStepSpec, stepNum, total int, interval time.Duration) *model.Bubble {
@@ -1079,7 +1150,20 @@ func (m *Machine) applyShowcaseStepLocked(spec showcaseStepSpec, stepNum, total 
 	p := personas.MustGet(cfg.PersonaID)
 	m.petState = spec.State
 	emotion := p.EmotionForState(spec.State)
-	text := fmt.Sprintf("【%d/%d %s · %s】%s", stepNum, total, spec.Title, spec.MotionLabel, p.ShowcaseLineForUser(spec.State, cfg.UserNickname))
+	var text string
+	if spec.ClipID != "" {
+		prefix := spec.Title
+		if spec.Emoji != "" {
+			prefix = spec.Emoji + " " + spec.Title
+		}
+		line := spec.MemeLine
+		if line == "" {
+			line = p.ShowcaseLineForUser(spec.State, cfg.UserNickname)
+		}
+		text = fmt.Sprintf("【%d/%d %s】%s", stepNum, total, prefix, line)
+	} else {
+		text = fmt.Sprintf("【%d/%d %s · %s】%s", stepNum, total, spec.Title, spec.MotionLabel, p.ShowcaseLineForUser(spec.State, cfg.UserNickname))
+	}
 	ttlMs := int(interval.Milliseconds()) + 900
 	if ttlMs < 2200 {
 		ttlMs = 2200

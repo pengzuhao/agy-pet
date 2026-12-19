@@ -43,9 +43,7 @@
   },
   "animations": {
     "idle": [
-      "idle",
-      "drool_wipe",
-      "geyou_lounge"
+      "idle"
     ],
     "walk": [
       "tiny_steps"

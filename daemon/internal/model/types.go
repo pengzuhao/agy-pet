@@ -566,12 +566,13 @@ type PackCustomization struct {
 	LightingPreset   string   `json:"lightingPreset,omitempty"` // soft_pastel | warm_anime | cool_cel
 }
 
-// PackMotionItem describes one selectable/previewable 3D animation clip in pack.json.
+// PackMotionItem describes one selectable/previewable animation clip in pack.json.
 type PackMotionItem struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Emoji    string `json:"emoji,omitempty"`
 	Category string `json:"category,omitempty"` // core | daily | emote | signature
+	MemeLine string `json:"memeLine,omitempty"`
 }
 
 // PackManifest matches contract v3/v4 pack.json schema with 4-layer persona identity + VRM / Live2D / sprite support.

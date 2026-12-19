@@ -31,14 +31,11 @@ if str(VOICE_ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(VOICE_ENGINE_DIR))
 
 from server import (  # noqa: E402
-    MLX_REPETITION_PENALTY,
     MLX_STREAMING_INTERVAL_SEC,
-    MLX_TEMPERATURE,
-    MLX_TOP_K,
-    MLX_TOP_P,
     _clear_mlx_cache,
     apply_voice_character_dsp,
     build_voice_design_instruct,
+    resolve_mlx_sampling,
 )
 
 # 6 voices x 6 semantic slots (9 unique takes per voice + compatibility copies).
@@ -405,20 +402,22 @@ def _generate_one_take(
     text: str,
     instruct: str,
     seed: int,
+    voice_cfg: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, int]:
     import mlx.core as mx
 
+    sampling = resolve_mlx_sampling(voice_cfg or {}, text)
     mx.random.seed(seed)
     chunks: list[np.ndarray] = []
     sr = SAMPLE_RATE
     gen = model.generate_voice_design(
         text=text,
         instruct=instruct,
-        language="auto",
-        temperature=MLX_TEMPERATURE,
-        top_p=MLX_TOP_P,
-        top_k=MLX_TOP_K,
-        repetition_penalty=MLX_REPETITION_PENALTY,
+        language=sampling["language"],
+        temperature=sampling["temperature"],
+        top_p=sampling["top_p"],
+        top_k=sampling["top_k"],
+        repetition_penalty=sampling["repetition_penalty"],
         max_tokens=220,
         stream=True,
         streaming_interval=MLX_STREAMING_INTERVAL_SEC,
@@ -571,7 +570,7 @@ def main() -> int:
 
             for attempt in range(args.max_attempts):
                 seed = vseed + slot_offset + attempt * 131
-                raw_audio, sr = _generate_one_take(model, line, cue_instruct, seed=seed)
+                raw_audio, sr = _generate_one_take(model, line, cue_instruct, seed=seed, voice_cfg=vcfg)
                 raw_audio = apply_voice_character_dsp(raw_audio, sr, vcfg)
                 proc = process_cue_waveform(raw_audio, sample_rate=sr)
                 qa = measure_cue_qa(proc, sample_rate=sr, is_ui_chime=False)

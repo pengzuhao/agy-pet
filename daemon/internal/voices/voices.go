@@ -76,9 +76,9 @@ var BuiltinVoices = []model.VoicePreset{
 	{
 		ID:             "hanpi_doubao",
 		Name:           "憨批豆包音",
-		Tagline:        "低沉呆萌闷鼻音，类似蜡笔小新风格的憨憨卡通腔",
+		Tagline:        "女配反串蜡笔小新风格，温暖圆润中音闷鼻卡通腔",
 		Archetype:      "moe",
-		Description:    "音调低沉圆润带厚实闷鼻音，去除尖锐感，类似蜡笔小新风格的憨憨呆萌搞怪声线，憨批豆包专属",
+		Description:    "26岁成熟女配音员反串的经典蜡笔小新风格卡通声线，温暖圆润带厚实闷鼻音，锁死中音卡通区不漂男低音，憨批豆包专属",
 		DefaultEmotion: model.EmotionHappy,
 		Speed:          0.91,
 		SampleText:     "嘿嘿嘿~ 老大老大，俺刚才想跟你说啥来着……吸溜，一擦口水全忘光光啦哦嚯嚯~",

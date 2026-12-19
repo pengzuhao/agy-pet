@@ -569,6 +569,19 @@ func IsShowcaseIntent(text string) bool {
 		}
 	}
 
+	// Reject troubleshooting / diagnostic questions ("为什么只展示3个？") so they route to CompanionBrain/dispatch instead of blindly triggering showcase.
+	questionRejects := []string{
+		"为什么", "为啥", "为何", "咋回事", "怎么只", "怎么才", "怎么没", "怎么不",
+		"只给我", "只展示", "只演示", "只播", "只有", "少了", "不对", "有问题",
+		"卡住", "坏了", "查一下", "查查", "原因", "是不是没", "没改",
+		"why ", "how come", "only show", "doesn't work", "not working",
+	}
+	for _, kw := range questionRejects {
+		if strings.Contains(lower, kw) {
+			return false
+		}
+	}
+
 	directPhrases := []string{
 		"表情轮播", "动作轮播", "表情演示", "动作演示", "表情动作演示",
 		"表情秀", "动作秀", "表情大赏", "全套表情", "全部表情", "所有表情",
