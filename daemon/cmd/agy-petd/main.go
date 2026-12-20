@@ -15,6 +15,7 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
+	"github.com/pengzuhao/agy-pet/daemon/internal/mcp"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/packs"
 	"github.com/pengzuhao/agy-pet/daemon/internal/server"
@@ -29,7 +30,35 @@ func main() {
 	repoRoot := flag.String("repo-root", detectRepoRoot(), "Path to agy-pet repository root (for packs/ and voice-engine/)")
 	ttsAddr := flag.String("tts-addr", "http://127.0.0.1:17389", "Local voice-engine HTTP address")
 	agyBin := flag.String("agy-bin", "agy", "Path to agy CLI binary")
+	mcpMode := flag.Bool("mcp", false, "Run as MCP stdio JSON-RPC 2.0 server")
+	dataDir := flag.String("data-dir", "", "Persistent data directory for MCP mode")
+	daemonURL := flag.String("daemon-url", mcp.DefaultDaemonURL, "Local agy-petd HTTP URL for MCP mode")
 	flag.Parse()
+
+	if *mcpMode {
+		log.SetOutput(os.Stderr)
+		explicitConfig := ""
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "config" {
+				explicitConfig = *configPath
+			}
+		})
+		mcpSrv, err := mcp.New(mcp.Options{
+			RepoRoot:   *repoRoot,
+			DataDir:    *dataDir,
+			ConfigPath: explicitConfig,
+			DaemonURL:  *daemonURL,
+		})
+		if err != nil {
+			log.Fatalf("init mcp server: %v", err)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
+		if err := mcpSrv.ServeStdio(ctx, os.Stdin, os.Stdout); err != nil && ctx.Err() == nil {
+			log.Fatalf("mcp stdio server error: %v", err)
+		}
+		return
+	}
 
 	cfgStore, err := config.NewStore(*configPath)
 	if err != nil {

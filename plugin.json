@@ -1,0 +1,18 @@
+{
+  "name": "agy-pet",
+  "displayName": "AGY-Pet Desktop Companion",
+  "version": "0.1.0",
+  "description": "Local-first desktop companion for Antigravity with interactive MCP App control panel, lifecycle hooks, and macOS floating pet integration.",
+  "author": {
+    "name": "pengzuhao",
+    "url": "https://github.com/pengzuhao"
+  },
+  "homepage": "https://github.com/pengzuhao/agy-pet",
+  "repository": "https://github.com/pengzuhao/agy-pet",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open the AGY-Pet control panel and check companion status",
+    "Switch my desktop companion character and pin a favorite idle animation",
+    "Launch the native macOS floating pet window and preview its signature motions"
+  ]
+}

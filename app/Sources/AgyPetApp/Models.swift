@@ -494,11 +494,23 @@ struct AppConfig: Codable, Equatable {
     }
 
     static let defaultSTTHotwords: [String] = [
-        "Antigravity", "AGY-Pet", "Kubernetes", "K8s", "Docker",
+        "Antigravity", "AGY-Pet", "大肥鱼", "Kubernetes", "K8s", "Docker",
         "GitHub", "PR", "API", "CPU", "RAM", "MLX", "Qwen3",
         "Daemon", "Cursor", "Bug", "Commit", "Deploy", "Swift",
         "Go", "Python", "SSE", "Pod", "MCP"
     ]
+
+    static let sttCorrections: [(from: String, to: String)] = [
+        ("大飞鱼", "大肥鱼")
+    ]
+
+    static func applySTTCorrections(_ text: String) -> String {
+        var result = text
+        for pair in sttCorrections {
+            result = result.replacingOccurrences(of: pair.from, with: pair.to)
+        }
+        return result
+    }
 
     static let `default` = AppConfig(
         packId: "dafeiyu",

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="agypet-pad-grad" x1="24" y1="20" x2="104" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B5CF6"/>
+      <stop offset="55%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#EC4899"/>
+    </linearGradient>
+    <linearGradient id="agypet-toe-grad" x1="20" y1="18" x2="108" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#F472B6"/>
+    </linearGradient>
+  </defs>
+  <!-- Four rounded paw toes with crisp contrast outline for light & dark themes -->
+  <ellipse cx="32" cy="52" rx="11" ry="14" transform="rotate(-18 32 52)" fill="url(#agypet-toe-grad)" stroke="#1E1B4B" stroke-width="3.5"/>
+  <ellipse cx="53" cy="34" rx="11" ry="15" transform="rotate(-6 53 34)" fill="url(#agypet-toe-grad)" stroke="#1E1B4B" stroke-width="3.5"/>
+  <ellipse cx="75" cy="34" rx="11" ry="15" transform="rotate(6 75 34)" fill="url(#agypet-toe-grad)" stroke="#1E1B4B" stroke-width="3.5"/>
+  <ellipse cx="96" cy="52" rx="11" ry="14" transform="rotate(18 96 52)" fill="url(#agypet-toe-grad)" stroke="#1E1B4B" stroke-width="3.5"/>
+  <!-- Main companion paw pad -->
+  <path d="M64 54C47 54 33 66.5 31 82.5C29.4 95.3 39.2 108 52 108C57.6 108 60.8 105.4 64 105.4C67.2 105.4 70.4 108 76 108C88.8 108 98.6 95.3 97 82.5C95 66.5 81 54 64 54Z" fill="url(#agypet-pad-grad)" stroke="#1E1B4B" stroke-width="3.5" stroke-linejoin="round"/>
+  <!-- High-contrast inner sparkle -->
+  <path d="M64 66L67.6 76.4L78 80L67.6 83.6L64 94L60.4 83.6L50 80L60.4 76.4L64 66Z" fill="#FFFDF7"/>
+</svg>

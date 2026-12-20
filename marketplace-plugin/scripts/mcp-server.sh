@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# DeskPaw Companion MCP server launcher.
+# Resolves a locally installed agy-petd binary or downloads the matching
+# GitHub Release binary on demand into ${PLUGIN_DATA}/bin/agy-petd, then
+# execs `agy-petd --mcp`. All log messages go to stderr to keep stdio clean.
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PLUGIN_ROOT="${PLUGIN_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
+DATA_DIR="${PLUGIN_DATA:-${HOME}/.local/share/desk-paw}"
+DAEMON_URL="${DESK_PAW_DAEMON_URL:-${AGY_PET_DAEMON_URL:-http://127.0.0.1:17388}}"
+RELEASE_REPO="${DESK_PAW_RELEASE_REPO:-pengzuhao/agy-pet}"
+RELEASE_VERSION="${DESK_PAW_VERSION:-latest}"
+
+# Parse --data-dir if passed in args so we do not duplicate flags.
+PASS_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --data-dir)
+      if [[ $# -ge 2 ]]; then
+        DATA_DIR="$2"
+        shift 2
+        continue
+      fi
+      ;;
+    --data-dir=*)
+      DATA_DIR="${1#--data-dir=}"
+      shift
+      continue
+      ;;
+  esac
+  PASS_ARGS+=("$1")
+  shift
+done
+
+log() {
+  printf '[desk-paw] %s\n' "$*" >&2
+}
+
+find_existing_binary() {
+  local candidates=(
+    "${DESK_PAW_DAEMON_BIN:-}"
+    "${AGY_PETD_BIN:-}"
+    "$(command -v agy-petd 2>/dev/null || true)"
+    "${HOME}/.agy-pet/daemon/bin/agy-petd"
+    "${HOME}/.local/bin/agy-petd"
+    "/Applications/AgyPet.app/Contents/Helpers/agy-petd"
+    "${DATA_DIR}/bin/agy-petd"
+  )
+  local candidate
+  for candidate in "${candidates[@]}"; do
+    if [[ -n "${candidate}" && -x "${candidate}" ]]; then
+      printf '%s\n' "${candidate}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+DOWNLOAD_LOCK_DIR=""
+cleanup_download_lock() {
+  if [[ -n "${DOWNLOAD_LOCK_DIR}" ]]; then
+    rm -rf "${DOWNLOAD_LOCK_DIR}" 2>/dev/null || true
+    DOWNLOAD_LOCK_DIR=""
+  fi
+}
+trap cleanup_download_lock EXIT
+
+download_binary() {
+  local os arch asset_names url dest_dir dest_bin tmp_bin
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  arch="$(uname -m)"
+
+  case "${arch}" in
+    arm64|aarch64) arch="arm64" ;;
+    x86_64|amd64)  arch="amd64" ;;
+    *)
+      log "unsupported architecture: ${arch}"
+      return 1
+      ;;
+  esac
+
+  case "${os}" in
+    darwin)
+      asset_names=("agy-petd-darwin-${arch}" "agy-petd-darwin-universal")
+      ;;
+    linux)
+      asset_names=("agy-petd-linux-${arch}")
+      ;;
+    *)
+      log "unsupported OS for automatic binary download: ${os}"
+      return 1
+      ;;
+  esac
+
+  if ! command -v curl >/dev/null 2>&1; then
+    log "curl is required to download agy-petd automatically"
+    return 1
+  fi
+
+  dest_dir="${DATA_DIR}/bin"
+  dest_bin="${dest_dir}/agy-petd"
+  DOWNLOAD_LOCK_DIR="${dest_dir}/.download.lock"
+  mkdir -p "${dest_dir}"
+
+  # Simple lock to prevent concurrent downloads from racing.
+  local waited=0
+  while ! mkdir "${DOWNLOAD_LOCK_DIR}" 2>/dev/null; do
+    if [[ -x "${dest_bin}" ]]; then
+      DOWNLOAD_LOCK_DIR=""
+      printf '%s\n' "${dest_bin}"
+      return 0
+    fi
+    waited=$((waited + 1))
+    if [[ "${waited}" -ge 60 ]]; then
+      rm -rf "${DOWNLOAD_LOCK_DIR}" 2>/dev/null || true
+      break
+    fi
+    sleep 0.5
+  done
+
+  if [[ -x "${dest_bin}" ]]; then
+    cleanup_download_lock
+    printf '%s\n' "${dest_bin}"
+    return 0
+  fi
+
+  local base_url
+  if [[ "${RELEASE_VERSION}" == "latest" ]]; then
+    base_url="https://github.com/${RELEASE_REPO}/releases/latest/download"
+  else
+    base_url="https://github.com/${RELEASE_REPO}/releases/download/${RELEASE_VERSION}"
+  fi
+
+  local asset
+  for asset in "${asset_names[@]}"; do
+    url="${base_url}/${asset}"
+    tmp_bin="${dest_dir}/.agy-petd.tmp.$$"
+    log "downloading ${asset} from ${url}..."
+    if curl -fsSL --connect-timeout 10 --max-time 120 -o "${tmp_bin}" "${url}" >&2; then
+      if [[ -s "${tmp_bin}" ]]; then
+        chmod 0755 "${tmp_bin}"
+        mv -f "${tmp_bin}" "${dest_bin}"
+        cleanup_download_lock
+        log "installed agy-petd to ${dest_bin}"
+        printf '%s\n' "${dest_bin}"
+        return 0
+      fi
+    fi
+    rm -f "${tmp_bin}" 2>/dev/null || true
+  done
+
+  cleanup_download_lock
+  log "failed to download agy-petd from https://github.com/${RELEASE_REPO}/releases"
+  log "install locally via https://github.com/${RELEASE_REPO} or set DESK_PAW_DAEMON_BIN"
+  return 1
+}
+
+DAEMON_BIN="$(find_existing_binary || true)"
+if [[ -z "${DAEMON_BIN}" ]]; then
+  DAEMON_BIN="$(download_binary)"
+fi
+
+REPO_ROOT="${DESK_PAW_REPO_ROOT:-}"
+if [[ -z "${REPO_ROOT}" ]]; then
+  if [[ -d "${HOME}/.agy-pet/packs" ]]; then
+    REPO_ROOT="${HOME}/.agy-pet"
+  else
+    REPO_ROOT="${DATA_DIR}"
+  fi
+fi
+
+mkdir -p "${DATA_DIR}"
+
+if [[ ${#PASS_ARGS[@]} -gt 0 ]]; then
+  exec "${DAEMON_BIN}" --mcp --repo-root "${REPO_ROOT}" --data-dir "${DATA_DIR}" --daemon-url "${DAEMON_URL}" "${PASS_ARGS[@]}"
+else
+  exec "${DAEMON_BIN}" --mcp --repo-root "${REPO_ROOT}" --data-dir "${DATA_DIR}" --daemon-url "${DAEMON_URL}"
+fi

@@ -378,7 +378,8 @@ final class VoiceRecognizer {
                       self.activeTaskGen == taskGen else { return }
 
                 if let result = result {
-                    let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rawText = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let text = AppConfig.applySTTCorrections(rawText)
                     if !text.isEmpty {
                         self.latestTranscript = text
                         self.onPartialTranscript?(text)

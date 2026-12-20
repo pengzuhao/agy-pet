@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "desk-paw": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/mcp-server.sh",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ]
+    }
+  }
+}
