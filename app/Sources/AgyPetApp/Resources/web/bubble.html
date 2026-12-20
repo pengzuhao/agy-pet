@@ -347,6 +347,27 @@
     color: #FFFFFF;
   }
 
+  .card.minimal-speech {
+    padding: calc(10px * var(--b-scale)) calc(12px * var(--b-scale));
+  }
+
+  .speech-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .speech-row .bubble-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .speech-close {
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
   /* Speech Text */
   .bubble-text {
     font-size: calc(13.5px * var(--b-scale));
@@ -955,91 +976,25 @@
       nextBubbleIds.add(item.id);
       const isNewCard = !prevBubbleIds.has(item.id);
       const isLast = cardIdx === list.length - 1;
-      const emo = emotionMeta[item.emotion] || emotionMeta.neutral;
-      const emoClass = `emotion-${item.emotion || 'neutral'}`;
-      const neutralLabel = characterSelfName || '桌面伴侣';
-      const emoLabel = emo.label ? `${neutralLabel} · ${emo.label}` : neutralLabel;
-      const badgeIcon = (item.emotion === 'neutral' || !item.emotion) ? (characterEmoji || emo.icon) : emo.icon;
-      let badgeLabel = `${badgeIcon} ${emoLabel}`;
-      if (item.kind === 'system') badgeLabel = `💻 ${emoLabel}`;
-      else if (item.kind === 'report') badgeLabel = `✦ ${neutralLabel} · 任务完成`;
-
-      let statusPill = '';
-      if (item.isSpeaking) {
-        statusPill = `<span class="speaking-pill"><span class="eq-bars"><span></span><span></span><span></span></span>朗读中</span>`;
-      } else if (item.isPaused) {
-        statusPill = `<span class="speaking-pill paused">⏸ 已暂停</span>`;
-      }
-
-      const resolvedCategory = String(item.category || '').toLowerCase() || inferCategoryFromEvent(item.systemEvent);
-      const capsules = normalizeCapsuleActions(item, resolvedCategory);
-
-      const inlineProcsHtml = (resolvedCategory === 'perf' && item.expandedTopProcs) ? `
-        <div class="inline-procs-drawer" data-procs-for="${escapeHtml(item.id)}">
-          <div class="inline-procs-head">
-            <span>🔥 当前耗资源 Top 3 进程</span>
-            <button class="inline-procs-more" data-open-full-sys="1">打开完整状态卡 ↗</button>
-          </div>
-          <div class="inline-procs-list">${renderInlineProcsRows(cachedTopProcesses)}</div>
-        </div>
-      ` : '';
-
-      const actionsHtml = capsules.length ? `
-        <div class="bubble-actions">
-          ${capsules.map((cap) => `
-            <button
-              class="bub-act-btn style-${escapeHtml(cap.style)}"
-              data-card-idx="${cardIdx}"
-              data-capsule-act="${escapeHtml(cap.action)}"
-              data-category="${escapeHtml(resolvedCategory)}"
-            >${escapeHtml(cap.label)}</button>
-          `).join('')}
-        </div>
-      ` : '';
+      const isFirst = cardIdx === 0;
+      const attachTail = (tailSide === 'top') ? isFirst : isLast;
 
       const cardClasses = [
         'card',
+        'minimal-speech',
         isNewCard ? 'pop-in' : '',
         !isLast && !item.isSpeaking && !item.isPaused ? 'stack-older' : '',
         item.isSpeaking ? 'speaking-active' : '',
         item.isPaused ? 'speaking-paused' : ''
       ].filter(Boolean).join(' ');
 
-      let controlsHtml = '';
-      if (isLast && showControls) {
-        const pauseLabel = pb.isPaused ? '▶ 继续' : '⏸ 暂停';
-        const queueBadge = pb.queuedCount > 0 ? `<span class="queue-badge">+${pb.queuedCount}</span>` : '';
-        const muteClass = ttsEnabled === false ? 'muted' : '';
-        const muteLabel = ttsEnabled === false ? '🔇 已静音' : '🔊';
-        controlsHtml = `
-          <div class="speech-controls">
-            <div class="ctrl-group">
-              ${pb.isActive ? `<button class="ctrl-btn" id="btn-pause" title="暂停/继续朗读">${pauseLabel}</button>` : ''}
-              ${pb.isActive ? `<button class="ctrl-btn" id="btn-skip" title="跳过当前句">⏭ 下一句${queueBadge}</button>` : ''}
-              ${pb.isActive ? `<button class="ctrl-btn danger" id="btn-stop" title="立即停止播报">⏹ 停止</button>` : ''}
-            </div>
-            <div class="ctrl-group">
-              <button class="ctrl-btn ${muteClass}" id="btn-mute" title="开关语音朗读">${muteLabel}</button>
-              ${list.length >= 2 ? `<button class="ctrl-btn" id="btn-clear" title="清空全部气泡">清空</button>` : ''}
-            </div>
-          </div>
-        `;
-      }
-
       return `
         <div class="${cardClasses}" data-bubble-id="${escapeHtml(item.id)}">
-          <div class="card-header">
-            <span class="header-left">
-              <span class="badge ${emoClass}">${badgeLabel}</span>
-              ${statusPill}
-            </span>
-            <button class="close-btn" data-dismiss-id="${escapeHtml(item.id)}" title="${item.isSpeaking || item.isPaused ? '关闭并停止播报' : '关闭'}">×</button>
+          <div class="speech-row">
+            <div class="bubble-text">${escapeHtml(item.text)}</div>
+            <button class="close-btn speech-close" data-dismiss-id="${escapeHtml(item.id)}" title="关闭并停止说话">×</button>
           </div>
-          <div class="bubble-text">${escapeHtml(item.text)}</div>
-          ${inlineProcsHtml}
-          ${actionsHtml}
-          ${controlsHtml}
-          ${isLast ? '<div class="tail"></div>' : ''}
+          ${attachTail ? '<div class="tail"></div>' : ''}
         </div>
       `;
     }).join('');
@@ -1499,6 +1454,10 @@
       root.classList.toggle('tail-right', tailSide === 'right');
       tailOffsetX = typeof offsetX === 'number' ? offsetX : null;
       tailOffsetY = typeof offsetY === 'number' ? offsetY : null;
+      if (sideChanged && lastStackPayload && root.querySelector('.bubble-stack')) {
+        showBubbleStack(lastStackPayload);
+        return;
+      }
       applyTailPosition();
       if (sideChanged) reportSize();
     }

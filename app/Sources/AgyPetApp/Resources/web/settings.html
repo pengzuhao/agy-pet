@@ -1271,13 +1271,13 @@
           <div class="switch-row">
             <div>
               <div class="sw-title">说话气泡停靠位置</div>
-              <div class="sw-sub">默认按屏幕左右自动停靠在角色肩侧，小尾巴指向人物脸侧，绝不遮挡头顶与状态标签</div>
+              <div class="sw-sub">默认按人物在屏幕 Y 轴的位置自动停靠正上方（下半屏）或正下方（上半屏），不压头不挡字</div>
             </div>
             <select id="sel-bubble-position" class="select-input">
-              <option value="smart_side">智能侧边（推荐）</option>
-              <option value="left">固定左侧肩旁</option>
-              <option value="right">固定右侧肩旁</option>
-              <option value="top">固定头顶上方</option>
+              <option value="smart_vertical">智能上下（默认，按 Y 轴正上/正下）</option>
+              <option value="top">固定人物正上方</option>
+              <option value="bottom">固定人物正下方</option>
+              <option value="smart_side">智能左右侧边</option>
             </select>
           </div>
           <div class="switch-row">
@@ -2693,7 +2693,7 @@
     }
     if (selTopPillMode) selTopPillMode.value = state.config.topPillMode || 'abnormal';
     if (selManualMood) selManualMood.value = state.config.manualMood || '';
-    if (selBubblePosition) selBubblePosition.value = state.config.bubblePosition || 'smart_side';
+    if (selBubblePosition) selBubblePosition.value = state.config.bubblePosition || 'smart_vertical';
     if (selFxLevel) selFxLevel.value = state.config.fxLevel || 'minimal';
     if (sttSilenceSlider) {
       const sec = Math.min(8.0, Math.max(1.0, Number(state.config.sttSilenceTimeoutSec) || 2.8));

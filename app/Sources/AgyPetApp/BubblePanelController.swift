@@ -29,7 +29,7 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
     private var petFrame: NSRect = .zero
     private var bubbleOffsetY: CGFloat = 14.0
     private var bubbleScale: Double = 1.0
-    private var bubblePosition: String = "smart_side"
+    private var bubblePosition: String = "smart_vertical"
     private var desiredSize: NSSize = NSSize(width: 300, height: 96)
 
     private var isVisible = false
@@ -642,41 +642,36 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
 
         let margin: CGFloat = 12.0
         let sideGap: CGFloat = 6.0
-        let topClearance: CGFloat = 16.0
+        let topClearance: CGFloat = 12.0
+        let bottomClearance: CGFloat = 10.0
         let maxWidth = min(800, max(460, vf.width - margin * 2))
         let width = max(120, min(maxWidth, desiredSize.width.rounded(.up)))
-        let height = max(48, min(640, desiredSize.height.rounded(.up)))
+        let height = max(44, min(640, desiredSize.height.rounded(.up)))
 
         let spaceLeft = petFrame.minX - sideGap - (vf.minX + margin)
         let spaceRight = (vf.maxX - margin) - (petFrame.maxX + sideGap)
 
-        // Pick clean placement mode: smart_side (default) | left | right | top
-        enum Placement { case left, right, top, bottom }
+        // Pick placement: default smart_vertical chooses directly above or below based on pet Y position on screen
+        enum Placement { case top, bottom, left, right }
         let placement: Placement
         switch bubblePosition {
-        case "left":
-            if spaceLeft >= width * 0.72 { placement = .left }
-            else if spaceRight >= width * 0.72 { placement = .right }
-            else { placement = .top }
-        case "right":
-            if spaceRight >= width * 0.72 { placement = .right }
-            else if spaceLeft >= width * 0.72 { placement = .left }
-            else { placement = .top }
         case "top":
             placement = .top
-        default: // smart_side
+        case "bottom":
+            placement = .bottom
+        case "smart_side":
             let preferLeft = (petFrame.midX >= vf.midX)
             if preferLeft {
                 if spaceLeft >= width { placement = .left }
                 else if spaceRight >= width { placement = .right }
-                else if spaceLeft >= width * 0.78 { placement = .left }
-                else { placement = .top }
+                else { placement = (petFrame.midY <= vf.midY) ? .top : .bottom }
             } else {
                 if spaceRight >= width { placement = .right }
                 else if spaceLeft >= width { placement = .left }
-                else if spaceRight >= width * 0.78 { placement = .right }
-                else { placement = .top }
+                else { placement = (petFrame.midY <= vf.midY) ? .top : .bottom }
             }
+        default: // smart_vertical: lower half of screen -> directly above; upper half -> directly below
+            placement = (petFrame.midY <= vf.midY) ? .top : .bottom
         }
 
         var originX: CGFloat
@@ -686,7 +681,6 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
         switch placement {
         case .left:
             originX = max(vf.minX + margin, petFrame.minX - sideGap - width)
-            // Anchor bottom of bubble stack near upper shoulder so multi-bubble growth never jitters down
             let shoulderY = petFrame.minY + petFrame.height * 0.56
             originY = min(max(shoulderY, vf.minY + margin), vf.maxY - height - margin)
             tailPosition = "right"
@@ -695,17 +689,27 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
             let shoulderY = petFrame.minY + petFrame.height * 0.56
             originY = min(max(shoulderY, vf.minY + margin), vf.maxY - height - margin)
             tailPosition = "left"
-        case .top, .bottom:
+        case .top:
             originX = petFrame.midX - width / 2.0
             originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
-            // Always leave clean vertical headroom above character & top status pill (never negative overlap)
-            let safeTopY = petFrame.maxY + max(topClearance, bubbleOffsetY)
-            if safeTopY + height <= vf.maxY - margin {
-                originY = safeTopY
+            let aboveY = petFrame.maxY + topClearance
+            if aboveY + height <= vf.maxY - margin {
+                originY = aboveY
                 tailPosition = "bottom"
             } else {
-                originY = max(vf.minY + margin, petFrame.minY - height - 10)
+                originY = max(vf.minY + margin, petFrame.minY - height - bottomClearance)
                 tailPosition = "top"
+            }
+        case .bottom:
+            originX = petFrame.midX - width / 2.0
+            originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
+            let belowY = petFrame.minY - height - bottomClearance
+            if belowY >= vf.minY + margin {
+                originY = belowY
+                tailPosition = "top"
+            } else {
+                originY = min(vf.maxY - height - margin, petFrame.maxY + topClearance)
+                tailPosition = "bottom"
             }
         }
 
@@ -799,26 +803,18 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
             }
             hidePanel()
         case "dismissBubble":
+            // Clicking × always immediately stops her speech AND closes the bubble
             if let id = dict["id"] as? String {
-                let removed = bubbleStack.first(where: { $0.id == id })
                 bubbleStack.removeAll(where: { $0.id == id })
-                let removedWasSpeaking = removed?.isSpeaking == true || removed?.isPaused == true ||
-                    (removed?.audioId != nil && removed?.audioId == playbackState.activeAudioID)
-                if removedWasSpeaking || (bubbleStack.isEmpty && playbackState.isActive) {
-                    onStopSpeechRequested?()
-                }
-                if bubbleStack.isEmpty {
-                    hidePanel()
-                } else {
-                    renderBubbleStack()
-                    scheduleBubbleDismissIfNeeded()
-                }
             } else {
                 bubbleStack.removeAll()
-                if playbackState.isActive {
-                    onStopSpeechRequested?()
-                }
+            }
+            onStopSpeechRequested?()
+            if bubbleStack.isEmpty {
                 hidePanel()
+            } else {
+                renderBubbleStack()
+                scheduleBubbleDismissIfNeeded()
             }
         case "dismiss":
             if isListening {

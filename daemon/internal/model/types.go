@@ -215,7 +215,7 @@ type Config struct {
 	MonitorSoundEnabled    bool     `json:"monitorSoundEnabled"`
 	TopPillMode            string   `json:"topPillMode"`    // abnormal | hover | hidden
 	ManualMood             string   `json:"manualMood"`     // "" (auto) | off | coding | focus | debug | ai_sprint | dnd | eating | coffee | music | boba | late_night | happy | need_pet | busy_grump | sleepy
-	BubblePosition         string   `json:"bubblePosition"` // smart_side | left | right | top
+	BubblePosition         string   `json:"bubblePosition"` // smart_vertical | top | bottom | smart_side
 	FxLevel                string   `json:"fxLevel"`        // minimal | ambient | off
 	HideOnFullscreenApps   []string `json:"hideOnFullscreenApps"`
 	ApprovalEnabled        bool     `json:"approvalEnabled"`
@@ -299,7 +299,7 @@ func DefaultConfig() Config {
 		MonitorSoundEnabled:    true,
 		TopPillMode:            "abnormal",
 		ManualMood:             "",
-		BubblePosition:         "smart_side",
+		BubblePosition:         "smart_vertical",
 		FxLevel:                "minimal",
 		HideOnFullscreenApps: []string{
 			"com.apple.iWork.Keynote",

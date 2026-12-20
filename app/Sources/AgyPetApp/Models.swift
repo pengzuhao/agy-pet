@@ -484,11 +484,11 @@ struct AppConfig: Codable, Equatable {
     }
 
     static func normalizeBubblePosition(_ raw: String?) -> String {
-        switch (raw ?? "smart_side").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "left": return "left"
-        case "right": return "right"
+        switch (raw ?? "smart_vertical").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "top": return "top"
-        default: return "smart_side"
+        case "bottom": return "bottom"
+        case "smart_side": return "smart_side"
+        default: return "smart_vertical"
         }
     }
 
@@ -762,7 +762,7 @@ struct AppConfig: Codable, Equatable {
         monitorSoundEnabled: true,
         topPillMode: "abnormal",
         manualMood: "",
-        bubblePosition: "smart_side",
+        bubblePosition: "smart_vertical",
         fxLevel: "minimal",
         hideOnFullscreenApps: [
             "com.apple.iWork.Keynote",
@@ -816,7 +816,7 @@ struct AppConfig: Codable, Equatable {
         monitorSoundEnabled: Bool = true,
         topPillMode: String = "abnormal",
         manualMood: String = "",
-        bubblePosition: String = "smart_side",
+        bubblePosition: String = "smart_vertical",
         fxLevel: String = "minimal",
         hideOnFullscreenApps: [String],
         approvalEnabled: Bool = false,
