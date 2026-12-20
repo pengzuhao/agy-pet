@@ -63,15 +63,15 @@
     opacity: 0.85;
   }
 
-  /* Continuous Hands-Free Chat Mode Breathing Ring Aura (pure transparent interior) */
+  /* Continuous Hands-Free Chat Mode Sleek Ground Halo (never obscures face/body) */
   #chat-aura {
     position: absolute;
-    width: 78%;
-    height: 78%;
-    top: 12%;
-    left: 11%;
+    width: 54%;
+    height: 11%;
+    bottom: 5%;
+    left: 23%;
     border-radius: 50%;
-    border: 1.5px solid rgba(52, 211, 153, 0.0);
+    border: 1px solid rgba(52, 211, 153, 0.0);
     box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.0);
     pointer-events: none;
     z-index: 2;
@@ -79,37 +79,42 @@
     transition: opacity 0.3s ease, border-color 0.3s ease;
   }
 
+  body[data-fx-level="off"] #chat-aura {
+    opacity: 0 !important;
+    animation: none !important;
+  }
+
   body[data-chat-mode="listening"] #chat-aura {
-    opacity: 1;
-    border-color: rgba(52, 211, 153, 0.58);
-    animation: chatBreathListening 1.7s ease-in-out infinite;
+    opacity: 0.92;
+    border-color: rgba(52, 211, 153, 0.62);
+    animation: chatBreathListening 1.9s ease-in-out infinite;
   }
   body[data-chat-mode="thinking"] #chat-aura {
-    opacity: 1;
-    border-color: rgba(196, 181, 253, 0.55);
-    animation: chatBreathThinking 1.5s ease-in-out infinite;
+    opacity: 0.88;
+    border-color: rgba(196, 181, 253, 0.58);
+    animation: chatBreathThinking 1.7s ease-in-out infinite;
   }
   body[data-chat-mode="speaking"] #chat-aura {
-    opacity: 1;
+    opacity: 0.92;
     border-color: rgba(244, 114, 182, 0.62);
-    animation: chatBreathSpeaking 1.2s ease-in-out infinite;
+    animation: chatBreathSpeaking 1.4s ease-in-out infinite;
   }
   body[data-chat-mode="paused"] #chat-aura {
-    opacity: 0.75;
-    border-color: rgba(251, 191, 36, 0.48);
+    opacity: 0.65;
+    border-color: rgba(251, 191, 36, 0.45);
   }
 
   @keyframes chatBreathListening {
-    0%, 100% { transform: scale(0.95); box-shadow: 0 0 10px rgba(52, 211, 153, 0.25), inset 0 0 8px rgba(52, 211, 153, 0.10); }
-    50%      { transform: scale(1.03); box-shadow: 0 0 22px rgba(52, 211, 153, 0.52), inset 0 0 14px rgba(52, 211, 153, 0.18); }
+    0%, 100% { transform: scale(0.95); box-shadow: 0 0 8px rgba(52, 211, 153, 0.22); }
+    50%      { transform: scale(1.04); box-shadow: 0 0 18px rgba(52, 211, 153, 0.45); }
   }
   @keyframes chatBreathThinking {
-    0%, 100% { transform: scale(0.96); box-shadow: 0 0 10px rgba(167, 139, 250, 0.25); }
-    50%      { transform: scale(1.02); box-shadow: 0 0 20px rgba(167, 139, 250, 0.48); }
+    0%, 100% { transform: scale(0.96); box-shadow: 0 0 8px rgba(167, 139, 250, 0.22); }
+    50%      { transform: scale(1.03); box-shadow: 0 0 16px rgba(167, 139, 250, 0.42); }
   }
   @keyframes chatBreathSpeaking {
-    0%, 100% { transform: scale(0.96); box-shadow: 0 0 10px rgba(244, 114, 182, 0.28); }
-    50%      { transform: scale(1.04); box-shadow: 0 0 22px rgba(244, 114, 182, 0.54); }
+    0%, 100% { transform: scale(0.96); box-shadow: 0 0 8px rgba(244, 114, 182, 0.24); }
+    50%      { transform: scale(1.04); box-shadow: 0 0 18px rgba(244, 114, 182, 0.46); }
   }
 
   /* Whisper-soft tiny elliptical contact shadow under feet (~12% alpha max, hidden mid-air) */
@@ -160,52 +165,16 @@
     transition: none;
   }
 
-  /* System Mood Subtle Visual Feedback (zero opaque box) */
-  body[data-system-mood="overheat"] #shimeji-canvas,
-  body[data-system-mood="overheat"] #live2d-canvas,
-  body[data-system-mood="overheat"] #vrm-canvas,
-  body[data-system-mood="overheat"] #video-canvas {
-    filter: drop-shadow(0 5px 14px rgba(249, 115, 22, 0.52));
-  }
-  body[data-system-mood="mem_stress"] #shimeji-canvas,
-  body[data-system-mood="mem_stress"] #live2d-canvas,
-  body[data-system-mood="mem_stress"] #vrm-canvas,
-  body[data-system-mood="mem_stress"] #video-canvas {
-    filter: drop-shadow(0 5px 14px rgba(245, 158, 11, 0.48));
-  }
+  /* Subtle, high-taste system feedback (no harsh colored drop-shadow outlines) */
   body[data-system-mood="low_battery"] #character-stage {
-    animation: lowBatPulse 2.4s ease-in-out infinite;
+    animation: lowBatPulse 2.8s ease-in-out infinite;
   }
   @keyframes lowBatPulse {
-    0%, 100% { opacity: 1; filter: saturate(0.95); }
-    50%      { opacity: 0.78; filter: saturate(0.68); }
-  }
-  body[data-system-mood="charging"] #shimeji-canvas,
-  body[data-system-mood="charging"] #live2d-canvas,
-  body[data-system-mood="charging"] #vrm-canvas,
-  body[data-system-mood="charging"] #video-canvas {
-    filter: drop-shadow(0 5px 15px rgba(52, 211, 153, 0.50));
+    0%, 100% { opacity: 1; filter: saturate(0.96); }
+    50%      { opacity: 0.84; filter: saturate(0.76); }
   }
   body[data-system-mood="offline"] #character-stage {
-    filter: saturate(0.72);
-  }
-  body[data-system-mood="meeting"] #shimeji-canvas,
-  body[data-system-mood="meeting"] #live2d-canvas,
-  body[data-system-mood="meeting"] #vrm-canvas,
-  body[data-system-mood="meeting"] #video-canvas {
-    filter: drop-shadow(0 5px 13px rgba(129, 140, 248, 0.44));
-  }
-  body[data-system-mood="wellness"] #shimeji-canvas,
-  body[data-system-mood="wellness"] #live2d-canvas,
-  body[data-system-mood="wellness"] #vrm-canvas,
-  body[data-system-mood="wellness"] #video-canvas {
-    filter: drop-shadow(0 5px 13px rgba(253, 224, 71, 0.36));
-  }
-  body[data-system-mood="music"] #shimeji-canvas,
-  body[data-system-mood="music"] #live2d-canvas,
-  body[data-system-mood="music"] #vrm-canvas,
-  body[data-system-mood="music"] #video-canvas {
-    filter: drop-shadow(0 5px 14px rgba(244, 114, 182, 0.42));
+    filter: saturate(0.82);
   }
 
   .engine-layer {
@@ -362,27 +331,21 @@
     color: #EEF2FF;
   }
 
-  /* Subtle Floating Thought Pill */
+  #sys-pill.chill {
+    background: linear-gradient(135deg, rgba(28, 25, 52, 0.84), rgba(55, 40, 82, 0.80));
+    border-color: rgba(196, 181, 253, 0.44);
+    color: #F5F3FF;
+  }
+
+  #sys-pill.emotion {
+    background: linear-gradient(135deg, rgba(88, 28, 72, 0.84), rgba(112, 26, 117, 0.80));
+    border-color: rgba(244, 114, 182, 0.52);
+    color: #FDF2F8;
+  }
+
+  /* Thought Pill retired: autonomous thoughts now flow cleanly into the unified side BubblePanel */
   #thought-wrap {
-    position: absolute;
-    top: 4px;
-    left: 50%;
-    transform: translateX(-50%) translateY(6px) scale(0.94);
-    max-width: 92%;
-    z-index: 10;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.42s ease, transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), top 0.24s ease;
-  }
-
-  body.sys-pill-shown #thought-wrap {
-    top: 28px;
-  }
-
-  #thought-wrap.visible {
-    opacity: 1;
-    pointer-events: auto;
-    transform: translateX(-50%) translateY(0) scale(1);
+    display: none !important;
   }
 
   #thought-pill {
@@ -433,12 +396,9 @@
     transform: translateY(0);
   }
 
-  /* Minimal Floating State Emotes */
+  /* Legacy OS Emoji Emote Stickers retired in favor of Cinema Bokeh & Ripple FX */
   #emote-overlay {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 8;
+    display: none !important;
   }
 
   .emote-badge {
@@ -918,6 +878,8 @@
   let chatModePhase = 'off';
   let systemMonitorEnabled = true;
   let topPillMode = 'abnormal'; // abnormal | hover | hidden
+  let manualMood = '';          // '' (auto) | off | 14 mood ids
+  let fxLevel = 'minimal';      // minimal | ambient | off
   let systemMood = 'normal';
   let systemMetrics = null;
   let activeTasksList = [];
@@ -972,23 +934,51 @@
   }
 
   // =========================================================================
-  // TOP LIGHTWEIGHT COMPUTER STATUS PILL
+  // TOP LIGHTWEIGHT MOOD & COMPUTER STATUS PILL (Single Clean Micro-Pill)
   // =========================================================================
+  const MOOD_PILL_CATALOG = {
+    coding:     { label: '💻 写代码中',     cls: 'good' },
+    focus:      { label: '🔥 深度心流',     cls: 'good' },
+    debug:      { label: '🐛 Debug 救火',  cls: 'warn' },
+    ai_sprint:  { label: '⚡ AI 狂飙中',    cls: 'good' },
+    dnd:        { label: '🤫 开会勿扰',     cls: 'meeting' },
+    meeting:    { label: '🤫 开会静音中',   cls: 'meeting' },
+    eating:     { label: '🍚 干饭时间',     cls: 'chill' },
+    coffee:     { label: '☕ 咖啡续命',     cls: 'chill' },
+    music:      { label: '🎧 听歌放松',     cls: 'chill' },
+    boba:       { label: '🧋 奶茶续命',     cls: 'chill' },
+    late_night: { label: '🌙 深夜修仙',     cls: 'meeting' },
+    happy:      { label: '✨ 心情超好',     cls: 'emotion' },
+    need_pet:   { label: '🥺 求摸摸头',     cls: 'emotion' },
+    busy_grump: { label: '💢 勿cue',       cls: 'warn' },
+    sleepy:     { label: '💤 犯困充电',     cls: 'chill' }
+  };
+
   function updateSystemPill() {
-    if (!systemMonitorEnabled || !systemMetrics || topPillMode === 'hidden') {
+    if (topPillMode === 'hidden' || manualMood === 'off' || systemMood === 'off') {
       sysPillWrap.classList.remove('visible');
       document.body.classList.remove('sys-pill-shown');
       return;
     }
-    const m = systemMetrics;
-    const mood = systemMood || 'normal';
-    const isAbnormal = mood !== 'normal';
-    const allowedByMode = topPillMode === 'hover' ? (isHovering || isAbnormal) : isAbnormal;
+    const m = systemMetrics || {};
+    const hasManualMood = !!manualMood && manualMood !== 'off' && !!MOOD_PILL_CATALOG[manualMood];
+    if (!hasManualMood && (!systemMonitorEnabled || !systemMetrics)) {
+      sysPillWrap.classList.remove('visible');
+      document.body.classList.remove('sys-pill-shown');
+      return;
+    }
+
+    const mood = hasManualMood ? manualMood : (systemMood || 'normal');
+    const isAbnormalOrManual = hasManualMood || (mood !== 'normal' && mood !== 'off');
+    const allowedByMode = topPillMode === 'hover' ? (isHovering || isAbnormalOrManual) : isAbnormalOrManual;
     const shouldShow = allowedByMode && !isDragging && currentBehavior !== 'peek_left' && currentBehavior !== 'peek_right';
 
     let label = `💻 ${m.cpuPercent || 0}% · 内存 ${m.memoryPercent || 0}%`;
     let cls = '';
-    if (mood === 'overheat') {
+    if (MOOD_PILL_CATALOG[mood]) {
+      label = MOOD_PILL_CATALOG[mood].label;
+      cls = MOOD_PILL_CATALOG[mood].cls;
+    } else if (mood === 'overheat') {
       label = `🔥 CPU ${m.cpuPercent || 0}% · ${m.thermalLabel || '发烫'}`;
       cls = 'warn';
     } else if (mood === 'mem_stress') {
@@ -1003,18 +993,9 @@
     } else if (mood === 'offline') {
       label = '📡 网络已断开';
       cls = 'warn';
-    } else if (mood === 'meeting') {
-      label = '🤫 开会静音中';
-      cls = 'meeting';
-    } else if (mood === 'focus') {
-      label = '🔥 专注干活中';
-      cls = 'good';
-    } else if (mood === 'music') {
-      label = '🎧 正在听歌';
-      cls = '';
     } else if (mood === 'wellness') {
       label = `☕ 已专注 ${m.activeMinutes || 90}m`;
-      cls = '';
+      cls = 'chill';
     }
 
     sysPill.textContent = label;
@@ -1146,29 +1127,17 @@
     const chosen = candidates[Math.floor(Math.random() * candidates.length)];
     lastThoughtText = chosen.text;
 
-    const durationMs = isManual ? 5800 : 6200;
-    showThought(chosen.icon || '💭', chosen.text, durationMs);
-
-    const propKind = (chosen.prop || '').toLowerCase() || inferPropFromIcon(chosen.icon);
-    const propSide = activeEngine === 'vrm'
-      ? (vrmEngine.idleFacing >= 0 ? 1 : -1)
-      : (shimejiEngine.idleFacing >= 0 ? 1 : -1);
-    activeProp = {
-      kind: propKind,
-      startMs: performance.now(),
-      durationMs,
-      side: propSide
-    };
-
-    // Subtle organic accompaniment on the character
-    if (activeEngine === 'sprite') {
-      shimejiEngine.onAutonomousThought(propKind);
-    } else if (activeEngine === 'vrm') {
-      vrmEngine.onAutonomousThought(propKind);
+    const durationMs = isManual ? 5200 : 5400;
+    // Route autonomous thoughts cleanly to the unified side BubblePanel (zero head overlap!)
+    if (bridge) {
+      postNative({
+        type: 'autonomousThought',
+        icon: chosen.icon || '💭',
+        text: chosen.text,
+        durationMs
+      });
     }
-    if (propKind === 'music') spawnBurst('music');
-    else if (propKind === 'stars') spawnBurst('sparkle');
-    else if (isManual) spawnBurst('sparkle');
+    if (isManual) spawnBurst('sparkle');
   }
 
   function inferPropFromIcon(icon) {
@@ -5541,268 +5510,138 @@
     });
   }
 
+  // =========================================================================
+  // CINEMA-GRADE RESTRAINED BOKEH & RIPPLE FX ENGINE
+  // Levels: 'minimal' (default: zero idle clutter, subtle 0.75s tactile glints)
+  //         'ambient' (minimal + <= 4 slow outer-halo bokeh motes)
+  //         'off'     (100% pure character animation, zero particles/rings)
+  // =========================================================================
+  function getCharacterFxPalette() {
+    const pid = (currentPack && currentPack.id) ? String(currentPack.id) : '';
+    switch (pid) {
+      case 'dafeiyu':
+        return ['rgba(186, 230, 253, 0.85)', 'rgba(224, 242, 254, 0.80)', 'rgba(125, 211, 252, 0.72)'];
+      case 'gemini-guofeng':
+        return ['rgba(147, 197, 253, 0.82)', 'rgba(253, 230, 138, 0.78)', 'rgba(224, 242, 254, 0.76)'];
+      case 'qwen-chan':
+      case 'gemini-chan':
+        return ['rgba(216, 180, 254, 0.85)', 'rgba(249, 168, 212, 0.75)', 'rgba(253, 230, 138, 0.72)'];
+      case 'grok-chan':
+        return ['rgba(251, 191, 36, 0.80)', 'rgba(244, 63, 94, 0.72)', 'rgba(254, 243, 199, 0.76)'];
+      case 'claude-ojou':
+      case 'gpt-dragon':
+        return ['rgba(253, 230, 138, 0.85)', 'rgba(254, 249, 195, 0.78)', 'rgba(245, 208, 254, 0.68)'];
+      case 'doujie-heisi':
+        return ['rgba(251, 113, 133, 0.78)', 'rgba(253, 230, 138, 0.78)', 'rgba(254, 226, 226, 0.72)'];
+      default:
+        return ['rgba(253, 230, 138, 0.82)', 'rgba(216, 180, 254, 0.78)', 'rgba(249, 168, 212, 0.74)'];
+    }
+  }
+
   function spawnBurst(kind, originX, originY) {
-    const cx = originX ?? window.innerWidth * 0.5;
-    const cy = originY ?? window.innerHeight * 0.40;
-    const arch = shimejiEngine.archetype || 'moe';
+    if (fxLevel === 'off') return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const cx = originX ?? w * 0.5;
+    const cy = originY ?? h * 0.36;
+    const palette = getCharacterFxPalette();
 
-    let count = 6;
-    let colors = ['#F472B6', '#FDE047', '#C4B5FD'];
-    let glyphs = [arch === 'ojou' ? '✦' : '♥', '✦'];
-    let particleKindOverride = null;
+    // Tactile tap ripple on poke / jealous / error
+    if (kind === 'poke' || kind === 'jealous' || kind === 'error') {
+      spawnParticle({
+        x: cx,
+        y: cy,
+        vx: 0,
+        vy: 0,
+        size: 28,
+        maxLife: 32,
+        kind: 'ripple',
+        color: kind === 'error' ? 'rgba(147, 197, 253, 0.75)' : 'rgba(251, 113, 133, 0.72)',
+        maxAlpha: 0.62
+      });
+      for (let i = 0; i < 3; i++) {
+        const a = (Math.PI * 2 * i) / 3 + Math.random() * 0.6;
+        spawnParticle({
+          x: cx + Math.cos(a) * 8,
+          y: cy + Math.sin(a) * 8,
+          vx: Math.cos(a) * 0.75,
+          vy: Math.sin(a) * 0.65 - 0.15,
+          size: 3.2 + Math.random() * 1.6,
+          maxLife: 28,
+          kind: 'bokeh',
+          color: palette[i % palette.length],
+          maxAlpha: 0.65
+        });
+      }
+      return;
+    }
 
-    switch (kind) {
-      case 'pet':
-      case 'happy':
-        count = arch === 'ojou' ? 6 : 8;
-        colors = arch === 'ojou'
-          ? ['#FDE68A', '#FBBF24', '#FEF3C7', '#F9A8D4']
-          : (arch === 'genki' ? ['#FDE047', '#FB923C', '#38BDF8', '#F472B6'] : ['#F472B6', '#FDE047', '#C4B5FD']);
-        glyphs = arch === 'ojou' ? ['✦', '✧'] : ['♥', '✦'];
-        break;
-      case 'jealous':
-        count = 6;
-        colors = ['#FB7185', '#FDA4AF', '#F43F5E'];
-        glyphs = ['💢', '💨'];
-        break;
-      case 'error':
-        count = 5;
-        colors = ['#60A5FA', '#93C5FD'];
-        glyphs = ['💧', '!'];
-        break;
-      case 'overheat':
-        count = 8;
-        colors = ['#FB923C', '#EF4444', '#FDE047'];
-        glyphs = ['🔥', '💧', '♨'];
-        // Also emit reddish-warm overheat steam puffs
-        for (let s = 0; s < 3; s++) {
-          spawnParticle({
-            x: cx + (Math.random() - 0.5) * 32,
-            y: cy - 8,
-            vx: (Math.random() - 0.5) * 0.25,
-            vy: -0.65 - Math.random() * 0.35,
-            size: 13 + Math.random() * 5,
-            maxLife: 56,
-            kind: 'steam',
-            color: 'rgba(251, 146, 60, 0.52)',
-            swayAmp: 0.45,
-            maxAlpha: 0.72
-          });
-        }
-        break;
-      case 'mem_stress':
-        count = 6;
-        colors = ['#FBBF24', '#C084FC', '#F472B6'];
-        glyphs = ['💫', '🌀'];
-        particleKindOverride = 'glyph';
-        break;
-      case 'low_battery':
-        count = 6;
-        colors = ['#F59E0B', '#EF4444', '#FDE047'];
-        glyphs = ['🪫', '⚡'];
-        particleKindOverride = 'glyph';
-        break;
-      case 'charging':
-        count = 8;
-        colors = ['#34D399', '#10B981', '#6EE7B7', '#FDE047'];
-        glyphs = ['⚡', '✦'];
-        break;
-      case 'offline':
-        count = 5;
-        colors = ['#94A3B8', '#CBD5E1', '#F87171'];
-        glyphs = ['?', '📡'];
-        particleKindOverride = 'glyph';
-        break;
-      case 'meeting':
-        count = 4;
-        colors = ['#818CF8', '#C7D2FE'];
-        glyphs = ['🤫', '🔇'];
-        particleKindOverride = 'glyph';
-        break;
-      case 'wellness':
-        count = 7;
-        colors = ['#34D399', '#FDE68A', '#A7F3D0'];
-        glyphs = ['✦', '☕', '🌿'];
-        break;
-      case 'music':
-        count = 7;
-        colors = ['#F9A8D4', '#C4B5FD', '#67E8F9', '#FDE68A'];
-        glyphs = ['♪', '♫', '♬'];
-        particleKindOverride = 'glyph';
-        break;
-      default: // sparkle
-        count = 5;
-        colors = ['#FDE68A', '#C4B5FD', '#F9A8D4'];
-        glyphs = ['✦', '✧'];
-        break;
+    // Soft outer-halo bokeh + slender 4-point light glints for pet / happy / sparkle / charging
+    const count = (kind === 'pet' || kind === 'happy') ? 5 : 4;
+    const colors = kind === 'charging'
+      ? ['rgba(110, 231, 183, 0.82)', 'rgba(253, 230, 138, 0.78)', 'rgba(167, 243, 208, 0.75)']
+      : palette;
+
+    // Gentle expanding halo ring on pet
+    if (kind === 'pet' || kind === 'happy') {
+      spawnParticle({
+        x: cx,
+        y: cy,
+        vx: 0,
+        vy: 0,
+        size: 34,
+        maxLife: 38,
+        kind: 'ripple',
+        color: colors[0],
+        maxAlpha: 0.42
+      });
     }
 
     for (let i = 0; i < count; i++) {
-      const a = -Math.PI * 0.92 + Math.random() * Math.PI * 0.84;
-      const sp = 0.75 + Math.random() * 1.25;
-      const glyph = glyphs[i % glyphs.length];
+      // Spread along an upward fan around the perimeter so particles never clutter the face
+      const side = (i % 2 === 0 ? -1 : 1);
+      const offsetX = side * (16 + Math.random() * 24);
+      const offsetY = (Math.random() - 0.5) * 18;
       spawnParticle({
-        x: cx + (Math.random() - 0.5) * 26,
-        y: cy + (Math.random() - 0.5) * 14,
-        vx: Math.cos(a) * sp,
-        vy: Math.sin(a) * sp - 0.45,
-        size: 10.5 + Math.random() * 3.5,
-        maxLife: 46 + Math.random() * 16,
-        kind: particleKindOverride || (i % 2 === 0 ? 'glyph' : 'star'),
-        glyph,
+        x: cx + offsetX,
+        y: cy + offsetY,
+        vx: side * (0.18 + Math.random() * 0.28),
+        vy: -0.42 - Math.random() * 0.34,
+        size: i % 2 === 0 ? (4.5 + Math.random() * 2.5) : (5.5 + Math.random() * 2.5),
+        maxLife: 38 + Math.random() * 14,
+        kind: i % 2 === 0 ? 'bokeh' : 'star',
         color: colors[i % colors.length],
-        swayAmp: kind === 'music' ? 0.42 : 0.14
+        swayAmp: 0.14,
+        swayFreq: 0.08,
+        maxAlpha: 0.72
       });
     }
   }
 
-  function spawnRiceCookerSteam() {
-    const w = window.innerWidth, h = window.innerHeight;
+  function spawnAmbientHaloMote() {
+    if (fxLevel !== 'ambient') return;
+    if (currentBehavior !== 'none' || isDragging) return;
+    if (particles.length >= 4) return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const palette = getCharacterFxPalette();
+    // Strictly spawn in the outer left/right margin (never across face or center torso)
+    const onRight = Math.random() < 0.5;
+    const x = onRight ? w * (0.76 + Math.random() * 0.14) : w * (0.10 + Math.random() * 0.14);
+    const y = h * (0.30 + Math.random() * 0.44);
     spawnParticle({
-      x: w * (0.42 + Math.random() * 0.16),
-      y: h * (0.50 + Math.random() * 0.08),
-      vx: (Math.random() - 0.5) * 0.16,
-      vy: -0.44 - Math.random() * 0.22,
-      size: 10 + Math.random() * 4,
-      maxLife: 70,
-      kind: 'steam',
-      color: 'rgba(255, 255, 255, 0.54)',
-      swayAmp: 0.45,
-      swayFreq: 0.08,
-      maxAlpha: 0.62
+      x,
+      y,
+      vx: (Math.random() - 0.5) * 0.08,
+      vy: -0.18 - Math.random() * 0.16,
+      size: 3.2 + Math.random() * 2.6,
+      maxLife: 88 + Math.random() * 34,
+      kind: Math.random() < 0.35 ? 'star' : 'bokeh',
+      color: palette[Math.floor(Math.random() * palette.length)],
+      swayAmp: 0.12,
+      swayFreq: 0.05,
+      maxAlpha: 0.46
     });
-  }
-
-  function spawnStarlightSpark() {
-    const w = window.innerWidth, h = window.innerHeight;
-    const colors = ['#E9D5FF', '#FDE68A', '#F9A8D4', '#C4B5FD'];
-    spawnParticle({
-      x: w * (0.22 + Math.random() * 0.56),
-      y: h * (0.20 + Math.random() * 0.36),
-      vx: (Math.random() - 0.5) * 0.14,
-      vy: -0.26 - Math.random() * 0.20,
-      size: 7 + Math.random() * 4,
-      maxLife: 68,
-      kind: 'star',
-      color: colors[Math.floor(Math.random() * colors.length)],
-      swayAmp: 0.22,
-      maxAlpha: 0.72
-    });
-  }
-
-  function spawnMusicNote() {
-    const notes = ['♪', '♫', '✦'];
-    const colors = ['#F9A8D4', '#C4B5FD', '#67E8F9', '#FDE68A'];
-    spawnParticle({
-      x: window.innerWidth * (0.28 + Math.random() * 0.44),
-      y: window.innerHeight * (0.24 + Math.random() * 0.16),
-      vx: (Math.random() - 0.5) * 0.35,
-      vy: -0.55 - Math.random() * 0.35,
-      size: 12 + Math.random() * 2.5,
-      maxLife: 54,
-      kind: 'glyph',
-      glyph: notes[Math.floor(Math.random() * notes.length)],
-      color: colors[Math.floor(Math.random() * colors.length)],
-      swayAmp: 0.36,
-      maxAlpha: 0.82
-    });
-  }
-
-  function spawnStateAmbientProp() {
-    if (currentBehavior !== 'none') return;
-    const w = window.innerWidth, h = window.innerHeight;
-
-    // System mood ambient feedback takes priority when abnormal
-    if (systemMonitorEnabled && systemMood !== 'normal') {
-      if (systemMood === 'overheat') {
-        spawnParticle({
-          x: w * (0.34 + Math.random() * 0.32), y: h * 0.28,
-          vx: (Math.random() - 0.5) * 0.2, vy: -0.52, size: 12, maxLife: 58,
-          kind: 'steam', color: 'rgba(251, 146, 60, 0.50)', swayAmp: 0.42, maxAlpha: 0.66
-        });
-        return;
-      } else if (systemMood === 'mem_stress') {
-        spawnParticle({
-          x: w * (0.32 + Math.random() * 0.36), y: h * 0.22,
-          vx: (Math.random() - 0.5) * 0.25, vy: -0.35, size: 11, maxLife: 52,
-          kind: 'glyph', glyph: '💫', color: '#FBBF24', swayAmp: 0.45, maxAlpha: 0.80
-        });
-        return;
-      } else if (systemMood === 'charging') {
-        spawnParticle({
-          x: w * (0.26 + Math.random() * 0.48), y: h * (0.32 + Math.random() * 0.24),
-          vx: (Math.random() - 0.5) * 0.28, vy: -0.58, size: 10, maxLife: 48,
-          kind: 'glyph', glyph: '⚡', color: '#34D399', maxAlpha: 0.82
-        });
-        return;
-      } else if (systemMood === 'offline') {
-        spawnParticle({
-          x: w * (0.60 + Math.random() * 0.16), y: h * 0.22,
-          vx: 0.1, vy: -0.34, size: 12, maxLife: 60,
-          kind: 'glyph', glyph: '?', color: '#CBD5E1', swayAmp: 0.25, maxAlpha: 0.78
-        });
-        return;
-      } else if (systemMood === 'music') {
-        spawnMusicNote();
-        return;
-      }
-    }
-
-    if (currentState === 'sleeping') {
-      spawnParticle({
-        x: w * (0.62 + Math.random() * 0.14), y: h * (0.24 + Math.random() * 0.08),
-        vx: 0.22, vy: -0.42, size: 10 + Math.random() * 4, maxLife: 76,
-        kind: 'glyph', glyph: Math.random() < 0.5 ? 'Z' : 'z',
-        color: '#E9D5FF', swayAmp: 0.28, maxAlpha: 0.72
-      });
-    } else if (currentState === 'thinking' || currentState === 'approval') {
-      const glyphs = currentState === 'approval' ? ['✦', '!'] : ['✦', '?'];
-      spawnParticle({
-        x: w * (0.24 + Math.random() * 0.52), y: h * (0.16 + Math.random() * 0.20),
-        vx: (Math.random() - 0.5) * 0.16, vy: -0.32, size: 10 + Math.random() * 3, maxLife: 60,
-        kind: 'glyph', glyph: glyphs[Math.floor(Math.random() * glyphs.length)],
-        color: currentState === 'approval' ? '#FDE047' : '#FDE68A', swayAmp: 0.2, maxAlpha: 0.80
-      });
-    } else if (currentState === 'working') {
-      if (shimejiEngine.steamFx && Math.random() < 0.55) {
-        spawnRiceCookerSteam();
-      } else if (shimejiEngine.archetype === 'genki') {
-        const glyphs = ['⚡', '</>', '{}', '✦'];
-        spawnParticle({
-          x: w * (0.20 + Math.random() * 0.60), y: h * (0.28 + Math.random() * 0.24),
-          vx: (Math.random() - 0.5) * 0.4, vy: -0.55, size: 10, maxLife: 46,
-          kind: 'glyph', glyph: glyphs[Math.floor(Math.random() * glyphs.length)],
-          color: Math.random() < 0.5 ? '#FDE047' : '#38BDF8', maxAlpha: 0.80
-        });
-      } else if (shimejiEngine.archetype === 'moe') {
-        spawnStarlightSpark();
-      }
-    } else if (currentState === 'happy') {
-      const isOjou = shimejiEngine.archetype === 'ojou';
-      spawnParticle({
-        x: w * (0.22 + Math.random() * 0.56), y: h * (0.34 + Math.random() * 0.22),
-        vx: (Math.random() - 0.5) * 0.28, vy: -0.60, size: 10 + Math.random() * 3.5, maxLife: 54,
-        kind: isOjou ? 'star' : (Math.random() < 0.5 ? 'glyph' : 'star'),
-        glyph: Math.random() < 0.55 ? '♥' : '★',
-        color: isOjou ? '#FDE68A' : (Math.random() < 0.5 ? '#F472B6' : '#FDE047'),
-        swayAmp: 0.30, maxAlpha: 0.85
-      });
-    } else if (currentState === 'error') {
-      spawnParticle({
-        x: w * (0.62 + Math.random() * 0.16), y: h * (0.20 + Math.random() * 0.10),
-        vx: 0.05, vy: 0.50, size: 11, maxLife: 46,
-        kind: 'glyph', glyph: '💧', color: '#60A5FA', maxAlpha: 0.80
-      });
-    } else if (currentState === 'idle') {
-      // Signature 2D ambient FX (in 3D VRM mode, VRMProps3DManager renders true 3D steam & orbiting star crystals)
-      if (activeEngine !== 'vrm') {
-        if (shimejiEngine.steamFx) {
-          spawnRiceCookerSteam();
-        } else if (shimejiEngine.starlightFx) {
-          spawnStarlightSpark();
-        }
-      }
-    }
   }
 
   function drawStar(c, x, y, r, rot) {
@@ -5813,201 +5652,10 @@
     for (let i = 0; i < 4; i++) {
       const a = (i * Math.PI) / 2;
       c.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-      c.lineTo(Math.cos(a + Math.PI / 4) * (r * 0.28), Math.sin(a + Math.PI / 4) * (r * 0.28));
+      c.lineTo(Math.cos(a + Math.PI / 4) * (r * 0.16), Math.sin(a + Math.PI / 4) * (r * 0.16));
     }
     c.closePath();
     c.fill();
-    c.restore();
-  }
-
-  // 100% Pure-Transparent Canvas Vector Micro-Props (ZERO opaque box or disc background!)
-  function renderActiveMicroProp(nowMs, tSec) {
-    if (!activeProp) return;
-    const elapsed = nowMs - activeProp.startMs;
-    if (elapsed >= activeProp.durationMs || currentState !== 'idle' || currentBehavior !== 'none') {
-      activeProp = null;
-      return;
-    }
-    // In 3D VRM/GLB mode, VRMProps3DManager renders true 3D floating theater props!
-    if (activeEngine === 'vrm') return;
-
-    const fadeIn = Math.min(1, elapsed / 420);
-    const fadeOut = Math.min(1, (activeProp.durationMs - elapsed) / 600);
-    const alpha = Math.max(0, Math.min(1, Math.min(fadeIn, fadeOut)));
-
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    const scale = Math.max(0.72, Math.min(1.35, Math.min(w, h) / 220));
-    const side = activeProp.side >= 0 ? 1 : -1;
-    const px = w * (side >= 0 ? 0.77 : 0.23);
-    const py = h * 0.34 + Math.sin(tSec * 2.6) * 4.5 * scale;
-    const c = fxCtx;
-
-    c.save();
-    c.globalAlpha = alpha * 0.94;
-    c.translate(px, py);
-    c.scale(scale, scale);
-    c.lineCap = 'round';
-    c.lineJoin = 'round';
-
-    const kind = activeProp.kind;
-
-    if (kind === 'steam') {
-      // Translucent rising rice-aroma vapor curls
-      for (let i = -1; i <= 1; i++) {
-        const phase = tSec * 2.2 + i * 1.4;
-        const ox = i * 9;
-        const drift = Math.sin(phase) * 3.5;
-        c.strokeStyle = 'rgba(255, 255, 255, 0.78)';
-        c.lineWidth = 2.2;
-        c.beginPath();
-        c.moveTo(ox, 12);
-        c.bezierCurveTo(ox - 5 + drift, 4, ox + 6 - drift, -4, ox + drift * 0.8, -14);
-        c.stroke();
-      }
-    } else if (kind === 'ramen') {
-      // Crisp vector mini ramen bowl + chopsticks + rising steam (no backdrop!)
-      c.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-      c.lineWidth = 1.6;
-      for (let i = -1; i <= 1; i++) {
-        const wv = Math.sin(tSec * 3.2 + i) * 2.5;
-        c.beginPath();
-        c.moveTo(i * 6, -6);
-        c.quadraticCurveTo(i * 6 + wv, -12, i * 6 - wv * 0.6, -18);
-        c.stroke();
-      }
-      // Chopsticks
-      c.strokeStyle = '#FDE68A';
-      c.lineWidth = 2.0;
-      c.beginPath(); c.moveTo(-14, -4); c.lineTo(13, -10); c.stroke();
-      c.beginPath(); c.moveTo(-14, -1); c.lineTo(14, -6); c.stroke();
-      // Bowl arc
-      c.fillStyle = 'rgba(244, 63, 94, 0.86)';
-      c.strokeStyle = '#FFF1F2';
-      c.lineWidth = 1.8;
-      c.beginPath();
-      c.arc(0, 0, 14, 0, Math.PI, false);
-      c.closePath();
-      c.fill();
-      c.stroke();
-      // Bowl base foot
-      c.beginPath();
-      c.moveTo(-6, 14); c.lineTo(6, 14);
-      c.stroke();
-      // Cute golden noodle wave on rim
-      c.strokeStyle = '#FDE047';
-      c.lineWidth = 1.8;
-      c.beginPath();
-      c.moveTo(-9, -1); c.quadraticCurveTo(-4, -5, 0, -1); c.quadraticCurveTo(4, -5, 9, -1);
-      c.stroke();
-    } else if (kind === 'boba') {
-      // Translucent mini bubble tea cup + tilted straw + tapioca pearls
-      c.strokeStyle = '#F472B6';
-      c.lineWidth = 2.6;
-      c.beginPath(); c.moveTo(2, -16); c.lineTo(-1, 6); c.stroke();
-      // Cup body (translucent warm milk tea)
-      c.fillStyle = 'rgba(253, 224, 171, 0.72)';
-      c.strokeStyle = '#FFFFFF';
-      c.lineWidth = 1.7;
-      c.beginPath();
-      c.moveTo(-10, -7); c.lineTo(10, -7); c.lineTo(7, 13); c.lineTo(-7, 13);
-      c.closePath();
-      c.fill();
-      c.stroke();
-      // Lid rim
-      c.beginPath(); c.moveTo(-12, -7); c.lineTo(12, -7); c.stroke();
-      // Tapioca pearls at bottom
-      c.fillStyle = '#3B1D36';
-      const pearls = [[-4, 9], [0, 10], [4, 9], [-2, 6], [3, 6]];
-      for (const [bx, by] of pearls) {
-        c.beginPath(); c.arc(bx, by, 1.7, 0, Math.PI * 2); c.fill();
-      }
-    } else if (kind === 'coffee') {
-      // Mini coffee mug + handle + rising aromatic curls
-      c.strokeStyle = 'rgba(255, 255, 255, 0.78)';
-      c.lineWidth = 1.6;
-      for (let i = -1; i <= 0; i++) {
-        const wv = Math.sin(tSec * 2.8 + i * 1.5) * 2.4;
-        const sx = i * 7 + 3;
-        c.beginPath();
-        c.moveTo(sx, -7);
-        c.quadraticCurveTo(sx + wv, -13, sx - wv * 0.5, -19);
-        c.stroke();
-      }
-      // Handle
-      c.strokeStyle = '#FEF3C7';
-      c.lineWidth = 2.2;
-      c.beginPath(); c.arc(10, 2, 5, -Math.PI * 0.5, Math.PI * 0.5); c.stroke();
-      // Mug body
-      c.fillStyle = 'rgba(180, 118, 72, 0.84)';
-      c.strokeStyle = '#FEF3C7';
-      c.lineWidth = 1.8;
-      c.beginPath();
-      c.roundRect(-10, -5, 19, 17, [2, 2, 6, 6]);
-      c.fill();
-      c.stroke();
-    } else if (kind === 'book') {
-      // Cute open mini book + floating </> code spark
-      c.fillStyle = 'rgba(245, 243, 255, 0.85)';
-      c.strokeStyle = '#A78BFA';
-      c.lineWidth = 1.8;
-      // Left page
-      c.beginPath();
-      c.moveTo(0, -5); c.quadraticCurveTo(-8, -9, -15, -5); c.lineTo(-14, 10); c.quadraticCurveTo(-7, 7, 0, 10);
-      c.closePath();
-      c.fill(); c.stroke();
-      // Right page
-      c.beginPath();
-      c.moveTo(0, -5); c.quadraticCurveTo(8, -9, 15, -5); c.lineTo(14, 10); c.quadraticCurveTo(7, 7, 0, 10);
-      c.closePath();
-      c.fill(); c.stroke();
-      // Floating </> above book
-      c.fillStyle = '#FDE047';
-      c.font = '700 10px ui-monospace, "SF Mono", monospace';
-      c.textAlign = 'center';
-      c.fillText('</>', 0, -12 + Math.sin(tSec * 4) * 2);
-    } else if (kind === 'music') {
-      // Dancing colorful vector notes
-      const notes = [
-        { g: '♪', x: -9, y: Math.sin(tSec * 4.2) * 4, col: '#F472B6', sz: 15 },
-        { g: '♫', x: 5, y: -7 + Math.cos(tSec * 3.6) * 4, col: '#67E8F9', sz: 16 },
-        { g: '♪', x: 13, y: 6 + Math.sin(tSec * 4.8 + 1) * 3, col: '#FDE047', sz: 12 }
-      ];
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      for (const n of notes) {
-        c.fillStyle = n.col;
-        c.font = `700 ${n.sz}px -apple-system, sans-serif`;
-        c.fillText(n.g, n.x, n.y);
-      }
-    } else if (kind === 'zzz') {
-      // Drifting translucent Z z z bubbles
-      const items = [
-        { ch: 'z', x: -7, y: 7, sz: 10, phase: 0 },
-        { ch: 'z', x: 1, y: -2, sz: 13, phase: 1.1 },
-        { ch: 'Z', x: 10, y: -12, sz: 16, phase: 2.2 }
-      ];
-      c.textAlign = 'center';
-      c.textBaseline = 'middle';
-      for (const it of items) {
-        const bob = Math.sin(tSec * 2.4 + it.phase) * 3;
-        c.fillStyle = '#E9D5FF';
-        c.font = `700 ${it.sz}px -apple-system, "SF Pro Rounded", sans-serif`;
-        c.fillText(it.ch, it.x, it.y + bob);
-      }
-    } else {
-      // 'stars': twinkling orbiting 4-point starbursts
-      const stars = [
-        { x: 0, y: -2, r: 9 + Math.sin(tSec * 4.5) * 1.6, col: '#FDE047', rot: tSec * 0.7 },
-        { x: -12, y: 7, r: 5.5 + Math.cos(tSec * 5.2) * 1.2, col: '#F9A8D4', rot: -tSec * 1.0 },
-        { x: 11, y: -10, r: 5 + Math.sin(tSec * 5.8 + 1) * 1.0, col: '#C4B5FD', rot: tSec * 1.2 }
-      ];
-      for (const st of stars) {
-        c.fillStyle = st.col;
-        drawStar(c, st.x, st.y, st.r, st.rot);
-      }
-    }
-
     c.restore();
   }
 
@@ -6016,15 +5664,16 @@
     fxTick++;
     fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
-    const interval = (currentState === 'happy' || systemMood === 'overheat') ? 22 : 40;
-    if (fxTick % interval === 0 && particles.length < 18) {
-      spawnStateAmbientProp();
+    if (fxLevel === 'off') {
+      if (particles.length) particles.length = 0;
+      return;
     }
 
-    // 1. Render active transparent vector micro-prop
-    renderActiveMicroProp(nowMs, tSec);
+    if (fxLevel === 'ambient' && fxTick % 65 === 0) {
+      spawnAmbientHaloMote();
+    }
 
-    // 2. Render burst & ambient particles
+    // Render subtle bokeh orbs, slender light glints, and hairline ripples
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
       p.life++;
@@ -6037,27 +5686,31 @@
       p.rot += p.vrot;
 
       const prog = p.life / p.maxLife;
-      const alpha = (prog < 0.2 ? (prog / 0.2) : (1 - (prog - 0.2) / 0.8)) * (p.maxAlpha || 0.85);
+      const easeOut = 1 - Math.pow(1 - prog, 2.2);
+      const alpha = (prog < 0.18 ? (prog / 0.18) : (1 - (prog - 0.18) / 0.82)) * (p.maxAlpha || 0.72);
 
       fxCtx.save();
       fxCtx.globalAlpha = Math.max(0, Math.min(1, alpha));
-      fxCtx.fillStyle = p.color;
-      if (p.kind === 'glyph') {
-        fxCtx.font = `600 ${Math.round(p.size)}px -apple-system, ui-monospace, sans-serif`;
-        fxCtx.textAlign = 'center';
-        fxCtx.textBaseline = 'middle';
-        fxCtx.fillText(p.glyph, p.x, p.y);
-      } else if (p.kind === 'steam') {
-        const rad = p.size * (0.65 + prog * 0.85);
-        const g = fxCtx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rad);
+      if (p.kind === 'ripple') {
+        const rad = 6 + p.size * easeOut;
+        fxCtx.strokeStyle = p.color;
+        fxCtx.lineWidth = Math.max(0.6, 1.5 * (1 - prog));
+        fxCtx.beginPath();
+        fxCtx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+        fxCtx.stroke();
+      } else if (p.kind === 'bokeh') {
+        const rad = p.size * (0.85 + Math.sin(prog * Math.PI) * 0.25);
+        const g = fxCtx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rad * 2.1);
         g.addColorStop(0, p.color);
+        g.addColorStop(0.45, p.color.replace(/[\d.]+\)$/, '0.32)'));
         g.addColorStop(1, 'rgba(255, 255, 255, 0)');
         fxCtx.fillStyle = g;
         fxCtx.beginPath();
-        fxCtx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+        fxCtx.arc(p.x, p.y, rad * 2.1, 0, Math.PI * 2);
         fxCtx.fill();
       } else {
-        drawStar(fxCtx, p.x, p.y, p.size * 0.58, p.rot);
+        fxCtx.fillStyle = p.color;
+        drawStar(fxCtx, p.x, p.y, p.size * 0.68, p.rot);
       }
       fxCtx.restore();
     }
@@ -6600,18 +6253,31 @@
       if (typeof payload.topPillMode === 'string' && payload.topPillMode) {
         topPillMode = payload.topPillMode;
       }
+      if (typeof payload.manualMood === 'string') {
+        manualMood = payload.manualMood.trim().toLowerCase();
+      }
       systemMetrics = payload.metrics || payload;
       systemMood = (systemMetrics && systemMetrics.mood) ? String(systemMetrics.mood) : 'normal';
       if (systemMetrics && typeof systemMetrics.headphonesConnected === 'boolean') {
         const wasHp = peripheralsState.headphones;
         peripheralsState.headphones = systemMetrics.headphonesConnected;
-        if (!wasHp && peripheralsState.headphones) spawnBurst('music');
+        if (!wasHp && peripheralsState.headphones) spawnBurst('sparkle');
       }
       if (systemMetrics && typeof systemMetrics.externalDisplayConnected === 'boolean') {
         peripheralsState.externalDisplay = systemMetrics.externalDisplayConnected;
       }
-      document.body.setAttribute('data-system-mood', systemMonitorEnabled ? systemMood : 'normal');
+      document.body.setAttribute('data-system-mood', (systemMonitorEnabled && manualMood !== 'off') ? systemMood : 'normal');
       updateSystemPill();
+    },
+    setFxLevel(payload) {
+      const raw = (typeof payload === 'string') ? payload : (payload && payload.fxLevel);
+      const next = (raw === 'ambient' || raw === 'off') ? raw : 'minimal';
+      fxLevel = next;
+      document.body.setAttribute('data-fx-level', fxLevel);
+      if (fxLevel === 'off') {
+        particles.length = 0;
+        fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      }
     },
     setTasksState(payload) {
       if (!payload || typeof payload !== 'object') return;

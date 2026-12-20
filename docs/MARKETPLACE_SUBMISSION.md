@@ -10,7 +10,7 @@
 | :--- | :--- | :--- |
 | 插件 ID / 显示名 | `agy-pet` / `AGY-Pet Desktop Companion` | `desk-paw` / `DeskPaw Companion` |
 | 安装方式 | `agy plugin install https://github.com/pengzuhao/agy-pet` | Antigravity Plugin Marketplace / `desk-paw-plugin.zip` |
-| 包体策略 | 仓库全量（含 6 角色 97 条视频、macOS 源码与 Go Daemon） | 极轻量纯插件包（< 30 KB），按需自动检测本地或从 GitHub Releases 下载 `agy-petd` 至 `${PLUGIN_DATA}` |
+| 包体策略 | 仓库全量（含 9 角色 145 条视频、macOS 源码与 Go Daemon） | 极轻量纯插件包（< 30 KB），按需自动检测本地或从 GitHub Releases 下载 `agy-petd` 至 `${PLUGIN_DATA}` |
 | IP / 商标合规 | 开源社区同人角色展示 | 100% 独立原创品牌与矢量图标，无任何第三方 AI 品牌名冲突 |
 
 ---

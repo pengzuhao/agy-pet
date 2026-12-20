@@ -44,6 +44,14 @@
     padding: 16px 10px 8px 10px;
   }
 
+  #root.tail-right {
+    padding: 8px 16px 8px 10px;
+  }
+
+  #root.tail-left {
+    padding: 8px 10px 8px 16px;
+  }
+
   .card {
     position: relative;
     width: calc(296px * var(--b-scale));
@@ -264,6 +272,24 @@
     top: -7px;
     transform: translateX(-50%) rotate(225deg);
     background: rgba(30, 22, 52, 0.90);
+  }
+
+  #root.tail-right .tail {
+    left: auto;
+    right: -7px;
+    top: auto;
+    bottom: 24px;
+    transform: translateY(50%) rotate(-45deg);
+    background: rgba(40, 26, 65, 0.90);
+  }
+
+  #root.tail-left .tail {
+    left: -7px;
+    right: auto;
+    top: auto;
+    bottom: 24px;
+    transform: translateY(50%) rotate(135deg);
+    background: rgba(32, 22, 56, 0.90);
   }
 
   .toast-card .tail { display: none; }
@@ -819,7 +845,9 @@
   }
 
   const root = document.getElementById('root');
+  let tailSide = 'bottom';
   let tailOffsetX = null;
+  let tailOffsetY = null;
   let countdownInterval = null;
   let waveBars = [];
   let characterSelfName = '桌面伴侣';
@@ -859,8 +887,21 @@
 
   function applyTailPosition() {
     const tail = root.querySelector('.tail');
-    if (tail && tailOffsetX !== null) {
-      tail.style.left = `${Math.round(tailOffsetX)}px`;
+    if (!tail) return;
+    if (tailSide === 'left' || tailSide === 'right') {
+      tail.style.left = '';
+      tail.style.right = '';
+      tail.style.top = 'auto';
+      const cardH = tail.parentElement ? tail.parentElement.offsetHeight : 72;
+      const y = typeof tailOffsetY === 'number' ? tailOffsetY : Math.round(cardH * 0.45);
+      const clamped = Math.max(18, Math.min(Math.max(18, cardH - 18), Math.round(y)));
+      tail.style.bottom = `${clamped}px`;
+    } else {
+      tail.style.bottom = '';
+      tail.style.top = '';
+      if (tailOffsetX !== null) {
+        tail.style.left = `${Math.round(tailOffsetX)}px`;
+      }
     }
   }
 
@@ -1449,10 +1490,17 @@
       document.documentElement.style.setProperty('--b-scale', nextStr);
       reportSize();
     },
-    setTail({ position, offsetX }) {
-      root.classList.toggle('tail-top', position === 'top');
+    setTail({ position, offsetX, offsetY }) {
+      const nextSide = (position === 'top' || position === 'left' || position === 'right') ? position : 'bottom';
+      const sideChanged = (nextSide !== tailSide);
+      tailSide = nextSide;
+      root.classList.toggle('tail-top', tailSide === 'top');
+      root.classList.toggle('tail-left', tailSide === 'left');
+      root.classList.toggle('tail-right', tailSide === 'right');
       tailOffsetX = typeof offsetX === 'number' ? offsetX : null;
+      tailOffsetY = typeof offsetY === 'number' ? offsetY : null;
       applyTailPosition();
+      if (sideChanged) reportSize();
     }
   };
 })();

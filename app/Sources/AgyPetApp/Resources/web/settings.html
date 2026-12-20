@@ -1266,6 +1266,33 @@
           <input type="range" id="bubble-scale-slider" min="70" max="160" step="1" value="100" />
         </div>
 
+        <div class="panel">
+          <div class="panel-label">💬 气泡布局与身边特效</div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">说话气泡停靠位置</div>
+              <div class="sw-sub">默认按屏幕左右自动停靠在角色肩侧，小尾巴指向人物脸侧，绝不遮挡头顶与状态标签</div>
+            </div>
+            <select id="sel-bubble-position" class="select-input">
+              <option value="smart_side">智能侧边（推荐）</option>
+              <option value="left">固定左侧肩旁</option>
+              <option value="right">固定右侧肩旁</option>
+              <option value="top">固定头顶上方</option>
+            </select>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">身边特效质感等级</div>
+              <div class="sw-sub">已移除简笔画道具与花哨 Emoji 弹幕，默认仅在摸头/点击/语音时呈现克制柔光微粒</div>
+            </div>
+            <select id="sel-fx-level" class="select-input">
+              <option value="minimal">✨ 精致互动（默认）</option>
+              <option value="ambient">🌌 精致互动 + 轻氛围微尘</option>
+              <option value="off">🚫 关闭全部特效</option>
+            </select>
+          </div>
+        </div>
+
         <div class="tip-box">
           <span>✨</span>
           <span>小技巧：鼠标悬停在桌宠身上按住 <strong>⌘ + 滚轮</strong> 可随时无级缩放；拖到屏幕左右边缘会自动贴边半隐藏，鼠标划过就会探头出来！</span>
@@ -1453,10 +1480,28 @@
               <div class="sw-sub">飞书聊天不再误判开会、普通网页出声不再误判听歌；也可随时手动切换心情</div>
             </div>
             <select id="sel-manual-mood" class="select-input">
-              <option value="">自动感知（推荐）</option>
-              <option value="focus">🔥 专注干活中</option>
-              <option value="music">🎵 听歌摸鱼中</option>
-              <option value="dnd">🤫 请勿打扰（静音）</option>
+              <option value="">✨ 自动感知（推荐）</option>
+              <option value="off">🚫 关闭头顶心情/状态</option>
+              <optgroup label="工作与专注">
+                <option value="coding">💻 写代码中</option>
+                <option value="focus">🔥 深度心流</option>
+                <option value="debug">🐛 Debug 救火</option>
+                <option value="ai_sprint">⚡ AI 狂飙中</option>
+                <option value="dnd">🤫 开会勿扰</option>
+              </optgroup>
+              <optgroup label="摸鱼与生活">
+                <option value="eating">🍚 干饭时间</option>
+                <option value="coffee">☕ 咖啡续命</option>
+                <option value="music">🎧 听歌放松</option>
+                <option value="boba">🧋 奶茶续命</option>
+                <option value="late_night">🌙 深夜修仙</option>
+              </optgroup>
+              <optgroup label="情绪与陪伴">
+                <option value="happy">✨ 心情超好</option>
+                <option value="need_pet">🥺 求摸摸头</option>
+                <option value="busy_grump">💢 勿cue</option>
+                <option value="sleepy">💤 犯困充电</option>
+              </optgroup>
             </select>
           </div>
         </div>
@@ -2627,6 +2672,8 @@
   const inpSTTHotwords = document.getElementById('inp-stt-hotwords');
   const selTopPillMode = document.getElementById('sel-top-pill-mode');
   const selManualMood = document.getElementById('sel-manual-mood');
+  const selBubblePosition = document.getElementById('sel-bubble-position');
+  const selFxLevel = document.getElementById('sel-fx-level');
   const sttSilenceSlider = document.getElementById('stt-silence-slider');
   const sttSilencePill = document.getElementById('stt-silence-pill');
 
@@ -2646,6 +2693,8 @@
     }
     if (selTopPillMode) selTopPillMode.value = state.config.topPillMode || 'abnormal';
     if (selManualMood) selManualMood.value = state.config.manualMood || '';
+    if (selBubblePosition) selBubblePosition.value = state.config.bubblePosition || 'smart_side';
+    if (selFxLevel) selFxLevel.value = state.config.fxLevel || 'minimal';
     if (sttSilenceSlider) {
       const sec = Math.min(8.0, Math.max(1.0, Number(state.config.sttSilenceTimeoutSec) || 2.8));
       sttSilenceSlider.value = sec.toFixed(1);
@@ -2678,8 +2727,32 @@
     inpSTTHotwords.value = words.join(', ');
     postNative({ type: 'updateConfig', patch: { sttHotwords: words } });
   };
-  if (selTopPillMode) selTopPillMode.onchange = () => postNative({ type: 'updateConfig', patch: { topPillMode: selTopPillMode.value } });
-  if (selManualMood) selManualMood.onchange = () => postNative({ type: 'updateConfig', patch: { manualMood: selManualMood.value } });
+  if (selTopPillMode) selTopPillMode.onchange = () => {
+    const mode = selTopPillMode.value;
+    const patch = { topPillMode: mode };
+    if (mode !== 'hidden' && state.config.manualMood === 'off') {
+      patch.manualMood = '';
+    }
+    postNative({ type: 'updateConfig', patch });
+  };
+  if (selManualMood) selManualMood.onchange = () => {
+    const mood = selManualMood.value;
+    const patch = { manualMood: mood };
+    if (mood === 'off') {
+      patch.topPillMode = 'hidden';
+    } else if (state.config.topPillMode === 'hidden') {
+      patch.topPillMode = 'abnormal';
+    }
+    postNative({ type: 'updateConfig', patch });
+  };
+  if (selBubblePosition) selBubblePosition.onchange = () => {
+    state.config.bubblePosition = selBubblePosition.value;
+    postNative({ type: 'updateConfig', patch: { bubblePosition: selBubblePosition.value } });
+  };
+  if (selFxLevel) selFxLevel.onchange = () => {
+    state.config.fxLevel = selFxLevel.value;
+    postNative({ type: 'updateConfig', patch: { fxLevel: selFxLevel.value } });
+  };
   if (sttSilenceSlider) {
     sttSilenceSlider.oninput = () => {
       const sec = Math.min(8.0, Math.max(1.0, parseFloat(sttSilenceSlider.value) || 2.8));

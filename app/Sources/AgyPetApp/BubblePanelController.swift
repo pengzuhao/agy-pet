@@ -27,8 +27,9 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
     private var pendingJS: [String] = []
 
     private var petFrame: NSRect = .zero
-    private var bubbleOffsetY: CGFloat = -10.0
+    private var bubbleOffsetY: CGFloat = 14.0
     private var bubbleScale: Double = 1.0
+    private var bubblePosition: String = "smart_side"
     private var desiredSize: NSSize = NSSize(width: 300, height: 96)
 
     private var isVisible = false
@@ -50,9 +51,10 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
     private var localClickMonitor: Any?
 
     private var bubbleStack: [StackedBubbleItem] = []
-    private let maxVisibleBubbles = 3
+    private let maxVisibleBubbles = 2
     private var lastTailPosition: String = ""
     private var lastTailOffset: Int = -1
+    private var lastTailOffsetY: Int = -1
     private var lastBubbleTTLMs: Int = 6500
     private var playbackState: AudioPlaybackState = .idle
     private var ttsEnabled: Bool = true
@@ -141,6 +143,17 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
         bubbleScale = clamped
         evalJS("window.agyBubble && window.agyBubble.setScale(\(bubbleScale))")
         reposition()
+    }
+
+    func setBubblePosition(_ newPos: String, force: Bool = false) {
+        let normalized = AppConfig.normalizeBubblePosition(newPos)
+        if !force && normalized == bubblePosition {
+            return
+        }
+        bubblePosition = normalized
+        if isVisible && !isSuppressed {
+            reposition()
+        }
     }
 
     func setCharacterIdentity(selfName: String, emoji: String? = nil, force: Bool = false) {
@@ -628,19 +641,72 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         let margin: CGFloat = 12.0
+        let sideGap: CGFloat = 6.0
+        let topClearance: CGFloat = 16.0
         let maxWidth = min(800, max(460, vf.width - margin * 2))
         let width = max(120, min(maxWidth, desiredSize.width.rounded(.up)))
         let height = max(48, min(640, desiredSize.height.rounded(.up)))
 
-        var originX = petFrame.midX - width / 2.0
-        originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
+        let spaceLeft = petFrame.minX - sideGap - (vf.minX + margin)
+        let spaceRight = (vf.maxX - margin) - (petFrame.maxX + sideGap)
 
-        // Default above PetPanel; flip below if too close to top of screen
-        var originY = petFrame.maxY + bubbleOffsetY
-        var tailPosition = "bottom"
-        if originY + height > vf.maxY - margin {
-            originY = max(vf.minY + margin, petFrame.minY - height - 6)
-            tailPosition = "top"
+        // Pick clean placement mode: smart_side (default) | left | right | top
+        enum Placement { case left, right, top, bottom }
+        let placement: Placement
+        switch bubblePosition {
+        case "left":
+            if spaceLeft >= width * 0.72 { placement = .left }
+            else if spaceRight >= width * 0.72 { placement = .right }
+            else { placement = .top }
+        case "right":
+            if spaceRight >= width * 0.72 { placement = .right }
+            else if spaceLeft >= width * 0.72 { placement = .left }
+            else { placement = .top }
+        case "top":
+            placement = .top
+        default: // smart_side
+            let preferLeft = (petFrame.midX >= vf.midX)
+            if preferLeft {
+                if spaceLeft >= width { placement = .left }
+                else if spaceRight >= width { placement = .right }
+                else if spaceLeft >= width * 0.78 { placement = .left }
+                else { placement = .top }
+            } else {
+                if spaceRight >= width { placement = .right }
+                else if spaceLeft >= width { placement = .left }
+                else if spaceRight >= width * 0.78 { placement = .right }
+                else { placement = .top }
+            }
+        }
+
+        var originX: CGFloat
+        var originY: CGFloat
+        var tailPosition: String
+
+        switch placement {
+        case .left:
+            originX = max(vf.minX + margin, petFrame.minX - sideGap - width)
+            // Anchor bottom of bubble stack near upper shoulder so multi-bubble growth never jitters down
+            let shoulderY = petFrame.minY + petFrame.height * 0.56
+            originY = min(max(shoulderY, vf.minY + margin), vf.maxY - height - margin)
+            tailPosition = "right"
+        case .right:
+            originX = min(vf.maxX - width - margin, petFrame.maxX + sideGap)
+            let shoulderY = petFrame.minY + petFrame.height * 0.56
+            originY = min(max(shoulderY, vf.minY + margin), vf.maxY - height - margin)
+            tailPosition = "left"
+        case .top, .bottom:
+            originX = petFrame.midX - width / 2.0
+            originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
+            // Always leave clean vertical headroom above character & top status pill (never negative overlap)
+            let safeTopY = petFrame.maxY + max(topClearance, bubbleOffsetY)
+            if safeTopY + height <= vf.maxY - margin {
+                originY = safeTopY
+                tailPosition = "bottom"
+            } else {
+                originY = max(vf.minY + margin, petFrame.minY - height - 10)
+                tailPosition = "top"
+            }
         }
 
         let newFrame = NSRect(x: originX.rounded(), y: originY.rounded(), width: width, height: height)
@@ -648,14 +714,19 @@ final class BubblePanelController: NSObject, WKNavigationDelegate {
             panel.setFrame(newFrame, display: true)
         }
 
-        // Pass tail horizontal offset so the little crystal tail points directly at the character's head
-        let tailOffset = Int(min(max(petFrame.midX - newFrame.minX, 28), width - 28).rounded())
-        if tailPosition != lastTailPosition || tailOffset != lastTailOffset {
+        // Compute horizontal offset (for top/bottom tails) and vertical bottom-offset (for left/right tails)
+        let tailOffsetX = Int(min(max(petFrame.midX - newFrame.minX, 28), width - 28).rounded())
+        let faceY = petFrame.minY + petFrame.height * 0.76
+        let tailOffsetY = Int(max(18, (faceY - (newFrame.minY + 8)).rounded()))
+
+        if tailPosition != lastTailPosition || tailOffsetX != lastTailOffset || tailOffsetY != lastTailOffsetY {
             lastTailPosition = tailPosition
-            lastTailOffset = tailOffset
+            lastTailOffset = tailOffsetX
+            lastTailOffsetY = tailOffsetY
             if let json = JSONBridge.dictToJSONString([
                 "position": tailPosition,
-                "offsetX": Double(tailOffset)
+                "offsetX": Double(tailOffsetX),
+                "offsetY": Double(tailOffsetY)
             ]) {
                 evalJS("window.agyBubble && window.agyBubble.setTail(\(json))")
             }

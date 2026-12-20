@@ -32,6 +32,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onUpdatePackIdleMotion: ((String, PackIdleMotionConfig) -> Void)?
     var onOpenMotionPickerInSettings: (() -> Void)?
     var onSelectScale: ((Double) -> Void)?
+    var onSelectMood: ((String) -> Void)?
+    var onSelectBubblePosition: ((String) -> Void)?
+    var onSelectFxLevel: ((String) -> Void)?
     var onSelectPack: ((String) -> Void)?
     var onSelectPersona: ((String) -> Void)?
     var onSelectVoice: ((String) -> Void)?
@@ -240,6 +243,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         // 5. Organized Submenus (keeps top-level crisp and scannable)
+        menu.addItem(buildMoodSubmenu())
         menu.addItem(buildAppearanceSubmenu())
         menu.addItem(buildInteractionSubmenu())
         menu.addItem(buildPersonaVoiceSubmenu())
@@ -272,6 +276,46 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     // MARK: - Submenu Builders
+
+    private func buildMoodSubmenu() -> NSMenuItem {
+        let curLabel = MoodPresetOption.displayLabel(for: currentConfig.manualMood, topPillMode: currentConfig.topPillMode)
+        let isOff = (currentConfig.topPillMode == "hidden" || currentConfig.manualMood == "off")
+        let parent = makeItem(title: "当前心情/状态（\(curLabel)）", symbol: isOff ? "tag.slash" : "face.smiling")
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+
+        sub.addItem(makeItem(
+            title: "自动感知（推荐）",
+            symbol: "sparkles",
+            action: #selector(handleSelectMood(_:)),
+            state: (!isOff && currentConfig.manualMood.isEmpty) ? .on : .off,
+            representedObject: ""
+        ))
+        sub.addItem(makeItem(
+            title: "关闭头顶状态胶囊",
+            symbol: "eye.slash",
+            action: #selector(handleSelectMood(_:)),
+            state: isOff ? .on : .off,
+            representedObject: "off"
+        ))
+
+        let groups = ["工作与专注", "摸鱼与生活", "情绪与陪伴"]
+        for g in groups {
+            sub.addItem(.separator())
+            addSectionHeader(g, to: sub)
+            for item in MoodPresetOption.all where item.group == g {
+                sub.addItem(makeItem(
+                    title: "\(item.emoji) \(item.label)",
+                    action: #selector(handleSelectMood(_:)),
+                    state: (!isOff && currentConfig.manualMood == item.id) ? .on : .off,
+                    representedObject: item.id
+                ))
+            }
+        }
+
+        parent.submenu = sub
+        return parent
+    }
 
     private func buildAppearanceSubmenu() -> NSMenuItem {
         let parent = makeItem(title: "角色与外观", symbol: "person.crop.circle")
@@ -335,6 +379,60 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             action: #selector(handleToggleSceneBackground),
             state: currentConfig.sceneBackground ? .on : .off
         ))
+
+        // Bubble docking position submenu
+        let bPosName: String
+        switch currentConfig.bubblePosition {
+        case "left": bPosName = "左侧"
+        case "right": bPosName = "右侧"
+        case "top": bPosName = "头顶"
+        default: bPosName = "智能侧边"
+        }
+        let bPosParent = makeItem(title: "说话气泡位置（\(bPosName)）", symbol: "text.bubble")
+        let bPosMenu = NSMenu()
+        bPosMenu.autoenablesItems = false
+        let bPosOptions: [(String, String)] = [
+            ("smart_side", "智能侧边（推荐，不挡头顶）"),
+            ("left", "固定左侧肩旁"),
+            ("right", "固定右侧肩旁"),
+            ("top", "固定头顶上方")
+        ]
+        for (val, title) in bPosOptions {
+            bPosMenu.addItem(makeItem(
+                title: title,
+                action: #selector(handleSelectBubblePosition(_:)),
+                state: currentConfig.bubblePosition == val ? .on : .off,
+                representedObject: val
+            ))
+        }
+        bPosParent.submenu = bPosMenu
+        sub.addItem(bPosParent)
+
+        // Ambient & interaction FX level submenu
+        let fxName: String
+        switch currentConfig.fxLevel {
+        case "ambient": fxName = "轻氛围"
+        case "off": fxName = "已关闭"
+        default: fxName = "精致互动"
+        }
+        let fxParent = makeItem(title: "身边特效（\(fxName)）", symbol: "wand.and.rays")
+        let fxMenu = NSMenu()
+        fxMenu.autoenablesItems = false
+        let fxOptions: [(String, String)] = [
+            ("minimal", "✨ 精致互动（默认，平时零干扰）"),
+            ("ambient", "🌌 精致互动 + 轻氛围微尘"),
+            ("off", "🚫 关闭全部特效")
+        ]
+        for (val, title) in fxOptions {
+            fxMenu.addItem(makeItem(
+                title: title,
+                action: #selector(handleSelectFxLevel(_:)),
+                state: currentConfig.fxLevel == val ? .on : .off,
+                representedObject: val
+            ))
+        }
+        fxParent.submenu = fxMenu
+        sub.addItem(fxParent)
 
         sub.addItem(makeItem(
             title: "防社死隐身",
@@ -728,6 +826,24 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleSelectScale(_ sender: NSMenuItem) {
         if let val = sender.representedObject as? Double {
             onSelectScale?(val)
+        }
+    }
+
+    @objc private func handleSelectMood(_ sender: NSMenuItem) {
+        if let moodId = sender.representedObject as? String {
+            onSelectMood?(moodId)
+        }
+    }
+
+    @objc private func handleSelectBubblePosition(_ sender: NSMenuItem) {
+        if let pos = sender.representedObject as? String {
+            onSelectBubblePosition?(pos)
+        }
+    }
+
+    @objc private func handleSelectFxLevel(_ sender: NSMenuItem) {
+        if let level = sender.representedObject as? String {
+            onSelectFxLevel?(level)
         }
     }
 

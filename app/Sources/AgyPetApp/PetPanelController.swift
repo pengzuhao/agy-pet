@@ -40,6 +40,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastSystemMetrics: SystemMetrics = .initial
     private var lastSystemMonitorEnabled: Bool = true
     private var lastTopPillMode: String = "abnormal"
+    private var lastManualMood: String = ""
+    private var lastFxLevel: String = "minimal"
     private var lastDaemonBaseURL: String = "http://127.0.0.1:17388"
 
     private var isWebLoaded = false
@@ -116,6 +118,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     var onSystemMonitorRequested: (() -> Void)?
     var onOpenMoreMenuRequested: (() -> Void)?
     var onAckTasksRequested: (() -> Void)?
+    var onAutonomousThought: ((_ icon: String, _ text: String, _ durationMs: Int) -> Void)?
     var onPackTransitionEvent: ((_ phase: String, _ packId: String, _ switchId: String) -> Void)?
     var onContextMenuRequested: ((NSEvent) -> NSMenu?)?
 
@@ -966,17 +969,21 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         evalJS("window.agyPet && window.agyPet.setSpeechActive(\(active ? "true" : "false"))")
     }
 
-    func setSystemState(_ metrics: SystemMetrics, enabled: Bool, topPillMode: String? = nil) {
+    func setSystemState(_ metrics: SystemMetrics, enabled: Bool, topPillMode: String? = nil, manualMood: String? = nil) {
         self.lastSystemMetrics = metrics
         self.lastSystemMonitorEnabled = enabled
         if let mode = topPillMode, !mode.isEmpty {
             self.lastTopPillMode = mode
+        }
+        if let mm = manualMood {
+            self.lastManualMood = mm
         }
         if let data = try? JSONBridge.encoder.encode(metrics),
            let metricsObj = try? JSONSerialization.jsonObject(with: data),
            let payload = JSONBridge.dictToJSONString([
                "enabled": enabled,
                "topPillMode": self.lastTopPillMode,
+               "manualMood": self.lastManualMood,
                "metrics": metricsObj
            ]) {
             evalJS("window.agyPet && window.agyPet.setSystemState(\(payload))")
@@ -985,6 +992,14 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             headphones: metrics.headphonesConnected,
             externalDisplay: metrics.externalDisplayConnected
         )
+    }
+
+    func setFxLevel(_ level: String) {
+        let normalized = AppConfig.normalizeFxLevel(level)
+        self.lastFxLevel = normalized
+        if let payload = JSONBridge.dictToJSONString(["fxLevel": normalized]) {
+            evalJS("window.agyPet && window.agyPet.setFxLevel(\(payload))")
+        }
     }
 
     func setTasksState(active: [ActiveSessionInfo], completed: [CompletedTaskInfo]) {
@@ -1266,6 +1281,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             onOpenMoreMenuRequested?()
         case "ackTasks":
             onAckTasksRequested?()
+        case "autonomousThought":
+            let icon = (dict["icon"] as? String) ?? "💭"
+            let text = (dict["text"] as? String) ?? ""
+            let dur = (dict["durationMs"] as? Int) ?? 5200
+            if !text.isEmpty {
+                onAutonomousThought?(icon, text, dur)
+            }
         case "packLoaded":
             if let arch = dict["archetype"] as? String, !arch.isEmpty {
                 self.archetype = arch.lowercased()
@@ -1310,7 +1332,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
         setPack(packId: packId, archetype: archetype, daemonBaseURL: lastDaemonBaseURL)
         setState(currentState)
-        setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled)
+        setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
+        setFxLevel(lastFxLevel)
         scheduleNextPatrol(delayRange: 4.5...9.0)
     }
 }

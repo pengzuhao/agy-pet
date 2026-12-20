@@ -4,7 +4,7 @@
 
 **专为 macOS + Google Antigravity 打造的 100% 本地离线原生桌面伴侣**
 
-透明置顶全屏 IDE 之上 · 零挡点双浮层 · 6 位内置角色与 97 条 24fps 透明动作视频 · 6 套灵魂性格 · 7 套声纹锁定本地声线 · 21 类电脑状态实时感知
+透明置顶全屏 IDE 之上 · 零挡点双浮层 · 9 位内置角色与 145 条 24fps 透明动作视频 · 6 套灵魂性格 · 7 套声纹锁定本地声线 · 21 类电脑状态实时感知
 
 [![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](./app/Package.swift)
@@ -15,7 +15,7 @@
 
 <br/>
 
-<img src="./docs/assets/hero-cast.png" alt="AGY-Pet 6位内置角色阵容：大肥鱼、Gemini娘、美女豆姐、Claude大小姐、GPT白龙女王、憨批豆包" width="100%" />
+<img src="./docs/assets/hero-cast.png" alt="AGY-Pet 9位内置角色阵容：大肥鱼、Gemini娘、美女豆姐、Claude大小姐、GPT白龙女王、憨批豆包、国风Gemini娘、千问娘、Grok娘" width="100%" />
 
 <p>
   <a href="#-角色与素材展示">角色与素材</a> •
@@ -35,7 +35,7 @@
 
 ## 🌟 角色与素材展示
 
-内置 **6 套高颜值透明角色素材包**，全部升级为 **97 条真实 24fps 电影级首尾闭环 Stacked-Alpha 透明动作视频（`512×1024`）**，同时保留 **1:1 本地骨骼蒙皮 3D `.glb` 模型** 与共享 **38 套 3D 动捕动作库（20 `.vrma` + 18 `.bvh`）**，并支持在设置页直接拖放导入自定义 `.vrm` / `.glb` / `.fbx` 模型。
+内置 **9 套高颜值透明角色素材包**，全部升级为 **145 条真实 24fps 电影级首尾闭环 Stacked-Alpha 透明动作视频（`512×1024`）**，同时保留 **1:1 本地骨骼蒙皮 3D `.glb` 模型** 与共享 **38 套 3D 动捕动作库（20 `.vrma` + 18 `.bvh`）**，并支持在设置页直接拖放导入自定义 `.vrm` / `.glb` / `.fbx` 模型。
 
 <table>
   <tr>
@@ -76,6 +76,26 @@
       <b>🤤 憨批豆包</b><br/>
       <code>doubao-hanpi</code> · 17 条 24fps 动作视频<br/>
       <sub>默认：傻憨呆瓜 × 憨批豆包音</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./packs/gemini-guofeng/preview.png" alt="Gemini 娘 · 国风星仙" height="170" /><br/>
+      <b>🪭 Gemini 娘 · 国风星仙</b><br/>
+      <code>gemini-guofeng</code> · 16 条 24fps 动作视频<br/>
+      <sub>默认：温柔慵懒大姐姐 × 软萌猫娘</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./packs/qwen-chan/preview.png" alt="千问娘 · 紫罗兰星语" height="170" /><br/>
+      <b>🔮 千问娘 · 紫罗兰星语</b><br/>
+      <code>qwen-chan</code> · 16 条 24fps 动作视频<br/>
+      <sub>默认：元气软萌小伙伴 × 元气甜妹</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./packs/grok-chan/preview.png" alt="Grok 娘 · 暗夜魅魔" height="170" /><br/>
+      <b>🦇 Grok 娘 · 暗夜魅魔</b><br/>
+      <code>grok-chan</code> · 16 条 24fps 动作视频<br/>
+      <sub>默认：毒舌吐槽搭子 × 慵懒御姐</sub>
     </td>
   </tr>
 </table>
@@ -155,10 +175,46 @@
       <sub><code>geyou_lounge</code></sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/gemini-guofeng-fan.gif" alt="国风 Gemini 娘折扇轻摇" width="165" /><br/>
+      <b>国风 Gemini 娘 · 折扇轻摇</b><br/>
+      <sub><code>fan_flutter</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/gemini-guofeng-twirl.gif" alt="国风 Gemini 娘青花广袖翩跹" width="165" /><br/>
+      <b>国风 Gemini 娘 · 广袖翩跹</b><br/>
+      <sub><code>graceful_twirl</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/qwen-chan-twirl.gif" alt="千问娘星纱旋裙转圈" width="165" /><br/>
+      <b>千问娘 · 星纱旋裙</b><br/>
+      <sub><code>twirl_skirt</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/qwen-chan-bow.gif" alt="千问娘星辰鞠躬致意" width="165" /><br/>
+      <b>千问娘 · 星辰鞠躬</b><br/>
+      <sub><code>star_bow</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/grok-chan-wing.gif" alt="Grok 娘魅魔展翼挑眉坏笑" width="165" /><br/>
+      <b>Grok 娘 · 展翼挑眉坏笑</b><br/>
+      <sub><code>wing_flutter_smirk</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/grok-chan-boot.gif" alt="Grok 娘轻抬长腿炫暗夜短靴" width="165" /><br/>
+      <b>Grok 娘 · 轻抬长腿炫短靴</b><br/>
+      <sub><code>pearl_heel_pose</code></sub>
+    </td>
+    <td align="center" width="25%"></td>
+    <td align="center" width="25%"></td>
+  </tr>
 </table>
 
 <details>
-<summary>📋 展开查看全部 6 角色内置特色动作目录（共 97 条 24fps 动作视频）</summary>
+<summary>📋 展开查看全部 9 角色内置特色动作目录（共 145 条 24fps 动作视频）</summary>
 
 | 角色 | 核心状态动作 | 招牌趣味 / 日常动作 |
 |---|---|---|
@@ -168,6 +224,9 @@
 | **Claude 大小姐 (`claude-ojou`, 16 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `ban_threat`（合书威胁封号）、`curtsy_bow`（维多利亚屈膝礼）、`read_page`（翻书品茶）、`tsun_turn`（傲娇别过脸）、`quota_sigh`（45 轮额度告急叹气）、`hair_tuck`、`ojou_laugh`、`waltz_spin`、`pace_walk`、`stomp_angry` |
 | **GPT 白龙女王 (`gpt-dragon`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `wing_hover`（振翼悬浮俯视）、`arms_crossed_deny`（交叉抱臂否认降智）、`queen_command`（抬手敕令省略代码）、`tail_lash_jealous`（甩尾展翼吃醋）、`hair_sweep`、`noble_nod`、`royal_spin`、`pace_walk`、`stomp_angry` |
 | **憨批豆包 (`doubao-hanpi`, 17 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `geyou_lounge`（葛优躺）、`butt_wiggle`（扭屁股）、`brain_freeze`（卡机石化）、`drool_wipe`（擦口水）、`drool_scuff`（鞋底蹭口水）、`sneeze_jolt`（打喷嚏甩围巾）、`spin_dizzy`、`peek_derp`、`happy_bounce`、`tiny_steps`、`stomp_angry` |
+| **国风 Gemini 娘 (`gemini-guofeng`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `fan_flutter`（青花折扇轻摇）、`two_hand_wave`（广袖双手招手）、`star_blessing`（星辉祈福）、`graceful_twirl`（青花广袖翩跹）、`shy_peek_fan`（折扇半掩羞涩）、`pace_walk`（莲步轻移巡逻）、`stomp_angry`、`happy_bounce`、`sleeve_bow`（广袖万福礼） |
+| **千问娘 (`qwen-chan`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `open_source_cheer`（开源全能打气）、`curious_tilt`（歪头好奇眨眼）、`twirl_skirt`（星纱旋裙转圈）、`tiny_steps`（元气小碎步）、`stomp_angry`、`happy_bounce`、`shy_fidget`（害羞转脚尖）、`beret_adjust`（整理星芒贝雷帽）、`star_bow`（星辰鞠躬致意） |
+| **Grok 娘 (`grok-chan`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `wing_flutter_smirk`（展翼挑眉坏笑）、`sarcastic_roast`（叉腰毒舌吐槽）、`blow_kiss_wink`（单眼眨眼飞吻）、`hair_flip_ponytail`（甩动金色高马尾）、`runway_turn`（360° 回眸转身）、`pace_walk`（网袜短靴猫步）、`stomp_angry`（炸翼短靴跺脚）、`pearl_heel_pose`（轻抬长腿炫暗夜短靴）、`evil_giggle`（小恶魔窃笑） |
 
 </details>
 
@@ -306,6 +365,9 @@ agy-pet/
 │   ├── claude-ojou/                    # Claude 大小姐（16 条视频 + 3D GLB + 精灵帧）
 │   ├── gpt-dragon/                     # GPT 白龙女王（16 条视频 + 3D GLB + 精灵帧）
 │   ├── doubao-hanpi/                   # 憨批豆包（17 条视频 + 3D GLB + 精灵帧）
+│   ├── gemini-guofeng/                 # Gemini 娘 · 国风星仙（16 条视频 + 缩略图）
+│   ├── qwen-chan/                      # 千问娘 · 紫罗兰星语（16 条视频 + 缩略图）
+│   ├── grok-chan/                      # Grok 娘 · 暗夜魅魔（16 条视频 + 缩略图）
 │   ├── _animations/                    # 38 套共享 3D 动捕库（20 .vrma + 18 .bvh）
 │   └── _vendor/                        # MIT 开源浏览器 3D/渲染模块（Three.js / three-vrm / Pixi）
 ├── install.sh                          # macOS 一键安装脚本（支持 curl | bash 与本地运行）
@@ -316,7 +378,7 @@ agy-pet/
 │   ├── hook-bridge.sh                  # AGY Hook stdin/stdout 桥接脚本
 │   ├── convert-pack.sh                 # 社区透明 .webm / APNG / WebP 动图包转码脚本
 │   └── regen_cues.py                   # 批量重生成全声线短音效 + 声学 QA 脚本
-├── docs/assets/                        # README 角色头图、12 条动作 GIF 与 Light/Dark 架构图
+├── docs/assets/                        # README 9 角色头图、18 条动作 GIF 与 Light/Dark 架构图
 ├── DESIGN.md                           # 架构设计与接口契约文档
 ├── LICENSE                             # MIT License
 └── THIRD_PARTY_NOTICES.md              # 第三方开源组件许可声明
@@ -393,7 +455,7 @@ agy-pet uninstall  # 停止服务、安全移除 agy-pet Hooks 与快捷命令�
 
 除了作为独立的 macOS 桌面应用运行，AGY-Pet 也提供完整的 **Antigravity (AGY) 原生插件** 支持，采用清晰的**双轨分发方案**满足直接体验与官方市场上架两种场景：
 
-### 轨 1：仓库直装完整版（立即体验完整 6 角色 97 动作）
+### 轨 1：仓库直装完整版（立即体验完整 9 角色 145 动作）
 
 在终端执行一行命令即可直接从本仓库安装完整版 AGY 插件：
 
@@ -402,7 +464,7 @@ agy plugin install https://github.com/pengzuhao/agy-pet
 ```
 
 - **自动托管 Hooks**：通过根目录 `plugin.json` 与 `hooks.json` 自动接管 `SessionStart` / `PreInvocation` / `PreToolUse` / `PostToolUse` / `PostInvocation` / `Stop` 生命周期，无需手动维护 `~/.gemini/config/hooks.json`。
-- **MCP 对话控宠**：内置纯 Go 标准库 stdio MCP Server（`agy-petd --mcp`），可直接在 Antigravity 对话中查询宠物状态、切换 6 位内置角色、设置常驻单动作 / 自选多动作轮播、或启停动作演示。
+- **MCP 对话控宠**：内置纯 Go 标准库 stdio MCP Server（`agy-petd --mcp`），可直接在 Antigravity 对话中查询宠物状态、切换 9 位内置角色、设置常驻单动作 / 自选多动作轮播、或启停动作演示。
 - **侧边栏 / 全局 MCP App 面板**：提供 Antigravity 原生侧边栏（`aux_pane`）与全局（`global`）交互面板，内置迷你 24fps Stacked-Alpha 透明舞台与角色/动作控制台。
 - **macOS 原生悬浮联动**：可从 MCP 工具或侧边栏面板一键拉起/联动本机双 `NSPanel` 全屏置顶悬浮桌宠，兼顾 IDE 内面板与跨桌面沉浸陪伴。
 
