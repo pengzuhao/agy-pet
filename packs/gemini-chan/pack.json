@@ -56,7 +56,8 @@
       "tiny_steps"
     ],
     "working": [
-      "working"
+      "working",
+      "star_magic"
     ],
     "thinking": [
       "thinking",
@@ -94,6 +95,18 @@
     ],
     "poke": [
       "poke"
+    ],
+    "busy": [
+      "working",
+      "tiny_steps",
+      "star_magic"
+    ],
+    "subtask_done": [
+      "cat_wave"
+    ],
+    "all_done": [
+      "spin_cheer",
+      "happy_bounce"
     ]
   },
   "idleThoughts": [

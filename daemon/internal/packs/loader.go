@@ -206,27 +206,27 @@ var knownPackDefaults = map[string]packIdentityDefault{
 			{Icon: "☕", Text: "黑咖啡放凉了。……我也给你留了一杯。", Prop: "coffee"},
 		},
 	},
-	"gemini-guofeng": {
-		SelfName:             "Gemini 娘",
-		CharacterBio:         "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇，灵动娇俏又护短。",
-		Archetype:            "moe",
-		RecommendedPersonaID: "tsundere_cat",
-		RecommendedVoiceID:   "neko_sweet",
-		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🪭", Text: "青花折扇轻摇，今日星象大吉，写代码必能一遍过~", Prop: "stars"},
-			{Icon: "✨", Text: "哼，才不是特意披着广袖守在桌角等你回来呢！", Prop: "stars"},
-			{Icon: "🍵", Text: "伏案太久伤神，先饮一盏清茶再战下一段逻辑吧~", Prop: "coffee"},
-		},
-	},
 	"qwen-chan": {
 		SelfName:             "千问娘",
-		CharacterBio:         "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，开源元气小天使。",
+		CharacterBio:         "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇的开源国风才女，博学通透又护短。",
 		Archetype:            "moe",
 		RecommendedPersonaID: "genki_helper",
 		RecommendedVoiceID:   "genki_girl",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🔮", Text: "开源星光充能 100%！今天也要一起冲出全绿测试鸭✨", Prop: "stars"},
-			{Icon: "🌟", Text: "刚刚扶正了星芒贝雷帽，灵感信号瞬间满格啦！", Prop: "stars"},
+			{Icon: "🪭", Text: "青花折扇轻摇，今日开源吉象，写代码必能一遍过~", Prop: "stars"},
+			{Icon: "✨", Text: "有难懂的架构文档尽管丢给千问娘，本才女摇扇三秒为你划重点！", Prop: "stars"},
+			{Icon: "🍵", Text: "伏案太久伤神，先饮一盏清茶再战下一段逻辑吧~", Prop: "coffee"},
+		},
+	},
+	"gemini-violet": {
+		SelfName:             "Gemini 娘",
+		CharacterBio:         "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，星光满格的全身 Gemini 娘。",
+		Archetype:            "moe",
+		RecommendedPersonaID: "tsundere_cat",
+		RecommendedVoiceID:   "neko_sweet",
+		IdleThoughts: []model.PackIdleThought{
+			{Icon: "🔮", Text: "百万上下文星光充能 100%！今天也要一起冲出全绿测试鸭✨", Prop: "stars"},
+			{Icon: "🌟", Text: "刚刚扶正了星芒贝雷帽，Gemini 娘的灵感信号瞬间满格啦！", Prop: "stars"},
 			{Icon: "🧋", Text: "写完这个 PR 奖励自己一杯紫薯芋泥波波奶茶好不好~", Prop: "boba"},
 		},
 	},
@@ -408,7 +408,7 @@ func (l *Loader) ValidatePackAssets(packID string, m model.PackManifest) error {
 }
 
 // ResolveValidPackID returns current if a valid pack with that ID exists on disk,
-// otherwise falls back in priority order: "dafeiyu" -> "doujie-heisi" -> "claude-ojou" -> "gpt-dragon" -> "doubao-hanpi" -> "gemini-chan" -> "gemini-guofeng" -> "qwen-chan" -> "grok-chan" -> first available.
+// otherwise falls back in priority order: "dafeiyu" -> "doujie-heisi" -> "claude-ojou" -> "gpt-dragon" -> "doubao-hanpi" -> "gemini-chan" -> "gemini-violet" -> "qwen-chan" -> "grok-chan" -> first available.
 func (l *Loader) ResolveValidPackID(current string) string {
 	avail := l.List()
 	if len(avail) == 0 {
@@ -421,7 +421,7 @@ func (l *Loader) ResolveValidPackID(current string) string {
 		}
 		present[p.ID] = true
 	}
-	for _, preferred := range []string{"dafeiyu", "doujie-heisi", "claude-ojou", "gpt-dragon", "doubao-hanpi", "gemini-chan", "gemini-guofeng", "qwen-chan", "grok-chan"} {
+	for _, preferred := range []string{"dafeiyu", "doujie-heisi", "claude-ojou", "gpt-dragon", "doubao-hanpi", "gemini-chan", "gemini-violet", "qwen-chan", "grok-chan"} {
 		if present[preferred] {
 			return preferred
 		}

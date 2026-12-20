@@ -498,7 +498,7 @@ func TestLoaderNewFullBodyPackDefaults(t *testing.T) {
 		wantPersona string
 		wantVoice   string
 	}{
-		{"gemini-guofeng", "Gemini 娘", "moe", "tsundere_cat", "neko_sweet"},
+		{"gemini-violet", "Gemini 娘", "moe", "tsundere_cat", "neko_sweet"},
 		{"qwen-chan", "千问娘", "moe", "genki_helper", "genki_girl"},
 		{"grok-chan", "Grok 娘", "ojou", "sarcastic_buddy", "lazy_oneesan"},
 	}
@@ -528,7 +528,7 @@ func TestLoaderNewFullBodyPackDefaults(t *testing.T) {
 			t.Fatalf("unexpected defaults for %s: %+v", tc.id, pk)
 		}
 	}
-	if got := loader.ResolveValidPackID("nonexistent"); got != "gemini-guofeng" {
-		t.Fatalf("expected fallback to gemini-guofeng when only new packs exist, got %q", got)
+	if got := loader.ResolveValidPackID("nonexistent"); got != "gemini-violet" {
+		t.Fatalf("expected fallback to gemini-violet when only new packs exist, got %q", got)
 	}
 }

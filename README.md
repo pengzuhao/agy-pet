@@ -15,7 +15,7 @@
 
 <br/>
 
-<img src="./docs/assets/hero-cast.png" alt="AGY-Pet 9位内置角色阵容：大肥鱼、Gemini娘、美女豆姐、Claude大小姐、GPT白龙女王、憨批豆包、国风Gemini娘、千问娘、Grok娘" width="100%" />
+<img src="./docs/assets/hero-cast.png" alt="AGY-Pet 9位内置角色阵容：大肥鱼、Gemini娘、美女豆姐、Claude大小姐、GPT白龙女王、憨批豆包、紫罗兰Gemini娘、国风千问娘、Grok娘" width="100%" />
 
 <p>
   <a href="#-角色与素材展示">角色与素材</a> •
@@ -80,14 +80,14 @@
   </tr>
   <tr>
     <td align="center" width="33%">
-      <img src="./packs/gemini-guofeng/preview.png" alt="Gemini 娘 · 国风星仙" height="170" /><br/>
-      <b>🪭 Gemini 娘 · 国风星仙</b><br/>
-      <code>gemini-guofeng</code> · 16 条 24fps 动作视频<br/>
-      <sub>默认：温柔慵懒大姐姐 × 软萌猫娘</sub>
+      <img src="./packs/gemini-violet/preview.png" alt="Gemini 娘 · 紫罗兰星语" height="170" /><br/>
+      <b>🔮 Gemini 娘 · 紫罗兰星语</b><br/>
+      <code>gemini-violet</code> · 16 条 24fps 动作视频<br/>
+      <sub>默认：傲娇吃醋猫娘 × 软萌猫娘</sub>
     </td>
     <td align="center" width="33%">
-      <img src="./packs/qwen-chan/preview.png" alt="千问娘 · 紫罗兰星语" height="170" /><br/>
-      <b>🔮 千问娘 · 紫罗兰星语</b><br/>
+      <img src="./packs/qwen-chan/preview.png" alt="千问娘 · 国风青花" height="170" /><br/>
+      <b>🪭 千问娘 · 国风青花</b><br/>
       <code>qwen-chan</code> · 16 条 24fps 动作视频<br/>
       <sub>默认：元气软萌小伙伴 × 元气甜妹</sub>
     </td>
@@ -177,24 +177,24 @@
   </tr>
   <tr>
     <td align="center" width="25%">
-      <img src="./docs/assets/motions/gemini-guofeng-fan.gif" alt="国风 Gemini 娘折扇轻摇" width="165" /><br/>
-      <b>国风 Gemini 娘 · 折扇轻摇</b><br/>
-      <sub><code>fan_flutter</code></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="./docs/assets/motions/gemini-guofeng-twirl.gif" alt="国风 Gemini 娘青花广袖翩跹" width="165" /><br/>
-      <b>国风 Gemini 娘 · 广袖翩跹</b><br/>
-      <sub><code>graceful_twirl</code></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="./docs/assets/motions/qwen-chan-twirl.gif" alt="千问娘星纱旋裙转圈" width="165" /><br/>
-      <b>千问娘 · 星纱旋裙</b><br/>
+      <img src="./docs/assets/motions/gemini-violet-twirl.gif" alt="紫罗兰 Gemini 娘星纱旋裙转圈" width="165" /><br/>
+      <b>紫罗兰 Gemini 娘 · 星纱旋裙</b><br/>
       <sub><code>twirl_skirt</code></sub>
     </td>
     <td align="center" width="25%">
-      <img src="./docs/assets/motions/qwen-chan-bow.gif" alt="千问娘星辰鞠躬致意" width="165" /><br/>
-      <b>千问娘 · 星辰鞠躬</b><br/>
+      <img src="./docs/assets/motions/gemini-violet-bow.gif" alt="紫罗兰 Gemini 娘星光优雅致意" width="165" /><br/>
+      <b>紫罗兰 Gemini 娘 · 星光致意</b><br/>
       <sub><code>star_bow</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/qwen-chan-fan.gif" alt="国风千问娘折扇轻摇" width="165" /><br/>
+      <b>国风千问娘 · 折扇轻摇</b><br/>
+      <sub><code>fan_flutter</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/qwen-chan-twirl.gif" alt="国风千问娘青花广袖翩跹" width="165" /><br/>
+      <b>国风千问娘 · 广袖翩跹</b><br/>
+      <sub><code>graceful_twirl</code></sub>
     </td>
   </tr>
   <tr>
@@ -224,8 +224,8 @@
 | **Claude 大小姐 (`claude-ojou`, 16 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `ban_threat`（合书威胁封号）、`curtsy_bow`（维多利亚屈膝礼）、`read_page`（翻书品茶）、`tsun_turn`（傲娇别过脸）、`quota_sigh`（45 轮额度告急叹气）、`hair_tuck`、`ojou_laugh`、`waltz_spin`、`pace_walk`、`stomp_angry` |
 | **GPT 白龙女王 (`gpt-dragon`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `wing_hover`（振翼悬浮俯视）、`arms_crossed_deny`（交叉抱臂否认降智）、`queen_command`（抬手敕令省略代码）、`tail_lash_jealous`（甩尾展翼吃醋）、`hair_sweep`、`noble_nod`、`royal_spin`、`pace_walk`、`stomp_angry` |
 | **憨批豆包 (`doubao-hanpi`, 17 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `geyou_lounge`（葛优躺）、`butt_wiggle`（扭屁股）、`brain_freeze`（卡机石化）、`drool_wipe`（擦口水）、`drool_scuff`（鞋底蹭口水）、`sneeze_jolt`（打喷嚏甩围巾）、`spin_dizzy`、`peek_derp`、`happy_bounce`、`tiny_steps`、`stomp_angry` |
-| **国风 Gemini 娘 (`gemini-guofeng`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `fan_flutter`（青花折扇轻摇）、`two_hand_wave`（广袖双手招手）、`star_blessing`（星辉祈福）、`graceful_twirl`（青花广袖翩跹）、`shy_peek_fan`（折扇半掩羞涩）、`pace_walk`（莲步轻移巡逻）、`stomp_angry`、`happy_bounce`、`sleeve_bow`（广袖万福礼） |
-| **千问娘 (`qwen-chan`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `open_source_cheer`（开源全能打气）、`curious_tilt`（歪头好奇眨眼）、`twirl_skirt`（星纱旋裙转圈）、`tiny_steps`（元气小碎步）、`stomp_angry`、`happy_bounce`、`shy_fidget`（害羞转脚尖）、`beret_adjust`（整理星芒贝雷帽）、`star_bow`（星辰鞠躬致意） |
+| **紫罗兰 Gemini 娘 (`gemini-violet`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `open_source_cheer`（百万星光双拳应援）、`curious_tilt`（歪头好奇眨眼）、`twirl_skirt`（紫罗兰星纱旋舞）、`tiny_steps`（元气小碎步）、`stomp_angry`、`happy_bounce`、`shy_fidget`（害羞转脚尖）、`beret_adjust`（整理星芒贝雷帽）、`star_bow`（星光优雅致意） |
+| **国风千问娘 (`qwen-chan`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `fan_flutter`（青花折扇轻摇）、`two_hand_wave`（广袖双手招手）、`star_blessing`（广袖开源祈福）、`graceful_twirl`（青花广袖翩跹）、`shy_peek_fan`（折扇半掩羞涩）、`pace_walk`（莲步轻移巡逻）、`stomp_angry`、`happy_bounce`、`sleeve_bow`（青花广袖万福礼） |
 | **Grok 娘 (`grok-chan`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `wing_flutter_smirk`（展翼挑眉坏笑）、`sarcastic_roast`（叉腰毒舌吐槽）、`blow_kiss_wink`（单眼眨眼飞吻）、`hair_flip_ponytail`（甩动金色高马尾）、`runway_turn`（360° 回眸转身）、`pace_walk`（网袜短靴猫步）、`stomp_angry`（炸翼短靴跺脚）、`pearl_heel_pose`（轻抬长腿炫暗夜短靴）、`evil_giggle`（小恶魔窃笑） |
 
 </details>
@@ -365,8 +365,8 @@ agy-pet/
 │   ├── claude-ojou/                    # Claude 大小姐（16 条视频 + 3D GLB + 精灵帧）
 │   ├── gpt-dragon/                     # GPT 白龙女王（16 条视频 + 3D GLB + 精灵帧）
 │   ├── doubao-hanpi/                   # 憨批豆包（17 条视频 + 3D GLB + 精灵帧）
-│   ├── gemini-guofeng/                 # Gemini 娘 · 国风星仙（16 条视频 + 缩略图）
-│   ├── qwen-chan/                      # 千问娘 · 紫罗兰星语（16 条视频 + 缩略图）
+│   ├── gemini-violet/                  # Gemini 娘 · 紫罗兰星语（16 条视频 + 缩略图）
+│   ├── qwen-chan/                      # 千问娘 · 国风青花（16 条视频 + 缩略图）
 │   ├── grok-chan/                      # Grok 娘 · 暗夜魅魔（16 条视频 + 缩略图）
 │   ├── _animations/                    # 38 套共享 3D 动捕库（20 .vrma + 18 .bvh）
 │   └── _vendor/                        # MIT 开源浏览器 3D/渲染模块（Three.js / three-vrm / Pixi）

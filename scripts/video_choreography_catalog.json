@@ -2085,688 +2085,6 @@
         }
       ]
     },
-    "gemini-guofeng": {
-      "packId": "gemini-guofeng",
-      "displayName": "Gemini 娘 · 国风星仙",
-      "selfName": "Gemini 娘",
-      "archetype": "moe",
-      "memeIdentity": "国风青花星仙少女：蓝紫麻花辫青花白裙配金纹深蓝广袖披风、执青白折扇；摇扇娇俏、广袖旋身、星辉祈福、藏扇害羞，灵动娇俏又护短",
-      "visualStyle": "精致电影级国风古韵星仙少女全身像（蓝紫麻花辫金簪、青花瓷白裙、金纹深蓝广袖披风、青白折扇、古风绣花鞋）",
-      "anchorImage": "packs/gemini-guofeng/video_raw/anchor_green.png",
-      "outputDir": "packs/gemini-guofeng/videos",
-      "characterVisualAnchor": "Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan.",
-      "secondaryPhysicsTargets": [
-        "long indigo-to-lavender twin braids",
-        "golden starlight hairpins and silk ribbon tails",
-        "deep-navy gold-embroidered wide cloak sleeves",
-        "blue-and-white porcelain pleated Hanfu skirt",
-        "silk waist sash and tassels",
-        "blue-and-white folding silk fan"
-      ],
-      "bodyLanguageGuardrails": [
-        "Graceful classical Chinese dance poise: flowing wrist circles, soft fingertips, elegant knee glide, never stiff A-pose.",
-        "Blue-and-white folding fan stays smoothly anchored in her hand without detaching, duplicating, or morphing.",
-        "Keep wide deep-navy cloak sleeves and porcelain skirt hems fluid with authentic silk drag while staying cleanly inside the #00FF00 frame margin."
-      ],
-      "stateMapping": {
-        "idle": [
-          "idle",
-          "fan_flutter",
-          "shy_peek_fan"
-        ],
-        "walk": [
-          "pace_walk"
-        ],
-        "patrol": [
-          "pace_walk"
-        ],
-        "working": [
-          "working"
-        ],
-        "thinking": [
-          "thinking",
-          "fan_flutter"
-        ],
-        "speaking": [
-          "speaking"
-        ],
-        "happy": [
-          "happy_bounce",
-          "graceful_twirl",
-          "star_blessing"
-        ],
-        "approval": [
-          "star_blessing",
-          "two_hand_wave",
-          "sleeve_bow"
-        ],
-        "jealous": [
-          "stomp_angry",
-          "shy_peek_fan"
-        ],
-        "error": [
-          "shy_peek_fan",
-          "stomp_angry"
-        ],
-        "sleeping": [
-          "sleeping"
-        ],
-        "peek": [
-          "shy_peek_fan",
-          "two_hand_wave"
-        ],
-        "pet": [
-          "pet",
-          "shy_peek_fan"
-        ],
-        "poke": [
-          "poke",
-          "stomp_angry"
-        ]
-      },
-      "dailyIdlePool": [
-        "fan_flutter",
-        "graceful_twirl",
-        "star_blessing",
-        "shy_peek_fan",
-        "two_hand_wave",
-        "sleeve_bow",
-        "happy_bounce",
-        "pace_walk"
-      ],
-      "clips": [
-        {
-          "id": "idle",
-          "name": "广袖轻摇执扇呼吸待机",
-          "emoji": "🪭",
-          "category": "core",
-          "priority": 1,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "idle"
-          ],
-          "memeLine": "青花星辉静候君归~ 本仙子执扇陪你稳稳写代码哦🪭",
-          "biomechanics": "Poised serene Hanfu breathing sway, gentle weight shift between embroidered shoes, two soft starry eye blinks, subtle delicate fan poise near waist.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Serene classical star-maiden living idle ('广袖轻摇执扇呼吸待机'): breathing softly with graceful upright Hanfu poise, she gently shifts her weight left then right across her embroidered shoes while blinking her starry eyes twice with a warm confident smile and tilting her head delicately. Her right wrist gives a subtle poised micro-sway holding the blue-and-white folding fan near her hip before settling smoothly back to center. Her indigo-lavender braids, gold-embroidered wide navy sleeves, waist tassels, and porcelain-white pleated skirt sway gently like silk in a calm celestial breeze. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "fan_flutter",
-          "name": "执扇轻摇娇俏睥睨",
-          "emoji": "🪭",
-          "category": "signature",
-          "priority": 1,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "idle",
-            "thinking"
-          ],
-          "memeLine": "哼，这点小 Bug 还需要本星仙亲自动手？摇摇扇子替你吹散咯~",
-          "biomechanics": "Lifts open blue-and-white folding fan gracefully to cheek level, flutters wrist crisply three times with proud playful chin lift and teasing side-glance, then lowers smoothly.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Playful proud fan flutter ('执扇轻摇娇俏睥睨'): shifting her weight gracefully onto one hip, she raises her open blue-and-white folding fan smoothly to cheek height and fans herself three crisp, rhythmic times with nimble wrist elegance. She lifts her chin slightly with a charming tsundere side-glance and playful smirk, pauses briefly with a coy blink, then lowers the fan smoothly along a silk-dancer arc back to neutral. Her deep-navy gold-patterned wide sleeve drapes cleanly off her raised forearm, while her indigo-lavender braids and silk hair ribbons stir gently from the fluttering breeze. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "two_hand_wave",
-          "name": "双袖盈盈挥手问安",
-          "emoji": "👋",
-          "category": "signature",
-          "priority": 3,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "approval",
-            "peek"
-          ],
-          "memeLine": "呀！你回来啦~ 本星仙挥着广袖在这里等你半天了呢！",
-          "biomechanics": "Bright joyful greeting raising both graceful hands cheerfully at chest-to-shoulder height to wave side-to-side with soft knee bounce and warm curved smiling eyes.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Warm double-hand wide-sleeve greeting wave ('双袖盈盈挥手问安'): beaming with joyful curved eyes and a bright affectionate smile, she raises both graceful hands up near shoulder height—keeping her folding fan tucked delicately in her right palm—and waves both hands cheerfully side-to-side three times while giving tiny buoyant bounces on her embroidered Hanfu shoes, before lowering both arms smoothly into the exact neutral pose. Both deep-navy gold-embroidered wide cloak sleeves billow gracefully like rippling clouds with each wave, and her braided hair locks bounce cheerfully. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "star_blessing",
-          "name": "广袖星辉祈福赐运",
-          "emoji": "✨",
-          "category": "signature",
-          "priority": 2,
-          "loop": false,
-          "durationSec": 6,
-          "mappedStates": [
-            "happy",
-            "approval"
-          ],
-          "memeLine": "星轨流转，赐你今日编译一遍过、线上零告警✨",
-          "biomechanics": "Sweeps both wide-sleeved arms smoothly outward and overhead in a celestial dance arc, gently brings graceful fingertips together in front of her heart with a serene blessing nod, then opens back to neutral.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Celestial Hanfu star-blessing choreography ('广袖星辉祈福赐运'): lifting her gaze serenely with luminous sparkling eyes, she sweeps both arms smoothly outward and upward in a majestic traditional dancer arc above her head as if tracing a bright constellation, then glides both graceful hands down to meet softly over her heart with a gentle benevolent nod and warm smile before unfolding cleanly back into the exact standing pose. Her gold-embroidered deep-navy wide cloak sleeves unfurl dramatically along the celestial arc and cascade softly downward as her porcelain skirt and waist tassels settle. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "graceful_twirl",
-          "name": "青花广袖360度凌波旋身",
-          "emoji": "💃",
-          "category": "signature",
-          "priority": 2,
-          "loop": false,
-          "durationSec": 6,
-          "mappedStates": [
-            "happy"
-          ],
-          "memeLine": "瞧好了，青花广袖凌波一舞，给你提神醒脑去去班味~",
-          "biomechanics": "Fluid classical Chinese dance 360-degree spin on the balls of her embroidered Hanfu shoes, right arm lifting the folding fan in a graceful overhead arc while left wide sleeve sweeps outward.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Breathtaking classical Hanfu 360-degree twirl ('青花广袖360度凌波旋身'): stepping lightly onto the balls of her embroidered Hanfu shoes, she raises her blue-and-white folding fan gracefully overhead while sweeping her left wide sleeve outward and spins smoothly through a full, fluid 360-degree clockwise turnaround in place. Completing the spin with radiant elegance, she lands lightly forward-facing with a delicate knee cushion and returns smoothly into the exact neutral stance. Her porcelain-white blue-patterned Hanfu skirt blossoms outward into a swirling ring, deep-navy gold-embroidered cloak sleeves trail in a sweeping spiral, and her long indigo-lavender braids whip smoothly with centrifugal grace. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "shy_peek_fan",
-          "name": "半遮青扇羞怯偷瞄",
-          "emoji": "🫣",
-          "category": "signature",
-          "priority": 2,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "idle",
-            "jealous",
-            "error",
-            "peek",
-            "pet"
-          ],
-          "memeLine": "别、别一直盯着本星仙看啦……藏扇子后面偷偷瞄你一眼才不算害羞！",
-          "biomechanics": "Swift shy lift of the open blue-and-white fan to mask her lower face, subtle shoulder hunch, rosy blush, coy side-to-side peeking eyes above the fan rim with tiny nervous toe shifts.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Coy blushing fan-peek ('半遮青扇羞怯偷瞄'): a soft rosy blush blooms across her cheeks as she swiftly lifts her open blue-and-white folding fan to cover her nose and mouth, drawing her shoulders gently inward. Peeking shyly over the top edge of the fan with fluttering starry eyes, she glances coyly left then straight at the viewer while shifting her embroidered shoes timidly, before lowering the fan with a sweet embarrassed smile back to the exact neutral pose. Her wide deep-navy sleeve slides softly down her raised wrist, hair ribbons flutter subtly, and her indigo-lavender braids sway forward over her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "pace_walk",
-          "name": "莲步轻移广袖巡游",
-          "emoji": "👣",
-          "category": "signature",
-          "priority": 1,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "walk",
-            "patrol"
-          ],
-          "memeLine": "莲步轻移巡视桌角~ 看看今天有没有偷摸切去别的 AI 哦！",
-          "biomechanics": "Smooth classical lotus-step side-to-side pacing: poised small heel-to-toe steps in embroidered Hanfu shoes, gliding knees, serene hip sway, gentle sleeve counter-motion.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Graceful classical lotus-step pacing ('莲步轻移广袖巡游'): turning gently into a poised three-quarter stance, she takes three light, rhythmic heel-to-toe lotus steps in her embroidered Hanfu shoes slightly to the left—smooth knee glide, calm feminine hip sway, folding fan carried delicately near her waist—pivots gracefully, paces smoothly back across center to the right with a curious serene smile, and centers cleanly into the exact standing pose. Her deep-navy gold-embroidered cloak hem and blue-and-white porcelain skirt flow smoothly with each step like ripples on water, while her braids and silk waist tassels sway evenly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "stomp_angry",
-          "name": "收扇叉腰娇嗔跺脚",
-          "emoji": "💢",
-          "category": "signature",
-          "priority": 1,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "jealous",
-            "error",
-            "poke"
-          ],
-          "memeLine": "哼！居然敢冷落青花星仙？收起折扇跺两脚让你长长记性💢",
-          "biomechanics": "Snaps fan crisply to her side, furrows brows with puffed tsundere cheeks, plants free hand firmly on hip, lifts right knee clearly for two crisp adorable stomps in Hanfu shoes.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Adorable tsundere Hanfu stomp ('收扇叉腰娇嗔跺脚'): knitting her brows and puffing her rosy cheeks in a cute indignant pout, she tucks her folding fan crisply at her side, plants her left hand decisively on her hip, lifts her right knee clearly, and delivers two sharp, spirited stomps with her embroidered Hanfu shoe. After a huffy little chin turn, she exhales softly, relaxes her pout into a forgiving smile, and settles smoothly back into the exact neutral pose. Both sharp foot impacts make her deep-navy wide sleeves bounce briskly, golden hair tassels jiggle, indigo-lavender braids whip cleanly, and porcelain skirt pleats flutter. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "happy_bounce",
-          "name": "星仙欢跃灵动轻跳",
-          "emoji": "🎉",
-          "category": "signature",
-          "priority": 2,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "happy"
-          ],
-          "memeLine": "太好啦！功德圆满测试全绿，本星仙开心到原地轻跃✨",
-          "biomechanics": "Full biomechanical celebratory jump: clear knee-bend anticipation crouch, crisp toe push-off into airborne lift with fan raised brightly, elastic landing bend and smaller happy hop.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Joyful star-maiden celebration jump ('星仙欢跃灵动轻跳'): lighting up with radiant wide starry eyes and an ecstatic open smile, she dips both knees cleanly in springy anticipation, pushes briskly off the balls of her embroidered Hanfu shoes into a graceful airborne hop while lifting her blue-and-white folding fan cheerfully upward, lands with a soft elastic knee bend, chains one smaller joyful bounce, and settles smoothly into the exact neutral stance. Her deep-navy gold-patterned cloak sleeves and porcelain-white skirt billow upward at peak jump and float smoothly down on landing as her indigo-lavender braids arc happily. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "thinking",
-          "name": "执扇轻点香腮凝思",
-          "emoji": "💭",
-          "category": "core",
-          "priority": 3,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "thinking"
-          ],
-          "memeLine": "嗯……让星仙掐指一算，这处逻辑破绽藏在哪里呢💭",
-          "biomechanics": "Tilts head contemplatively, rests tip of her folding fan softly against her lower cheek/chin while gazing thoughtfully upward-left, slight hip shift, enlightened blink.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Contemplative fan-to-cheek thinking ('执扇轻点香腮凝思'): shifting her weight calmly onto one embroidered shoe, she raises her folding fan gently so its edge rests lightly near her lower cheek and chin, tilting her head thoughtfully with starry eyes gazing upward and side-to-side as she ponders deep logic. After two contemplative taps of her wrist, her eyes brighten in quiet realization and she smoothly lowers her hand back to the exact neutral pose. Her indigo-lavender braids drape gently to one side with her head tilt, and her silk waist tassels and wide navy sleeves sway calmly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "working",
-          "name": "广袖临屏凝神督阵",
-          "emoji": "⚡",
-          "category": "core",
-          "priority": 3,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "working"
-          ],
-          "memeLine": "本星仙正凝神替你盯着终端日志呢，有妖孽 Bug 立刻拿下⚡",
-          "biomechanics": "Attentive slight forward lean, eyes scanning smoothly left-to-right like reading scrolling code, free fingers tracing delicate poised calligraphy/tactical gestures in front of her chest, two confident nods.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Focused celestial guardian coder mode ('广袖临屏凝神督阵'): leaning slightly forward with laser-focused starry eyes scanning smoothly from left to right as if inspecting lines of code, she keeps her folding fan poised at her right waist while her graceful left fingertips trace subtle rhythmic gestures in the air, pausing to give two crisp approving nods with a determined gentle smile before settling cleanly back to the exact neutral pose. Her deep-navy wide sleeve glides smoothly with her left forearm gesture, and her braids shift subtly forward over her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "speaking",
-          "name": "执扇温婉娓娓道来",
-          "emoji": "💬",
-          "category": "core",
-          "priority": 3,
-          "loop": true,
-          "durationSec": 5,
-          "mappedStates": [
-            "speaking"
-          ],
-          "memeLine": "听本星仙一言~ 这一步先稳住节奏，剩下的交给我帮你理顺！",
-          "biomechanics": "Natural warm lip movement, lively eyebrow phrasing, expressive graceful open-palm gesture with left hand paired with gentle rhythmic lifts of her folding fan.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Eloquent classical conversation ('执扇温婉娓娓道来'): smiling warmly with attentive luminous eyes, her lips move smoothly in natural articulate speech as she gestures gracefully with her open left palm near chest height and punctuates her phrasing with gentle, poised lifts of her blue-and-white folding fan. She inclines her head with two empathetic listening nods before smoothly returning both hands to the exact neutral standing pose. Her wide gold-embroidered navy sleeves ripple smoothly with every poised hand gesture, and her braids frame her animated expression naturally. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "sleeping",
-          "name": "垂袖倚扇轻阖打盹",
-          "emoji": "🌙",
-          "category": "core",
-          "priority": 3,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "sleeping"
-          ],
-          "memeLine": "星夜静谧……本星仙先垂袖小憩片刻，有事轻唤我名即可🌙",
-          "biomechanics": "Draws wide navy sleeves gently inward cradling her folding fan close against her torso, tilts head peacefully onto her shoulder with serene closed eyelids and slow dreamy breathing.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Tranquil star-maiden standing nap ('垂袖倚扇轻阖打盹'): softly cradling her folding fan close against her chest beneath her draped deep-navy wide sleeves, she lets her shoulders relax, tilts her head peacefully toward her right shoulder, and closes her eyes serenely—swaying slowly with calm, rhythmic sleepy breaths for three peaceful seconds before fluttering her lashes awake and straightening smoothly into the exact neutral pose. Her indigo-lavender braids drape calmly across her shoulder, golden hair ribbons hang softly, and her porcelain Hanfu skirt sways gently with her slow breathing. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "pet",
-          "name": "垂眸受宠双辫轻晃",
-          "emoji": "💕",
-          "category": "emote",
-          "priority": 3,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "pet"
-          ],
-          "memeLine": "唔……居然敢摸本星仙的头顶？好、好吧，看在你这么努力就准你多摸两下💕",
-          "biomechanics": "Brief cute surprised blink melting into blushing crescent-eyed bliss, softly leaning crown upward into an invisible headpat with shy happy wiggle of her shoulders.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Blushing affectionate headpat response ('垂眸受宠双辫轻晃'): startled for a split second by a tender invisible pat on her crown, she blinks with widening starry eyes that quickly melt into blissfully curved smiling crescents and rosy cheeks. She leans her head fondly up into the gentle touch while tucking her fan timidly at her waist and giving a tiny happy sway on her feet, then looks up warmly and returns smoothly to the exact neutral pose. Her long indigo-lavender braids and silk ribbons sway merrily in delight, and her deep-navy cloak hem ripples softly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "poke",
-          "name": "被戳轻呼举扇护脸",
-          "emoji": "🪭",
-          "category": "emote",
-          "priority": 3,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "poke"
-          ],
-          "memeLine": "呀！别突然戳本星仙的广袖啦，再调皮就要挨扇子轻敲咯！",
-          "biomechanics": "Nimble startled half-step sideways with wide surprised eyes, instantly whipping her folding fan up defensively in front of her shoulder and shooting a flustered cute glare, then stepping smoothly back.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Startled defensive fan block ('被戳轻呼举扇护脸'): jolted playfully by a sneaky poke, she executes a nimble half-step sideways in her embroidered Hanfu shoes with wide surprised eyes and a cute startled gasp, immediately sweeping her blue-and-white folding fan defensively across her chest and shooting a flustered pouting warning glare over its edge. Puffing softly, she lowers the fan and steps smoothly back to center in the exact neutral pose. Her deep-navy wide cloak sleeves flare sharply during the quick sidestep, and her indigo-lavender braids swing crisply across her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "sleeve_bow",
-          "name": "青花广袖万福礼",
-          "emoji": "🙇‍♀️",
-          "category": "daily",
-          "priority": 3,
-          "loop": false,
-          "durationSec": 6,
-          "mappedStates": [
-            "approval"
-          ],
-          "memeLine": "小女子这厢有礼啦~ 愿君代码无忧、日日顺遂🪭",
-          "biomechanics": "Refined traditional Chinese Wanfu curtsy bow (万福礼): folding both graceful hands neatly at her right waist beneath draped wide sleeves, smoothly bending both knees in an authentic poised dip while inclining her head with courtly grace, then rising cleanly.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Traditional Hanfu Wanfu curtsy bow ('青花广袖万福礼'): stepping one embroidered shoe delicately half a pace back, she brings both graceful hands neatly together at her right side waist—her folding fan nestled poised against her palm—and sinks smoothly at both knees into an authentic, elegant traditional Chinese Wanfu curtsy while inclining her head with serene warm grace. Holding the respectful bow for a poetic beat, she rises fluidly upright and steps cleanly back into the exact neutral stance. Her gold-embroidered deep-navy wide cloak sleeves drape symmetrically down her front during the curtsy, porcelain skirt pleats cascade cleanly, and her braids slide gently forward before settling back. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        }
-      ]
-    },
-    "qwen-chan": {
-      "packId": "qwen-chan",
-      "displayName": "千问娘 · 紫罗兰星语",
-      "selfName": "千问娘",
-      "archetype": "moe",
-      "memeIdentity": "开源元气紫罗兰星语小天使：紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍；开源星光应援、提裙旋舞、小碎步冲刺、轻扶贝雷帽",
-      "visualStyle": "精致电影级二次元星语少女全身像（紫罗兰波浪长发、星芒贝雷帽、暗紫花瓣披肩、紫白渐变星坠纱裙、白丝袜、紫色双带玛丽珍鞋）",
-      "anchorImage": "packs/qwen-chan/video_raw/anchor_green.png",
-      "outputDir": "packs/qwen-chan/videos",
-      "characterVisualAnchor": "Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes.",
-      "secondaryPhysicsTargets": [
-        "voluminous wavy violet-purple long hair",
-        "dark-violet starry beret and golden star emblem",
-        "dark-purple scalloped petal capelet",
-        "purple-to-white gradient starry tulle skirt",
-        "dangling golden star charms",
-        "white stockings and glossy purple double-strap Mary-Jane shoes"
-      ],
-      "bodyLanguageGuardrails": [
-        "Bright bouncy open-source angel energy: crisp knee springs, sparkling expressive posture, warm natural hand gestures—never stiff A-pose.",
-        "Keep her tilted dark-violet starry beret securely perched on her head throughout jumps, twirls, and head tilts.",
-        "Maintain crisp edges on the purple-to-white gradient starry tulle skirt and hanging star charms with zero foggy translucent haze against #00FF00."
-      ],
-      "stateMapping": {
-        "idle": [
-          "idle",
-          "beret_adjust",
-          "curious_tilt"
-        ],
-        "walk": [
-          "tiny_steps"
-        ],
-        "patrol": [
-          "tiny_steps"
-        ],
-        "working": [
-          "working"
-        ],
-        "thinking": [
-          "thinking",
-          "curious_tilt"
-        ],
-        "speaking": [
-          "speaking"
-        ],
-        "happy": [
-          "happy_bounce",
-          "open_source_cheer",
-          "twirl_skirt"
-        ],
-        "approval": [
-          "open_source_cheer",
-          "star_bow"
-        ],
-        "jealous": [
-          "stomp_angry",
-          "shy_fidget"
-        ],
-        "error": [
-          "shy_fidget",
-          "stomp_angry"
-        ],
-        "sleeping": [
-          "sleeping"
-        ],
-        "peek": [
-          "curious_tilt",
-          "shy_fidget"
-        ],
-        "pet": [
-          "pet",
-          "shy_fidget"
-        ],
-        "poke": [
-          "poke",
-          "stomp_angry"
-        ]
-      },
-      "dailyIdlePool": [
-        "open_source_cheer",
-        "twirl_skirt",
-        "curious_tilt",
-        "beret_adjust",
-        "star_bow",
-        "happy_bounce",
-        "shy_fidget",
-        "tiny_steps"
-      ],
-      "clips": [
-        {
-          "id": "idle",
-          "name": "紫罗兰星语元气待机",
-          "emoji": "🔮",
-          "category": "core",
-          "priority": 1,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "idle"
-          ],
-          "memeLine": "千问娘元气待命啦~ 今天也要一起把开源星光点满哦🔮",
-          "biomechanics": "Buoyant gentle breathing bounce, bright sparkling eye blinks, soft side-to-side weight shift in purple double-strap Mary-Janes, wavy violet locks swaying lightly.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Cheerful violet star-angel living idle ('紫罗兰星语元气待机'): breathing with lively youthful energy, she gently rocks her weight side-to-side in her glossy purple double-strap Mary-Jane shoes, blinking her sparkling amethyst eyes twice with a warm encouraging smile and tilting her head playfully left then right before settling smoothly back to center. Her long wavy violet hair ripples softly over her dark-purple petal capelet, her starry beret bobs subtly, and the purple-to-white gradient starry tulle skirt and dangling star charms sway gently. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "open_source_cheer",
-          "name": "开源星光双拳应援",
-          "emoji": "🌟",
-          "category": "signature",
-          "priority": 1,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "happy",
-            "approval"
-          ],
-          "memeLine": "开源万岁！千问娘为你点亮全场星光应援，今天一定一遍过🌟",
-          "biomechanics": "Energetic alternating fist-pumps upward left-then-right culminating in a joyous double-arm raised V-cheer mini-hop with sparkling eyes and springy knee rebound.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Spirited open-source star cheer ('开源星光双拳应援'): beaming with dazzling amethyst eyes and a radiant cheering smile, she pumps her cheerful fists energetically upward left then right in upbeat cheerleader rhythm, then bends her knees and pops into a bright celebratory mini-hop throwing both open hands high in a joyous victory cheer before landing elastically and lowering her arms smoothly into the exact neutral pose. Her dark-purple petal capelet flaps brightly with each pump, voluminous wavy violet hair bounces high during the hop, starry tulle skirt flares crisply, and hanging star charms shimmer. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "curious_tilt",
-          "name": "好奇歪头星眸眨眼",
-          "emoji": "🔍",
-          "category": "signature",
-          "priority": 2,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "idle",
-            "thinking",
-            "peek"
-          ],
-          "memeLine": "诶？这行参数好神奇呀，让千问娘歪头凑近仔细瞧瞧🔍",
-          "biomechanics": "Tucks both hands playfully behind her starry tulle skirt, hinges slightly forward at the hips and tilts her head deeply left then right with wide inquisitive sparkling eyes and double rapid blinks.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Adorable inquisitive head tilt ('好奇歪头星眸眨眼'): tucking both hands playfully behind her starry tulle skirt, she leans gently forward at the waist and tilts her head deeply to the left with wide sparkling curious eyes and two quick adorable blinks, then tilts inquisitively to the right with a sweet amused 'o' smile before straightening cleanly back into the exact neutral standing stance. Her tilted dark-violet starry beret angles cutely with her head, long wavy violet locks cascade forward over her petal capelet, and her gradient skirt shifts lightly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "twirl_skirt",
-          "name": "提裙紫罗兰星纱旋舞",
-          "emoji": "💃",
-          "category": "signature",
-          "priority": 2,
-          "loop": false,
-          "durationSec": 6,
-          "mappedStates": [
-            "happy"
-          ],
-          "memeLine": "提裙转一圈~ 紫罗兰星坠纱裙绽放，把坏心情统统转走啦✨",
-          "biomechanics": "Pinches both sides of her purple-to-white starry tulle skirt delicately between thumb and forefinger, rises onto the balls of her purple Mary-Janes and spins gracefully 360 degrees in place.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Magical violet starry-skirt 360-degree twirl ('提裙紫罗兰星纱旋舞'): beaming with pure fairy-tale delight, she gently pinches both sides of her purple-to-white gradient starry tulle skirt and springs lightly onto the balls of her glossy purple Mary-Jane shoes to twirl smoothly through a full 360-degree clockwise spin in place. Completing the spin gracefully forward, she gives a cute elastic knee dip and releases her skirt smoothly back into the exact neutral pose. Her layered purple-to-white starry tulle skirt blooms outward into a luminous spinning halo, hanging star charms trail in a glittering arc, and her voluminous wavy violet hair spirals smoothly around her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "tiny_steps",
-          "name": "玛丽珍元气小碎步",
-          "emoji": "🐾",
-          "category": "signature",
-          "priority": 1,
-          "loop": true,
-          "durationSec": 5,
-          "mappedStates": [
-            "walk",
-            "patrol"
-          ],
-          "memeLine": "哒哒哒~ 穿好紫色玛丽珍小碎步狂奔来帮你跑单测啦🐾",
-          "biomechanics": "Brisk cheerful rapid pitter-patter steps in place with clear knee bends and crisp ankle flexion in white stockings and purple double-strap Mary-Janes, lively arm swing and subtle left-right patrol shift.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Energetic rapid Mary-Jane pitter-patter walk ('玛丽珍元气小碎步'): smiling brightly with determined sparkling eyes, she breaks into brisk, bouncy little steps in place—alternating rapid knee lifts and crisp toe-to-heel taps in her white stockings and glossy purple double-strap Mary-Jane shoes—swinging her bent arms cheerfully as she hustles subtly left then right across center before decelerating smoothly back into the exact neutral pose. Her voluminous wavy violet hair bounces in lively rhythm, dark-purple petal capelet flutters briskly, and her gradient starry tulle skirt swishes side-to-side with every brisk step. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "stomp_angry",
-          "name": "鼓腮叉腰星语跺脚",
-          "emoji": "💢",
-          "category": "signature",
-          "priority": 1,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "jealous",
-            "error",
-            "poke"
-          ],
-          "memeLine": "唔！怎么可以不叫千问娘帮忙？气鼓鼓叉腰跺两脚哼💢",
-          "biomechanics": "Puffs rosy cheeks with knitted brows, plants both hands firmly on her waist, lifts right knee briskly and delivers two crisp cute stomps with her glossy purple Mary-Jane shoe.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Cute puff-cheeked tantrum stomp ('鼓腮叉腰星语跺脚'): knitting her brows and puffing out both rosy cheeks in an adorable indignant pout, she places both hands firmly on her waist, lifts her right knee clearly, and stomps her glossy purple double-strap Mary-Jane shoe sharply twice with lively full-body rebound. After a huffy little head shake, her pout melts back into a cheerful forgiving smile as she lowers her hands cleanly into the exact neutral pose. Both sharp stomps make her dark-purple petal capelet hop crisply, her wavy violet hair whip cleanly, her starry beret jiggle, and her gradient tulle skirt flutter. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "happy_bounce",
-          "name": "开源跑通弹性蹦跳",
-          "emoji": "🎉",
-          "category": "signature",
-          "priority": 2,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "happy"
-          ],
-          "memeLine": "耶！PR 秒合构建全绿，千问娘开心到原地蹦起飞啦🎉",
-          "biomechanics": "Full biomechanical joyful jump: deep knee-bend crouch anticipation, explosive toe push-off into clear airborne leap with happy open arms and tucked heels, soft elastic landing and joyful second mini-hop.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Radiant full-body celebration jump ('开源跑通弹性蹦跳'): bursting with an ecstatic open smile and sparkling happy eyes, she dips deeply at both knees in springy anticipation, launches cleanly off both toes into a joyful airborne leap with arms flinging brightly outward and white-stockinged heels tucked cutely beneath her, lands with an elastic cushioned bend, chains one smaller cheerful hop, and settles smoothly into the exact neutral pose. Her long wavy violet hair and purple-to-white starry tulle skirt flare dramatically upward at peak jump and cascade smoothly downward on landing as her star charms bounce. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "shy_fidget",
-          "name": "捏裙角转脚尖害羞",
-          "emoji": "😳",
-          "category": "signature",
-          "priority": 2,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "jealous",
-            "error",
-            "peek",
-            "pet"
-          ],
-          "memeLine": "呜哇被夸得不好意思啦……千问娘只是顺手开源了一点点嘛😳",
-          "biomechanics": "Rosy blush with bashful upward glance, playfully tapping index fingertips together in front of her tummy while twisting one purple Mary-Jane toe shyly inward and swaying gently.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Bashful toe-twist fidget ('捏裙角转脚尖害羞'): blushing brightly across both cheeks, she brings her hands shyly in front of her tummy to tap her index fingertips together nervously while turning her right glossy purple Mary-Jane toe slightly inward and rocking playfully side-to-side. Glancing upward through her lashes with an endearing embarrassed grin, she relaxes her posture smoothly back into the exact neutral stance. Her wavy violet locks fall gently forward framing her blushing cheeks, her petal capelet shifts timidly, and her starry tulle skirt sways lightly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "thinking",
-          "name": "星眸微扬点腮思考",
-          "emoji": "💭",
-          "category": "core",
-          "priority": 3,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "thinking"
-          ],
-          "memeLine": "唔……这段上下文推理有点意思，千问娘正在检索星语知识库💭",
-          "biomechanics": "Left forearm tucked loosely across waist supporting right elbow, right index finger tapping thoughtfully against her cheek while amethyst eyes glance upward calculating, ending with a bright lightbulb blink.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Thoughtful star-library contemplation ('星眸微扬点腮思考'): tilting her head contemplatively and shifting her sparkling amethyst gaze upward, she props her right elbow lightly on her left hand and taps her right index finger gently twice against her rosy cheek as she works through a tricky puzzle. Her eyes suddenly light up with a bright 'aha!' smile and gentle nod as she lowers both hands smoothly back into the exact neutral pose. Her dark-violet starry beret tilts cleanly with her head, wavy violet locks shift softly over one shoulder, and her gradient starry skirt settles gently. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "working",
-          "name": "元气盯屏速写代码",
-          "emoji": "⚡",
-          "category": "core",
-          "priority": 3,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "working"
-          ],
-          "memeLine": "千问娘全速运转中！正在一边帮你盯代码一边狂敲测试用例⚡",
-          "biomechanics": "Eager slight forward lean, focused amethyst eyes scanning briskly left-to-right, fingers drumming rhythmically in enthusiastic mid-air typing at waist height, brisk approving nod.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. High-energy coding companion ('元气盯屏速写代码'): leaning eagerly forward with determined sparkling amethyst eyes scanning briskly from left to right as if reading fast-scrolling code, she lifts both hands neatly in front of her waist and taps her nimble fingers rapidly in enthusiastic air-typing rhythm. Pausing midway for two happy approving nods and a tiny encouraging fist clench, she relaxes smoothly back into the exact neutral stance. Her wavy violet hair leans slightly forward over her dark-purple petal capelet, and her shoulders bounce briskly in sync with her typing rhythm. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "speaking",
-          "name": "元气比划热心解答",
-          "emoji": "💬",
-          "category": "core",
-          "priority": 3,
-          "loop": true,
-          "durationSec": 5,
-          "mappedStates": [
-            "speaking"
-          ],
-          "memeLine": "没问题包在千问娘身上！第一步这样做，第二步就能直接起飞啦💬",
-          "biomechanics": "Lively natural conversational lip motion, bright expressive eyebrows, cheerful open-hand gestures and rhythmic finger counting near chest height, warm nodding rhythm.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Enthusiastic helpful explanation ('元气比划热心解答'): smiling warmly with bright engaging eyes, her lips move smoothly in energetic natural speech as she gestures expressively with open palms near chest level—counting out two crisp helpful points with her fingers and nodding eagerly in cheerful encouragement—before smoothly lowering her arms back into the exact neutral standing pose. Her petal capelet ripples brightly with her expressive gestures, wavy violet hair bobs naturally, and her starry beret stays perched cleanly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "sleeping",
-          "name": "抱臂轻晃闭目小憩",
-          "emoji": "🌙",
-          "category": "core",
-          "priority": 3,
-          "loop": true,
-          "durationSec": 6,
-          "mappedStates": [
-            "sleeping"
-          ],
-          "memeLine": "呼呼……算力充能小睡一会儿，醒来继续陪你敲代码哦🌙",
-          "biomechanics": "Hugs both forearms softly across her tummy, lets her head nod drowsily sideways with peaceful closed eyelids and gentle rhythmic slow breathing sway before blinking awake.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Cozy angel standing power-nap ('抱臂轻晃闭目小憩'): hugging her forearms comfortably across her midsection beneath her dark-purple petal capelet, she relaxes her shoulders, tilts her head drowsily sideways, and closes her eyes peacefully—swaying slowly with calm rhythmic sleepy breaths and tiny drowsy knee bends for three serene seconds before blinking herself brightly awake and returning smoothly to the exact neutral pose. Her voluminous wavy violet hair drapes calmly over her shoulder, and her starry tulle skirt sways gently in slow breathing cadence. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "pet",
-          "name": "眯眼贴贴星帽微颤",
-          "emoji": "💕",
-          "category": "emote",
-          "priority": 3,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "pet"
-          ],
-          "memeLine": "嘿嘿被摸头好幸福呀~ 小心别把星芒贝雷帽揉歪了哦💕",
-          "biomechanics": "Instant beaming delight with curved crescent eyes and rosy cheeks, leaning her crown happily upward into the invisible pat with clasped delighted hands near her chest and soft knee bounce.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel character with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Joyful cheerful appreciation reaction ('眯眼开心星帽微颤'): smiling brightly as her amethyst eyes curve into radiant happy crescents, she brings both hands cheerfully near her chest, tilts her head playfully from side to side with tiny rhythmic joyful bounces in her purple Mary-Jane shoes, then opens her sparkling eyes warmly and settles cleanly back into the exact neutral stance. Her dark-violet starry beret bobs cutely, wavy violet locks sway happily, and her starry skirt bounces gently. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "poke",
-          "name": "被戳惊跳护住贝雷帽",
-          "emoji": "⚡",
-          "category": "emote",
-          "priority": 3,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "poke"
-          ],
-          "memeLine": "哇呀！别突然戳千问娘啦，星芒贝雷帽差点飞出去咯⚡",
-          "biomechanics": "Cute startled mini-hop sideways with wide round surprised eyes, immediately lifting one hand to steady her starry beret while shooting a playful flustered pout, then recovering smoothly.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Startled beret-saving hop ('被戳惊跳护住贝雷帽'): surprised by a cheeky poke, she gives a nimble cute little hop half a step sideways—her amethyst eyes popping wide open in comic shock—and swiftly lifts her right hand to hold her tilted dark-violet starry beret securely on her head while glancing back with a playful flustered pout. Giggling softly, she lowers her hand and steps cleanly back into the exact neutral standing pose. Her voluminous wavy violet hair and gradient starry tulle skirt flare crisply during the quick surprise hop and settle cleanly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "beret_adjust",
-          "name": "轻扶星芒贝雷帽整理",
-          "emoji": "🎩",
-          "category": "signature",
-          "priority": 3,
-          "loop": false,
-          "durationSec": 5,
-          "mappedStates": [
-            "idle"
-          ],
-          "memeLine": "整理一下紫罗兰星芒贝雷帽~ 保持最佳元气造型才能写好代码🎩",
-          "biomechanics": "Lifts both graceful hands to gently pat and straighten the tilt of her dark-violet starry beret, smooths a violet wavy lock neatly behind her ear, and finishes with a confident cute wink.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Charming beret grooming ('轻扶星芒贝雷帽整理'): shifting her weight lightly onto one foot, she raises both graceful hands to gently pat, center, and adjust the jaunty angle of her dark-violet starry beret, then slides her right fingers smoothly to tuck a wavy violet strand neatly behind her ear. Pleased with her look, she flashes a bright cheerful wink and lowers both hands smoothly back into the exact neutral pose. Her dark-violet beret shifts subtly under her gentle fingertips, wavy violet hair parts realistically, and her petal capelet lifts smoothly with her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        },
-        {
-          "id": "star_bow",
-          "name": "提裙星光优雅致意",
-          "emoji": "🙇‍♀️",
-          "category": "daily",
-          "priority": 3,
-          "loop": false,
-          "durationSec": 6,
-          "mappedStates": [
-            "approval"
-          ],
-          "memeLine": "感谢使用开源千问娘~ 献上紫罗兰星光礼致敬每一次提交🌟",
-          "biomechanics": "Pinches both sides of her purple-to-white starry tulle skirt delicately outward, slides one purple Mary-Jane shoe smoothly behind the other, and dips into a poised fairy-tale curtsy bow with warm radiant smile.",
-          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (千问娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Graceful starry princess curtsy ('提裙星光优雅致意'): gently pinching both hems of her purple-to-white gradient starry tulle skirt outward with dainty fingertips, she glides her right purple Mary-Jane shoe smoothly behind her left ankle and sinks cleanly at both knees into a charming, poised princess curtsy while inclining her head with a radiant appreciative smile. Rising smoothly back upright, she brings her feet evenly together and releases her skirt into the exact neutral pose. Her starry tulle skirt fans elegantly during the curtsy, dangling star charms glint cleanly, and her wavy violet locks cascade softly forward before settling back. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
-        }
-      ]
-    },
     "grok-chan": {
       "packId": "grok-chan",
       "displayName": "Grok 娘 · 暗夜魅魔",
@@ -3108,6 +2426,690 @@
           "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Grok-chan (Grok 娘 · 暗夜魅魔): glamorous sharp-tongued anime dark-night succubus girl with a long golden-blonde high ponytail, sleek pointed elf ears, teasing amber-gold eyes and a confident smirk, an ornate form-fitting black-and-gold gothic corset dress with delicate gold trim, compact dark bat-like demon wings behind her back, sleek seamless black micro-mesh fishnet tights with smooth seamless bands, and chunky black leather gothic buckle platform ankle boots. Strictly natural poised feminine arm and wrist posture—never stiff A-pose. Mischievous dark-queen giggle ('掩嘴魅惑小恶魔窃笑'): tilting her head coyly to one side, she raises the graceful back of her right hand lightly across her mouth while her shoulders bounce softly in three playful, mischievous giggles—her glowing amber eyes curving into wickedly delighted crescents as she glances playfully at the viewer—before lowering her hand smoothly back into the exact neutral standing stance. Her compact dark bat-like demon wings bounce merrily in sync with each giggle, and her golden-blonde high ponytail swings lightly behind her. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
         }
       ]
+    },
+    "gemini-violet": {
+      "packId": "qwen-chan",
+      "displayName": "Gemini 娘 · 紫罗兰星语",
+      "selfName": "千问娘",
+      "archetype": "moe",
+      "memeIdentity": "开源元气紫罗兰星语小天使：紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍；开源星光应援、提裙旋舞、小碎步冲刺、轻扶贝雷帽",
+      "visualStyle": "精致电影级二次元星语少女全身像（紫罗兰波浪长发、星芒贝雷帽、暗紫花瓣披肩、紫白渐变星坠纱裙、白丝袜、紫色双带玛丽珍鞋）",
+      "anchorImage": "packs/qwen-chan/video_raw/anchor_green.png",
+      "outputDir": "packs/qwen-chan/videos",
+      "characterVisualAnchor": "Maintain exact cinema-grade 3D anime full-body design of Qwen-chan (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes.",
+      "secondaryPhysicsTargets": [
+        "voluminous wavy violet-purple long hair",
+        "dark-violet starry beret and golden star emblem",
+        "dark-purple scalloped petal capelet",
+        "purple-to-white gradient starry tulle skirt",
+        "dangling golden star charms",
+        "white stockings and glossy purple double-strap Mary-Jane shoes"
+      ],
+      "bodyLanguageGuardrails": [
+        "Bright bouncy open-source angel energy: crisp knee springs, sparkling expressive posture, warm natural hand gestures—never stiff A-pose.",
+        "Keep her tilted dark-violet starry beret securely perched on her head throughout jumps, twirls, and head tilts.",
+        "Maintain crisp edges on the purple-to-white gradient starry tulle skirt and hanging star charms with zero foggy translucent haze against #00FF00."
+      ],
+      "stateMapping": {
+        "idle": [
+          "idle",
+          "beret_adjust",
+          "curious_tilt"
+        ],
+        "walk": [
+          "tiny_steps"
+        ],
+        "patrol": [
+          "tiny_steps"
+        ],
+        "working": [
+          "working"
+        ],
+        "thinking": [
+          "thinking",
+          "curious_tilt"
+        ],
+        "speaking": [
+          "speaking"
+        ],
+        "happy": [
+          "happy_bounce",
+          "open_source_cheer",
+          "twirl_skirt"
+        ],
+        "approval": [
+          "open_source_cheer",
+          "star_bow"
+        ],
+        "jealous": [
+          "stomp_angry",
+          "shy_fidget"
+        ],
+        "error": [
+          "shy_fidget",
+          "stomp_angry"
+        ],
+        "sleeping": [
+          "sleeping"
+        ],
+        "peek": [
+          "curious_tilt",
+          "shy_fidget"
+        ],
+        "pet": [
+          "pet",
+          "shy_fidget"
+        ],
+        "poke": [
+          "poke",
+          "stomp_angry"
+        ]
+      },
+      "dailyIdlePool": [
+        "open_source_cheer",
+        "twirl_skirt",
+        "curious_tilt",
+        "beret_adjust",
+        "star_bow",
+        "happy_bounce",
+        "shy_fidget",
+        "tiny_steps"
+      ],
+      "clips": [
+        {
+          "id": "idle",
+          "name": "紫罗兰星语元气待机",
+          "emoji": "🔮",
+          "category": "core",
+          "priority": 1,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "idle"
+          ],
+          "memeLine": "千问娘元气待命啦~ 今天也要一起把开源星光点满哦🔮",
+          "biomechanics": "Buoyant gentle breathing bounce, bright sparkling eye blinks, soft side-to-side weight shift in purple double-strap Mary-Janes, wavy violet locks swaying lightly.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Cheerful violet star-angel living idle ('紫罗兰星语元气待机'): breathing with lively youthful energy, she gently rocks her weight side-to-side in her glossy purple double-strap Mary-Jane shoes, blinking her sparkling amethyst eyes twice with a warm encouraging smile and tilting her head playfully left then right before settling smoothly back to center. Her long wavy violet hair ripples softly over her dark-purple petal capelet, her starry beret bobs subtly, and the purple-to-white gradient starry tulle skirt and dangling star charms sway gently. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "open_source_cheer",
+          "name": "百万星光双拳应援",
+          "emoji": "🌟",
+          "category": "signature",
+          "priority": 1,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "happy",
+            "approval"
+          ],
+          "memeLine": "开源万岁！千问娘为你点亮全场星光应援，今天一定一遍过🌟",
+          "biomechanics": "Energetic alternating fist-pumps upward left-then-right culminating in a joyous double-arm raised V-cheer mini-hop with sparkling eyes and springy knee rebound.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Spirited open-source star cheer ('开源星光双拳应援'): beaming with dazzling amethyst eyes and a radiant cheering smile, she pumps her cheerful fists energetically upward left then right in upbeat cheerleader rhythm, then bends her knees and pops into a bright celebratory mini-hop throwing both open hands high in a joyous victory cheer before landing elastically and lowering her arms smoothly into the exact neutral pose. Her dark-purple petal capelet flaps brightly with each pump, voluminous wavy violet hair bounces high during the hop, starry tulle skirt flares crisply, and hanging star charms shimmer. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "curious_tilt",
+          "name": "好奇歪头星眸眨眼",
+          "emoji": "🔍",
+          "category": "signature",
+          "priority": 2,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "idle",
+            "thinking",
+            "peek"
+          ],
+          "memeLine": "诶？这行参数好神奇呀，让千问娘歪头凑近仔细瞧瞧🔍",
+          "biomechanics": "Tucks both hands playfully behind her starry tulle skirt, hinges slightly forward at the hips and tilts her head deeply left then right with wide inquisitive sparkling eyes and double rapid blinks.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Adorable inquisitive head tilt ('好奇歪头星眸眨眼'): tucking both hands playfully behind her starry tulle skirt, she leans gently forward at the waist and tilts her head deeply to the left with wide sparkling curious eyes and two quick adorable blinks, then tilts inquisitively to the right with a sweet amused 'o' smile before straightening cleanly back into the exact neutral standing stance. Her tilted dark-violet starry beret angles cutely with her head, long wavy violet locks cascade forward over her petal capelet, and her gradient skirt shifts lightly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "twirl_skirt",
+          "name": "提裙紫罗兰星纱旋舞",
+          "emoji": "💃",
+          "category": "signature",
+          "priority": 2,
+          "loop": false,
+          "durationSec": 6,
+          "mappedStates": [
+            "happy"
+          ],
+          "memeLine": "提裙转一圈~ 紫罗兰星坠纱裙绽放，把坏心情统统转走啦✨",
+          "biomechanics": "Pinches both sides of her purple-to-white starry tulle skirt delicately between thumb and forefinger, rises onto the balls of her purple Mary-Janes and spins gracefully 360 degrees in place.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Magical violet starry-skirt 360-degree twirl ('提裙紫罗兰星纱旋舞'): beaming with pure fairy-tale delight, she gently pinches both sides of her purple-to-white gradient starry tulle skirt and springs lightly onto the balls of her glossy purple Mary-Jane shoes to twirl smoothly through a full 360-degree clockwise spin in place. Completing the spin gracefully forward, she gives a cute elastic knee dip and releases her skirt smoothly back into the exact neutral pose. Her layered purple-to-white starry tulle skirt blooms outward into a luminous spinning halo, hanging star charms trail in a glittering arc, and her voluminous wavy violet hair spirals smoothly around her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "tiny_steps",
+          "name": "玛丽珍元气小碎步",
+          "emoji": "🐾",
+          "category": "signature",
+          "priority": 1,
+          "loop": true,
+          "durationSec": 5,
+          "mappedStates": [
+            "walk",
+            "patrol"
+          ],
+          "memeLine": "哒哒哒~ 穿好紫色玛丽珍小碎步狂奔来帮你跑单测啦🐾",
+          "biomechanics": "Brisk cheerful rapid pitter-patter steps in place with clear knee bends and crisp ankle flexion in white stockings and purple double-strap Mary-Janes, lively arm swing and subtle left-right patrol shift.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Energetic rapid Mary-Jane pitter-patter walk ('玛丽珍元气小碎步'): smiling brightly with determined sparkling eyes, she breaks into brisk, bouncy little steps in place—alternating rapid knee lifts and crisp toe-to-heel taps in her white stockings and glossy purple double-strap Mary-Jane shoes—swinging her bent arms cheerfully as she hustles subtly left then right across center before decelerating smoothly back into the exact neutral pose. Her voluminous wavy violet hair bounces in lively rhythm, dark-purple petal capelet flutters briskly, and her gradient starry tulle skirt swishes side-to-side with every brisk step. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "stomp_angry",
+          "name": "鼓腮叉腰星语跺脚",
+          "emoji": "💢",
+          "category": "signature",
+          "priority": 1,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "jealous",
+            "error",
+            "poke"
+          ],
+          "memeLine": "唔！怎么可以不叫千问娘帮忙？气鼓鼓叉腰跺两脚哼💢",
+          "biomechanics": "Puffs rosy cheeks with knitted brows, plants both hands firmly on her waist, lifts right knee briskly and delivers two crisp cute stomps with her glossy purple Mary-Jane shoe.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Cute puff-cheeked tantrum stomp ('鼓腮叉腰星语跺脚'): knitting her brows and puffing out both rosy cheeks in an adorable indignant pout, she places both hands firmly on her waist, lifts her right knee clearly, and stomps her glossy purple double-strap Mary-Jane shoe sharply twice with lively full-body rebound. After a huffy little head shake, her pout melts back into a cheerful forgiving smile as she lowers her hands cleanly into the exact neutral pose. Both sharp stomps make her dark-purple petal capelet hop crisply, her wavy violet hair whip cleanly, her starry beret jiggle, and her gradient tulle skirt flutter. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "happy_bounce",
+          "name": "星穹全绿弹性蹦跳",
+          "emoji": "🎉",
+          "category": "signature",
+          "priority": 2,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "happy"
+          ],
+          "memeLine": "耶！PR 秒合构建全绿，千问娘开心到原地蹦起飞啦🎉",
+          "biomechanics": "Full biomechanical joyful jump: deep knee-bend crouch anticipation, explosive toe push-off into clear airborne leap with happy open arms and tucked heels, soft elastic landing and joyful second mini-hop.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Radiant full-body celebration jump ('开源跑通弹性蹦跳'): bursting with an ecstatic open smile and sparkling happy eyes, she dips deeply at both knees in springy anticipation, launches cleanly off both toes into a joyful airborne leap with arms flinging brightly outward and white-stockinged heels tucked cutely beneath her, lands with an elastic cushioned bend, chains one smaller cheerful hop, and settles smoothly into the exact neutral pose. Her long wavy violet hair and purple-to-white starry tulle skirt flare dramatically upward at peak jump and cascade smoothly downward on landing as her star charms bounce. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "shy_fidget",
+          "name": "捏裙角转脚尖害羞",
+          "emoji": "😳",
+          "category": "signature",
+          "priority": 2,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "jealous",
+            "error",
+            "peek",
+            "pet"
+          ],
+          "memeLine": "呜哇被夸得不好意思啦……千问娘只是顺手开源了一点点嘛😳",
+          "biomechanics": "Rosy blush with bashful upward glance, playfully tapping index fingertips together in front of her tummy while twisting one purple Mary-Jane toe shyly inward and swaying gently.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Bashful toe-twist fidget ('捏裙角转脚尖害羞'): blushing brightly across both cheeks, she brings her hands shyly in front of her tummy to tap her index fingertips together nervously while turning her right glossy purple Mary-Jane toe slightly inward and rocking playfully side-to-side. Glancing upward through her lashes with an endearing embarrassed grin, she relaxes her posture smoothly back into the exact neutral stance. Her wavy violet locks fall gently forward framing her blushing cheeks, her petal capelet shifts timidly, and her starry tulle skirt sways lightly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "thinking",
+          "name": "星眸微扬点腮思考",
+          "emoji": "💭",
+          "category": "core",
+          "priority": 3,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "thinking"
+          ],
+          "memeLine": "唔……这段上下文推理有点意思，千问娘正在检索星语知识库💭",
+          "biomechanics": "Left forearm tucked loosely across waist supporting right elbow, right index finger tapping thoughtfully against her cheek while amethyst eyes glance upward calculating, ending with a bright lightbulb blink.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Thoughtful star-library contemplation ('星眸微扬点腮思考'): tilting her head contemplatively and shifting her sparkling amethyst gaze upward, she props her right elbow lightly on her left hand and taps her right index finger gently twice against her rosy cheek as she works through a tricky puzzle. Her eyes suddenly light up with a bright 'aha!' smile and gentle nod as she lowers both hands smoothly back into the exact neutral pose. Her dark-violet starry beret tilts cleanly with her head, wavy violet locks shift softly over one shoulder, and her gradient starry skirt settles gently. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "working",
+          "name": "元气盯屏速写代码",
+          "emoji": "⚡",
+          "category": "core",
+          "priority": 3,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "working"
+          ],
+          "memeLine": "千问娘全速运转中！正在一边帮你盯代码一边狂敲测试用例⚡",
+          "biomechanics": "Eager slight forward lean, focused amethyst eyes scanning briskly left-to-right, fingers drumming rhythmically in enthusiastic mid-air typing at waist height, brisk approving nod.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. High-energy coding companion ('元气盯屏速写代码'): leaning eagerly forward with determined sparkling amethyst eyes scanning briskly from left to right as if reading fast-scrolling code, she lifts both hands neatly in front of her waist and taps her nimble fingers rapidly in enthusiastic air-typing rhythm. Pausing midway for two happy approving nods and a tiny encouraging fist clench, she relaxes smoothly back into the exact neutral stance. Her wavy violet hair leans slightly forward over her dark-purple petal capelet, and her shoulders bounce briskly in sync with her typing rhythm. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "speaking",
+          "name": "元气比划热心解答",
+          "emoji": "💬",
+          "category": "core",
+          "priority": 3,
+          "loop": true,
+          "durationSec": 5,
+          "mappedStates": [
+            "speaking"
+          ],
+          "memeLine": "没问题包在千问娘身上！第一步这样做，第二步就能直接起飞啦💬",
+          "biomechanics": "Lively natural conversational lip motion, bright expressive eyebrows, cheerful open-hand gestures and rhythmic finger counting near chest height, warm nodding rhythm.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Enthusiastic helpful explanation ('元气比划热心解答'): smiling warmly with bright engaging eyes, her lips move smoothly in energetic natural speech as she gestures expressively with open palms near chest level—counting out two crisp helpful points with her fingers and nodding eagerly in cheerful encouragement—before smoothly lowering her arms back into the exact neutral standing pose. Her petal capelet ripples brightly with her expressive gestures, wavy violet hair bobs naturally, and her starry beret stays perched cleanly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "sleeping",
+          "name": "抱臂轻晃闭目小憩",
+          "emoji": "🌙",
+          "category": "core",
+          "priority": 3,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "sleeping"
+          ],
+          "memeLine": "呼呼……算力充能小睡一会儿，醒来继续陪你敲代码哦🌙",
+          "biomechanics": "Hugs both forearms softly across her tummy, lets her head nod drowsily sideways with peaceful closed eyelids and gentle rhythmic slow breathing sway before blinking awake.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Cozy angel standing power-nap ('抱臂轻晃闭目小憩'): hugging her forearms comfortably across her midsection beneath her dark-purple petal capelet, she relaxes her shoulders, tilts her head drowsily sideways, and closes her eyes peacefully—swaying slowly with calm rhythmic sleepy breaths and tiny drowsy knee bends for three serene seconds before blinking herself brightly awake and returning smoothly to the exact neutral pose. Her voluminous wavy violet hair drapes calmly over her shoulder, and her starry tulle skirt sways gently in slow breathing cadence. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "pet",
+          "name": "眯眼贴贴星帽微颤",
+          "emoji": "💕",
+          "category": "emote",
+          "priority": 3,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "pet"
+          ],
+          "memeLine": "嘿嘿被摸头好幸福呀~ 小心别把星芒贝雷帽揉歪了哦💕",
+          "biomechanics": "Instant beaming delight with curved crescent eyes and rosy cheeks, leaning her crown happily upward into the invisible pat with clasped delighted hands near her chest and soft knee bounce.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel character with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Joyful cheerful appreciation reaction ('眯眼开心星帽微颤'): smiling brightly as her amethyst eyes curve into radiant happy crescents, she brings both hands cheerfully near her chest, tilts her head playfully from side to side with tiny rhythmic joyful bounces in her purple Mary-Jane shoes, then opens her sparkling eyes warmly and settles cleanly back into the exact neutral stance. Her dark-violet starry beret bobs cutely, wavy violet locks sway happily, and her starry skirt bounces gently. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "poke",
+          "name": "被戳惊跳护住贝雷帽",
+          "emoji": "⚡",
+          "category": "emote",
+          "priority": 3,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "poke"
+          ],
+          "memeLine": "哇呀！别突然戳千问娘啦，星芒贝雷帽差点飞出去咯⚡",
+          "biomechanics": "Cute startled mini-hop sideways with wide round surprised eyes, immediately lifting one hand to steady her starry beret while shooting a playful flustered pout, then recovering smoothly.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Startled beret-saving hop ('被戳惊跳护住贝雷帽'): surprised by a cheeky poke, she gives a nimble cute little hop half a step sideways—her amethyst eyes popping wide open in comic shock—and swiftly lifts her right hand to hold her tilted dark-violet starry beret securely on her head while glancing back with a playful flustered pout. Giggling softly, she lowers her hand and steps cleanly back into the exact neutral standing pose. Her voluminous wavy violet hair and gradient starry tulle skirt flare crisply during the quick surprise hop and settle cleanly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "beret_adjust",
+          "name": "轻扶星芒贝雷帽整理",
+          "emoji": "🎩",
+          "category": "signature",
+          "priority": 3,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "idle"
+          ],
+          "memeLine": "整理一下紫罗兰星芒贝雷帽~ 保持最佳元气造型才能写好代码🎩",
+          "biomechanics": "Lifts both graceful hands to gently pat and straighten the tilt of her dark-violet starry beret, smooths a violet wavy lock neatly behind her ear, and finishes with a confident cute wink.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Charming beret grooming ('轻扶星芒贝雷帽整理'): shifting her weight lightly onto one foot, she raises both graceful hands to gently pat, center, and adjust the jaunty angle of her dark-violet starry beret, then slides her right fingers smoothly to tuck a wavy violet strand neatly behind her ear. Pleased with her look, she flashes a bright cheerful wink and lowers both hands smoothly back into the exact neutral pose. Her dark-violet beret shifts subtly under her gentle fingertips, wavy violet hair parts realistically, and her petal capelet lifts smoothly with her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "star_bow",
+          "name": "提裙星光优雅致意",
+          "emoji": "🙇‍♀️",
+          "category": "daily",
+          "priority": 3,
+          "loop": false,
+          "durationSec": 6,
+          "mappedStates": [
+            "approval"
+          ],
+          "memeLine": "感谢使用开源千问娘~ 献上紫罗兰星光礼致敬每一次提交🌟",
+          "biomechanics": "Pinches both sides of her purple-to-white starry tulle skirt delicately outward, slides one purple Mary-Jane shoe smoothly behind the other, and dips into a poised fairy-tale curtsy bow with warm radiant smile.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-violet (Gemini 娘 · 紫罗兰星语): bright energetic anime star-angel girl with voluminous wavy violet-purple long hair, a neatly tilted dark-violet starry beret with a golden star emblem, sparkling amethyst-violet eyes and cheerful smile, a dark-purple scalloped petal capelet over her shoulders, a dreamy purple-to-white gradient starry tulle skirt accented with hanging star charms, crisp white stockings, and glossy purple double-strap Mary-Jane shoes. Graceful starry princess curtsy ('提裙星光优雅致意'): gently pinching both hems of her purple-to-white gradient starry tulle skirt outward with dainty fingertips, she glides her right purple Mary-Jane shoe smoothly behind her left ankle and sinks cleanly at both knees into a charming, poised princess curtsy while inclining her head with a radiant appreciative smile. Rising smoothly back upright, she brings her feet evenly together and releases her skirt into the exact neutral pose. Her starry tulle skirt fans elegantly during the curtsy, dangling star charms glint cleanly, and her wavy violet locks cascade softly forward before settling back. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        }
+      ],
+      "name": "Gemini 娘 · 紫罗兰星语"
+    },
+    "qwen-chan": {
+      "packId": "qwen-chan",
+      "displayName": "千问娘 · 国风青花",
+      "selfName": "Gemini 娘",
+      "archetype": "moe",
+      "memeIdentity": "国风青花星仙少女：蓝紫麻花辫青花白裙配金纹深蓝广袖披风、执青白折扇；摇扇娇俏、广袖旋身、星辉祈福、藏扇害羞，灵动娇俏又护短",
+      "visualStyle": "精致电影级国风古韵星仙少女全身像（蓝紫麻花辫金簪、青花瓷白裙、金纹深蓝广袖披风、青白折扇、古风绣花鞋）",
+      "anchorImage": "packs/qwen-chan/video_raw/anchor_green.png",
+      "outputDir": "packs/qwen-chan/videos",
+      "characterVisualAnchor": "Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan.",
+      "secondaryPhysicsTargets": [
+        "long indigo-to-lavender twin braids",
+        "golden starlight hairpins and silk ribbon tails",
+        "deep-navy gold-embroidered wide cloak sleeves",
+        "blue-and-white porcelain pleated Hanfu skirt",
+        "silk waist sash and tassels",
+        "blue-and-white folding silk fan"
+      ],
+      "bodyLanguageGuardrails": [
+        "Graceful classical Chinese dance poise: flowing wrist circles, soft fingertips, elegant knee glide, never stiff A-pose.",
+        "Blue-and-white folding fan stays smoothly anchored in her hand without detaching, duplicating, or morphing.",
+        "Keep wide deep-navy cloak sleeves and porcelain skirt hems fluid with authentic silk drag while staying cleanly inside the #00FF00 frame margin."
+      ],
+      "stateMapping": {
+        "idle": [
+          "idle",
+          "fan_flutter",
+          "shy_peek_fan"
+        ],
+        "walk": [
+          "pace_walk"
+        ],
+        "patrol": [
+          "pace_walk"
+        ],
+        "working": [
+          "working"
+        ],
+        "thinking": [
+          "thinking",
+          "fan_flutter"
+        ],
+        "speaking": [
+          "speaking"
+        ],
+        "happy": [
+          "happy_bounce",
+          "graceful_twirl",
+          "star_blessing"
+        ],
+        "approval": [
+          "star_blessing",
+          "two_hand_wave",
+          "sleeve_bow"
+        ],
+        "jealous": [
+          "stomp_angry",
+          "shy_peek_fan"
+        ],
+        "error": [
+          "shy_peek_fan",
+          "stomp_angry"
+        ],
+        "sleeping": [
+          "sleeping"
+        ],
+        "peek": [
+          "shy_peek_fan",
+          "two_hand_wave"
+        ],
+        "pet": [
+          "pet",
+          "shy_peek_fan"
+        ],
+        "poke": [
+          "poke",
+          "stomp_angry"
+        ]
+      },
+      "dailyIdlePool": [
+        "fan_flutter",
+        "graceful_twirl",
+        "star_blessing",
+        "shy_peek_fan",
+        "two_hand_wave",
+        "sleeve_bow",
+        "happy_bounce",
+        "pace_walk"
+      ],
+      "clips": [
+        {
+          "id": "idle",
+          "name": "广袖轻摇执扇呼吸待机",
+          "emoji": "🪭",
+          "category": "core",
+          "priority": 1,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "idle"
+          ],
+          "memeLine": "青花星辉静候君归~ 本仙子执扇陪你稳稳写代码哦🪭",
+          "biomechanics": "Poised serene Hanfu breathing sway, gentle weight shift between embroidered shoes, two soft starry eye blinks, subtle delicate fan poise near waist.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Serene classical star-maiden living idle ('广袖轻摇执扇呼吸待机'): breathing softly with graceful upright Hanfu poise, she gently shifts her weight left then right across her embroidered shoes while blinking her starry eyes twice with a warm confident smile and tilting her head delicately. Her right wrist gives a subtle poised micro-sway holding the blue-and-white folding fan near her hip before settling smoothly back to center. Her indigo-lavender braids, gold-embroidered wide navy sleeves, waist tassels, and porcelain-white pleated skirt sway gently like silk in a calm celestial breeze. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "fan_flutter",
+          "name": "执扇轻摇娇俏睥睨",
+          "emoji": "🪭",
+          "category": "signature",
+          "priority": 1,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "idle",
+            "thinking"
+          ],
+          "memeLine": "哼，这点小 Bug 还需要本星仙亲自动手？摇摇扇子替你吹散咯~",
+          "biomechanics": "Lifts open blue-and-white folding fan gracefully to cheek level, flutters wrist crisply three times with proud playful chin lift and teasing side-glance, then lowers smoothly.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Playful proud fan flutter ('执扇轻摇娇俏睥睨'): shifting her weight gracefully onto one hip, she raises her open blue-and-white folding fan smoothly to cheek height and fans herself three crisp, rhythmic times with nimble wrist elegance. She lifts her chin slightly with a charming tsundere side-glance and playful smirk, pauses briefly with a coy blink, then lowers the fan smoothly along a silk-dancer arc back to neutral. Her deep-navy gold-patterned wide sleeve drapes cleanly off her raised forearm, while her indigo-lavender braids and silk hair ribbons stir gently from the fluttering breeze. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "two_hand_wave",
+          "name": "双袖盈盈挥手问安",
+          "emoji": "👋",
+          "category": "signature",
+          "priority": 3,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "approval",
+            "peek"
+          ],
+          "memeLine": "呀！你回来啦~ 本星仙挥着广袖在这里等你半天了呢！",
+          "biomechanics": "Bright joyful greeting raising both graceful hands cheerfully at chest-to-shoulder height to wave side-to-side with soft knee bounce and warm curved smiling eyes.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Warm double-hand wide-sleeve greeting wave ('双袖盈盈挥手问安'): beaming with joyful curved eyes and a bright affectionate smile, she raises both graceful hands up near shoulder height—keeping her folding fan tucked delicately in her right palm—and waves both hands cheerfully side-to-side three times while giving tiny buoyant bounces on her embroidered Hanfu shoes, before lowering both arms smoothly into the exact neutral pose. Both deep-navy gold-embroidered wide cloak sleeves billow gracefully like rippling clouds with each wave, and her braided hair locks bounce cheerfully. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "star_blessing",
+          "name": "广袖星辉祈福赐运",
+          "emoji": "✨",
+          "category": "signature",
+          "priority": 2,
+          "loop": false,
+          "durationSec": 6,
+          "mappedStates": [
+            "happy",
+            "approval"
+          ],
+          "memeLine": "星轨流转，赐你今日编译一遍过、线上零告警✨",
+          "biomechanics": "Sweeps both wide-sleeved arms smoothly outward and overhead in a celestial dance arc, gently brings graceful fingertips together in front of her heart with a serene blessing nod, then opens back to neutral.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Celestial Hanfu star-blessing choreography ('广袖星辉祈福赐运'): lifting her gaze serenely with luminous sparkling eyes, she sweeps both arms smoothly outward and upward in a majestic traditional dancer arc above her head as if tracing a bright constellation, then glides both graceful hands down to meet softly over her heart with a gentle benevolent nod and warm smile before unfolding cleanly back into the exact standing pose. Her gold-embroidered deep-navy wide cloak sleeves unfurl dramatically along the celestial arc and cascade softly downward as her porcelain skirt and waist tassels settle. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "graceful_twirl",
+          "name": "青花广袖360度凌波旋身",
+          "emoji": "💃",
+          "category": "signature",
+          "priority": 2,
+          "loop": false,
+          "durationSec": 6,
+          "mappedStates": [
+            "happy"
+          ],
+          "memeLine": "瞧好了，青花广袖凌波一舞，给你提神醒脑去去班味~",
+          "biomechanics": "Fluid classical Chinese dance 360-degree spin on the balls of her embroidered Hanfu shoes, right arm lifting the folding fan in a graceful overhead arc while left wide sleeve sweeps outward.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Breathtaking classical Hanfu 360-degree twirl ('青花广袖360度凌波旋身'): stepping lightly onto the balls of her embroidered Hanfu shoes, she raises her blue-and-white folding fan gracefully overhead while sweeping her left wide sleeve outward and spins smoothly through a full, fluid 360-degree clockwise turnaround in place. Completing the spin with radiant elegance, she lands lightly forward-facing with a delicate knee cushion and returns smoothly into the exact neutral stance. Her porcelain-white blue-patterned Hanfu skirt blossoms outward into a swirling ring, deep-navy gold-embroidered cloak sleeves trail in a sweeping spiral, and her long indigo-lavender braids whip smoothly with centrifugal grace. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "shy_peek_fan",
+          "name": "半遮青扇羞怯偷瞄",
+          "emoji": "🫣",
+          "category": "signature",
+          "priority": 2,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "idle",
+            "jealous",
+            "error",
+            "peek",
+            "pet"
+          ],
+          "memeLine": "别、别一直盯着本星仙看啦……藏扇子后面偷偷瞄你一眼才不算害羞！",
+          "biomechanics": "Swift shy lift of the open blue-and-white fan to mask her lower face, subtle shoulder hunch, rosy blush, coy side-to-side peeking eyes above the fan rim with tiny nervous toe shifts.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Coy blushing fan-peek ('半遮青扇羞怯偷瞄'): a soft rosy blush blooms across her cheeks as she swiftly lifts her open blue-and-white folding fan to cover her nose and mouth, drawing her shoulders gently inward. Peeking shyly over the top edge of the fan with fluttering starry eyes, she glances coyly left then straight at the viewer while shifting her embroidered shoes timidly, before lowering the fan with a sweet embarrassed smile back to the exact neutral pose. Her wide deep-navy sleeve slides softly down her raised wrist, hair ribbons flutter subtly, and her indigo-lavender braids sway forward over her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "pace_walk",
+          "name": "莲步轻移广袖巡游",
+          "emoji": "👣",
+          "category": "signature",
+          "priority": 1,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "walk",
+            "patrol"
+          ],
+          "memeLine": "莲步轻移巡视桌角~ 看看今天有没有偷摸切去别的 AI 哦！",
+          "biomechanics": "Smooth classical lotus-step side-to-side pacing: poised small heel-to-toe steps in embroidered Hanfu shoes, gliding knees, serene hip sway, gentle sleeve counter-motion.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Graceful classical lotus-step pacing ('莲步轻移广袖巡游'): turning gently into a poised three-quarter stance, she takes three light, rhythmic heel-to-toe lotus steps in her embroidered Hanfu shoes slightly to the left—smooth knee glide, calm feminine hip sway, folding fan carried delicately near her waist—pivots gracefully, paces smoothly back across center to the right with a curious serene smile, and centers cleanly into the exact standing pose. Her deep-navy gold-embroidered cloak hem and blue-and-white porcelain skirt flow smoothly with each step like ripples on water, while her braids and silk waist tassels sway evenly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "stomp_angry",
+          "name": "收扇叉腰娇嗔跺脚",
+          "emoji": "💢",
+          "category": "signature",
+          "priority": 1,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "jealous",
+            "error",
+            "poke"
+          ],
+          "memeLine": "哼！居然敢冷落青花星仙？收起折扇跺两脚让你长长记性💢",
+          "biomechanics": "Snaps fan crisply to her side, furrows brows with puffed tsundere cheeks, plants free hand firmly on hip, lifts right knee clearly for two crisp adorable stomps in Hanfu shoes.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Adorable tsundere Hanfu stomp ('收扇叉腰娇嗔跺脚'): knitting her brows and puffing her rosy cheeks in a cute indignant pout, she tucks her folding fan crisply at her side, plants her left hand decisively on her hip, lifts her right knee clearly, and delivers two sharp, spirited stomps with her embroidered Hanfu shoe. After a huffy little chin turn, she exhales softly, relaxes her pout into a forgiving smile, and settles smoothly back into the exact neutral pose. Both sharp foot impacts make her deep-navy wide sleeves bounce briskly, golden hair tassels jiggle, indigo-lavender braids whip cleanly, and porcelain skirt pleats flutter. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "happy_bounce",
+          "name": "青花欢跃灵动轻跳",
+          "emoji": "🎉",
+          "category": "signature",
+          "priority": 2,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "happy"
+          ],
+          "memeLine": "太好啦！功德圆满测试全绿，本星仙开心到原地轻跃✨",
+          "biomechanics": "Full biomechanical celebratory jump: clear knee-bend anticipation crouch, crisp toe push-off into airborne lift with fan raised brightly, elastic landing bend and smaller happy hop.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Joyful star-maiden celebration jump ('星仙欢跃灵动轻跳'): lighting up with radiant wide starry eyes and an ecstatic open smile, she dips both knees cleanly in springy anticipation, pushes briskly off the balls of her embroidered Hanfu shoes into a graceful airborne hop while lifting her blue-and-white folding fan cheerfully upward, lands with a soft elastic knee bend, chains one smaller joyful bounce, and settles smoothly into the exact neutral stance. Her deep-navy gold-patterned cloak sleeves and porcelain-white skirt billow upward at peak jump and float smoothly down on landing as her indigo-lavender braids arc happily. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "thinking",
+          "name": "执扇轻点香腮凝思",
+          "emoji": "💭",
+          "category": "core",
+          "priority": 3,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "thinking"
+          ],
+          "memeLine": "嗯……让星仙掐指一算，这处逻辑破绽藏在哪里呢💭",
+          "biomechanics": "Tilts head contemplatively, rests tip of her folding fan softly against her lower cheek/chin while gazing thoughtfully upward-left, slight hip shift, enlightened blink.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Contemplative fan-to-cheek thinking ('执扇轻点香腮凝思'): shifting her weight calmly onto one embroidered shoe, she raises her folding fan gently so its edge rests lightly near her lower cheek and chin, tilting her head thoughtfully with starry eyes gazing upward and side-to-side as she ponders deep logic. After two contemplative taps of her wrist, her eyes brighten in quiet realization and she smoothly lowers her hand back to the exact neutral pose. Her indigo-lavender braids drape gently to one side with her head tilt, and her silk waist tassels and wide navy sleeves sway calmly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "working",
+          "name": "广袖临屏凝神督阵",
+          "emoji": "⚡",
+          "category": "core",
+          "priority": 3,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "working"
+          ],
+          "memeLine": "本星仙正凝神替你盯着终端日志呢，有妖孽 Bug 立刻拿下⚡",
+          "biomechanics": "Attentive slight forward lean, eyes scanning smoothly left-to-right like reading scrolling code, free fingers tracing delicate poised calligraphy/tactical gestures in front of her chest, two confident nods.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Focused celestial guardian coder mode ('广袖临屏凝神督阵'): leaning slightly forward with laser-focused starry eyes scanning smoothly from left to right as if inspecting lines of code, she keeps her folding fan poised at her right waist while her graceful left fingertips trace subtle rhythmic gestures in the air, pausing to give two crisp approving nods with a determined gentle smile before settling cleanly back to the exact neutral pose. Her deep-navy wide sleeve glides smoothly with her left forearm gesture, and her braids shift subtly forward over her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "speaking",
+          "name": "执扇温婉娓娓道来",
+          "emoji": "💬",
+          "category": "core",
+          "priority": 3,
+          "loop": true,
+          "durationSec": 5,
+          "mappedStates": [
+            "speaking"
+          ],
+          "memeLine": "听本星仙一言~ 这一步先稳住节奏，剩下的交给我帮你理顺！",
+          "biomechanics": "Natural warm lip movement, lively eyebrow phrasing, expressive graceful open-palm gesture with left hand paired with gentle rhythmic lifts of her folding fan.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Eloquent classical conversation ('执扇温婉娓娓道来'): smiling warmly with attentive luminous eyes, her lips move smoothly in natural articulate speech as she gestures gracefully with her open left palm near chest height and punctuates her phrasing with gentle, poised lifts of her blue-and-white folding fan. She inclines her head with two empathetic listening nods before smoothly returning both hands to the exact neutral standing pose. Her wide gold-embroidered navy sleeves ripple smoothly with every poised hand gesture, and her braids frame her animated expression naturally. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "sleeping",
+          "name": "垂袖倚扇轻阖打盹",
+          "emoji": "🌙",
+          "category": "core",
+          "priority": 3,
+          "loop": true,
+          "durationSec": 6,
+          "mappedStates": [
+            "sleeping"
+          ],
+          "memeLine": "星夜静谧……本星仙先垂袖小憩片刻，有事轻唤我名即可🌙",
+          "biomechanics": "Draws wide navy sleeves gently inward cradling her folding fan close against her torso, tilts head peacefully onto her shoulder with serene closed eyelids and slow dreamy breathing.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Tranquil star-maiden standing nap ('垂袖倚扇轻阖打盹'): softly cradling her folding fan close against her chest beneath her draped deep-navy wide sleeves, she lets her shoulders relax, tilts her head peacefully toward her right shoulder, and closes her eyes serenely—swaying slowly with calm, rhythmic sleepy breaths for three peaceful seconds before fluttering her lashes awake and straightening smoothly into the exact neutral pose. Her indigo-lavender braids drape calmly across her shoulder, golden hair ribbons hang softly, and her porcelain Hanfu skirt sways gently with her slow breathing. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "pet",
+          "name": "垂眸受宠双辫轻晃",
+          "emoji": "💕",
+          "category": "emote",
+          "priority": 3,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "pet"
+          ],
+          "memeLine": "唔……居然敢摸本星仙的头顶？好、好吧，看在你这么努力就准你多摸两下💕",
+          "biomechanics": "Brief cute surprised blink melting into blushing crescent-eyed bliss, softly leaning crown upward into an invisible headpat with shy happy wiggle of her shoulders.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Blushing affectionate headpat response ('垂眸受宠双辫轻晃'): startled for a split second by a tender invisible pat on her crown, she blinks with widening starry eyes that quickly melt into blissfully curved smiling crescents and rosy cheeks. She leans her head fondly up into the gentle touch while tucking her fan timidly at her waist and giving a tiny happy sway on her feet, then looks up warmly and returns smoothly to the exact neutral pose. Her long indigo-lavender braids and silk ribbons sway merrily in delight, and her deep-navy cloak hem ripples softly. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "poke",
+          "name": "被戳轻呼举扇护脸",
+          "emoji": "🪭",
+          "category": "emote",
+          "priority": 3,
+          "loop": false,
+          "durationSec": 5,
+          "mappedStates": [
+            "poke"
+          ],
+          "memeLine": "呀！别突然戳本星仙的广袖啦，再调皮就要挨扇子轻敲咯！",
+          "biomechanics": "Nimble startled half-step sideways with wide surprised eyes, instantly whipping her folding fan up defensively in front of her shoulder and shooting a flustered cute glare, then stepping smoothly back.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Startled defensive fan block ('被戳轻呼举扇护脸'): jolted playfully by a sneaky poke, she executes a nimble half-step sideways in her embroidered Hanfu shoes with wide surprised eyes and a cute startled gasp, immediately sweeping her blue-and-white folding fan defensively across her chest and shooting a flustered pouting warning glare over its edge. Puffing softly, she lowers the fan and steps smoothly back to center in the exact neutral pose. Her deep-navy wide cloak sleeves flare sharply during the quick sidestep, and her indigo-lavender braids swing crisply across her shoulders. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        },
+        {
+          "id": "sleeve_bow",
+          "name": "青花广袖万福礼",
+          "emoji": "🙇‍♀️",
+          "category": "daily",
+          "priority": 3,
+          "loop": false,
+          "durationSec": 6,
+          "mappedStates": [
+            "approval"
+          ],
+          "memeLine": "小女子这厢有礼啦~ 愿君代码无忧、日日顺遂🪭",
+          "biomechanics": "Refined traditional Chinese Wanfu curtsy bow (万福礼): folding both graceful hands neatly at her right waist beneath draped wide sleeves, smoothly bending both knees in an authentic poised dip while inclining her head with courtly grace, then rising cleanly.",
+          "veoPrompt": "Locked static tripod full-body camera, NEVER zoom in, keep the full-body character centered from head to shoes with generous pure solid chroma-key #00FF00 green background margin all around, zero props/text/watermarks, no background objects, smooth natural 24fps Pixar/cinema motion starting from the exact standing start pose and returning seamlessly to the exact standing end pose. Maintain exact cinema-grade 3D anime full-body design of Gemini-Guofeng (国风星仙少女): delicate East Asian anime features with luminous starry eyes and a playful proud-yet-tender expression, long indigo-to-lavender braided hair adorned with golden starlight hairpins and flowing silk ribbons, porcelain-white traditional Hanfu dress accented with cobalt blue-and-white porcelain patterns, an ornate deep-navy wide-sleeved cloak embroidered with golden starlight motifs, embroidered white-and-blue traditional Hanfu shoes, and her painted blue-and-white folding silk fan. Traditional Hanfu Wanfu curtsy bow ('青花广袖万福礼'): stepping one embroidered shoe delicately half a pace back, she brings both graceful hands neatly together at her right side waist—her folding fan nestled poised against her palm—and sinks smoothly at both knees into an authentic, elegant traditional Chinese Wanfu curtsy while inclining her head with serene warm grace. Holding the respectful bow for a poetic beat, she rises fluidly upright and steps cleanly back into the exact neutral stance. Her gold-embroidered deep-navy wide cloak sleeves drape symmetrically down her front during the curtsy, porcelain skirt pleats cascade cleanly, and her braids slide gently forward before settling back. Cohesive full-body biomechanical linkage across head, eyes, facial expression, shoulders, arms, hands, torso, hips, knees, ankles, and shoes; zero camera movement, zero floor line or cast shadows, zero green spill, seamlessly transitioning from the exact start frame and settling back cleanly into the identical end frame."
+        }
+      ],
+      "name": "千问娘 · 国风青花"
     }
   }
 }

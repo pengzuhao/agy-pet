@@ -82,7 +82,7 @@ _PACK_HOTWORD_BOOST: dict[str, tuple[str, ...]] = {
     "grok-chan": ("Grok", "Grok 娘"),
     "claude-ojou": ("Claude", "Claude 大小姐"),
     "gemini-chan": ("Gemini", "Gemini 娘"),
-    "gemini-guofeng": ("Gemini", "Gemini 娘"),
+    "gemini-violet": ("Gemini", "Gemini 娘"),
     "gpt-dragon": ("GPT", "GPT 大小姐", "G姐"),
     "qwen-chan": ("千问娘", "Qwen", "Qwen3"),
     "doujie-heisi": ("美女豆姐", "豆姐"),
@@ -112,7 +112,7 @@ _STT_CORRECTIONS: tuple[tuple[str, str], ...] = (
     ("克洛德", "Claude"),
     ("克罗德", "Claude"),
     ("可劳德", "Claude"),
-    # gemini-chan / gemini-guofeng
+    # gemini-chan / gemini-violet
     ("杰米尼", "Gemini"),
     ("杰米奈", "Gemini"),
     ("吉米尼", "Gemini"),
@@ -193,7 +193,7 @@ _STT_REGEX_CORRECTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
         ),
         r"\1Claude",
     ),
-    # gemini-chan / gemini-guofeng
+    # gemini-chan / gemini-violet
     (
         re.compile(r"(?i)(?<![A-Za-z0-9_])(?:gemeni|jemini|geminy|geminai|gemini)(?![A-Za-z0-9_])"),
         "Gemini",
