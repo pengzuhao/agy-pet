@@ -581,6 +581,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toggleShowcase()
         }
 
+        statusBarController.onUpdatePackIdleMotion = { [weak self] packId, idleCfg in
+            guard let self = self else { return }
+            if self.isShowcaseActive {
+                self.toggleShowcase()
+            }
+            self.applyConfigPatch([
+                "packIdleMotions": [packId: idleCfg.toDict()]
+            ])
+            if packId == self.config.packId {
+                self.petController.setIdleMotionConfig(idleCfg, packId: packId, announce: true)
+            }
+        }
+
+        statusBarController.onOpenMotionPickerInSettings = { [weak self] in
+            self?.openSettingsWindow(tab: "packs")
+        }
+
         statusBarController.onSelectScale = { [weak self] scale in
             self?.applyConfigPatch(["scale": ScalePreset.clamp(scale)])
         }
@@ -1115,6 +1132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         petController.setSceneOptions(sceneBackground: newConfig.sceneBackground, autonomousLife: newConfig.autonomousLife)
         petController.setChatterLevel(newConfig.chatterLevel)
         petController.setPatrolEnabled(newConfig.patrolEnabled)
+        petController.setIdleMotionConfig(newConfig.idleMotion(for: newConfig.packId), packId: newConfig.packId, announce: false)
         petController.setSystemState(systemMonitor.metrics, enabled: newConfig.systemMonitorEnabled, topPillMode: newConfig.topPillMode)
         bubbleController.setBubbleScale(newConfig.bubbleScale)
         bubbleController.setTTSEnabled(newConfig.ttsEnabled)
@@ -1194,6 +1212,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             next.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalize))
         }
         if let reportMode = patch["taskReportMode"] as? String { next.taskReportMode = reportMode }
+        if let rawMotions = patch["packIdleMotions"] as? [String: Any] {
+            var updatedMap = next.packIdleMotions
+            for (pid, val) in rawMotions {
+                guard let dict = val as? [String: Any] else { continue }
+                let mode = ((dict["mode"] as? String) ?? "default").lowercased()
+                let pin = (dict["pin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let clips = (dict["clips"] as? [String])?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                let entry = PackIdleMotionConfig(mode: mode, pin: pin, clips: clips)
+                if entry.normalizedMode == "default" {
+                    updatedMap.removeValue(forKey: pid)
+                } else {
+                    updatedMap[pid] = entry
+                }
+            }
+            next.packIdleMotions = updatedMap
+        }
 
         applyConfigLocally(next, updatePack: packChanged, animatePackSwitch: packChanged)
 
@@ -2232,9 +2266,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func openSettingsWindow() {
+    private func openSettingsWindow(tab: String? = nil) {
         pushSettingsData()
-        settingsController.show()
+        settingsController.show(tab: tab)
         Task {
             await syncAllFromDaemon()
         }

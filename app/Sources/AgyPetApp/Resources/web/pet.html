@@ -4384,7 +4384,11 @@
     pendingToken: 0,
     previewTimer: null,
     idleVarietyTimer: null,
+    carouselTimer: null,
     oneShotFallbackTimer: null,
+    idleMotionPackId: '',
+    idleMotionConfig: { mode: 'default', pin: '', clips: [] },
+    carouselIndex: 0,
     flipX: false,
     ready: false,
     locs: null,
@@ -4597,8 +4601,133 @@
       return keys.length ? keys[0] : '';
     },
 
+    _effectiveIdleMotion() {
+      const cfg = this.idleMotionConfig || { mode: 'default', pin: '', clips: [] };
+      if (this.idleMotionPackId && this.packId && this.idleMotionPackId !== this.packId) {
+        return { mode: 'default', pin: '', clips: [] };
+      }
+      const mode = String(cfg.mode || 'default').toLowerCase();
+      if (mode === 'pinned' && cfg.pin && this.videosMap[cfg.pin]) {
+        return { mode: 'pinned', pin: cfg.pin, clips: [] };
+      }
+      if (mode === 'carousel' && Array.isArray(cfg.clips)) {
+        const valid = cfg.clips.filter((c) => !!c && !!this.videosMap[c]);
+        if (valid.length > 0) {
+          return { mode: 'carousel', pin: '', clips: valid };
+        }
+      }
+      return { mode: 'default', pin: '', clips: [] };
+    },
+
     _resolveStateClip(stateName) {
+      if (stateName === 'idle') {
+        const pref = this._effectiveIdleMotion();
+        if (pref.mode === 'pinned') return pref.pin;
+        if (pref.mode === 'carousel' && pref.clips.length > 0) {
+          return pref.clips[this.carouselIndex % pref.clips.length];
+        }
+      }
       return this._resolveBestClip([], stateName, { preferNonIdle: false });
+    },
+
+    _playIdleFromConfig(immediate = false) {
+      if (!this.ready || activeEngine !== 'video') return;
+      clearTimeout(this.idleVarietyTimer);
+      clearTimeout(this.carouselTimer);
+      this.idleVarietyTimer = null;
+      this.carouselTimer = null;
+      if (isSwitchingPack || isShowcase || currentState !== 'idle' || currentBehavior !== 'none') return;
+
+      const pref = this._effectiveIdleMotion();
+      if (pref.mode === 'pinned') {
+        this.playClip(pref.pin, { loop: true, immediate });
+        return;
+      }
+      if (pref.mode === 'carousel') {
+        if (pref.clips.length === 1) {
+          this.playClip(pref.clips[0], { loop: true, immediate });
+          return;
+        }
+        const idx = this.carouselIndex % pref.clips.length;
+        const clip = pref.clips[idx];
+        const expectedPack = this.packId;
+        this.playClip(clip, {
+          loop: false,
+          immediate,
+          returnToIdle: false,
+          forceReplay: true,
+          onFinished: () => {
+            if (!this.ready || activeEngine !== 'video' || this.packId !== expectedPack) return;
+            const latest = this._effectiveIdleMotion();
+            if (latest.mode !== 'carousel') return;
+            if (isSwitchingPack || isShowcase || currentState !== 'idle' || currentBehavior !== 'none' || isDragging || speechActive || this.previewTimer) {
+              clearTimeout(this.carouselTimer);
+              this.carouselTimer = setTimeout(() => this._playIdleFromConfig(false), 900);
+              return;
+            }
+            if (latest.clips.length <= 1) {
+              this._playIdleFromConfig(false);
+              return;
+            }
+            this.carouselIndex = (idx + 1) % latest.clips.length;
+            this._playIdleFromConfig(false);
+          }
+        });
+        return;
+      }
+      const idleClip = this._resolveBestClip([], 'idle', { preferNonIdle: false });
+      if (idleClip) {
+        this.playClip(idleClip, { loop: true, immediate });
+      }
+      this._scheduleIdleVariety();
+    },
+
+    setIdleMotionConfig(payload) {
+      if (!payload || typeof payload !== 'object') return;
+      const nextPackId = typeof payload.packId === 'string' ? payload.packId : this.packId;
+      const nextMode = String(payload.mode || 'default').toLowerCase();
+      const nextPin = typeof payload.pin === 'string' ? payload.pin : '';
+      const nextClips = Array.isArray(payload.clips) ? payload.clips.filter((c) => typeof c === 'string' && c.trim()).map((c) => c.trim()) : [];
+      const prevClips = Array.isArray(this.idleMotionConfig?.clips) ? this.idleMotionConfig.clips : [];
+      const prevSig = JSON.stringify({ p: this.idleMotionPackId, c: this.idleMotionConfig });
+      const nextCfg = { mode: nextMode, pin: nextPin, clips: nextClips };
+      const nextSig = JSON.stringify({ p: nextPackId, c: nextCfg });
+
+      this.idleMotionPackId = nextPackId;
+      this.idleMotionConfig = nextCfg;
+
+      if (nextMode === 'carousel' && nextClips.length > 0) {
+        // If user just added a new clip to carousel, jump to it immediately for instant preview
+        const addedIdx = nextClips.findIndex((c) => !prevClips.includes(c));
+        if (addedIdx >= 0) {
+          this.carouselIndex = addedIdx;
+        } else if (this.carouselIndex >= nextClips.length) {
+          this.carouselIndex = 0;
+        }
+      } else {
+        this.carouselIndex = 0;
+      }
+
+      if (payload.announce && this.ready && (!nextPackId || nextPackId === this.packId)) {
+        const pref = this._effectiveIdleMotion();
+        const catalog = (this.manifest && Array.isArray(this.manifest.motionCatalog)) ? this.manifest.motionCatalog : [];
+        const labelFor = (id) => (catalog.find((m) => m.id === id)?.name || id);
+        if (pref.mode === 'pinned') {
+          flashEngineChip(`📌 常驻：${labelFor(pref.pin)}`);
+        } else if (pref.mode === 'carousel') {
+          flashEngineChip(`🔁 轮播中（${pref.clips.length}/${catalog.length || pref.clips.length}）`);
+        } else {
+          flashEngineChip('✨ 已恢复智能默认轮播');
+        }
+      }
+
+      if ((prevSig !== nextSig || payload.announce) && this.ready && activeEngine === 'video' && (!nextPackId || nextPackId === this.packId)) {
+        if (!isSwitchingPack && !isShowcase && currentState === 'idle' && currentBehavior === 'none') {
+          clearTimeout(this.previewTimer);
+          this.previewTimer = null;
+          this._playIdleFromConfig(false);
+        }
+      }
     },
 
     async loadPack(manifest, packId, options = {}) {
@@ -4640,11 +4769,15 @@
             forceReplay: true,
             onFinished: options?.onInitialClipFinished || null
           });
+        } else if ((currentState || 'idle') === 'idle') {
+          this._playIdleFromConfig(true);
         } else {
           await this.playClip(initClip, { loop: true, immediate: true, forceReplay: true });
         }
       }
-      this._scheduleIdleVariety();
+      if (this._effectiveIdleMotion().mode === 'default') {
+        this._scheduleIdleVariety();
+      }
       syncShadowVisibility();
       return { initClip, isEnterClip };
     },
@@ -4660,9 +4793,11 @@
       this.currentClip = '';
       clearTimeout(this.previewTimer);
       clearTimeout(this.idleVarietyTimer);
+      clearTimeout(this.carouselTimer);
       clearTimeout(this.oneShotFallbackTimer);
       this.previewTimer = null;
       this.idleVarietyTimer = null;
+      this.carouselTimer = null;
       this.oneShotFallbackTimer = null;
       for (const v of [this.vidA, this.vidB]) {
         this._releaseVideo(v);
@@ -4677,9 +4812,11 @@
     _scheduleIdleVariety() {
       clearTimeout(this.idleVarietyTimer);
       if (!this.ready) return;
+      if (this._effectiveIdleMotion().mode !== 'default') return;
       const delayMs = 13000 + Math.random() * 9000;
       this.idleVarietyTimer = setTimeout(() => {
         if (!this.ready || activeEngine !== 'video') return;
+        if (this._effectiveIdleMotion().mode !== 'default') return;
         if (isSwitchingPack || currentState !== 'idle' || currentBehavior !== 'none' || isDragging || speechActive || this.previewTimer) {
           this._scheduleIdleVariety();
           return;
@@ -4764,9 +4901,13 @@
           this.oneShotFallbackTimer = null;
           if (!this.ready || token !== this.pendingToken) return;
           if (returnToIdle && !loop) {
-            const idleClip = this._resolveStateClip(currentState || 'idle');
-            if (idleClip && idleClip !== clipName) {
-              this.playClip(idleClip, { loop: true });
+            if ((currentState || 'idle') === 'idle' && currentBehavior === 'none') {
+              this._playIdleFromConfig(false);
+            } else {
+              const idleClip = this._resolveStateClip(currentState || 'idle');
+              if (idleClip && idleClip !== clipName) {
+                this.playClip(idleClip, { loop: true });
+              }
             }
           }
           if (typeof onFinished === 'function') onFinished();
@@ -4884,6 +5025,12 @@
       if (!this.ready || isSwitchingPack || isShowcase) return;
       clearTimeout(this.previewTimer);
       this.previewTimer = null;
+      if (next === 'idle' && currentBehavior === 'none') {
+        this._playIdleFromConfig(false);
+        return;
+      }
+      clearTimeout(this.carouselTimer);
+      this.carouselTimer = null;
       const clip = this._resolveStateClip(next);
       if (clip) this.playClip(clip, { loop: true });
     },
@@ -4893,13 +5040,19 @@
       syncShadowVisibility();
       if (isSwitchingPack) return;
       if (next === 'patrol') {
+        clearTimeout(this.carouselTimer);
+        this.carouselTimer = null;
         this.flipX = currentFacing < 0;
         const walkClip = this._resolveStateClip('walk');
         if (walkClip) this.playClip(walkClip, { loop: true });
       } else {
         this.flipX = false;
-        const clip = this._resolveStateClip(currentState || 'idle');
-        if (clip) this.playClip(clip, { loop: true });
+        if ((currentState || 'idle') === 'idle' && !isShowcase) {
+          this._playIdleFromConfig(false);
+        } else {
+          const clip = this._resolveStateClip(currentState || 'idle');
+          if (clip) this.playClip(clip, { loop: true });
+        }
       }
     },
 
@@ -6793,6 +6946,11 @@
         videoEngine.playNamedClipPreview(clipName, label);
       } else if (activeEngine === 'vrm' && vrmEngine && typeof vrmEngine.playNamedClipPreview === 'function') {
         vrmEngine.playNamedClipPreview(clipName, label);
+      }
+    },
+    setIdleMotionConfig(payload) {
+      if (videoEngine && typeof videoEngine.setIdleMotionConfig === 'function') {
+        videoEngine.setIdleMotionConfig(payload);
       }
     },
     setSystemStatus(payload) {

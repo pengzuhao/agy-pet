@@ -172,10 +172,18 @@ func DefaultSTTHotwords() []string {
 	}
 }
 
+// PackIdleMotionConfig controls idle motion playback for a single character pack.
+type PackIdleMotionConfig struct {
+	Mode  string   `json:"mode"`            // "default" | "pinned" | "carousel"
+	Pin   string   `json:"pin,omitempty"`   // motion id when Mode == "pinned"
+	Clips []string `json:"clips,omitempty"` // selected motion ids when Mode == "carousel"
+}
+
 // Config is the persisted user configuration defined in DESIGN.md 4.2.
 type Config struct {
-	PackID                 string   `json:"packId"`
-	Scale                  float64  `json:"scale"`
+	PackID                 string                          `json:"packId"`
+	PackIdleMotions        map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
+	Scale                  float64                         `json:"scale"`
 	BubbleScale            float64  `json:"bubbleScale"`
 	PersonaID              string   `json:"personaId"`
 	VoiceID                string   `json:"voiceId"`
@@ -213,8 +221,9 @@ type Config struct {
 
 // ConfigPatch represents a partial merge update for POST /api/config.
 type ConfigPatch struct {
-	PackID                 *string   `json:"packId,omitempty"`
-	Scale                  *float64  `json:"scale,omitempty"`
+	PackID                 *string                          `json:"packId,omitempty"`
+	PackIdleMotions        *map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
+	Scale                  *float64                         `json:"scale,omitempty"`
 	BubbleScale            *float64  `json:"bubbleScale,omitempty"`
 	PersonaID              *string   `json:"personaId,omitempty"`
 	VoiceID                *string   `json:"voiceId,omitempty"`

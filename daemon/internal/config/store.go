@@ -118,6 +118,28 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.PackID != nil && *p.PackID != "" {
 		cfg.PackID = *p.PackID
 	}
+	if p.PackIdleMotions != nil {
+		if cfg.PackIdleMotions == nil {
+			cfg.PackIdleMotions = map[string]model.PackIdleMotionConfig{}
+		}
+		for packID, raw := range *p.PackIdleMotions {
+			key := strings.TrimSpace(packID)
+			if key == "" {
+				continue
+			}
+			mode := strings.ToLower(strings.TrimSpace(raw.Mode))
+			if mode == "" || mode == "default" {
+				// Keep stored Clips/Pin clean or reset to default cleanly
+				delete(cfg.PackIdleMotions, key)
+				continue
+			}
+			cfg.PackIdleMotions[key] = model.PackIdleMotionConfig{
+				Mode:  mode,
+				Pin:   strings.TrimSpace(raw.Pin),
+				Clips: append([]string{}, raw.Clips...),
+			}
+		}
+	}
 	if p.Scale != nil {
 		cfg.Scale = *p.Scale
 	}
@@ -380,6 +402,41 @@ func validateAndNormalize(cfg *model.Config) error {
 	default:
 		cfg.ManualMood = ""
 	}
+	if len(cfg.PackIdleMotions) > 0 {
+		normalized := make(map[string]model.PackIdleMotionConfig, len(cfg.PackIdleMotions))
+		for packID, raw := range cfg.PackIdleMotions {
+			key := strings.TrimSpace(packID)
+			if key == "" {
+				continue
+			}
+			mode := strings.ToLower(strings.TrimSpace(raw.Mode))
+			pin := strings.TrimSpace(raw.Pin)
+			seen := make(map[string]bool, len(raw.Clips))
+			clips := make([]string, 0, len(raw.Clips))
+			for _, c := range raw.Clips {
+				c = strings.TrimSpace(c)
+				if c != "" && !seen[c] {
+					seen[c] = true
+					clips = append(clips, c)
+				}
+			}
+			switch mode {
+			case "pinned":
+				if pin == "" {
+					continue
+				}
+				normalized[key] = model.PackIdleMotionConfig{Mode: "pinned", Pin: pin, Clips: clips}
+			case "carousel":
+				if len(clips) == 0 {
+					continue
+				}
+				normalized[key] = model.PackIdleMotionConfig{Mode: "carousel", Pin: pin, Clips: clips}
+			default:
+				continue
+			}
+		}
+		cfg.PackIdleMotions = normalized
+	}
 	return nil
 }
 
@@ -388,6 +445,19 @@ func cloneConfig(c model.Config) model.Config {
 	c.HideOnFullscreenApps = append([]string{}, c.HideOnFullscreenApps...)
 	c.HighRiskTools = append([]string{}, c.HighRiskTools...)
 	c.HighRiskPatterns = append([]string{}, c.HighRiskPatterns...)
+	if len(c.PackIdleMotions) > 0 {
+		cloned := make(map[string]model.PackIdleMotionConfig, len(c.PackIdleMotions))
+		for k, v := range c.PackIdleMotions {
+			cloned[k] = model.PackIdleMotionConfig{
+				Mode:  v.Mode,
+				Pin:   v.Pin,
+				Clips: append([]string{}, v.Clips...),
+			}
+		}
+		c.PackIdleMotions = cloned
+	} else {
+		c.PackIdleMotions = nil
+	}
 	return c
 }
 

@@ -92,6 +92,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastPointerPushAt: TimeInterval = 0
     private var lastPointerNX: CGFloat = 0
     private var lastPointerNY: CGFloat = 0
+    private var lastIdleMotionPackId: String = ""
+    private var lastIdleMotionConfig: PackIdleMotionConfig = .default
 
     private let posXKey = "agypet.pet.originX"
     private let posYKey = "agypet.pet.originY"
@@ -1002,6 +1004,17 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
+    func setIdleMotionConfig(_ config: PackIdleMotionConfig, packId: String, announce: Bool = false) {
+        self.lastIdleMotionPackId = packId
+        self.lastIdleMotionConfig = config
+        var dict = config.toDict()
+        dict["packId"] = packId
+        dict["announce"] = announce
+        if let payload = JSONBridge.dictToJSONString(dict) {
+            evalJS("window.agyPet && window.agyPet.setIdleMotionConfig(\(payload))")
+        }
+    }
+
     func popMoreContextMenu() {
         guard let event = NSApp.currentEvent, let menu = onContextMenuRequested?(event) else { return }
         NSMenu.popUpContextMenu(menu, with: event, for: webView)
@@ -1294,6 +1307,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         setSceneOptions(sceneBackground: sceneBackgroundEnabled, autonomousLife: autonomousLifeEnabled)
         setChatterLevel(chatterLevel)
         setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts)
+        setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
         setPack(packId: packId, archetype: archetype, daemonBaseURL: lastDaemonBaseURL)
         setState(currentState)
         setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled)
