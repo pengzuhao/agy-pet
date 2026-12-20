@@ -2253,7 +2253,7 @@
     } else {
       subText = isCurrentActivePack
         ? '智能默认模式：待机自动穿插招牌动作；点击下方缩略图可即时单次点播预览'
-        : '智能默认模式：切到该角色后可即时点播；直接点击下方缩略图会设为常驻预设';
+        : '智能默认模式：点击下方缩略图会自动切换到该角色并即时预览对应动作';
     }
 
     const cardsSig = `${targetPack.id}|${catalog.map((m) => m.id).join(',')}`;
@@ -2394,7 +2394,7 @@
       btn.classList.toggle('is-checked', activeEditMode === 'carousel' && isChecked);
       btn.classList.toggle('active', (activeEditMode === 'pinned' && isPinned) || (activeEditMode === 'carousel' && isChecked));
       btn.classList.toggle('is-sig', isSig && !(activeEditMode === 'pinned' && isPinned) && !(activeEditMode === 'carousel' && isChecked));
-      btn.classList.toggle('is-readonly', activeEditMode === 'default' && !isCurrentActivePack);
+      btn.classList.toggle('is-readonly', false);
 
       const badgeEl = btn.querySelector('[data-clip-badge]');
       if (badgeEl) {
@@ -2420,13 +2420,10 @@
           } else {
             savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: nextClips });
           }
-        } else if (isCurrentActivePack) {
+        } else {
           drawer.querySelectorAll('.motion-chip-btn').forEach((b) => b.classList.remove('active'));
           btn.classList.add('active');
           postNative({ type: 'playMotion', clip, label, packId: targetPack.id });
-        } else {
-          motionUiModes[targetPack.id] = 'pinned';
-          savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: clip, clips: savedClips });
         }
       };
     });

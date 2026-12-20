@@ -99,6 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var quotaHoverOpenTimer: Timer?
     private var lastQuotaRefreshAt: Date?
     private var latestConfigPatchSeq: UInt64 = 0
+    private var inFlightConfigPatches: Int = 0
+    private var lastLocalConfigPatchAt: Date = .distantPast
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -584,15 +586,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusBarController.onUpdatePackIdleMotion = { [weak self] packId, idleCfg in
             guard let self = self else { return }
-            if self.isShowcaseActive {
-                self.toggleShowcase()
-            }
             self.applyConfigPatch([
                 "packIdleMotions": [packId: idleCfg.toDict()]
             ])
-            if packId == self.config.packId {
-                self.petController.setIdleMotionConfig(idleCfg, packId: packId, announce: true)
-            }
         }
 
         statusBarController.onOpenMotionPickerInSettings = { [weak self] in
@@ -741,8 +737,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         settingsController.onPlayMotionRequested = { [weak self] clip, label, packId in
             guard let self = self else { return }
-            self.petController.playMotionClip(clip, label: label)
-            Task { await self.daemon.playMotion(clip: clip, label: label, packId: packId) }
+            if self.isShowcaseActive {
+                self.stopShowcase()
+            }
+            if !packId.isEmpty && packId != self.config.packId {
+                self.applyConfigPatch(["packId": packId])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                    self?.petController.playMotionClip(clip, label: label)
+                }
+            } else {
+                // Play directly in PetPanelController (avoid duplicate daemon SSE motion_play echo cancelling video load).
+                self.petController.playMotionClip(clip, label: label)
+            }
         }
 
         settingsController.onImport3DModelRequested = { [weak self] filePath, name, selfName, archetype, accessories in
@@ -906,6 +912,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         daemon.onConfig = { [weak self] newCfg in
             guard let self = self, newCfg != self.config else { return }
+            if self.inFlightConfigPatches > 0 || Date().timeIntervalSince(self.lastLocalConfigPatchAt) < 0.8 {
+                return
+            }
             let packChanged = (newCfg.packId != self.config.packId)
             let shouldAnimate = packChanged && !self.config.packId.isEmpty
             self.applyConfigLocally(newCfg, updatePack: packChanged, animatePackSwitch: shouldAnimate)
@@ -969,7 +978,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyDaemonSnapshot(_ snapshot: DaemonStateSnapshot) {
-        if let cfg = snapshot.config, cfg != config {
+        if let cfg = snapshot.config, cfg != config,
+           inFlightConfigPatches == 0 && Date().timeIntervalSince(lastLocalConfigPatchAt) >= 0.8 {
             let packChanged = (cfg.packId != config.packId)
             applyConfigLocally(cfg, updatePack: packChanged)
         }
@@ -1121,7 +1131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func applyConfigLocally(_ newConfig: AppConfig, updatePack: Bool, animatePackSwitch: Bool = false) {
+    private func applyConfigLocally(_ newConfig: AppConfig, updatePack: Bool, animatePackSwitch: Bool = false, announceIdleMotion: Bool = false) {
         let oldPackId = self.config.packId
         self.config = newConfig
         appWatcher.config = newConfig
@@ -1133,7 +1143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         petController.setSceneOptions(sceneBackground: newConfig.sceneBackground, autonomousLife: newConfig.autonomousLife)
         petController.setChatterLevel(newConfig.chatterLevel)
         petController.setPatrolEnabled(newConfig.patrolEnabled)
-        petController.setIdleMotionConfig(newConfig.idleMotion(for: newConfig.packId), packId: newConfig.packId, announce: false)
+        petController.setIdleMotionConfig(newConfig.idleMotion(for: newConfig.packId), packId: newConfig.packId, announce: announceIdleMotion)
         petController.setSystemState(systemMonitor.metrics, enabled: newConfig.systemMonitorEnabled, topPillMode: newConfig.topPillMode)
         bubbleController.setBubbleScale(newConfig.bubbleScale)
         bubbleController.setTTSEnabled(newConfig.ttsEnabled)
@@ -1213,29 +1223,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             next.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalize))
         }
         if let reportMode = patch["taskReportMode"] as? String { next.taskReportMode = reportMode }
+        var idleMotionChangedForActivePack = false
         if let rawMotions = patch["packIdleMotions"] as? [String: Any] {
             var updatedMap = next.packIdleMotions
             for (pid, val) in rawMotions {
                 guard let dict = val as? [String: Any] else { continue }
                 let mode = ((dict["mode"] as? String) ?? "default").lowercased()
                 let pin = (dict["pin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let clips = (dict["clips"] as? [String])?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                let clips: [String]? = (dict["clips"] as? [Any])?.compactMap {
+                    ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                }.filter { !$0.isEmpty }
                 let entry = PackIdleMotionConfig(mode: mode, pin: pin, clips: clips)
                 if entry.normalizedMode == "default" {
                     updatedMap.removeValue(forKey: pid)
                 } else {
                     updatedMap[pid] = entry
                 }
+                if pid == next.packId {
+                    idleMotionChangedForActivePack = true
+                }
             }
             next.packIdleMotions = updatedMap
+            if idleMotionChangedForActivePack && isShowcaseActive {
+                stopShowcase()
+            }
         }
 
-        applyConfigLocally(next, updatePack: packChanged, animatePackSwitch: packChanged)
+        applyConfigLocally(next, updatePack: packChanged, animatePackSwitch: packChanged, announceIdleMotion: idleMotionChangedForActivePack)
 
         latestConfigPatchSeq &+= 1
         let patchSeq = latestConfigPatchSeq
-        guard let patchData = try? JSONSerialization.data(withJSONObject: patch) else { return }
+        inFlightConfigPatches += 1
+        lastLocalConfigPatchAt = Date()
+        guard let patchData = try? JSONSerialization.data(withJSONObject: patch) else {
+            inFlightConfigPatches = max(0, inFlightConfigPatches - 1)
+            return
+        }
         Task {
+            defer { self.inFlightConfigPatches = max(0, self.inFlightConfigPatches - 1) }
             if let serverCfg = await daemon.updateConfigData(patchData) {
                 guard patchSeq == self.latestConfigPatchSeq else { return }
                 let serverPackChanged = (serverCfg.packId != self.config.packId)

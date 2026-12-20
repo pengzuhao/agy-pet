@@ -1668,7 +1668,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	switch event {
 	case "SessionStart":
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
-		s.deps.Machine.SetState(model.StateThinking, p.PickLineForUser("session_start", cfg.UserNickname), p.EmotionForState(model.StateThinking), 5000, "status", 0)
+		s.deps.Machine.SetStateFromHook(model.StateThinking, p.PickLineForUser("session_start", cfg.UserNickname), p.EmotionForState(model.StateThinking), 5000, "status", 0)
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	case "PreInvocation":
@@ -1677,7 +1677,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		if payload.InvocationNum == 0 {
 			bubble = p.PickLineForUser("thinking", cfg.UserNickname)
 		}
-		s.deps.Machine.SetState(model.StateThinking, bubble, p.EmotionForState(model.StateThinking), 5000, "status", 0)
+		s.deps.Machine.SetStateFromHook(model.StateThinking, bubble, p.EmotionForState(model.StateThinking), 5000, "status", 0)
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	case "PreToolUse":
@@ -1688,14 +1688,14 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
 
 		if !cfg.ApprovalEnabled {
-			s.deps.Machine.SetState(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
+			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 			return
 		}
 
 		highRisk, summary, cmdStr := approval.IsHighRisk(payload.ToolCall, cfg)
 		if !highRisk {
-			s.deps.Machine.SetState(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
+			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 			return
 		}
@@ -1747,10 +1747,10 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		}
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
 		if payload.Error != "" {
-			s.deps.Machine.SetState(model.StateError, p.PickLineForUser("error", cfg.UserNickname), p.EmotionForState(model.StateError), 5000, "error", 6*time.Second)
+			s.deps.Machine.SetStateFromHook(model.StateError, p.PickLineForUser("error", cfg.UserNickname), p.EmotionForState(model.StateError), 5000, "error", 6*time.Second)
 			s.emitCue(model.CueError, "", model.EmotionWorried, false)
 		} else {
-			s.deps.Machine.SetState(model.StateWorking, "", p.EmotionForState(model.StateWorking), 3000, "status", 0)
+			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 3000, "status", 0)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
@@ -1758,14 +1758,14 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
 		snap := s.deps.Machine.Snapshot()
 		if snap.State != model.StateError && snap.State != model.StateApproval {
-			s.deps.Machine.SetState(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
+			s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	case "Stop":
 		if payload.ContinuationActive {
 			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
-			s.deps.Machine.SetState(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
+			s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		}
@@ -1776,12 +1776,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		}
 		remaining := s.deps.Machine.CompleteSession(payload.ConversationID, payload.LastUserInput, statusLabel)
 		if isErr {
-			s.deps.Machine.SetState(model.StateError, "", p.EmotionForState(model.StateError), 0, "error", 6*time.Second)
+			s.deps.Machine.SetStateFromHook(model.StateError, "", p.EmotionForState(model.StateError), 0, "error", 6*time.Second)
 		} else if remaining > 0 {
 			// Another concurrent task is still running: briefly celebrate (1.8s) then return to working!
-			s.deps.Machine.SetState(model.StateHappy, "", p.EmotionForState(model.StateHappy), 0, "status", 1800*time.Millisecond)
+			s.deps.Machine.SetStateFromHook(model.StateHappy, "", p.EmotionForState(model.StateHappy), 0, "status", 1800*time.Millisecond)
 		} else {
-			s.deps.Machine.SetState(model.StateHappy, "", p.EmotionForState(model.StateHappy), 0, "status", 6*time.Second)
+			s.deps.Machine.SetStateFromHook(model.StateHappy, "", p.EmotionForState(model.StateHappy), 0, "status", 6*time.Second)
 		}
 		// Actively read final transcript summary & announce result via voice + bubble asynchronously
 		// so the Stop hook always returns {} in <5ms without blocking AGY.
