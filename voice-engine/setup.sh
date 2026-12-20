@@ -38,7 +38,7 @@ Usage: ./setup.sh [options]
 Options:
   --no-model           Skip downloading the Kokoro v1.1 neural TTS model (uses macOS `say` fallback)
   --fp32               Download full fp32 Kokoro v1.1 model (~330MB) instead of int8 (~147MB)
-  --with-mlx           Also install `mlx-audio` and download Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit (~1.7GB, recommended for Apple Silicon)
+  --with-mlx           Also install `mlx-audio` and download Qwen3-TTS-12Hz-1.7B-Base-6bit (~1.7GB, voice-locked ICL, recommended for Apple Silicon)
   --with-stt           Also download mlx-community/Qwen3-ASR-0.6B-8bit (~700MB) for local high-accuracy ZH+EN speech recognition
   -h, --help           Show this help message
 EOF
@@ -85,35 +85,22 @@ echo "[voice-engine] Creating Python 3.12 virtualenv at ${VENV_DIR}..."
 echo "[voice-engine] Installing core dependencies from pyproject.toml..."
 "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" -r "${SCRIPT_DIR}/pyproject.toml"
 
-if [[ "${INSTALL_MLX}" -eq 1 ]]; then
+if [[ "${INSTALL_MLX}" -eq 1 || "${INSTALL_STT}" -eq 1 ]]; then
   echo "[voice-engine] Installing MLX-Audio dependencies..."
   "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" mlx-audio
-  if [[ "${INSTALL_STT}" -eq 1 ]]; then
-  echo "[voice-engine] Ensuring MLX-Audio STT dependencies..."
-  "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" mlx-audio
-  STT_DIR="${MODELS_DIR}/qwen3-asr-0.6b-8bit"
-  if [[ -d "${STT_DIR}" && -f "${STT_DIR}/config.json" ]]; then
-    echo "[voice-engine] Qwen3-ASR-0.6B-8bit model already present at ${STT_DIR}"
-  else
-    echo "[voice-engine] Downloading mlx-community/Qwen3-ASR-0.6B-8bit (~700MB)..."
-    "${VENV_DIR}/bin/python" -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/Qwen3-ASR-0.6B-8bit', local_dir='${STT_DIR}')"
-  fi
 fi
 
-if [[ "${DOWNLOAD_MODEL}" -eq 1 ]]; then
-    QWEN_DIR="${MODELS_DIR}/qwen3-tts-voicedesign"
-    if [[ -d "${QWEN_DIR}" && -f "${QWEN_DIR}/config.json" ]]; then
-      echo "[voice-engine] Qwen3-TTS VoiceDesign MLX model already present at ${QWEN_DIR}"
-    else
-      echo "[voice-engine] Downloading mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit..."
-      "${VENV_DIR}/bin/python" -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit', local_dir='${QWEN_DIR}')"
-    fi
+if [[ "${INSTALL_MLX}" -eq 1 && "${DOWNLOAD_MODEL}" -eq 1 ]]; then
+  QWEN_BASE_DIR="${MODELS_DIR}/qwen3-tts-base"
+  if [[ -d "${QWEN_BASE_DIR}" && -f "${QWEN_BASE_DIR}/config.json" ]]; then
+    echo "[voice-engine] Qwen3-TTS Base MLX model already present at ${QWEN_BASE_DIR}"
+  else
+    echo "[voice-engine] Downloading mlx-community/Qwen3-TTS-12Hz-1.7B-Base-6bit (~1.7GB, voice-locked ICL)..."
+    "${VENV_DIR}/bin/python" -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/Qwen3-TTS-12Hz-1.7B-Base-6bit', local_dir='${QWEN_BASE_DIR}')"
   fi
 fi
 
 if [[ "${INSTALL_STT}" -eq 1 ]]; then
-  echo "[voice-engine] Ensuring MLX-Audio STT dependencies..."
-  "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" mlx-audio
   STT_DIR="${MODELS_DIR}/qwen3-asr-0.6b-8bit"
   if [[ -d "${STT_DIR}" && -f "${STT_DIR}/config.json" ]]; then
     echo "[voice-engine] Qwen3-ASR-0.6B-8bit model already present at ${STT_DIR}"

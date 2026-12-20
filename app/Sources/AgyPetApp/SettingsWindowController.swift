@@ -3,6 +3,19 @@ import AppKit
 import WebKit
 import UniformTypeIdentifiers
 
+private final class SettingsTitlebarDragView: NSView {
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let win = window else { return }
+        if event.clickCount == 2 {
+            win.performZoom(nil)
+        } else {
+            win.performDrag(with: event)
+        }
+    }
+}
+
 @MainActor
 final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDelegate {
     private var window: NSWindow?
@@ -148,8 +161,11 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         win.isReleasedWhenClosed = false
         win.delegate = self
 
+        let container = NSView(frame: NSRect(origin: .zero, size: rect.size))
+        container.autoresizingMask = [.width, .height]
+
         let wv = TransparentWKWebView(
-            frame: win.contentView?.bounds ?? rect,
+            frame: container.bounds,
             opaqueBackground: true,
             enableHoverTracking: false
         ) { [weak self] name, body in
@@ -159,7 +175,29 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
         wv.autoresizingMask = [.width, .height]
         wv.navigationDelegate = self
-        win.contentView = wv
+        container.addSubview(wv)
+
+        // Native macOS titlebar drag strip (clear of the red/yellow/green traffic lights at x: 0..78).
+        let topDragBar = SettingsTitlebarDragView(frame: NSRect(
+            x: 78,
+            y: rect.height - 36,
+            width: max(0, rect.width - 78),
+            height: 36
+        ))
+        topDragBar.autoresizingMask = [.width, .minYMargin]
+        container.addSubview(topDragBar)
+
+        // Native drag zone over the top-left AGY-Pet brand header (above the first nav button).
+        let brandDragZone = SettingsTitlebarDragView(frame: NSRect(
+            x: 0,
+            y: rect.height - 96,
+            width: 204,
+            height: 60
+        ))
+        brandDragZone.autoresizingMask = [.minYMargin]
+        container.addSubview(brandDragZone)
+
+        win.contentView = container
 
         self.window = win
         self.webView = wv
@@ -213,6 +251,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         switch type {
         case "ready":
             pushBootstrapState()
+        case "startWindowDrag":
+            if let win = window,
+               let ev = NSApp.currentEvent,
+               ev.type == .leftMouseDown || ev.type == .leftMouseDragged {
+                win.performDrag(with: ev)
+            }
         case "pick3DModel":
             present3DModelOpenPanel(options: dict)
         case "pack3DImported":
