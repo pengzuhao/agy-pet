@@ -183,7 +183,7 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		},
 	},
 	"doujie-heisi": {
-		SelfName:             "黑丝豆姐",
+		SelfName:             "美女豆姐",
 		CharacterBio:         "慵懒从容、气场温柔的成熟御姐，语调慢条斯理却总能在最慌的时候把节奏稳住。",
 		Archetype:            "ojou",
 		RecommendedPersonaID: "gentle_sister",

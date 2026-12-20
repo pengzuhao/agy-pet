@@ -734,8 +734,8 @@
     },
     "doujie-heisi": {
       "packId": "doujie-heisi",
-      "displayName": "黑丝豆姐 · 知性御姐",
-      "selfName": "黑丝豆姐",
+      "displayName": "美女豆姐 · 知性御姐",
+      "selfName": "美女豆姐",
       "archetype": "ojou",
       "memeIdentity": "知性慵懒黑丝红围巾豆包大姐姐：绝不八字手！交叉抱臂挑眉、高跟优雅踱步、气得跺脚、温柔飞吻硬夸、滑跪秒认错（情绪价值拉满）",
       "visualStyle": "写实/精修东亚知性御姐风（黑短发+酒红羊绒流苏围巾+黑针织开衫+灰短裙+透肉黑丝+漆皮黑高跟）",
@@ -877,7 +877,7 @@
           "mappedStates": [
             "jealous"
           ],
-          "memeLine": "哼！居然敢冷落黑丝豆姐？气得姐姐高跟鞋都要跺两下！",
+          "memeLine": "哼！居然敢冷落美女豆姐？气得姐姐高跟鞋都要跺两下！",
           "biomechanics": "Placing both hands decisively on her hips (elbows neatly angled), puffing an adorable annoyed grown-up pout with furrowed brows, lifting her right knee and executing a crisp sharp double-stomp with her glossy black stiletto heel, scarf bouncing sharply on impact, then sighing and relaxing back.",
           "veoPrompt": "Static locked-off tripod camera, zero camera zoom, zero pan, zero tilt, zero camera shake. Completely flat uniform solid pure #00FF00 chroma-key green screen background filling the entire frame, no floor line, no horizon, no cast shadows, no drop shadows, soft even diffused front studio lighting with zero green spill. Maintain exact photorealistic East Asian intellectual older-sister look of Heisi Doujie: sleek chin-length black bob hair, refined warm eyes and knowing gentle smile, draped burgundy cashmere fringed scarf over a fitted black buttoned knit cardigan, charcoal-grey tailored mini skirt, sheer black pantyhose, and glossy pointed black stiletto heels. Strictly elegant natural feminine arm and wrist posture—never stiff A-pose and never awkward splayed-out hands. Charming older-sister indignant stomp ('气得跺脚'): furrowing her brows into a crisp annoyed pout, she places both graceful hands firmly on her hips, shifts her weight to her left leg, lifts her right knee clearly, and delivers two sharp, crisp double-stomps with her glossy pointed black stiletto heel—head tilting indignantly with a huffy puff of her cheeks. After holding her stern teasing glare for a beat, her lips soften back into a tolerant warm smile as she smoothly lowers her hands back to the exact neutral reference stance. Her burgundy cashmere scarf tails bounce briskly upward on both sharp heel impacts, sleek black bob hair whips cleanly across her jawline, and her skirt shifts crisply. Smooth continuous 24fps full-body biomechanical animation with cohesive head, eyes, facial expression, arms, hands, torso, hips, knees, feet, and secondary hair and fabric physics moving naturally together; motion begins seamlessly from the exact neutral pose of the start frame and decelerates smoothly back into the exact same neutral reference pose of the end frame for a 100% seamless loop."
         },
