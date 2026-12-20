@@ -2745,6 +2745,15 @@
     }
   };
 
+  const sidebarEl = document.querySelector('.sidebar');
+  if (sidebarEl) {
+    sidebarEl.addEventListener('mousedown', (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target && ev.target.closest('button, input, select, textarea, a, label')) return;
+      postNative({ type: 'startWindowDrag' });
+    });
+  }
+
   postNative({ type: 'ready' });
 })();
 </script>

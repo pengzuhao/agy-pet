@@ -4,7 +4,7 @@
 
 **专为 macOS + Google Antigravity 打造的 100% 本地离线原生桌面伴侣**
 
-透明置顶全屏 IDE 之上 · 零挡点双浮层 · 6 位内置角色与 80+ 透明动作视频 · 6 套灵魂性格 · 7 套本地情感声线 · 21 类电脑状态实时感知
+透明置顶全屏 IDE 之上 · 零挡点双浮层 · 6 位内置角色与 97 条 24fps 透明动作视频 · 6 套灵魂性格 · 7 套声纹锁定本地声线 · 21 类电脑状态实时感知
 
 [![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](./app/Package.swift)
@@ -24,7 +24,7 @@
   <a href="#-核心交互与系统感知">核心功能</a> •
   <a href="#-系统架构">系统架构</a> •
   <a href="#-项目结构">项目结构</a> •
-  <a href="#-快速开始">快速开始</a>
+  <a href="#-一键安装与快速开始">一键安装</a>
 </p>
 
 </div>
@@ -33,26 +33,26 @@
 
 ## 🌟 角色与素材展示
 
-内置 **6 套高颜值透明角色素材包**，每个角色均配备 **Stacked-Alpha 透明动作视频（共 80 条）**、**1:1 本地骨骼蒙皮 3D `.glb` 模型**、**多状态精灵帧** 以及共享 **38 套 3D 动捕动作库（20 `.vrma` + 18 `.bvh`）**，并支持在设置页直接拖放导入自定义 `.vrm` / `.glb` / `.fbx` 模型。
+内置 **6 套高颜值透明角色素材包**，全部升级为 **97 条真实 24fps 电影级首尾闭环 Stacked-Alpha 透明动作视频（`512×1024`）**，同时保留 **1:1 本地骨骼蒙皮 3D `.glb` 模型** 与共享 **38 套 3D 动捕动作库（20 `.vrma` + 18 `.bvh`）**，并支持在设置页直接拖放导入自定义 `.vrm` / `.glb` / `.fbx` 模型。
 
 <table>
   <tr>
     <td align="center" width="33%">
       <img src="./packs/dafeiyu/preview.png" alt="大肥鱼" height="170" /><br/>
       <b>🐳 大肥鱼 · 干饭 DeepSeek</b><br/>
-      <code>dafeiyu</code> · 16 条动作视频<br/>
+      <code>dafeiyu</code> · 16 条 24fps 动作视频<br/>
       <sub>默认：元气软萌小伙伴 × 软糯团子音</sub>
     </td>
     <td align="center" width="33%">
       <img src="./packs/gemini-chan/preview.png" alt="Gemini 娘" height="170" /><br/>
       <b>✨ Gemini 娘 · 星穹猫娘</b><br/>
-      <code>gemini-chan</code> · 15 条动作视频<br/>
+      <code>gemini-chan</code> · 16 条 24fps 动作视频<br/>
       <sub>默认：傲娇吃醋猫娘 × 软萌猫娘</sub>
     </td>
     <td align="center" width="33%">
       <img src="./packs/doujie-heisi/preview.png" alt="黑丝豆姐" height="170" /><br/>
       <b>💃 黑丝豆姐 · 御姐豆包</b><br/>
-      <code>doujie-heisi</code> · 16 条动作视频<br/>
+      <code>doujie-heisi</code> · 16 条 24fps 动作视频<br/>
       <sub>默认：温柔慵懒大姐姐 × 慵懒御姐</sub>
     </td>
   </tr>
@@ -60,25 +60,25 @@
     <td align="center" width="33%">
       <img src="./packs/claude-ojou/preview.png" alt="Claude 大小姐" height="170" /><br/>
       <b>🌻 Claude 大小姐</b><br/>
-      <code>claude-ojou</code> · 9 条动作视频<br/>
+      <code>claude-ojou</code> · 16 条 24fps 动作视频<br/>
       <sub>默认：傲娇吃醋猫娘 × 傲娇大小姐</sub>
     </td>
     <td align="center" width="33%">
       <img src="./packs/gpt-dragon/preview.png" alt="GPT 大小姐 · 白龙女王" height="170" /><br/>
       <b>🐉 GPT 大小姐 · 白龙女王</b><br/>
-      <code>gpt-dragon</code> · 7 条动作视频<br/>
+      <code>gpt-dragon</code> · 16 条 24fps 动作视频<br/>
       <sub>默认：高冷反差学姐 × 清冷女王</sub>
     </td>
     <td align="center" width="33%">
       <img src="./packs/doubao-hanpi/preview.png" alt="憨批豆包" height="170" /><br/>
       <b>🤤 憨批豆包</b><br/>
-      <code>doubao-hanpi</code> · 17 条动作视频<br/>
+      <code>doubao-hanpi</code> · 17 条 24fps 动作视频<br/>
       <sub>默认：傻憨呆瓜 × 憨批豆包音</sub>
     </td>
   </tr>
 </table>
 
-> 切换角色时支持自动联动推荐性格与声线（也可在设置页关闭联动、自由混搭），并支持右键 / 悬停栏一键触发 **🎭 完整动作轮播演示**。
+> 切换角色时支持自动联动推荐性格与声线（也可在设置页关闭联动、自由混搭）；右键菜单「动作与互动」与设置中心均支持按当前素材动作数自由设定 **📌 常驻单个动作**、**🔁 自选多动作连续轮播**（按角色独立记忆），以及可选的 **🎭 演示全部动作动画**。
 
 ---
 
@@ -156,16 +156,16 @@
 </table>
 
 <details>
-<summary>📋 展开查看全部 6 角色内置特色动作目录（共 80 条动作视频）</summary>
+<summary>📋 展开查看全部 6 角色内置特色动作目录（共 97 条 24fps 动作视频）</summary>
 
 | 角色 | 核心状态动作 | 招牌趣味 / 日常动作 |
 |---|---|---|
-| **大肥鱼 (`dafeiyu`)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `eat_gobble`（闷头干饭）、`server_busy_slump`（服务器繁忙瘫）、`deep_think_r1`（R1 思考冒烟）、`hug_cooker`（护食蹭锅）、`full_lounge`（吃饱拍肚）、`hungry_beg`、`happy_bounce`、`tiny_steps`、`stomp_angry`、`spin_cheer` |
-| **Gemini 娘 (`gemini-chan`)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `cat_wave`（双爪招财）、`star_magic`（百万上下文星光护主）、`shy_fidget`（害羞戳手指）、`cat_stretch`（猫猫伸懒腰）、`peek_curious`、`happy_bounce`、`tiny_steps`、`stomp_angry` |
-| **黑丝豆姐 (`doujie-heisi`)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `blow_kiss`（温柔飞吻）、`hair_flip`（撩发眨眼）、`kneel_apologize`（滑跪秒认错）、`lean_tease`（俯身调侃）、`scarf_adjust`（整理围巾）、`runway_turn`（模特回眸）、`arms_crossed`、`pace_walk`、`stomp_angry` |
-| **Claude 大小姐 (`claude-ojou`)** | `idle` | `ban_threat`（合书威胁封号）、`curtsy_bow`（维多利亚屈膝礼）、`read_page`（翻书品茶）、`tsun_turn`（傲娇别过脸）、`quota_sigh`（45 轮额度告急叹气）、`hair_tuck`、`pace_walk`、`stomp_angry` |
-| **GPT 白龙女王 (`gpt-dragon`)** | `idle` | `wing_hover`（振翼悬浮俯视）、`arms_crossed_deny`（交叉抱臂否认降智）、`queen_command`（抬手敕令省略代码）、`tail_lash_jealous`（甩尾展翼吃醋）、`pace_walk`、`stomp_angry` |
-| **憨批豆包 (`doubao-hanpi`)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `geyou_lounge`（葛优躺）、`butt_wiggle`（扭屁股）、`brain_freeze`（卡机石化）、`drool_wipe`（擦口水）、`drool_scuff`（鞋底蹭口水）、`sneeze_jolt`（打喷嚏甩围巾）、`spin_dizzy`、`peek_derp`、`happy_bounce`、`tiny_steps`、`stomp_angry` |
+| **大肥鱼 (`dafeiyu`, 16 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `eat_gobble`（闷头干饭）、`server_busy_slump`（服务器繁忙瘫）、`deep_think_r1`（R1 思考冒烟）、`hug_cooker`（护食蹭锅）、`full_lounge`（吃饱拍肚）、`hungry_beg`、`happy_bounce`、`tiny_steps`、`stomp_angry`、`spin_cheer` |
+| **Gemini 娘 (`gemini-chan`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `cat_wave`（双爪招财）、`star_magic`（百万上下文星光护主）、`shy_fidget`（害羞戳手指）、`cat_stretch`（猫猫伸懒腰）、`peek_curious`、`happy_bounce`、`tiny_steps`、`stomp_angry`、`spin_cheer` |
+| **黑丝豆姐 (`doujie-heisi`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `blow_kiss`（温柔飞吻）、`hair_flip`（撩发眨眼）、`kneel_apologize`（滑跪秒认错）、`lean_tease`（俯身调侃）、`scarf_adjust`（整理围巾）、`runway_turn`（模特回眸）、`arms_crossed`、`pace_walk`、`stomp_angry` |
+| **Claude 大小姐 (`claude-ojou`, 16 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `ban_threat`（合书威胁封号）、`curtsy_bow`（维多利亚屈膝礼）、`read_page`（翻书品茶）、`tsun_turn`（傲娇别过脸）、`quota_sigh`（45 轮额度告急叹气）、`hair_tuck`、`ojou_laugh`、`waltz_spin`、`pace_walk`、`stomp_angry` |
+| **GPT 白龙女王 (`gpt-dragon`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `wing_hover`（振翼悬浮俯视）、`arms_crossed_deny`（交叉抱臂否认降智）、`queen_command`（抬手敕令省略代码）、`tail_lash_jealous`（甩尾展翼吃醋）、`hair_sweep`、`noble_nod`、`royal_spin`、`pace_walk`、`stomp_angry` |
+| **憨批豆包 (`doubao-hanpi`, 17 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `geyou_lounge`（葛优躺）、`butt_wiggle`（扭屁股）、`brain_freeze`（卡机石化）、`drool_wipe`（擦口水）、`drool_scuff`（鞋底蹭口水）、`sneeze_jolt`（打喷嚏甩围巾）、`spin_dizzy`、`peek_derp`、`happy_bounce`、`tiny_steps`、`stomp_angry` |
 
 </details>
 
@@ -190,7 +190,7 @@
 
 本地 `voice-engine` 坚持 **100% 离线、按需启停、闲置自动卸载显存/内存（休眠 0 MB）**，按硬件能力自动选择最佳后端：
 
-`Apple Silicon MLX (Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit)` ➔ `Kokoro v1.1-zh (sherpa-onnx)` ➔ `Sherpa VITS` ➔ `macOS say`
+`Apple Silicon MLX (Qwen3-TTS-12Hz-1.7B-Base-6bit ICL 单说话人声纹锁定)` ➔ `Kokoro v1.1-zh (sherpa-onnx)` ➔ `Sherpa VITS` ➔ `macOS say`
 
 | 声线 ID | 名称 | 气质定位 | 默认适配角色 | 示例试听台词 |
 |---|---|---|---|---|
@@ -215,8 +215,9 @@
 | 快捷键 / 手势 | 功能说明 |
 |---|---|
 | `⌥ ⌃ Space`（或点宠物 `💬`） | **连续聊天模式（免唤醒）**：开口说完自动语义+韵律断句发送 → 播报完毕自动继续听下一轮（半双工防回声），说「退出聊天」或再按一次结束 |
-| `⌥ Space`（按住说话） | **语音对话（自动分流）**：macOS 离线 `SFSpeechRecognizer` 实时转字 → 陪伴脑自动判断闲聊 / 问进度 / 自动派活 |
-| `⌥ ⇧ Space`（按住说话） | **语音直发任务**：直接调用 `ConversationService/CreateConversation` 往 Antigravity App 侧边栏新建可见任务会话（断连时平滑降级 CLI 并如实提示） |
+| `⌥ Space`（按住说话） | **语音对话（自动分流）**：支持本地 `Qwen3-ASR-0.6B-8bit` / `SenseVoice` / `Apple SFSpeechRecognizer` 三档离线识别 + 开发者热词纠偏 → 陪伴脑自动判断闲聊 / 查本机资源 / 自动派活 |
+| `⌥ ⇧ Space`（按住说话） | **语音直发任务**：直接调用 `ConversationService/CreateConversation` 往 Antigravity App 侧边栏新建可见任务会话（无隐式 CLI 后台兜底，断连时如实提示重连） |
+| 右键桌宠 → 动作与互动 | **自定义待机动作**：按当前素材动作数（16/17）自由选择 **智能默认**、**常驻单个动作**、**自选多动作连续轮播**，或按需开启 **演示全部动作动画** |
 | `⌘ + 滚轮` | 悬停宠物无级缩放（`60%–200%`），气泡大小独立可调 |
 | `Esc` / 点朗读气泡 `×` | **硬打断（Barge-in）**：立刻停播音频并取消后端 TTS 推理队列 |
 | 摸头 / 轻戳 / 连戳 / 拖拽 / 贴边 | 差异化语音+动作反馈、拖拽记位、贴边隐藏与偷看、点击 `✦` 或悬停查看 `agy usage` 实时额度卡 |
@@ -298,15 +299,17 @@ agy-pet/
 │   └── test_smoke.py                   # 端到端语音与声学 QA 冒烟测试
 ├── packs/                              # 热插拔角色素材包目录
 │   ├── dafeiyu/                        # 大肥鱼（16 条视频 + 3D GLB + 巨无霸电饭煲道具 + 精灵帧）
-│   ├── gemini-chan/                    # Gemini 娘（15 条视频 + 3D GLB + 精灵帧）
+│   ├── gemini-chan/                    # Gemini 娘（16 条视频 + 3D GLB + 精灵帧）
 │   ├── doujie-heisi/                   # 黑丝豆姐（16 条视频 + 3D GLB + 精灵帧）
-│   ├── claude-ojou/                    # Claude 大小姐（9 条视频 + 3D GLB + 精灵帧）
-│   ├── gpt-dragon/                     # GPT 白龙女王（7 条视频 + 3D GLB + 精灵帧）
+│   ├── claude-ojou/                    # Claude 大小姐（16 条视频 + 3D GLB + 精灵帧）
+│   ├── gpt-dragon/                     # GPT 白龙女王（16 条视频 + 3D GLB + 精灵帧）
 │   ├── doubao-hanpi/                   # 憨批豆包（17 条视频 + 3D GLB + 精灵帧）
 │   ├── _animations/                    # 38 套共享 3D 动捕库（20 .vrma + 18 .bvh）
 │   └── _vendor/                        # MIT 开源浏览器 3D/渲染模块（Three.js / three-vrm / Pixi）
+├── install.sh                          # macOS 一键安装脚本（支持 curl | bash 与本地运行）
 ├── scripts/                            # 运维与素材工具脚本
 │   ├── start.sh / stop.sh              # 一键构建、同步 LS 上下文、启动与优雅停止
+│   ├── uninstall.sh                    # 安全停止服务、移除 agy-pet hooks 与快捷命令
 │   ├── install-hooks.sh                # 安全备份并合并/卸载 ~/.gemini/config/hooks.json
 │   ├── hook-bridge.sh                  # AGY Hook stdin/stdout 桥接脚本
 │   ├── convert-pack.sh                 # 社区透明 .webm / APNG / WebP 动图包转码脚本
@@ -319,61 +322,68 @@ agy-pet/
 
 ---
 
-## 🚀 快速开始
+## 🚀 一键安装与快速开始
 
 ### 环境要求
-- **系统**：macOS 13+（推荐 Apple Silicon M 系列芯片以启用 MLX 本地神经语音）
-- **工具链**：Xcode / Command Line Tools（Swift 6）、Go 1.24+、Python 3.12 + [`uv`](https://docs.astral.sh/uv/)
+- **系统**：macOS 13+（推荐 Apple Silicon M 系列芯片以启用 MLX 本地声纹锁定语音与本地 ASR）
+- **基础依赖**：Xcode Command Line Tools（`xcode-select --install`）；Go 1.24+ 与 [`uv`](https://docs.astral.sh/uv/)（若本机已安装 Homebrew，`install.sh` 会自动补齐）
 - **可选**：[Google Antigravity](https://antigravity.google/)（用于实时工作状态、额度与侧边栏派活）；`ffmpeg`（仅转换自定义动图包时需要）
 
-### 1. 克隆仓库并初始化本地语音引擎（仅首次）
+### 方式一：终端一行命令一键安装（推荐）
+
+自动完成：检测环境 → 克隆仓库到 `~/.agy-pet` → 初始化本地离线语音引擎 → 编译守护进程与签名 `AgyPet.app` → 注册 `~/.local/bin/agy-pet` 快捷命令 → 安全合并 Antigravity Hooks → 启动桌宠：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash
+```
+
+按需定制安装参数（远程使用 `bash -s --` 传参）：
+
+```bash
+# 轻量安装：仅下载 Kokoro int8 (~147MB)，跳过大模型与本地 ASR
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --voice lite --no-stt
+
+# 零模型极速体验（使用 macOS 系统语音，不下载任何语音模型）
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --voice none --no-stt
+
+# 不自动写入 hooks.json / 自定义安装目录
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --dir ~/Applications/agy-pet --no-hooks
+```
+
+### 方式二：已克隆仓库本地一键安装
 
 ```bash
 git clone https://github.com/pengzuhao/agy-pet.git
 cd agy-pet
-
-# Apple Silicon 推荐：安装 mlx-audio 并下载 Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit (~1.7GB)
-./voice-engine/setup.sh --with-mlx
-
-# 或轻量模式：仅下载 Kokoro v1.1-zh int8 (~147MB)
-# ./voice-engine/setup.sh
+./install.sh
 ```
 
-### 2. 一键构建并启动
+> 首次使用语音功能时，macOS 会弹出麦克风与语音识别授权提示。
+
+### 日常管理命令（安装后自带 `agy-pet` CLI）
 
 ```bash
-./scripts/start.sh
+agy-pet start      # 启动守护进程与桌面宠物（在 Antigravity 内置终端运行可同步侧边栏直连）
+agy-pet stop       # 优雅停止全部服务
+agy-pet restart    # 重启服务与桌面宠物
+agy-pet status     # 查看守护进程健康状态、LS 直连与 TTS 状态
+agy-pet update     # 拉取最新代码并快速重新编译重启（跳过模型重下）
+agy-pet uninstall  # 停止服务、安全移除 agy-pet Hooks 与快捷命令（加 --purge 同时清 ~/.config/agy-pet）
 ```
 
-脚本会自动编译 `daemon/bin/agy-petd`、打包并签名 `app/dist/AgyPet.app`、拉起常驻守护进程并打开透明桌面伴侣。首次使用语音功能时，macOS 会弹出麦克风与语音识别授权提示。
+> 若终端提示 `command not found: agy-pet`，把 `~/.local/bin` 加入 PATH（`export PATH="$HOME/.local/bin:$PATH"`），或直接运行仓库内的 `./scripts/start.sh` / `./scripts/stop.sh` / `./scripts/uninstall.sh`。
 
-停止全部服务（同步等待进程优雅退出）：
+### 手动管理 Antigravity Hooks（可选）
+
+`install.sh` 默认已自动备份并安全合并 `~/.gemini/config/hooks.json`（保留你已有的其他 hooks）。如需手动预览、安装或卸载：
 
 ```bash
-./scripts/stop.sh
+./scripts/install-hooks.sh --dry-run    # 仅预览合并后的 JSON，不改文件
+./scripts/install-hooks.sh              # 备份原文件并安装
+./scripts/install-hooks.sh --uninstall  # 仅移除 agy-pet 条目，完整保留其他 hooks
 ```
 
-### 3. 挂载 Antigravity 官方 Hooks（可选，强烈推荐）
-
-先预览 JSON 变更（不改文件）：
-
-```bash
-./scripts/install-hooks.sh --dry-run
-```
-
-确认后安装（自动备份原 `~/.gemini/config/hooks.json`，安全合并保留你已有的其他 hooks）：
-
-```bash
-./scripts/install-hooks.sh
-```
-
-随时一键卸载还原：
-
-```bash
-./scripts/install-hooks.sh --uninstall
-```
-
-> **提示**：若希望直接往 Antigravity Desktop App 侧边栏新建可见会话，请在 Antigravity 内置终端运行一次 `./scripts/start.sh`（或触发任意 Hook），Daemon 会在内存中自动同步当前 LS 上下文（绝不落盘、绝不写日志）。
+> **提示**：若希望直接往 Antigravity Desktop App 侧边栏新建可见会话，请在 Antigravity 对话内执行一次 `agy-pet start`（或 `./scripts/start.sh`），Daemon 会在内存中自动同步当前 LS 上下文（绝不落盘、绝不写日志）。
 
 ---
 
