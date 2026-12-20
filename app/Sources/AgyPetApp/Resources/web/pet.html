@@ -4352,6 +4352,8 @@
     manifest: null,
     videosMap: {},
     clipAlignMap: {},
+    clipSpeedsMap: {},
+    motionSpeedPreset: 'lively', // calm (0.85x) | lively (1.00x auto) | fast (1.18x)
     refFootY: 0.935,
     slotClipA: '',
     slotClipB: '',
@@ -5018,6 +5020,25 @@
       }
     },
 
+    _effectivePlaybackRate(clipName) {
+      const base = (clipName && this.clipSpeedsMap && typeof this.clipSpeedsMap[clipName] === 'number')
+        ? this.clipSpeedsMap[clipName]
+        : 1.15;
+      const mult = this.motionSpeedPreset === 'calm' ? 0.85 : (this.motionSpeedPreset === 'fast' ? 1.18 : 1.0);
+      return Math.max(0.75, Math.min(1.95, base * mult));
+    },
+
+    setMotionSpeed(speed) {
+      const next = (speed === 'calm' || speed === 'fast') ? speed : 'lively';
+      this.motionSpeedPreset = next;
+      if (this.vidA && this.slotClipA) {
+        try { this.vidA.playbackRate = this._effectivePlaybackRate(this.slotClipA); } catch (e) {}
+      }
+      if (this.vidB && this.slotClipB) {
+        try { this.vidB.playbackRate = this._effectivePlaybackRate(this.slotClipB); } catch (e) {}
+      }
+    },
+
     _getSlotAlign(clipName, vid) {
       const entry = clipName && this.clipAlignMap ? this.clipAlignMap[clipName] : null;
       if (!Array.isArray(entry) || entry.length < 6) {
@@ -5042,6 +5063,7 @@
       const align = (manifest && manifest.clipAlign && typeof manifest.clipAlign === 'object') ? manifest.clipAlign : null;
       this.refFootY = (align && typeof align.refFootY === 'number') ? align.refFootY : 0.935;
       this.clipAlignMap = (align && align.clips && typeof align.clips === 'object') ? align.clips : {};
+      this.clipSpeedsMap = (manifest && manifest.clipSpeeds && typeof manifest.clipSpeeds === 'object') ? manifest.clipSpeeds : {};
       this.slotClipA = '';
       this.slotClipB = '';
       this._activeEarlyEnd = null;
@@ -5074,13 +5096,19 @@
       }
       if (initClip) {
         if (isEnterClip) {
-          await this.playClip(initClip, {
+          const played = await this.playClip(initClip, {
             loop: false,
             immediate: true,
-            returnToIdle: true,
+            returnToIdle: false,
             forceReplay: true,
             onFinished: options?.onInitialClipFinished || null
           });
+          if (!played) {
+            isEnterClip = false;
+            if (!options?.onInitialClipFinished) {
+              this._resumeCurrentState(true);
+            }
+          }
         } else {
           this._resumeCurrentState(true);
         }
@@ -5195,8 +5223,12 @@
           if (vid.currentTime > 0.05) {
             try { vid.currentTime = 0; } catch (e) {}
           }
+          const rate = this._effectivePlaybackRate(clipName);
+          try { vid.playbackRate = rate; } catch (e) {}
           const p = vid.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
+          if (p && typeof p.catch === 'function') {
+            p.catch((err) => console.warn('[videoEngine] play() rejected:', clipName, err));
+          }
           this.currentClip = clipName;
           if (targetSlot === 0) this.slotClipA = clipName;
           else this.slotClipB = clipName;
@@ -5235,7 +5267,8 @@
               cb: handleEnded
             };
             const durSec = (Number.isFinite(vid.duration) && vid.duration > 0) ? vid.duration : 4.8;
-            const fallbackMs = Math.min(10000, Math.max(900, durSec * 1000 + 300));
+            const effRate = Math.max(0.5, vid.playbackRate || 1.0);
+            const fallbackMs = Math.min(10000, Math.max(700, (durSec / effRate) * 1000 + 300));
             this.oneShotFallbackTimer = setTimeout(handleEnded, fallbackMs);
           }
           finish(true);
@@ -5423,8 +5456,9 @@
         if (ae.token === this.pendingToken && ae.slot === this.activeSlot) {
           const activeVid = this.activeSlot === 0 ? this.vidA : this.vidB;
           if (activeVid && Number.isFinite(activeVid.duration) && activeVid.duration > 1.0) {
-            const rem = activeVid.duration - (activeVid.currentTime || 0);
-            if (rem <= ae.leadSec && rem > -0.1) {
+            const effRate = Math.max(0.5, activeVid.playbackRate || 1.0);
+            const remWallSec = (activeVid.duration - (activeVid.currentTime || 0)) / effRate;
+            if (remWallSec <= ae.leadSec && remWallSec > -0.1) {
               ae.fired = true;
               ae.cb();
             }
@@ -5665,7 +5699,7 @@
       switchEnteredNotified = true;
       postNative({ type: 'packTransitionEvent', phase: 'entered', packId, switchId, ok: !!ok, clip });
     };
-    const finishSwitch = () => {
+    const finishSwitch = (resumeVideo = false) => {
       if (mySwitch !== switchSeq || switchFinishedNotified) return;
       switchFinishedNotified = true;
       isSwitchingPack = false;
@@ -5674,6 +5708,9 @@
       switchTimer = null;
       switchLoadingTimer = null;
       clearStageSwitchClasses();
+      if (resumeVideo && activeEngine === 'video' && videoEngine.ready && !isShowcase) {
+        videoEngine._resumeCurrentState(false);
+      }
       postNative({ type: 'packTransitionEvent', phase: 'finished', packId, switchId });
     };
 
@@ -5736,7 +5773,7 @@
         initialClipCandidates: enterCandidates,
         initialClipFallbackState: 'happy',
         onInitialClipFinished: () => {
-          if (mySwitch === switchSeq) finishSwitch();
+          if (mySwitch === switchSeq) finishSwitch(true);
         },
         _fromSwitch: true
       });
@@ -5759,15 +5796,15 @@
         notifyEntered(true, loadRes.clip || '');
 
         if (!loadRes.enterClipActive) {
-          switchTimer = setTimeout(finishSwitch, 480);
+          switchTimer = setTimeout(() => finishSwitch(true), 480);
         } else {
           // Hard ceiling so transition always unlocks patrol even if a video drops its ended event
-          switchTimer = setTimeout(finishSwitch, 9000);
+          switchTimer = setTimeout(() => finishSwitch(true), 9000);
         }
       } else {
         clearStageSwitchClasses();
         notifyEntered(false, '');
-        finishSwitch();
+        finishSwitch(false);
       }
     } catch (e) {
       console.error('switchPackWithTransition error:', e);
@@ -5775,7 +5812,7 @@
         setLoading(false);
         clearStageSwitchClasses();
         notifyEntered(false, '');
-        finishSwitch();
+        finishSwitch(false);
       }
     }
   }
@@ -6613,6 +6650,12 @@
       if (fxLevel === 'off') {
         particles.length = 0;
         fxCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      }
+    },
+    setMotionSpeed(payload) {
+      const raw = (typeof payload === 'string') ? payload : (payload && payload.motionSpeed);
+      if (videoEngine && typeof videoEngine.setMotionSpeed === 'function') {
+        videoEngine.setMotionSpeed(raw);
       }
     },
     setTasksState(payload) {

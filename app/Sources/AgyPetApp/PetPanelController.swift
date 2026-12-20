@@ -42,6 +42,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastTopPillMode: String = "abnormal"
     private var lastManualMood: String = ""
     private var lastFxLevel: String = "minimal"
+    private var lastMotionSpeed: String = "lively"
     private var lastDaemonBaseURL: String = "http://127.0.0.1:17388"
 
     private var isWebLoaded = false
@@ -1002,6 +1003,14 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
+    func setMotionSpeed(_ speed: String) {
+        let normalized = AppConfig.normalizeMotionSpeed(speed)
+        self.lastMotionSpeed = normalized
+        if let payload = JSONBridge.dictToJSONString(["motionSpeed": normalized]) {
+            evalJS("window.agyPet && window.agyPet.setMotionSpeed(\(payload))")
+        }
+    }
+
     func setTasksState(active: [ActiveSessionInfo], completed: [CompletedTaskInfo]) {
         guard let aData = try? JSONBridge.encoder.encode(active),
               let cData = try? JSONBridge.encoder.encode(completed),
@@ -1334,6 +1343,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         setState(currentState)
         setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
         setFxLevel(lastFxLevel)
+        setMotionSpeed(lastMotionSpeed)
         scheduleNextPatrol(delayRange: 4.5...9.0)
     }
 }

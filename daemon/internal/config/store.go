@@ -233,6 +233,9 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.FxLevel != nil {
 		cfg.FxLevel = *p.FxLevel
 	}
+	if p.MotionSpeed != nil {
+		cfg.MotionSpeed = *p.MotionSpeed
+	}
 	if p.HideOnFullscreenApps != nil {
 		cfg.HideOnFullscreenApps = append([]string{}, (*p.HideOnFullscreenApps)...)
 	}
@@ -425,6 +428,12 @@ func validateAndNormalize(cfg *model.Config) error {
 	case "minimal", "ambient", "off":
 	default:
 		cfg.FxLevel = "minimal"
+	}
+	cfg.MotionSpeed = strings.ToLower(strings.TrimSpace(cfg.MotionSpeed))
+	switch cfg.MotionSpeed {
+	case "calm", "lively", "fast":
+	default:
+		cfg.MotionSpeed = "lively"
 	}
 	if len(cfg.PackIdleMotions) > 0 {
 		normalized := make(map[string]model.PackIdleMotionConfig, len(cfg.PackIdleMotions))

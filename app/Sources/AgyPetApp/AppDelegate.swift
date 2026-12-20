@@ -101,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var latestConfigPatchSeq: UInt64 = 0
     private var inFlightConfigPatches: Int = 0
     private var lastLocalConfigPatchAt: Date = .distantPast
+    private var lastReplacedPackId: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -127,6 +128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clickCaptureSilenceTimer = nil
         chatModeResumeTask?.cancel()
         chatModeTurnTimeoutTask?.cancel()
+        packSwitchFallbackTask?.cancel()
+        packSwitchSpeechTask?.cancel()
         bubbleController.hidePanel()
         petController.stopMouseTracking()
         stopLocalShowcase()
@@ -640,6 +643,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.applyConfigPatch(["fxLevel": AppConfig.normalizeFxLevel(level)])
         }
 
+        statusBarController.onSelectMotionSpeed = { [weak self] speed in
+            self?.applyConfigPatch(["motionSpeed": AppConfig.normalizeMotionSpeed(speed)])
+        }
+
         statusBarController.onSelectPack = { [weak self] packId in
             self?.applyConfigPatch(["packId": packId])
         }
@@ -782,10 +789,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.stopShowcase()
             }
             if !packId.isEmpty && packId != self.config.packId {
+                // Pass requested motion directly as the incoming pack's enter clip so it never collides with Act 1 exit.
+                self.pendingCustomEnterClip = (packId: packId, clip: clip, label: label)
                 self.applyConfigPatch(["packId": packId])
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                    self?.petController.playMotionClip(clip, label: label)
-                }
             } else {
                 // Play directly in PetPanelController (avoid duplicate daemon SSE motion_play echo cancelling video load).
                 self.petController.playMotionClip(clip, label: label)
@@ -953,10 +959,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         daemon.onConfig = { [weak self] newCfg in
             guard let self = self, newCfg != self.config else { return }
-            if self.inFlightConfigPatches > 0 || Date().timeIntervalSince(self.lastLocalConfigPatchAt) < 0.8 {
-                return
-            }
             let packChanged = (newCfg.packId != self.config.packId)
+            let isInLocalEchoWindow = self.inFlightConfigPatches > 0 || Date().timeIntervalSince(self.lastLocalConfigPatchAt) < 0.8
+            if isInLocalEchoWindow {
+                // Drop local patch echoes, but still allow an external pack switch (e.g. MCP/API) to a distinct packId.
+                let isExternalDistinctPack = packChanged && newCfg.packId != self.lastReplacedPackId
+                if !isExternalDistinctPack {
+                    return
+                }
+            }
             let shouldAnimate = packChanged && !self.config.packId.isEmpty
             self.applyConfigLocally(newCfg, updatePack: packChanged, animatePackSwitch: shouldAnimate)
         }
@@ -1065,6 +1076,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Config Sync
 
     private var packSwitchFallbackTask: Task<Void, Never>?
+    private var packSwitchSpeechTask: Task<Void, Never>?
+    private var packSwitchSpeechSeq: UInt64 = 0
+    private var pendingCustomEnterClip: (packId: String, clip: String, label: String)?
     private var activePackSwitchId: String?
     private var activePackSwitchNewPack: PackInfo?
     private var packSwitchEnteredShown: Bool = false
@@ -1074,9 +1088,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "claude-ojou":
             return ["ban_threat", "stomp_angry", "jealous"]
         case "gpt-dragon":
-            return ["jealous_glare", "arms_crossed_deny", "stomp_angry", "jealous"]
+            return ["tail_lash_jealous", "arms_crossed_deny", "stomp_angry", "jealous"]
         case "doujie-heisi":
-            return ["jealous_stare", "arms_crossed", "stomp_angry", "jealous"]
+            return ["arms_crossed", "stomp_angry", "jealous"]
         case "doubao-hanpi":
             return ["butt_wiggle", "stomp_angry", "jealous"]
         case "dafeiyu":
@@ -1088,7 +1102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "grok-chan":
             return ["sarcastic_roast", "stomp_angry", "jealous"]
         default:
-            return ["tsundere_hump", "stomp_angry", "jealous"]
+            return ["stomp_angry", "jealous"]
         }
     }
 
@@ -1097,9 +1111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "gemini-chan":
             return ["spin_cheer", "cat_wave", "happy_bounce", "happy"]
         case "dafeiyu":
-            return ["spin_happy", "happy_bounce", "eat_gobble", "happy"]
+            return ["spin_cheer", "happy_bounce", "eat_gobble", "happy"]
         case "doubao-hanpi":
-            return ["dizzy_spin", "spin_dizzy", "happy_bounce", "happy"]
+            return ["spin_dizzy", "happy_bounce", "happy"]
         case "doujie-heisi":
             return ["blow_kiss", "hair_flip", "happy"]
         case "claude-ojou":
@@ -1132,6 +1146,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     ttlMs: 4200,
                     kind: "interact"
                 ), replaceStack: true)
+
+                let canSpeakGreeting = daemonConnected
+                    && config.ttsEnabled
+                    && !isQuietMeetingActive
+                    && activeVoiceMode == nil
+                    && !isChatModeActive
+                    && petController.currentState != .approval
+                if canSpeakGreeting {
+                    let voiceId = config.voiceId
+                    let speechSeq = packSwitchSpeechSeq
+                    packSwitchSpeechTask?.cancel()
+                    packSwitchSpeechTask = Task { @MainActor [weak self] in
+                        defer {
+                            if let self = self, self.packSwitchSpeechSeq == speechSeq {
+                                self.packSwitchSpeechTask = nil
+                            }
+                        }
+                        guard let self = self, !Task.isCancelled, self.packSwitchSpeechSeq == speechSeq else { return }
+                        _ = await self.daemon.speak(
+                            text: enterLine,
+                            voiceId: voiceId,
+                            emotion: "happy",
+                            interrupt: true,
+                            fallbackCue: true
+                        )
+                    }
+                }
             }
         } else if phase == "finished" {
             packSwitchFallbackTask?.cancel()
@@ -1145,6 +1186,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func performPackSwitchDrama(from oldPackId: String, to newConfig: AppConfig) {
         packSwitchFallbackTask?.cancel()
+        packSwitchSpeechSeq &+= 1
+        let hadPriorSwitchAudio = (packSwitchSpeechTask != nil || activePackSwitchId != nil)
+        packSwitchSpeechTask?.cancel()
+        packSwitchSpeechTask = nil
+        if hadPriorSwitchAudio && activeVoiceMode == nil && !isChatModeActive {
+            audioManager.bargeIn()
+            if daemonConnected {
+                Task { await daemon.sendBargeIn() }
+            }
+        }
+
         let switchId = UUID().uuidString
         let oldPack = packs.first(where: { $0.id == oldPackId }) ?? PackInfo.defaults.first(where: { $0.id == oldPackId })
         let newPack = packs.first(where: { $0.id == newConfig.packId }) ?? PackInfo.defaults.first(where: { $0.id == newConfig.packId })
@@ -1152,6 +1204,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activePackSwitchId = switchId
         activePackSwitchNewPack = newPack
         packSwitchEnteredShown = false
+
+        var enterCandidates = Self.switchEnterCandidates(for: newConfig.packId)
+        var enterLabel = "闪亮登场✨"
+        if let custom = pendingCustomEnterClip {
+            pendingCustomEnterClip = nil
+            if custom.packId == newConfig.packId && !custom.clip.isEmpty {
+                enterCandidates.removeAll(where: { $0 == custom.clip })
+                enterCandidates.insert(custom.clip, at: 0)
+                if !custom.label.isEmpty {
+                    enterLabel = custom.label
+                }
+            }
+        }
 
         // Act 1 bubble belongs to the outgoing character; web side orchestrates Act 1 -> stage transition -> Act 2 deterministically.
         if let exitLines = oldPack?.switchExitLines, let exitLine = exitLines.randomElement(), !exitLine.isEmpty {
@@ -1169,9 +1234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             daemonBaseURL: daemon.baseURL.absoluteString,
             switchId: switchId,
             exitCandidates: Self.switchExitCandidates(for: oldPackId),
-            enterCandidates: Self.switchEnterCandidates(for: newConfig.packId),
+            enterCandidates: enterCandidates,
             exitLabel: "退场生气中💢",
-            enterLabel: "闪亮登场✨",
+            enterLabel: enterLabel,
             exitHoldMs: 1150
         )
 
@@ -1204,6 +1269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             manualMood: newConfig.manualMood
         )
         petController.setFxLevel(newConfig.fxLevel)
+        petController.setMotionSpeed(newConfig.motionSpeed)
         bubbleController.setBubbleScale(newConfig.bubbleScale)
         bubbleController.setBubblePosition(newConfig.bubblePosition)
         bubbleController.setTTSEnabled(newConfig.ttsEnabled)
@@ -1243,6 +1309,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let autoMatch = patch["autoMatchPackPersona"] as? Bool { next.autoMatchPackPersona = autoMatch }
         if let pack = patch["packId"] as? String {
             packChanged = (pack != next.packId)
+            if packChanged {
+                lastReplacedPackId = next.packId
+            }
             next.packId = pack
             if packChanged && next.autoMatchPackPersona {
                 if let targetPack = packs.first(where: { $0.id == pack }) ?? PackInfo.defaults.first(where: { $0.id == pack }) {
@@ -1271,6 +1340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let manMood = patch["manualMood"] as? String { next.manualMood = manMood }
         if let bPos = patch["bubblePosition"] as? String { next.bubblePosition = AppConfig.normalizeBubblePosition(bPos) }
         if let fx = patch["fxLevel"] as? String { next.fxLevel = AppConfig.normalizeFxLevel(fx) }
+        if let ms = patch["motionSpeed"] as? String { next.motionSpeed = AppConfig.normalizeMotionSpeed(ms) }
         if let jealous = patch["jealousyEnabled"] as? Bool { next.jealousyEnabled = jealous }
         if let tts = patch["ttsEnabled"] as? Bool { next.ttsEnabled = tts }
         if let sttBackend = patch["sttBackend"] as? String {

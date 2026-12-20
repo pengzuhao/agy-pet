@@ -418,6 +418,24 @@ final class DaemonClient: @unchecked Sendable {
         return await postJSON(path: "api/voice/audition", body: body, timeout: 45) != nil
     }
 
+    @discardableResult
+    func speak(
+        text: String,
+        voiceId: String,
+        emotion: String = "happy",
+        interrupt: Bool = true,
+        fallbackCue: Bool = true
+    ) async -> Bool {
+        let body: [String: Any] = [
+            "text": text,
+            "voiceId": voiceId,
+            "emotion": emotion,
+            "interrupt": interrupt,
+            "fallbackCue": fallbackCue
+        ]
+        return await postJSON(path: "api/voice/speak", body: body, timeout: 30) != nil
+    }
+
     func sendInteract(action: String, appName: String? = nil, count: Int = 1) async {
         var body: [String: Any] = [
             "action": action,

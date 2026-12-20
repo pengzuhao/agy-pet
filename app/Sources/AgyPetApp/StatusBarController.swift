@@ -35,6 +35,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onSelectMood: ((String) -> Void)?
     var onSelectBubblePosition: ((String) -> Void)?
     var onSelectFxLevel: ((String) -> Void)?
+    var onSelectMotionSpeed: ((String) -> Void)?
     var onSelectPack: ((String) -> Void)?
     var onSelectPersona: ((String) -> Void)?
     var onSelectVoice: ((String) -> Void)?
@@ -433,6 +434,32 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         fxParent.submenu = fxMenu
         sub.addItem(fxParent)
+
+        // Motion playback speed preset submenu
+        let spdName: String
+        switch currentConfig.motionSpeed {
+        case "calm": spdName = "舒缓"
+        case "fast": spdName = "快节奏"
+        default: spdName = "灵动活力"
+        }
+        let spdParent = makeItem(title: "动作活力节奏（\(spdName)）", symbol: "gauge.with.needle")
+        let spdMenu = NSMenu()
+        spdMenu.autoenablesItems = false
+        let spdOptions: [(String, String)] = [
+            ("calm", "🌿 舒缓柔和（0.85×）"),
+            ("lively", "✨ 灵动活力（默认，按动作智能提速）"),
+            ("fast", "⚡ 元气快节奏（1.18× 叠加）")
+        ]
+        for (val, title) in spdOptions {
+            spdMenu.addItem(makeItem(
+                title: title,
+                action: #selector(handleSelectMotionSpeed(_:)),
+                state: currentConfig.motionSpeed == val ? .on : .off,
+                representedObject: val
+            ))
+        }
+        spdParent.submenu = spdMenu
+        sub.addItem(spdParent)
 
         sub.addItem(makeItem(
             title: "防社死隐身",
@@ -844,6 +871,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleSelectFxLevel(_ sender: NSMenuItem) {
         if let level = sender.representedObject as? String {
             onSelectFxLevel?(level)
+        }
+    }
+
+    @objc private func handleSelectMotionSpeed(_ sender: NSMenuItem) {
+        if let speed = sender.representedObject as? String {
+            onSelectMotionSpeed?(speed)
         }
     }
 

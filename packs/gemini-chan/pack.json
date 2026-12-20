@@ -479,5 +479,23 @@
         0.9375
       ]
     }
+  },
+  "clipSpeeds": {
+    "cat_stretch": 1.2,
+    "cat_wave": 1.53,
+    "happy_bounce": 1.32,
+    "idle": 1.02,
+    "peek_curious": 1.18,
+    "pet": 1.18,
+    "poke": 1.38,
+    "shy_fidget": 1.3,
+    "sleeping": 1.0,
+    "speaking": 1.18,
+    "spin_cheer": 1.32,
+    "star_magic": 1.41,
+    "stomp_angry": 1.46,
+    "thinking": 1.23,
+    "tiny_steps": 1.4,
+    "working": 1.24
   }
 }
