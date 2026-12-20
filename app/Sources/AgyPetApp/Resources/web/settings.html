@@ -157,15 +157,9 @@
 
   .section {
     display: none;
-    animation: fadeUp 0.2s ease;
   }
   .section.active {
     display: block;
-  }
-
-  @keyframes fadeUp {
-    from { opacity: 0; transform: translateY(6px); }
-    to { opacity: 1; transform: translateY(0); }
   }
 
   .sec-title {
@@ -448,18 +442,236 @@
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 12px;
+    align-items: stretch;
   }
 
   .pack-card {
-    padding: 14px;
+    padding: 13px 14px 11px;
     border-radius: 16px;
     background: var(--bg-card);
     border: 1px solid var(--border-soft);
     display: flex;
-    align-items: center;
-    gap: 12px;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
     cursor: pointer;
     transition: all 0.18s ease;
+  }
+
+  .pack-card-main {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .pack-card-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(216, 180, 254, 0.12);
+  }
+
+  .pack-mode-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .pack-mode-pill.is-pinned { color: #F9A8D4; }
+  .pack-mode-pill.is-carousel { color: #A7F3D0; }
+
+  .pack-motion-btn {
+    border: 1px solid rgba(216, 180, 254, 0.26);
+    background: rgba(15, 10, 30, 0.45);
+    color: #EDE9FE;
+    padding: 3.5px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: all 0.15s ease;
+  }
+
+  .pack-motion-btn:hover {
+    background: rgba(139, 92, 246, 0.28);
+    border-color: rgba(233, 213, 255, 0.5);
+  }
+
+  .pack-motion-btn.active {
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.62), rgba(236, 72, 153, 0.5));
+    border-color: var(--border-active);
+    color: #FFFFFF;
+  }
+
+  .pack-motion-drawer {
+    grid-column: 1 / -1;
+    padding: 14px 16px;
+    border-radius: 16px;
+    background: linear-gradient(155deg, rgba(36, 23, 68, 0.82), rgba(21, 15, 42, 0.88));
+    border: 1px solid rgba(196, 181, 253, 0.36);
+    box-shadow: 0 10px 26px rgba(10, 6, 24, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+
+  .pack-drawer-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .pack-drawer-badges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .pack-live-tag {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.18);
+    border: 1px solid rgba(52, 211, 153, 0.42);
+    color: #A7F3D0;
+  }
+
+  .pack-live-tag.preset {
+    background: rgba(196, 181, 253, 0.14);
+    border-color: rgba(216, 180, 254, 0.3);
+    color: #DDD6FE;
+  }
+
+  .pack-card.drawer-open {
+    border-color: rgba(196, 181, 253, 0.65);
+    box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.32);
+  }
+
+  .motion-thumb-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .motion-thumb-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+    padding: 6px;
+    border-radius: 12px;
+    border: 1px solid rgba(216, 180, 254, 0.22);
+    background: rgba(18, 12, 36, 0.56);
+    color: #FAF5FF;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  .motion-thumb-card:hover {
+    border-color: rgba(233, 213, 255, 0.52);
+    background: rgba(56, 40, 96, 0.62);
+    transform: translateY(-1px);
+  }
+
+  .motion-thumb-card.is-sig {
+    border-color: rgba(244, 114, 182, 0.42);
+    background: rgba(68, 22, 62, 0.36);
+  }
+
+  .motion-thumb-card.is-checked,
+  .motion-thumb-card.is-pinned {
+    border-color: rgba(196, 181, 253, 0.95);
+    background: linear-gradient(155deg, rgba(124, 58, 237, 0.44), rgba(219, 39, 119, 0.28));
+    box-shadow: 0 4px 14px rgba(139, 92, 246, 0.28);
+  }
+
+  .motion-thumb-card.is-readonly {
+    opacity: 0.84;
+  }
+
+  .motion-thumb-media {
+    position: relative;
+    width: 100%;
+    height: 78px;
+    border-radius: 9px;
+    background: radial-gradient(circle at 50% 60%, rgba(196, 181, 253, 0.22), rgba(14, 9, 28, 0.72));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  .motion-thumb-media img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+  }
+
+  .motion-thumb-fallback {
+    font-size: 28px;
+    line-height: 1;
+  }
+
+  .motion-thumb-badge {
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    min-width: 19px;
+    height: 19px;
+    padding: 0 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(15, 10, 30, 0.74);
+    border: 1px solid rgba(216, 180, 254, 0.36);
+    color: rgba(233, 213, 255, 0.88);
+    pointer-events: none;
+  }
+
+  .motion-thumb-badge:empty {
+    display: none;
+  }
+
+  .motion-thumb-card.is-checked .motion-thumb-badge,
+  .motion-thumb-card.is-pinned .motion-thumb-badge {
+    background: linear-gradient(135deg, #8B5CF6, #EC4899);
+    border-color: rgba(255, 255, 255, 0.52);
+    color: #FFFFFF;
+  }
+
+  .motion-thumb-card.is-sig:not(.is-checked):not(.is-pinned) .motion-thumb-badge {
+    background: rgba(236, 72, 153, 0.34);
+    border-color: rgba(244, 114, 182, 0.56);
+    color: #FBCFE8;
+  }
+
+  .motion-thumb-label {
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #F5F3FF;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 28px;
   }
 
   .pack-card:hover { background: var(--bg-card-hover); }
@@ -1050,18 +1262,6 @@
         </div>
 
         <div class="pack-grid" id="pack-grid"></div>
-
-        <div class="panel" id="motion-preview-panel" style="margin-top:12px;">
-          <div class="panel-head">
-            <div>
-              <div class="panel-label" id="motion-preview-title" style="margin:0;">🎬 当前角色动作管理与点播</div>
-              <div class="sw-sub" id="motion-preview-sub" style="margin-top:2px;">支持点播预览、固定单个常驻动作，或勾选多个动作连续轮播（右键菜单同步）</div>
-            </div>
-            <button class="secondary-btn" id="btn-motion-theater">🎭 演示全部动作</button>
-          </div>
-          <div id="motion-mode-bar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px;"></div>
-          <div class="test-btn-row" id="motion-preview-grid" style="margin-top:10px; gap:6px;"></div>
-        </div>
       </section>
 
       <!-- 4.5 Computer System Monitor Tab -->
@@ -1308,7 +1508,7 @@
                 <div class="sw-title">🧠 本地高精度语音识别引擎（STT）</div>
                 <div class="sw-sub">实时草稿走 macOS 原生，松手后由本地 MLX 精转校对（按需加载、闲置自动卸载释放内存）</div>
               </div>
-              <select id="sel-stt-backend" style="min-width:190px; padding:6px 10px; border-radius:8px; border:1px solid var(--border); background:var(--panel-2); color:var(--text); font-size:12px;">
+              <select id="sel-stt-backend" style="min-width:190px; padding:6px 10px; font-size:12px;">
                 <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐 · 快+准）</option>
                 <option value="sensevoice">SenseVoiceSmall（极速超轻）</option>
                 <option value="apple">仅 macOS 系统原生</option>
@@ -1320,7 +1520,7 @@
               <div class="sw-title">🏷️ 语音识别技术热词（逗号分隔）</div>
               <div class="sw-sub">提升中英混说专有名词命中率，同时作用于系统实时预览与本地精转</div>
             </div>
-            <input type="text" id="inp-stt-hotwords" placeholder="Antigravity, K8s, Docker, PR, API, Daemon, Bug..." style="width:100%; padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:var(--panel-2); color:var(--text); font-size:12px; box-sizing:border-box;" />
+            <input type="text" id="inp-stt-hotwords" placeholder="Antigravity, K8s, Docker, PR, API, Daemon, Bug..." style="width:100%; padding:7px 10px; font-size:12px;" />
           </div>
           <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
@@ -1426,11 +1626,17 @@
   }
 
   // Tabs
+  let activeTabName = 'size';
+  const mainScroller = document.querySelector('.main');
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.getAttribute('data-tab');
+      if (tab === activeTabName) return;
+      activeTabName = tab;
       document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
       document.querySelectorAll('.section').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${tab}`));
+      if (mainScroller) mainScroller.scrollTop = 0;
+      if (tab === 'sysmon') renderSystemMetrics();
     });
   });
 
@@ -1815,138 +2021,306 @@
     return mdl.endsWith('.vrm') || mdl.endsWith('.glb') || mdl.endsWith('.fbx');
   }
 
-  function renderPacks() {
-    const grid = document.getElementById('pack-grid');
-    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+  let expandedMotionPackId = null; // null follows active pack on first render; '' means user explicitly closed drawer
+  let lastPackGridSig = '';
+  const motionUiModes = {}; // per-pack transient edit mode: 'default' | 'pinned' | 'carousel'
+
+  function getSortedPacks() {
     const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan'];
     const rank = (p) => {
-      // Newly imported custom 3D packs appear right at the top or right after built-ins?
-      // Putting active / custom 3D packs prominently makes them immediately visible!
       if (String(p.id || '').startsWith('custom-')) return -1;
       const idx = order.indexOf(p.id);
       return idx >= 0 ? idx : order.length;
     };
-    const sorted = [...state.packs].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
-    grid.innerHTML = sorted.map((pack) => {
-      const selected = pack.id === state.config.packId;
-      const is3D = isPack3D(pack);
-      const eng = (pack.engine || 'sprite').toLowerCase();
-      const isVideo = eng === 'video';
-      const engLabel = isVideo ? '🎬 电影级动作' : (is3D ? '3D VRM' : (eng === 'live2d' ? 'Live2D 真分层' : '2D 灵动'));
-      const idleEntry = pack.states && pack.states.idle;
-      const idleAsset = typeof idleEntry === 'string'
-        ? idleEntry
-        : (idleEntry && (idleEntry.asset || idleEntry.file));
-      const emoji = escapeHtml(pack.emoji || (is3D ? '🧊' : '✨'));
-      const hasPreview = !!(pack.previewUrl || idleAsset);
-      const previewSrc = pack.previewUrl
-        ? (pack.previewUrl.startsWith('http') ? pack.previewUrl : `${base}${pack.previewUrl}`)
-        : (idleAsset ? `${base}/packs/${encodeURIComponent(pack.id)}/${idleAsset}` : '');
-      const thumbCornerBadge = isVideo
-        ? `<span class="pack-thumb-badge">🎬 电影级</span>`
-        : (is3D ? `<span class="pack-thumb-badge">3D VRM</span>` : '');
-      const thumbHtml = hasPreview
-        ? `<img src="${previewSrc}" onerror="this.style.display='none';this.parentElement.insertAdjacentHTML('afterbegin','<span style=&quot;font-size:32px;&quot;>${emoji}</span>')" />${thumbCornerBadge}`
-        : `<span style="font-size:32px;">${emoji}</span>${thumbCornerBadge}`;
-      const filteredPackTags = (pack.tags || []).filter((t) => String(t).toUpperCase() !== '3D VRM').slice(0, 2);
-      const engineTagHtml = isVideo
-        ? `<span class="badge-3d-vrm">🎬 电影级真动作</span>`
-        : (is3D ? `<span class="badge-3d-vrm">✦ 3D VRM</span>` : `<span class="tag">${escapeHtml(engLabel)}</span>`);
-      const accCount = (pack.customization && Array.isArray(pack.customization.accessories))
-        ? pack.customization.accessories.length
-        : 0;
-      const accTagHtml = accCount > 0 ? `<span class="tag">✨ ${accCount} 件 3D 配饰</span>` : '';
-      const otherTagsHtml = filteredPackTags
-        .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
-        .join('');
-      const subtitle = pack.tagline || pack.characterBio || `ID: ${pack.id} · ${pack.author || 'custom-3d'}`;
-      return `
-        <div class="pack-card ${selected ? 'selected' : ''}" data-pack="${escapeHtml(pack.id)}">
-          <div class="pack-thumb" style="width:74px;height:74px;">${thumbHtml}</div>
-          <div style="flex:1; min-width:0;">
-            <div class="choice-top" style="margin-bottom:4px;">
-              <div class="choice-name" style="font-size:13.5px;"><span>${emoji}</span><span>${escapeHtml(pack.name)}</span></div>
-              <span class="check-pill">使用中</span>
+    return [...state.packs].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+  }
+
+  function getPackMotionState(pack) {
+    const catalog = (pack && Array.isArray(pack.motionCatalog)) ? pack.motionCatalog : [];
+    const allMap = (state.config && state.config.packIdleMotions && typeof state.config.packIdleMotions === 'object')
+      ? state.config.packIdleMotions : {};
+    const saved = allMap[pack.id] || { mode: 'default', pin: '', clips: [] };
+    const savedMode = (saved.mode === 'pinned' && saved.pin) ? 'pinned'
+      : (saved.mode === 'carousel' && Array.isArray(saved.clips) && saved.clips.length > 0 ? 'carousel' : 'default');
+    const savedClips = Array.isArray(saved.clips)
+      ? saved.clips.filter((id) => catalog.some((m) => m.id === id))
+      : [];
+    const effectiveSavedMode = (savedMode === 'carousel' && savedClips.length === 0) ? 'default' : savedMode;
+    const activeEditMode = motionUiModes[pack.id] || effectiveSavedMode;
+    let badgeText = '暂无动作库';
+    let badgeClass = '';
+    if (catalog.length > 0) {
+      if (effectiveSavedMode === 'pinned') {
+        const pinName = catalog.find((m) => m.id === saved.pin)?.name || saved.pin;
+        badgeText = `📌 常驻：${pinName}`;
+        badgeClass = 'is-pinned';
+      } else if (effectiveSavedMode === 'carousel') {
+        badgeText = `🔁 轮播 ${savedClips.length}/${catalog.length}`;
+        badgeClass = 'is-carousel';
+      } else {
+        badgeText = `✨ 智能默认 · ${catalog.length} 动作`;
+      }
+    }
+    return { catalog, allMap, saved, savedMode: effectiveSavedMode, savedClips, activeEditMode, badgeText, badgeClass };
+  }
+
+  function savePackMotionCfg(packId, nextEntry) {
+    const allMap = (state.config && state.config.packIdleMotions && typeof state.config.packIdleMotions === 'object')
+      ? state.config.packIdleMotions : {};
+    const nextMap = Object.assign({}, allMap);
+    if (!nextEntry || nextEntry.mode === 'default') {
+      delete nextMap[packId];
+    } else {
+      nextMap[packId] = nextEntry;
+    }
+    state.config.packIdleMotions = nextMap;
+    postNative({ type: 'updateConfig', patch: { packIdleMotions: { [packId]: nextEntry || { mode: 'default' } } } });
+    updatePackMotionUI();
+  }
+
+  function renderPacks() {
+    const grid = document.getElementById('pack-grid');
+    if (!grid) return;
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    const sorted = getSortedPacks();
+    if (expandedMotionPackId === null) {
+      expandedMotionPackId = state.config.packId || (sorted[0] && sorted[0].id) || '';
+    } else if (expandedMotionPackId && !sorted.some((p) => p.id === expandedMotionPackId)) {
+      expandedMotionPackId = '';
+    }
+
+    const sig = sorted.map((p) => `${p.id}|${p.name}|${p.previewUrl || ''}|${p.engine || ''}|${(p.motionCatalog || []).length}`).join(';;');
+    if (sig !== lastPackGridSig) {
+      lastPackGridSig = sig;
+      grid.innerHTML = sorted.map((pack) => {
+        const is3D = isPack3D(pack);
+        const eng = (pack.engine || 'sprite').toLowerCase();
+        const isVideo = eng === 'video';
+        const engLabel = isVideo ? '🎬 电影级动作' : (is3D ? '3D VRM' : (eng === 'live2d' ? 'Live2D 真分层' : '2D 灵动'));
+        const idleEntry = pack.states && pack.states.idle;
+        const idleAsset = typeof idleEntry === 'string'
+          ? idleEntry
+          : (idleEntry && (idleEntry.asset || idleEntry.file));
+        const emoji = escapeHtml(pack.emoji || (is3D ? '🧊' : '✨'));
+        const hasPreview = !!(pack.previewUrl || idleAsset);
+        const previewSrc = pack.previewUrl
+          ? (pack.previewUrl.startsWith('http') ? pack.previewUrl : `${base}${pack.previewUrl}`)
+          : (idleAsset ? `${base}/packs/${encodeURIComponent(pack.id)}/${idleAsset}` : '');
+        const thumbCornerBadge = isVideo
+          ? `<span class="pack-thumb-badge">🎬 电影级</span>`
+          : (is3D ? `<span class="pack-thumb-badge">3D VRM</span>` : '');
+        const thumbHtml = hasPreview
+          ? `<img src="${previewSrc}" onerror="this.style.display='none';this.parentElement.insertAdjacentHTML('afterbegin','<span style=&quot;font-size:32px;&quot;>${emoji}</span>')" />${thumbCornerBadge}`
+          : `<span style="font-size:32px;">${emoji}</span>${thumbCornerBadge}`;
+        const filteredPackTags = (pack.tags || []).filter((t) => String(t).toUpperCase() !== '3D VRM').slice(0, 2);
+        const engineTagHtml = isVideo
+          ? `<span class="badge-3d-vrm">🎬 电影级真动作</span>`
+          : (is3D ? `<span class="badge-3d-vrm">✦ 3D VRM</span>` : `<span class="tag">${escapeHtml(engLabel)}</span>`);
+        const accCount = (pack.customization && Array.isArray(pack.customization.accessories))
+          ? pack.customization.accessories.length
+          : 0;
+        const accTagHtml = accCount > 0 ? `<span class="tag">✨ ${accCount} 件 3D 配饰</span>` : '';
+        const otherTagsHtml = filteredPackTags
+          .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
+          .join('');
+        const subtitle = pack.tagline || pack.characterBio || `ID: ${pack.id} · ${pack.author || 'custom-3d'}`;
+        const hasCatalog = Array.isArray(pack.motionCatalog) && pack.motionCatalog.length > 0;
+        return `
+          <div class="pack-card" data-pack="${escapeHtml(pack.id)}">
+            <div class="pack-card-main">
+              <div class="pack-thumb" style="width:74px;height:74px;">${thumbHtml}</div>
+              <div style="flex:1; min-width:0;">
+                <div class="choice-top" style="margin-bottom:4px;">
+                  <div class="choice-name" style="font-size:13.5px;"><span>${emoji}</span><span>${escapeHtml(pack.name)}</span></div>
+                  <span class="check-pill">使用中</span>
+                </div>
+                <div class="choice-desc" style="margin-bottom:6px;">${escapeHtml(subtitle)}</div>
+                <div class="tag-row" style="margin-bottom:0; align-items:center;">
+                  ${engineTagHtml}${accTagHtml}${otherTagsHtml}
+                </div>
+              </div>
             </div>
-            <div class="choice-desc" style="margin-bottom:6px;">${escapeHtml(subtitle)}</div>
-            <div class="tag-row" style="margin-bottom:0; align-items:center;">
-              ${engineTagHtml}${accTagHtml}${otherTagsHtml}
+            <div class="pack-card-footer">
+              <span class="pack-mode-pill" data-motion-badge="${escapeHtml(pack.id)}"></span>
+              ${hasCatalog ? `<button type="button" class="pack-motion-btn" data-motion-toggle="${escapeHtml(pack.id)}">🔁 轮播 / 多选</button>` : ''}
             </div>
           </div>
-        </div>
-      `;
-    }).join('');
+        `;
+      }).join('');
 
-    grid.querySelectorAll('.pack-card').forEach((card) => {
-      card.onclick = () => {
-        const packId = card.getAttribute('data-pack');
-        state.config.packId = packId;
-        renderPacks();
-        postNative({ type: 'updateConfig', patch: { packId } });
-      };
+      grid.querySelectorAll('.pack-card').forEach((card) => {
+        card.onclick = () => {
+          const packId = card.getAttribute('data-pack');
+          state.config.packId = packId;
+          expandedMotionPackId = packId;
+          updatePackMotionUI();
+          postNative({ type: 'updateConfig', patch: { packId } });
+        };
+      });
+
+      grid.querySelectorAll('.pack-motion-btn').forEach((btn) => {
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          const packId = btn.getAttribute('data-motion-toggle');
+          expandedMotionPackId = (expandedMotionPackId === packId) ? '' : packId;
+          updatePackMotionUI();
+        };
+      });
+    }
+
+    updatePackMotionUI();
+  }
+
+  function updatePackMotionUI() {
+    const grid = document.getElementById('pack-grid');
+    if (!grid) return;
+    const sorted = getSortedPacks();
+    const cards = Array.from(grid.querySelectorAll('.pack-card'));
+
+    sorted.forEach((pack) => {
+      const ms = getPackMotionState(pack);
+      const card = cards.find((c) => c.getAttribute('data-pack') === pack.id);
+      if (!card) return;
+      card.classList.toggle('selected', pack.id === state.config.packId);
+      const isDrawerOpen = expandedMotionPackId === pack.id && ms.catalog.length > 0;
+      card.classList.toggle('drawer-open', isDrawerOpen);
+
+      const badgeEl = card.querySelector('[data-motion-badge]');
+      if (badgeEl) {
+        badgeEl.textContent = ms.badgeText;
+        badgeEl.title = ms.badgeText;
+        badgeEl.className = `pack-mode-pill ${ms.badgeClass}`.trim();
+      }
+      const btnEl = card.querySelector('[data-motion-toggle]');
+      if (btnEl) {
+        btnEl.classList.toggle('active', isDrawerOpen);
+        btnEl.textContent = isDrawerOpen ? '收起 ▲' : '🔁 轮播 / 多选';
+      }
     });
+
     renderMotionPreview();
   }
 
-  let motionUiMode = ''; // '' follows persisted mode; or 'pinned' / 'carousel' while editing
-  let motionUiPackId = '';
+  let lastDrawerCardsSig = '';
 
   function renderMotionPreview() {
-    const panel = document.getElementById('motion-preview-panel');
-    const titleEl = document.getElementById('motion-preview-title');
-    const subEl = document.getElementById('motion-preview-sub');
-    const modeBar = document.getElementById('motion-mode-bar');
-    const gridEl = document.getElementById('motion-preview-grid');
-    if (!panel || !gridEl) return;
-    const activePack = state.packs.find((p) => p.id === state.config.packId);
-    const catalog = (activePack && Array.isArray(activePack.motionCatalog)) ? activePack.motionCatalog : [];
-    if (!catalog.length) {
-      panel.style.display = 'none';
+    const grid = document.getElementById('pack-grid');
+    if (!grid) return;
+    let drawer = document.getElementById('pack-motion-drawer');
+    const sorted = getSortedPacks();
+    const targetIdx = sorted.findIndex((p) => p.id === expandedMotionPackId);
+    const targetPack = targetIdx >= 0 ? sorted[targetIdx] : null;
+    const ms = targetPack ? getPackMotionState(targetPack) : null;
+
+    if (!targetPack || !ms || !ms.catalog.length) {
+      if (drawer) drawer.remove();
+      lastDrawerCardsSig = '';
       return;
     }
-    if (motionUiPackId !== activePack.id) {
-      motionUiPackId = activePack.id;
-      motionUiMode = '';
-    }
-    panel.style.display = 'block';
-    const allMap = (state.config && state.config.packIdleMotions && typeof state.config.packIdleMotions === 'object')
-      ? state.config.packIdleMotions : {};
-    const saved = allMap[activePack.id] || { mode: 'default', pin: '', clips: [] };
-    const savedMode = (saved.mode === 'pinned' && saved.pin) ? 'pinned'
-      : (saved.mode === 'carousel' && Array.isArray(saved.clips) && saved.clips.length > 0 ? 'carousel' : 'default');
-    const savedClips = Array.isArray(saved.clips) ? saved.clips.filter((id) => catalog.some((m) => m.id === id)) : [];
-    const activeEditMode = motionUiMode || savedMode;
 
-    const saveMotionCfg = (nextEntry) => {
-      const nextMap = Object.assign({}, allMap);
-      if (!nextEntry || nextEntry.mode === 'default') {
-        delete nextMap[activePack.id];
-      } else {
-        nextMap[activePack.id] = nextEntry;
-      }
-      state.config.packIdleMotions = nextMap;
-      postNative({ type: 'configPatch', patch: { packIdleMotions: { [activePack.id]: nextEntry || { mode: 'default' } } } });
-      renderMotionPreview();
+    const cards = Array.from(grid.querySelectorAll('.pack-card'));
+    const rowEndIdx = (targetIdx % 2 === 0 && targetIdx + 1 < cards.length) ? targetIdx + 1 : targetIdx;
+    const anchorCard = cards[rowEndIdx];
+    if (!anchorCard) return;
+
+    if (!drawer) {
+      drawer = document.createElement('div');
+      drawer.id = 'pack-motion-drawer';
+      drawer.className = 'pack-motion-drawer';
+      lastDrawerCardsSig = '';
+    }
+    if (anchorCard.nextElementSibling !== drawer) {
+      anchorCard.insertAdjacentElement('afterend', drawer);
+    }
+
+    const { catalog, saved, savedMode, savedClips, activeEditMode } = ms;
+    const isCurrentActivePack = targetPack.id === state.config.packId;
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    const dailyPool = (Array.isArray(targetPack.dailyIdlePool) ? targetPack.dailyIdlePool : [])
+      .filter((id) => catalog.some((m) => m.id === id));
+
+    const badge = savedMode === 'pinned'
+      ? `常驻：${catalog.find((m) => m.id === saved.pin)?.name || saved.pin}`
+      : (savedMode === 'carousel' ? `轮播 ${savedClips.length}/${catalog.length}` : '智能默认');
+
+    let subText = '';
+    if (activeEditMode === 'pinned') {
+      subText = '常驻模式：点击下方任意 1 个动作缩略图，该角色待机时将一直循环该动作';
+    } else if (activeEditMode === 'carousel') {
+      subText = savedClips.length > 0
+        ? `多选轮播模式：已勾选 ${savedClips.length}/${catalog.length} 个动作，按编号顺序连续轮播`
+        : '多选轮播模式：点击下方动作缩略图逐个勾选 / 取消勾选，或用上方快捷按钮批量选择';
+    } else {
+      subText = isCurrentActivePack
+        ? '智能默认模式：待机自动穿插招牌动作；点击下方缩略图可即时单次点播预览'
+        : '智能默认模式：切到该角色后可即时点播；直接点击下方缩略图会设为常驻预设';
+    }
+
+    const cardsSig = `${targetPack.id}|${catalog.map((m) => m.id).join(',')}`;
+    drawer.setAttribute('data-drawer-pack', targetPack.id);
+
+    // Build drawer shell + thumbnail images only when switching target pack/catalog so toggling checkboxes never flickers thumbnails.
+    if (cardsSig !== lastDrawerCardsSig || !drawer.querySelector('#motion-preview-grid')) {
+      lastDrawerCardsSig = cardsSig;
+      drawer.innerHTML = `
+        <div class="pack-drawer-head">
+          <div>
+            <div class="pack-drawer-badges">
+              <span class="panel-label" id="motion-drawer-title" style="margin:0;"></span>
+              <span class="pack-live-tag" id="motion-drawer-live"></span>
+            </div>
+            <div class="sw-sub" id="motion-drawer-sub" style="margin-top:3px;"></div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button type="button" class="secondary-btn" id="btn-motion-theater" style="padding:5px 10px; font-size:11.5px;"></button>
+            <button type="button" class="secondary-btn" id="btn-motion-close" style="padding:5px 10px; font-size:11.5px;">收起</button>
+          </div>
+        </div>
+        <div id="motion-mode-bar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px;"></div>
+        <div class="motion-thumb-grid" id="motion-preview-grid">
+          ${catalog.map((m) => {
+            const thumbSrc = `${base}/packs/${encodeURIComponent(targetPack.id)}/thumbs/${encodeURIComponent(m.id)}.png`;
+            const emoji = escapeHtml(m.emoji || '✨');
+            return `
+              <button type="button" class="motion-thumb-card motion-chip-btn" data-clip="${escapeHtml(m.id)}" data-label="${escapeHtml(m.name)}" data-sig="${m.category === 'signature' ? '1' : ''}">
+                <div class="motion-thumb-media">
+                  <img src="${thumbSrc}" loading="lazy" alt="${escapeHtml(m.name)}" onerror="this.style.display='none';this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;motion-thumb-fallback&quot;>${emoji}</span>')" />
+                  <span class="motion-thumb-badge" data-clip-badge="${escapeHtml(m.id)}"></span>
+                </div>
+                <div class="motion-thumb-label">${emoji} ${escapeHtml(m.name)}</div>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    const titleEl = drawer.querySelector('#motion-drawer-title');
+    if (titleEl) {
+      titleEl.textContent = `🎬 ${targetPack.emoji || '✨'} ${targetPack.selfName || targetPack.name} · 共 ${catalog.length} 个动作（${badge}）`;
+    }
+    const liveEl = drawer.querySelector('#motion-drawer-live');
+    if (liveEl) {
+      liveEl.textContent = isCurrentActivePack ? '桌面使用中 · 实时生效' : '预设保存 · 切换后生效';
+      liveEl.className = `pack-live-tag ${isCurrentActivePack ? '' : 'preset'}`.trim();
+    }
+    const subEl = drawer.querySelector('#motion-drawer-sub');
+    if (subEl) subEl.textContent = subText;
+
+    const theaterBtn = drawer.querySelector('#btn-motion-theater');
+    if (theaterBtn) {
+      theaterBtn.style.display = isCurrentActivePack ? '' : 'none';
+      theaterBtn.textContent = state.showcaseActive ? '⏹️ 停止动作演示' : `🎭 演示全部 (${catalog.length})`;
+      theaterBtn.onclick = () => postNative({ type: 'toggleShowcase' });
+    }
+    const closeBtn = drawer.querySelector('#btn-motion-close');
+    if (closeBtn) closeBtn.onclick = () => {
+      expandedMotionPackId = '';
+      updatePackMotionUI();
     };
 
-    if (titleEl) {
-      const badge = savedMode === 'pinned'
-        ? `常驻：${(catalog.find((m) => m.id === saved.pin)?.name || saved.pin)}`
-        : (savedMode === 'carousel' ? `轮播 ${savedClips.length}/${catalog.length}` : '智能默认');
-      titleEl.textContent = `🎬 ${activePack.emoji || '✨'} ${activePack.selfName || activePack.name} · 共 ${catalog.length} 个动作（${badge}）`;
-    }
-    if (subEl) {
-      if (activeEditMode === 'pinned') {
-        subEl.textContent = '常驻模式：点击下方任意 1 个动作，桌宠待机时将一直循环该动作';
-      } else if (activeEditMode === 'carousel') {
-        subEl.textContent = '多选轮播模式：点击下方动作逐个勾选 / 取消勾选，自动按已选动作连续轮播';
-      } else {
-        subEl.textContent = '智能默认模式：待机自动穿插招牌动作；点击下方标签可即时单次点播预览';
-      }
-    }
-
+    const modeBar = drawer.querySelector('#motion-mode-bar');
     if (modeBar) {
-      const dailyPool = (Array.isArray(activePack.dailyIdlePool) ? activePack.dailyIdlePool : []).filter((id) => catalog.some((m) => m.id === id));
       modeBar.innerHTML = `
         <button type="button" class="capsule-btn ${activeEditMode === 'default' ? 'active' : ''}" data-mmode="default" style="padding:4.5px 11px; font-size:11.5px;">✨ 智能默认</button>
         <button type="button" class="capsule-btn ${activeEditMode === 'pinned' ? 'active' : ''}" data-mmode="pinned" style="padding:4.5px 11px; font-size:11.5px;">📌 常驻单个</button>
@@ -1954,89 +2328,108 @@
         ${activeEditMode === 'carousel' ? `
           <button type="button" class="secondary-btn" id="btn-mm-all" style="padding:4px 9px; font-size:11px;">全选 (${catalog.length})</button>
           ${dailyPool.length ? `<button type="button" class="secondary-btn" id="btn-mm-daily" style="padding:4px 9px; font-size:11px;">招牌 (${dailyPool.length})</button>` : ''}
+          <button type="button" class="secondary-btn" id="btn-mm-invert" style="padding:4px 9px; font-size:11px;">反选</button>
           <button type="button" class="secondary-btn" id="btn-mm-clear" style="padding:4px 9px; font-size:11px;">清空恢复默认</button>
         ` : ''}
       `;
+
       modeBar.querySelectorAll('[data-mmode]').forEach((b) => {
         b.onclick = () => {
           const m = b.getAttribute('data-mmode');
-          motionUiMode = m;
           if (m === 'default') {
-            motionUiMode = '';
-            saveMotionCfg({ mode: 'default' });
+            delete motionUiModes[targetPack.id];
+            savePackMotionCfg(targetPack.id, { mode: 'default' });
           } else if (m === 'pinned') {
-            const pinId = saved.pin || catalog[0].id;
-            saveMotionCfg({ mode: 'pinned', pin: pinId, clips: savedClips });
+            motionUiModes[targetPack.id] = 'pinned';
+            const pinId = (saved.pin && catalog.some((x) => x.id === saved.pin)) ? saved.pin : catalog[0].id;
+            savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: pinId, clips: savedClips });
           } else if (m === 'carousel') {
+            motionUiModes[targetPack.id] = 'carousel';
             if (savedClips.length > 0) {
-              saveMotionCfg({ mode: 'carousel', pin: saved.pin || '', clips: savedClips });
+              savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: savedClips });
             } else {
-              renderMotionPreview();
+              updatePackMotionUI();
             }
           }
         };
       });
-      const allBtn = document.getElementById('btn-mm-all');
+
+      const allBtn = modeBar.querySelector('#btn-mm-all');
       if (allBtn) allBtn.onclick = () => {
-        motionUiMode = 'carousel';
-        saveMotionCfg({ mode: 'carousel', pin: saved.pin || '', clips: catalog.map((m) => m.id) });
+        motionUiModes[targetPack.id] = 'carousel';
+        savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: catalog.map((m) => m.id) });
       };
-      const dailyBtn = document.getElementById('btn-mm-daily');
+      const dailyBtn = modeBar.querySelector('#btn-mm-daily');
       if (dailyBtn) dailyBtn.onclick = () => {
-        motionUiMode = 'carousel';
-        saveMotionCfg({ mode: 'carousel', pin: saved.pin || '', clips: dailyPool });
+        motionUiModes[targetPack.id] = 'carousel';
+        savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: dailyPool });
       };
-      const clearBtn = document.getElementById('btn-mm-clear');
+      const invertBtn = modeBar.querySelector('#btn-mm-invert');
+      if (invertBtn) invertBtn.onclick = () => {
+        motionUiModes[targetPack.id] = 'carousel';
+        const nextClips = catalog.map((m) => m.id).filter((id) => !savedClips.includes(id));
+        if (nextClips.length === 0) {
+          delete motionUiModes[targetPack.id];
+          savePackMotionCfg(targetPack.id, { mode: 'default' });
+        } else {
+          savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: nextClips });
+        }
+      };
+      const clearBtn = modeBar.querySelector('#btn-mm-clear');
       if (clearBtn) clearBtn.onclick = () => {
-        motionUiMode = '';
-        saveMotionCfg({ mode: 'default' });
+        delete motionUiModes[targetPack.id];
+        savePackMotionCfg(targetPack.id, { mode: 'default' });
       };
     }
 
-    gridEl.innerHTML = catalog.map((m) => {
-      const isPinned = savedMode === 'pinned' && saved.pin === m.id;
-      const isChecked = savedClips.includes(m.id);
-      const isActive = (activeEditMode === 'pinned' && isPinned) || (activeEditMode === 'carousel' && isChecked);
-      const isSig = m.category === 'signature';
-      let style = '';
-      if (isActive) {
-        style = 'border-color: rgba(167, 139, 250, 0.95); background: rgba(139, 92, 246, 0.34); color: #FAF5FF;';
-      } else if (isSig) {
-        style = 'border-color: rgba(244, 114, 182, 0.45); background: rgba(236, 72, 153, 0.12);';
-      }
-      const mark = isPinned && activeEditMode === 'pinned' ? '📌 '
-        : (activeEditMode === 'carousel' ? (isChecked ? '✓ ' : '○ ') : '');
-      return `<button type="button" class="secondary-btn motion-chip-btn ${isActive ? 'active' : ''}" data-clip="${escapeHtml(m.id)}" data-label="${escapeHtml(m.name)}" style="padding:5px 10px; font-size:11.5px; ${style}">${mark}${escapeHtml(m.emoji || '✨')} ${escapeHtml(m.name)}</button>`;
-    }).join('');
+    drawer.querySelectorAll('.motion-chip-btn').forEach((btn) => {
+      const clip = btn.getAttribute('data-clip');
+      const label = btn.getAttribute('data-label') || clip;
+      const isSig = btn.getAttribute('data-sig') === '1';
+      const isPinned = savedMode === 'pinned' && saved.pin === clip;
+      const checkIdx = savedClips.indexOf(clip);
+      const isChecked = checkIdx >= 0;
 
-    gridEl.querySelectorAll('.motion-chip-btn').forEach((btn) => {
+      btn.classList.toggle('is-pinned', activeEditMode === 'pinned' && isPinned);
+      btn.classList.toggle('is-checked', activeEditMode === 'carousel' && isChecked);
+      btn.classList.toggle('active', (activeEditMode === 'pinned' && isPinned) || (activeEditMode === 'carousel' && isChecked));
+      btn.classList.toggle('is-sig', isSig && !(activeEditMode === 'pinned' && isPinned) && !(activeEditMode === 'carousel' && isChecked));
+      btn.classList.toggle('is-readonly', activeEditMode === 'default' && !isCurrentActivePack);
+
+      const badgeEl = btn.querySelector('[data-clip-badge]');
+      if (badgeEl) {
+        if (activeEditMode === 'carousel') {
+          badgeEl.textContent = isChecked ? `✓ ${checkIdx + 1}` : '○';
+        } else if (activeEditMode === 'pinned') {
+          badgeEl.textContent = isPinned ? '📌 常驻' : '';
+        } else {
+          badgeEl.textContent = isSig ? '招牌' : '';
+        }
+      }
+
       btn.onclick = () => {
-        const clip = btn.getAttribute('data-clip');
-        const label = btn.getAttribute('data-label') || clip;
         if (activeEditMode === 'pinned') {
-          saveMotionCfg({ mode: 'pinned', pin: clip, clips: savedClips });
+          savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: clip, clips: savedClips });
         } else if (activeEditMode === 'carousel') {
-          const nextClips = savedClips.includes(clip)
+          const nextClips = isChecked
             ? savedClips.filter((c) => c !== clip)
             : savedClips.concat([clip]);
           if (nextClips.length === 0) {
-            motionUiMode = '';
-            saveMotionCfg({ mode: 'default' });
+            delete motionUiModes[targetPack.id];
+            savePackMotionCfg(targetPack.id, { mode: 'default' });
           } else {
-            saveMotionCfg({ mode: 'carousel', pin: saved.pin || '', clips: nextClips });
+            savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: nextClips });
           }
-        } else {
-          gridEl.querySelectorAll('.motion-chip-btn').forEach((b) => b.classList.remove('active'));
+        } else if (isCurrentActivePack) {
+          drawer.querySelectorAll('.motion-chip-btn').forEach((b) => b.classList.remove('active'));
           btn.classList.add('active');
-          postNative({ type: 'playMotion', clip, label, packId: activePack.id });
+          postNative({ type: 'playMotion', clip, label, packId: targetPack.id });
+        } else {
+          motionUiModes[targetPack.id] = 'pinned';
+          savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: clip, clips: savedClips });
         }
       };
     });
-    const theaterBtn = document.getElementById('btn-motion-theater');
-    if (theaterBtn) {
-      theaterBtn.textContent = state.showcaseActive ? '⏹️ 停止动作演示' : `🎭 演示全部动作 (${catalog.length})`;
-      theaterBtn.onclick = () => postNative({ type: 'toggleShowcase' });
-    }
   }
 
   document.getElementById('refresh-packs-btn').onclick = () => {
@@ -2299,7 +2692,7 @@
     },
     updateSystemMetrics(metrics) {
       state.metrics = metrics;
-      renderSystemMetrics();
+      if (activeTabName === 'sysmon') renderSystemMetrics();
     },
     setShowcaseActive(active) {
       state.showcaseActive = !!active;
@@ -2311,9 +2704,13 @@
       const navBtn = document.querySelector(`.nav-btn[data-tab="${tabName}"]`);
       if (navBtn) navBtn.click();
       if (tabName === 'packs') {
-        motionUiMode = 'carousel';
-        renderMotionPreview();
-        const mp = document.getElementById('motion-preview-panel');
+        const activeId = state.config.packId;
+        if (activeId) {
+          expandedMotionPackId = activeId;
+          motionUiModes[activeId] = 'carousel';
+        }
+        renderPacks();
+        const mp = document.getElementById('pack-motion-drawer');
         if (mp) setTimeout(() => mp.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
       }
     },

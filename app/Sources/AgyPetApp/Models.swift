@@ -1317,6 +1317,7 @@ struct PackInfo: Codable, Identifiable {
     let animations: [String: [String]]?
     let dailyIdlePool: [String]?
     let motionCatalog: [PackMotionItem]?
+    let videos: [String: String]?
     let switchExitLines: [String]?
     let switchEnterLines: [String]?
     let archetype: String?
@@ -1338,7 +1339,7 @@ struct PackInfo: Codable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, selfName, characterBio, engine, model, modelUrl
         case textureSource, flipTextureY, companionProp
-        case framing, customization, animations, dailyIdlePool, motionCatalog, switchExitLines, switchEnterLines, archetype
+        case framing, customization, animations, dailyIdlePool, motionCatalog, videos, switchExitLines, switchEnterLines, archetype
         case recommendedPersonaId, recommendedVoiceId, idleThoughts
         case tagline, emoji, category, tags, accent, author
         case defaultScale, baseSize, anchor, states, previewUrl
@@ -1360,6 +1361,7 @@ struct PackInfo: Codable, Identifiable {
         animations: [String: [String]]? = nil,
         dailyIdlePool: [String]? = nil,
         motionCatalog: [PackMotionItem]? = nil,
+        videos: [String: String]? = nil,
         switchExitLines: [String]? = nil,
         switchEnterLines: [String]? = nil,
         archetype: String? = nil,
@@ -1393,6 +1395,7 @@ struct PackInfo: Codable, Identifiable {
         self.animations = animations
         self.dailyIdlePool = dailyIdlePool
         self.motionCatalog = motionCatalog
+        self.videos = videos
         self.switchExitLines = switchExitLines
         self.switchEnterLines = switchEnterLines
         self.archetype = archetype
@@ -1449,6 +1452,7 @@ struct PackInfo: Codable, Identifiable {
 
         self.dailyIdlePool = (try? c.decode([String].self, forKey: .dailyIdlePool)) ?? fallback?.dailyIdlePool
         self.motionCatalog = (try? c.decode([PackMotionItem].self, forKey: .motionCatalog)) ?? fallback?.motionCatalog
+        self.videos = (try? c.decode([String: String].self, forKey: .videos)) ?? fallback?.videos
         self.switchExitLines = (try? c.decode([String].self, forKey: .switchExitLines)) ?? fallback?.switchExitLines
         self.switchEnterLines = (try? c.decode([String].self, forKey: .switchEnterLines)) ?? fallback?.switchEnterLines
         self.archetype = (try? c.decode(String.self, forKey: .archetype)) ?? fallback?.archetype
@@ -1484,6 +1488,11 @@ struct PackInfo: Codable, Identifiable {
         try c.encodeIfPresent(framing, forKey: .framing)
         try c.encodeIfPresent(customization, forKey: .customization)
         try c.encodeIfPresent(animations, forKey: .animations)
+        try c.encodeIfPresent(dailyIdlePool, forKey: .dailyIdlePool)
+        try c.encodeIfPresent(motionCatalog, forKey: .motionCatalog)
+        try c.encodeIfPresent(videos, forKey: .videos)
+        try c.encodeIfPresent(switchExitLines, forKey: .switchExitLines)
+        try c.encodeIfPresent(switchEnterLines, forKey: .switchEnterLines)
         try c.encodeIfPresent(archetype, forKey: .archetype)
         try c.encodeIfPresent(recommendedPersonaId, forKey: .recommendedPersonaId)
         try c.encodeIfPresent(recommendedVoiceId, forKey: .recommendedVoiceId)

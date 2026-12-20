@@ -98,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var previewMoodResetTask: Task<Void, Never>?
     private var quotaHoverOpenTimer: Timer?
     private var lastQuotaRefreshAt: Date?
+    private var latestConfigPatchSeq: UInt64 = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -1231,9 +1232,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         applyConfigLocally(next, updatePack: packChanged, animatePackSwitch: packChanged)
 
+        latestConfigPatchSeq &+= 1
+        let patchSeq = latestConfigPatchSeq
         guard let patchData = try? JSONSerialization.data(withJSONObject: patch) else { return }
         Task {
             if let serverCfg = await daemon.updateConfigData(patchData) {
+                guard patchSeq == self.latestConfigPatchSeq else { return }
                 let serverPackChanged = (serverCfg.packId != self.config.packId)
                 self.applyConfigLocally(serverCfg, updatePack: serverPackChanged)
             }
