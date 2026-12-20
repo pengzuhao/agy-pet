@@ -10,8 +10,10 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,6 +57,9 @@ type Server struct {
 	deps Dependencies
 	mux  *http.ServeMux
 
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+
 	voiceMu     sync.Mutex
 	voiceCancel context.CancelFunc
 	voiceGen    atomic.Uint64
@@ -71,36 +76,70 @@ type Server struct {
 
 // New constructs the HTTP server and registers all routes.
 func New(deps Dependencies) *Server {
+	closeCtx, closeCancel := context.WithCancel(context.Background())
 	s := &Server{
 		deps:              deps,
 		mux:               http.NewServeMux(),
+		closeCtx:          closeCtx,
+		closeCancel:       closeCancel,
 		dispatched:        make(map[string]dispatchedTask),
 		reported:          make(map[string]time.Time),
 		watchPollInterval: 3 * time.Second,
 		watchStopGrace:    1500 * time.Millisecond,
 	}
-	if deps.Dispatcher != nil {
-		deps.Dispatcher.SetCLICallbacks(s.handleCLIConvID, s.handleCLIComplete)
-		if deps.Companion != nil {
-			deps.Companion.SetLSConnectedProvider(deps.Dispatcher.LSConnected)
-		}
+	if deps.Dispatcher != nil && deps.Companion != nil {
+		deps.Companion.SetLSConnectedProvider(deps.Dispatcher.LSConnected)
 	}
 	s.registerRoutes()
 	return s
 }
 
-// Close cancels any in-flight voice/synthesis goroutines cleanly during shutdown.
+// Close cancels any in-flight voice/synthesis and background watcher goroutines cleanly during shutdown.
 func (s *Server) Close() {
+	s.closeCancel()
 	s.cancelVoiceTurn()
 }
 
-// Handler returns the root http.Handler with lightweight local CORS middleware.
+// isAllowedOrigin permits only local loopback browser origins (http://127.0.0.1*,
+// http://localhost*, http://[::1]*) and "null" (for local file:// WKWebViews).
+func isAllowedOrigin(origin string) bool {
+	if origin == "null" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" || u.User != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+// Handler returns the root http.Handler with strict loopback/null CORS enforcement.
+// Native clients without an Origin header (Swift URLSession, curl, hooks, MCP) pass through;
+// external browser origins are rejected with 403 Forbidden.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range")
-		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if !isAllowedOrigin(origin) {
+				writeError(w, http.StatusForbidden, "forbidden origin")
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Add("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range")
+			w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type")
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -333,6 +372,7 @@ func (s *Server) handleImport3DPack(w http.ResponseWriter, r *http.Request) {
 			errors.Is(err, packs.ErrInvalidFBXMagic),
 			errors.Is(err, packs.ErrUnsupportedFormat),
 			errors.Is(err, packs.ErrMissingModelInput),
+			errors.Is(err, packs.ErrInvalidPath),
 			errors.Is(err, os.ErrNotExist):
 			writeError(w, http.StatusBadRequest, err.Error())
 		default:
@@ -551,7 +591,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := time.Now()
-	liveSystemSummary := s.enrichedSystemSummary(turnCtx)
+	liveSystemSummary := s.enrichedSystemSummary()
 	rtCtx := personas.RuntimeContext{
 		Now:             now,
 		MoodScore:       s.deps.Machine.MoodScore(),
@@ -1053,6 +1093,13 @@ func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Companion != nil {
 		go s.deps.Companion.Warmup()
 	}
+	// Trigger a non-blocking refresh of the resource snapshot cache while the user speaks.
+	ttsURL, ttsStatus := "", ""
+	if s.deps.TTS != nil {
+		ttsURL = s.deps.TTS.BaseURL()
+		ttsStatus = s.deps.TTS.Status()
+	}
+	_, _ = state.CachedReadOnlyResources(s.closeCtx, ttsURL, ttsStatus)
 	if s.deps.TTS != nil {
 		wantSTT := cfg.STTBackend != "" && cfg.STTBackend != model.STTBackendApple && (target == "" || target == "stt" || target == "both")
 		wantTTS := cfg.TTSEnabled && (target == "tts" || target == "both")
@@ -1565,14 +1612,19 @@ func (s *Server) handleSystemResources(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) enrichedSystemSummary(ctx context.Context) string {
+func (s *Server) enrichedSystemSummary() string {
 	base := strings.TrimSpace(s.deps.Machine.SystemSummary())
 	ttsURL, ttsStatus := "", ""
 	if s.deps.TTS != nil {
 		ttsURL = s.deps.TTS.BaseURL()
 		ttsStatus = s.deps.TTS.Status()
 	}
-	res := state.CollectReadOnlyResources(ctx, ttsURL, ttsStatus)
+	// Never block the voice hot path on external subprocess probes: use the cached snapshot
+	// immediately and refresh asynchronously in the background if stale.
+	res, ok := state.CachedReadOnlyResources(s.closeCtx, ttsURL, ttsStatus)
+	if !ok {
+		return base
+	}
 	live := strings.TrimSpace(state.FormatResourceSummary(res))
 	if live == "" {
 		return base
@@ -1630,13 +1682,10 @@ func (s *Server) activePackShowcaseOptions(stepDur time.Duration) state.Showcase
 		MotionOverrides: s.activePackMotionOverrides(),
 	}
 	cfg := s.deps.ConfigStore.Get()
-	for _, pk := range s.deps.PackLoader.List() {
-		if pk.ID == cfg.PackID {
-			opts.PackID = pk.ID
-			if len(pk.MotionCatalog) > 0 {
-				opts.MotionCatalog = pk.MotionCatalog
-			}
-			break
+	if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok {
+		opts.PackID = pk.ID
+		if len(pk.MotionCatalog) > 0 {
+			opts.MotionCatalog = pk.MotionCatalog
 		}
 	}
 	return opts
@@ -1644,16 +1693,14 @@ func (s *Server) activePackShowcaseOptions(stepDur time.Duration) state.Showcase
 
 func (s *Server) activePackMotionOverrides() map[model.PetState]string {
 	cfg := s.deps.ConfigStore.Get()
-	for _, pk := range s.deps.PackLoader.List() {
-		if pk.ID == cfg.PackID && len(pk.States) > 0 {
-			overrides := make(map[model.PetState]string, len(pk.States))
-			for k, asset := range pk.States {
-				if asset.Motion != "" {
-					overrides[model.PetState(k)] = asset.Motion
-				}
+	if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok && len(pk.States) > 0 {
+		overrides := make(map[model.PetState]string, len(pk.States))
+		for k, asset := range pk.States {
+			if asset.Motion != "" {
+				overrides[model.PetState(k)] = asset.Motion
 			}
-			return overrides
 		}
+		return overrides
 	}
 	return nil
 }
@@ -1903,7 +1950,13 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		}
 		// Actively read final transcript summary & announce result via voice + bubble asynchronously
 		// so the Stop hook always returns {} in <5ms without blocking AGY.
-		go s.announceTaskCompletion(payload.ConversationID, payload.TranscriptPath, payload.LastUserInput, payload.TerminationReason, payload.Error, "")
+		safeTranscriptPath := ""
+		if strings.TrimSpace(payload.TranscriptPath) != "" {
+			if validPath, err := agy.ValidateTranscriptPath(payload.TranscriptPath); err == nil {
+				safeTranscriptPath = validPath
+			}
+		}
+		go s.announceTaskCompletion(payload.ConversationID, safeTranscriptPath, payload.LastUserInput, payload.TerminationReason, payload.Error, "")
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	default:
@@ -1933,69 +1986,9 @@ func (s *Server) trackDispatchedTask(convID, prompt, route string) {
 
 	s.deps.Machine.UpsertSession(convID, "", "", "dispatch", prompt, "working")
 
-	if route == "dispatch_app" && s.deps.Dispatcher.LSConnected() {
+	if route == "dispatch_app" && s.deps.Dispatcher.LSConnected() && s.closeCtx.Err() == nil {
 		go s.watchDispatchedAppTask(convID, prompt)
 	}
-}
-
-func (s *Server) handleCLIConvID(cliTaskID, realConvID string) {
-	cliTaskID = strings.TrimSpace(cliTaskID)
-	realConvID = strings.TrimSpace(realConvID)
-	if cliTaskID == "" || realConvID == "" || cliTaskID == realConvID {
-		return
-	}
-
-	var migratedPrompt string
-	s.dispatchMu.Lock()
-	if dt, ok := s.dispatched[cliTaskID]; ok {
-		delete(s.dispatched, cliTaskID)
-		s.dispatched[realConvID] = dt
-		migratedPrompt = dt.Prompt
-	}
-	s.dispatchMu.Unlock()
-
-	s.deps.Machine.RemoveSession(cliTaskID)
-	if migratedPrompt != "" {
-		s.deps.Machine.UpsertSession(realConvID, "", "", "dispatch", migratedPrompt, "working")
-	}
-}
-
-func (s *Server) handleCLIComplete(cliTaskID, realConvID, output, errText string) {
-	cliTaskID = strings.TrimSpace(cliTaskID)
-	realConvID = strings.TrimSpace(realConvID)
-
-	if cliTaskID != "" {
-		s.deps.Machine.RemoveSession(cliTaskID)
-	}
-	if realConvID != "" {
-		s.deps.Machine.RemoveSession(realConvID)
-	}
-
-	targetID := realConvID
-	if targetID == "" {
-		targetID = cliTaskID
-	} else if cliTaskID != "" && cliTaskID != realConvID {
-		// Ensure dispatched metadata moves from cliTaskID to realConvID if onConvID wasn't hit yet.
-		s.dispatchMu.Lock()
-		if dt, ok := s.dispatched[cliTaskID]; ok {
-			delete(s.dispatched, cliTaskID)
-			if _, exists := s.dispatched[realConvID]; !exists {
-				s.dispatched[realConvID] = dt
-			}
-		}
-		s.dispatchMu.Unlock()
-	}
-
-	termReason := "NO_TOOL_CALL"
-	statusLabel := "done"
-	if strings.TrimSpace(errText) != "" {
-		termReason = "ERROR"
-		statusLabel = "error"
-	}
-	if targetID != "" {
-		s.deps.Machine.CompleteSession(targetID, "", statusLabel)
-	}
-	s.announceTaskCompletion(targetID, "", "", termReason, errText, output)
 }
 
 func (s *Server) watchDispatchedAppTask(convID, prompt string) {
@@ -2014,14 +2007,21 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 	sawRunning := false
 
 	for time.Now().Before(deadline) {
-		<-ticker.C
-		if s.wasRecentlyReported(convID) {
+		select {
+		case <-s.closeCtx.Done():
+			return
+		case <-ticker.C:
+		}
+		if s.closeCtx.Err() != nil || s.wasRecentlyReported(convID) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		ctx, cancel := context.WithTimeout(s.closeCtx, 4*time.Second)
 		runState, summary, err := s.deps.Dispatcher.GetConversationState(ctx, convID)
 		cancel()
 		if err != nil {
+			if s.closeCtx.Err() != nil {
+				return
+			}
 			continue
 		}
 		switch runState {
@@ -2038,9 +2038,15 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 			}
 			// Give an in-flight Stop hook priority so it can supply exact error/transcript details.
 			if stopGrace > 0 {
-				time.Sleep(stopGrace)
+				graceTimer := time.NewTimer(stopGrace)
+				select {
+				case <-s.closeCtx.Done():
+					graceTimer.Stop()
+					return
+				case <-graceTimer.C:
+				}
 			}
-			if s.wasRecentlyReported(convID) {
+			if s.closeCtx.Err() != nil || s.wasRecentlyReported(convID) {
 				return
 			}
 			if transcriptPath == "" {

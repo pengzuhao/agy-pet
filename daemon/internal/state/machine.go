@@ -432,13 +432,6 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 	}
 }
 
-// IsBusy reports whether AGY is actively working, thinking, speaking, or awaiting approval.
-func (m *Machine) IsBusy() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.isBusyLocked()
-}
-
 func (m *Machine) isBusyLocked() bool {
 	if len(m.sessions) > 0 || m.approval != nil {
 		return true

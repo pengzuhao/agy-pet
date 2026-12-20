@@ -4,6 +4,7 @@
 .swiftpm/
 *.xcodeproj/
 *.xcworkspace/
+app/dist/
 
 # Go
 daemon/bin/
@@ -14,7 +15,22 @@ voice-engine/.venv/
 voice-engine/__pycache__/
 voice-engine/.cache/
 voice-engine/models/
-*.pyc
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Compiled local helper binaries & model weights
+scripts/vision_matte
+*.safetensors
+*.gguf
+*.onnx
+
+# Editor / temporary artifacts
+*.tmp
+*.bak
+*.swp
+*.orig
 
 # Runtime state & logs (never commit tokens or local runtime state)
 .runtime/

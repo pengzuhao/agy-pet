@@ -219,33 +219,34 @@ info "编译并打包原生 macOS 客户端 (app/dist/AgyPet.app)..."
 # 6. Install Convenience CLI (`agy-pet`)
 mkdir -p "${BIN_DIR}"
 CLI_PATH="${BIN_DIR}/agy-pet"
-cat >"${CLI_PATH}" <<EOF
-#!/usr/bin/env bash
-set -euo pipefail
-REPO_ROOT="${REPO_ROOT}"
-CMD="\${1:-start}"
+ESCAPED_REPO_ROOT="$(printf '%q' "${REPO_ROOT}")"
+{
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nREPO_ROOT=%s\n' "${ESCAPED_REPO_ROOT}"
+  cat <<'EOF'
+CMD="${1:-start}"
 shift || true
-case "\${CMD}" in
-  start)     exec "\${REPO_ROOT}/scripts/start.sh" "\$@" ;;
-  stop)      exec "\${REPO_ROOT}/scripts/stop.sh" "\$@" ;;
-  restart)   "\${REPO_ROOT}/scripts/stop.sh"; exec "\${REPO_ROOT}/scripts/start.sh" "\$@" ;;
+case "${CMD}" in
+  start)     exec "${REPO_ROOT}/scripts/start.sh" "$@" ;;
+  stop)      exec "${REPO_ROOT}/scripts/stop.sh" "$@" ;;
+  restart)   "${REPO_ROOT}/scripts/stop.sh"; exec "${REPO_ROOT}/scripts/start.sh" "$@" ;;
   status)
     curl -fsS --max-time 2 "http://127.0.0.1:17388/api/health" 2>/dev/null || echo '{"ok":false,"running":false}'
     echo ""
     ;;
-  hooks)     exec "\${REPO_ROOT}/scripts/install-hooks.sh" "\$@" ;;
+  hooks)     exec "${REPO_ROOT}/scripts/install-hooks.sh" "$@" ;;
   update)
-    "\${REPO_ROOT}/scripts/stop.sh" || true
-    git -C "\${REPO_ROOT}" pull --ff-only
-    exec "\${REPO_ROOT}/install.sh" --voice skip "\$@"
+    "${REPO_ROOT}/scripts/stop.sh" || true
+    git -C "${REPO_ROOT}" pull --ff-only
+    exec "${REPO_ROOT}/install.sh" --voice skip "$@"
     ;;
-  uninstall) exec "\${REPO_ROOT}/scripts/uninstall.sh" "\$@" ;;
+  uninstall) exec "${REPO_ROOT}/scripts/uninstall.sh" "$@" ;;
   *)
     echo "Usage: agy-pet {start|stop|restart|status|hooks|update|uninstall}" >&2
     exit 2
     ;;
 esac
 EOF
+} >"${CLI_PATH}"
 chmod +x "${CLI_PATH}"
 info "已安装快捷命令: ${CLI_PATH}"
 

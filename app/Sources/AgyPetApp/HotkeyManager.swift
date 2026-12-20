@@ -13,9 +13,10 @@ enum VoiceHotkeyMode: String, Sendable {
 /// Works without requiring macOS Accessibility permissions and supports both press & release.
 @MainActor
 final class HotkeyManager {
-    private var hotKeyRefs: [EventHotKeyRef] = []
-    private var eventHandlerRef: EventHandlerRef?
+    nonisolated(unsafe) private var hotKeyRefs: [EventHotKeyRef] = []
+    nonisolated(unsafe) private var eventHandlerRef: EventHandlerRef?
     private var activeMode: VoiceHotkeyMode?
+    private var activeModePressedAt: TimeInterval = 0
     private(set) var registrationStatuses: [HotkeyRegistrationStatus] = []
 
     var onPress: ((VoiceHotkeyMode) -> Void)?
@@ -26,6 +27,20 @@ final class HotkeyManager {
     private static let idAuto: UInt32 = 1
     private static let idDispatch: UInt32 = 2
     private static let idChatModeToggle: UInt32 = 3
+
+    deinit {
+        for ref in hotKeyRefs {
+            UnregisterEventHotKey(ref)
+        }
+        if let handler = eventHandlerRef {
+            RemoveEventHandler(handler)
+        }
+    }
+
+    func resetActiveMode() {
+        activeMode = nil
+        activeModePressedAt = 0
+    }
 
     func register() {
         unregister()
@@ -144,6 +159,7 @@ final class HotkeyManager {
             eventHandlerRef = nil
         }
         activeMode = nil
+        activeModePressedAt = 0
     }
 
     private func handleCarbonEvent(_ event: EventRef) -> OSStatus {
@@ -180,14 +196,17 @@ final class HotkeyManager {
         }
 
         if kind == UInt32(kEventHotKeyPressed) {
-            if activeMode == nil {
+            let now = ProcessInfo.processInfo.systemUptime
+            if activeMode == nil || (now - activeModePressedAt) > 60.0 {
                 activeMode = mode
+                activeModePressedAt = now
                 onPress?(mode)
             }
             return noErr
         } else if kind == UInt32(kEventHotKeyReleased) {
             if let current = activeMode {
                 activeMode = nil
+                activeModePressedAt = 0
                 onRelease?(current)
             }
             return noErr

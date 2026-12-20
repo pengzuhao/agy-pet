@@ -220,41 +220,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.openSettingsWindow()
         }
 
-        petController.onToggleSceneBackgroundRequested = { [weak self] in
-            guard let self = self else { return }
-            self.applyConfigPatch(["sceneBackground": !self.config.sceneBackground])
-        }
-
-        petController.onNextPackRequested = { [weak self] in
-            guard let self = self else { return }
-            let pool = self.packs.sorted { a, b in
-                let rank: (PackInfo) -> Int = { p in
-                    switch p.id {
-                    case "dafeiyu": return 0
-                    case "doujie-heisi": return 1
-                    case "claude-ojou": return 2
-                    case "gpt-dragon": return 3
-                    case "doubao-hanpi": return 4
-                    case "gemini-chan": return 5
-                    case "gemini-violet": return 6
-                    case "qwen-chan": return 7
-                    case "grok-chan": return 8
-                    default: return 9
-                    }
-                }
-                let ra = rank(a), rb = rank(b)
-                return ra != rb ? ra < rb : a.id < b.id
-            }
-            guard !pool.isEmpty else { return }
-            let idx = pool.firstIndex(where: { $0.id == self.config.packId }) ?? -1
-            let nextPack = pool[(idx + 1) % pool.count]
-            self.applyConfigPatch(["packId": nextPack.id])
-        }
-
-        petController.onToggleShowcaseRequested = { [weak self] in
-            self?.toggleShowcase()
-        }
-
         petController.onStopSpeechRequested = { [weak self] in
             self?.stopAllSpeech(clearBubbles: false)
         }
@@ -318,26 +283,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.triggerShowSystemMonitor(forceRefresh: true)
         }
 
-        bubbleController.onBubbleAction = { [weak self] kind, value, systemEvent in
-            self?.handleBubbleAction(kind: kind, value: value, systemEvent: systemEvent)
-        }
-
-        bubbleController.onSnoozeCategory = { [weak self] category, systemEvent, durationSec in
-            self?.handleSnoozeSystemCategory(category: category, systemEvent: systemEvent, durationSec: durationSec)
-        }
-
-        bubbleController.onTopProcessesRequested = { [weak self] bubbleId in
-            guard let self = self else { return }
-            if !self.systemMonitor.metrics.topProcesses.isEmpty {
-                self.bubbleController.pushTopProcesses(self.systemMonitor.metrics.topProcesses, forBubbleId: bubbleId)
-            }
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                let updated = await self.systemMonitor.refreshTopProcesses(force: true)
-                self.bubbleController.pushTopProcesses(updated.topProcesses, forBubbleId: bubbleId)
-            }
-        }
-
         bubbleController.shouldIgnoreQuotaOutsideClick = { [weak self] in
             return self?.petController.isHoveringQuotaButton ?? false
         }
@@ -355,21 +300,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        bubbleController.onTogglePauseRequested = { [weak self] in
-            self?.audioManager.togglePause()
-        }
-
-        bubbleController.onSkipAudioRequested = { [weak self] in
-            self?.audioManager.skipCurrent()
-        }
-
         bubbleController.onStopSpeechRequested = { [weak self] in
             self?.stopAllSpeech(clearBubbles: false)
         }
 
-        bubbleController.onToggleMuteRequested = { [weak self] in
-            guard let self = self else { return }
-            self.applyConfigPatch(["ttsEnabled": !self.config.ttsEnabled])
+        audioManager.shouldPollMeters = { [weak self] in
+            return self?.petController.needsAudioAmplitudeMetering ?? false
         }
 
         // Audio playback -> Pet speaking state, bubble sync & real-time lip-sync
@@ -1542,6 +1478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard activeVoiceMode != nil else { return }
         let effectiveMode = activeVoiceMode ?? mode
         activeVoiceMode = nil
+        hotkeyManager.resetActiveMode()
         isClickVoiceCapture = false
         clickCaptureSilenceTimer?.invalidate()
         clickCaptureSilenceTimer = nil
@@ -1623,6 +1560,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func cancelVoiceCapture() {
         activeVoiceMode = nil
+        hotkeyManager.resetActiveMode()
         isClickVoiceCapture = false
         clickCaptureSilenceTimer?.invalidate()
         clickCaptureSilenceTimer = nil
@@ -1951,6 +1889,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let appleDraft = await self.voiceRecognizer.stopAndFinalize(fastAfterSilence: true)
             let wavData = self.voiceRecognizer.lastRecordedWAV
             let wavDur = self.voiceRecognizer.lastRecordedDurationSec
+            self.voiceRecognizer.clearRecordedWAV()
             guard self.chatModeSessionToken == token, self.isChatModeActive else { return }
 
             let transcript = await self.refineTranscriptIfNeeded(
@@ -2277,37 +2216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             self.showOfflineSystemFeedback(eventType: eventType, detail: detail, inMeeting: false)
-        }
-    }
-
-    private func handleSnoozeSystemCategory(category: String, systemEvent: String, durationSec: Int) {
-        let resolvedCategory = category.isEmpty
-            ? (systemEvent.isEmpty ? "all" : SystemMonitor.category(forEvent: systemEvent))
-            : category
-        systemMonitor.snoozeCategory(resolvedCategory, duration: TimeInterval(max(60, durationSec)))
-        Task { [weak self] in
-            _ = await self?.daemon.snoozeSystemCategory(
-                category: resolvedCategory,
-                durationSec: max(60, durationSec),
-                eventType: systemEvent.isEmpty ? nil : systemEvent
-            )
-        }
-        if !isQuietMeetingActive {
-            bubbleController.showToast("🔕 1 小时内不再提醒此类状态", duration: 1.8)
-        }
-    }
-
-    private func handleBubbleAction(kind: String, value: String, systemEvent: String) {
-        switch kind {
-        case "processes", "top_procs":
-            triggerShowSystemMonitor(forceRefresh: true)
-        case "snooze", "snooze_1h":
-            let target = value.isEmpty ? systemEvent : value
-            let cat = target.isEmpty ? "all" : SystemMonitor.category(forEvent: target)
-            bubbleController.hidePanel()
-            handleSnoozeSystemCategory(category: cat, systemEvent: systemEvent, durationSec: 3600)
-        default:
-            bubbleController.hidePanel()
         }
     }
 

@@ -9,7 +9,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private var currentPlayerID: ObjectIdentifier?
     private var downloadTask: Task<Void, Never>?
-    private var meterTimer: Timer?
+    private nonisolated(unsafe) var meterTimer: Timer?
     private var generation: UInt64 = 0
     private(set) var isPaused: Bool = false
     /// Secondary Swift-side mute gate: when muted, incoming `audio_play` events are dropped silently.
@@ -25,6 +25,8 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     var onAudioStarted: ((AudioPlayEvent) -> Void)?
     var onPlaybackStateChanged: ((AudioPlaybackState) -> Void)?
     var onAmplitudeUpdate: ((Double) -> Void)?
+    /// Returns false in Native Metal video mode where 24Hz audio metering is unused.
+    var shouldPollMeters: (() -> Bool)?
 
     /// True while audio is playing, paused, downloading, or still queued to play.
     var isBusy: Bool {
@@ -45,6 +47,10 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     init(daemon: DaemonClient) {
         self.daemon = daemon
         super.init()
+    }
+
+    deinit {
+        meterTimer?.invalidate()
     }
 
     func enqueue(_ event: AudioPlayEvent) {
@@ -176,7 +182,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
             do {
                 let avPlayer = try AVAudioPlayer(data: wavData)
                 avPlayer.delegate = self
-                avPlayer.isMeteringEnabled = true
+                avPlayer.isMeteringEnabled = (self.shouldPollMeters?() ?? true)
                 avPlayer.prepareToPlay()
                 self.player = avPlayer
                 self.currentPlayerID = ObjectIdentifier(avPlayer)
@@ -209,6 +215,10 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
 
     private func startMetering() {
         stopMetering()
+        guard shouldPollMeters?() ?? true else { return }
+        if let active = player, !active.isMeteringEnabled {
+            active.isMeteringEnabled = true
+        }
         meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self, let player = self.player, player.isPlaying else { return }

@@ -59,12 +59,47 @@ type ResourceUsageSnapshot struct {
 }
 
 var (
-	resCacheMu   sync.Mutex
-	resCacheSnap ResourceUsageSnapshot
-	resCacheAt   time.Time
+	resCacheMu         sync.Mutex
+	resCacheSnap       ResourceUsageSnapshot
+	resCacheAt         time.Time
+	resRefreshInFlight bool
 )
 
 const resourceCacheTTL = 5 * time.Second
+
+// CachedReadOnlyResources returns the latest cached ResourceUsageSnapshot immediately
+// without blocking on external subprocess probes. When the cache is empty or stale, it
+// triggers a single-flight background refresh bounded by ctx so hot paths (such as voice
+// input -> CompanionBrain) never pay synchronous fork/exec latency.
+func CachedReadOnlyResources(ctx context.Context, ttsBaseURL, ttsStatus string) (ResourceUsageSnapshot, bool) {
+	resCacheMu.Lock()
+	snap := resCacheSnap
+	hasSnap := !resCacheAt.IsZero()
+	fresh := hasSnap && time.Since(resCacheAt) < resourceCacheTTL
+	shouldRefresh := !fresh && !resRefreshInFlight
+	if shouldRefresh {
+		resRefreshInFlight = true
+	}
+	resCacheMu.Unlock()
+
+	if shouldRefresh {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		go func(parent context.Context, url, status string) {
+			defer func() {
+				resCacheMu.Lock()
+				resRefreshInFlight = false
+				resCacheMu.Unlock()
+			}()
+			if parent.Err() != nil {
+				return
+			}
+			_ = collectReadOnlyResourcesFresh(parent, url, status)
+		}(ctx, ttsBaseURL, ttsStatus)
+	}
+	return snap, hasSnap
+}
 
 // CollectReadOnlyResources gathers live read-only process and host metrics via standard macOS
 // read-only utilities (ps, sysctl, vm_stat, df) and optional local TTS /health, cached for 5s.
@@ -76,7 +111,10 @@ func CollectReadOnlyResources(ctx context.Context, ttsBaseURL, ttsStatus string)
 		return snap
 	}
 	resCacheMu.Unlock()
+	return collectReadOnlyResourcesFresh(ctx, ttsBaseURL, ttsStatus)
+}
 
+func collectReadOnlyResourcesFresh(ctx context.Context, ttsBaseURL, ttsStatus string) ResourceUsageSnapshot {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -92,43 +130,98 @@ func CollectReadOnlyResources(ctx context.Context, ttsBaseURL, ttsStatus string)
 		},
 	}
 
-	if out, err := exec.CommandContext(probeCtx, "ps", "-axo", "pid=,pcpu=,rss=,ucomm=,args=").Output(); err == nil {
-		petProcs, topMem, topCPU := parsePSOutput(string(out))
-		snap.Pet.Processes = petProcs
-		for _, p := range petProcs {
-			snap.Pet.TotalRSSMB += p.RSSMB
-			snap.Pet.TotalCPUPct += p.CPUPct
-		}
-		snap.Pet.TotalRSSMB = round1(snap.Pet.TotalRSSMB)
-		snap.Pet.TotalCPUPct = round1(snap.Pet.TotalCPUPct)
-		snap.Host.TopMemProcs = topMem
-		snap.Host.TopCPUProcs = topCPU
-	}
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
 
-	if totalBytes := readSysctlUint64(probeCtx, "hw.memsize"); totalBytes > 0 {
-		snap.Host.TotalMemGB = round1(float64(totalBytes) / (1024 * 1024 * 1024))
-		if out, err := exec.CommandContext(probeCtx, "vm_stat").Output(); err == nil {
-			usedBytes := parseVMStatUsedBytes(string(out))
-			if usedBytes > 0 && usedBytes <= totalBytes {
-				snap.Host.UsedMemGB = round1(float64(usedBytes) / (1024 * 1024 * 1024))
-				snap.Host.MemPercent = round1(float64(usedBytes) * 100.0 / float64(totalBytes))
+	wg.Add(5)
+
+	go func() {
+		defer wg.Done()
+		if out, err := exec.CommandContext(probeCtx, "ps", "-axo", "pid=,pcpu=,rss=,ucomm=,args=").Output(); err == nil {
+			petProcs, topMem, topCPU := parsePSOutput(string(out))
+			var totalRSS, totalCPU float64
+			for _, p := range petProcs {
+				totalRSS += p.RSSMB
+				totalCPU += p.CPUPct
 			}
+			mu.Lock()
+			snap.Pet.Processes = petProcs
+			snap.Pet.TotalRSSMB = round1(totalRSS)
+			snap.Pet.TotalCPUPct = round1(totalCPU)
+			snap.Host.TopMemProcs = topMem
+			snap.Host.TopCPUProcs = topCPU
+			mu.Unlock()
 		}
-	}
+	}()
 
-	if out, err := exec.CommandContext(probeCtx, "sysctl", "-n", "vm.swapusage").Output(); err == nil {
-		snap.Host.SwapUsedMB = parseSwapUsedMB(string(out))
-	}
-	if out, err := exec.CommandContext(probeCtx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
-		snap.Host.LoadAvg1m = parseLoadAvg1m(string(out))
-	}
-	if out, err := exec.CommandContext(probeCtx, "df", "-k", "/").Output(); err == nil {
-		snap.Host.DiskAvailGB, snap.Host.DiskUsedPct = parseDFRoot(string(out))
-	}
+	go func() {
+		defer wg.Done()
+		if totalBytes := readSysctlUint64(probeCtx, "hw.memsize"); totalBytes > 0 {
+			totalGB := round1(float64(totalBytes) / (1024 * 1024 * 1024))
+			var usedGB, memPct float64
+			if out, err := exec.CommandContext(probeCtx, "vm_stat").Output(); err == nil {
+				usedBytes := parseVMStatUsedBytes(string(out))
+				if usedBytes > 0 && usedBytes <= totalBytes {
+					usedGB = round1(float64(usedBytes) / (1024 * 1024 * 1024))
+					memPct = round1(float64(usedBytes) * 100.0 / float64(totalBytes))
+				}
+			}
+			mu.Lock()
+			snap.Host.TotalMemGB = totalGB
+			snap.Host.UsedMemGB = usedGB
+			snap.Host.MemPercent = memPct
+			mu.Unlock()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		if out, err := exec.CommandContext(probeCtx, "sysctl", "-n", "vm.swapusage").Output(); err == nil {
+			swapMB := parseSwapUsedMB(string(out))
+			mu.Lock()
+			snap.Host.SwapUsedMB = swapMB
+			mu.Unlock()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		if out, err := exec.CommandContext(probeCtx, "sysctl", "-n", "vm.loadavg").Output(); err == nil {
+			load1m := parseLoadAvg1m(string(out))
+			mu.Lock()
+			snap.Host.LoadAvg1m = load1m
+			mu.Unlock()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		if out, err := exec.CommandContext(probeCtx, "df", "-k", "/").Output(); err == nil {
+			availGB, usedPct := parseDFRoot(string(out))
+			mu.Lock()
+			snap.Host.DiskAvailGB = availGB
+			snap.Host.DiskUsedPct = usedPct
+			mu.Unlock()
+		}
+	}()
 
 	if strings.TrimSpace(ttsBaseURL) != "" && ttsStatus != "sleeping" {
-		fetchTTSHealth(probeCtx, strings.TrimRight(ttsBaseURL, "/")+"/health", &snap.Pet)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var petCopy PetResourceSummary
+			fetchTTSHealth(probeCtx, strings.TrimRight(ttsBaseURL, "/")+"/health", &petCopy)
+			mu.Lock()
+			snap.Pet.TTSBackend = petCopy.TTSBackend
+			snap.Pet.MetalActiveMB = petCopy.MetalActiveMB
+			snap.Pet.MetalPeakMB = petCopy.MetalPeakMB
+			mu.Unlock()
+		}()
 	}
+
+	wg.Wait()
 
 	resCacheMu.Lock()
 	resCacheSnap = snap

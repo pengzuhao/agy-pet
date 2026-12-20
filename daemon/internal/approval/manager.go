@@ -2,12 +2,13 @@ package approval
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
@@ -29,7 +30,6 @@ type Manager struct {
 	mu       sync.Mutex
 	pending  map[string]*pendingEntry
 	resolved map[string]string
-	seq      atomic.Uint64
 }
 
 // NewManager creates an Approval Manager.
@@ -158,12 +158,21 @@ func truncate(s string, maxRunes int) string {
 	return string(r[:maxRunes]) + "…"
 }
 
+func generateApprovalID() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		// crypto/rand.Read never fails on supported Go platforms; panic rather than issuing predictable IDs.
+		panic(fmt.Sprintf("approval: crypto/rand failed: %v", err))
+	}
+	return "apr-" + hex.EncodeToString(raw[:])
+}
+
 // Create registers a new pending approval request and returns it along with a Wait function.
 func (m *Manager) Create(toolName, summary, command, conversationID string, timeoutSec int) model.ApprovalRequest {
 	if timeoutSec <= 0 {
 		timeoutSec = 30
 	}
-	id := fmt.Sprintf("apr-%d", m.seq.Add(1))
+	id := generateApprovalID()
 	req := model.ApprovalRequest{
 		RequestID:      id,
 		ToolName:       toolName,

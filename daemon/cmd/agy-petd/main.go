@@ -117,8 +117,8 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	// Best-effort initial quota fetch + companion warmup without eagerly loading heavy MLX models.
-	go companion.Warmup()
+	// Best-effort initial quota fetch; defer companion warmup to POST /api/voice/warmup on mic press
+	// so idle startup does not spawn a 40-100MB resident agy subprocess.
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()

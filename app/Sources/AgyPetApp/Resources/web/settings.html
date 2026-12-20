@@ -1852,7 +1852,31 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function sanitizePreviewUrl(raw, base) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    let candidate = '';
+    if (/^https?:\/\//i.test(trimmed)) {
+      candidate = trimmed;
+    } else if (trimmed.startsWith('/')) {
+      candidate = `${base}${trimmed}`;
+    } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+      return '';
+    } else {
+      candidate = `${base}/${trimmed}`;
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      return parsed.href;
+    } catch {
+      return '';
+    }
   }
 
   // Tabs
@@ -2331,16 +2355,20 @@
         const idleAsset = typeof idleEntry === 'string'
           ? idleEntry
           : (idleEntry && (idleEntry.asset || idleEntry.file));
-        const emoji = escapeHtml(pack.emoji || (is3D ? '🧊' : '✨'));
-        const hasPreview = !!(pack.previewUrl || idleAsset);
+        const rawEmoji = pack.emoji || (is3D ? '🧊' : '✨');
+        const emoji = escapeHtml(rawEmoji);
+        const safeIdleAsset = idleAsset
+          ? String(idleAsset).split('/').filter((seg) => seg && seg !== '..' && seg !== '.').map(encodeURIComponent).join('/')
+          : '';
         const previewSrc = pack.previewUrl
-          ? (pack.previewUrl.startsWith('http') ? pack.previewUrl : `${base}${pack.previewUrl}`)
-          : (idleAsset ? `${base}/packs/${encodeURIComponent(pack.id)}/${idleAsset}` : '');
+          ? sanitizePreviewUrl(pack.previewUrl, base)
+          : (safeIdleAsset ? sanitizePreviewUrl(`/packs/${encodeURIComponent(pack.id)}/${safeIdleAsset}`, base) : '');
+        const hasPreview = !!previewSrc;
         const thumbCornerBadge = isVideo
           ? `<span class="pack-thumb-badge">🎬 电影级</span>`
           : (is3D ? `<span class="pack-thumb-badge">3D VRM</span>` : '');
         const thumbHtml = hasPreview
-          ? `<img src="${previewSrc}" onerror="this.style.display='none';this.parentElement.insertAdjacentHTML('afterbegin','<span style=&quot;font-size:32px;&quot;>${emoji}</span>')" />${thumbCornerBadge}`
+          ? `<img class="pack-preview-img" src="${escapeHtml(previewSrc)}" data-fallback-emoji="${emoji}" />${thumbCornerBadge}`
           : `<span style="font-size:32px;">${emoji}</span>${thumbCornerBadge}`;
         const filteredPackTags = (pack.tags || []).filter((t) => String(t).toUpperCase() !== '3D VRM').slice(0, 2);
         const engineTagHtml = isVideo
@@ -2377,6 +2405,18 @@
           </div>
         `;
       }).join('');
+
+      grid.querySelectorAll('img.pack-preview-img').forEach((img) => {
+        img.addEventListener('error', () => {
+          if (img.dataset.fallbackApplied) return;
+          img.dataset.fallbackApplied = '1';
+          img.style.display = 'none';
+          const span = document.createElement('span');
+          span.style.fontSize = '32px';
+          span.textContent = img.getAttribute('data-fallback-emoji') || '✨';
+          img.parentElement?.insertBefore(span, img.parentElement.firstChild);
+        });
+      });
 
       grid.querySelectorAll('.pack-card').forEach((card) => {
         card.onclick = () => {
@@ -2509,12 +2549,12 @@
         <div id="motion-mode-bar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px;"></div>
         <div class="motion-thumb-grid" id="motion-preview-grid">
           ${catalog.map((m) => {
-            const thumbSrc = `${base}/packs/${encodeURIComponent(targetPack.id)}/thumbs/${encodeURIComponent(m.id)}.png`;
+            const thumbSrc = sanitizePreviewUrl(`/packs/${encodeURIComponent(targetPack.id)}/thumbs/${encodeURIComponent(m.id)}.png`, base);
             const emoji = escapeHtml(m.emoji || '✨');
             return `
               <button type="button" class="motion-thumb-card motion-chip-btn" data-clip="${escapeHtml(m.id)}" data-label="${escapeHtml(m.name)}" data-sig="${m.category === 'signature' ? '1' : ''}">
                 <div class="motion-thumb-media">
-                  <img src="${thumbSrc}" loading="lazy" alt="${escapeHtml(m.name)}" onerror="this.style.display='none';this.parentElement.insertAdjacentHTML('beforeend','<span class=&quot;motion-thumb-fallback&quot;>${emoji}</span>')" />
+                  <img class="motion-thumb-img" src="${escapeHtml(thumbSrc)}" loading="lazy" alt="${escapeHtml(m.name)}" data-fallback-emoji="${emoji}" />
                   <span class="motion-thumb-badge" data-clip-badge="${escapeHtml(m.id)}"></span>
                 </div>
                 <div class="motion-thumb-label">${emoji} ${escapeHtml(m.name)}</div>
@@ -2523,6 +2563,17 @@
           }).join('')}
         </div>
       `;
+      drawer.querySelectorAll('img.motion-thumb-img').forEach((img) => {
+        img.addEventListener('error', () => {
+          if (img.dataset.fallbackApplied) return;
+          img.dataset.fallbackApplied = '1';
+          img.style.display = 'none';
+          const span = document.createElement('span');
+          span.className = 'motion-thumb-fallback';
+          span.textContent = img.getAttribute('data-fallback-emoji') || '✨';
+          img.parentElement?.appendChild(span);
+        });
+      });
     }
 
     const titleEl = drawer.querySelector('#motion-drawer-title');

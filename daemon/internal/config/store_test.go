@@ -219,6 +219,47 @@ func TestStorePackIdleMotions(t *testing.T) {
 	}
 }
 
+func TestStorePackIDValidation(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+
+	badIDs := []string{"../etc", "foo/bar", `foo\bar`, "..", "pack name", "pack;rm"}
+	for _, bad := range badIDs {
+		id := bad
+		if _, err := store.Update(model.ConfigPatch{PackID: &id}); err == nil {
+			t.Errorf("expected invalid packId %q to be rejected", bad)
+		}
+		badMap := map[string]model.PackIdleMotionConfig{
+			bad: {Mode: "pinned", Pin: "idle"},
+		}
+		if _, err := store.Update(model.ConfigPatch{PackIdleMotions: &badMap}); err == nil {
+			t.Errorf("expected invalid packId %q in packIdleMotions to be rejected", bad)
+		}
+	}
+
+	goodID := "custom_pack-123"
+	updated, err := store.Update(model.ConfigPatch{PackID: &goodID})
+	if err != nil || updated.PackID != goodID {
+		t.Fatalf("expected valid packId %q to succeed, got %q err=%v", goodID, updated.PackID, err)
+	}
+
+	// Corrupted persisted packId on disk heals safely to default on load.
+	corruptPath := filepath.Join(t.TempDir(), "corrupt.json")
+	if err := os.WriteFile(corruptPath, []byte(`{"approvalEnabled":false,"packId":"../../etc"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	healedStore, err := NewStore(corruptPath)
+	if err != nil {
+		t.Fatalf("NewStore on corrupted packId failed: %v", err)
+	}
+	if got := healedStore.Get().PackID; got != "dafeiyu" {
+		t.Fatalf("expected corrupted persisted packId healed to dafeiyu, got %q", got)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		found := false

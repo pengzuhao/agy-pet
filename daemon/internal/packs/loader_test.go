@@ -532,3 +532,82 @@ func TestLoaderNewFullBodyPackDefaults(t *testing.T) {
 		t.Fatalf("expected fallback to gemini-violet when only new packs exist, got %q", got)
 	}
 }
+
+func TestImport3DRejectsSymlinkAndTraversal(t *testing.T) {
+	root := t.TempDir()
+	loader := NewLoader(root)
+	validGLB := []byte{'g', 'l', 'T', 'F', 0x02, 0x00, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 'J', 'S', 'O', 'N', '{', '}', ' ', ' '}
+
+	srcDir := t.TempDir()
+	realModel := filepath.Join(srcDir, "real.vrm")
+	if err := os.WriteFile(realModel, validGLB, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) Symlink pointing to a .vrm file must be rejected.
+	linkModel := filepath.Join(srcDir, "link.vrm")
+	if err := os.Symlink(realModel, linkModel); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loader.Import3D(Import3DParams{FilePath: linkModel, Name: "symlink-model"}); err == nil {
+		t.Fatal("expected symlink model file to be rejected")
+	}
+
+	// 2) Path containing traversal segment ".." must be rejected.
+	subDir := filepath.Join(srcDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	travPath := filepath.Join(subDir, "..", "real.vrm")
+	// Construct uncleaned traversal path directly so ".." stays in raw input.
+	rawTrav := subDir + "/../real.vrm"
+	_ = travPath
+	if _, err := loader.Import3D(Import3DParams{FilePath: rawTrav, Name: "trav-model"}); err == nil {
+		t.Fatal("expected traversal path to be rejected")
+	}
+
+	// 3) Relative path must be rejected.
+	if _, err := loader.Import3D(Import3DParams{FilePath: "relative/model.vrm", Name: "rel-model"}); err == nil {
+		t.Fatal("expected relative path to be rejected")
+	}
+
+	if len(loader.List()) != 0 {
+		t.Fatalf("expected zero packs imported after rejections, got %d", len(loader.List()))
+	}
+}
+
+func TestLoaderCacheAndInvalidation(t *testing.T) {
+	root := t.TempDir()
+	packDir := filepath.Join(root, "packs", "pack-a", "sprites")
+	if err := os.MkdirAll(packDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(packDir, "idle.png"), []byte("PNG"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(root, "packs", "pack-a", "pack.json")
+	if err := os.WriteFile(manifestPath, []byte(`{"id":"pack-a","name":"Alpha","engine":"sprite","states":{"idle":"sprites/idle.png"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loader := NewLoader(root)
+	first := loader.List()
+	if len(first) != 1 || first[0].Name != "Alpha" {
+		t.Fatalf("unexpected initial list: %+v", first)
+	}
+
+	// Overwrite inner pack.json without changing packs/ dir mtime -> cached value returned until InvalidateCache.
+	if err := os.WriteFile(manifestPath, []byte(`{"id":"pack-a","name":"Beta","engine":"sprite","states":{"idle":"sprites/idle.png"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cached, ok := loader.Get("pack-a")
+	if !ok || cached.Name != "Alpha" {
+		t.Fatalf("expected cached pack name Alpha before invalidation, got ok=%v name=%q", ok, cached.Name)
+	}
+
+	loader.InvalidateCache()
+	refreshed, ok := loader.Get("pack-a")
+	if !ok || refreshed.Name != "Beta" {
+		t.Fatalf("expected refreshed pack name Beta after InvalidateCache, got ok=%v name=%q", ok, refreshed.Name)
+	}
+}

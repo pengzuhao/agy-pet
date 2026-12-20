@@ -94,13 +94,6 @@ func (c *Cache) SetDiskCache(dir string, maxBytes int64) {
 	}
 }
 
-// DiskDir returns the active L1 disk cache directory (empty if disabled).
-func (c *Cache) DiskDir() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.diskDir
-}
-
 // Put stores WAV bytes under a freshly generated ID and returns that ID (without .wav).
 func (c *Cache) Put(wav []byte) string {
 	id := fmt.Sprintf("tts-%d", c.seq.Add(1))
@@ -230,41 +223,6 @@ func (c *Cache) Get(rawID string) ([]byte, bool) {
 		return nil, false
 	}
 	return data, true
-}
-
-// HasCue reports whether a root cue WAV file (or alias/variant) exists on disk.
-func (c *Cache) HasCue(cue string) bool {
-	if c.cuesDir == "" || !safeIDPattern.MatchString(cue) {
-		return false
-	}
-	for _, cand := range cueNameCandidates(cue) {
-		if len(scanCueVariants(c.cuesDir, cand)) > 0 {
-			return true
-		}
-		if _, err := os.Stat(filepath.Join(c.cuesDir, cand+".wav")); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// HasCueForVoice reports whether a voice-specific cue WAV (or alias/variant) exists on disk.
-func (c *Cache) HasCueForVoice(cue, voiceID string) bool {
-	if c.cuesDir == "" || !safeIDPattern.MatchString(cue) || voiceID == "" || !safeIDPattern.MatchString(voiceID) {
-		return false
-	}
-	for _, vdir := range voiceDirCandidates(voiceID) {
-		dir := filepath.Join(c.cuesDir, vdir)
-		for _, cand := range cueNameCandidates(cue) {
-			if len(scanCueVariants(dir, cand)) > 0 {
-				return true
-			}
-			if _, err := os.Stat(filepath.Join(dir, cand+".wav")); err == nil {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // CueURL returns the HTTP path for a root cue if its WAV file (or variant/alias) exists, or empty string.

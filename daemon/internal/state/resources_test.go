@@ -1,8 +1,10 @@
 package state
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParsePSAndFormatResourceSummary(t *testing.T) {
@@ -68,6 +70,42 @@ Pages occupied by compressor:            100000.
 	for _, want := range []string{"本宠物自身占用：共 685MB 内存", "AgyPetApp(桌面端)", "agy-petd(守护进程)", "voice-engine(语音引擎)", "Metal 显存 1420MB", "内存 24.5/36GB(68%)", "Swap 768MB", "系统盘剩余 100GB(已用62%)", "Google Chrome(2.0GB)"} {
 		if !strings.Contains(summary, want) {
 			t.Errorf("summary missing %q:\n%s", want, summary)
+		}
+	}
+}
+
+func TestCachedReadOnlyResourcesNonBlocking(t *testing.T) {
+	// Reset global cache to verify cold start does not block.
+	resCacheMu.Lock()
+	resCacheSnap = ResourceUsageSnapshot{}
+	resCacheAt = time.Time{}
+	resRefreshInFlight = false
+	resCacheMu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	start := time.Now()
+	_, ok := CachedReadOnlyResources(ctx, "", "sleeping")
+	elapsed := time.Since(start)
+	if ok {
+		t.Fatal("expected cold cache miss initially")
+	}
+	if elapsed > 100*time.Millisecond {
+		t.Fatalf("CachedReadOnlyResources blocked for %v on cold cache", elapsed)
+	}
+
+	// Background refresh should populate the cache shortly.
+	deadline := time.After(3 * time.Second)
+	for {
+		if snap, ready := CachedReadOnlyResources(ctx, "", "sleeping"); ready && snap.ReadOnly {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for background resource refresh")
+		default:
+			time.Sleep(25 * time.Millisecond)
 		}
 	}
 }

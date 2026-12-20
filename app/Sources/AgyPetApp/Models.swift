@@ -28,28 +28,6 @@ enum PetState: String, Codable, CaseIterable {
     }
 }
 
-enum EmotionTag: String, Codable, CaseIterable {
-    case neutral
-    case happy
-    case tsundere
-    case jealous
-    case shy
-    case worried
-    case sleepy
-
-    var displayName: String {
-        switch self {
-        case .neutral: return "日常"
-        case .happy: return "开心"
-        case .tsundere: return "傲娇"
-        case .jealous: return "吃醋"
-        case .shy: return "害羞"
-        case .worried: return "担心"
-        case .sleepy: return "困困"
-        }
-    }
-}
-
 // MARK: - Presets & Metadata
 
 struct PersonaPreset: Codable, Identifiable {
@@ -348,15 +326,6 @@ enum TaskReportMode: String, Codable, CaseIterable {
     case all
     case bubbleOnly = "bubble_only"
     case off
-
-    var menuTitle: String {
-        switch self {
-        case .dispatched: return "🎙️ 仅语音派发任务（推荐，普通任务仅气泡）"
-        case .all: return "📢 全部任务语音汇报"
-        case .bubbleOnly: return "💬 全部仅文字气泡（静音）"
-        case .off: return "🔕 关闭任务结束汇报"
-        }
-    }
 
     var shortLabel: String {
         switch self {
@@ -1060,8 +1029,6 @@ struct BubblePayload: Codable, Equatable {
         try c.encodeIfPresent(actions, forKey: .actions)
     }
 }
-
-typealias BubbleMessage = BubblePayload
 
 struct ProcessStat: Codable, Equatable {
     let name: String
@@ -1830,14 +1797,17 @@ struct PackInfo: Codable, Identifiable {
 
     var is3DModel: Bool {
         let eng = (engine ?? "").lowercased()
+        if eng == "video" { return false }
         if eng == "vrm" || eng == "glb" || eng == "fbx" || eng == "3d" { return true }
         let mdl = (model ?? modelUrl ?? "").lowercased()
         return mdl.hasSuffix(".vrm") || mdl.hasSuffix(".glb") || mdl.hasSuffix(".fbx")
     }
 
     var engineBadge: String {
+        let eng = (engine ?? "sprite").lowercased()
+        if eng == "video" { return "电影级动作" }
         if is3DModel { return "3D VRM" }
-        switch (engine ?? "sprite").lowercased() {
+        switch eng {
         case "live2d": return "Live2D"
         default: return "2D灵动"
         }
@@ -1848,8 +1818,7 @@ struct PackInfo: Codable, Identifiable {
         name: "大肥鱼 · 干饭 DeepSeek",
         selfName: "大肥鱼",
         characterBio: "怀抱巨型电饭煲的软萌蓝鲸女仆大肥鱼，最爱干饭和陪写代码",
-        engine: "vrm",
-        model: "model/avatar.vrm",
+        engine: "video",
         customization: PackCustomization(
             proportionPreset: "chibi",
             accessories: ["rice_cooker", "whale_tail", "maid_headband"],
@@ -1863,10 +1832,10 @@ struct PackInfo: Codable, Identifiable {
             PackIdleThought(icon: "🍜", text: "热腾腾的拉面永远最治愈！", prop: "ramen"),
             PackIdleThought(icon: "🧋", text: "三分糖去冰奶茶，续命快乐水~", prop: "boba")
         ],
-        tagline: "3D VRM 软萌蓝鲸女仆大肥鱼（配 3D 电饭煲与小鲸尾）：60fps 骨骼动捕巡逻、干饭蒸汽与贴边偷看",
+        tagline: "电影级动作软萌蓝鲸女仆大肥鱼：硬件解码真动作、干饭陪伴与贴边偷看",
         emoji: "🐋",
-        category: "3D VRM 极致萌",
-        tags: ["3D VRM", "大肥鱼", "极致萌"],
+        category: "电影级动作",
+        tags: ["电影级动作", "大肥鱼", "极致萌"],
         accent: ["#3B82F6", "#93C5FD"],
         author: "agy-pet",
         defaultScale: 1.0,
@@ -1883,8 +1852,7 @@ struct PackInfo: Codable, Identifiable {
             name: "美女豆姐 · 御姐豆包",
             selfName: "美女豆姐",
             characterBio: "从容优雅的红围巾黑丝御姐，温柔体贴又带点成熟反差感",
-            engine: "vrm",
-            model: "model/avatar.vrm",
+            engine: "video",
             customization: PackCustomization(
                 proportionPreset: "tall_queen",
                 accessories: ["red_scarf"],
@@ -1898,10 +1866,10 @@ struct PackInfo: Codable, Identifiable {
                 PackIdleThought(icon: "🎧", text: "放首轻音乐，慢慢把需求理顺吧", prop: "music"),
                 PackIdleThought(icon: "📖", text: "我在旁边静静看着你写代码哦", prop: "book")
             ],
-            tagline: "3D VRM 红围巾黑丝御姐：60fps 优雅猫步骨骼动捕、口型同步与贴边偷看",
+            tagline: "电影级动作红围巾黑丝御姐：优雅日常动作陪伴与贴边偷看",
             emoji: "🧣",
-            category: "3D VRM 御姐",
-            tags: ["3D VRM", "美女豆姐", "御姐"],
+            category: "电影级动作",
+            tags: ["电影级动作", "美女豆姐", "御姐"],
             accent: ["#DC2626", "#FB7185"],
             author: "agy-pet",
             defaultScale: 1.0,
@@ -1915,8 +1883,7 @@ struct PackInfo: Codable, Identifiable {
             name: "Claude 大小姐",
             selfName: "Claude 大小姐",
             characterBio: "怀抱金向日葵精装典籍的焦糖橙发维多利亚蕾丝大小姐，优雅嘴硬但关键时刻绝对可靠",
-            engine: "vrm",
-            model: "model/avatar.vrm",
+            engine: "video",
             customization: PackCustomization(
                 proportionPreset: "standard",
                 accessories: ["sunflower_pin"],
@@ -1930,10 +1897,10 @@ struct PackInfo: Codable, Identifiable {
                 PackIdleThought(icon: "📖", text: "这段架构还算优雅，勉强给个好评", prop: "book"),
                 PackIdleThought(icon: "✨", text: "哼，才不是在偷偷关心你的进度呢", prop: "stars")
             ],
-            tagline: "3D 铜橘长发维多利亚宫廷大小姐：怀抱金向日葵精装典籍 + 向日葵发饰与米白黑金蕾丝礼裙骨骼动画",
+            tagline: "电影级动作铜橘长发维多利亚宫廷大小姐：向日葵典籍与优雅陪伴",
             emoji: "🌻",
-            category: "3D VRM 御姐",
-            tags: ["3D VRM", "Claude", "御姐"],
+            category: "电影级动作",
+            tags: ["电影级动作", "Claude", "御姐"],
             accent: ["#F59E0B", "#FB923C"],
             author: "agy-pet",
             defaultScale: 1.0,
@@ -1947,8 +1914,7 @@ struct PackInfo: Codable, Identifiable {
             name: "GPT 大小姐 · 白龙女王",
             selfName: "GPT 大小姐",
             characterBio: "银发龙角双龙翼的高冷白龙女王 GPT 大小姐，冷静克制但对你的工程质量极其上心",
-            engine: "vrm",
-            model: "model/avatar.vrm",
+            engine: "video",
             customization: PackCustomization(
                 proportionPreset: "tall_queen",
                 accessories: ["dragon_horns", "dragon_wings", "dragon_tail"],
@@ -1962,10 +1928,10 @@ struct PackInfo: Codable, Identifiable {
                 PackIdleThought(icon: "📖", text: "边界条件都覆盖了吗？我替你盯着", prop: "book"),
                 PackIdleThought(icon: "☕", text: "别硬撑，喝口水再继续", prop: "coffee")
             ],
-            tagline: "3D VRM 银白长发珠光龙角双龙翼女王：高贵骨骼动捕与舒展双翼物理动画",
+            tagline: "电影级动作银白长发珠光龙角双龙翼女王：冷静守护工程质量",
             emoji: "🐉",
-            category: "3D VRM 御姐",
-            tags: ["3D VRM", "GPT 大小姐", "G姐", "白龙女王"],
+            category: "电影级动作",
+            tags: ["电影级动作", "GPT 大小姐", "G姐", "白龙女王"],
             accent: ["#38BDF8", "#E2E8F0"],
             author: "agy-pet",
             defaultScale: 1.0,
@@ -1979,8 +1945,7 @@ struct PackInfo: Codable, Identifiable {
             name: "憨批豆包",
             selfName: "憨批豆包",
             characterBio: "偏分深棕短发、肉嘟嘟胖脸蛋、围着厚红围巾穿藏青卫衣的傻憨憨豆包。眼神清澈又愚蠢，嘴角常年挂着晶莹口水丝，单核大脑经常宕机发呆。",
-            engine: "vrm",
-            model: "model/avatar.glb",
+            engine: "video",
             customization: PackCustomization(
                 proportionPreset: "moe",
                 accessories: [],
@@ -1994,10 +1959,10 @@ struct PackInfo: Codable, Identifiable {
                 PackIdleThought(icon: "🧣", text: "动感光波——哔哔哔~ 诶不对，红围巾捂得俺好困哦…", prop: "zzz"),
                 PackIdleThought(icon: "🍜", text: "嘴角不是口水，是俺在想香喷喷的大肉包嘿嘿~", prop: "ramen")
             ],
-            tagline: "3D 红围巾流口水傻憨憨豆包：清澈愚蠢呆滞眼神 + 单核慢半拍骨骼律动与呆萌陪伴",
+            tagline: "电影级动作红围巾流口水傻憨憨豆包：清澈愚蠢呆萌陪伴",
             emoji: "🤤",
-            category: "3D 傻憨呆萌宠",
-            tags: ["3D GLB", "憨批豆包", "清澈愚蠢", "红围巾流口水"],
+            category: "电影级动作",
+            tags: ["电影级动作", "憨批豆包", "清澈愚蠢", "红围巾流口水"],
             accent: ["#F59E0B", "#FB7185"],
             author: "agy-pet",
             defaultScale: 1.0,
@@ -2011,8 +1976,7 @@ struct PackInfo: Codable, Identifiable {
             name: "Gemini 大小姐 · Q版",
             selfName: "Gemini 娘",
             characterBio: "紫发异瞳星穹猫耳小傲娇，软萌粘人又超会吃醋",
-            engine: "vrm",
-            model: "model/avatar.vrm",
+            engine: "video",
             customization: PackCustomization(
                 proportionPreset: "moe",
                 accessories: ["cat_ears", "cat_tail", "starlight"],
@@ -2026,10 +1990,10 @@ struct PackInfo: Codable, Identifiable {
                 PackIdleThought(icon: "🧋", text: "哼，才不是想和你一起喝奶茶呢", prop: "boba"),
                 PackIdleThought(icon: "🎧", text: "听着 Lo-fi 陪你守着终端哦♡", prop: "music")
             ],
-            tagline: "3D VRM 紫发灵动抖耳星穹猫娘：软萌骨骼动捕、环绕 3D 星晶与贴边偷看",
+            tagline: "电影级动作紫发灵动星穹猫娘：软萌傲娇陪伴与贴边偷看",
             emoji: "✨",
-            category: "3D VRM 极致萌",
-            tags: ["3D VRM", "Gemini", "星穹猫娘"],
+            category: "电影级动作",
+            tags: ["电影级动作", "Gemini", "星穹猫娘"],
             accent: ["#A78BFA", "#F472B6"],
             author: "agy-pet",
             defaultScale: 1.0,

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,5 +103,87 @@ func TestDegradesGracefullyWhenUnavailable(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error when voice-engine is unavailable")
+	}
+}
+
+func TestShutdownConcurrentWithReaperNoRace(t *testing.T) {
+	repoRoot := t.TempDir()
+	venvBin := filepath.Join(repoRoot, "voice-engine", ".venv", "bin")
+	if err := os.MkdirAll(venvBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Fake python script that sleeps briefly (simulating voice-engine subprocess exiting cleanly or being killed).
+	pyBin := filepath.Join(venvBin, "python")
+	if err := os.WriteFile(pyBin, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serverPy := filepath.Join(repoRoot, "voice-engine", "server.py")
+	if err := os.WriteFile(serverPy, []byte("# mock\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var healthy atomic.Bool
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			if healthy.Load() {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+		case "/shutdown":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+
+	mgr := NewManager(Options{
+		BaseURL:      "http://mock-reaper.local",
+		RepoRoot:     repoRoot,
+		HTTPClient:   client,
+		StartTimeout: 2 * time.Second,
+	})
+	defer mgr.Close()
+
+	// Make health flip true right after subprocess starts so ensureRunning returns cleanly.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		healthy.Store(true)
+	}()
+
+	if err := mgr.Warmup(context.Background()); err != nil {
+		t.Fatalf("Warmup failed: %v", err)
+	}
+
+	// Kill subprocess and invoke Shutdown concurrently to verify single-reaper cmd.Wait() has zero data race.
+	mgr.mu.Lock()
+	proc := mgr.cmd.Process
+	mgr.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		mgr.Shutdown(context.Background())
+	}()
+	go func() {
+		defer wg.Done()
+		time.Sleep(15 * time.Millisecond)
+		if proc != nil {
+			_ = proc.Kill()
+		}
+	}()
+	wg.Wait()
+
+	if mgr.Status() != StatusSleeping {
+		t.Fatalf("expected sleeping after shutdown, got %s", mgr.Status())
 	}
 }

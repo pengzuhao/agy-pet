@@ -25,8 +25,8 @@ private final class VoiceTapBridge: @unchecked Sendable {
 
     func appendAndRecord(_ buffer: AVAudioPCMBuffer) {
         let copy = Self.cloneBuffer(buffer)
-        let pcm16Chunk = Self.extract16kMonoPCM16(from: buffer, phase: &resamplePhase)
         lock.lock()
+        let pcm16Chunk = Self.extract16kMonoPCM16(from: buffer, phase: &resamplePhase)
         let req = currentRequest
         if let copy = copy {
             recentBuffers.append(copy)
@@ -213,6 +213,7 @@ final class VoiceRecognizer {
     private var recognitionTask: SFSpeechRecognitionTask?
 
     private(set) var isListening = false
+    private var isStarting = false
     private(set) var latestTranscript = ""
     private(set) var lastRecordedWAV: Data?
     private(set) var lastRecordedDurationSec: Double = 0
@@ -281,14 +282,26 @@ final class VoiceRecognizer {
     private var preferOnDevice = true
 
     func startListening() async -> Bool {
-        if isListening { return true }
+        if isListening || isStarting { return isListening }
 
         guard let recognizer = recognizer, recognizer.isAvailable else {
             onError?("语音识别暂不可用，请检查系统语音设置")
             return false
         }
 
+        isStarting = true
+        activeSessionID &+= 1
+        let sessionID = activeSessionID
+        defer {
+            if self.activeSessionID == sessionID {
+                self.isStarting = false
+            }
+        }
+
         let granted = await requestPermissions()
+        guard self.activeSessionID == sessionID else {
+            return false
+        }
         guard granted else {
             onError?("请在「系统设置 → 隐私与安全性」开启 AGY-Pet 的麦克风与语音识别权限哦~")
             return false
@@ -296,8 +309,6 @@ final class VoiceRecognizer {
 
         finishFinalizeIfWaiting()
         cleanupEngine()
-        activeSessionID &+= 1
-        let sessionID = activeSessionID
         latestTranscript = ""
         lastRecordedWAV = nil
         lastRecordedDurationSec = 0
@@ -493,6 +504,7 @@ final class VoiceRecognizer {
     func cancel() {
         activeSessionID &+= 1
         activeTaskGen &+= 1
+        isStarting = false
         isListening = false
         finishFinalizeIfWaiting()
         cleanupEngine()

@@ -235,9 +235,23 @@ func (h *testHarness) depsDispatcherReplaceForTest(t *testing.T, lsClient *http.
 	t.Helper()
 	d := agy.NewDispatcher("agy", lsClient)
 	d.UpdateLSContext("127.0.0.1:42100", "csrf-live-token", "proj-9")
-	d.SetCLICallbacks(h.srv.handleCLIConvID, h.srv.handleCLIComplete)
 	h.srv.deps.Dispatcher = d
 	h.dispatcher = d
+}
+
+func createTestTranscriptUnderHome(t *testing.T, convID string, data []byte) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".gemini", "antigravity", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func TestCoreEndpointsPacksAudioConfigQuota(t *testing.T) {
@@ -535,14 +549,13 @@ func TestDispatchedTaskCompletionReportingViaStopHook(t *testing.T) {
 	}
 drainedAck:
 
-	// Create transcript with final PLANNER_RESPONSE
-	transcriptPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	// Create transcript with final PLANNER_RESPONSE inside ~/.gemini/
 	replyLine, _ := json.Marshal(map[string]any{
 		"step_index": 2,
 		"type":       "PLANNER_RESPONSE",
 		"content":    "已经排查完毕，17388 端口健康检查返回 200 OK。",
 	})
-	_ = os.WriteFile(transcriptPath, append([]byte(`{"step_index":0,"type":"USER_INPUT","content":"帮我排查"}`+"\n"), replyLine...), 0o644)
+	transcriptPath := createTestTranscriptUnderHome(t, "app-conv-777", append([]byte(`{"step_index":0,"type":"USER_INPUT","content":"帮我排查"}`+"\n"), replyLine...))
 
 	// 1) ContinuationActive=true Stop hook must NOT trigger completion announcement yet.
 	contBody, _ := json.Marshal(map[string]any{
@@ -606,21 +619,27 @@ drainedAck:
 	}
 }
 
-func TestDispatchedTaskErrorReportingAndCLICallback(t *testing.T) {
+func TestDispatchedTaskErrorReporting(t *testing.T) {
 	h := newTestHarness(t, nil)
 	sseCh, unsub := h.hub.Subscribe()
 	defer unsub()
 
-	// Test CLI completion callback deduplication and error reporting
-	h.srv.trackDispatchedTask("cli-99", "跑一下单元测试", "dispatch_cli")
-	h.srv.handleCLIConvID("cli-99", "real-cli-conv-99")
-
-	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "real-cli-conv-99" {
-		t.Fatalf("expected migrated session real-cli-conv-99, got %+v", snap.ActiveSessions)
+	// Track a dispatched app task and simulate Stop hook completion with error.
+	h.srv.trackDispatchedTask("app-err-conv-99", "跑一下单元测试", "dispatch_app")
+	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "app-err-conv-99" {
+		t.Fatalf("expected tracked session app-err-conv-99, got %+v", snap.ActiveSessions)
 	}
 
-	// Simulate CLI completion with error output
-	go h.srv.handleCLIComplete("cli-99", "real-cli-conv-99", "", "go test failed: exit status 1")
+	stopBody, _ := json.Marshal(map[string]any{
+		"conversationId":    "app-err-conv-99",
+		"terminationReason": "ERROR",
+		"error":             "go test failed: exit status 1",
+	})
+	resp, err := h.client.Post(h.baseURL+"/api/hooks/Stop", "application/json", strings.NewReader(string(stopBody)))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("Stop hook failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
 
 	var gotErrAudio string
 	var sawSpeaking bool
@@ -646,7 +665,7 @@ func TestDispatchedTaskErrorReportingAndCLICallback(t *testing.T) {
 				gotTurnDone = true
 			}
 		case <-deadline:
-			t.Fatalf("timed out waiting for CLI error report (audio=%q speaking=%v done=%v)", gotErrAudio, sawSpeaking, gotTurnDone)
+			t.Fatalf("timed out waiting for error report (audio=%q speaking=%v done=%v)", gotErrAudio, sawSpeaking, gotTurnDone)
 		}
 	}
 	if !sawSpeaking {
@@ -936,13 +955,12 @@ func TestTaskReportModesPreventBlockingOnNonDispatchedTasks(t *testing.T) {
 	sseCh, unsub := h.hub.Subscribe()
 	defer unsub()
 
-	transcriptPath := filepath.Join(t.TempDir(), "transcript.jsonl")
 	replyLine, _ := json.Marshal(map[string]any{
 		"step_index": 1,
 		"type":       "PLANNER_RESPONSE",
 		"content":    "普通 IDE 会话已经分析完毕。",
 	})
-	_ = os.WriteFile(transcriptPath, replyLine, 0o644)
+	transcriptPath := createTestTranscriptUnderHome(t, "ide-normal-conv-1", replyLine)
 
 	// 1) Default taskReportMode is "dispatched": non-dispatched IDE task shows silent bubble only, zero TTS audio_play.
 	stopBody, _ := json.Marshal(map[string]any{
@@ -1389,8 +1407,8 @@ func TestVoiceAuditionUsesL1CacheAndNonInterruptingInteractDuringReport(t *testi
 	defer unsub()
 
 	blockFirst.Store(true)
-	h.srv.trackDispatchedTask("rep-conv-1", "检查报告", "dispatch_cli")
-	go h.srv.handleCLIComplete("rep-conv-1", "rep-conv-1", "全部测试通过，没有异常。", "")
+	h.srv.trackDispatchedTask("rep-conv-1", "检查报告", "dispatch_app")
+	go h.srv.announceTaskCompletion("rep-conv-1", "", "", "NO_TOOL_CALL", "", "全部测试通过，没有异常。")
 
 	// Wait until report is actively speaking (reportGen set + StateSpeaking entered).
 	waitDeadline := time.After(2 * time.Second)
@@ -1477,10 +1495,12 @@ func TestImport3DEndpointJSONAndMultipartAndStatic3DMimeCORS(t *testing.T) {
 		}
 	}
 
-	// 1) Verify static 3D asset serving returns proper Content-Type and CORS headers.
+	// 1) Verify static 3D asset serving returns proper Content-Type and strict loopback/null CORS headers.
 	checkAsset := func(urlPath, wantMimePrefix string) {
 		t.Helper()
-		resp, err := h.client.Get(h.baseURL + urlPath)
+		req, _ := http.NewRequest(http.MethodGet, h.baseURL+urlPath, nil)
+		req.Header.Set("Origin", "http://127.0.0.1:17388")
+		resp, err := h.client.Do(req)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("GET %s failed: err=%v resp=%v", urlPath, err, resp)
 		}
@@ -1489,8 +1509,8 @@ func TestImport3DEndpointJSONAndMultipartAndStatic3DMimeCORS(t *testing.T) {
 		if !strings.HasPrefix(ct, wantMimePrefix) {
 			t.Fatalf("GET %s Content-Type=%q, want prefix %q", urlPath, ct, wantMimePrefix)
 		}
-		if resp.Header.Get("Access-Control-Allow-Origin") != "*" {
-			t.Fatalf("GET %s missing CORS Access-Control-Allow-Origin:* header", urlPath)
+		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:17388" {
+			t.Fatalf("GET %s expected echoed loopback Origin, got %q", urlPath, got)
 		}
 	}
 	checkAsset("/packs/_animations/vrma/relax.vrma", "model/gltf-binary")
@@ -1762,5 +1782,120 @@ testMutedSpeak:
 			t.Fatalf("expected zero audio_play while muted, got %s", string(ev.Data))
 		}
 	case <-time.After(150 * time.Millisecond):
+	}
+}
+
+func TestCORSStrictLoopbackNullAndForbiddenExternalOrigins(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	// 1) Allowed origins: loopback (127.0.0.1, localhost, [::1]) and null (file:// WKWebView).
+	allowedOrigins := []string{
+		"http://127.0.0.1:17388",
+		"http://127.0.0.1",
+		"http://localhost:3000",
+		"http://localhost",
+		"http://[::1]:17388",
+		"null",
+	}
+	for _, orig := range allowedOrigins {
+		req, _ := http.NewRequest(http.MethodGet, h.baseURL+"/api/state", nil)
+		req.Header.Set("Origin", orig)
+		resp, err := h.client.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/state with allowed Origin %q failed: err=%v status=%v", orig, err, resp)
+		}
+		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != orig {
+			t.Fatalf("Origin %q expected echoed ACAO %q, got %q", orig, orig, got)
+		}
+		resp.Body.Close()
+
+		// OPTIONS preflight must return 204 with echoed Origin.
+		optReq, _ := http.NewRequest(http.MethodOptions, h.baseURL+"/api/config", nil)
+		optReq.Header.Set("Origin", orig)
+		optResp, err := h.client.Do(optReq)
+		if err != nil || optResp.StatusCode != http.StatusNoContent {
+			t.Fatalf("OPTIONS /api/config with allowed Origin %q failed: err=%v resp=%v", orig, err, optResp)
+		}
+		if got := optResp.Header.Get("Access-Control-Allow-Origin"); got != orig {
+			t.Fatalf("OPTIONS Origin %q expected echoed ACAO %q, got %q", orig, orig, got)
+		}
+		optResp.Body.Close()
+	}
+
+	// 2) No Origin header (native Swift URLSession / curl / hooks / MCP): allowed and NO wildcard "*".
+	respNoOrigin, err := h.client.Get(h.baseURL + "/api/state")
+	if err != nil || respNoOrigin.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/state without Origin failed: err=%v resp=%v", err, respNoOrigin)
+	}
+	if got := respNoOrigin.Header.Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected empty Access-Control-Allow-Origin when no Origin sent, got %q", got)
+	}
+	respNoOrigin.Body.Close()
+
+	// 3) External browser origins MUST receive 403 Forbidden on state, write, approval, and file endpoints.
+	blockedOrigins := []string{
+		"https://evil.example.com",
+		"http://evil.example.com",
+		"http://localhost.evil.com",
+		"http://127.0.0.1.evil.com",
+		"http://127.0.0.1@evil.com",
+		"https://127.0.0.1:17388",
+	}
+	endpoints := [][2]string{
+		{http.MethodGet, "/api/state"},
+		{http.MethodGet, "/api/packs"},
+		{http.MethodGet, "/packs/dafeiyu/pack.json"},
+		{http.MethodPost, "/api/config"},
+		{http.MethodPost, "/api/voice/input"},
+		{http.MethodPost, "/api/approval/apr-deadbeef"},
+		{http.MethodOptions, "/api/voice/input"},
+	}
+	for _, orig := range blockedOrigins {
+		for _, ep := range endpoints {
+			var body io.Reader
+			if ep[0] == http.MethodPost {
+				body = strings.NewReader(`{}`)
+			}
+			req, _ := http.NewRequest(ep[0], h.baseURL+ep[1], body)
+			req.Header.Set("Origin", orig)
+			resp, err := h.client.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s with blocked Origin %q errored: %v", ep[0], ep[1], orig, err)
+			}
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("%s %s with blocked Origin %q expected 403, got %d", ep[0], ep[1], orig, resp.StatusCode)
+			}
+			if acao := resp.Header.Get("Access-Control-Allow-Origin"); acao != "" {
+				t.Fatalf("blocked Origin %q must not get ACAO header, got %q", orig, acao)
+			}
+			resp.Body.Close()
+		}
+	}
+}
+
+func TestWatchDispatchedAppTaskExitsOnServerClose(t *testing.T) {
+	h := newTestHarness(t, nil)
+	h.srv.watchPollInterval = 10 * time.Millisecond
+	h.srv.watchStopGrace = 0
+
+	lsClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"conversation":{"id":"conv-watch-close","state":{"runState":"RUN_STATE_RUNNING"}}}`))
+	}))
+	h.depsDispatcherReplaceForTest(t, lsClient)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.srv.watchDispatchedAppTask("conv-watch-close", "长任务")
+	}()
+
+	time.Sleep(35 * time.Millisecond)
+	h.srv.Close()
+
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("watchDispatchedAppTask did not exit promptly after Server.Close()")
 	}
 }

@@ -1230,11 +1230,6 @@ func (p Persona) PickLineForUser(event, userNickname string) string {
 	return ApplyUserNickname(pool[idx], p.DefaultUserAddr, userNickname)
 }
 
-// ShowcaseLine returns a persona-flavored line suitable for demonstrating the given PetState.
-func (p Persona) ShowcaseLine(st model.PetState) string {
-	return p.ShowcaseLineForUser(st, "")
-}
-
 // ShowcaseLineForUser returns a persona-flavored showcase line substituting userNickname.
 func (p Persona) ShowcaseLineForUser(st model.PetState, userNickname string) string {
 	if st == model.StateJealous {

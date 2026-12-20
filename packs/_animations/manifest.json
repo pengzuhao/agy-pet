@@ -1,7 +1,7 @@
 {
   "version": "3.0.0",
   "basePath": "/packs/_animations",
-  "description": "Agy-Pet v3 3D VRM/GLB Motion-Capture Animation Library (20 VRMA + 18 BVH humanoid clips)",
+  "description": "Agy-Pet v3 3D VRM/GLB Motion-Capture Animation Library (19 VRMA + 12 BVH humanoid clips)",
   "vrma": [
     {
       "id": "relax",
@@ -64,13 +64,6 @@
       "path": "/packs/_animations/vrma/hello.vrma",
       "category": "peek",
       "label": "元气探头招手打招呼",
-      "loop": false
-    },
-    {
-      "id": "goodbye",
-      "path": "/packs/_animations/vrma/goodbye.vrma",
-      "category": "greeting",
-      "label": "温柔挥手告别",
       "loop": false
     },
     {
@@ -167,20 +160,6 @@
       "loop": true
     },
     {
-      "id": "laying_idle2",
-      "path": "/packs/_animations/bvh/laying_idle2.bvh",
-      "category": "sleeping",
-      "label": "慵懒侧卧安睡呼吸",
-      "loop": true
-    },
-    {
-      "id": "action_laydown",
-      "path": "/packs/_animations/bvh/action_laydown.bvh",
-      "category": "sleeping",
-      "label": "舒展躺下休息",
-      "loop": false
-    },
-    {
       "id": "action_walk",
       "path": "/packs/_animations/bvh/action_walk.bvh",
       "category": "walk",
@@ -202,27 +181,6 @@
       "loop": true
     },
     {
-      "id": "action_greeting",
-      "path": "/packs/_animations/bvh/action_greeting.bvh",
-      "category": "greeting",
-      "label": "热情招手迎接",
-      "loop": false
-    },
-    {
-      "id": "action_jump",
-      "path": "/packs/_animations/bvh/action_jump.bvh",
-      "category": "happy",
-      "label": "开心高高蹦跳",
-      "loop": false
-    },
-    {
-      "id": "action_pat",
-      "path": "/packs/_animations/bvh/action_pat.bvh",
-      "category": "pet",
-      "label": "享受摸头乖巧蹭蹭",
-      "loop": false
-    },
-    {
       "id": "curiosity",
       "path": "/packs/_animations/bvh/curiosity.bvh",
       "category": "thinking",
@@ -235,13 +193,6 @@
       "category": "speaking",
       "label": "温柔倾听暖心关怀",
       "loop": true
-    },
-    {
-      "id": "joy3",
-      "path": "/packs/_animations/bvh/joy3.bvh",
-      "category": "happy",
-      "label": "雀跃庆祝手舞足蹈",
-      "loop": false
     },
     {
       "id": "dance_rumba",
@@ -297,8 +248,7 @@
       ],
       "happy": [
         "/packs/_animations/vrma/peace_sign.vrma",
-        "/packs/_animations/vrma/spin.vrma",
-        "/packs/_animations/bvh/joy3.bvh"
+        "/packs/_animations/vrma/spin.vrma"
       ],
       "approval": [
         "/packs/_animations/vrma/surprised.vrma",
@@ -347,17 +297,14 @@
         "/packs/_animations/vrma/thinking.vrma"
       ],
       "speaking": [
-        "/packs/_animations/vrma/greeting2.vrma",
-        "/packs/_animations/bvh/action_greeting.bvh"
+        "/packs/_animations/vrma/greeting2.vrma"
       ],
       "happy": [
         "/packs/_animations/vrma/jump.vrma",
-        "/packs/_animations/bvh/dance_rumba.bvh",
-        "/packs/_animations/bvh/action_jump.bvh"
+        "/packs/_animations/bvh/dance_rumba.bvh"
       ],
       "approval": [
-        "/packs/_animations/vrma/surprised.vrma",
-        "/packs/_animations/bvh/action_greeting.bvh"
+        "/packs/_animations/vrma/surprised.vrma"
       ],
       "jealous": [
         "/packs/_animations/bvh/annoyance.bvh",
@@ -367,14 +314,12 @@
         "/packs/_animations/vrma/sad.vrma"
       ],
       "sleeping": [
-        "/packs/_animations/vrma/sleepy.vrma",
-        "/packs/_animations/bvh/laying_idle2.bvh"
+        "/packs/_animations/vrma/sleepy.vrma"
       ],
       "peek": [
         "/packs/_animations/vrma/hello.vrma"
       ],
       "pet": [
-        "/packs/_animations/bvh/action_pat.bvh",
         "/packs/_animations/bvh/hitarea_head.bvh"
       ],
       "poke": [
