@@ -58,7 +58,7 @@ var BuiltinVoices = []model.VoicePreset{
 		Name:           "慵懒御姐",
 		Tagline:        "低沉温柔带磁性，松弛又安心",
 		Archetype:      "ojou",
-		Description:    "慵懒从容、声线温和有磁性，适配黑丝豆姐与温柔大姐姐",
+		Description:    "慵懒从容、声线温和有磁性，适配美女豆姐与温柔大姐姐",
 		DefaultEmotion: model.EmotionNeutral,
 		Speed:          0.92,
 		SampleText:     "别慌，先把呼吸放慢。报错堆栈我帮你盯着，慢慢来，今晚不会让你一个人扛的。",
