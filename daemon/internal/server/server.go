@@ -1141,7 +1141,7 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 
 	tCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	res, err := s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, hotwords)
+	res, err := s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, hotwords, cfg.PackID)
 	if err != nil {
 		log.Printf("voice transcribe failed (backend=%s): %v", backend, err)
 		writeError(w, http.StatusServiceUnavailable, err.Error())

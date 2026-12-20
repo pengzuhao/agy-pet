@@ -1660,10 +1660,12 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
         backend: str = Query(default="auto"),
         language: str = Query(default="auto"),
         hotwords: str = Query(default=""),
+        packId: str = Query(default=""),
     ) -> JSONResponse:
         content_type = (request.headers.get("content-type") or "").lower()
         req_backend = backend
         req_language = language
+        req_pack_id = packId
         req_hotwords: list[str] | None = (
             [w.strip() for w in hotwords.split(",") if w.strip()] if hotwords else None
         )
@@ -1687,6 +1689,8 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
             hw = payload.get("hotwords")
             if isinstance(hw, list):
                 req_hotwords = [str(w).strip() for w in hw if str(w).strip()]
+            if payload.get("packId"):
+                req_pack_id = str(payload["packId"])
         else:
             audio_bytes = await request.body()
             if not audio_bytes:
@@ -1702,6 +1706,7 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
                 req_backend,
                 req_language,
                 req_hotwords,
+                req_pack_id,
             )
             return JSONResponse(res)
         except RuntimeError as exc:

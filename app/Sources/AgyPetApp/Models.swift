@@ -494,20 +494,219 @@ struct AppConfig: Codable, Equatable {
     }
 
     static let defaultSTTHotwords: [String] = [
-        "Antigravity", "AGY-Pet", "大肥鱼", "Kubernetes", "K8s", "Docker",
-        "GitHub", "PR", "API", "CPU", "RAM", "MLX", "Qwen3",
-        "Daemon", "Cursor", "Bug", "Commit", "Deploy", "Swift",
-        "Go", "Python", "SSE", "Pod", "MCP"
+        "Antigravity", "AGY-Pet", "大肥鱼", "DeepSeek",
+        "Grok", "Grok 娘", "Claude", "Claude 大小姐",
+        "Gemini", "Gemini 娘", "GPT", "GPT 大小姐", "G姐",
+        "千问娘", "Qwen", "Qwen3", "美女豆姐", "豆姐", "憨批豆包", "豆包",
+        "Kubernetes", "K8s", "Docker", "GitHub", "PR", "API", "CPU",
+        "RAM", "MLX", "Daemon", "Cursor", "Bug", "Commit",
+        "Deploy", "Swift", "Go", "Python", "SSE", "Pod", "MCP"
+    ]
+
+    private static let packHotwordBoost: [String: [String]] = [
+        "dafeiyu": ["大肥鱼", "DeepSeek"],
+        "grok-chan": ["Grok", "Grok 娘"],
+        "claude-ojou": ["Claude", "Claude 大小姐"],
+        "gemini-chan": ["Gemini", "Gemini 娘"],
+        "gemini-guofeng": ["Gemini", "Gemini 娘"],
+        "gpt-dragon": ["GPT", "GPT 大小姐", "G姐"],
+        "qwen-chan": ["千问娘", "Qwen", "Qwen3"],
+        "doujie-heisi": ["美女豆姐", "豆姐"],
+        "doubao-hanpi": ["憨批豆包", "豆包"]
     ]
 
     static let sttCorrections: [(from: String, to: String)] = [
-        ("大飞鱼", "大肥鱼")
+        // dafeiyu / DeepSeek
+        ("大飞鱼", "大肥鱼"),
+        ("大非鱼", "大肥鱼"),
+        ("大费鱼", "大肥鱼"),
+        ("大废鱼", "大肥鱼"),
+        ("大菲鱼", "大肥鱼"),
+        ("迪普西克", "DeepSeek"),
+        ("迪普希克", "DeepSeek"),
+        // grok-chan
+        ("格儿呵", "Grok"),
+        ("格尔呵", "Grok"),
+        ("格而呵", "Grok"),
+        ("格洛克", "Grok"),
+        ("格罗克", "Grok"),
+        ("格若克", "Grok"),
+        ("格尔克", "Grok"),
+        // claude-ojou
+        ("克劳德", "Claude"),
+        ("克洛德", "Claude"),
+        ("克罗德", "Claude"),
+        ("可劳德", "Claude"),
+        // gemini-chan / gemini-guofeng
+        ("杰米尼", "Gemini"),
+        ("杰米奈", "Gemini"),
+        ("吉米尼", "Gemini"),
+        ("吉米奈", "Gemini"),
+        ("洁米尼", "Gemini"),
+        ("伽米尼", "Gemini"),
+        ("格米尼", "Gemini"),
+        ("哲米尼", "Gemini"),
+        // gpt-dragon
+        ("吉皮提", "GPT"),
+        ("鸡皮提", "GPT"),
+        ("基皮提", "GPT"),
+        ("记皮提", "GPT"),
+        ("极皮提", "GPT"),
+        ("鸡屁踢", "GPT"),
+        ("吉屁踢", "GPT"),
+        // qwen-chan
+        ("千文娘", "千问娘"),
+        ("千吻娘", "千问娘"),
+        ("千闻娘", "千问娘"),
+        ("牵问娘", "千问娘"),
+        ("浅问娘", "千问娘"),
+        ("前问娘", "千问娘"),
+        ("钱问娘", "千问娘"),
+        ("通义千文", "通义千问"),
+        // doujie-heisi
+        ("美女逗姐", "美女豆姐"),
+        ("美女斗姐", "美女豆姐"),
+        ("美女窦姐", "美女豆姐"),
+        ("逗姐", "豆姐"),
+        ("斗姐", "豆姐"),
+        ("窦姐", "豆姐"),
+        // doubao-hanpi
+        ("憨皮豆包", "憨批豆包"),
+        ("汉批豆包", "憨批豆包"),
+        ("韩批豆包", "憨批豆包"),
+        ("含批豆包", "憨批豆包"),
+        ("憨屁豆包", "憨批豆包"),
+        ("憨逼豆包", "憨批豆包"),
+        ("憨批豆宝", "憨批豆包")
     ]
 
-    static func applySTTCorrections(_ text: String) -> String {
+    private static let googleProductFollowNeg = #"(?!\s*(?:浏览器|云|搜索|搜|翻译|地图|邮箱|账号|商店|文档|网盘|表格|幻灯片|相册|日历|学术|服务|官方|公司|模型|插件|输入法|框架|字体|分析|广告|地球|新闻|语音|助手|AI|Gemini|Chrome|Cloud|Drive|Docs|Mail|Maps?|Pay|Play|Pixel|Android|YouTube|Flutter))"#
+    private static let cloudTechFollowNeg = #"(?!\s*(?:front|flare|native|run|build|sql|storage|watch|trail|formation|init|drive|sync|backup|server|service|computing|platform))"#
+
+    private static let sttRegexCorrections: [(regex: NSRegularExpression, template: String)] = {
+        let specs: [(String, String)] = [
+            // Brand & bilingual core
+            (#"(?i)(?<![A-Za-z0-9_])agy[\s-]*pet(?![A-Za-z0-9_])"#, "AGY-Pet"),
+            (#"(?i)(?<![A-Za-z0-9_])anti\s*gravity(?![A-Za-z0-9_])"#, "Antigravity"),
+            (#"(?i)(?<![A-Za-z0-9_])deep\s*(?:seek|sick)(?![A-Za-z0-9_])"#, "DeepSeek"),
+            // grok-chan
+            (#"(?i)gru\s*克"#, "Grok"),
+            (#"(?i)(?<![A-Za-z0-9_])(?:grock|grook|grok)(?![A-Za-z0-9_])"#, "Grok"),
+            (#"谷歌\s*娘"#, "Grok 娘"),
+            (#"(?i)(切换到|切到|切换成|换成|换到|召唤|唤醒|叫一下)\s*谷歌"# + googleProductFollowNeg, "$1Grok"),
+            // claude-ojou
+            (#"(?i)(?<![A-Za-z0-9_])(?:claud|clode|claude)(?![A-Za-z0-9_])"#, "Claude"),
+            (#"(?i)(?<![A-Za-z0-9_])cloud\s*大小姐"#, "Claude 大小姐"),
+            (#"(?i)(切换到|切到|切换成|换成|换到|召唤|唤醒|叫一下)\s*cloud(?![A-Za-z0-9_])"# + cloudTechFollowNeg, "$1Claude"),
+            // gemini-chan / gemini-guofeng
+            (#"(?i)(?<![A-Za-z0-9_])(?:gemeni|jemini|geminy|geminai|gemini)(?![A-Za-z0-9_])"#, "Gemini"),
+            // gpt-dragon
+            (#"(?i)(?<![A-Za-z0-9_])chat\s*gpt(?![A-Za-z0-9_])"#, "ChatGPT"),
+            (#"(?i)(?<![A-Za-z0-9_])(?:g\s*p\s*t|j\s*p\s*t)(?![A-Za-z0-9_])"#, "GPT"),
+            (#"(?i)(?<![A-Za-z0-9_])gbt\s*大小姐"#, "GPT 大小姐"),
+            (#"(?i)(?<![A-Za-z0-9_])g\s*姐"#, "G姐"),
+            // qwen-chan
+            (#"(?i)(?<![A-Za-z0-9_])q\s*wen\s*3(?![A-Za-z0-9_])"#, "Qwen3"),
+            (#"(?i)(?<![A-Za-z0-9_])q\s*wen(?![A-Za-z0-9_])"#, "Qwen"),
+            (#"(?i)(?<![A-Za-z0-9_])q\s*问\s*娘"#, "千问娘"),
+            (#"(切换到|切到|切换成|换成|换到|召唤|唤醒|叫一下)\s*(?:千文|千闻|千吻|浅问|前问|钱问)(?!\s*(?:字|篇|条|行))"#, "$1千问"),
+            // doujie-heisi / doubao-hanpi
+            (#"美女\s*豆姐"#, "美女豆姐"),
+            (#"憨批\s*豆包"#, "憨批豆包"),
+            (#"(切换到|切到|切换成|换成|换到|召唤|唤醒|叫一下)\s*豆宝"#, "$1豆包")
+        ]
+        return specs.compactMap { pattern, template in
+            guard let rx = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return (rx, template)
+        }
+    }()
+
+    // Active-pack-scoped vocative rules for ambiguous words ("谷歌", "Cloud", "鸡姐", "千文"),
+    // so general dev/product terms are never rewritten out of context.
+    private static let packVocativeCorrections: [String: (regex: NSRegularExpression, template: String)] = {
+        let prefix = #"^((?:嗨|嘿|喂|你好|哈喽|早安|晚安|哎|诶)?[，,、\s]*)"#
+        let suffix = #"(?=(?:$|[，,。！!？?\s]|啊|呀|呐|呢|啦|嘛|你|帮我|给我|在吗|出来|过来|快))"#
+        let specs: [String: (String, String)] = [
+            "grok-chan": (#"(?i)"# + prefix + #"谷歌"# + suffix + googleProductFollowNeg, "$1Grok"),
+            "claude-ojou": (#"(?i)"# + prefix + #"cloud(?![A-Za-z0-9_])"# + suffix + cloudTechFollowNeg, "$1Claude"),
+            "gpt-dragon": (prefix + #"(?:鸡姐|基姐|吉姐|机姐)"# + suffix, "$1G姐"),
+            "qwen-chan": (prefix + #"(?:千文|千闻|千吻|浅问|前问|钱问)"# + suffix + #"(?!\s*(?:字|篇|条|行))"#, "$1千问")
+        ]
+        var out: [String: (NSRegularExpression, String)] = [:]
+        for (pid, pair) in specs {
+            if let rx = try? NSRegularExpression(pattern: pair.0) {
+                out[pid] = (rx, pair.1)
+            }
+        }
+        return out
+    }()
+
+    private static let spacingNormalizations: [(regex: NSRegularExpression, template: String)] = {
+        let specs: [(String, String)] = [
+            (#"(?i)(?<![A-Za-z0-9_])grok\s*娘"#, "Grok 娘"),
+            (#"(?i)(?<![A-Za-z0-9_])claude\s*大小姐"#, "Claude 大小姐"),
+            (#"(?i)(?<![A-Za-z0-9_])gemini\s*娘"#, "Gemini 娘"),
+            (#"(?i)(?<![A-Za-z0-9_])gemini\s*大小姐"#, "Gemini 大小姐"),
+            (#"(?i)(?<![A-Za-z0-9_])gpt\s*大小姐"#, "GPT 大小姐")
+        ]
+        return specs.compactMap { pattern, template in
+            guard let rx = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return (rx, template)
+        }
+    }()
+
+    static func effectiveSTTHotwords(_ configured: [String], activePack: PackInfo? = nil) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        func appendUnique(_ raw: String) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let key = trimmed.lowercased()
+            guard !seen.contains(key) else { return }
+            seen.insert(key)
+            result.append(trimmed)
+        }
+
+        if let pack = activePack {
+            if let boost = packHotwordBoost[pack.id.lowercased()] {
+                for word in boost {
+                    appendUnique(word)
+                }
+            }
+            let selfName = pack.resolvedSelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !selfName.isEmpty {
+                let asciiPrefix = selfName.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+                if asciiPrefix.range(of: #"^[A-Za-z][A-Za-z0-9-]{1,}$"#, options: .regularExpression) != nil {
+                    appendUnique(asciiPrefix)
+                }
+                appendUnique(selfName)
+            }
+        }
+
+        let base = configured.isEmpty ? defaultSTTHotwords : configured
+        for word in base {
+            appendUnique(word)
+        }
+        return Array(result.prefix(48))
+    }
+
+    static func applySTTCorrections(_ text: String, activePackId: String = "") -> String {
         var result = text
         for pair in sttCorrections {
             result = result.replacingOccurrences(of: pair.from, with: pair.to)
+        }
+        for rule in sttRegexCorrections {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = rule.regex.stringByReplacingMatches(in: result, range: range, withTemplate: rule.template)
+        }
+        let normPackId = activePackId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let rule = packVocativeCorrections[normPackId] {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = rule.regex.stringByReplacingMatches(in: result, range: range, withTemplate: rule.template)
+        }
+        for rule in spacingNormalizations {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = rule.regex.stringByReplacingMatches(in: result, range: range, withTemplate: rule.template)
         }
         return result
     }
@@ -1533,6 +1732,9 @@ struct PackInfo: Codable, Identifiable {
         case "claude-ojou": return "Claude 大小姐"
         case "doujie-heisi": return "美女豆姐"
         case "gpt-dragon": return "GPT 大小姐"
+        case "gemini-guofeng": return "Gemini 娘"
+        case "qwen-chan": return "千问娘"
+        case "grok-chan": return "Grok 娘"
         default: return name
         }
     }
@@ -1540,7 +1742,7 @@ struct PackInfo: Codable, Identifiable {
     var resolvedArchetype: String {
         if let a = archetype, !a.isEmpty { return a.lowercased() }
         switch id {
-        case "dafeiyu", "gemini-chan": return "moe"
+        case "dafeiyu", "gemini-chan", "gemini-guofeng", "qwen-chan": return "moe"
         case "doubao-hanpi": return "genki"
         default: return "ojou"
         }
@@ -1755,6 +1957,84 @@ struct PackInfo: Codable, Identifiable {
             anchor: PackAnchor(bubbleOffsetY: -12),
             states: nil,
             previewUrl: "/packs/gemini-chan/preview.png"
+        ),
+        PackInfo(
+            id: "gemini-guofeng",
+            name: "Gemini 娘 · 国风星仙",
+            selfName: "Gemini 娘",
+            characterBio: "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇，灵动娇俏又护短",
+            engine: "video",
+            archetype: "moe",
+            recommendedPersonaId: "tsundere_cat",
+            recommendedVoiceId: "neko_sweet",
+            idleThoughts: [
+                PackIdleThought(icon: "🪭", text: "青花折扇轻摇，今日星象大吉，写代码必能一遍过~", prop: "stars"),
+                PackIdleThought(icon: "✨", text: "哼，才不是特意披着广袖守在桌角等你回来呢！", prop: "stars"),
+                PackIdleThought(icon: "🍵", text: "伏案太久伤神，先饮一盏清茶再战下一段逻辑吧~", prop: "coffee")
+            ],
+            tagline: "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇，灵动娇俏又护短",
+            emoji: "🪭",
+            category: "国风星仙萌宠",
+            tags: ["国风星仙", "Gemini 娘", "青花白裙", "执扇广袖"],
+            accent: ["#4F46E5", "#93C5FD"],
+            author: "agy-pet",
+            defaultScale: 1.12,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/gemini-guofeng/preview.png"
+        ),
+        PackInfo(
+            id: "qwen-chan",
+            name: "千问娘 · 紫罗兰星语",
+            selfName: "千问娘",
+            characterBio: "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，开源元气小天使",
+            engine: "video",
+            archetype: "moe",
+            recommendedPersonaId: "genki_helper",
+            recommendedVoiceId: "genki_girl",
+            idleThoughts: [
+                PackIdleThought(icon: "🔮", text: "开源星光充能 100%！今天也要一起冲出全绿测试鸭✨", prop: "stars"),
+                PackIdleThought(icon: "🌟", text: "刚刚扶正了星芒贝雷帽，灵感信号瞬间满格啦！", prop: "stars"),
+                PackIdleThought(icon: "🧋", text: "写完这个 PR 奖励自己一杯紫薯芋泥波波奶茶好不好~", prop: "boba")
+            ],
+            tagline: "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，开源元气小天使",
+            emoji: "🔮",
+            category: "紫罗兰星语萌宠",
+            tags: ["开源元气", "千问娘", "紫罗兰星语", "贝雷帽白丝"],
+            accent: ["#7C3AED", "#C4B5FD"],
+            author: "agy-pet",
+            defaultScale: 1.12,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/qwen-chan/preview.png"
+        ),
+        PackInfo(
+            id: "grok-chan",
+            name: "Grok 娘 · 暗夜魅魔",
+            selfName: "Grok 娘",
+            characterBio: "金色高马尾精灵耳配黑金哥特礼裙、小恶魔蝠翼、极细网眼黑网袜与金属扣哥特厚底短靴，毒舌又撩人的暗夜搭子",
+            engine: "video",
+            archetype: "ojou",
+            recommendedPersonaId: "sarcastic_buddy",
+            recommendedVoiceId: "lazy_oneesan",
+            idleThoughts: [
+                PackIdleThought(icon: "🦇", text: "实话实说，你刚才那段 if-else 嵌套看得本魅魔翅膀都皱起来了😈", prop: "stars"),
+                PackIdleThought(icon: "🥾", text: "别只盯着终端发呆呀，偶尔也欣赏下极细网袜配金属扣哥特厚底短靴嘛~", prop: "stars"),
+                PackIdleThought(icon: "☕", text: "深夜加班还敢不喝咖啡？行吧，报错栈甩过来，本搭子替你兜底。", prop: "coffee")
+            ],
+            tagline: "金色高马尾精灵耳配黑金哥特礼裙、小恶魔蝠翼、极细网眼黑网袜与金属扣哥特厚底短靴，毒舌又撩人的暗夜搭子",
+            emoji: "🦇",
+            category: "暗夜哥特魅魔御姐",
+            tags: ["暗夜魅魔", "Grok 娘", "黑金哥特", "毒舌搭子"],
+            accent: ["#D97706", "#18181B"],
+            author: "agy-pet",
+            defaultScale: 1.12,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/grok-chan/preview.png"
         )
     ]
 }

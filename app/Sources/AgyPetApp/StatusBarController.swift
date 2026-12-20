@@ -288,7 +288,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 case "gpt-dragon": return 3
                 case "doubao-hanpi": return 4
                 case "gemini-chan": return 5
-                default: return 6
+                case "gemini-guofeng": return 6
+                case "qwen-chan": return 7
+                case "grok-chan": return 8
+                default: return 9
                 }
             }
             let ra = rank(a), rb = rank(b)
