@@ -52,7 +52,8 @@
       "tiny_steps"
     ],
     "working": [
-      "working"
+      "working",
+      "tiny_steps"
     ],
     "thinking": [
       "brain_freeze"
@@ -91,6 +92,18 @@
     "poke": [
       "poke",
       "sneeze_jolt"
+    ],
+    "busy": [
+      "working",
+      "tiny_steps",
+      "sneeze_jolt"
+    ],
+    "subtask_done": [
+      "happy_bounce"
+    ],
+    "all_done": [
+      "butt_wiggle",
+      "spin_dizzy"
     ]
   },
   "idleThoughts": [

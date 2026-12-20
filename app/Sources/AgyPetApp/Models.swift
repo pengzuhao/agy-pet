@@ -527,7 +527,7 @@ struct AppConfig: Codable, Equatable {
         "grok-chan": ["Grok", "Grok 娘"],
         "claude-ojou": ["Claude", "Claude 大小姐"],
         "gemini-chan": ["Gemini", "Gemini 娘"],
-        "gemini-guofeng": ["Gemini", "Gemini 娘"],
+        "gemini-violet": ["Gemini", "Gemini 娘"],
         "gpt-dragon": ["GPT", "GPT 大小姐", "G姐"],
         "qwen-chan": ["千问娘", "Qwen", "Qwen3"],
         "doujie-heisi": ["美女豆姐", "豆姐"],
@@ -556,7 +556,7 @@ struct AppConfig: Codable, Equatable {
         ("克洛德", "Claude"),
         ("克罗德", "Claude"),
         ("可劳德", "Claude"),
-        // gemini-chan / gemini-guofeng
+        // gemini-chan / gemini-violet
         ("杰米尼", "Gemini"),
         ("杰米奈", "Gemini"),
         ("吉米尼", "Gemini"),
@@ -617,7 +617,7 @@ struct AppConfig: Codable, Equatable {
             (#"(?i)(?<![A-Za-z0-9_])(?:claud|clode|claude)(?![A-Za-z0-9_])"#, "Claude"),
             (#"(?i)(?<![A-Za-z0-9_])cloud\s*大小姐"#, "Claude 大小姐"),
             (#"(?i)(切换到|切到|切换成|换成|换到|召唤|唤醒|叫一下)\s*cloud(?![A-Za-z0-9_])"# + cloudTechFollowNeg, "$1Claude"),
-            // gemini-chan / gemini-guofeng
+            // gemini-chan / gemini-violet
             (#"(?i)(?<![A-Za-z0-9_])(?:gemeni|jemini|geminy|geminai|gemini)(?![A-Za-z0-9_])"#, "Gemini"),
             // gpt-dragon
             (#"(?i)(?<![A-Za-z0-9_])chat\s*gpt(?![A-Za-z0-9_])"#, "ChatGPT"),
@@ -1799,7 +1799,7 @@ struct PackInfo: Codable, Identifiable {
         case "claude-ojou": return "Claude 大小姐"
         case "doujie-heisi": return "美女豆姐"
         case "gpt-dragon": return "GPT 大小姐"
-        case "gemini-guofeng": return "Gemini 娘"
+        case "gemini-violet": return "Gemini 娘"
         case "qwen-chan": return "千问娘"
         case "grok-chan": return "Grok 娘"
         default: return name
@@ -1809,7 +1809,7 @@ struct PackInfo: Codable, Identifiable {
     var resolvedArchetype: String {
         if let a = archetype, !a.isEmpty { return a.lowercased() }
         switch id {
-        case "dafeiyu", "gemini-chan", "gemini-guofeng", "qwen-chan": return "moe"
+        case "dafeiyu", "gemini-chan", "gemini-violet", "qwen-chan": return "moe"
         case "doubao-hanpi": return "genki"
         default: return "ojou"
         }
@@ -2026,54 +2026,54 @@ struct PackInfo: Codable, Identifiable {
             previewUrl: "/packs/gemini-chan/preview.png"
         ),
         PackInfo(
-            id: "gemini-guofeng",
-            name: "Gemini 娘 · 国风星仙",
+            id: "gemini-violet",
+            name: "Gemini 娘 · 紫罗兰星语",
             selfName: "Gemini 娘",
-            characterBio: "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇，灵动娇俏又护短",
+            characterBio: "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，星光满格全身 Gemini 娘",
             engine: "video",
             archetype: "moe",
             recommendedPersonaId: "tsundere_cat",
             recommendedVoiceId: "neko_sweet",
             idleThoughts: [
-                PackIdleThought(icon: "🪭", text: "青花折扇轻摇，今日星象大吉，写代码必能一遍过~", prop: "stars"),
-                PackIdleThought(icon: "✨", text: "哼，才不是特意披着广袖守在桌角等你回来呢！", prop: "stars"),
-                PackIdleThought(icon: "🍵", text: "伏案太久伤神，先饮一盏清茶再战下一段逻辑吧~", prop: "coffee")
+                PackIdleThought(icon: "🔮", text: "百万上下文星光充能 100%！今天也要一起冲出全绿测试鸭✨", prop: "stars"),
+                PackIdleThought(icon: "🌟", text: "刚刚扶正了星芒贝雷帽，Gemini 娘的灵感信号瞬间满格啦！", prop: "stars"),
+                PackIdleThought(icon: "🧋", text: "写完这个 PR 奖励自己一杯紫薯芋泥波波奶茶好不好~", prop: "boba")
             ],
-            tagline: "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇，灵动娇俏又护短",
-            emoji: "🪭",
-            category: "国风星仙萌宠",
-            tags: ["国风星仙", "Gemini 娘", "青花白裙", "执扇广袖"],
-            accent: ["#4F46E5", "#93C5FD"],
+            tagline: "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，星光满格全身 Gemini 娘",
+            emoji: "🔮",
+            category: "紫罗兰星语萌宠",
+            tags: ["紫罗兰星语", "Gemini 娘", "全身星裙", "贝雷帽白丝"],
+            accent: ["#7C3AED", "#C4B5FD"],
             author: "agy-pet",
             defaultScale: 1.12,
             baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
+            anchor: PackAnchor(bubbleOffsetY: 12),
             states: nil,
-            previewUrl: "/packs/gemini-guofeng/preview.png"
+            previewUrl: "/packs/gemini-violet/preview.png"
         ),
         PackInfo(
             id: "qwen-chan",
-            name: "千问娘 · 紫罗兰星语",
+            name: "千问娘 · 国风青花",
             selfName: "千问娘",
-            characterBio: "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，开源元气小天使",
+            characterBio: "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇的开源国风才女，博学通透又护短",
             engine: "video",
             archetype: "moe",
             recommendedPersonaId: "genki_helper",
             recommendedVoiceId: "genki_girl",
             idleThoughts: [
-                PackIdleThought(icon: "🔮", text: "开源星光充能 100%！今天也要一起冲出全绿测试鸭✨", prop: "stars"),
-                PackIdleThought(icon: "🌟", text: "刚刚扶正了星芒贝雷帽，灵感信号瞬间满格啦！", prop: "stars"),
-                PackIdleThought(icon: "🧋", text: "写完这个 PR 奖励自己一杯紫薯芋泥波波奶茶好不好~", prop: "boba")
+                PackIdleThought(icon: "🪭", text: "青花折扇轻摇，今日开源吉象，写代码必能一遍过~", prop: "stars"),
+                PackIdleThought(icon: "✨", text: "有难懂的架构文档尽管丢给千问娘，本才女摇扇三秒为你划重点！", prop: "stars"),
+                PackIdleThought(icon: "🍵", text: "伏案太久伤神，先饮一盏清茶再战下一段逻辑吧~", prop: "coffee")
             ],
-            tagline: "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，开源元气小天使",
-            emoji: "🔮",
-            category: "紫罗兰星语萌宠",
-            tags: ["开源元气", "千问娘", "紫罗兰星语", "贝雷帽白丝"],
-            accent: ["#7C3AED", "#C4B5FD"],
+            tagline: "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇，开源全能又灵动护短",
+            emoji: "🪭",
+            category: "国风青花萌宠",
+            tags: ["国风青花", "千问娘", "开源才女", "执扇广袖"],
+            accent: ["#4F46E5", "#93C5FD"],
             author: "agy-pet",
             defaultScale: 1.12,
             baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
+            anchor: PackAnchor(bubbleOffsetY: 12),
             states: nil,
             previewUrl: "/packs/qwen-chan/preview.png"
         ),

@@ -48,7 +48,8 @@
       "pace_walk"
     ],
     "working": [
-      "working"
+      "working",
+      "wing_flutter_smirk"
     ],
     "thinking": [
       "thinking",
@@ -89,6 +90,19 @@
     "poke": [
       "poke",
       "stomp_angry"
+    ],
+    "busy": [
+      "working",
+      "pace_walk",
+      "wing_flutter_smirk"
+    ],
+    "subtask_done": [
+      "evil_giggle",
+      "hair_flip_ponytail"
+    ],
+    "all_done": [
+      "blow_kiss_wink",
+      "runway_turn"
     ]
   },
   "idleThoughts": [

@@ -53,7 +53,8 @@
       "tiny_steps"
     ],
     "working": [
-      "working"
+      "working",
+      "hug_cooker"
     ],
     "thinking": [
       "deep_think_r1"
@@ -91,6 +92,17 @@
     "poke": [
       "poke",
       "stomp_angry"
+    ],
+    "busy": [
+      "working",
+      "tiny_steps",
+      "deep_think_r1"
+    ],
+    "subtask_done": [
+      "happy_bounce"
+    ],
+    "all_done": [
+      "spin_cheer"
     ]
   },
   "idleThoughts": [

@@ -262,6 +262,10 @@ func sanitizeLoadedConfig(cfg *model.Config) bool {
 		cfg.PackID = "dafeiyu"
 		changed = true
 	}
+	if cfg.PackID == "gemini-guofeng" {
+		cfg.PackID = "qwen-chan"
+		changed = true
+	}
 	// Transparently migrate legacy healing_loli voiceId to mochi_moe.
 	if resolved := voices.ResolveVoiceID(cfg.VoiceID); resolved != cfg.VoiceID {
 		cfg.VoiceID = resolved

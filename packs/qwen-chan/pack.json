@@ -1,26 +1,26 @@
 {
   "id": "qwen-chan",
-  "name": "千问娘 · 紫罗兰星语",
+  "name": "千问娘 · 国风青花",
   "selfName": "千问娘",
-  "characterBio": "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍的开源元气小天使。热情真诚、脑洞超快，永远元气满满为你加油打气并把复杂问题拆解得明明白白。",
+  "characterBio": "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇的开源国风才女。举手投足自带古典仙气，博学通透又护短，总在你需要灵感和定力时轻摇折扇帮你把难题拆解得明明白白。",
   "engine": "video",
   "archetype": "moe",
   "recommendedPersonaId": "genki_helper",
   "recommendedVoiceId": "genki_girl",
   "version": "5.0.0",
   "preview": "preview.png",
-  "tagline": "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，开源元气小天使",
-  "emoji": "🔮",
-  "category": "紫罗兰星语萌宠",
+  "tagline": "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇，开源全能又灵动护短",
+  "emoji": "🪭",
+  "category": "国风青花萌宠",
   "tags": [
-    "开源元气",
+    "国风青花",
     "千问娘",
-    "紫罗兰星语",
-    "贝雷帽白丝"
+    "开源才女",
+    "执扇广袖"
   ],
   "accent": [
-    "#7C3AED",
-    "#C4B5FD"
+    "#4F46E5",
+    "#93C5FD"
   ],
   "author": "agy-pet",
   "defaultScale": 1.12,
@@ -29,7 +29,7 @@
     "height": 220
   },
   "anchor": {
-    "bubbleOffsetY": -12
+    "bubbleOffsetY": 12
   },
   "framing": {
     "scale": 1.0,
@@ -38,235 +38,250 @@
   "animations": {
     "idle": [
       "idle",
-      "beret_adjust",
-      "curious_tilt"
+      "fan_flutter",
+      "shy_peek_fan"
     ],
     "walk": [
-      "tiny_steps"
+      "pace_walk"
     ],
     "patrol": [
-      "tiny_steps"
+      "pace_walk"
     ],
     "working": [
-      "working"
+      "working",
+      "fan_flutter"
     ],
     "thinking": [
       "thinking",
-      "curious_tilt"
+      "fan_flutter"
     ],
     "speaking": [
       "speaking"
     ],
     "happy": [
       "happy_bounce",
-      "open_source_cheer",
-      "twirl_skirt"
+      "graceful_twirl",
+      "star_blessing"
     ],
     "approval": [
-      "open_source_cheer",
-      "star_bow"
+      "star_blessing",
+      "two_hand_wave",
+      "sleeve_bow"
     ],
     "jealous": [
       "stomp_angry",
-      "shy_fidget"
+      "shy_peek_fan"
     ],
     "error": [
-      "shy_fidget",
+      "shy_peek_fan",
       "stomp_angry"
     ],
     "sleeping": [
       "sleeping"
     ],
     "peek": [
-      "curious_tilt",
-      "shy_fidget"
+      "shy_peek_fan",
+      "two_hand_wave"
     ],
     "pet": [
       "pet",
-      "shy_fidget"
+      "shy_peek_fan"
     ],
     "poke": [
       "poke",
       "stomp_angry"
+    ],
+    "busy": [
+      "working",
+      "pace_walk",
+      "star_blessing"
+    ],
+    "subtask_done": [
+      "two_hand_wave",
+      "happy_bounce"
+    ],
+    "all_done": [
+      "graceful_twirl",
+      "sleeve_bow"
     ]
   },
   "idleThoughts": [
     {
-      "icon": "🔮",
-      "text": "开源星光充能 100%！今天也要一起冲出全绿测试鸭✨",
+      "icon": "🪭",
+      "text": "青花折扇轻摇，今日开源吉象，写代码必能一遍过~",
       "prop": "stars"
     },
     {
-      "icon": "🌟",
-      "text": "刚刚扶正了星芒贝雷帽，灵感信号瞬间满格啦！",
+      "icon": "✨",
+      "text": "有难懂的架构文档尽管丢给千问娘，本才女摇扇三秒为你划重点！",
       "prop": "stars"
     },
     {
-      "icon": "🧋",
-      "text": "写完这个 PR 奖励自己一杯紫薯芋泥波波奶茶好不好~",
-      "prop": "boba"
+      "icon": "🍵",
+      "text": "伏案太久伤神，先饮一盏清茶再战下一段逻辑吧~",
+      "prop": "coffee"
     },
     {
-      "icon": "📖",
-      "text": "有不懂的文档直接丢给千问娘，我帮你三秒划重点🔮",
-      "prop": "book"
+      "icon": "🌙",
+      "text": "若是敢偷偷切去别的 AI，千问娘的青花折扇可要轻敲提醒咯💢",
+      "prop": "stars"
     },
     {
-      "icon": "🎵",
-      "text": "穿上紫色双带玛丽珍转个圈，所有报错统统退散啦♪",
+      "icon": "💃",
+      "text": "累了就抬头看千问娘青花广袖凌波一舞，瞬间去去班味✨",
       "prop": "music"
     }
   ],
   "dailyIdlePool": [
-    "open_source_cheer",
-    "twirl_skirt",
-    "curious_tilt",
-    "beret_adjust",
-    "star_bow",
+    "fan_flutter",
+    "graceful_twirl",
+    "star_blessing",
+    "shy_peek_fan",
+    "two_hand_wave",
+    "sleeve_bow",
     "happy_bounce",
-    "shy_fidget",
-    "tiny_steps"
+    "pace_walk"
   ],
   "motionCatalog": [
     {
       "id": "idle",
-      "name": "紫罗兰星语元气待机",
-      "emoji": "🔮",
+      "name": "广袖轻摇执扇呼吸待机",
+      "emoji": "🪭",
       "category": "core",
-      "memeLine": "千问娘元气待命啦~ 今天也要一起把开源星光点满哦🔮"
+      "memeLine": "青花广袖静候君归~ 千问娘执扇陪你稳稳写代码哦🪭"
     },
     {
-      "id": "open_source_cheer",
-      "name": "开源星光双拳应援",
-      "emoji": "🌟",
+      "id": "fan_flutter",
+      "name": "执扇轻摇娇俏睥睨",
+      "emoji": "🪭",
       "category": "signature",
-      "memeLine": "开源万岁！千问娘为你点亮全场星光应援，今天一定一遍过🌟"
+      "memeLine": "哼哼，这点小 Bug 还需要千问娘亲自动手？摇摇折扇替你吹散咯~"
     },
     {
-      "id": "curious_tilt",
-      "name": "好奇歪头星眸眨眼",
-      "emoji": "🔍",
+      "id": "two_hand_wave",
+      "name": "双袖盈盈挥手问安",
+      "emoji": "👋",
       "category": "signature",
-      "memeLine": "诶？这行参数好神奇呀，让千问娘歪头凑近仔细瞧瞧🔍"
+      "memeLine": "呀！你回来啦~ 千问娘挥着青花广袖在这里等你半天了呢！"
     },
     {
-      "id": "twirl_skirt",
-      "name": "提裙紫罗兰星纱旋舞",
+      "id": "star_blessing",
+      "name": "广袖开源祈福赐运",
+      "emoji": "✨",
+      "category": "signature",
+      "memeLine": "千问开源祈福~ 愿君今日编译一遍过、线上零告警✨"
+    },
+    {
+      "id": "graceful_twirl",
+      "name": "青花广袖360度凌波旋身",
       "emoji": "💃",
       "category": "signature",
-      "memeLine": "提裙转一圈~ 紫罗兰星坠纱裙绽放，把坏心情统统转走啦✨"
+      "memeLine": "瞧好了，千问娘青花广袖凌波一舞，给你提神醒脑去去班味~"
     },
     {
-      "id": "tiny_steps",
-      "name": "玛丽珍元气小碎步",
-      "emoji": "🐾",
+      "id": "shy_peek_fan",
+      "name": "半遮青扇羞怯偷瞄",
+      "emoji": "🫣",
       "category": "signature",
-      "memeLine": "哒哒哒~ 穿好紫色玛丽珍小碎步狂奔来帮你跑单测啦🐾"
+      "memeLine": "别、别一直盯着千问娘看啦……藏扇子后面偷偷瞄你一眼才不算害羞！"
+    },
+    {
+      "id": "pace_walk",
+      "name": "莲步轻移广袖巡游",
+      "emoji": "👣",
+      "category": "signature",
+      "memeLine": "莲步轻移巡视桌角~ 千问娘帮你把关每一行提交哦！"
     },
     {
       "id": "stomp_angry",
-      "name": "鼓腮叉腰星语跺脚",
+      "name": "收扇叉腰娇嗔跺脚",
       "emoji": "💢",
       "category": "signature",
-      "memeLine": "唔！怎么可以不叫千问娘帮忙？气鼓鼓叉腰跺两脚哼💢"
+      "memeLine": "哼！居然敢冷落开源千问娘？收起折扇跺两脚让你长长记性💢"
     },
     {
       "id": "happy_bounce",
-      "name": "开源跑通弹性蹦跳",
+      "name": "青花欢跃灵动轻跳",
       "emoji": "🎉",
       "category": "signature",
-      "memeLine": "耶！PR 秒合构建全绿，千问娘开心到原地蹦起飞啦🎉"
-    },
-    {
-      "id": "shy_fidget",
-      "name": "捏裙角转脚尖害羞",
-      "emoji": "😳",
-      "category": "signature",
-      "memeLine": "呜哇被夸得不好意思啦……千问娘只是顺手开源了一点点嘛😳"
+      "memeLine": "太好啦！功德圆满测试全绿，千问娘开心到原地轻跃✨"
     },
     {
       "id": "thinking",
-      "name": "星眸微扬点腮思考",
+      "name": "执扇轻点香腮凝思",
       "emoji": "💭",
       "category": "core",
-      "memeLine": "唔……这段上下文推理有点意思，千问娘正在检索星语知识库💭"
+      "memeLine": "嗯……让千问娘掐指一算，这处逻辑破绽藏在哪里呢💭"
     },
     {
       "id": "working",
-      "name": "元气盯屏速写代码",
+      "name": "广袖临屏凝神督阵",
       "emoji": "⚡",
       "category": "core",
-      "memeLine": "千问娘全速运转中！正在一边帮你盯代码一边狂敲测试用例⚡"
+      "memeLine": "千问娘正凝神替你盯着终端日志呢，有妖孽 Bug 立刻拿下⚡"
     },
     {
       "id": "speaking",
-      "name": "元气比划热心解答",
+      "name": "执扇温婉娓娓道来",
       "emoji": "💬",
       "category": "core",
-      "memeLine": "没问题包在千问娘身上！第一步这样做，第二步就能直接起飞啦💬"
+      "memeLine": "听千问娘一言~ 这一步先稳住节奏，剩下的交给我帮你理顺！"
     },
     {
       "id": "sleeping",
-      "name": "抱臂轻晃闭目小憩",
+      "name": "垂袖倚扇轻阖打盹",
       "emoji": "🌙",
       "category": "core",
-      "memeLine": "呼呼……算力充能小睡一会儿，醒来继续陪你敲代码哦🌙"
+      "memeLine": "夜色静谧……千问娘先垂袖小憩片刻，有事轻唤我名即可🌙"
     },
     {
       "id": "pet",
-      "name": "眯眼贴贴星帽微颤",
+      "name": "垂眸受宠双辫轻晃",
       "emoji": "💕",
       "category": "emote",
-      "memeLine": "嘿嘿被摸头好幸福呀~ 小心别把星芒贝雷帽揉歪了哦💕"
+      "memeLine": "唔……居然敢摸千问娘的头顶？好、好吧，看在你这么努力就准你多摸两下💕"
     },
     {
       "id": "poke",
-      "name": "被戳惊跳护住贝雷帽",
-      "emoji": "⚡",
+      "name": "被戳轻呼举扇护脸",
+      "emoji": "🪭",
       "category": "emote",
-      "memeLine": "哇呀！别突然戳千问娘啦，星芒贝雷帽差点飞出去咯⚡"
+      "memeLine": "呀！别突然戳千问娘的广袖啦，再调皮就要挨折扇轻敲咯！"
     },
     {
-      "id": "beret_adjust",
-      "name": "轻扶星芒贝雷帽整理",
-      "emoji": "🎩",
-      "category": "signature",
-      "memeLine": "整理一下紫罗兰星芒贝雷帽~ 保持最佳元气造型才能写好代码🎩"
-    },
-    {
-      "id": "star_bow",
-      "name": "提裙星光优雅致意",
+      "id": "sleeve_bow",
+      "name": "青花广袖万福礼",
       "emoji": "🙇‍♀️",
       "category": "daily",
-      "memeLine": "感谢使用开源千问娘~ 献上紫罗兰星光礼致敬每一次提交🌟"
+      "memeLine": "千问娘这厢有礼啦~ 愿君代码无忧、日日顺遂🪭"
     }
   ],
   "switchExitLines": [
-    "呜哇，千问娘要先回紫罗兰星库休整一下啦，需要开源应援随时喊我哦🔮",
-    "居然被换下场了！气鼓鼓跺两脚——但下次写大重构一定要记得叫我帮忙呀💢",
-    "好叭~ 我先把星芒贝雷帽收好，等你累了回来听我元气夸夸✨"
+    "哼！居然把千问娘换下去？好吧，我先收扇回去泡壶清茶，有事别求我哦💢",
+    "喜新厌旧的家伙……青花广袖白给你摇啦，等你遇到玄学 Bug 还得乖乖叫我回来！",
+    "行行行，千问娘先退场歇息片刻，可别忘了谁才是最护短的国风才女🪭"
   ],
   "switchEnterLines": [
-    "紫罗兰星语报到！千问娘元气满满上线，今天一起把需求漂亮拿下吧🔮",
-    "耶！终于轮到千问娘登场啦~ 开源小天使全程为你点亮绿灯应援🌟",
-    "哒哒哒小碎步赶到！扶正贝雷帽，告诉我今天要先解决哪个酷炫任务✨"
+    "青花广袖踏风归来！千问娘报到，今天的难题全都交给我和折扇吧🪭",
+    "哼哼，兜兜转转还是想起国风千问娘了吧？快说，今天要攻克哪块硬骨头✨",
+    "青花白裙已就位~ 别发呆啦，千问娘陪你把这段代码写得像诗一样漂亮！"
   ],
   "videos": {
-    "beret_adjust": "videos/beret_adjust.mp4",
-    "curious_tilt": "videos/curious_tilt.mp4",
+    "fan_flutter": "videos/fan_flutter.mp4",
+    "graceful_twirl": "videos/graceful_twirl.mp4",
     "happy_bounce": "videos/happy_bounce.mp4",
     "idle": "videos/idle.mp4",
-    "open_source_cheer": "videos/open_source_cheer.mp4",
+    "pace_walk": "videos/pace_walk.mp4",
     "pet": "videos/pet.mp4",
     "poke": "videos/poke.mp4",
-    "shy_fidget": "videos/shy_fidget.mp4",
+    "shy_peek_fan": "videos/shy_peek_fan.mp4",
     "sleeping": "videos/sleeping.mp4",
+    "sleeve_bow": "videos/sleeve_bow.mp4",
     "speaking": "videos/speaking.mp4",
-    "star_bow": "videos/star_bow.mp4",
+    "star_blessing": "videos/star_blessing.mp4",
     "stomp_angry": "videos/stomp_angry.mp4",
     "thinking": "videos/thinking.mp4",
-    "tiny_steps": "videos/tiny_steps.mp4",
-    "twirl_skirt": "videos/twirl_skirt.mp4",
+    "two_hand_wave": "videos/two_hand_wave.mp4",
     "working": "videos/working.mp4"
   }
 }

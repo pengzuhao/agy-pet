@@ -405,7 +405,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_switch_pack",
 			"title":       "Switch Pet Character",
-			"description": "Switch the active AGY-Pet character pack (e.g., dafeiyu, gemini-chan, doubao-hanpi, claude-ojou, doujie-heisi, gpt-dragon, gemini-guofeng, qwen-chan, grok-chan).",
+			"description": "Switch the active AGY-Pet character pack (e.g., dafeiyu, gemini-chan, doubao-hanpi, claude-ojou, doujie-heisi, gpt-dragon, gemini-violet, qwen-chan, grok-chan).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

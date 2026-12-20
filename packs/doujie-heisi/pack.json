@@ -54,7 +54,8 @@
       "pace_walk"
     ],
     "working": [
-      "working"
+      "working",
+      "arms_crossed"
     ],
     "thinking": [
       "thinking",
@@ -92,6 +93,18 @@
     "poke": [
       "poke",
       "scarf_adjust"
+    ],
+    "busy": [
+      "working",
+      "pace_walk",
+      "arms_crossed"
+    ],
+    "subtask_done": [
+      "hair_flip"
+    ],
+    "all_done": [
+      "blow_kiss",
+      "runway_turn"
     ]
   },
   "idleThoughts": [

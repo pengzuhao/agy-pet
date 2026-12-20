@@ -233,7 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case "gpt-dragon": return 3
                     case "doubao-hanpi": return 4
                     case "gemini-chan": return 5
-                    case "gemini-guofeng": return 6
+                    case "gemini-violet": return 6
                     case "qwen-chan": return 7
                     case "grok-chan": return 8
                     default: return 9
@@ -1081,9 +1081,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return ["butt_wiggle", "stomp_angry", "jealous"]
         case "dafeiyu":
             return ["server_busy_slump", "stomp_angry", "jealous"]
-        case "gemini-guofeng":
-            return ["stomp_angry", "shy_peek_fan", "jealous"]
         case "qwen-chan":
+            return ["stomp_angry", "shy_peek_fan", "jealous"]
+        case "gemini-violet":
             return ["stomp_angry", "shy_fidget", "jealous"]
         case "grok-chan":
             return ["sarcastic_roast", "stomp_angry", "jealous"]
@@ -1106,9 +1106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return ["curtsy_bow", "ban_threat", "happy"]
         case "gpt-dragon":
             return ["wing_hover", "arms_crossed_deny", "happy"]
-        case "gemini-guofeng":
-            return ["graceful_twirl", "fan_flutter", "two_hand_wave", "happy"]
         case "qwen-chan":
+            return ["graceful_twirl", "fan_flutter", "two_hand_wave", "happy"]
+        case "gemini-violet":
             return ["open_source_cheer", "twirl_skirt", "happy_bounce", "happy"]
         case "grok-chan":
             return ["wing_flutter_smirk", "blow_kiss_wink", "runway_turn", "happy"]

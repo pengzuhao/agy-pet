@@ -884,6 +884,8 @@
   let systemMetrics = null;
   let activeTasksList = [];
   let completedTasksList = [];
+  let tasksStateHydrated = false;
+  let seenCompletedTaskIds = new Set();
   let taskDoneFadeTimer = null;
   let peripheralsState = { headphones: false, externalDisplay: false };
   let standaloneShowcaseTimer = null;
@@ -4354,10 +4356,17 @@
     previewTimer: null,
     idleVarietyTimer: null,
     carouselTimer: null,
+    workRetryTimer: null,
     oneShotFallbackTimer: null,
     idleMotionPackId: '',
     idleMotionConfig: { mode: 'default', pin: '', clips: [] },
     carouselIndex: 0,
+    _shuffleBags: new Map(),
+    _defaultIdleNeedsBreath: true,
+    _workPhase: '',
+    _workPhaseIdx: 0,
+    _taskEventActive: false,
+    _taskEventCycleIdx: {},
     flipX: false,
     ready: false,
     locs: null,
@@ -4588,38 +4597,166 @@
       return { mode: 'default', pin: '', clips: [] };
     },
 
+    // Fisher-Yates no-repeat shuffle bag: every clip in pool plays exactly once per round,
+    // and cross-round boundary never repeats the immediately previous clip (when pool.length >= 2).
+    _fisherYatesShuffle(items, avoidFirst = '') {
+      const arr = items.slice();
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+      }
+      if (arr.length >= 2 && avoidFirst && arr[0] === avoidFirst) {
+        const swapIdx = 1 + Math.floor(Math.random() * (arr.length - 1));
+        const tmp = arr[0];
+        arr[0] = arr[swapIdx];
+        arr[swapIdx] = tmp;
+      }
+      return arr;
+    },
+
+    _drawFromShuffleBag(bagKey, rawPool, preferredFirst = '') {
+      const unique = [];
+      const seen = new Set();
+      for (const c of (rawPool || [])) {
+        if (c && this.videosMap[c] && !seen.has(c)) {
+          seen.add(c);
+          unique.push(c);
+        }
+      }
+      if (!unique.length) return '';
+      if (unique.length === 1) return unique[0];
+
+      const fullKey = `${this.packId}:${bagKey}`;
+      const sig = unique.slice().sort().join('|');
+      let bag = this._shuffleBags.get(fullKey);
+      if (!bag || bag.sig !== sig) {
+        const prevLast = bag ? bag.lastPlayed : '';
+        bag = {
+          sig,
+          queue: this._fisherYatesShuffle(unique, prevLast),
+          lastPlayed: prevLast
+        };
+        this._shuffleBags.set(fullKey, bag);
+      }
+
+      if (preferredFirst && seen.has(preferredFirst)) {
+        const pos = bag.queue.indexOf(preferredFirst);
+        if (pos >= 0) {
+          bag.queue.splice(pos, 1);
+        } else {
+          // Refill a fresh round excluding preferredFirst so it won't repeat in this round
+          bag.queue = this._fisherYatesShuffle(unique.filter((c) => c !== preferredFirst), preferredFirst);
+        }
+        bag.lastPlayed = preferredFirst;
+        return preferredFirst;
+      }
+
+      if (!bag.queue.length) {
+        bag.queue = this._fisherYatesShuffle(unique, bag.lastPlayed);
+      }
+      const picked = bag.queue.shift();
+      bag.lastPlayed = picked;
+      return picked;
+    },
+
+    _getDefaultDailyPool() {
+      const rawPool = (this.manifest && Array.isArray(this.manifest.dailyIdlePool)) ? this.manifest.dailyIdlePool : [];
+      const validDaily = rawPool.filter((c) => c && c !== 'idle' && !!this.videosMap[c]);
+      if (validDaily.length > 0) return validDaily;
+      const catalog = (this.manifest && Array.isArray(this.manifest.motionCatalog)) ? this.manifest.motionCatalog : [];
+      const fromCat = catalog.map((m) => m && m.id).filter((c) => c && c !== 'idle' && !!this.videosMap[c]);
+      return fromCat;
+    },
+
+    _getPhaseClips(phase) {
+      const anims = (this.manifest && this.manifest.animations && typeof this.manifest.animations === 'object')
+        ? this.manifest.animations
+        : {};
+      const pickValid = (arr) => {
+        if (!Array.isArray(arr)) return [];
+        const out = [];
+        const seen = new Set();
+        for (const c of arr) {
+          if (c && this.videosMap[c] && !seen.has(c)) {
+            seen.add(c);
+            out.push(c);
+          }
+        }
+        return out;
+      };
+      let list = pickValid(anims[phase]);
+      if (list.length > 0) return list;
+      if (phase === 'busy') {
+        list = pickValid(anims.working);
+      } else if (phase === 'subtask_done') {
+        list = pickValid(anims.approval);
+        if (!list.length) list = pickValid(anims.happy);
+      } else if (phase === 'all_done') {
+        list = pickValid(anims.happy);
+      }
+      if (list.length > 0) return list;
+      const fallback = this._resolveBestClip([], phase === 'busy' ? 'working' : (phase === 'subtask_done' || phase === 'all_done' ? 'happy' : phase), { preferNonIdle: true });
+      return fallback ? [fallback] : [];
+    },
+
+    _resolveWorkPhase(stateName) {
+      if (stateName === 'working') {
+        return activeTasksList.length >= 2 ? 'busy' : 'working';
+      }
+      if (stateName === 'thinking' || stateName === 'approval' || stateName === 'error') {
+        return stateName;
+      }
+      return '';
+    },
+
     _resolveStateClip(stateName) {
       if (stateName === 'idle') {
         const pref = this._effectiveIdleMotion();
         if (pref.mode === 'pinned') return pref.pin;
         if (pref.mode === 'carousel' && pref.clips.length > 0) {
-          return pref.clips[this.carouselIndex % pref.clips.length];
+          return pref.clips[0];
         }
+      }
+      const workPhase = this._resolveWorkPhase(stateName);
+      if (workPhase) {
+        const list = this._getPhaseClips(workPhase);
+        if (list.length > 0) return list[0];
       }
       return this._resolveBestClip([], stateName, { preferNonIdle: false });
     },
 
-    _playIdleFromConfig(immediate = false) {
-      if (!this.ready || activeEngine !== 'video') return;
+    _clearSchedulers() {
       clearTimeout(this.idleVarietyTimer);
       clearTimeout(this.carouselTimer);
+      clearTimeout(this.workRetryTimer);
       this.idleVarietyTimer = null;
       this.carouselTimer = null;
-      if (isSwitchingPack || isShowcase || currentState !== 'idle' || currentBehavior !== 'none') return;
+      this.workRetryTimer = null;
+    },
+
+    _playIdleFromConfig(immediate = false, preferredFirst = '') {
+      if (!this.ready || activeEngine !== 'video') return;
+      this._clearSchedulers();
+      this._workPhase = '';
+      if (isSwitchingPack || isShowcase || this._taskEventActive || currentState !== 'idle' || currentBehavior !== 'none') return;
 
       const pref = this._effectiveIdleMotion();
+      const expectedPack = this.packId;
+
       if (pref.mode === 'pinned') {
         this.playClip(pref.pin, { loop: true, immediate });
         return;
       }
+
       if (pref.mode === 'carousel') {
         if (pref.clips.length === 1) {
           this.playClip(pref.clips[0], { loop: true, immediate });
           return;
         }
-        const idx = this.carouselIndex % pref.clips.length;
-        const clip = pref.clips[idx];
-        const expectedPack = this.packId;
+        const clip = this._drawFromShuffleBag('carousel', pref.clips, preferredFirst);
+        if (!clip) return;
         this.playClip(clip, {
           loop: false,
           immediate,
@@ -4629,26 +4766,181 @@
             if (!this.ready || activeEngine !== 'video' || this.packId !== expectedPack) return;
             const latest = this._effectiveIdleMotion();
             if (latest.mode !== 'carousel') return;
-            if (isSwitchingPack || isShowcase || currentState !== 'idle' || currentBehavior !== 'none' || isDragging || speechActive || this.previewTimer) {
+            if (isSwitchingPack || isShowcase || this._taskEventActive || currentState !== 'idle' || currentBehavior !== 'none' || isDragging || speechActive || this.previewTimer) {
               clearTimeout(this.carouselTimer);
               this.carouselTimer = setTimeout(() => this._playIdleFromConfig(false), 900);
               return;
             }
-            if (latest.clips.length <= 1) {
-              this._playIdleFromConfig(false);
-              return;
-            }
-            this.carouselIndex = (idx + 1) % latest.clips.length;
             this._playIdleFromConfig(false);
           }
         });
         return;
       }
+
+      // Smart Default Idle: 1 calm 'idle' breath cycle <-> 1 unique clip from Fisher-Yates daily shuffle-bag
+      const dailyPool = this._getDefaultDailyPool();
       const idleClip = this._resolveBestClip([], 'idle', { preferNonIdle: false });
-      if (idleClip) {
-        this.playClip(idleClip, { loop: true, immediate });
+      if (!dailyPool.length) {
+        if (idleClip) this.playClip(idleClip, { loop: true, immediate });
+        return;
       }
-      this._scheduleIdleVariety();
+
+      const scheduleNextDefaultStep = () => {
+        if (!this.ready || activeEngine !== 'video' || this.packId !== expectedPack) return;
+        if (this._effectiveIdleMotion().mode !== 'default') return;
+        if (isSwitchingPack || isShowcase || this._taskEventActive || currentState !== 'idle' || currentBehavior !== 'none' || isDragging || speechActive || this.previewTimer) {
+          clearTimeout(this.carouselTimer);
+          this.carouselTimer = setTimeout(() => this._playIdleFromConfig(false), 900);
+          return;
+        }
+        this._playIdleFromConfig(false);
+      };
+
+      if (this._defaultIdleNeedsBreath && idleClip && !preferredFirst) {
+        this._defaultIdleNeedsBreath = false;
+        this.playClip(idleClip, {
+          loop: false,
+          immediate,
+          returnToIdle: false,
+          forceReplay: true,
+          onFinished: scheduleNextDefaultStep
+        });
+      } else {
+        this._defaultIdleNeedsBreath = true;
+        const nextDaily = this._drawFromShuffleBag('default_daily', dailyPool, preferredFirst);
+        if (!nextDaily) {
+          if (idleClip) this.playClip(idleClip, { loop: true, immediate });
+          return;
+        }
+        this.playClip(nextDaily, {
+          loop: false,
+          immediate,
+          returnToIdle: false,
+          forceReplay: true,
+          onFinished: scheduleNextDefaultStep
+        });
+      }
+    },
+
+    _playWorkPhaseLoop(phase, immediate = false) {
+      if (!this.ready || activeEngine !== 'video') return;
+      this._clearSchedulers();
+      if (isSwitchingPack || isShowcase || this._taskEventActive || currentBehavior === 'patrol') return;
+
+      const list = this._getPhaseClips(phase);
+      if (!list.length) return;
+
+      if (this._workPhase !== phase) {
+        this._workPhase = phase;
+        this._workPhaseIdx = 0;
+      }
+      if (list.length === 1) {
+        this.playClip(list[0], { loop: true, immediate });
+        return;
+      }
+
+      const expectedPack = this.packId;
+      const idx = this._workPhaseIdx % list.length;
+      const clip = list[idx];
+      this.playClip(clip, {
+        loop: false,
+        immediate,
+        returnToIdle: false,
+        forceReplay: true,
+        onFinished: () => {
+          if (!this.ready || activeEngine !== 'video' || this.packId !== expectedPack) return;
+          if (isSwitchingPack || isShowcase || this._taskEventActive || currentBehavior === 'patrol') return;
+          const activePhase = this._resolveWorkPhase(currentState || 'idle');
+          if (!activePhase) {
+            this._resumeCurrentState(false);
+            return;
+          }
+          if (isDragging || this.previewTimer) {
+            clearTimeout(this.workRetryTimer);
+            this.workRetryTimer = setTimeout(() => this._playWorkPhaseLoop(activePhase, false), 800);
+            return;
+          }
+          if (activePhase !== phase) {
+            this._workPhase = activePhase;
+            this._workPhaseIdx = 0;
+            this._playWorkPhaseLoop(activePhase, false);
+            return;
+          }
+          this._workPhaseIdx = (idx + 1) % list.length;
+          this._playWorkPhaseLoop(phase, false);
+        }
+      });
+    },
+
+    _resumeCurrentState(immediate = false) {
+      if (!this.ready || activeEngine !== 'video' || isSwitchingPack || isShowcase || this._taskEventActive) return;
+      if (currentBehavior === 'patrol') {
+        this.flipX = currentFacing < 0;
+        const walkClip = this._resolveStateClip('walk');
+        if (walkClip) this.playClip(walkClip, { loop: true, immediate });
+        return;
+      }
+      this.flipX = false;
+      const st = currentState || 'idle';
+      if (st === 'idle') {
+        this._defaultIdleNeedsBreath = true;
+        this._playIdleFromConfig(immediate);
+        return;
+      }
+      const workPhase = this._resolveWorkPhase(st);
+      if (workPhase) {
+        this._playWorkPhaseLoop(workPhase, immediate);
+        return;
+      }
+      this._clearSchedulers();
+      this._workPhase = '';
+      const clip = this._resolveStateClip(st);
+      if (clip) this.playClip(clip, { loop: true, immediate });
+    },
+
+    playTaskEvent(eventKind) {
+      if (!this.ready || activeEngine !== 'video') return;
+      if (isSwitchingPack || isShowcase || isDragging || currentBehavior === 'patrol') return;
+      if (eventKind !== 'subtask_done' && eventKind !== 'all_done') return;
+
+      const list = this._getPhaseClips(eventKind);
+      if (!list.length) return;
+      const cycleKey = `${this.packId}:${eventKind}`;
+      const idx = (this._taskEventCycleIdx[cycleKey] || 0) % list.length;
+      this._taskEventCycleIdx[cycleKey] = (idx + 1) % list.length;
+      const clip = list[idx];
+
+      this._clearSchedulers();
+      clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+      this._taskEventActive = true;
+      const expectedPack = this.packId;
+
+      if (eventKind === 'all_done') {
+        spawnBurst('happy');
+      } else {
+        spawnBurst('sparkle');
+      }
+
+      this.playClip(clip, {
+        loop: false,
+        returnToIdle: false,
+        forceReplay: true,
+        onFinished: () => {
+          this._taskEventActive = false;
+          if (!this.ready || activeEngine !== 'video' || this.packId !== expectedPack) return;
+          this._resumeCurrentState(false);
+        }
+      });
+    },
+
+    onWorkLoadChanged() {
+      if (!this.ready || activeEngine !== 'video' || isSwitchingPack || isShowcase || this._taskEventActive) return;
+      if ((currentState || 'idle') !== 'working' || currentBehavior !== 'none') return;
+      const nextPhase = this._resolveWorkPhase('working');
+      if (nextPhase && nextPhase !== this._workPhase) {
+        this._playWorkPhaseLoop(nextPhase, false);
+      }
     },
 
     setIdleMotionConfig(payload) {
@@ -4665,16 +4957,14 @@
       this.idleMotionPackId = nextPackId;
       this.idleMotionConfig = nextCfg;
 
+      let newlyAddedClip = '';
       if (nextMode === 'carousel' && nextClips.length > 0) {
-        // If user just added a new clip to carousel, jump to it immediately for instant preview
-        const addedIdx = nextClips.findIndex((c) => !prevClips.includes(c));
-        if (addedIdx >= 0) {
-          this.carouselIndex = addedIdx;
-        } else if (this.carouselIndex >= nextClips.length) {
-          this.carouselIndex = 0;
-        }
-      } else {
-        this.carouselIndex = 0;
+        const added = nextClips.find((c) => !prevClips.includes(c));
+        if (added) newlyAddedClip = added;
+      }
+      // Reset carousel bag when selection changed so the new set starts cleanly without stale leftovers
+      if (prevSig !== nextSig && this.packId) {
+        this._shuffleBags.delete(`${this.packId}:carousel`);
       }
 
       if (payload.announce && this.ready && (!nextPackId || nextPackId === this.packId)) {
@@ -4684,24 +4974,24 @@
         if (pref.mode === 'pinned') {
           flashEngineChip(`📌 常驻：${labelFor(pref.pin)}`);
         } else if (pref.mode === 'carousel') {
-          flashEngineChip(`🔁 轮播中（${pref.clips.length}/${catalog.length || pref.clips.length}）`);
+          flashEngineChip(`🔁 随机轮播（${pref.clips.length}/${catalog.length || pref.clips.length}）`);
         } else {
-          flashEngineChip('✨ 已恢复智能默认轮播');
+          flashEngineChip('✨ 已恢复智能随机轮播');
         }
       }
 
       if ((prevSig !== nextSig || payload.announce) && this.ready && activeEngine === 'video' && (!nextPackId || nextPackId === this.packId)) {
-        if (!isSwitchingPack && !isShowcase) {
+        if (!isSwitchingPack && !isShowcase && !this._taskEventActive) {
           if (currentState === 'idle' && currentBehavior === 'none') {
             clearTimeout(this.previewTimer);
             this.previewTimer = null;
-            this._playIdleFromConfig(false);
+            this._defaultIdleNeedsBreath = false;
+            this._playIdleFromConfig(false, newlyAddedClip);
           } else if (payload.announce) {
-            // Even when pet is currently working/thinking/sleeping, give immediate visual preview of the chosen motion!
             const pref = this._effectiveIdleMotion();
             const previewClip = pref.mode === 'pinned'
               ? pref.pin
-              : (pref.mode === 'carousel' && pref.clips.length > 0 ? pref.clips[this.carouselIndex % pref.clips.length] : 'idle');
+              : (newlyAddedClip || (pref.mode === 'carousel' && pref.clips.length > 0 ? pref.clips[0] : 'idle'));
             if (previewClip && this.videosMap[previewClip]) {
               clearTimeout(this.previewTimer);
               this.previewTimer = null;
@@ -4727,6 +5017,10 @@
       this.pendingTargetSlot = -1;
       this.fadeWaitElapsed = 0;
       this.flipX = false;
+      this._defaultIdleNeedsBreath = true;
+      this._workPhase = '';
+      this._workPhaseIdx = 0;
+      this._taskEventActive = false;
       this.ready = true;
 
       let initClip = '';
@@ -4751,14 +5045,9 @@
             forceReplay: true,
             onFinished: options?.onInitialClipFinished || null
           });
-        } else if ((currentState || 'idle') === 'idle') {
-          this._playIdleFromConfig(true);
         } else {
-          await this.playClip(initClip, { loop: true, immediate: true, forceReplay: true });
+          this._resumeCurrentState(true);
         }
-      }
-      if (this._effectiveIdleMotion().mode === 'default') {
-        this._scheduleIdleVariety();
       }
       syncShadowVisibility();
       return { initClip, isEnterClip };
@@ -4773,13 +5062,13 @@
       this.pendingTargetSlot = -1;
       this.fadeWaitElapsed = 0;
       this.currentClip = '';
+      this._workPhase = '';
+      this._workPhaseIdx = 0;
+      this._taskEventActive = false;
       clearTimeout(this.previewTimer);
-      clearTimeout(this.idleVarietyTimer);
-      clearTimeout(this.carouselTimer);
       clearTimeout(this.oneShotFallbackTimer);
+      this._clearSchedulers();
       this.previewTimer = null;
-      this.idleVarietyTimer = null;
-      this.carouselTimer = null;
       this.oneShotFallbackTimer = null;
       for (const v of [this.vidA, this.vidB]) {
         this._releaseVideo(v);
@@ -4792,25 +5081,7 @@
     },
 
     _scheduleIdleVariety() {
-      clearTimeout(this.idleVarietyTimer);
-      if (!this.ready) return;
-      if (this._effectiveIdleMotion().mode !== 'default') return;
-      const delayMs = 13000 + Math.random() * 9000;
-      this.idleVarietyTimer = setTimeout(() => {
-        if (!this.ready || activeEngine !== 'video') return;
-        if (this._effectiveIdleMotion().mode !== 'default') return;
-        if (isSwitchingPack || currentState !== 'idle' || currentBehavior !== 'none' || isDragging || speechActive || this.previewTimer) {
-          this._scheduleIdleVariety();
-          return;
-        }
-        const rawPool = (this.manifest && Array.isArray(this.manifest.dailyIdlePool)) ? this.manifest.dailyIdlePool : [];
-        const pool = rawPool.filter((c) => c !== 'idle' && !!this.videosMap[c]);
-        if (pool.length > 0) {
-          const pick = pool[Math.floor(Math.random() * pool.length)];
-          this.playClip(pick, { loop: false, returnToIdle: true });
-        }
-        this._scheduleIdleVariety();
-      }, delayMs);
+      // Retired: smart default idle now uses deterministic onFinished chaining with Fisher-Yates shuffle-bag.
     },
 
     playClip(clipName, { loop = true, immediate = false, returnToIdle = false, forceReplay = false, onFinished = null } = {}) {
@@ -4874,14 +5145,7 @@
           this.oneShotFallbackTimer = null;
           if (!this.ready || token !== this.pendingToken) return;
           if (returnToIdle && !loop) {
-            if ((currentState || 'idle') === 'idle' && currentBehavior === 'none') {
-              this._playIdleFromConfig(false);
-            } else {
-              const idleClip = this._resolveStateClip(currentState || 'idle');
-              if (idleClip && idleClip !== clipName) {
-                this.playClip(idleClip, { loop: true });
-              }
-            }
+            this._resumeCurrentState(false);
           }
           if (typeof onFinished === 'function') onFinished();
         };
@@ -4996,16 +5260,14 @@
 
     onStateChanged(next) {
       if (!this.ready || isSwitchingPack || isShowcase) return;
-      clearTimeout(this.previewTimer);
-      this.previewTimer = null;
-      if (next === 'idle' && currentBehavior === 'none') {
-        this._playIdleFromConfig(false);
+      // Preserve an active one-shot subtask_done / all_done finale if daemon sends follow-up happy/idle
+      if (this._taskEventActive && (next === 'happy' || next === 'idle' || next === 'working')) {
         return;
       }
-      clearTimeout(this.carouselTimer);
-      this.carouselTimer = null;
-      const clip = this._resolveStateClip(next);
-      if (clip) this.playClip(clip, { loop: true });
+      this._taskEventActive = false;
+      clearTimeout(this.previewTimer);
+      this.previewTimer = null;
+      this._resumeCurrentState(false);
     },
 
     onBehaviorChanged(prev, next) {
@@ -5013,18 +5275,16 @@
       syncShadowVisibility();
       if (isSwitchingPack) return;
       if (next === 'patrol') {
-        clearTimeout(this.carouselTimer);
-        this.carouselTimer = null;
+        this._taskEventActive = false;
+        this._clearSchedulers();
+        this._workPhase = '';
         this.flipX = currentFacing < 0;
         const walkClip = this._resolveStateClip('walk');
         if (walkClip) this.playClip(walkClip, { loop: true });
       } else {
         this.flipX = false;
-        if ((currentState || 'idle') === 'idle' && !isShowcase) {
-          this._playIdleFromConfig(false);
-        } else {
-          const clip = this._resolveStateClip(currentState || 'idle');
-          if (clip) this.playClip(clip, { loop: true });
+        if (!isShowcase) {
+          this._resumeCurrentState(false);
         }
       }
     },
@@ -5151,7 +5411,7 @@
   // =========================================================================
   async function fetchPackManifest(requestedPackId, baseUrl) {
     const cleanBase = (baseUrl || currentBaseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
-    const fallbacks = [requestedPackId || 'dafeiyu', 'dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-guofeng', 'qwen-chan', 'grok-chan'];
+    const fallbacks = [requestedPackId || 'dafeiyu', 'dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-violet', 'qwen-chan', 'grok-chan'];
     const tried = new Set();
     let resp = null;
     let targetPackId = fallbacks[0];
@@ -5521,9 +5781,9 @@
     switch (pid) {
       case 'dafeiyu':
         return ['rgba(186, 230, 253, 0.85)', 'rgba(224, 242, 254, 0.80)', 'rgba(125, 211, 252, 0.72)'];
-      case 'gemini-guofeng':
-        return ['rgba(147, 197, 253, 0.82)', 'rgba(253, 230, 138, 0.78)', 'rgba(224, 242, 254, 0.76)'];
       case 'qwen-chan':
+        return ['rgba(147, 197, 253, 0.82)', 'rgba(253, 230, 138, 0.78)', 'rgba(224, 242, 254, 0.76)'];
+      case 'gemini-violet':
       case 'gemini-chan':
         return ['rgba(216, 180, 254, 0.85)', 'rgba(249, 168, 212, 0.75)', 'rgba(253, 230, 138, 0.72)'];
       case 'grok-chan':
@@ -6281,9 +6541,39 @@
     },
     setTasksState(payload) {
       if (!payload || typeof payload !== 'object') return;
-      activeTasksList = Array.isArray(payload.active) ? payload.active : [];
-      completedTasksList = Array.isArray(payload.completed) ? payload.completed : [];
+      const prevActiveCount = activeTasksList.length;
+      const nextActive = Array.isArray(payload.active) ? payload.active : [];
+      const nextCompleted = Array.isArray(payload.completed) ? payload.completed : [];
+
+      const newlyCompleted = [];
+      for (const item of nextCompleted) {
+        const key = (item && item.conversationId)
+          ? `${item.conversationId}:${item.completedAt || ''}`
+          : JSON.stringify(item || {});
+        if (!seenCompletedTaskIds.has(key)) {
+          seenCompletedTaskIds.add(key);
+          if (tasksStateHydrated) {
+            newlyCompleted.push(item);
+          }
+        }
+      }
+      if (nextCompleted.length === 0) {
+        seenCompletedTaskIds.clear();
+      }
+      tasksStateHydrated = true;
+
+      activeTasksList = nextActive;
+      completedTasksList = nextCompleted;
       updateTaskBadge();
+
+      if (activeEngine === 'video' && videoEngine && videoEngine.ready) {
+        const hasNewSuccess = newlyCompleted.some((t) => (t && t.status) !== 'error');
+        if (hasNewSuccess) {
+          videoEngine.playTaskEvent(activeTasksList.length > 0 ? 'subtask_done' : 'all_done');
+        } else if ((prevActiveCount >= 2) !== (activeTasksList.length >= 2)) {
+          videoEngine.onWorkLoadChanged();
+        }
+      }
     },
     playMotionClip(payload) {
       const clipName = (payload && payload.clip) ? String(payload.clip) : '';

@@ -1,0 +1,286 @@
+{
+  "id": "gemini-violet",
+  "name": "Gemini 娘 · 紫罗兰星语",
+  "selfName": "Gemini 娘",
+  "characterBio": "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍的星语全身 Gemini 娘。灵动护短、百万上下文星光充能，嘴硬心软却总在关键时刻替你把全局理得清清楚楚。",
+  "engine": "video",
+  "archetype": "moe",
+  "recommendedPersonaId": "tsundere_cat",
+  "recommendedVoiceId": "neko_sweet",
+  "version": "5.0.0",
+  "preview": "preview.png",
+  "tagline": "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，星光满格全身 Gemini 娘",
+  "emoji": "🔮",
+  "category": "紫罗兰星语萌宠",
+  "tags": [
+    "紫罗兰星语",
+    "Gemini 娘",
+    "全身星裙",
+    "贝雷帽白丝"
+  ],
+  "accent": [
+    "#7C3AED",
+    "#C4B5FD"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.12,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": 12
+  },
+  "framing": {
+    "scale": 1.0,
+    "offsetY": 0.0
+  },
+  "animations": {
+    "idle": [
+      "idle",
+      "beret_adjust",
+      "curious_tilt"
+    ],
+    "walk": [
+      "tiny_steps"
+    ],
+    "patrol": [
+      "tiny_steps"
+    ],
+    "working": [
+      "working",
+      "beret_adjust"
+    ],
+    "thinking": [
+      "thinking",
+      "curious_tilt"
+    ],
+    "speaking": [
+      "speaking"
+    ],
+    "happy": [
+      "happy_bounce",
+      "open_source_cheer",
+      "twirl_skirt"
+    ],
+    "approval": [
+      "open_source_cheer",
+      "star_bow"
+    ],
+    "jealous": [
+      "stomp_angry",
+      "shy_fidget"
+    ],
+    "error": [
+      "shy_fidget",
+      "stomp_angry"
+    ],
+    "sleeping": [
+      "sleeping"
+    ],
+    "peek": [
+      "curious_tilt",
+      "shy_fidget"
+    ],
+    "pet": [
+      "pet",
+      "shy_fidget"
+    ],
+    "poke": [
+      "poke",
+      "stomp_angry"
+    ],
+    "busy": [
+      "working",
+      "tiny_steps",
+      "open_source_cheer"
+    ],
+    "subtask_done": [
+      "open_source_cheer",
+      "happy_bounce"
+    ],
+    "all_done": [
+      "twirl_skirt",
+      "star_bow"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "🔮",
+      "text": "百万上下文星光充能 100%！今天也要一起冲出全绿测试鸭✨",
+      "prop": "stars"
+    },
+    {
+      "icon": "🌟",
+      "text": "刚刚扶正了星芒贝雷帽，Gemini 娘的灵感信号瞬间满格啦！",
+      "prop": "stars"
+    },
+    {
+      "icon": "🧋",
+      "text": "写完这个 PR 奖励自己一杯紫薯芋泥波波奶茶好不好~",
+      "prop": "boba"
+    },
+    {
+      "icon": "📖",
+      "text": "整仓代码直接丢给 Gemini 娘，百万窗口一眼帮你揪出隐藏 Bug🔮",
+      "prop": "book"
+    },
+    {
+      "icon": "🎵",
+      "text": "穿上紫色双带玛丽珍转个圈，所有报错统统退散啦♪",
+      "prop": "music"
+    }
+  ],
+  "dailyIdlePool": [
+    "open_source_cheer",
+    "twirl_skirt",
+    "curious_tilt",
+    "beret_adjust",
+    "star_bow",
+    "happy_bounce",
+    "shy_fidget",
+    "tiny_steps"
+  ],
+  "motionCatalog": [
+    {
+      "id": "idle",
+      "name": "紫罗兰星语元气待机",
+      "emoji": "🔮",
+      "category": "core",
+      "memeLine": "紫罗兰 Gemini 娘就位啦~ 今天也要把星穹灵感拉满哦🔮"
+    },
+    {
+      "id": "open_source_cheer",
+      "name": "百万星光双拳应援",
+      "emoji": "🌟",
+      "category": "signature",
+      "memeLine": "百万上下文星光护体！Gemini 娘为你全场应援，今天一定一遍过🌟"
+    },
+    {
+      "id": "curious_tilt",
+      "name": "好奇歪头星眸眨眼",
+      "emoji": "🔍",
+      "category": "signature",
+      "memeLine": "诶？这行参数好神奇呀，让 Gemini 娘歪头凑近仔细瞧瞧🔍"
+    },
+    {
+      "id": "twirl_skirt",
+      "name": "提裙紫罗兰星纱旋舞",
+      "emoji": "💃",
+      "category": "signature",
+      "memeLine": "提裙转一圈~ 紫罗兰星坠纱裙绽放，把坏心情统统转走啦✨"
+    },
+    {
+      "id": "tiny_steps",
+      "name": "玛丽珍元气小碎步",
+      "emoji": "🐾",
+      "category": "signature",
+      "memeLine": "哒哒哒~ 穿好紫色玛丽珍小碎步狂奔来帮你跑单测啦🐾"
+    },
+    {
+      "id": "stomp_angry",
+      "name": "鼓腮叉腰星语跺脚",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "唔！居然偷偷看别的模型不叫 Gemini 娘？气鼓鼓叉腰跺两脚哼💢"
+    },
+    {
+      "id": "happy_bounce",
+      "name": "星穹全绿弹性蹦跳",
+      "emoji": "🎉",
+      "category": "signature",
+      "memeLine": "耶！PR 秒合构建全绿，Gemini 娘开心到原地蹦起飞啦🎉"
+    },
+    {
+      "id": "shy_fidget",
+      "name": "捏裙角转脚尖害羞",
+      "emoji": "😳",
+      "category": "signature",
+      "memeLine": "呜哇被夸得不好意思啦……才、才不是特意为了你才这么努力的嘛😳"
+    },
+    {
+      "id": "thinking",
+      "name": "星眸微扬点腮思考",
+      "emoji": "💭",
+      "category": "core",
+      "memeLine": "唔……这段跨文件上下文有点意思，Gemini 娘正在星图推演中💭"
+    },
+    {
+      "id": "working",
+      "name": "元气盯屏速写代码",
+      "emoji": "⚡",
+      "category": "core",
+      "memeLine": "Gemini 娘全速运转中！一边帮你盯代码一边狂敲测试用例⚡"
+    },
+    {
+      "id": "speaking",
+      "name": "元气比划热心解答",
+      "emoji": "💬",
+      "category": "core",
+      "memeLine": "没问题包在 Gemini 娘身上！第一步这样做，第二步就能直接起飞啦💬"
+    },
+    {
+      "id": "sleeping",
+      "name": "抱臂轻晃闭目小憩",
+      "emoji": "🌙",
+      "category": "core",
+      "memeLine": "呼呼……星光充能小睡一会儿，醒来继续陪你敲代码哦🌙"
+    },
+    {
+      "id": "pet",
+      "name": "眯眼贴贴星帽微颤",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "嘿嘿被摸头好幸福呀~ 小心别把星芒贝雷帽揉歪了哦💕"
+    },
+    {
+      "id": "poke",
+      "name": "被戳惊跳护住贝雷帽",
+      "emoji": "⚡",
+      "category": "emote",
+      "memeLine": "哇呀！别突然戳 Gemini 娘啦，星芒贝雷帽差点飞出去咯⚡"
+    },
+    {
+      "id": "beret_adjust",
+      "name": "轻扶星芒贝雷帽整理",
+      "emoji": "🎩",
+      "category": "signature",
+      "memeLine": "整理一下紫罗兰星芒贝雷帽~ 保持最佳星语造型才能写好代码🎩"
+    },
+    {
+      "id": "star_bow",
+      "name": "提裙星光优雅致意",
+      "emoji": "🙇‍♀️",
+      "category": "daily",
+      "memeLine": "星光永随你左右~ 紫罗兰 Gemini 娘献上优雅致意礼🌟"
+    }
+  ],
+  "switchExitLines": [
+    "哼！居然把紫罗兰 Gemini 娘换下去？等你遇到超长上下文还得乖乖叫我回来🔮",
+    "喜新厌旧！气鼓鼓跺两脚——下次写大重构可别忘了本星语少女呀💢",
+    "好叭~ 我先把星芒贝雷帽收好，等你累了回来听我元气夸夸✨"
+  ],
+  "switchEnterLines": [
+    "紫罗兰星语报到！全身 Gemini 娘满电上线，今天一起把需求漂亮拿下吧🔮",
+    "耶！终于轮到紫罗兰 Gemini 娘登场啦~ 百万星光全程为你点亮绿灯🌟",
+    "哒哒哒小碎步赶到！扶正贝雷帽，告诉我今天要先解决哪个酷炫任务✨"
+  ],
+  "videos": {
+    "beret_adjust": "videos/beret_adjust.mp4",
+    "curious_tilt": "videos/curious_tilt.mp4",
+    "happy_bounce": "videos/happy_bounce.mp4",
+    "idle": "videos/idle.mp4",
+    "open_source_cheer": "videos/open_source_cheer.mp4",
+    "pet": "videos/pet.mp4",
+    "poke": "videos/poke.mp4",
+    "shy_fidget": "videos/shy_fidget.mp4",
+    "sleeping": "videos/sleeping.mp4",
+    "speaking": "videos/speaking.mp4",
+    "star_bow": "videos/star_bow.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4",
+    "thinking": "videos/thinking.mp4",
+    "tiny_steps": "videos/tiny_steps.mp4",
+    "twirl_skirt": "videos/twirl_skirt.mp4",
+    "working": "videos/working.mp4"
+  }
+}

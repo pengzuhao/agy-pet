@@ -95,6 +95,17 @@
     "poke": [
       "poke",
       "ban_threat"
+    ],
+    "busy": [
+      "working",
+      "pace_walk",
+      "read_page"
+    ],
+    "subtask_done": [
+      "curtsy_bow"
+    ],
+    "all_done": [
+      "waltz_spin"
     ]
   },
   "idleThoughts": [

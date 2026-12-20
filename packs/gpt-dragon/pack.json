@@ -55,7 +55,8 @@
       "wing_hover"
     ],
     "working": [
-      "working"
+      "working",
+      "queen_command"
     ],
     "thinking": [
       "thinking",
@@ -95,6 +96,17 @@
     "poke": [
       "poke",
       "arms_crossed_deny"
+    ],
+    "busy": [
+      "working",
+      "wing_hover",
+      "queen_command"
+    ],
+    "subtask_done": [
+      "noble_nod"
+    ],
+    "all_done": [
+      "royal_spin"
     ]
   },
   "idleThoughts": [

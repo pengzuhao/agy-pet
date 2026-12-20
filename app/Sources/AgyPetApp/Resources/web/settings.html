@@ -2245,7 +2245,7 @@
   const motionUiModes = {}; // per-pack transient edit mode: 'default' | 'pinned' | 'carousel'
 
   function getSortedPacks() {
-    const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-guofeng', 'qwen-chan', 'grok-chan'];
+    const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-violet', 'qwen-chan', 'grok-chan'];
     const rank = (p) => {
       if (String(p.id || '').startsWith('custom-')) return -1;
       const idx = order.indexOf(p.id);
