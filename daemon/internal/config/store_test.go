@@ -172,6 +172,53 @@ func TestStoreSanitizesLegacyPatternsAndStalePack(t *testing.T) {
 	}
 }
 
+func TestStorePackIdleMotions(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+
+	patchMap := map[string]model.PackIdleMotionConfig{
+		"dafeiyu":      {Mode: "pinned", Pin: "eat_gobble"},
+		"doubao-hanpi": {Mode: "carousel", Clips: []string{"geyou_lounge", "stomp_angry", "geyou_lounge", "  "}},
+	}
+	updated, err := store.Update(model.ConfigPatch{PackIdleMotions: &patchMap})
+	if err != nil {
+		t.Fatalf("Update PackIdleMotions failed: %v", err)
+	}
+	if got := updated.PackIdleMotions["dafeiyu"]; got.Mode != "pinned" || got.Pin != "eat_gobble" {
+		t.Fatalf("unexpected dafeiyu idle motion: %+v", got)
+	}
+	if got := updated.PackIdleMotions["doubao-hanpi"]; got.Mode != "carousel" || len(got.Clips) != 2 || got.Clips[0] != "geyou_lounge" || got.Clips[1] != "stomp_angry" {
+		t.Fatalf("unexpected doubao-hanpi idle motion: %+v", got)
+	}
+
+	// Reload from disk and ensure per-pack settings persist independently.
+	reloaded, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if reloaded.Get().PackIdleMotions["dafeiyu"].Pin != "eat_gobble" || len(reloaded.Get().PackIdleMotions["doubao-hanpi"].Clips) != 2 {
+		t.Fatalf("reloaded packIdleMotions mismatch: %+v", reloaded.Get().PackIdleMotions)
+	}
+
+	// Resetting one pack to "default" removes only that pack entry and preserves others.
+	resetOne := map[string]model.PackIdleMotionConfig{
+		"dafeiyu": {Mode: "default"},
+	}
+	afterReset, err := reloaded.Update(model.ConfigPatch{PackIdleMotions: &resetOne})
+	if err != nil {
+		t.Fatalf("reset packIdleMotions failed: %v", err)
+	}
+	if _, exists := afterReset.PackIdleMotions["dafeiyu"]; exists {
+		t.Fatalf("expected dafeiyu entry removed on reset to default")
+	}
+	if afterReset.PackIdleMotions["doubao-hanpi"].Mode != "carousel" {
+		t.Fatalf("expected doubao-hanpi carousel preserved, got %+v", afterReset.PackIdleMotions)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		found := false

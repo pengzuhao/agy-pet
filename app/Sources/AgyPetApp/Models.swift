@@ -403,8 +403,41 @@ struct AudioPlaybackState: Equatable {
 
 // MARK: - Daemon HTTP / SSE Models (DESIGN.md Section 4)
 
+struct PackIdleMotionConfig: Codable, Equatable {
+    var mode: String // "default" | "pinned" | "carousel"
+    var pin: String?
+    var clips: [String]?
+
+    static let `default` = PackIdleMotionConfig(mode: "default", pin: nil, clips: nil)
+
+    var normalizedMode: String {
+        switch mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "pinned":
+            if let p = pin?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+                return "pinned"
+            }
+            return "default"
+        case "carousel":
+            if let list = clips, !list.isEmpty {
+                return "carousel"
+            }
+            return "default"
+        default:
+            return "default"
+        }
+    }
+
+    func toDict() -> [String: Any] {
+        var d: [String: Any] = ["mode": normalizedMode]
+        if let p = pin, !p.isEmpty { d["pin"] = p }
+        if let list = clips, !list.isEmpty { d["clips"] = list }
+        return d
+    }
+}
+
 struct AppConfig: Codable, Equatable {
     var packId: String
+    var packIdleMotions: [String: PackIdleMotionConfig]
     var scale: Double
     var bubbleScale: Double
     var personaId: String
@@ -469,6 +502,7 @@ struct AppConfig: Codable, Equatable {
 
     static let `default` = AppConfig(
         packId: "dafeiyu",
+        packIdleMotions: [:],
         scale: 1.0,
         bubbleScale: 1.0,
         personaId: "genki_helper",
@@ -520,6 +554,7 @@ struct AppConfig: Codable, Equatable {
 
     init(
         packId: String,
+        packIdleMotions: [String: PackIdleMotionConfig] = [:],
         scale: Double,
         bubbleScale: Double,
         personaId: String,
@@ -556,6 +591,7 @@ struct AppConfig: Codable, Equatable {
         highRiskPatterns: [String]
     ) {
         self.packId = packId
+        self.packIdleMotions = packIdleMotions
         self.scale = scale
         self.bubbleScale = bubbleScale
         self.personaId = personaId
@@ -596,6 +632,7 @@ struct AppConfig: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppConfig.default
         self.packId = (try? c.decode(String.self, forKey: .packId)) ?? d.packId
+        self.packIdleMotions = (try? c.decode([String: PackIdleMotionConfig].self, forKey: .packIdleMotions)) ?? [:]
         self.scale = ScalePreset.clamp((try? c.decode(Double.self, forKey: .scale)) ?? d.scale)
         self.bubbleScale = ScalePreset.clampBubble((try? c.decode(Double.self, forKey: .bubbleScale)) ?? d.bubbleScale)
         self.personaId = (try? c.decode(String.self, forKey: .personaId)) ?? d.personaId
@@ -632,6 +669,10 @@ struct AppConfig: Codable, Equatable {
         self.approvalTimeoutSec = (try? c.decode(Int.self, forKey: .approvalTimeoutSec)) ?? d.approvalTimeoutSec
         self.highRiskTools = (try? c.decode([String].self, forKey: .highRiskTools)) ?? d.highRiskTools
         self.highRiskPatterns = (try? c.decode([String].self, forKey: .highRiskPatterns)) ?? d.highRiskPatterns
+    }
+
+    func idleMotion(for packId: String) -> PackIdleMotionConfig {
+        return packIdleMotions[packId] ?? .default
     }
 }
 

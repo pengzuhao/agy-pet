@@ -19,6 +19,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var latestMetrics: SystemMetrics = .initial
     private var hotkeyStatuses: [HotkeyRegistrationStatus] = []
     private var daemonBaseURL: String = "http://127.0.0.1:17388"
+    private var pendingTab: String?
 
     var onConfigPatch: (([String: Any]) -> Void)?
     var onLiveScalePreview: ((Double) -> Void)?
@@ -35,7 +36,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onImport3DModelRequested: ((_ filePath: String, _ name: String, _ selfName: String, _ archetype: String, _ accessories: [String]) -> Void)?
     var onPack3DImportedFromWeb: ((_ packId: String?) -> Void)?
 
-    func show() {
+    func show(tab: String? = nil) {
+        if let tab = tab, !tab.isEmpty {
+            pendingTab = tab
+        }
         if window == nil {
             createWindow()
         }
@@ -43,6 +47,15 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         pushBootstrapState()
+        flushPendingTabIfNeeded()
+    }
+
+    private func flushPendingTabIfNeeded() {
+        guard isWebLoaded, let tab = pendingTab, !tab.isEmpty else { return }
+        pendingTab = nil
+        if let json = JSONBridge.dictToJSONString(["tab": tab]) {
+            evalJS("window.agySettings && window.agySettings.selectTab && window.agySettings.selectTab(\(json).tab)")
+        }
     }
 
     func updateData(
@@ -317,6 +330,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isWebLoaded = true
         pushBootstrapState()
+        flushPendingTabIfNeeded()
     }
 
     func windowWillClose(_ notification: Notification) {

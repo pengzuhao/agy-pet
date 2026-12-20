@@ -29,6 +29,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onShowQuota: (() -> Void)?
     var onShowSystemMonitor: (() -> Void)?
     var onToggleShowcase: (() -> Void)?
+    var onUpdatePackIdleMotion: ((String, PackIdleMotionConfig) -> Void)?
+    var onOpenMotionPickerInSettings: (() -> Void)?
     var onSelectScale: ((Double) -> Void)?
     var onSelectPack: ((String) -> Void)?
     var onSelectPersona: ((String) -> Void)?
@@ -344,14 +346,156 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     private func buildInteractionSubmenu() -> NSMenuItem {
-        let parent = makeItem(title: "互动与动作", symbol: "sparkles")
+        let activePack = packs.first(where: { $0.id == currentConfig.packId })
+        let catalog = activePack?.motionCatalog ?? []
+        let totalCount = catalog.count
+        let motionCfg = currentConfig.idleMotion(for: currentConfig.packId)
+        let activeMode = motionCfg.normalizedMode
+        let selectedClips = motionCfg.clips ?? []
+        let selectedSet = Set(selectedClips)
+
+        // Build concise live summary on the submenu title
+        let summaryText: String
+        if activeMode == "pinned", let pinId = motionCfg.pin {
+            let pinName = catalog.first(where: { $0.id == pinId })?.name ?? pinId
+            let shortName = pinName.count > 8 ? String(pinName.prefix(8)) + "…" : pinName
+            summaryText = "常驻：\(shortName)"
+        } else if activeMode == "carousel" {
+            summaryText = totalCount > 0 ? "轮播 \(selectedClips.count)/\(totalCount)" : "轮播 \(selectedClips.count)个"
+        } else {
+            summaryText = totalCount > 0 ? "默认 · \(totalCount)动作" : "默认"
+        }
+
+        let parent = makeItem(title: "动作与互动（\(summaryText)）", symbol: "sparkles")
         let sub = NSMenu()
         sub.autoenablesItems = false
 
+        if !catalog.isEmpty {
+            addSectionHeader("待机动作模式（本素材共 \(totalCount) 个动作）", to: sub)
+
+            // 1. Default smart mode
+            sub.addItem(makeItem(
+                title: "智能默认（待机 + 随机招牌动作）",
+                symbol: "wand.and.stars",
+                action: #selector(handleSetIdleMotionDefault),
+                state: activeMode == "default" ? .on : .off,
+                toolTip: "待机时自动保持呼吸并随机穿插角色招牌动作"
+            ))
+
+            // 2. Pin single motion submenu
+            let pinLabel: String
+            if activeMode == "pinned", let pinId = motionCfg.pin,
+               let match = catalog.first(where: { $0.id == pinId }) {
+                pinLabel = "常驻单个动作（\(match.name)）"
+            } else {
+                pinLabel = "常驻单个动作（任选 1 / \(totalCount)）"
+            }
+            let pinParent = makeItem(
+                title: pinLabel,
+                symbol: "pin",
+                state: activeMode == "pinned" ? .on : .off
+            )
+            let pinMenu = NSMenu()
+            pinMenu.autoenablesItems = false
+            for m in catalog {
+                let prefix = (m.emoji?.isEmpty == false) ? "\(m.emoji!) " : ""
+                let isCurrentPin = (activeMode == "pinned" && motionCfg.pin == m.id)
+                pinMenu.addItem(makeItem(
+                    title: "\(prefix)\(m.name)",
+                    action: #selector(handlePinIdleMotion(_:)),
+                    state: isCurrentPin ? .on : .off,
+                    representedObject: m.id
+                ))
+            }
+            pinParent.submenu = pinMenu
+            sub.addItem(pinParent)
+
+            // 3. Multi-select carousel submenu
+            let carouselLabel: String
+            if activeMode == "carousel" {
+                carouselLabel = "自选多个轮播（已选 \(selectedClips.count) / \(totalCount) 个）"
+            } else if !selectedClips.isEmpty {
+                carouselLabel = "自选多个轮播（已保存 \(selectedClips.count) / \(totalCount) 个）"
+            } else {
+                carouselLabel = "自选多个轮播（勾选任意多个）"
+            }
+            let carouselParent = makeItem(
+                title: carouselLabel,
+                symbol: "repeat",
+                state: activeMode == "carousel" ? .on : .off
+            )
+            let carouselMenu = NSMenu()
+            carouselMenu.autoenablesItems = false
+
+            if activeMode != "carousel" && !selectedClips.isEmpty {
+                carouselMenu.addItem(makeItem(
+                    title: "立即按已保存的 \(selectedClips.count) 个动作轮播",
+                    symbol: "play.circle",
+                    action: #selector(handleActivateSavedCarousel)
+                ))
+            }
+            carouselMenu.addItem(makeItem(
+                title: "全选全部动作（\(totalCount) 个）",
+                symbol: "checkmark.circle",
+                action: #selector(handleSelectAllCarousel)
+            ))
+            let dailyPool = (activePack?.dailyIdlePool ?? []).filter { id in catalog.contains(where: { $0.id == id }) }
+            if !dailyPool.isEmpty {
+                carouselMenu.addItem(makeItem(
+                    title: "仅选招牌日常动作（推荐 \(dailyPool.count) 个）",
+                    symbol: "star",
+                    action: #selector(handleSelectDailyPoolCarousel)
+                ))
+            }
+            let clearItem = makeItem(
+                title: "清空勾选（恢复智能默认）",
+                symbol: "arrow.uturn.backward",
+                action: #selector(handleSetIdleMotionDefault)
+            )
+            clearItem.isEnabled = (activeMode == "carousel" || !selectedClips.isEmpty)
+            carouselMenu.addItem(clearItem)
+
+            carouselMenu.addItem(makeItem(
+                title: "在设置中心批量勾选…",
+                symbol: "checklist",
+                action: #selector(handleOpenMotionPickerInSettings),
+                toolTip: "打开面板一口气连续勾选多个轮播动作"
+            ))
+
+            carouselMenu.addItem(.separator())
+            for m in catalog {
+                let prefix = (m.emoji?.isEmpty == false) ? "\(m.emoji!) " : ""
+                let isChecked = (activeMode == "carousel" && selectedSet.contains(m.id))
+                    || (activeMode != "carousel" && selectedSet.contains(m.id))
+                carouselMenu.addItem(makeItem(
+                    title: "\(prefix)\(m.name)",
+                    action: #selector(handleToggleCarouselMotion(_:)),
+                    state: isChecked ? .on : .off,
+                    representedObject: m.id
+                ))
+            }
+            carouselParent.submenu = carouselMenu
+            sub.addItem(carouselParent)
+
+            sub.addItem(.separator())
+        }
+
+        addSectionHeader("临时演示与小剧场（可选）", to: sub)
+
+        let showcaseTitle: String
+        if isShowcaseActive {
+            showcaseTitle = "停止演示全部动作动画"
+        } else if totalCount > 0 {
+            showcaseTitle = "演示全部动作动画（\(totalCount) 个全览）"
+        } else {
+            showcaseTitle = "演示全部动作动画"
+        }
         sub.addItem(makeItem(
-            title: isShowcaseActive ? "停止表情动作演示" : "演示全部表情与动作",
+            title: showcaseTitle,
             symbol: isShowcaseActive ? "stop.circle" : "theatermasks",
-            action: #selector(handleToggleShowcase)
+            action: #selector(handleToggleShowcase),
+            state: isShowcaseActive ? .on : .off,
+            toolTip: "可选：按顺序快速预览当前素材的全部动作并附带台词"
         ))
 
         sub.addItem(makeItem(
@@ -516,6 +660,66 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleShowcase() {
         onToggleShowcase?()
+    }
+
+    @objc private func handleSetIdleMotionDefault() {
+        let packId = currentConfig.packId
+        onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "default", pin: nil, clips: nil))
+    }
+
+    @objc private func handlePinIdleMotion(_ sender: NSMenuItem) {
+        guard let clipId = sender.representedObject as? String, !clipId.isEmpty else { return }
+        let packId = currentConfig.packId
+        let existing = currentConfig.idleMotion(for: packId)
+        let next = PackIdleMotionConfig(mode: "pinned", pin: clipId, clips: existing.clips)
+        onUpdatePackIdleMotion?(packId, next)
+    }
+
+    @objc private func handleToggleCarouselMotion(_ sender: NSMenuItem) {
+        guard let clipId = sender.representedObject as? String, !clipId.isEmpty else { return }
+        let packId = currentConfig.packId
+        let existing = currentConfig.idleMotion(for: packId)
+        var list = existing.clips ?? []
+        if let idx = list.firstIndex(of: clipId) {
+            list.remove(at: idx)
+        } else {
+            list.append(clipId)
+        }
+        if list.isEmpty {
+            onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "default", pin: existing.pin, clips: nil))
+        } else {
+            onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: list))
+        }
+    }
+
+    @objc private func handleActivateSavedCarousel() {
+        let packId = currentConfig.packId
+        let existing = currentConfig.idleMotion(for: packId)
+        guard let clips = existing.clips, !clips.isEmpty else { return }
+        onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: clips))
+    }
+
+    @objc private func handleSelectAllCarousel() {
+        let packId = currentConfig.packId
+        let activePack = packs.first(where: { $0.id == packId })
+        let allIds = (activePack?.motionCatalog ?? []).map { $0.id }
+        guard !allIds.isEmpty else { return }
+        let existing = currentConfig.idleMotion(for: packId)
+        onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: allIds))
+    }
+
+    @objc private func handleSelectDailyPoolCarousel() {
+        let packId = currentConfig.packId
+        let activePack = packs.first(where: { $0.id == packId })
+        let catalogIds = Set((activePack?.motionCatalog ?? []).map { $0.id })
+        let pool = (activePack?.dailyIdlePool ?? []).filter { catalogIds.contains($0) }
+        guard !pool.isEmpty else { return }
+        let existing = currentConfig.idleMotion(for: packId)
+        onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: pool))
+    }
+
+    @objc private func handleOpenMotionPickerInSettings() {
+        onOpenMotionPickerInSettings?()
     }
 
     @objc private func handleSelectScale(_ sender: NSMenuItem) {
