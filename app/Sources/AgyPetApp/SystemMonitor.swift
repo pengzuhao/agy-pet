@@ -913,15 +913,16 @@ final class SystemMonitor {
         let manual = config.manualMood.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !manual.isEmpty {
             switch manual {
+            case "off":
+                metrics.mood = "off"
+                metrics.badges = []
             case "dnd":
                 metrics.mood = "meeting"
                 metrics.badges = ["meeting"]
-            case "music":
-                metrics.mood = "music"
-                metrics.badges = ["music"]
-            case "focus":
-                metrics.mood = "focus"
-                metrics.badges = ["focus"]
+            case "coding", "focus", "debug", "ai_sprint", "eating", "coffee",
+                 "music", "boba", "late_night", "happy", "need_pet", "busy_grump", "sleepy":
+                metrics.mood = manual
+                metrics.badges = [manual]
             default:
                 metrics.mood = "normal"
                 metrics.badges = []

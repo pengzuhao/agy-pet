@@ -213,8 +213,10 @@ type Config struct {
 	MonitorWellnessEnabled bool    `json:"monitorWellnessEnabled"`
 	MonitorSceneEnabled    bool     `json:"monitorSceneEnabled"`
 	MonitorSoundEnabled    bool     `json:"monitorSoundEnabled"`
-	TopPillMode            string   `json:"topPillMode"` // abnormal | hover | hidden
-	ManualMood             string   `json:"manualMood"`  // "" (auto) | focus | music | dnd
+	TopPillMode            string   `json:"topPillMode"`    // abnormal | hover | hidden
+	ManualMood             string   `json:"manualMood"`     // "" (auto) | off | coding | focus | debug | ai_sprint | dnd | eating | coffee | music | boba | late_night | happy | need_pet | busy_grump | sleepy
+	BubblePosition         string   `json:"bubblePosition"` // smart_side | left | right | top
+	FxLevel                string   `json:"fxLevel"`        // minimal | ambient | off
 	HideOnFullscreenApps   []string `json:"hideOnFullscreenApps"`
 	ApprovalEnabled        bool     `json:"approvalEnabled"`
 	ApprovalTimeoutSec     int      `json:"approvalTimeoutSec"`
@@ -255,6 +257,8 @@ type ConfigPatch struct {
 	MonitorSoundEnabled    *bool     `json:"monitorSoundEnabled,omitempty"`
 	TopPillMode            *string   `json:"topPillMode,omitempty"`
 	ManualMood             *string   `json:"manualMood,omitempty"`
+	BubblePosition         *string   `json:"bubblePosition,omitempty"`
+	FxLevel                *string   `json:"fxLevel,omitempty"`
 	HideOnFullscreenApps   *[]string `json:"hideOnFullscreenApps,omitempty"`
 	ApprovalEnabled        *bool     `json:"approvalEnabled,omitempty"`
 	ApprovalTimeoutSec     *int      `json:"approvalTimeoutSec,omitempty"`
@@ -295,6 +299,8 @@ func DefaultConfig() Config {
 		MonitorSoundEnabled:    true,
 		TopPillMode:            "abnormal",
 		ManualMood:             "",
+		BubblePosition:         "smart_side",
+		FxLevel:                "minimal",
 		HideOnFullscreenApps: []string{
 			"com.apple.iWork.Keynote",
 			"com.colliderli.iina",

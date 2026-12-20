@@ -24,7 +24,8 @@ companion without editing configuration files manually.
      and available packs.
 3. **`pet_switch_pack`** (`packId`)
    - Switches the active character pack (for example: `dafeiyu`, `gemini-chan`,
-     `doujie-heisi`, `claude-ojou`, `gpt-dragon`, `doubao-hanpi`).
+     `doujie-heisi`, `claude-ojou`, `gpt-dragon`, `doubao-hanpi`,
+     `gemini-guofeng`, `qwen-chan`, `grok-chan`).
    - Call `pet_status` first if you need to confirm available pack IDs.
 4. **`pet_set_idle_motion`** (`packId` optional, `mode`: `default|pinned|carousel`, `pin`, `clips`)
    - Configures the character's idle motion behavior:

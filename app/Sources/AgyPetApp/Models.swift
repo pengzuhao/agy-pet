@@ -467,6 +467,8 @@ struct AppConfig: Codable, Equatable {
     var monitorSoundEnabled: Bool
     var topPillMode: String
     var manualMood: String
+    var bubblePosition: String
+    var fxLevel: String
     var hideOnFullscreenApps: [String]
     var approvalEnabled: Bool
     var approvalTimeoutSec: Int
@@ -478,6 +480,23 @@ struct AppConfig: Codable, Equatable {
         case "quiet": return "quiet"
         case "lively": return "lively"
         default: return "normal"
+        }
+    }
+
+    static func normalizeBubblePosition(_ raw: String?) -> String {
+        switch (raw ?? "smart_side").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "left": return "left"
+        case "right": return "right"
+        case "top": return "top"
+        default: return "smart_side"
+        }
+    }
+
+    static func normalizeFxLevel(_ raw: String?) -> String {
+        switch (raw ?? "minimal").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "ambient": return "ambient"
+        case "off": return "off"
+        default: return "minimal"
         }
     }
 
@@ -743,6 +762,8 @@ struct AppConfig: Codable, Equatable {
         monitorSoundEnabled: true,
         topPillMode: "abnormal",
         manualMood: "",
+        bubblePosition: "smart_side",
+        fxLevel: "minimal",
         hideOnFullscreenApps: [
             "com.apple.iWork.Keynote",
             "com.colliderli.iina",
@@ -795,6 +816,8 @@ struct AppConfig: Codable, Equatable {
         monitorSoundEnabled: Bool = true,
         topPillMode: String = "abnormal",
         manualMood: String = "",
+        bubblePosition: String = "smart_side",
+        fxLevel: String = "minimal",
         hideOnFullscreenApps: [String],
         approvalEnabled: Bool = false,
         approvalTimeoutSec: Int,
@@ -832,6 +855,8 @@ struct AppConfig: Codable, Equatable {
         self.monitorSoundEnabled = monitorSoundEnabled
         self.topPillMode = topPillMode
         self.manualMood = manualMood
+        self.bubblePosition = Self.normalizeBubblePosition(bubblePosition)
+        self.fxLevel = Self.normalizeFxLevel(fxLevel)
         self.hideOnFullscreenApps = hideOnFullscreenApps
         self.approvalEnabled = approvalEnabled
         self.approvalTimeoutSec = approvalTimeoutSec
@@ -875,6 +900,8 @@ struct AppConfig: Codable, Equatable {
         self.monitorSoundEnabled = (try? c.decode(Bool.self, forKey: .monitorSoundEnabled)) ?? d.monitorSoundEnabled
         self.topPillMode = (try? c.decode(String.self, forKey: .topPillMode)) ?? d.topPillMode
         self.manualMood = (try? c.decode(String.self, forKey: .manualMood)) ?? d.manualMood
+        self.bubblePosition = Self.normalizeBubblePosition(try? c.decode(String.self, forKey: .bubblePosition))
+        self.fxLevel = Self.normalizeFxLevel(try? c.decode(String.self, forKey: .fxLevel))
         self.hideOnFullscreenApps = (try? c.decode([String].self, forKey: .hideOnFullscreenApps)) ?? d.hideOnFullscreenApps
         self.approvalEnabled = (try? c.decode(Bool.self, forKey: .approvalEnabled)) ?? d.approvalEnabled
         self.approvalTimeoutSec = (try? c.decode(Int.self, forKey: .approvalTimeoutSec)) ?? d.approvalTimeoutSec
@@ -884,6 +911,46 @@ struct AppConfig: Codable, Equatable {
 
     func idleMotion(for packId: String) -> PackIdleMotionConfig {
         return packIdleMotions[packId] ?? .default
+    }
+}
+
+struct MoodPresetOption {
+    let id: String
+    let emoji: String
+    let label: String
+    let group: String
+
+    static let all: [MoodPresetOption] = [
+        // 工作与专注
+        MoodPresetOption(id: "coding", emoji: "💻", label: "写代码中", group: "工作与专注"),
+        MoodPresetOption(id: "focus", emoji: "🔥", label: "深度心流", group: "工作与专注"),
+        MoodPresetOption(id: "debug", emoji: "🐛", label: "Debug 救火", group: "工作与专注"),
+        MoodPresetOption(id: "ai_sprint", emoji: "⚡", label: "AI 狂飙中", group: "工作与专注"),
+        MoodPresetOption(id: "dnd", emoji: "🤫", label: "开会勿扰", group: "工作与专注"),
+        // 摸鱼与生活
+        MoodPresetOption(id: "eating", emoji: "🍚", label: "干饭时间", group: "摸鱼与生活"),
+        MoodPresetOption(id: "coffee", emoji: "☕", label: "咖啡续命", group: "摸鱼与生活"),
+        MoodPresetOption(id: "music", emoji: "🎧", label: "听歌放松", group: "摸鱼与生活"),
+        MoodPresetOption(id: "boba", emoji: "🧋", label: "奶茶续命", group: "摸鱼与生活"),
+        MoodPresetOption(id: "late_night", emoji: "🌙", label: "深夜修仙", group: "摸鱼与生活"),
+        // 情绪与陪伴
+        MoodPresetOption(id: "happy", emoji: "✨", label: "心情超好", group: "情绪与陪伴"),
+        MoodPresetOption(id: "need_pet", emoji: "🥺", label: "求摸摸头", group: "情绪与陪伴"),
+        MoodPresetOption(id: "busy_grump", emoji: "💢", label: "勿cue", group: "情绪与陪伴"),
+        MoodPresetOption(id: "sleepy", emoji: "💤", label: "犯困充电", group: "情绪与陪伴")
+    ]
+
+    static func displayLabel(for moodId: String, topPillMode: String) -> String {
+        if topPillMode == "hidden" || moodId == "off" {
+            return "已关闭"
+        }
+        if moodId.isEmpty {
+            return "自动感知"
+        }
+        if let m = all.first(where: { $0.id == moodId }) {
+            return "\(m.emoji) \(m.label)"
+        }
+        return "自动感知"
     }
 }
 

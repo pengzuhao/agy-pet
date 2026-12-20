@@ -268,6 +268,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { await self?.daemon.ackCompletedTasks() }
         }
 
+        petController.onAutonomousThought = { [weak self] icon, text, durationMs in
+            guard let self = self else { return }
+            guard !self.isChatModeActive,
+                  !self.audioManager.playbackState.isActive,
+                  !self.bubbleController.isShowingQuota,
+                  !self.bubbleController.isShowingSystem else { return }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let payload = BubblePayload(
+                text: "\(icon) \(trimmed)",
+                emotion: "neutral",
+                ttlMs: max(3600, min(6500, durationMs)),
+                kind: "thought"
+            )
+            self.bubbleController.pushBubble(payload, replaceStack: true)
+        }
+
         petController.onPackTransitionEvent = { [weak self] phase, _, switchId in
             self?.handlePackTransitionEvent(phase: phase, switchId: switchId)
         }
@@ -600,6 +617,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusBarController.onSelectScale = { [weak self] scale in
             self?.applyConfigPatch(["scale": ScalePreset.clamp(scale)])
+        }
+
+        statusBarController.onSelectMood = { [weak self] moodId in
+            guard let self = self else { return }
+            if moodId == "off" {
+                self.applyConfigPatch(["manualMood": "off", "topPillMode": "hidden"])
+            } else if moodId.isEmpty {
+                let nextPill = (self.config.topPillMode == "hidden") ? "abnormal" : self.config.topPillMode
+                self.applyConfigPatch(["manualMood": "", "topPillMode": nextPill])
+            } else {
+                let nextPill = (self.config.topPillMode == "hidden") ? "abnormal" : self.config.topPillMode
+                self.applyConfigPatch(["manualMood": moodId, "topPillMode": nextPill])
+            }
+        }
+
+        statusBarController.onSelectBubblePosition = { [weak self] pos in
+            self?.applyConfigPatch(["bubblePosition": AppConfig.normalizeBubblePosition(pos)])
+        }
+
+        statusBarController.onSelectFxLevel = { [weak self] level in
+            self?.applyConfigPatch(["fxLevel": AppConfig.normalizeFxLevel(level)])
         }
 
         statusBarController.onSelectPack = { [weak self] packId in
@@ -1159,8 +1197,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         petController.setChatterLevel(newConfig.chatterLevel)
         petController.setPatrolEnabled(newConfig.patrolEnabled)
         petController.setIdleMotionConfig(newConfig.idleMotion(for: newConfig.packId), packId: newConfig.packId, announce: announceIdleMotion)
-        petController.setSystemState(systemMonitor.metrics, enabled: newConfig.systemMonitorEnabled, topPillMode: newConfig.topPillMode)
+        petController.setSystemState(
+            systemMonitor.metrics,
+            enabled: newConfig.systemMonitorEnabled,
+            topPillMode: newConfig.topPillMode,
+            manualMood: newConfig.manualMood
+        )
+        petController.setFxLevel(newConfig.fxLevel)
         bubbleController.setBubbleScale(newConfig.bubbleScale)
+        bubbleController.setBubblePosition(newConfig.bubblePosition)
         bubbleController.setTTSEnabled(newConfig.ttsEnabled)
         voiceRecognizer.finalizeTimeoutSec = newConfig.sttFinalizeTimeoutSec
         voiceRecognizer.activePackId = newConfig.packId
@@ -1224,6 +1269,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let mSound = patch["monitorSoundEnabled"] as? Bool { next.monitorSoundEnabled = mSound }
         if let pillMode = patch["topPillMode"] as? String { next.topPillMode = pillMode }
         if let manMood = patch["manualMood"] as? String { next.manualMood = manMood }
+        if let bPos = patch["bubblePosition"] as? String { next.bubblePosition = AppConfig.normalizeBubblePosition(bPos) }
+        if let fx = patch["fxLevel"] as? String { next.fxLevel = AppConfig.normalizeFxLevel(fx) }
         if let jealous = patch["jealousyEnabled"] as? Bool { next.jealousyEnabled = jealous }
         if let tts = patch["ttsEnabled"] as? Bool { next.ttsEnabled = tts }
         if let sttBackend = patch["sttBackend"] as? String {

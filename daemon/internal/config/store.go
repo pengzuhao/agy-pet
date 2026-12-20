@@ -227,6 +227,12 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.ManualMood != nil {
 		cfg.ManualMood = *p.ManualMood
 	}
+	if p.BubblePosition != nil {
+		cfg.BubblePosition = *p.BubblePosition
+	}
+	if p.FxLevel != nil {
+		cfg.FxLevel = *p.FxLevel
+	}
 	if p.HideOnFullscreenApps != nil {
 		cfg.HideOnFullscreenApps = append([]string{}, (*p.HideOnFullscreenApps)...)
 	}
@@ -398,9 +404,23 @@ func validateAndNormalize(cfg *model.Config) error {
 	}
 	cfg.ManualMood = strings.ToLower(strings.TrimSpace(cfg.ManualMood))
 	switch cfg.ManualMood {
-	case "", "focus", "music", "dnd":
+	case "", "off", "coding", "focus", "debug", "ai_sprint", "dnd",
+		"eating", "coffee", "music", "boba", "late_night",
+		"happy", "need_pet", "busy_grump", "sleepy":
 	default:
 		cfg.ManualMood = ""
+	}
+	cfg.BubblePosition = strings.ToLower(strings.TrimSpace(cfg.BubblePosition))
+	switch cfg.BubblePosition {
+	case "smart_side", "left", "right", "top":
+	default:
+		cfg.BubblePosition = "smart_side"
+	}
+	cfg.FxLevel = strings.ToLower(strings.TrimSpace(cfg.FxLevel))
+	switch cfg.FxLevel {
+	case "minimal", "ambient", "off":
+	default:
+		cfg.FxLevel = "minimal"
 	}
 	if len(cfg.PackIdleMotions) > 0 {
 		normalized := make(map[string]model.PackIdleMotionConfig, len(cfg.PackIdleMotions))
