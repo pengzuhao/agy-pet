@@ -850,7 +850,7 @@ def customize_claude_ojou() -> Path:
 
 def customize_doujie_heisi() -> Path:
     """
-    5. doujie-heisi (黑丝豆姐 · 深发黑开衫酒红围巾灰短裙透肉黑丝御姐)
+    5. doujie-heisi (美女豆姐 · 深发黑开衫酒红围巾灰短裙透肉黑丝御姐)
     Base: Sendagaya_Shino.vrm
     """
     gltf, orig_bin = parse_glb(CANDIDATE_DIR / "Sendagaya_Shino.vrm")
@@ -934,7 +934,7 @@ def customize_doujie_heisi() -> Path:
     shoes[..., :3] = np.clip(hex_rgb("#121216")[None, None, :] * (0.45 + 1.45 * l_sh), 0.0, 1.0)
     replaced[21] = encode_png_bytes(from_float_rgba(shoes))
 
-    update_vrm_meta_and_thumbnail(gltf, replaced, "黑丝豆姐 · 慵懒红围巾御姐", WORKSPACE / "packs/doujie-heisi/preview.png")
+    update_vrm_meta_and_thumbnail(gltf, replaced, "美女豆姐 · 慵懒红围巾御姐", WORKSPACE / "packs/doujie-heisi/preview.png")
     out_path = WORKSPACE / "packs/doujie-heisi/model/avatar.vrm"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(repack_glb(gltf, orig_bin, replaced))

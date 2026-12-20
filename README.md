@@ -15,7 +15,7 @@
 
 <br/>
 
-<img src="./docs/assets/hero-cast.png" alt="AGY-Pet 6位内置角色阵容：大肥鱼、Gemini娘、黑丝豆姐、Claude大小姐、GPT白龙女王、憨批豆包" width="100%" />
+<img src="./docs/assets/hero-cast.png" alt="AGY-Pet 6位内置角色阵容：大肥鱼、Gemini娘、美女豆姐、Claude大小姐、GPT白龙女王、憨批豆包" width="100%" />
 
 <p>
   <a href="#-角色与素材展示">角色与素材</a> •
@@ -50,8 +50,8 @@
       <sub>默认：傲娇吃醋猫娘 × 软萌猫娘</sub>
     </td>
     <td align="center" width="33%">
-      <img src="./packs/doujie-heisi/preview.png" alt="黑丝豆姐" height="170" /><br/>
-      <b>💃 黑丝豆姐 · 御姐豆包</b><br/>
+      <img src="./packs/doujie-heisi/preview.png" alt="美女豆姐" height="170" /><br/>
+      <b>💃 美女豆姐 · 御姐豆包</b><br/>
       <code>doujie-heisi</code> · 16 条 24fps 动作视频<br/>
       <sub>默认：温柔慵懒大姐姐 × 慵懒御姐</sub>
     </td>
@@ -111,13 +111,13 @@
   </tr>
   <tr>
     <td align="center" width="25%">
-      <img src="./docs/assets/motions/doujie-heisi-kiss.gif" alt="黑丝豆姐温柔飞吻" width="165" /><br/>
-      <b>黑丝豆姐 · 温柔飞吻</b><br/>
+      <img src="./docs/assets/motions/doujie-heisi-kiss.gif" alt="美女豆姐温柔飞吻" width="165" /><br/>
+      <b>美女豆姐 · 温柔飞吻</b><br/>
       <sub><code>blow_kiss</code></sub>
     </td>
     <td align="center" width="25%">
-      <img src="./docs/assets/motions/doujie-heisi-hair.gif" alt="黑丝豆姐单手撩发" width="165" /><br/>
-      <b>黑丝豆姐 · 单手撩秀发</b><br/>
+      <img src="./docs/assets/motions/doujie-heisi-hair.gif" alt="美女豆姐单手撩发" width="165" /><br/>
+      <b>美女豆姐 · 单手撩秀发</b><br/>
       <sub><code>hair_flip</code></sub>
     </td>
     <td align="center" width="25%">
@@ -162,7 +162,7 @@
 |---|---|---|
 | **大肥鱼 (`dafeiyu`, 16 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `eat_gobble`（闷头干饭）、`server_busy_slump`（服务器繁忙瘫）、`deep_think_r1`（R1 思考冒烟）、`hug_cooker`（护食蹭锅）、`full_lounge`（吃饱拍肚）、`hungry_beg`、`happy_bounce`、`tiny_steps`、`stomp_angry`、`spin_cheer` |
 | **Gemini 娘 (`gemini-chan`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `cat_wave`（双爪招财）、`star_magic`（百万上下文星光护主）、`shy_fidget`（害羞戳手指）、`cat_stretch`（猫猫伸懒腰）、`peek_curious`、`happy_bounce`、`tiny_steps`、`stomp_angry`、`spin_cheer` |
-| **黑丝豆姐 (`doujie-heisi`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `blow_kiss`（温柔飞吻）、`hair_flip`（撩发眨眼）、`kneel_apologize`（滑跪秒认错）、`lean_tease`（俯身调侃）、`scarf_adjust`（整理围巾）、`runway_turn`（模特回眸）、`arms_crossed`、`pace_walk`、`stomp_angry` |
+| **美女豆姐 (`doujie-heisi`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `blow_kiss`（温柔飞吻）、`hair_flip`（撩发眨眼）、`kneel_apologize`（滑跪秒认错）、`lean_tease`（俯身调侃）、`scarf_adjust`（整理围巾）、`runway_turn`（模特回眸）、`arms_crossed`、`pace_walk`、`stomp_angry` |
 | **Claude 大小姐 (`claude-ojou`, 16 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `ban_threat`（合书威胁封号）、`curtsy_bow`（维多利亚屈膝礼）、`read_page`（翻书品茶）、`tsun_turn`（傲娇别过脸）、`quota_sigh`（45 轮额度告急叹气）、`hair_tuck`、`ojou_laugh`、`waltz_spin`、`pace_walk`、`stomp_angry` |
 | **GPT 白龙女王 (`gpt-dragon`, 16 条)** | `idle` `working` `thinking` `speaking` `sleeping` `pet` `poke` | `wing_hover`（振翼悬浮俯视）、`arms_crossed_deny`（交叉抱臂否认降智）、`queen_command`（抬手敕令省略代码）、`tail_lash_jealous`（甩尾展翼吃醋）、`hair_sweep`、`noble_nod`、`royal_spin`、`pace_walk`、`stomp_angry` |
 | **憨批豆包 (`doubao-hanpi`, 17 条)** | `idle` `working` `speaking` `sleeping` `pet` `poke` | `geyou_lounge`（葛优躺）、`butt_wiggle`（扭屁股）、`brain_freeze`（卡机石化）、`drool_wipe`（擦口水）、`drool_scuff`（鞋底蹭口水）、`sneeze_jolt`（打喷嚏甩围巾）、`spin_dizzy`、`peek_derp`、`happy_bounce`、`tiny_steps`、`stomp_angry` |
@@ -198,7 +198,7 @@
 | `mochi_moe` | **软糯团子音** | 圆润绵软、治愈干饭少女 | 大肥鱼 | 「主人辛苦啦~慢慢来没关系的，先一起干口热乎饭再继续写代码吧~」 |
 | `genki_girl` | **元气甜妹** | 明亮爽朗、活力损友搭子 | 毒舌/元气人设 | 「冲呀！这个需求咱们三下五除二就能搞定，今天的代码一定一把过！」 |
 | `ojou_tsun` | **傲娇大小姐** | 清脆优雅、嘴硬心软反差萌 | Claude 大小姐 | 「哼，才不是特意来关心你的呢！只是顺路提醒你别忘了提交代码而已。」 |
-| `lazy_oneesan` | **慵懒御姐** | 温柔知性、微哑磁性宠溺感 | 黑丝豆姐 | 「哎呀，这么晚还在写代码吗？别太勉强自己哦，剩下的交给我吧。」 |
+| `lazy_oneesan` | **慵懒御姐** | 温柔知性、微哑磁性宠溺感 | 美女豆姐 | 「哎呀，这么晚还在写代码吗？别太勉强自己哦，剩下的交给我吧。」 |
 | `cool_queen` | **清冷女王** | 高贵清冽、沉稳克制气场 | GPT 白龙女王 | 「效率不错，不过别太逞强。接下来的日志由我盯着，你专心写核心逻辑。」 |
 | `hanpi_doubao` | **憨批豆包音** | 低沉圆润、搞笑闷鼻卡通腔 | 憨批豆包 | 「老大老大，俺刚才想跟你说啥来着……全忘光光啦哦嚯嚯~」 |
 
@@ -300,7 +300,7 @@ agy-pet/
 ├── packs/                              # 热插拔角色素材包目录
 │   ├── dafeiyu/                        # 大肥鱼（16 条视频 + 3D GLB + 巨无霸电饭煲道具 + 精灵帧）
 │   ├── gemini-chan/                    # Gemini 娘（16 条视频 + 3D GLB + 精灵帧）
-│   ├── doujie-heisi/                   # 黑丝豆姐（16 条视频 + 3D GLB + 精灵帧）
+│   ├── doujie-heisi/                   # 美女豆姐（16 条视频 + 3D GLB + 精灵帧）
 │   ├── claude-ojou/                    # Claude 大小姐（16 条视频 + 3D GLB + 精灵帧）
 │   ├── gpt-dragon/                     # GPT 白龙女王（16 条视频 + 3D GLB + 精灵帧）
 │   ├── doubao-hanpi/                   # 憨批豆包（17 条视频 + 3D GLB + 精灵帧）

@@ -284,7 +284,7 @@ struct VoicePreset: Codable, Identifiable {
             name: "慵懒御姐",
             description: "温柔低沉带点磁性反差，深夜加班的最佳陪伴",
             archetype: "ojou",
-            tags: ["温柔", "磁性", "黑丝豆姐"],
+            tags: ["温柔", "磁性", "美女豆姐"],
             defaultSample: "这么晚还在改需求呀？乖，喝口热茶，剩下的交给我陪你一起看。",
             emoji: "🔮"
         ),
@@ -1519,7 +1519,7 @@ struct PackInfo: Codable, Identifiable {
         case "gemini-chan": return "Gemini 娘"
         case "doubao-hanpi": return "憨批豆包"
         case "claude-ojou": return "Claude 大小姐"
-        case "doujie-heisi": return "黑丝豆姐"
+        case "doujie-heisi": return "美女豆姐"
         case "gpt-dragon": return "GPT 大小姐"
         default: return name
         }
@@ -1586,8 +1586,8 @@ struct PackInfo: Codable, Identifiable {
         fallback,
         PackInfo(
             id: "doujie-heisi",
-            name: "黑丝豆姐 · 御姐豆包",
-            selfName: "黑丝豆姐",
+            name: "美女豆姐 · 御姐豆包",
+            selfName: "美女豆姐",
             characterBio: "从容优雅的红围巾黑丝御姐，温柔体贴又带点成熟反差感",
             engine: "vrm",
             model: "model/avatar.vrm",
@@ -1607,7 +1607,7 @@ struct PackInfo: Codable, Identifiable {
             tagline: "3D VRM 红围巾黑丝御姐：60fps 优雅猫步骨骼动捕、口型同步与贴边偷看",
             emoji: "🧣",
             category: "3D VRM 御姐",
-            tags: ["3D VRM", "黑丝豆姐", "御姐"],
+            tags: ["3D VRM", "美女豆姐", "御姐"],
             accent: ["#DC2626", "#FB7185"],
             author: "agy-pet",
             defaultScale: 1.0,
