@@ -55,6 +55,8 @@ class TransparentWKWebView: WKWebView {
     var onHoverChanged: ((Bool) -> Void)?
     var onPointerMoved: ((CGFloat, CGFloat) -> Void)?
 
+    private let opaqueBackground: Bool
+    private let enableHoverTracking: Bool
     private var hoverTrackingArea: NSTrackingArea?
 
     private static var didPurgeStaleDiskCache = false
@@ -77,11 +79,20 @@ class TransparentWKWebView: WKWebView {
         return config
     }
 
-    init(frame: NSRect, messageHandler: @escaping (String, Any) -> Void) {
+    init(
+        frame: NSRect,
+        opaqueBackground: Bool = false,
+        enableHoverTracking: Bool = true,
+        messageHandler: @escaping (String, Any) -> Void
+    ) {
+        self.opaqueBackground = opaqueBackground
+        self.enableHoverTracking = enableHoverTracking
         let config = Self.makeConfiguration(messageHandler: messageHandler)
         super.init(frame: frame, configuration: config)
-        setValue(false, forKey: "drawsBackground")
-        underPageBackgroundColor = .clear
+        setValue(opaqueBackground, forKey: "drawsBackground")
+        underPageBackgroundColor = opaqueBackground
+            ? NSColor(calibratedRed: 0.08, green: 0.07, blue: 0.14, alpha: 1.0)
+            : .clear
         allowsMagnification = false
         allowsBackForwardNavigationGestures = false
     }
@@ -90,13 +101,15 @@ class TransparentWKWebView: WKWebView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override var isOpaque: Bool { false }
+    override var isOpaque: Bool { opaqueBackground }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let existing = hoverTrackingArea {
             removeTrackingArea(existing)
+            hoverTrackingArea = nil
         }
+        guard enableHoverTracking else { return }
         let area = NSTrackingArea(
             rect: bounds,
             options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],

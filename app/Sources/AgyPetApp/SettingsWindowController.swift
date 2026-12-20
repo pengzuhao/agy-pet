@@ -140,15 +140,19 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         win.title = "AGY-Pet · 桌面伴侣设置中心"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
-        win.isMovableByWindowBackground = true
+        win.isMovableByWindowBackground = false
         win.minSize = NSSize(width: 720, height: 580)
-        win.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.07, blue: 0.14, alpha: 0.98)
+        win.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.07, blue: 0.14, alpha: 1.0)
         win.isOpaque = true
         win.center()
         win.isReleasedWhenClosed = false
         win.delegate = self
 
-        let wv = TransparentWKWebView(frame: win.contentView?.bounds ?? rect) { [weak self] name, body in
+        let wv = TransparentWKWebView(
+            frame: win.contentView?.bounds ?? rect,
+            opaqueBackground: true,
+            enableHoverTracking: false
+        ) { [weak self] name, body in
             Task { @MainActor [weak self] in
                 self?.handleJSMessage(name: name, body: body)
             }
