@@ -1291,6 +1291,17 @@
               <option value="off">🚫 关闭全部特效</option>
             </select>
           </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">动作活力节奏</div>
+              <div class="sw-sub">已按各动作帧间运动量自动分档提速（待机/睡觉舒缓，蹦跳/转圈/跺脚利落），可一键微调整体快慢</div>
+            </div>
+            <select id="sel-motion-speed" class="select-input">
+              <option value="calm">🌿 舒缓柔和（0.85×）</option>
+              <option value="lively">✨ 灵动活力（默认，自动智能提速）</option>
+              <option value="fast">⚡ 元气快节奏（1.18× 叠加）</option>
+            </select>
+          </div>
         </div>
 
         <div class="tip-box">
@@ -2674,6 +2685,7 @@
   const selManualMood = document.getElementById('sel-manual-mood');
   const selBubblePosition = document.getElementById('sel-bubble-position');
   const selFxLevel = document.getElementById('sel-fx-level');
+  const selMotionSpeed = document.getElementById('sel-motion-speed');
   const sttSilenceSlider = document.getElementById('stt-silence-slider');
   const sttSilencePill = document.getElementById('stt-silence-pill');
 
@@ -2695,6 +2707,7 @@
     if (selManualMood) selManualMood.value = state.config.manualMood || '';
     if (selBubblePosition) selBubblePosition.value = state.config.bubblePosition || 'smart_vertical';
     if (selFxLevel) selFxLevel.value = state.config.fxLevel || 'minimal';
+    if (selMotionSpeed) selMotionSpeed.value = state.config.motionSpeed || 'lively';
     if (sttSilenceSlider) {
       const sec = Math.min(8.0, Math.max(1.0, Number(state.config.sttSilenceTimeoutSec) || 2.8));
       sttSilenceSlider.value = sec.toFixed(1);
@@ -2752,6 +2765,10 @@
   if (selFxLevel) selFxLevel.onchange = () => {
     state.config.fxLevel = selFxLevel.value;
     postNative({ type: 'updateConfig', patch: { fxLevel: selFxLevel.value } });
+  };
+  if (selMotionSpeed) selMotionSpeed.onchange = () => {
+    state.config.motionSpeed = selMotionSpeed.value;
+    postNative({ type: 'updateConfig', patch: { motionSpeed: selMotionSpeed.value } });
   };
   if (sttSilenceSlider) {
     sttSilenceSlider.oninput = () => {

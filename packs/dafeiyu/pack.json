@@ -484,5 +484,23 @@
         0.9395
       ]
     }
+  },
+  "clipSpeeds": {
+    "deep_think_r1": 1.29,
+    "eat_gobble": 1.56,
+    "full_lounge": 1.06,
+    "happy_bounce": 1.38,
+    "hug_cooker": 1.18,
+    "hungry_beg": 1.18,
+    "idle": 1.09,
+    "pet": 1.25,
+    "poke": 1.55,
+    "server_busy_slump": 1.02,
+    "sleeping": 1.1,
+    "speaking": 1.34,
+    "spin_cheer": 1.35,
+    "stomp_angry": 1.56,
+    "tiny_steps": 1.42,
+    "working": 1.3
   }
 }

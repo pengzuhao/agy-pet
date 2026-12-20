@@ -416,5 +416,23 @@
         0.9395
       ]
     }
+  },
+  "clipSpeeds": {
+    "beret_adjust": 1.22,
+    "curious_tilt": 1.23,
+    "happy_bounce": 1.32,
+    "idle": 1.0,
+    "open_source_cheer": 1.38,
+    "pet": 1.18,
+    "poke": 1.5,
+    "shy_fidget": 1.26,
+    "sleeping": 1.0,
+    "speaking": 1.33,
+    "star_bow": 1.18,
+    "stomp_angry": 1.48,
+    "thinking": 1.3,
+    "tiny_steps": 1.38,
+    "twirl_skirt": 1.38,
+    "working": 1.27
   }
 }

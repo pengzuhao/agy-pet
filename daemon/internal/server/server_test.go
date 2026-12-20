@@ -1657,3 +1657,110 @@ func TestVoiceTranscribeAndSTTConfig(t *testing.T) {
 	}
 	respOff.Body.Close()
 }
+
+func TestVoiceSpeakEndpoint(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	// 1) Empty text is rejected with 400.
+	rEmpty, err := h.client.Post(
+		h.baseURL+"/api/voice/speak",
+		"application/json",
+		strings.NewReader(`{"text":"   ","voiceId":"mochi_moe","emotion":"happy"}`),
+	)
+	if err != nil || rEmpty.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty text, got err=%v resp=%v", err, rEmpty)
+	}
+	rEmpty.Body.Close()
+
+	// 2) Normal speak broadcasts audio_play with empty Text and leaves pet state/bubble untouched.
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	rSpeak, err := h.client.Post(
+		h.baseURL+"/api/voice/speak",
+		"application/json",
+		strings.NewReader(`{"text":"大肥鱼闪亮登场啦！","voiceId":"mochi_moe","emotion":"happy","interrupt":true}`),
+	)
+	if err != nil || rSpeak.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/voice/speak failed: err=%v resp=%v", err, rSpeak)
+	}
+	var speakOut map[string]any
+	_ = json.NewDecoder(rSpeak.Body).Decode(&speakOut)
+	rSpeak.Body.Close()
+	if speakOut["ok"] != true || speakOut["degraded"] != false || !strings.HasPrefix(speakOut["audioUrl"].(string), "/audio/") {
+		t.Fatalf("unexpected speak response: %+v", speakOut)
+	}
+
+	var gotAudio *model.AudioPlayEvent
+	timeout := time.After(400 * time.Millisecond)
+drainLoop:
+	for {
+		select {
+		case ev := <-sseCh:
+			switch ev.Type {
+			case "audio_play":
+				var ae model.AudioPlayEvent
+				if err := json.Unmarshal(ev.Data, &ae); err != nil {
+					t.Fatalf("decode audio_play failed: %v", err)
+				}
+				gotAudio = &ae
+			case "bubble", "state":
+				t.Fatalf("POST /api/voice/speak must not emit %q event, got: %s", ev.Type, string(ev.Data))
+			}
+		case <-timeout:
+			break drainLoop
+		}
+	}
+	if gotAudio == nil {
+		t.Fatalf("expected audio_play SSE event from /api/voice/speak")
+	}
+	if gotAudio.Text != "" || !gotAudio.Interrupt || gotAudio.Emotion != model.EmotionHappy {
+		t.Fatalf("unexpected audio_play payload: %+v", gotAudio)
+	}
+	if snap := h.machine.Snapshot(); snap.State != model.StateIdle {
+		t.Fatalf("expected state to remain idle, got %s", snap.State)
+	}
+
+	// 3) When ttsEnabled=false, speak returns muted=true and emits zero audio_play.
+	rMute, err := h.client.Post(
+		h.baseURL+"/api/config",
+		"application/json",
+		strings.NewReader(`{"ttsEnabled":false}`),
+	)
+	if err != nil || rMute.StatusCode != http.StatusOK {
+		t.Fatalf("mute config update failed: err=%v resp=%v", err, rMute)
+	}
+	rMute.Body.Close()
+
+	// Drain config/audio_stop events from mute toggle.
+	drainMute := time.After(150 * time.Millisecond)
+	for {
+		select {
+		case <-sseCh:
+		case <-drainMute:
+			goto testMutedSpeak
+		}
+	}
+testMutedSpeak:
+	rSpeakMuted, err := h.client.Post(
+		h.baseURL+"/api/voice/speak",
+		"application/json",
+		strings.NewReader(`{"text":"静音模式下不该播报","voiceId":"mochi_moe","emotion":"happy"}`),
+	)
+	if err != nil || rSpeakMuted.StatusCode != http.StatusOK {
+		t.Fatalf("muted speak failed: err=%v resp=%v", err, rSpeakMuted)
+	}
+	var mutedOut map[string]any
+	_ = json.NewDecoder(rSpeakMuted.Body).Decode(&mutedOut)
+	rSpeakMuted.Body.Close()
+	if mutedOut["ok"] != true || mutedOut["muted"] != true {
+		t.Fatalf("expected muted=true, got %+v", mutedOut)
+	}
+	select {
+	case ev := <-sseCh:
+		if ev.Type == "audio_play" {
+			t.Fatalf("expected zero audio_play while muted, got %s", string(ev.Data))
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
+}

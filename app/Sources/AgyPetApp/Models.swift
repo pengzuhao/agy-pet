@@ -469,6 +469,7 @@ struct AppConfig: Codable, Equatable {
     var manualMood: String
     var bubblePosition: String
     var fxLevel: String
+    var motionSpeed: String
     var hideOnFullscreenApps: [String]
     var approvalEnabled: Bool
     var approvalTimeoutSec: Int
@@ -497,6 +498,14 @@ struct AppConfig: Codable, Equatable {
         case "ambient": return "ambient"
         case "off": return "off"
         default: return "minimal"
+        }
+    }
+
+    static func normalizeMotionSpeed(_ raw: String?) -> String {
+        switch (raw ?? "lively").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "calm": return "calm"
+        case "fast": return "fast"
+        default: return "lively"
         }
     }
 
@@ -764,6 +773,7 @@ struct AppConfig: Codable, Equatable {
         manualMood: "",
         bubblePosition: "smart_vertical",
         fxLevel: "minimal",
+        motionSpeed: "lively",
         hideOnFullscreenApps: [
             "com.apple.iWork.Keynote",
             "com.colliderli.iina",
@@ -818,6 +828,7 @@ struct AppConfig: Codable, Equatable {
         manualMood: String = "",
         bubblePosition: String = "smart_vertical",
         fxLevel: String = "minimal",
+        motionSpeed: String = "lively",
         hideOnFullscreenApps: [String],
         approvalEnabled: Bool = false,
         approvalTimeoutSec: Int,
@@ -857,6 +868,7 @@ struct AppConfig: Codable, Equatable {
         self.manualMood = manualMood
         self.bubblePosition = Self.normalizeBubblePosition(bubblePosition)
         self.fxLevel = Self.normalizeFxLevel(fxLevel)
+        self.motionSpeed = Self.normalizeMotionSpeed(motionSpeed)
         self.hideOnFullscreenApps = hideOnFullscreenApps
         self.approvalEnabled = approvalEnabled
         self.approvalTimeoutSec = approvalTimeoutSec
@@ -902,6 +914,7 @@ struct AppConfig: Codable, Equatable {
         self.manualMood = (try? c.decode(String.self, forKey: .manualMood)) ?? d.manualMood
         self.bubblePosition = Self.normalizeBubblePosition(try? c.decode(String.self, forKey: .bubblePosition))
         self.fxLevel = Self.normalizeFxLevel(try? c.decode(String.self, forKey: .fxLevel))
+        self.motionSpeed = Self.normalizeMotionSpeed(try? c.decode(String.self, forKey: .motionSpeed))
         self.hideOnFullscreenApps = (try? c.decode([String].self, forKey: .hideOnFullscreenApps)) ?? d.hideOnFullscreenApps
         self.approvalEnabled = (try? c.decode(Bool.self, forKey: .approvalEnabled)) ?? d.approvalEnabled
         self.approvalTimeoutSec = (try? c.decode(Int.self, forKey: .approvalTimeoutSec)) ?? d.approvalTimeoutSec

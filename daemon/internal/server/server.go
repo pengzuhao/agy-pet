@@ -131,6 +131,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/voice/warmup", s.handleVoiceWarmup)
 	s.mux.HandleFunc("POST /api/voice/barge-in", s.handleVoiceBargeIn)
 	s.mux.HandleFunc("POST /api/voice/audition", s.handleVoiceAudition)
+	s.mux.HandleFunc("POST /api/voice/speak", s.handleVoiceSpeak)
 	s.mux.HandleFunc("POST /api/interact", s.handleInteract)
 	s.mux.HandleFunc("POST /api/system/event", s.handleSystemEvent)
 	s.mux.HandleFunc("POST /api/system/snapshot", s.handleSystemSnapshot)
@@ -1265,6 +1266,123 @@ func (s *Server) handleVoiceAudition(w http.ResponseWriter, r *http.Request) {
 		"ok":       true,
 		"degraded": true,
 		"cue":      cue,
+	})
+}
+
+type speakRequest struct {
+	VoiceID     string        `json:"voiceId"`
+	Emotion     model.Emotion `json:"emotion"`
+	Text        string        `json:"text"`
+	Interrupt   *bool         `json:"interrupt,omitempty"`
+	FallbackCue *bool         `json:"fallbackCue,omitempty"`
+}
+
+// handleVoiceSpeak synthesizes and broadcasts a one-shot TTS clip without mutating
+// pet state or emitting a duplicate bubble (used by client-choreographed events like
+// character pack switch entrances).
+func (s *Server) handleVoiceSpeak(w http.ResponseWriter, r *http.Request) {
+	var req speakRequest
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		writeError(w, http.StatusBadRequest, "text is required")
+		return
+	}
+
+	cfg := s.deps.ConfigStore.Get()
+	if !cfg.TTSEnabled {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"muted":    true,
+			"degraded": false,
+		})
+		return
+	}
+
+	voiceID := strings.TrimSpace(req.VoiceID)
+	if voiceID == "" {
+		voiceID = cfg.VoiceID
+	}
+	voiceID = voices.ResolveVoiceID(voiceID)
+	preset, ok := voices.Get(voiceID)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid voiceId %q", voiceID))
+		return
+	}
+	emotion := req.Emotion
+	if emotion == "" {
+		emotion = preset.DefaultEmotion
+	}
+	interrupt := true
+	if req.Interrupt != nil {
+		interrupt = *req.Interrupt
+	}
+	fallbackCue := true
+	if req.FallbackCue != nil {
+		fallbackCue = *req.FallbackCue
+	}
+
+	turnCtx, turnGen := s.beginVoiceTurn()
+	synthCtx, cancel := context.WithCancel(turnCtx)
+	defer cancel()
+	go func() {
+		select {
+		case <-r.Context().Done():
+			cancel()
+		case <-synthCtx.Done():
+		}
+	}()
+
+	if id, _, ok := s.synthesizeCached(synthCtx, text, voiceID, emotion, preset.Speed); ok {
+		if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":        true,
+				"cancelled": true,
+			})
+			return
+		}
+		audioURL := "/audio/" + id + ".wav"
+		s.deps.Hub.Broadcast("audio_play", model.AudioPlayEvent{
+			ID:        id,
+			URL:       audioURL,
+			Cue:       "",
+			Text:      "",
+			Emotion:   emotion,
+			Interrupt: interrupt,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"audioUrl": audioURL,
+			"degraded": false,
+		})
+		return
+	}
+
+	if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"cancelled": true,
+		})
+		return
+	}
+
+	if fallbackCue {
+		cue := cueForEmotion(emotion)
+		s.emitCueForVoice(cue, voiceID, "", emotion, interrupt)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"degraded": true,
+			"cue":      cue,
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"degraded": true,
 	})
 }
 

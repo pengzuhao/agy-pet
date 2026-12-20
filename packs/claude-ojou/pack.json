@@ -478,5 +478,23 @@
         0.9395
       ]
     }
+  },
+  "clipSpeeds": {
+    "ban_threat": 1.56,
+    "curtsy_bow": 1.18,
+    "hair_tuck": 1.34,
+    "idle": 1.05,
+    "ojou_laugh": 1.32,
+    "pace_walk": 1.39,
+    "pet": 1.32,
+    "poke": 1.5,
+    "quota_sigh": 1.09,
+    "read_page": 1.34,
+    "sleeping": 1.1,
+    "speaking": 1.34,
+    "stomp_angry": 1.53,
+    "tsun_turn": 1.2,
+    "waltz_spin": 1.32,
+    "working": 1.34
   }
 }

@@ -417,5 +417,23 @@
         0.9395
       ]
     }
+  },
+  "clipSpeeds": {
+    "fan_flutter": 1.26,
+    "graceful_twirl": 1.32,
+    "happy_bounce": 1.39,
+    "idle": 1.07,
+    "pace_walk": 1.39,
+    "pet": 1.32,
+    "poke": 1.55,
+    "shy_peek_fan": 1.31,
+    "sleeping": 1.1,
+    "sleeve_bow": 1.31,
+    "speaking": 1.33,
+    "star_blessing": 1.5,
+    "stomp_angry": 1.53,
+    "thinking": 1.34,
+    "two_hand_wave": 1.18,
+    "working": 1.28
   }
 }

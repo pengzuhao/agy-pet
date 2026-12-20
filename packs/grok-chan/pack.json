@@ -417,5 +417,23 @@
         0.9395
       ]
     }
+  },
+  "clipSpeeds": {
+    "blow_kiss_wink": 1.56,
+    "evil_giggle": 1.27,
+    "hair_flip_ponytail": 1.53,
+    "idle": 1.04,
+    "pace_walk": 1.32,
+    "pearl_heel_pose": 1.44,
+    "pet": 1.21,
+    "poke": 1.45,
+    "runway_turn": 1.32,
+    "sarcastic_roast": 1.27,
+    "sleeping": 1.05,
+    "speaking": 1.26,
+    "stomp_angry": 1.42,
+    "thinking": 1.3,
+    "wing_flutter_smirk": 1.56,
+    "working": 1.26
   }
 }

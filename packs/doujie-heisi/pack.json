@@ -477,5 +477,23 @@
         0.9395
       ]
     }
+  },
+  "clipSpeeds": {
+    "arms_crossed": 1.3,
+    "blow_kiss": 1.56,
+    "hair_flip": 1.56,
+    "idle": 1.01,
+    "kneel_apologize": 1.56,
+    "lean_tease": 1.24,
+    "pace_walk": 1.42,
+    "pet": 1.34,
+    "poke": 1.53,
+    "runway_turn": 1.45,
+    "scarf_adjust": 1.33,
+    "sleeping": 1.1,
+    "speaking": 1.34,
+    "stomp_angry": 1.52,
+    "thinking": 1.34,
+    "working": 1.31
   }
 }

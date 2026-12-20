@@ -479,5 +479,23 @@
         0.9395
       ]
     }
+  },
+  "clipSpeeds": {
+    "arms_crossed_deny": 1.24,
+    "hair_sweep": 1.34,
+    "idle": 1.05,
+    "noble_nod": 1.34,
+    "pace_walk": 1.35,
+    "pet": 1.3,
+    "poke": 1.52,
+    "queen_command": 1.31,
+    "royal_spin": 1.37,
+    "sleeping": 1.07,
+    "speaking": 1.31,
+    "stomp_angry": 1.48,
+    "tail_lash_jealous": 1.47,
+    "thinking": 1.34,
+    "wing_hover": 1.39,
+    "working": 1.34
   }
 }

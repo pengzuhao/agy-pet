@@ -217,6 +217,7 @@ type Config struct {
 	ManualMood             string   `json:"manualMood"`     // "" (auto) | off | coding | focus | debug | ai_sprint | dnd | eating | coffee | music | boba | late_night | happy | need_pet | busy_grump | sleepy
 	BubblePosition         string   `json:"bubblePosition"` // smart_vertical | top | bottom | smart_side
 	FxLevel                string   `json:"fxLevel"`        // minimal | ambient | off
+	MotionSpeed            string   `json:"motionSpeed"`    // calm | lively | fast
 	HideOnFullscreenApps   []string `json:"hideOnFullscreenApps"`
 	ApprovalEnabled        bool     `json:"approvalEnabled"`
 	ApprovalTimeoutSec     int      `json:"approvalTimeoutSec"`
@@ -259,6 +260,7 @@ type ConfigPatch struct {
 	ManualMood             *string   `json:"manualMood,omitempty"`
 	BubblePosition         *string   `json:"bubblePosition,omitempty"`
 	FxLevel                *string   `json:"fxLevel,omitempty"`
+	MotionSpeed            *string   `json:"motionSpeed,omitempty"`
 	HideOnFullscreenApps   *[]string `json:"hideOnFullscreenApps,omitempty"`
 	ApprovalEnabled        *bool     `json:"approvalEnabled,omitempty"`
 	ApprovalTimeoutSec     *int      `json:"approvalTimeoutSec,omitempty"`
@@ -301,6 +303,7 @@ func DefaultConfig() Config {
 		ManualMood:             "",
 		BubblePosition:         "smart_vertical",
 		FxLevel:                "minimal",
+		MotionSpeed:            "lively",
 		HideOnFullscreenApps: []string{
 			"com.apple.iWork.Keynote",
 			"com.colliderli.iina",
