@@ -37,6 +37,7 @@ DEFAULT_MLX_CACHE_LIMIT_MB = 64
 DEFAULT_TECH_HOTWORDS: list[str] = [
     "Antigravity",
     "AGY-Pet",
+    "大肥鱼",
     "Kubernetes",
     "K8s",
     "Docker",
@@ -59,6 +60,11 @@ DEFAULT_TECH_HOTWORDS: list[str] = [
     "Pod",
     "MCP",
 ]
+
+# Deterministic homophone corrections applied after ASR decoding across all backends.
+_STT_CORRECTIONS: tuple[tuple[str, str], ...] = (
+    ("大飞鱼", "大肥鱼"),
+)
 
 # Strip SenseVoice / ASR control tags such as <|zh|><|NEUTRAL|><|Speech|><|woitn|>
 _CONTROL_TAG_RE = re.compile(r"<\|[^|>]+\|>")
@@ -126,6 +132,8 @@ def _decode_audio_to_16k_mono(audio_bytes: bytes) -> tuple[np.ndarray, float]:
 def _clean_transcript(text: str) -> str:
     cleaned = _CONTROL_TAG_RE.sub("", text or "")
     cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
+    for wrong, right in _STT_CORRECTIONS:
+        cleaned = cleaned.replace(wrong, right)
     return cleaned
 
 

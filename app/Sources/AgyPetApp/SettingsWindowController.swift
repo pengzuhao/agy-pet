@@ -302,6 +302,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if !clip.isEmpty {
                 onPlayMotionRequested?(clip, label, packId)
             }
+        case "openExternalURL":
+            if let raw = (dict["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let url = URL(string: raw),
+               let scheme = url.scheme?.lowercased(),
+               (scheme == "https" || scheme == "http"),
+               let host = url.host, !host.isEmpty {
+                NSWorkspace.shared.open(url)
+            }
         default:
             break
         }

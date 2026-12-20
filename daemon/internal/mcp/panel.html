@@ -1,0 +1,1806 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AGY-Pet Control Panel</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg-primary: var(--color-background-primary, #111318);
+    --bg-secondary: var(--color-background-secondary, #181c24);
+    --bg-tertiary: var(--color-background-tertiary, #202632);
+    --text-primary: var(--color-text-primary, #edf1f7);
+    --text-secondary: var(--color-text-secondary, #9aa5b5);
+    --text-tertiary: var(--color-text-tertiary, #6c7789);
+    --border-primary: var(--color-border-primary, rgba(255, 255, 255, 0.12));
+    --border-secondary: var(--color-border-secondary, rgba(255, 255, 255, 0.07));
+    --accent: var(--color-ring-primary, #5b8cff);
+    --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+    --ok: var(--color-text-success, #34d399);
+    --warn: var(--color-text-warning, #fbbf24);
+    --danger: var(--color-text-danger, #f87171);
+    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", sans-serif);
+    --radius-lg: 12px;
+    --radius-md: 9px;
+    --radius-sm: 7px;
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg-primary: var(--color-background-primary, #f7f8fa);
+    --bg-secondary: var(--color-background-secondary, #ffffff);
+    --bg-tertiary: var(--color-background-tertiary, #eef1f6);
+    --text-primary: var(--color-text-primary, #161a22);
+    --text-secondary: var(--color-text-secondary, #4f5968);
+    --text-tertiary: var(--color-text-tertiary, #7a8596);
+    --border-primary: var(--color-border-primary, rgba(16, 24, 40, 0.14));
+    --border-secondary: var(--color-border-secondary, rgba(16, 24, 40, 0.08));
+    --ok: var(--color-text-success, #059669);
+    --warn: var(--color-text-warning, #d97706);
+    --danger: var(--color-text-danger, #dc2626);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: var(--font);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    width: 100%;
+    padding: 12px 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Header */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    font-size: 15px;
+    background: var(--bg-tertiary);
+    border: 1px solid var(--border-primary);
+    flex-shrink: 0;
+  }
+
+  .brand-title {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .brand-sub {
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .status-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-secondary);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.off { background: var(--text-tertiary); }
+
+  /* Action Bar */
+  .action-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 550;
+    padding: 6px 11px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+    white-space: nowrap;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--bg-tertiary);
+    border-color: var(--accent);
+  }
+
+  .btn:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+
+  .btn:disabled {
+    opacity: 0.52;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: #ffffff;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 88%, #000000);
+    border-color: transparent;
+  }
+
+  .btn-active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--text-primary);
+  }
+
+  .btn-sm {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+
+  .action-spacer {
+    flex: 1;
+    min-width: 4px;
+  }
+
+  /* Stage Card */
+  .stage-card {
+    position: relative;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-primary);
+    background:
+      radial-gradient(circle at 50% 42%, var(--stage-glow, rgba(91, 140, 255, 0.14)), transparent 68%),
+      radial-gradient(var(--border-secondary) 1px, transparent 1px),
+      var(--bg-secondary);
+    background-size: 100% 100%, 16px 16px, 100% 100%;
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: minmax(150px, 210px) 1fr;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 14px;
+    min-height: 176px;
+  }
+
+  @media (max-width: 460px) {
+    .stage-card {
+      grid-template-columns: 1fr;
+      text-align: center;
+    }
+    .stage-meta {
+      align-items: center;
+    }
+    .stage-badges {
+      justify-content: center;
+    }
+  }
+
+  .stage-viewport {
+    position: relative;
+    width: 100%;
+    max-width: 196px;
+    aspect-ratio: 1 / 1;
+    margin: 0 auto;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  #stage-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .stage-offline-img {
+    width: 88%;
+    height: 88%;
+    object-fit: contain;
+    border-radius: 10px;
+    filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.25));
+  }
+
+  .stage-emblem {
+    width: 116px;
+    height: 116px;
+    border-radius: 24px;
+    display: grid;
+    place-items: center;
+    font-size: 52px;
+    border: 1px solid var(--border-primary);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  }
+
+  .stage-fps-badge {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+    border: 1px solid var(--border-secondary);
+    color: var(--text-secondary);
+    backdrop-filter: blur(6px);
+  }
+
+  .stage-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .stage-name-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .stage-name {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+  }
+
+  .stage-cat {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .stage-quote {
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: color-mix(in srgb, var(--bg-tertiary) 72%, transparent);
+    border: 1px solid var(--border-secondary);
+    border-radius: var(--radius-sm);
+    padding: 6px 9px;
+  }
+
+  .stage-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+
+  .stage-offline-cta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  .stage-hint {
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+
+  /* Section Containers */
+  .section {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-secondary);
+    border-radius: var(--radius-lg);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .section-title {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .section-sub {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  /* Pack Switcher Grid */
+  .pack-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 8px;
+  }
+
+  .pack-card {
+    appearance: none;
+    text-align: left;
+    font-family: inherit;
+    color: inherit;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-secondary);
+    border-radius: var(--radius-md);
+    padding: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    transition: border-color 120ms ease, background 120ms ease, transform 80ms ease;
+    position: relative;
+    min-width: 0;
+  }
+
+  .pack-card:hover {
+    border-color: var(--border-primary);
+    background: var(--bg-tertiary);
+  }
+
+  .pack-card.is-active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .pack-thumb {
+    width: 44px;
+    height: 44px;
+    border-radius: 9px;
+    flex-shrink: 0;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--border-secondary);
+    font-size: 22px;
+    background: var(--bg-tertiary);
+  }
+
+  .pack-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .pack-info {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .pack-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pack-desc {
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pack-mode-tag {
+    font-size: 10px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pack-mode-tag.pinned { color: var(--warn); }
+  .pack-mode-tag.carousel { color: var(--ok); }
+
+  /* Motion Controls */
+  .mode-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .motion-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 7px;
+  }
+
+  .motion-card {
+    appearance: none;
+    font-family: inherit;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-secondary);
+    border-radius: var(--radius-sm);
+    padding: 5px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 120ms ease, background 120ms ease, transform 80ms ease;
+    text-align: left;
+    min-width: 0;
+  }
+
+  .motion-card:hover {
+    border-color: var(--accent);
+    background: var(--bg-tertiary);
+  }
+
+  .motion-card.is-pinned {
+    border-color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 12%, var(--bg-primary));
+  }
+
+  .motion-card.is-checked {
+    border-color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 12%, var(--bg-primary));
+  }
+
+  .motion-card.is-playing {
+    box-shadow: 0 0 0 1.5px var(--accent);
+  }
+
+  .motion-media {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 5px;
+    overflow: hidden;
+    background: var(--bg-tertiary);
+    display: grid;
+    place-items: center;
+  }
+
+  .motion-media img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .motion-fallback {
+    font-size: 24px;
+    line-height: 1;
+  }
+
+  .motion-badge {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-primary) 86%, transparent);
+    border: 1px solid var(--border-primary);
+    color: var(--text-primary);
+    display: none;
+  }
+
+  .motion-badge.show { display: inline-block; }
+  .motion-card.is-pinned .motion-badge {
+    background: var(--warn);
+    color: #111318;
+    border-color: transparent;
+  }
+  .motion-card.is-checked .motion-badge {
+    background: var(--ok);
+    color: #0b1612;
+    border-color: transparent;
+  }
+
+  .motion-label {
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 27px;
+  }
+
+  /* Support / Donation Footer */
+  .support-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-secondary);
+    border-radius: var(--radius-lg);
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .support-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .support-title {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .support-desc {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .support-links {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 12px;
+    transform: translate(-50%, 14px);
+    opacity: 0;
+    pointer-events: none;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    border: 1px solid var(--border-primary);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 11.5px;
+    font-weight: 500;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    transition: opacity 150ms ease, transform 150ms ease;
+    z-index: 50;
+    max-width: calc(100% - 24px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<main class="app">
+  <!-- Header -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" id="brand-emoji">🐾</div>
+      <div style="min-width:0;">
+        <div class="brand-title">AGY-Pet 控制台</div>
+        <div class="brand-sub" id="brand-sub">连接中…</div>
+      </div>
+    </div>
+    <div class="status-pills">
+      <span class="pill" id="pill-daemon"><span class="dot off"></span><span>检测中</span></span>
+      <span class="pill" id="pill-ls"><span class="dot off"></span><span>LS 未同步</span></span>
+    </div>
+  </header>
+
+  <!-- Quick Action Bar -->
+  <section class="action-bar" aria-label="快捷操作">
+    <button type="button" class="btn btn-primary" id="btn-launch">🚀 弹出到 macOS 桌面悬浮</button>
+    <button type="button" class="btn" id="btn-showcase">🎭 演示全部动作</button>
+    <button type="button" class="btn" id="btn-refresh">↻ 刷新</button>
+    <span class="action-spacer"></span>
+    <button type="button" class="btn btn-sm hidden" id="btn-stop-desktop" title="停止桌面悬浮宠与本地守护进程">⏹ 停止桌面</button>
+  </section>
+
+  <!-- Mini 24fps Stacked-Alpha WebGL Stage -->
+  <section class="stage-card" id="stage-card">
+    <div class="stage-viewport" id="stage-viewport" title="点击与宠物互动">
+      <span class="stage-fps-badge" id="stage-badge">WebGL · 24fps</span>
+      <canvas id="stage-canvas" width="320" height="320"></canvas>
+      <img id="stage-offline-img" class="stage-offline-img hidden" alt="角色预览" />
+      <div id="stage-emblem" class="stage-emblem hidden">🐾</div>
+    </div>
+    <div class="stage-meta">
+      <div class="stage-name-row">
+        <span class="stage-name" id="stage-name">AGY-Pet</span>
+        <span class="stage-cat" id="stage-cat"></span>
+      </div>
+      <div class="stage-quote" id="stage-quote">正在加载角色状态…</div>
+      <div class="stage-badges" id="stage-badges"></div>
+      <div class="stage-offline-cta hidden" id="stage-offline-cta">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-offline-launch">🚀 一键拉起桌面桌宠</button>
+        <span class="stage-hint" id="stage-offline-hint">启动后即可实时流式播放 24fps 透明动画</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Character Switcher -->
+  <section class="section">
+    <div class="section-head">
+      <div class="section-title">✨ 角色切换 <span class="section-sub" id="pack-count"></span></div>
+      <div class="section-sub">点击卡片即时切换角色</div>
+    </div>
+    <div class="pack-grid" id="pack-grid"></div>
+  </section>
+
+  <!-- Motion Catalog & Idle Mode Panel -->
+  <section class="section">
+    <div class="section-head">
+      <div class="section-title" id="motion-title">🎬 角色动作面板</div>
+      <div class="section-sub" id="motion-mode-summary">智能默认</div>
+    </div>
+    <div class="mode-bar" id="mode-bar"></div>
+    <div class="section-sub" id="motion-sub">点击下方动作缩略图即时预览或配置待机模式</div>
+    <div class="motion-grid" id="motion-grid"></div>
+  </section>
+
+  <!-- Support / Donation Footer -->
+  <footer class="support-card">
+    <div class="support-copy">
+      <div class="support-title">☕ 支持作者 · AGY-Pet 开源项目</div>
+      <div class="support-desc">如果桌宠让你的编码时光更轻松，欢迎点个 Star 或请作者喝杯咖啡</div>
+    </div>
+    <div class="support-links">
+      <button type="button" class="btn btn-sm" id="btn-sponsor">☕ GitHub Sponsors</button>
+      <button type="button" class="btn btn-sm" id="btn-repo">⭐ GitHub 仓库</button>
+    </div>
+  </footer>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  const SPONSOR_URL = 'https://github.com/sponsors/pengzuhao';
+  const REPO_URL = 'https://github.com/pengzuhao/agy-pet';
+
+  // --- MCP Apps JSON-RPC 2.0 postMessage Bridge (SEP-1865) ---
+  class MCPAppBridge {
+    constructor() {
+      this._nextId = 1;
+      this._pending = new Map();
+      this.hostContext = null;
+      this.hostCapabilities = {};
+      this.connected = false;
+      this.onToolResult = null;
+      this.onHostContextChanged = null;
+
+      window.addEventListener('message', (ev) => this._handleMessage(ev));
+    }
+
+    _post(payload) {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(payload, '*');
+      }
+    }
+
+    _handleMessage(ev) {
+      const msg = ev && ev.data;
+      if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+
+      // Response to our outbound request
+      if (msg.id !== undefined && msg.method === undefined) {
+        const waiter = this._pending.get(msg.id);
+        if (!waiter) return;
+        this._pending.delete(msg.id);
+        clearTimeout(waiter.timer);
+        if (msg.error) {
+          waiter.reject(new Error(msg.error.message || 'MCP host error'));
+        } else {
+          waiter.resolve(msg.result);
+        }
+        return;
+      }
+
+      // Inbound request from host (must reply)
+      if (msg.id !== undefined && typeof msg.method === 'string') {
+        if (msg.method === 'ping' || msg.method === 'ui/resource-teardown') {
+          this._post({ jsonrpc: '2.0', id: msg.id, result: {} });
+        } else {
+          this._post({
+            jsonrpc: '2.0',
+            id: msg.id,
+            error: { code: -32601, message: 'Method not found: ' + msg.method }
+          });
+        }
+        return;
+      }
+
+      // Inbound notification from host
+      if (typeof msg.method === 'string') {
+        switch (msg.method) {
+          case 'ui/notifications/tool-result':
+            if (typeof this.onToolResult === 'function') {
+              this.onToolResult(msg.params || {});
+            }
+            break;
+          case 'ui/notifications/host-context-changed':
+            this.hostContext = Object.assign({}, this.hostContext || {}, msg.params || {});
+            if (typeof this.onHostContextChanged === 'function') {
+              this.onHostContextChanged(this.hostContext);
+            }
+            break;
+          default:
+            break;
+        }
+      }
+    }
+
+    request(method, params, timeoutMs = 15000) {
+      if (!window.parent || window.parent === window) {
+        return Promise.reject(new Error('No MCP host parent window'));
+      }
+      const id = this._nextId++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this._pending.delete(id);
+          reject(new Error('MCP request timed out: ' + method));
+        }, timeoutMs);
+        this._pending.set(id, { resolve, reject, timer });
+        this._post({ jsonrpc: '2.0', id, method, params: params || {} });
+      });
+    }
+
+    notify(method, params) {
+      this._post({ jsonrpc: '2.0', method, params: params || {} });
+    }
+
+    async connect() {
+      if (!window.parent || window.parent === window) {
+        return false;
+      }
+      try {
+        const res = await this.request('ui/initialize', {
+          appInfo: { name: 'AGY-Pet', version: '0.1.0' },
+          appCapabilities: {},
+          protocolVersion: '2026-01-26'
+        }, 4000);
+        this.connected = true;
+        this.hostCapabilities = (res && res.hostCapabilities) || {};
+        this.hostContext = (res && res.hostContext) || null;
+        this.notify('ui/notifications/initialized', {});
+        if (this.hostContext && typeof this.onHostContextChanged === 'function') {
+          this.onHostContextChanged(this.hostContext);
+        }
+        return true;
+      } catch (_err) {
+        this.connected = false;
+        return false;
+      }
+    }
+
+    callTool(name, args) {
+      return this.request('tools/call', { name, arguments: args || {} }, 35000);
+    }
+
+    async openLink(url) {
+      if (this.connected) {
+        try {
+          await this.request('ui/open-link', { url }, 5000);
+          return;
+        } catch (_err) {
+          // Fall through to window.open
+        }
+      }
+      try {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      } catch (_e) {}
+    }
+
+    reportSize() {
+      if (!this.connected) return;
+      const root = document.documentElement;
+      const height = Math.ceil(root.scrollHeight || document.body.scrollHeight || 0);
+      const width = Math.ceil(root.clientWidth || 0);
+      if (height > 0) {
+        this.notify('ui/notifications/size-changed', { width, height });
+      }
+    }
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if (ctx.theme === 'light' || ctx.theme === 'dark') {
+      document.documentElement.dataset.theme = ctx.theme;
+      document.documentElement.style.colorScheme = ctx.theme;
+    }
+    const vars = ctx.styles && ctx.styles.variables;
+    if (vars && typeof vars === 'object') {
+      for (const [k, v] of Object.entries(vars)) {
+        if (typeof k === 'string' && k.startsWith('--') && v != null) {
+          document.documentElement.style.setProperty(k, String(v));
+        }
+      }
+    }
+  }
+
+  // --- 24fps Stacked-Alpha WebGL Transparent Pet Stage ---
+  class StackedAlphaStage {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.gl = null;
+      this.prog = null;
+      this.tex = null;
+      this.vid = null;
+      this.rafId = 0;
+      this.lastDrawMs = 0;
+      this.frameIntervalMs = 1000 / 24;
+      this.currentUrl = '';
+      this.active = false;
+      this.hasFrame = false;
+      this.onEnded = null;
+      this.onError = null;
+      this.onPlaying = null;
+    }
+
+    _initGL() {
+      if (this.gl) return true;
+      const gl = this.canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true })
+        || this.canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: true });
+      if (!gl) return false;
+      this.gl = gl;
+
+      const vs = `
+        attribute vec2 aPos;
+        varying vec2 vUv;
+        void main() {
+          vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }
+      `;
+      const fs = `
+        precision mediump float;
+        varying vec2 vUv;
+        uniform sampler2D uTex;
+        void main() {
+          vec3 rgb = texture2D(uTex, vec2(vUv.x, vUv.y * 0.5)).rgb;
+          float a = texture2D(uTex, vec2(vUv.x, 0.5 + vUv.y * 0.5)).r;
+          a = smoothstep(0.02, 0.98, a);
+          gl_FragColor = vec4(rgb * a, a);
+        }
+      `;
+      const compile = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return s;
+      };
+      const prog = gl.createProgram();
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(prog);
+      this.prog = prog;
+      this.aPos = gl.getAttribLocation(prog, 'aPos');
+      this.uTex = gl.getUniformLocation(prog, 'uTex');
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      this.buf = buf;
+
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+      this.tex = tex;
+
+      const vid = document.createElement('video');
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.crossOrigin = 'anonymous';
+      vid.preload = 'auto';
+      vid.addEventListener('ended', () => {
+        if (typeof this.onEnded === 'function') this.onEnded();
+      });
+      vid.addEventListener('error', () => {
+        if (this.currentUrl && typeof this.onError === 'function') this.onError();
+      });
+      vid.addEventListener('playing', () => {
+        this.hasFrame = true;
+        if (typeof this.onPlaying === 'function') this.onPlaying();
+      });
+      this.vid = vid;
+      return true;
+    }
+
+    play(url, loop) {
+      if (!url) {
+        this.stop();
+        return false;
+      }
+      if (!this._initGL()) return false;
+      this.vid.loop = !!loop;
+      if (this.currentUrl !== url) {
+        this.currentUrl = url;
+        this.hasFrame = false;
+        this.vid.src = url;
+        this.vid.load();
+      }
+      this.vid.play().catch(() => {});
+      this.active = true;
+      this._startLoop();
+      return true;
+    }
+
+    stop() {
+      this.active = false;
+      this.currentUrl = '';
+      this.hasFrame = false;
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
+      if (this.vid) {
+        try {
+          this.vid.pause();
+          this.vid.removeAttribute('src');
+          this.vid.load();
+        } catch (_e) {}
+      }
+      if (this.gl) {
+        this.gl.clearColor(0, 0, 0, 0);
+        this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+      }
+    }
+
+    _startLoop() {
+      if (this.rafId) return;
+      const tick = (now) => {
+        if (!this.active) {
+          this.rafId = 0;
+          return;
+        }
+        this.rafId = requestAnimationFrame(tick);
+        if (now - this.lastDrawMs < this.frameIntervalMs) return;
+        this.lastDrawMs = now;
+        this._draw();
+      };
+      this.rafId = requestAnimationFrame(tick);
+    }
+
+    _draw() {
+      const gl = this.gl;
+      const vid = this.vid;
+      if (!gl || !vid || vid.readyState < 2 || vid.videoWidth <= 0) return;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = this.canvas.getBoundingClientRect();
+      const targetW = Math.max(120, Math.min(512, Math.floor((rect.width || 196) * dpr)));
+      const targetH = Math.max(120, Math.min(512, Math.floor((rect.height || 196) * dpr)));
+      if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+        this.canvas.width = targetW;
+        this.canvas.height = targetH;
+      }
+
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      gl.useProgram(this.prog);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
+      gl.enableVertexAttribArray(this.aPos);
+      gl.vertexAttribPointer(this.aPos, 2, gl.FLOAT, false, 0, 0);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.tex);
+      try {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
+      } catch (_e) {
+        return;
+      }
+      gl.uniform1i(this.uTex, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+  }
+
+  // --- App State ---
+  const state = {
+    daemonOnline: false,
+    daemonUrl: 'http://127.0.0.1:17388',
+    platform: 'darwin',
+    lsConnected: false,
+    ttsStatus: 'offline',
+    petState: 'idle',
+    showcaseActive: false,
+    config: { packId: 'dafeiyu', packIdleMotions: {} },
+    packs: [],
+    currentPackPreviewDataUrl: '',
+    uiEditMode: {},        // packId -> 'default' | 'pinned' | 'carousel'
+    playingClip: 'idle',
+    playingOneShot: false,
+    carouselIdx: 0,
+    busy: false
+  };
+
+  let idleTimer = 0;
+  let toastTimer = 0;
+  let lastMotionGridSig = '';
+
+  const els = {
+    brandEmoji: document.getElementById('brand-emoji'),
+    brandSub: document.getElementById('brand-sub'),
+    pillDaemon: document.getElementById('pill-daemon'),
+    pillLS: document.getElementById('pill-ls'),
+    btnLaunch: document.getElementById('btn-launch'),
+    btnShowcase: document.getElementById('btn-showcase'),
+    btnRefresh: document.getElementById('btn-refresh'),
+    btnStopDesktop: document.getElementById('btn-stop-desktop'),
+    stageCard: document.getElementById('stage-card'),
+    stageViewport: document.getElementById('stage-viewport'),
+    stageBadge: document.getElementById('stage-badge'),
+    stageCanvas: document.getElementById('stage-canvas'),
+    stageOfflineImg: document.getElementById('stage-offline-img'),
+    stageEmblem: document.getElementById('stage-emblem'),
+    stageName: document.getElementById('stage-name'),
+    stageCat: document.getElementById('stage-cat'),
+    stageQuote: document.getElementById('stage-quote'),
+    stageBadges: document.getElementById('stage-badges'),
+    stageOfflineCta: document.getElementById('stage-offline-cta'),
+    btnOfflineLaunch: document.getElementById('btn-offline-launch'),
+    stageOfflineHint: document.getElementById('stage-offline-hint'),
+    packCount: document.getElementById('pack-count'),
+    packGrid: document.getElementById('pack-grid'),
+    motionTitle: document.getElementById('motion-title'),
+    motionModeSummary: document.getElementById('motion-mode-summary'),
+    modeBar: document.getElementById('mode-bar'),
+    motionSub: document.getElementById('motion-sub'),
+    motionGrid: document.getElementById('motion-grid'),
+    btnSponsor: document.getElementById('btn-sponsor'),
+    btnRepo: document.getElementById('btn-repo'),
+    toast: document.getElementById('toast')
+  };
+
+  const bridge = new MCPAppBridge();
+  const stage = new StackedAlphaStage(els.stageCanvas);
+
+  function showToast(msg) {
+    if (!msg) return;
+    els.toast.textContent = msg;
+    els.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2600);
+  }
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function currentPack() {
+    const id = (state.config && state.config.packId) || '';
+    return state.packs.find((p) => p.id === id) || state.packs[0] || null;
+  }
+
+  function getSavedIdleConfig(pack) {
+    if (!pack) return { mode: 'default', pin: '', clips: [] };
+    const map = (state.config && state.config.packIdleMotions) || {};
+    const raw = map[pack.id] || {};
+    const catalog = Array.isArray(pack.motionCatalog) ? pack.motionCatalog : [];
+    const validClips = Array.isArray(raw.clips)
+      ? raw.clips.filter((id) => catalog.some((m) => m.id === id))
+      : [];
+    if (raw.mode === 'pinned' && raw.pin) {
+      return { mode: 'pinned', pin: raw.pin, clips: validClips };
+    }
+    if (raw.mode === 'carousel' && validClips.length > 0) {
+      return { mode: 'carousel', pin: raw.pin || '', clips: validClips };
+    }
+    return { mode: 'default', pin: raw.pin || '', clips: validClips };
+  }
+
+  function packAccentStyle(pack) {
+    const accent = pack && Array.isArray(pack.accent) && pack.accent.length >= 2
+      ? pack.accent
+      : ['#3b82f6', '#8b5cf6'];
+    return `linear-gradient(135deg, ${accent[0]}33, ${accent[1]}44)`;
+  }
+
+  function clipUrl(pack, clipId) {
+    if (!pack || !state.daemonOnline || !pack.videos) return '';
+    const rel = pack.videos[clipId] || pack.videos.idle;
+    if (!rel) return '';
+    if (/^https?:\/\//i.test(rel)) return rel;
+    return `${state.daemonUrl}/packs/${encodeURIComponent(pack.id)}/${encodeURI(rel)}`;
+  }
+
+  function motionInfo(pack, clipId) {
+    const cat = (pack && Array.isArray(pack.motionCatalog)) ? pack.motionCatalog : [];
+    return cat.find((m) => m.id === clipId) || null;
+  }
+
+  function scheduleNextStageClip(pack) {
+    clearTimeout(idleTimer);
+    if (!pack || !state.daemonOnline || !pack.videos) return;
+    const saved = getSavedIdleConfig(pack);
+
+    if (saved.mode === 'pinned' && saved.pin && pack.videos[saved.pin]) {
+      playStageClip(pack, saved.pin, true, false);
+      return;
+    }
+
+    if (saved.mode === 'carousel' && saved.clips.length > 0) {
+      const idx = state.carouselIdx % saved.clips.length;
+      const nextClip = saved.clips[idx];
+      state.carouselIdx = (idx + 1) % saved.clips.length;
+      playStageClip(pack, nextClip, saved.clips.length === 1, false);
+      return;
+    }
+
+    // Default smart idle: play idle, occasionally weave a dailyIdlePool clip.
+    playStageClip(pack, 'idle', true, false);
+    const pool = Array.isArray(pack.dailyIdlePool) && pack.dailyIdlePool.length > 0
+      ? pack.dailyIdlePool.filter((id) => pack.videos[id])
+      : [];
+    if (pool.length > 0) {
+      idleTimer = setTimeout(() => {
+        if (!state.daemonOnline || state.playingOneShot) return;
+        const p = currentPack();
+        if (!p || p.id !== pack.id) return;
+        if (getSavedIdleConfig(p).mode !== 'default') return;
+        const pick = pool[Math.floor(Math.random() * pool.length)];
+        playStageClip(p, pick, false, false);
+      }, 9000);
+    }
+  }
+
+  function playStageClip(pack, clipId, loop, oneShot) {
+    if (!pack) return;
+    const resolved = (pack.videos && pack.videos[clipId]) ? clipId : 'idle';
+    state.playingClip = resolved;
+    state.playingOneShot = !!oneShot;
+    const url = clipUrl(pack, resolved);
+
+    if (url) {
+      els.stageCanvas.classList.remove('hidden');
+      els.stageOfflineImg.classList.add('hidden');
+      els.stageEmblem.classList.add('hidden');
+      els.stageBadge.textContent = `WebGL · 24fps · ${resolved}`;
+      stage.play(url, loop);
+    }
+    updateStageCaption(pack, resolved);
+    highlightPlayingMotion(resolved);
+  }
+
+  stage.onEnded = () => {
+    const pack = currentPack();
+    if (!pack) return;
+    state.playingOneShot = false;
+    scheduleNextStageClip(pack);
+  };
+
+  stage.onError = () => {
+    const pack = currentPack();
+    if (pack) renderStageStaticFallback(pack);
+  };
+
+  function updateStageCaption(pack, clipId) {
+    const item = motionInfo(pack, clipId);
+    if (item && item.memeLine) {
+      els.stageQuote.textContent = `${item.emoji || '✨'} ${item.memeLine}`;
+    } else if (pack && pack.tagline) {
+      els.stageQuote.textContent = pack.tagline;
+    } else {
+      els.stageQuote.textContent = '已就绪，随时陪伴你的 Antigravity 工作流';
+    }
+  }
+
+  function highlightPlayingMotion(clipId) {
+    const cards = els.motionGrid.querySelectorAll('.motion-card');
+    cards.forEach((card) => {
+      card.classList.toggle('is-playing', card.dataset.clip === clipId);
+    });
+  }
+
+  function renderStageStaticFallback(pack) {
+    stage.stop();
+    els.stageCanvas.classList.add('hidden');
+    const previewSrc = state.daemonOnline && pack.previewUrl
+      ? `${state.daemonUrl}${pack.previewUrl}`
+      : (state.currentPackPreviewDataUrl || '');
+    if (previewSrc) {
+      els.stageOfflineImg.src = previewSrc;
+      els.stageOfflineImg.classList.remove('hidden');
+      els.stageEmblem.classList.add('hidden');
+    } else {
+      els.stageOfflineImg.classList.add('hidden');
+      els.stageEmblem.textContent = pack.emoji || '🐾';
+      els.stageEmblem.style.background = packAccentStyle(pack);
+      els.stageEmblem.classList.remove('hidden');
+    }
+    els.stageBadge.textContent = state.daemonOnline ? '静态预览' : '离线预览';
+  }
+
+  function applyPayload(data) {
+    if (!data || typeof data !== 'object') return;
+    const prevPackId = state.config && state.config.packId;
+    const prevOnline = state.daemonOnline;
+
+    if (typeof data.daemonOnline === 'boolean') state.daemonOnline = data.daemonOnline;
+    if (typeof data.daemonUrl === 'string' && data.daemonUrl) state.daemonUrl = data.daemonUrl.replace(/\/+$/, '');
+    if (typeof data.platform === 'string' && data.platform) state.platform = data.platform;
+    if (typeof data.lsConnected === 'boolean') state.lsConnected = data.lsConnected;
+    if (typeof data.ttsStatus === 'string') state.ttsStatus = data.ttsStatus;
+    if (typeof data.state === 'string') state.petState = data.state;
+    if (typeof data.showcaseActive === 'boolean') state.showcaseActive = data.showcaseActive;
+    if (data.config && typeof data.config === 'object') state.config = data.config;
+    if (Array.isArray(data.packs)) state.packs = data.packs;
+    if (typeof data.currentPackPreviewDataUrl === 'string') {
+      state.currentPackPreviewDataUrl = data.currentPackPreviewDataUrl;
+    }
+
+    const pack = currentPack();
+    const packChanged = !pack || pack.id !== prevPackId || prevOnline !== state.daemonOnline;
+    renderAll(packChanged);
+  }
+
+  function renderAll(resetStage) {
+    const pack = currentPack();
+    const isDarwin = state.platform === 'darwin';
+
+    // Topbar
+    els.brandEmoji.textContent = (pack && pack.emoji) || '🐾';
+    els.brandSub.textContent = pack
+      ? `${pack.selfName || pack.name} · ${state.petState || 'idle'}`
+      : 'AGY-Pet 桌面伴侣';
+
+    els.pillDaemon.innerHTML = state.daemonOnline
+      ? '<span class="dot ok"></span><span>Daemon 在线</span>'
+      : '<span class="dot off"></span><span>Daemon 离线</span>';
+    els.pillLS.innerHTML = state.lsConnected
+      ? '<span class="dot ok"></span><span>LS 已连接</span>'
+      : '<span class="dot warn"></span><span>LS 未同步</span>';
+
+    // Action Bar
+    els.btnLaunch.textContent = isDarwin
+      ? (state.daemonOnline ? '🚀 弹出/置前 macOS 桌宠' : '🚀 弹出到 macOS 桌面悬浮')
+      : '🖥️ 桌面悬浮 (仅 macOS)';
+    els.btnShowcase.textContent = state.showcaseActive ? '⏹️ 停止动作演示' : '🎭 演示全部动作';
+    els.btnShowcase.classList.toggle('btn-active', !!state.showcaseActive);
+    els.btnStopDesktop.classList.toggle('hidden', !(isDarwin && state.daemonOnline));
+
+    // Stage
+    if (pack) {
+      const accent0 = (pack.accent && pack.accent[0]) || '#5b8cff';
+      els.stageCard.style.setProperty('--stage-glow', `${accent0}24`);
+      els.stageName.textContent = `${pack.emoji || '✨'} ${pack.selfName || pack.name}`;
+      els.stageCat.textContent = pack.category || '';
+
+      const saved = getSavedIdleConfig(pack);
+      const modeText = saved.mode === 'pinned'
+        ? `📌 常驻：${(motionInfo(pack, saved.pin) || {}).name || saved.pin}`
+        : (saved.mode === 'carousel' ? `🔁 轮播 ${saved.clips.length} 项` : '✨ 智能默认');
+
+      els.stageBadges.innerHTML = `
+        <span class="pill">${esc(modeText)}</span>
+        <span class="pill">动作 ${(pack.motionCatalog || []).length} 个</span>
+        ${state.daemonOnline ? '<span class="pill">点击宠物可互动</span>' : ''}
+      `;
+
+      els.stageOfflineCta.classList.toggle('hidden', state.daemonOnline);
+      if (!state.daemonOnline) {
+        els.btnOfflineLaunch.textContent = isDarwin ? '🚀 一键拉起桌面桌宠' : 'ℹ️ 查看跨平台说明';
+        els.stageOfflineHint.textContent = isDarwin
+          ? '启动后自动切换为 24fps WebGL 透明动画舞台'
+          : '非 macOS 环境可在侧边栏持续管理角色与配置';
+        renderStageStaticFallback(pack);
+        updateStageCaption(pack, state.playingClip);
+      } else if (resetStage || !stage.active) {
+        scheduleNextStageClip(pack);
+      }
+    }
+
+    renderPacks(pack);
+    renderMotions(pack);
+    bridge.reportSize();
+  }
+
+  function renderPacks(activePack) {
+    els.packCount.textContent = `(${state.packs.length})`;
+    els.packGrid.innerHTML = state.packs.map((p) => {
+      const isActive = activePack && p.id === activePack.id;
+      const saved = getSavedIdleConfig(p);
+      let modeLabel = '✨ 默认';
+      let modeCls = '';
+      if (saved.mode === 'pinned') {
+        modeLabel = '📌 常驻';
+        modeCls = 'pinned';
+      } else if (saved.mode === 'carousel') {
+        modeLabel = `🔁 轮播 ${saved.clips.length}`;
+        modeCls = 'carousel';
+      }
+      const packEmoji = esc(p.emoji || '🐾');
+      const thumbHtml = (state.daemonOnline && p.previewUrl)
+        ? `<img src="${esc(state.daemonUrl + p.previewUrl)}" alt="${esc(p.selfName || p.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.classList.remove('hidden')" /><span class="hidden">${packEmoji}</span>`
+        : `<span>${packEmoji}</span>`;
+
+      return `
+        <button type="button" class="pack-card ${isActive ? 'is-active' : ''}" data-pack-id="${esc(p.id)}">
+          <div class="pack-thumb" style="background:${packAccentStyle(p)}">${thumbHtml}</div>
+          <div class="pack-info">
+            <div class="pack-name">${esc(p.selfName || p.name)}</div>
+            <div class="pack-desc">${esc(p.category || p.tagline || '')}</div>
+            <div class="pack-mode-tag ${modeCls}">${esc(modeLabel)}</div>
+          </div>
+        </button>
+      `;
+    }).join('');
+  }
+
+  function renderMotions(pack) {
+    if (!pack) {
+      els.motionGrid.innerHTML = '';
+      return;
+    }
+    const catalog = Array.isArray(pack.motionCatalog) ? pack.motionCatalog : [];
+    const saved = getSavedIdleConfig(pack);
+    const editMode = state.uiEditMode[pack.id] || saved.mode;
+    const dailyPool = (Array.isArray(pack.dailyIdlePool) ? pack.dailyIdlePool : [])
+      .filter((id) => catalog.some((m) => m.id === id));
+
+    els.motionTitle.textContent = `🎬 ${pack.emoji || '✨'} ${pack.selfName || pack.name} · 动作面板 (${catalog.length})`;
+    els.motionModeSummary.textContent = saved.mode === 'pinned'
+      ? `常驻：${(motionInfo(pack, saved.pin) || {}).name || saved.pin}`
+      : (saved.mode === 'carousel' ? `轮播 ${saved.clips.length}/${catalog.length}` : '智能默认');
+
+    if (editMode === 'pinned') {
+      els.motionSub.textContent = '常驻单个：点击下方任意动作缩略图，待机将一直循环该动作';
+    } else if (editMode === 'carousel') {
+      els.motionSub.textContent = `自选轮播：已选 ${saved.clips.length}/${catalog.length} 个动作，点击卡片勾选或取消`;
+    } else {
+      els.motionSub.textContent = '智能默认：待机自动穿插招牌动作；点击任意缩略图可即时预览';
+    }
+
+    // Mode bar
+    els.modeBar.innerHTML = `
+      <button type="button" class="btn btn-sm ${editMode === 'default' ? 'btn-active' : ''}" data-mmode="default">✨ 智能默认</button>
+      <button type="button" class="btn btn-sm ${editMode === 'pinned' ? 'btn-active' : ''}" data-mmode="pinned">📌 常驻单个</button>
+      <button type="button" class="btn btn-sm ${editMode === 'carousel' ? 'btn-active' : ''}" data-mmode="carousel">🔁 自选轮播 (${saved.clips.length}/${catalog.length})</button>
+      ${editMode === 'carousel' ? `
+        <button type="button" class="btn btn-sm" data-batch="all">全选</button>
+        ${dailyPool.length ? '<button type="button" class="btn btn-sm" data-batch="daily">招牌</button>' : ''}
+        <button type="button" class="btn btn-sm" data-batch="clear">清空</button>
+      ` : ''}
+    `;
+
+    // Build grid DOM only when pack/catalog/online state changes (prevents thumbnail flicker)
+    const sig = `${pack.id}|${state.daemonOnline ? 1 : 0}|${catalog.map((m) => m.id).join(',')}`;
+    if (sig !== lastMotionGridSig) {
+      lastMotionGridSig = sig;
+      els.motionGrid.innerHTML = catalog.map((m) => {
+        const emoji = esc(m.emoji || '✨');
+        const thumbHtml = state.daemonOnline
+          ? `<img src="${esc(`${state.daemonUrl}/packs/${encodeURIComponent(pack.id)}/thumbs/${encodeURIComponent(m.id)}.png`)}" alt="${esc(m.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.classList.remove('hidden')" /><span class="motion-fallback hidden">${emoji}</span>`
+          : `<span class="motion-fallback">${emoji}</span>`;
+        return `
+          <button type="button" class="motion-card" data-clip="${esc(m.id)}" data-label="${esc(m.name)}">
+            <div class="motion-media">
+              ${thumbHtml}
+              <span class="motion-badge" data-badge="${esc(m.id)}"></span>
+            </div>
+            <div class="motion-label">${emoji} ${esc(m.name)}</div>
+          </button>
+        `;
+      }).join('');
+    }
+
+    // Patch badges & selection classes in place
+    els.motionGrid.querySelectorAll('.motion-card').forEach((card) => {
+      const clipId = card.dataset.clip;
+      const isPinned = saved.mode === 'pinned' && saved.pin === clipId;
+      const idx = saved.clips.indexOf(clipId);
+      const isChecked = saved.mode === 'carousel' && idx >= 0;
+      const item = motionInfo(pack, clipId);
+
+      card.classList.toggle('is-pinned', isPinned);
+      card.classList.toggle('is-checked', isChecked);
+      card.classList.toggle('is-playing', state.playingClip === clipId);
+
+      const badge = card.querySelector('.motion-badge');
+      if (badge) {
+        if (isPinned) {
+          badge.textContent = '📌';
+          badge.classList.add('show');
+        } else if (isChecked) {
+          badge.textContent = `#${idx + 1}`;
+          badge.classList.add('show');
+        } else if (item && item.category === 'signature') {
+          badge.textContent = '★';
+          badge.classList.add('show');
+        } else {
+          badge.textContent = '';
+          badge.classList.remove('show');
+        }
+      }
+    });
+  }
+
+  // --- Tool Actions ---
+  async function invokeTool(name, args, okToast) {
+    if (bridge.connected) {
+      const res = await bridge.callTool(name, args);
+      if (res && res.structuredContent) {
+        applyPayload(res.structuredContent);
+      }
+      if (res && res.isError) {
+        const text = (res.content && res.content[0] && res.content[0].text) || '操作失败';
+        showToast(text);
+        return res;
+      }
+      if (okToast) showToast(okToast);
+      return res;
+    }
+
+    // Standalone browser preview fallback (direct HTTP to local daemon)
+    return invokeStandaloneHTTP(name, args, okToast);
+  }
+
+  async function invokeStandaloneHTTP(name, args, okToast) {
+    const base = state.daemonUrl;
+    try {
+      if (name === 'pet_app_state') {
+        const [hRes, sRes, pRes] = await Promise.all([
+          fetch(`${base}/api/health`),
+          fetch(`${base}/api/state`),
+          fetch(`${base}/api/packs`)
+        ]);
+        if (!hRes.ok || !sRes.ok) throw new Error('offline');
+        const health = await hRes.json();
+        const snap = await sRes.json();
+        const packs = pRes.ok ? await pRes.json() : [];
+        applyPayload({
+          daemonOnline: true,
+          daemonUrl: base,
+          lsConnected: !!health.lsConnected,
+          ttsStatus: health.ttsStatus || 'sleeping',
+          state: snap.state,
+          showcaseActive: !!snap.showcaseActive,
+          config: snap.config,
+          packs
+        });
+        return;
+      }
+      if (name === 'pet_switch_pack') {
+        const r = await fetch(`${base}/api/config`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ packId: args.packId })
+        });
+        if (r.ok) {
+          state.config = await r.json();
+          renderAll(true);
+          if (okToast) showToast(okToast);
+        }
+        return;
+      }
+      if (name === 'pet_set_idle_motion') {
+        const body = { packIdleMotions: { [args.packId]: { mode: args.mode, pin: args.pin || '', clips: args.clips || [] } } };
+        const r = await fetch(`${base}/api/config`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        if (r.ok) {
+          state.config = await r.json();
+          renderAll(true);
+          if (okToast) showToast(okToast);
+        }
+        return;
+      }
+      if (name === 'pet_play_motion') {
+        await fetch(`${base}/api/motion/play`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(args)
+        });
+        if (okToast) showToast(okToast);
+        return;
+      }
+      if (name === 'pet_toggle_showcase') {
+        const ep = args.action === 'stop' ? '/api/showcase/stop' : '/api/showcase/start';
+        await fetch(`${base}${ep}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        await invokeStandaloneHTTP('pet_app_state', {});
+        if (okToast) showToast(okToast);
+      }
+    } catch (_err) {
+      applyPayload({ daemonOnline: false });
+    }
+  }
+
+  async function saveIdleMotion(pack, mode, pin, clips, toastText) {
+    const cleanClips = Array.isArray(clips) ? clips : [];
+    const args = { packId: pack.id, mode };
+    if (mode === 'pinned') args.pin = pin;
+    if (mode === 'carousel') args.clips = cleanClips;
+    await invokeTool('pet_set_idle_motion', args, toastText);
+    const updatedPack = currentPack();
+    if (updatedPack && updatedPack.id === pack.id && state.daemonOnline) {
+      state.carouselIdx = 0;
+      scheduleNextStageClip(updatedPack);
+    }
+  }
+
+  // --- Event Listeners ---
+  els.packGrid.addEventListener('click', async (ev) => {
+    const card = ev.target.closest('.pack-card');
+    if (!card || state.busy) return;
+    const packId = card.dataset.packId;
+    if (!packId) return;
+    state.busy = true;
+    try {
+      const target = state.packs.find((p) => p.id === packId);
+      await invokeTool('pet_switch_pack', { packId }, `已切换到 ${(target && (target.selfName || target.name)) || packId}`);
+    } catch (e) {
+      showToast('切换角色失败：' + e.message);
+    } finally {
+      state.busy = false;
+    }
+  });
+
+  els.modeBar.addEventListener('click', async (ev) => {
+    const pack = currentPack();
+    if (!pack) return;
+    const modeBtn = ev.target.closest('[data-mmode]');
+    const batchBtn = ev.target.closest('[data-batch]');
+    const saved = getSavedIdleConfig(pack);
+    const catalog = Array.isArray(pack.motionCatalog) ? pack.motionCatalog : [];
+
+    if (modeBtn) {
+      const m = modeBtn.dataset.mmode;
+      state.uiEditMode[pack.id] = m;
+      if (m === 'default') {
+        await saveIdleMotion(pack, 'default', '', [], '已恢复智能默认待机');
+      } else if (m === 'pinned') {
+        const pinId = saved.pin || (catalog[0] && catalog[0].id) || 'idle';
+        await saveIdleMotion(pack, 'pinned', pinId, saved.clips, `已常驻动作：${(motionInfo(pack, pinId) || {}).name || pinId}`);
+      } else if (m === 'carousel') {
+        const initial = saved.clips.length > 0
+          ? saved.clips
+          : ((Array.isArray(pack.dailyIdlePool) && pack.dailyIdlePool.length > 0)
+              ? pack.dailyIdlePool.slice(0, 4)
+              : catalog.slice(0, 3).map((x) => x.id));
+        if (initial.length > 0) {
+          await saveIdleMotion(pack, 'carousel', '', initial, `已开启自选轮播 (${initial.length} 个动作)`);
+        } else {
+          renderMotions(pack);
+        }
+      }
+      return;
+    }
+
+    if (batchBtn) {
+      const action = batchBtn.dataset.batch;
+      if (action === 'all') {
+        const all = catalog.map((m) => m.id);
+        await saveIdleMotion(pack, 'carousel', '', all, `已全选 ${all.length} 个动作轮播`);
+      } else if (action === 'daily') {
+        const pool = (pack.dailyIdlePool || []).filter((id) => catalog.some((m) => m.id === id));
+        if (pool.length) await saveIdleMotion(pack, 'carousel', '', pool, `已选 ${pool.length} 个招牌动作轮播`);
+      } else if (action === 'clear') {
+        state.uiEditMode[pack.id] = 'default';
+        await saveIdleMotion(pack, 'default', '', [], '已清空轮播并恢复智能默认');
+      }
+    }
+  });
+
+  els.motionGrid.addEventListener('click', async (ev) => {
+    const card = ev.target.closest('.motion-card');
+    const pack = currentPack();
+    if (!card || !pack) return;
+    const clipId = card.dataset.clip;
+    const label = card.dataset.label || clipId;
+    const saved = getSavedIdleConfig(pack);
+    const editMode = state.uiEditMode[pack.id] || saved.mode;
+
+    if (editMode === 'pinned') {
+      await saveIdleMotion(pack, 'pinned', clipId, saved.clips, `常驻动作：${label}`);
+      if (state.daemonOnline) {
+        playStageClip(pack, clipId, true, false);
+        invokeTool('pet_play_motion', { clip: clipId, label, packId: pack.id }).catch(() => {});
+      }
+      return;
+    }
+
+    if (editMode === 'carousel') {
+      const next = saved.clips.slice();
+      const idx = next.indexOf(clipId);
+      if (idx >= 0) {
+        next.splice(idx, 1);
+      } else {
+        next.push(clipId);
+      }
+      if (next.length === 0) {
+        await saveIdleMotion(pack, 'default', '', [], '已取消全部轮播，恢复智能默认');
+      } else {
+        await saveIdleMotion(pack, 'carousel', '', next, `轮播列表已更新 (${next.length})`);
+        if (idx < 0 && state.daemonOnline) {
+          playStageClip(pack, clipId, false, true);
+          invokeTool('pet_play_motion', { clip: clipId, label, packId: pack.id }).catch(() => {});
+        }
+      }
+      return;
+    }
+
+    // Default mode: instant preview
+    if (state.daemonOnline) {
+      playStageClip(pack, clipId, false, true);
+      await invokeTool('pet_play_motion', { clip: clipId, label, packId: pack.id }, `预览动作：${label}`);
+    } else {
+      updateStageCaption(pack, clipId);
+      showToast(`离线预览：${label}（启动桌面宠后可实时播放）`);
+    }
+  });
+
+  els.stageViewport.addEventListener('click', () => {
+    const pack = currentPack();
+    if (!pack || !state.daemonOnline) return;
+    const interactClips = ['pet', 'poke', 'happy_bounce'].filter((c) => pack.videos && pack.videos[c]);
+    const pick = interactClips.length
+      ? interactClips[Math.floor(Math.random() * interactClips.length)]
+      : 'idle';
+    playStageClip(pack, pick, false, true);
+    const info = motionInfo(pack, pick);
+    invokeTool('pet_play_motion', { clip: pick, label: (info && info.name) || pick, packId: pack.id }).catch(() => {});
+  });
+
+  async function launchDesktop(action) {
+    if (state.busy) return;
+    state.busy = true;
+    els.btnLaunch.disabled = true;
+    els.btnOfflineLaunch.disabled = true;
+    try {
+      showToast(action === 'stop' ? '正在停止桌面宠…' : '正在拉起桌面透明悬浮宠…');
+      const res = await invokeTool('pet_launch_desktop', { action });
+      const msg = res && res.content && res.content[0] && res.content[0].text;
+      if (msg) showToast(msg.split('\n')[0]);
+    } catch (e) {
+      showToast('操作失败：' + e.message);
+    } finally {
+      state.busy = false;
+      els.btnLaunch.disabled = false;
+      els.btnOfflineLaunch.disabled = false;
+    }
+  }
+
+  els.btnLaunch.addEventListener('click', () => launchDesktop('start'));
+  els.btnOfflineLaunch.addEventListener('click', () => launchDesktop('start'));
+  els.btnStopDesktop.addEventListener('click', () => launchDesktop('stop'));
+
+  els.btnShowcase.addEventListener('click', async () => {
+    const action = state.showcaseActive ? 'stop' : 'start';
+    try {
+      await invokeTool('pet_toggle_showcase', { action }, action === 'start' ? '已开启全部动作演示' : '已停止动作演示');
+    } catch (e) {
+      showToast('切换演示失败：' + e.message);
+    }
+  });
+
+  els.btnRefresh.addEventListener('click', async () => {
+    try {
+      await invokeTool('pet_app_state', {}, '状态已刷新');
+    } catch (e) {
+      showToast('刷新失败：' + e.message);
+    }
+  });
+
+  els.btnSponsor.addEventListener('click', () => bridge.openLink(SPONSOR_URL));
+  els.btnRepo.addEventListener('click', () => bridge.openLink(REPO_URL));
+
+  // --- Host Notifications & Bootstrap ---
+  bridge.onHostContextChanged = (ctx) => applyHostContext(ctx);
+  bridge.onToolResult = (result) => {
+    if (result && result.structuredContent) {
+      applyPayload(result.structuredContent);
+    }
+  };
+
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(() => bridge.reportSize());
+    ro.observe(document.documentElement);
+  }
+
+  (async () => {
+    const ok = await bridge.connect();
+    if (ok) {
+      // Hydrate immediately via app-only tool (also provides offline preview image if daemon is offline)
+      try {
+        await invokeTool('pet_app_state', {});
+      } catch (_e) {}
+    } else {
+      // Direct standalone browser preview fallback
+      await invokeStandaloneHTTP('pet_app_state', {});
+    }
+  })();
+})();
+</script>
+</body>
+</html>

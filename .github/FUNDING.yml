@@ -1,0 +1,9 @@
+# GitHub Sponsor button configuration
+# See: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/displaying-a-sponsor-button-in-your-repository
+
+github: [pengzuhao]
+
+# Optional external funding platforms — uncomment and fill in your own real links if needed:
+# ko_fi: your_ko_fi_username
+# buy_me_a_coffee: your_buy_me_a_coffee_username
+# custom: ["https://example.com/sponsor"]

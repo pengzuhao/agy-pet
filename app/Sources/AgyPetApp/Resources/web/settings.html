@@ -117,8 +117,43 @@
     box-shadow: 0 4px 14px rgba(139, 92, 246, 0.22);
   }
 
-  .sidebar-footer {
+  .sidebar-bottom {
     margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .sidebar-donate-btn {
+    -webkit-app-region: no-drag;
+    width: 100%;
+    border: 1px solid rgba(253, 230, 138, 0.22);
+    background: rgba(41, 30, 72, 0.42);
+    color: rgba(253, 230, 138, 0.88);
+    padding: 8px 11px;
+    border-radius: 11px;
+    font-size: 12px;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    transition: all 0.18s ease;
+  }
+
+  .sidebar-donate-btn:hover {
+    background: linear-gradient(135deg, rgba(139, 92, 246, 0.26), rgba(244, 114, 182, 0.22));
+    border-color: rgba(253, 230, 138, 0.48);
+    color: #FEF3C7;
+    transform: translateY(-1px);
+  }
+
+  .sidebar-donate-btn:active {
+    transform: scale(0.98);
+  }
+
+  .sidebar-footer {
     padding: 10px;
     border-radius: 12px;
     background: rgba(41, 30, 72, 0.45);
@@ -1060,6 +1095,117 @@
     font-size: 11px;
     color: var(--gold);
   }
+
+  /* Donation & Support Card */
+  .donation-panel {
+    background: linear-gradient(145deg, rgba(35, 24, 64, 0.78), rgba(24, 17, 46, 0.84));
+    border-color: rgba(253, 230, 138, 0.24);
+    transition: border-color 0.28s ease, box-shadow 0.28s ease;
+  }
+
+  .donation-panel.donation-highlight {
+    border-color: rgba(253, 230, 138, 0.68);
+    box-shadow: 0 0 0 2px rgba(253, 230, 138, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+
+  .donation-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+
+  .donation-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(52, 211, 153, 0.14);
+    border: 1px solid rgba(52, 211, 153, 0.34);
+    color: #A7F3D0;
+  }
+
+  .donation-copy {
+    font-size: 12px;
+    color: var(--text-muted);
+    line-height: 1.6;
+    margin: 0 0 12px;
+  }
+
+  .donation-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .donation-btn {
+    border: 1px solid rgba(233, 213, 255, 0.24);
+    background: rgba(15, 10, 30, 0.50);
+    color: #FAF5FF;
+    padding: 7.5px 13px;
+    border-radius: 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.16s ease;
+  }
+
+  .donation-btn:hover {
+    background: rgba(139, 92, 246, 0.24);
+    border-color: rgba(233, 213, 255, 0.46);
+    transform: translateY(-1px);
+  }
+
+  .donation-btn.sponsor {
+    background: linear-gradient(135deg, rgba(236, 72, 153, 0.34), rgba(139, 92, 246, 0.34));
+    border-color: rgba(244, 114, 182, 0.48);
+    color: #FFF1F2;
+  }
+
+  .donation-btn.sponsor:hover {
+    background: linear-gradient(135deg, rgba(236, 72, 153, 0.48), rgba(139, 92, 246, 0.48));
+    border-color: rgba(249, 168, 212, 0.72);
+  }
+
+  .donation-qr-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(216, 180, 254, 0.14);
+  }
+
+  .donation-qr-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 10px;
+    border-radius: 12px;
+    background: rgba(15, 10, 30, 0.52);
+    border: 1px solid rgba(216, 180, 254, 0.18);
+  }
+
+  .donation-qr-item img {
+    width: 118px;
+    height: 118px;
+    border-radius: 8px;
+    object-fit: contain;
+    background: #FFFFFF;
+    padding: 4px;
+  }
+
+  .donation-qr-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
 </style>
 </head>
 <body>
@@ -1080,12 +1226,15 @@
       <button class="nav-btn" data-tab="sysmon">💻 电脑状态感知</button>
       <button class="nav-btn" data-tab="privacy">🛡️ 隐私与互动</button>
 
-      <div class="sidebar-footer">
-        <div class="status-line">
-          <span class="dot" id="daemon-dot"></span>
-          <span id="daemon-status">连接检测中…</span>
+      <div class="sidebar-bottom">
+        <button type="button" class="sidebar-donate-btn" id="btn-sidebar-donate" title="支持与赞赏 AGY-Pet">☕ 请作者喝杯咖啡</button>
+        <div class="sidebar-footer">
+          <div class="status-line">
+            <span class="dot" id="daemon-dot"></span>
+            <span id="daemon-status">连接检测中…</span>
+          </div>
+          <div id="daemon-meta">等待本地 agy-petd</div>
         </div>
-        <div id="daemon-meta">等待本地 agy-petd</div>
       </div>
     </aside>
 
@@ -1552,6 +1701,31 @@
             <div class="kbd-item"><div class="kbd-row"><span>按住直发侧边栏任务</span><kbd>⌥ ⇧ Space</kbd></div></div>
             <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
             <div class="kbd-item"><div class="kbd-row"><span>拖到屏幕左右边贴边隐身</span><kbd>拖拽贴边</kbd></div></div>
+          </div>
+        </div>
+
+        <div class="panel donation-panel" id="donation-card">
+          <div class="donation-head">
+            <span class="panel-label">☕ 支持与赞赏 AGY-Pet</span>
+            <span class="donation-badge">100% 开源免费 · 零云端付费 API</span>
+          </div>
+          <p class="donation-copy">
+            AGY-Pet 完全免费开源且 100% 本地离线运行，无云端付费接口、无订阅限制。如果你喜欢这位陪你写代码的桌面伙伴，欢迎点亮 Star 或请作者喝杯咖啡，支持项目持续维护与打磨。
+          </p>
+          <div class="donation-actions">
+            <button type="button" class="donation-btn" data-external-url="https://github.com/pengzuhao/agy-pet">⭐ GitHub 点星</button>
+            <button type="button" class="donation-btn sponsor" data-external-url="https://github.com/sponsors/pengzuhao">❤️ GitHub Sponsors</button>
+            <button type="button" class="donation-btn" data-external-url="https://github.com/pengzuhao/agy-pet/blob/main/docs/DONATION.md">📖 查看赞赏说明</button>
+          </div>
+          <div class="donation-qr-grid" id="donation-qr-grid" style="display:none;">
+            <div class="donation-qr-item" id="donation-qr-wechat" style="display:none;">
+              <img id="donation-qr-wechat-img" alt="微信赞赏码" />
+              <span class="donation-qr-label">微信赞赏</span>
+            </div>
+            <div class="donation-qr-item" id="donation-qr-alipay" style="display:none;">
+              <img id="donation-qr-alipay-img" alt="支付宝赞赏码" />
+              <span class="donation-qr-label">支付宝赞赏</span>
+            </div>
           </div>
         </div>
       </section>
@@ -2604,6 +2778,92 @@
   document.getElementById('btn-test-approval').onclick = () => postNative({ type: 'testApproval' });
   document.getElementById('btn-test-quota').onclick = () => postNative({ type: 'refreshQuota' });
 
+  // Donation & External Links
+  function openExternalURL(url) {
+    const clean = String(url || '').trim();
+    if (!/^https?:\/\//i.test(clean)) return;
+    if (bridge) {
+      postNative({ type: 'openExternalURL', url: clean });
+    } else {
+      window.open(clean, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  document.querySelectorAll('[data-external-url]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openExternalURL(btn.getAttribute('data-external-url'));
+    });
+  });
+
+  const btnSidebarDonate = document.getElementById('btn-sidebar-donate');
+  let donationHighlightTimer = null;
+  if (btnSidebarDonate) {
+    btnSidebarDonate.addEventListener('click', () => {
+      const privacyBtn = document.querySelector('.nav-btn[data-tab="privacy"]');
+      if (privacyBtn && activeTabName !== 'privacy') {
+        privacyBtn.click();
+      }
+      const card = document.getElementById('donation-card');
+      if (card) {
+        setTimeout(() => {
+          card.scrollIntoView({ behavior: 'smooth', block: 'end' });
+          card.classList.add('donation-highlight');
+          if (donationHighlightTimer) clearTimeout(donationHighlightTimer);
+          donationHighlightTimer = setTimeout(() => {
+            card.classList.remove('donation-highlight');
+          }, 1400);
+        }, 40);
+      }
+    });
+  }
+
+  let lastDonationProbeKey = '';
+  let donationProbeToken = 0;
+
+  function probeDonationQRs() {
+    const grid = document.getElementById('donation-qr-grid');
+    if (!grid) return;
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    const probeKey = `${base}|${state.connected ? '1' : '0'}`;
+    if (probeKey === lastDonationProbeKey) return;
+    lastDonationProbeKey = probeKey;
+
+    const token = ++donationProbeToken;
+    const targets = [
+      { itemId: 'donation-qr-wechat', imgId: 'donation-qr-wechat-img', url: `${base}/docs/assets/donate-wechat.png` },
+      { itemId: 'donation-qr-alipay', imgId: 'donation-qr-alipay-img', url: `${base}/docs/assets/donate-alipay.png` }
+    ];
+
+    let visibleCount = 0;
+    grid.style.display = 'none';
+    targets.forEach((t) => {
+      const itemEl = document.getElementById(t.itemId);
+      if (itemEl) itemEl.style.display = 'none';
+    });
+
+    targets.forEach((t) => {
+      const probeImg = new Image();
+      probeImg.onload = () => {
+        if (token !== donationProbeToken) return;
+        if (probeImg.naturalWidth > 0 && probeImg.naturalHeight > 0) {
+          const itemEl = document.getElementById(t.itemId);
+          const imgEl = document.getElementById(t.imgId);
+          if (imgEl) imgEl.src = t.url;
+          if (itemEl) itemEl.style.display = 'flex';
+          visibleCount += 1;
+          grid.style.display = 'flex';
+        }
+      };
+      probeImg.onerror = () => {
+        if (token !== donationProbeToken) return;
+        const itemEl = document.getElementById(t.itemId);
+        if (itemEl) itemEl.style.display = 'none';
+        if (visibleCount === 0) grid.style.display = 'none';
+      };
+      probeImg.src = t.url;
+    });
+  }
+
   function syncDaemonStatus() {
     const dot = document.getElementById('daemon-dot');
     const stText = document.getElementById('daemon-status');
@@ -2671,6 +2931,7 @@
     syncDaemonStatus();
     renderSystemMetrics();
     renderBrandAndHotkeys();
+    probeDonationQRs();
   }
 
   window.agySettings = {

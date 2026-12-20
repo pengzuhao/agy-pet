@@ -1372,7 +1372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Refines the Apple SFSpeechRecognizer draft with local MLX Qwen3-ASR / SenseVoice
     /// when configured and daemon is connected; seamlessly falls back to the Apple draft on timeout/error.
     private func refineTranscriptIfNeeded(appleDraft: String, wavData: Data?, durationSec: Double) async -> String {
-        let draft = appleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draft = AppConfig.applySTTCorrections(appleDraft.trimmingCharacters(in: .whitespacesAndNewlines))
         guard config.sttBackend != STTBackendMode.apple.rawValue,
               daemonConnected,
               let wav = wavData,
@@ -1391,7 +1391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             language: "auto",
             timeout: 8.0
         ) {
-            let refined = resp.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let refined = AppConfig.applySTTCorrections(resp.text.trimmingCharacters(in: .whitespacesAndNewlines))
             if resp.ok && !refined.isEmpty {
                 return refined
             }

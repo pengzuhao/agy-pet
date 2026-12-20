@@ -24,7 +24,9 @@
   <a href="#-核心交互与系统感知">核心功能</a> •
   <a href="#-系统架构">系统架构</a> •
   <a href="#-项目结构">项目结构</a> •
-  <a href="#-一键安装与快速开始">一键安装</a>
+  <a href="#-一键安装与快速开始">一键安装</a> •
+  <a href="#-作为-antigravity-agy-插件安装双轨方案">AGY 插件</a> •
+  <a href="#-支持与赞赏donation">赞赏支持</a>
 </p>
 
 </div>
@@ -387,6 +389,37 @@ agy-pet uninstall  # 停止服务、安全移除 agy-pet Hooks 与快捷命令�
 
 ---
 
+## 🔌 作为 Antigravity (AGY) 插件安装（双轨方案）
+
+除了作为独立的 macOS 桌面应用运行，AGY-Pet 也提供完整的 **Antigravity (AGY) 原生插件** 支持，采用清晰的**双轨分发方案**满足直接体验与官方市场上架两种场景：
+
+### 轨 1：仓库直装完整版（立即体验完整 6 角色 97 动作）
+
+在终端执行一行命令即可直接从本仓库安装完整版 AGY 插件：
+
+```bash
+agy plugin install https://github.com/pengzuhao/agy-pet
+```
+
+- **自动托管 Hooks**：通过根目录 `plugin.json` 与 `hooks.json` 自动接管 `SessionStart` / `PreInvocation` / `PreToolUse` / `PostToolUse` / `PostInvocation` / `Stop` 生命周期，无需手动维护 `~/.gemini/config/hooks.json`。
+- **MCP 对话控宠**：内置纯 Go 标准库 stdio MCP Server（`agy-petd --mcp`），可直接在 Antigravity 对话中查询宠物状态、切换 6 位内置角色、设置常驻单动作 / 自选多动作轮播、或启停动作演示。
+- **侧边栏 / 全局 MCP App 面板**：提供 Antigravity 原生侧边栏（`aux_pane`）与全局（`global`）交互面板，内置迷你 24fps Stacked-Alpha 透明舞台与角色/动作控制台。
+- **macOS 原生悬浮联动**：可从 MCP 工具或侧边栏面板一键拉起/联动本机双 `NSPanel` 全屏置顶悬浮桌宠，兼顾 IDE 内面板与跨桌面沉浸陪伴。
+
+### 轨 2：官方 Marketplace 干净原创版（`DeskPaw Companion`）
+
+面向 Antigravity 官方插件市场审核与轻量化分发，仓库内独立维护了无第三方商标依赖的干净原创插件包，位于 [`marketplace-plugin/`](./marketplace-plugin/)：
+
+- **独立原创品牌**：使用 `DeskPaw Companion`（`desk-paw`）命名与原创极简矢量图标，包体轻量、按需拉取运行组件。
+- **严格官方校验**：支持直接通过 Antigravity CLI 严格模式校验：
+  ```bash
+  agy plugin validate --strict ./marketplace-plugin
+  ```
+- **GitHub Release 自动化打包**：仓库配置了 Release 工作流，推送 `v*` 标签即可自动构建并打包 macOS `agy-petd`、`AgyPet.app` 与 `desk-paw-plugin.zip`。
+- **上架指引与审核清单**：完整的提交表单预填项与品牌/合规注意事项详见 [`docs/MARKETPLACE_SUBMISSION.md`](./docs/MARKETPLACE_SUBMISSION.md)。
+
+---
+
 ## 🎨 自定义角色与素材包
 
 - **一键热导入 3D 模型**：打开设置页 → 角色素材包 → 直接拖放或选择 `.vrm` / `.glb` / `.fbx` 文件，自动接入共享 38 套 3D 动捕库。
@@ -407,6 +440,19 @@ go test -C daemon -count=1 ./...
 # 运行语音引擎端到端冒烟与声学 QA（需先完成 setup.sh）
 voice-engine/.venv/bin/python voice-engine/test_smoke.py
 ```
+
+---
+
+## ☕ 支持与赞赏（Donation）
+
+AGY-Pet 坚持 **100% 开源免费、完全本地离线运行**（零云端付费 API、零订阅墙、零遥测）。如果这位桌面伴侣为你的日常开发增添了一点乐趣，欢迎通过以下方式支持项目持续迭代：
+
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/pengzuhao)
+[![GitHub Stars](https://img.shields.io/badge/Star-pengzuhao%2Fagy--pet-F59E0B?logo=github&logoColor=white)](https://github.com/pengzuhao/agy-pet)
+
+- **❤️ GitHub Sponsors**：通过 [github.com/sponsors/pengzuhao](https://github.com/sponsors/pengzuhao) 请作者喝杯咖啡（也可直接点击仓库顶部的 `Sponsor` 按钮）。
+- **⭐ 点星与分享**：给 [pengzuhao/agy-pet](https://github.com/pengzuhao/agy-pet) 点亮一颗 Star、分享给同样使用 macOS / Antigravity 的开发者，或提 Issue / PR 一起完善它。
+- **📖 更多赞赏说明（含微信/支付宝赞赏码自配置指引）**：详见 [`docs/DONATION.md`](./docs/DONATION.md)（你也可以在桌面端 **设置中心 → 左侧栏「☕ 请作者喝杯咖啡」** 随时访问）。
 
 ---
 
