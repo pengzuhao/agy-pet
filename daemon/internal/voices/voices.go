@@ -94,10 +94,13 @@ func ResolveVoiceID(id string) string {
 	return trimmed
 }
 
-// All returns a copy of all 6 built-in voice presets.
+// All returns a copy of all built-in + custom imported voice presets.
 func All() []model.VoicePreset {
-	out := make([]model.VoicePreset, len(BuiltinVoices))
-	copy(out, BuiltinVoices)
+	customMu.RLock()
+	defer customMu.RUnlock()
+	out := make([]model.VoicePreset, 0, len(BuiltinVoices)+len(customVoices))
+	out = append(out, BuiltinVoices...)
+	out = append(out, customVoices...)
 	return out
 }
 
@@ -109,7 +112,25 @@ func Get(id string) (model.VoicePreset, bool) {
 			return v, true
 		}
 	}
+	customMu.RLock()
+	defer customMu.RUnlock()
+	for _, v := range customVoices {
+		if v.ID == resolved {
+			return v, true
+		}
+	}
 	return model.VoicePreset{}, false
+}
+
+// IsBuiltin reports whether id matches one of the built-in voice presets.
+func IsBuiltin(id string) bool {
+	resolved := ResolveVoiceID(id)
+	for _, v := range BuiltinVoices {
+		if v.ID == resolved {
+			return true
+		}
+	}
+	return false
 }
 
 // Valid reports whether id is a valid voice ID (including supported legacy aliases).

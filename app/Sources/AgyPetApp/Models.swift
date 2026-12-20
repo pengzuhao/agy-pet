@@ -39,9 +39,10 @@ struct PersonaPreset: Codable, Identifiable {
     let sampleLine: String
     let defaultVoiceId: String?
     let emoji: String
+    let isCustom: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, name, tagline, description, traits, sampleQuote, sampleLine, sample, quote, defaultVoiceId, emoji
+        case id, name, tagline, description, traits, sampleQuote, sampleLine, sample, quote, defaultVoiceId, emoji, isCustom
     }
 
     init(
@@ -51,7 +52,8 @@ struct PersonaPreset: Codable, Identifiable {
         traits: [String],
         sampleQuote: String,
         defaultVoiceId: String? = nil,
-        emoji: String
+        emoji: String,
+        isCustom: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -61,6 +63,7 @@ struct PersonaPreset: Codable, Identifiable {
         self.sampleLine = sampleQuote
         self.defaultVoiceId = defaultVoiceId
         self.emoji = emoji
+        self.isCustom = isCustom
     }
 
     init(from decoder: Decoder) throws {
@@ -82,6 +85,7 @@ struct PersonaPreset: Codable, Identifiable {
         self.sampleLine = resolvedLine
         self.defaultVoiceId = (try? c.decode(String.self, forKey: .defaultVoiceId)) ?? fallback?.defaultVoiceId
         self.emoji = (try? c.decode(String.self, forKey: .emoji)) ?? fallback?.emoji ?? "✨"
+        self.isCustom = (try? c.decode(Bool.self, forKey: .isCustom)) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -94,6 +98,7 @@ struct PersonaPreset: Codable, Identifiable {
         try c.encode(sampleLine, forKey: .sampleLine)
         try c.encodeIfPresent(defaultVoiceId, forKey: .defaultVoiceId)
         try c.encode(emoji, forKey: .emoji)
+        try c.encode(isCustom, forKey: .isCustom)
     }
 
     static let defaults: [PersonaPreset] = [
@@ -163,9 +168,10 @@ struct VoicePreset: Codable, Identifiable {
     let defaultSample: String
     let sampleText: String
     let emoji: String
+    let isCustom: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, name, description, tagline, archetype, tags, defaultSample, sampleText, sample, emoji
+        case id, name, description, tagline, archetype, tags, defaultSample, sampleText, sample, emoji, isCustom
     }
 
     init(
@@ -175,7 +181,8 @@ struct VoicePreset: Codable, Identifiable {
         archetype: String? = nil,
         tags: [String],
         defaultSample: String,
-        emoji: String
+        emoji: String,
+        isCustom: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -185,6 +192,7 @@ struct VoicePreset: Codable, Identifiable {
         self.defaultSample = defaultSample
         self.sampleText = defaultSample
         self.emoji = emoji
+        self.isCustom = isCustom
     }
 
     init(from decoder: Decoder) throws {
@@ -206,6 +214,7 @@ struct VoicePreset: Codable, Identifiable {
         self.defaultSample = resolvedSample
         self.sampleText = resolvedSample
         self.emoji = (try? c.decode(String.self, forKey: .emoji)) ?? fallback?.emoji ?? "🎵"
+        self.isCustom = (try? c.decode(Bool.self, forKey: .isCustom)) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -218,6 +227,7 @@ struct VoicePreset: Codable, Identifiable {
         try c.encode(defaultSample, forKey: .defaultSample)
         try c.encode(sampleText, forKey: .sampleText)
         try c.encode(emoji, forKey: .emoji)
+        try c.encode(isCustom, forKey: .isCustom)
     }
 
     static let defaults: [VoicePreset] = [

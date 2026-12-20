@@ -27,6 +27,7 @@ type Persona struct {
 	StateEmotions   map[model.PetState]model.Emotion `json:"stateEmotions"`
 	Lines           map[string][]string              `json:"-"`
 	JealousLines    []string                         `json:"-"`
+	IsCustom        bool                             `json:"isCustom,omitempty"`
 }
 
 // PublicInfo is the JSON-friendly summary returned by GET /api/personas.
@@ -39,6 +40,7 @@ type PublicInfo struct {
 	JealousyLevel  int                              `json:"jealousyLevel"`
 	SampleLine     string                           `json:"sampleLine"`
 	StateEmotions  map[model.PetState]model.Emotion `json:"stateEmotions"`
+	IsCustom       bool                             `json:"isCustom,omitempty"`
 }
 
 // RuntimeContext carries live temporal, mood, hardware, and session context for dynamic prompt building.
@@ -1153,10 +1155,15 @@ var registry = []Persona{
 	},
 }
 
-// All returns public metadata for all 5 built-in personas.
+// All returns public metadata for all built-in + custom imported personas.
 func All() []PublicInfo {
-	out := make([]PublicInfo, 0, len(registry))
+	customMu.RLock()
+	defer customMu.RUnlock()
+	out := make([]PublicInfo, 0, len(registry)+len(customPersonas))
 	for _, p := range registry {
+		out = append(out, p.Public())
+	}
+	for _, p := range customPersonas {
 		out = append(out, p.Public())
 	}
 	return out
@@ -1177,12 +1184,30 @@ func (p Persona) Public() PublicInfo {
 		JealousyLevel:  p.JealousyLevel,
 		SampleLine:     p.SampleLine,
 		StateEmotions:  emotions,
+		IsCustom:       p.IsCustom,
 	}
+}
+
+// IsBuiltin reports whether id matches one of the built-in personas.
+func IsBuiltin(id string) bool {
+	for _, p := range registry {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // Get returns a Persona by ID. If not found, ok is false.
 func Get(id string) (Persona, bool) {
 	for _, p := range registry {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	customMu.RLock()
+	defer customMu.RUnlock()
+	for _, p := range customPersonas {
 		if p.ID == id {
 			return p, true
 		}

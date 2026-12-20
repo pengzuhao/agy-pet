@@ -915,6 +915,48 @@
   .import-3d-status.ok {
     color: #6EE7B7;
   }
+  .custom-del-btn {
+    border: 1px solid rgba(251, 113, 133, 0.35);
+    background: rgba(244, 63, 94, 0.14);
+    color: #FDA4AF;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  .custom-del-btn:hover {
+    background: rgba(244, 63, 94, 0.30);
+    color: #FFF1F2;
+  }
+  .custom-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .custom-form-grid .full-span {
+    grid-column: 1 / -1;
+  }
+  .custom-form-grid input,
+  .custom-form-grid select,
+  .custom-form-grid textarea {
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: 10px;
+    border: 1px solid rgba(233, 213, 255, 0.22);
+    background: rgba(15, 10, 32, 0.65);
+    color: #FAF5FF;
+    padding: 7px 10px;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+  }
+  .custom-form-grid textarea {
+    resize: vertical;
+    min-height: 62px;
+  }
 
   /* Switch Rows */
   .switch-row {
@@ -1363,13 +1405,105 @@
           </div>
         </div>
 
+        <div class="import-3d-card" id="import-persona-card" style="margin-bottom:14px;">
+          <div class="import-3d-head">
+            <div>
+              <div class="import-3d-title">
+                <span>🎭 导入 / 新建自定义性格</span>
+                <span class="badge-3d-vrm">JSON / 表单</span>
+              </div>
+              <div class="import-3d-sub">拖入或选择 <code>.json</code> 性格文件一键导入，或点「快速新建」直接写一段人设 Prompt 立即生效（离线保存于 <code>~/.config/agy-pet/custom_personas/</code>）</div>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="secondary-btn" id="btn-dl-persona-tpl">📄 下载模板</button>
+              <button type="button" class="secondary-btn" id="btn-toggle-persona-form">✏️ 快速新建</button>
+              <button type="button" class="primary-btn" id="btn-pick-persona-file">📂 导入 .json</button>
+            </div>
+          </div>
+
+          <div class="import-3d-dropzone" id="import-persona-dropzone">
+            <div class="import-3d-drop-hint">
+              <div class="import-3d-orb">🎭</div>
+              <div>
+                <div style="font-weight:700; color:#FAF5FF;">拖放性格配置 .json 文件到这里即可导入并切换</div>
+                <div style="font-size:11px; color:var(--text-muted);">必填 <code>name</code> 与 <code>systemPrompt</code>，其余台词/情绪/吃醋等级自动补齐默认值</div>
+              </div>
+            </div>
+            <span class="tag" style="border:1px solid rgba(233,213,255,0.28);">支持 {{user}} 昵称占位符</span>
+          </div>
+
+          <div id="custom-persona-form" style="display:none; margin-top:10px; padding-top:10px; border-top:1px solid rgba(233,213,255,0.14);">
+            <div class="custom-form-grid">
+              <input type="text" id="cp-name" maxlength="32" placeholder="性格名称（必填，如：毒舌二次元猫娘）" />
+              <input type="text" id="cp-desc" maxlength="80" placeholder="一句话简介（如：嘴硬心软、专治线上告警）" />
+              <input type="text" id="cp-addr" maxlength="16" placeholder="默认称呼（如：主人 / 搭子 / 老板）" />
+              <select id="cp-jealousy">
+                <option value="1">吃醋等级 1 · 佛系不吃醋</option>
+                <option value="2">吃醋等级 2 · 偶尔调侃</option>
+                <option value="3" selected>吃醋等级 3 · 适中黏人</option>
+                <option value="4">吃醋等级 4 · 容易炸毛</option>
+                <option value="5">吃醋等级 5 · 超高醋意</option>
+              </select>
+              <textarea id="cp-prompt" class="full-span" placeholder="核心性格设定 System Prompt（必填，例如：你是嘴硬心软的程序员桌宠，说话短促俏皮带口癖，遇到报错先安抚再直击要害……）"></textarea>
+              <input type="text" id="cp-sample" class="full-span" placeholder="示例台词（可选，如：哼，才不是专门等你回来写代码呢{{,user}}~）" />
+            </div>
+            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+              <button type="button" class="secondary-btn" id="btn-cancel-persona-form">收起</button>
+              <button type="button" class="primary-btn" id="btn-save-custom-persona">✨ 保存并切换为当前性格</button>
+            </div>
+          </div>
+
+          <div class="import-3d-status" id="import-persona-status"></div>
+        </div>
+
         <div class="card-grid" id="persona-grid"></div>
       </section>
 
       <!-- 3. Voice Tab -->
       <section class="section" id="tab-voice">
-        <h1 class="sec-title">6 套萌系与御姐声线试听</h1>
-        <p class="sec-desc">本地 Qwen3-TTS 情感声线库（含声纹锁与 L1 磁盘缓存），点击声线即同步角色专属试听句。</p>
+        <h1 class="sec-title">声线库与自定义音色克隆</h1>
+        <p class="sec-desc">本地 Qwen3-TTS 零样本声音克隆 + 情感声线库（含声纹锁与 L1 磁盘缓存），支持一键导入任意 4–10 秒干净 WAV 参考音频。</p>
+
+        <div class="import-3d-card" id="import-voice-card" style="margin-bottom:14px;">
+          <div class="import-3d-head">
+            <div>
+              <div class="import-3d-title">
+                <span>🎙️ 导入自定义音色（WAV 参考音频）</span>
+                <span class="badge-3d-vrm">Qwen3-TTS 零样本克隆</span>
+              </div>
+              <div class="import-3d-sub">拖入或选择 4–10 秒干净单人干声 <code>.wav</code>（无 BGM），填好参考音频原话即可本地克隆发声（离线保存于 <code>~/.config/agy-pet/custom_voices/</code>）</div>
+            </div>
+            <button type="button" class="primary-btn" id="btn-pick-voice-file">📂 选择本地 .wav 音频…</button>
+          </div>
+
+          <div class="import-3d-dropzone" id="import-voice-dropzone">
+            <div class="import-3d-drop-hint">
+              <div class="import-3d-orb">🎙️</div>
+              <div>
+                <div style="font-weight:700; color:#FAF5FF;">拖放 .wav 参考音频文件到这里一键导入并激活</div>
+                <div style="font-size:11px; color:var(--text-muted);">推荐 24kHz 单声道 WAV，上限 25MB · 纯本地推理零上传云端</div>
+              </div>
+            </div>
+            <span class="tag" style="border:1px solid rgba(233,213,255,0.28);">支持下方直接试听</span>
+          </div>
+
+          <div class="custom-form-grid">
+            <input type="text" id="iv-name" maxlength="32" placeholder="音色名称（可选，默认取文件名，如：温柔学姐音）" />
+            <div style="display:flex; gap:6px; align-items:center;">
+              <span class="import-3d-label" style="white-space:nowrap;">语速：</span>
+              <input type="number" id="iv-speed" min="0.7" max="1.4" step="0.05" value="1.0" style="width:76px;" />
+              <select id="iv-arch" style="flex:1;">
+                <option value="moe">🍡 萌系 moe</option>
+                <option value="genki">⚡ 元气 genki</option>
+                <option value="ojou">👑 御姐 ojou</option>
+              </select>
+            </div>
+            <input type="text" id="iv-reftext" class="full-span" placeholder="参考音频对应原话（强烈建议填写，例如：今天的代码写得好顺手呀，我们一起加油吧）" />
+          </div>
+
+          <div class="import-3d-status" id="import-voice-status"></div>
+        </div>
+
         <div class="card-grid" id="voice-grid"></div>
 
         <div class="audition-bar">
@@ -1394,36 +1528,39 @@
       <!-- 4. Packs Tab -->
       <section class="section" id="tab-packs">
         <div class="panel-head" style="margin-bottom:4px;">
-          <h1 class="sec-title" style="margin:0;">3D VRM 骨骼与灵动桌宠画廊</h1>
+          <h1 class="sec-title" style="margin:0;">角色素材画廊与本地导入</h1>
           <div style="display:flex; gap:8px; align-items:center;">
             <button class="secondary-btn" id="packs-showcase-btn">🎭 演示全部表情动作</button>
             <button class="secondary-btn" id="refresh-packs-btn">↻ 刷新画廊</button>
           </div>
         </div>
-        <p class="sec-desc">6 位全 3D 骨骼动捕桌宠 + 一键导入任意自定义 <code>.vrm</code> / <code>.glb</code> / <code>.fbx</code> 模型：支持 60fps 真动捕巡逻、物理发丝裙摆、3D 配饰道具、音频口型与视线跟随。</p>
+        <p class="sec-desc">9 位 24fps 原生 Metal 电影级透明视频桌宠 + 支持一键导入自定义视频素材包（<code>.zip</code> / 本地文件夹 / <code>.mp4</code>）与 3D 骨骼模型（<code>.vrm</code> / <code>.glb</code> / <code>.fbx</code>）。</p>
 
-        <!-- Minimalist Glass 3D Model Importer Card -->
+        <!-- Unified Asset & 3D Model Importer Card -->
         <div class="import-3d-card" id="import-3d-card">
           <div class="import-3d-head">
             <div>
               <div class="import-3d-title">
-                <span>✨ 导入自定义 3D 模型（.vrm / .glb / .fbx）</span>
-                <span class="badge-3d-vrm">3D VRM / GLB / FBX</span>
+                <span>✨ 导入自定义角色素材（视频包 / 文件夹 / 3D 模型）</span>
+                <span class="badge-3d-vrm">ZIP · MP4 · VRM · GLB · FBX</span>
               </div>
-              <div class="import-3d-sub">直接将 VRoid / Booth <code>.vrm</code> 或混元 3D 骨骼 <code>.glb</code> / <code>.fbx</code> 拖入下方区域，或点击按钮选本地文件，即刻化身你的桌面伴侣</div>
+              <div class="import-3d-sub">直接拖放或选择完整素材包 <code>.zip</code>、含 <code>pack.json</code> 的本地文件夹、单条 512×1024 上下拼合透明 <code>.mp4</code>，或 <code>.vrm</code> / <code>.glb</code> / <code>.fbx</code> 3D 模型</div>
             </div>
-            <button class="primary-btn" id="btn-pick-3d-model">📂 选择本地 3D 模型文件…</button>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="primary-btn" id="btn-pick-general-pack">📦 导入素材包 / 文件夹 / MP4</button>
+              <button class="secondary-btn" id="btn-pick-3d-model">🧊 导入 3D 模型…</button>
+            </div>
           </div>
 
           <div class="import-3d-dropzone" id="import-3d-dropzone">
             <div class="import-3d-drop-hint">
-              <div class="import-3d-orb">🧊</div>
+              <div class="import-3d-orb">📦</div>
               <div>
-                <div style="font-weight:700; color:#FAF5FF;">拖放 .vrm / .glb / .fbx 3D 模型文件到这里一键导入</div>
-                <div style="font-size:11px; color:var(--text-muted);">自动校验 3D 二进制文件头、匹配全身骨骼动捕与智能构图，导入后立即激活</div>
+                <div style="font-weight:700; color:#FAF5FF;">拖放 .zip / .mp4 素材包或 .vrm / .glb / .fbx 模型到这里一键导入</div>
+                <div style="font-size:11px; color:var(--text-muted);">自动识别素材类型、校验资产结构与安全边界，导入后立即激活为当前桌宠</div>
               </div>
             </div>
-            <span class="tag" style="border:1px solid rgba(233,213,255,0.28);">上限 120MB · 离线零上传云端</span>
+            <span class="tag" style="border:1px solid rgba(233,213,255,0.28);">ZIP 200MB / 3D 120MB · 纯离线</span>
           </div>
 
           <div class="import-3d-form">
@@ -2018,15 +2155,17 @@
     grid.innerHTML = state.personas.map((p) => {
       const selected = p.id === state.config.personaId;
       const tags = (p.traits || []).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('');
+      const customBadge = p.isCustom ? `<span class="badge-3d-vrm">自定义</span>` : '';
+      const delBtn = p.isCustom ? `<button type="button" class="custom-del-btn" data-del-persona="${escapeHtml(p.id)}">删除</button>` : '';
       const sample = p.sampleLine || p.sampleQuote || '';
       return `
         <div class="choice-card ${selected ? 'selected' : ''}" data-persona="${escapeHtml(p.id)}">
           <div class="choice-top">
             <div class="choice-name"><span>${escapeHtml(p.emoji || '✨')}</span><span>${escapeHtml(p.name)}</span></div>
-            <span class="check-pill">使用中</span>
+            <div style="display:flex; gap:6px; align-items:center;">${delBtn}<span class="check-pill">使用中</span></div>
           </div>
-          <div class="choice-desc">${escapeHtml(p.tagline || '')}</div>
-          <div class="tag-row">${tags}</div>
+          <div class="choice-desc">${escapeHtml(p.tagline || p.description || '')}</div>
+          <div class="tag-row">${customBadge}${tags}</div>
           ${sample ? `<div class="quote">“${escapeHtml(sample)}”</div>` : ''}
         </div>
       `;
@@ -2040,9 +2179,30 @@
         postNative({ type: 'updateConfig', patch: { personaId: id } });
       };
     });
+
+    grid.querySelectorAll('[data-del-persona]').forEach((btn) => {
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const id = btn.getAttribute('data-del-persona');
+        if (!id) return;
+        const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+        try {
+          const resp = await fetch(`${base}/api/personas/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (resp.ok) {
+            setPersonaImportStatus(`🗑️ 已删除自定义性格`, 'ok');
+            postNative({ type: 'refreshCatalog' });
+          } else {
+            const d = await resp.json().catch(() => ({}));
+            setPersonaImportStatus(`⚠️ ${d.error || '删除失败'}`, 'err');
+          }
+        } catch (err) {
+          setPersonaImportStatus(`⚠️ 删除失败：${err.message || '网络错误'}`, 'err');
+        }
+      };
+    });
   }
 
-  // Voices (6 studio voices including mochi_moe & cool_queen)
+  // Voices (built-in + custom cloned voices)
   const archetypeBadgeMap = { moe: '极致萌', genki: '活力满满', ojou: '优雅御姐' };
   function renderVoices() {
     const grid = document.getElementById('voice-grid');
@@ -2053,16 +2213,18 @@
       if (v.archetype && archetypeBadgeMap[v.archetype] && !rawTags.includes(archetypeBadgeMap[v.archetype])) {
         rawTags.unshift(archetypeBadgeMap[v.archetype]);
       }
+      const customBadge = v.isCustom ? `<span class="badge-3d-vrm">自定义克隆</span>` : '';
+      const delBtn = v.isCustom ? `<button type="button" class="custom-del-btn" data-del-voice="${escapeHtml(v.id)}">删除</button>` : '';
       const tags = rawTags.slice(0, 4).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('');
       const sample = v.sampleText || v.defaultSample || '';
       return `
         <div class="choice-card ${selected ? 'selected' : ''}" data-voice="${escapeHtml(v.id)}">
           <div class="choice-top">
             <div class="choice-name"><span>${escapeHtml(v.emoji || '🎵')}</span><span>${escapeHtml(v.name)}</span></div>
-            <span class="check-pill">已选</span>
+            <div style="display:flex; gap:6px; align-items:center;">${delBtn}<span class="check-pill">已选</span></div>
           </div>
           <div class="choice-desc">${escapeHtml(v.description || v.tagline || '')}</div>
-          <div class="tag-row">${tags}</div>
+          <div class="tag-row">${customBadge}${tags}</div>
           ${sample ? `<div class="quote">“${escapeHtml(sample)}”</div>` : ''}
         </div>
       `;
@@ -2080,6 +2242,215 @@
         }
         postNative({ type: 'updateConfig', patch: { voiceId: id } });
       };
+    });
+
+    grid.querySelectorAll('[data-del-voice]').forEach((btn) => {
+      btn.onclick = async (ev) => {
+        ev.stopPropagation();
+        const id = btn.getAttribute('data-del-voice');
+        if (!id) return;
+        const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+        try {
+          const resp = await fetch(`${base}/api/voices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (resp.ok) {
+            setVoiceImportStatus(`🗑️ 已删除自定义音色`, 'ok');
+            postNative({ type: 'refreshCatalog' });
+          } else {
+            const d = await resp.json().catch(() => ({}));
+            setVoiceImportStatus(`⚠️ ${d.error || '删除失败'}`, 'err');
+          }
+        } catch (err) {
+          setVoiceImportStatus(`⚠️ 删除失败：${err.message || '网络错误'}`, 'err');
+        }
+      };
+    });
+  }
+
+  // Custom Persona Import & Quick Create Handlers
+  const personaImportCard = document.getElementById('import-persona-card');
+  const personaStatusEl = document.getElementById('import-persona-status');
+  const personaFormEl = document.getElementById('custom-persona-form');
+  function setPersonaImportStatus(msg, kind = '') {
+    if (!personaStatusEl) return;
+    personaStatusEl.textContent = msg || '';
+    personaStatusEl.classList.remove('err', 'ok');
+    if (kind === 'err') personaStatusEl.classList.add('err');
+    else if (kind === 'ok') personaStatusEl.classList.add('ok');
+  }
+  const btnTogglePersonaForm = document.getElementById('btn-toggle-persona-form');
+  const btnCancelPersonaForm = document.getElementById('btn-cancel-persona-form');
+  if (btnTogglePersonaForm && personaFormEl) {
+    btnTogglePersonaForm.addEventListener('click', () => {
+      personaFormEl.style.display = (personaFormEl.style.display === 'none') ? 'block' : 'none';
+    });
+  }
+  if (btnCancelPersonaForm && personaFormEl) {
+    btnCancelPersonaForm.addEventListener('click', () => { personaFormEl.style.display = 'none'; });
+  }
+  const btnDlPersonaTpl = document.getElementById('btn-dl-persona-tpl');
+  if (btnDlPersonaTpl) {
+    btnDlPersonaTpl.addEventListener('click', async () => {
+      const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+      try {
+        const resp = await fetch(`${base}/api/personas/template`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'agy-pet-persona-template.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setPersonaImportStatus('📄 已下载标准性格模板 agy-pet-persona-template.json', 'ok');
+      } catch (err) {
+        setPersonaImportStatus(`⚠️ 模板下载失败：${err.message || '网络错误'}`, 'err');
+      }
+    });
+  }
+  const btnPickPersona = document.getElementById('btn-pick-persona-file');
+  if (btnPickPersona) {
+    btnPickPersona.addEventListener('click', () => postNative({ type: 'pickPersonaFile' }));
+  }
+  const btnSaveCustomPersona = document.getElementById('btn-save-custom-persona');
+  if (btnSaveCustomPersona) {
+    btnSaveCustomPersona.addEventListener('click', async () => {
+      const name = (document.getElementById('cp-name')?.value || '').trim();
+      const description = (document.getElementById('cp-desc')?.value || '').trim();
+      const defaultUserAddr = (document.getElementById('cp-addr')?.value || '').trim();
+      const jealousyLevel = Number(document.getElementById('cp-jealousy')?.value || 3);
+      const systemPrompt = (document.getElementById('cp-prompt')?.value || '').trim();
+      const sampleLine = (document.getElementById('cp-sample')?.value || '').trim();
+      if (!name || !systemPrompt) {
+        setPersonaImportStatus('⚠️ 请至少填写「性格名称」和「核心性格设定 System Prompt」', 'err');
+        return;
+      }
+      const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+      btnSaveCustomPersona.disabled = true;
+      setPersonaImportStatus('✨ 正在保存自定义性格…');
+      try {
+        const resp = await fetch(`${base}/api/personas/import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, description, defaultUserAddr, jealousyLevel, systemPrompt, sampleLine, activate: true })
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          setPersonaImportStatus(`⚠️ ${data.error || '保存失败'}`, 'err');
+          return;
+        }
+        if (personaFormEl) personaFormEl.style.display = 'none';
+        ['cp-name', 'cp-desc', 'cp-addr', 'cp-prompt', 'cp-sample'].forEach((id) => {
+          const el = document.getElementById(id);
+          if (el) el.value = '';
+        });
+        setPersonaImportStatus(`🎉 自定义性格「${data.persona?.name || name}」已创建并切换！`, 'ok');
+        postNative({ type: 'refreshCatalog' });
+      } catch (err) {
+        setPersonaImportStatus(`⚠️ 保存失败：${err.message || '网络错误'}`, 'err');
+      } finally {
+        btnSaveCustomPersona.disabled = false;
+      }
+    });
+  }
+  async function uploadDroppedPersonaFile(file) {
+    if (!file) return;
+    if (!/\.json$/i.test(file.name || '')) {
+      setPersonaImportStatus('⚠️ 仅支持导入 .json 格式的性格配置文件', 'err');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('activate', 'true');
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    setPersonaImportStatus(`✨ 正在导入性格：${file.name}…`);
+    try {
+      const resp = await fetch(`${base}/api/personas/import`, { method: 'POST', body: fd });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        setPersonaImportStatus(`⚠️ ${data.error || '导入失败'}`, 'err');
+        return;
+      }
+      setPersonaImportStatus(`🎉 自定义性格「${data.persona?.name || file.name}」已导入并激活！`, 'ok');
+      postNative({ type: 'refreshCatalog' });
+    } catch (err) {
+      setPersonaImportStatus(`⚠️ 导入失败：${err.message || '网络错误'}`, 'err');
+    }
+  }
+  if (personaImportCard) {
+    let pd = 0;
+    personaImportCard.addEventListener('dragenter', (ev) => { ev.preventDefault(); ev.stopPropagation(); pd += 1; personaImportCard.classList.add('drag-over'); });
+    personaImportCard.addEventListener('dragover', (ev) => { ev.preventDefault(); ev.stopPropagation(); personaImportCard.classList.add('drag-over'); });
+    personaImportCard.addEventListener('dragleave', (ev) => { ev.preventDefault(); ev.stopPropagation(); pd = Math.max(0, pd - 1); if (pd === 0) personaImportCard.classList.remove('drag-over'); });
+    personaImportCard.addEventListener('drop', (ev) => {
+      ev.preventDefault(); ev.stopPropagation(); pd = 0; personaImportCard.classList.remove('drag-over');
+      if (ev.dataTransfer?.files?.length) uploadDroppedPersonaFile(ev.dataTransfer.files[0]);
+    });
+  }
+
+  // Custom Voice WAV Import Handlers
+  const voiceImportCard = document.getElementById('import-voice-card');
+  const voiceStatusEl = document.getElementById('import-voice-status');
+  function setVoiceImportStatus(msg, kind = '') {
+    if (!voiceStatusEl) return;
+    voiceStatusEl.textContent = msg || '';
+    voiceStatusEl.classList.remove('err', 'ok');
+    if (kind === 'err') voiceStatusEl.classList.add('err');
+    else if (kind === 'ok') voiceStatusEl.classList.add('ok');
+  }
+  function getVoiceImportOptions() {
+    return {
+      name: (document.getElementById('iv-name')?.value || '').trim(),
+      refText: (document.getElementById('iv-reftext')?.value || '').trim(),
+      speed: Number(document.getElementById('iv-speed')?.value || 1.0),
+      archetype: document.getElementById('iv-arch')?.value || 'moe'
+    };
+  }
+  const btnPickVoice = document.getElementById('btn-pick-voice-file');
+  if (btnPickVoice) {
+    btnPickVoice.addEventListener('click', () => {
+      postNative(Object.assign({ type: 'pickVoiceFile' }, getVoiceImportOptions()));
+    });
+  }
+  async function uploadDroppedVoiceFile(file) {
+    if (!file) return;
+    if (!/\.wav$/i.test(file.name || '')) {
+      setVoiceImportStatus('⚠️ 仅支持导入 .wav 格式的参考音频文件', 'err');
+      return;
+    }
+    const opts = getVoiceImportOptions();
+    const fd = new FormData();
+    fd.append('file', file);
+    if (opts.name) fd.append('name', opts.name);
+    if (opts.refText) fd.append('refText', opts.refText);
+    fd.append('speed', String(opts.speed || 1.0));
+    fd.append('archetype', opts.archetype || 'moe');
+    fd.append('activate', 'true');
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    setVoiceImportStatus(`✨ 正在导入参考音色：${file.name}…`);
+    try {
+      const resp = await fetch(`${base}/api/voices/import`, { method: 'POST', body: fd });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        setVoiceImportStatus(`⚠️ ${data.error || '导入失败'}`, 'err');
+        return;
+      }
+      ['iv-name', 'iv-reftext'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
+      setVoiceImportStatus(`🎉 自定义音色「${data.voice?.name || file.name}」已导入并激活！点击下方即可试听克隆效果`, 'ok');
+      postNative({ type: 'refreshCatalog' });
+    } catch (err) {
+      setVoiceImportStatus(`⚠️ 导入失败：${err.message || '网络错误'}`, 'err');
+    }
+  }
+  if (voiceImportCard) {
+    let vd = 0;
+    voiceImportCard.addEventListener('dragenter', (ev) => { ev.preventDefault(); ev.stopPropagation(); vd += 1; voiceImportCard.classList.add('drag-over'); });
+    voiceImportCard.addEventListener('dragover', (ev) => { ev.preventDefault(); ev.stopPropagation(); voiceImportCard.classList.add('drag-over'); });
+    voiceImportCard.addEventListener('dragleave', (ev) => { ev.preventDefault(); ev.stopPropagation(); vd = Math.max(0, vd - 1); if (vd === 0) voiceImportCard.classList.remove('drag-over'); });
+    voiceImportCard.addEventListener('drop', (ev) => {
+      ev.preventDefault(); ev.stopPropagation(); vd = 0; voiceImportCard.classList.remove('drag-over');
+      if (ev.dataTransfer?.files?.length) uploadDroppedVoiceFile(ev.dataTransfer.files[0]);
     });
   }
 
@@ -2111,6 +2482,7 @@
   const importCard = document.getElementById('import-3d-card');
   const importNameInput = document.getElementById('import-3d-name');
   const importPickBtn = document.getElementById('btn-pick-3d-model');
+  const importGeneralPickBtn = document.getElementById('btn-pick-general-pack');
   const importStatusEl = document.getElementById('import-3d-status');
 
   function setImport3DStatus(message, kind = '') {
@@ -2156,6 +2528,14 @@
     });
   });
 
+  if (importGeneralPickBtn) {
+    importGeneralPickBtn.addEventListener('click', () => {
+      if (import3DBusy) return;
+      const opts = getImport3DOptions('');
+      postNative(Object.assign({ type: 'pickGeneralPack' }, opts));
+    });
+  }
+
   if (importPickBtn) {
     importPickBtn.addEventListener('click', () => {
       if (import3DBusy) return;
@@ -2178,29 +2558,33 @@
   async function uploadDropped3DFile(file) {
     if (!file || import3DBusy) return;
     const fileName = String(file.name || '');
-    if (!/\.(vrm|glb|fbx)$/i.test(fileName)) {
-      setImport3DStatus('⚠️ 仅支持导入 .vrm、.glb 或 .fbx 格式的 3D 模型文件', 'err');
+    const is3DExt = /\.(vrm|glb|fbx)$/i.test(fileName);
+    const isPackExt = /\.(zip|mp4)$/i.test(fileName);
+    if (!is3DExt && !isPackExt) {
+      setImport3DStatus('⚠️ 仅支持拖放 .zip / .mp4 素材包，或 .vrm / .glb / .fbx 3D 模型', 'err');
       return;
     }
 
-    const opts = getImport3DOptions(fileName);
+    const opts = getImport3DOptions(fileName.replace(/\.(zip|mp4)$/i, ''));
     const formData = new FormData();
     formData.append('file', file);
     if (opts.name) formData.append('name', opts.name);
     if (opts.selfName) formData.append('selfName', opts.selfName);
     formData.append('archetype', opts.archetype);
-    if (opts.accessories.length > 0) {
+    if (is3DExt && opts.accessories.length > 0) {
       formData.append('accessories', opts.accessories.join(','));
     }
     formData.append('activate', 'true');
 
     import3DBusy = true;
     if (importPickBtn) importPickBtn.disabled = true;
-    setImport3DStatus(`✨ 正在上传并校验 3D 模型：${fileName}…`);
+    if (importGeneralPickBtn) importGeneralPickBtn.disabled = true;
+    setImport3DStatus(`✨ 正在上传并校验素材：${fileName}…`);
 
     const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    const endpoint = is3DExt ? `${base}/api/packs/import-3d` : `${base}/api/packs/import-pack`;
     try {
-      const resp = await fetch(`${base}/api/packs/import-3d`, {
+      const resp = await fetch(endpoint, {
         method: 'POST',
         body: formData
       });
@@ -2227,12 +2611,13 @@
 
       if (importNameInput) importNameInput.value = '';
       const displayLabel = (importedPack && importedPack.name) || opts.name || fileName;
-      setImport3DStatus(`🎉 导入成功！已立即切换至 3D 桌宠「${displayLabel}」`, 'ok');
+      setImport3DStatus(`🎉 导入成功！已立即切换至桌宠「${displayLabel}」`, 'ok');
     } catch (err) {
       setImport3DStatus(`⚠️ 无法连接本地 Daemon（127.0.0.1:17388）：${err && err.message ? err.message : '网络错误'}`, 'err');
     } finally {
       import3DBusy = false;
       if (importPickBtn) importPickBtn.disabled = false;
+      if (importGeneralPickBtn) importGeneralPickBtn.disabled = false;
     }
   }
 
@@ -2381,8 +2766,10 @@
         const otherTagsHtml = filteredPackTags
           .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
           .join('');
-        const subtitle = pack.tagline || pack.characterBio || `ID: ${pack.id} · ${pack.author || 'custom-3d'}`;
+        const subtitle = pack.tagline || pack.characterBio || `ID: ${pack.id} · ${pack.author || 'custom'}`;
         const hasCatalog = Array.isArray(pack.motionCatalog) && pack.motionCatalog.length > 0;
+        const isCustomPack = String(pack.id || '').startsWith('custom-') || String(pack.id || '').startsWith('custom_');
+        const delPackBtn = isCustomPack ? `<button type="button" class="custom-del-btn" data-del-pack="${escapeHtml(pack.id)}">删除</button>` : '';
         return `
           <div class="pack-card" data-pack="${escapeHtml(pack.id)}">
             <div class="pack-card-main">
@@ -2390,7 +2777,7 @@
               <div style="flex:1; min-width:0;">
                 <div class="choice-top" style="margin-bottom:4px;">
                   <div class="choice-name" style="font-size:13.5px;"><span>${emoji}</span><span>${escapeHtml(pack.name)}</span></div>
-                  <span class="check-pill">使用中</span>
+                  <div style="display:flex; gap:6px; align-items:center;">${delPackBtn}<span class="check-pill">使用中</span></div>
                 </div>
                 <div class="choice-desc" style="margin-bottom:6px;">${escapeHtml(subtitle)}</div>
                 <div class="tag-row" style="margin-bottom:0; align-items:center;">
@@ -2434,6 +2821,27 @@
           const packId = btn.getAttribute('data-motion-toggle');
           expandedMotionPackId = (expandedMotionPackId === packId) ? '' : packId;
           updatePackMotionUI();
+        };
+      });
+
+      grid.querySelectorAll('[data-del-pack]').forEach((btn) => {
+        btn.onclick = async (ev) => {
+          ev.stopPropagation();
+          const packId = btn.getAttribute('data-del-pack');
+          if (!packId) return;
+          const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+          try {
+            const resp = await fetch(`${base}/api/packs/${encodeURIComponent(packId)}`, { method: 'DELETE' });
+            if (resp.ok) {
+              setImport3DStatus(`🗑️ 已删除自定义素材包`, 'ok');
+              postNative({ type: 'refreshCatalog' });
+            } else {
+              const d = await resp.json().catch(() => ({}));
+              setImport3DStatus(`⚠️ ${d.error || '删除失败'}`, 'err');
+            }
+          } catch (err) {
+            setImport3DStatus(`⚠️ 删除失败：${err.message || '网络错误'}`, 'err');
+          }
         };
       });
     }
@@ -3129,18 +3537,30 @@
     onImport3DProgress({ busy, message }) {
       import3DBusy = !!busy;
       if (importPickBtn) importPickBtn.disabled = import3DBusy;
+      if (importGeneralPickBtn) importGeneralPickBtn.disabled = import3DBusy;
       setImport3DStatus(message || '');
     },
     onImport3DDone({ ok, message, packId }) {
       import3DBusy = false;
       if (importPickBtn) importPickBtn.disabled = false;
+      if (importGeneralPickBtn) importGeneralPickBtn.disabled = false;
       if (ok && importNameInput) importNameInput.value = '';
       if (ok && packId) {
         state.config.packId = packId;
         renderPacks();
         renderBrandAndHotkeys();
       }
-      setImport3DStatus(message || (ok ? '🎉 3D 模型导入成功！' : '⚠️ 导入失败'), ok ? 'ok' : 'err');
+      setImport3DStatus(message || (ok ? '🎉 素材导入成功！' : '⚠️ 导入失败'), ok ? 'ok' : 'err');
+    },
+    onCustomImportResult({ kind, ok, message }) {
+      if (kind === 'voice') {
+        if (ok) {
+          ['iv-name', 'iv-reftext'].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ''; });
+        }
+        setVoiceImportStatus(message || '', ok ? 'ok' : 'err');
+      } else if (kind === 'persona') {
+        setPersonaImportStatus(message || '', ok ? 'ok' : 'err');
+      }
     }
   };
 

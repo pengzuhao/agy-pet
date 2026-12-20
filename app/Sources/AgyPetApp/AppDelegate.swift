@@ -762,6 +762,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        settingsController.onImportGeneralPackRequested = { [weak self] path, isDir, name, archetype in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                let resp = await self.daemon.importGeneralPack(
+                    filePath: isDir ? "" : path,
+                    dirPath: isDir ? path : "",
+                    name: name,
+                    selfName: name,
+                    archetype: archetype,
+                    activate: true
+                )
+                guard let resp = resp, resp.ok else {
+                    let errMsg = resp?.error ?? "素材包导入失败，请确认包含有效的 pack.json 或视频文件"
+                    self.settingsController.notifyImport3DResult(ok: false, message: "⚠️ \(errMsg)")
+                    return
+                }
+                await self.activateImported3DPack(importedPack: resp.pack, fallbackPackId: resp.pack?.id)
+            }
+        }
+
+        settingsController.onImportVoiceRequested = { [weak self] filePath, name, refText, speed, archetype in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                let res = await self.daemon.importCustomVoice(
+                    filePath: filePath,
+                    name: name,
+                    refText: refText,
+                    speed: speed,
+                    archetype: archetype,
+                    activate: true
+                )
+                await self.syncAllFromDaemon()
+                self.settingsController.notifyCustomImportResult(kind: "voice", ok: res.ok, message: res.message)
+            }
+        }
+
+        settingsController.onImportPersonaRequested = { [weak self] filePath in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                let res = await self.daemon.importCustomPersona(filePath: filePath, activate: true)
+                await self.syncAllFromDaemon()
+                self.settingsController.notifyCustomImportResult(kind: "persona", ok: res.ok, message: res.message)
+            }
+        }
+
+        settingsController.onRefreshCatalogRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                await self?.syncAllFromDaemon()
+            }
+        }
+
         // Daemon SSE Callbacks
         daemon.onConnectionChanged = { [weak self] connected in
             guard let self = self else { return }

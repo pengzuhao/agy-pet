@@ -18,10 +18,12 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/mcp"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/packs"
+	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 	"github.com/pengzuhao/agy-pet/daemon/internal/server"
 	"github.com/pengzuhao/agy-pet/daemon/internal/sse"
 	"github.com/pengzuhao/agy-pet/daemon/internal/state"
 	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
+	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
 )
 
 func main() {
@@ -58,6 +60,14 @@ func main() {
 			log.Fatalf("mcp stdio server error: %v", err)
 		}
 		return
+	}
+
+	cfgDir := filepath.Dir(*configPath)
+	if err := voices.InitCustomStore(filepath.Join(cfgDir, "custom_voices")); err != nil {
+		log.Printf("warn: init custom voices store: %v", err)
+	}
+	if err := personas.InitCustomStore(filepath.Join(cfgDir, "custom_personas")); err != nil {
+		log.Printf("warn: init custom personas store: %v", err)
 	}
 
 	cfgStore, err := config.NewStore(*configPath)
