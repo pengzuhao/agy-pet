@@ -4374,6 +4374,9 @@
     _workPhaseIdx: 0,
     _taskEventActive: false,
     _taskEventCycleIdx: {},
+    _stallElapsed: 0,
+    _stallLastTime: -1,
+    _stallRetryCount: 0,
     flipX: false,
     ready: false,
     locs: null,
@@ -4786,7 +4789,7 @@
             if (latest.mode !== 'carousel') return;
             if (isSwitchingPack || isShowcase || this._taskEventActive || currentState !== 'idle' || currentBehavior !== 'none' || isDragging || speechActive || this.previewTimer) {
               clearTimeout(this.carouselTimer);
-              this.carouselTimer = setTimeout(() => this._playIdleFromConfig(false), 900);
+              this.carouselTimer = setTimeout(() => this._resumeCurrentState(false), 900);
               return;
             }
             this._playIdleFromConfig(false);
@@ -4808,7 +4811,7 @@
         if (this._effectiveIdleMotion().mode !== 'default') return;
         if (isSwitchingPack || isShowcase || this._taskEventActive || currentState !== 'idle' || currentBehavior !== 'none' || isDragging || speechActive || this.previewTimer) {
           clearTimeout(this.carouselTimer);
-          this.carouselTimer = setTimeout(() => this._playIdleFromConfig(false), 900);
+          this.carouselTimer = setTimeout(() => this._resumeCurrentState(false), 900);
           return;
         }
         this._playIdleFromConfig(false);
@@ -4944,6 +4947,7 @@
         loop: false,
         returnToIdle: false,
         forceReplay: true,
+        preserveTaskEvent: true,
         onFinished: () => {
           this._taskEventActive = false;
           if (!this.ready || activeEngine !== 'video' || this.packId !== expectedPack) return;
@@ -5079,6 +5083,9 @@
       this._workPhase = '';
       this._workPhaseIdx = 0;
       this._taskEventActive = false;
+      this._stallElapsed = 0;
+      this._stallLastTime = -1;
+      this._stallRetryCount = 0;
       this.ready = true;
 
       let initClip = '';
@@ -5132,6 +5139,9 @@
       this._workPhase = '';
       this._workPhaseIdx = 0;
       this._taskEventActive = false;
+      this._stallElapsed = 0;
+      this._stallLastTime = -1;
+      this._stallRetryCount = 0;
       clearTimeout(this.previewTimer);
       clearTimeout(this.oneShotFallbackTimer);
       this._clearSchedulers();
@@ -5151,12 +5161,25 @@
       // Retired: smart default idle now uses deterministic onFinished chaining with Fisher-Yates shuffle-bag.
     },
 
-    playClip(clipName, { loop = true, immediate = false, returnToIdle = false, forceReplay = false, onFinished = null } = {}) {
+    playClip(clipName, { loop = true, immediate = false, returnToIdle = false, forceReplay = false, onFinished = null, preserveTaskEvent = false } = {}) {
       if (!this.ready || !clipName || !this.videosMap[clipName]) {
         if (typeof onFinished === 'function') onFinished();
         return Promise.resolve(false);
       }
-      if (!forceReplay && clipName === this.currentClip && !returnToIdle && !this.fading && !this.fadeWaitingForFrame) {
+      const curActiveVid = this.activeSlot === 0 ? this.vidA : this.vidB;
+      if (
+        !forceReplay &&
+        loop &&
+        !returnToIdle &&
+        typeof onFinished !== 'function' &&
+        clipName === this.currentClip &&
+        !this.fading &&
+        !this.fadeWaitingForFrame &&
+        curActiveVid &&
+        curActiveVid.loop &&
+        !curActiveVid.paused &&
+        !curActiveVid.ended
+      ) {
         return Promise.resolve(true);
       }
 
@@ -5165,6 +5188,12 @@
         if (typeof onFinished === 'function') onFinished();
         return Promise.resolve(false);
       }
+      if (!preserveTaskEvent) {
+        this._taskEventActive = false;
+      }
+      this._stallElapsed = 0;
+      this._stallLastTime = -1;
+      this._stallRetryCount = 0;
       const token = ++this.pendingToken;
       clearTimeout(this.oneShotFallbackTimer);
       this.oneShotFallbackTimer = null;
@@ -5423,6 +5452,9 @@
             this.fadeWaitingForFrame = false;
             this.pendingTargetSlot = -1;
             this.fadeWaitElapsed = 0;
+            if (!isSwitchingPack && !isShowcase) {
+              this._resumeCurrentState(false);
+            }
           }
         }
       }
@@ -5461,6 +5493,37 @@
             if (remWallSec <= ae.leadSec && remWallSec > -0.1) {
               ae.fired = true;
               ae.cb();
+            }
+          }
+        }
+      }
+
+      // Self-healing playback watchdog: recover if WebKit pauses a clip or a one-shot/carousel chain drops ended.
+      if (!this.fading && !this.fadeWaitingForFrame && !isSwitchingPack && !isShowcase && !document.hidden) {
+        const activeVid = this.activeSlot === 0 ? this.vidA : this.vidB;
+        if (activeVid && activeVid.readyState >= 2) {
+          const ct = activeVid.currentTime;
+          if (!activeVid.paused && !activeVid.ended && ct !== this._stallLastTime) {
+            this._stallLastTime = ct;
+            this._stallElapsed = 0;
+            this._stallRetryCount = 0;
+          } else {
+            this._stallElapsed += dt;
+            if (this._stallElapsed >= 1.2) {
+              this._stallElapsed = 0;
+              if (activeVid.loop && !activeVid.ended && this._stallRetryCount < 1) {
+                this._stallRetryCount++;
+                const p = activeVid.play();
+                if (p && typeof p.catch === 'function') {
+                  p.catch(() => this._resumeCurrentState(false));
+                }
+              } else {
+                this._stallRetryCount = 0;
+                this._taskEventActive = false;
+                clearTimeout(this.previewTimer);
+                this.previewTimer = null;
+                this._resumeCurrentState(false);
+              }
             }
           }
         }
@@ -5513,6 +5576,26 @@
       gl.uniform1f(this.locs.uRefFootY, this.refFootY);
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    },
+
+    kickIfStalled() {
+      if (!this.ready || activeEngine !== 'video' || this.fading || this.fadeWaitingForFrame || isSwitchingPack || isShowcase) return;
+      const activeVid = this.activeSlot === 0 ? this.vidA : this.vidB;
+      if (!activeVid || activeVid.ended || (activeVid.paused && activeVid.readyState >= 2)) {
+        this._stallElapsed = 0;
+        this._stallRetryCount = 0;
+        if (activeVid && activeVid.loop && !activeVid.ended && activeVid.readyState >= 2) {
+          const p = activeVid.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => this._resumeCurrentState(false));
+          }
+        } else {
+          this._taskEventActive = false;
+          clearTimeout(this.previewTimer);
+          this.previewTimer = null;
+          this._resumeCurrentState(false);
+        }
+      }
     }
   };
 
@@ -6379,7 +6462,10 @@
     wakeLoop();
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) wakeLoop();
+    if (!document.hidden) {
+      wakeLoop();
+      if (activeEngine === 'video') videoEngine.kickIfStalled();
+    }
   });
   resizeFX();
   shimejiEngine.resize(true);
@@ -6580,6 +6666,7 @@
       stage.classList.toggle('dragging', isDragging);
       wakeLoop();
       if (isDragging) hideThought();
+      else if (activeEngine === 'video') videoEngine.kickIfStalled();
       syncShadowVisibility();
       updateSystemPill();
     },
@@ -6606,7 +6693,10 @@
       document.body.classList.toggle('speech-active', speechActive);
       wakeLoop();
       if (speechActive) hideThought();
-      else currentAmp = 0;
+      else {
+        currentAmp = 0;
+        if (activeEngine === 'video') videoEngine.kickIfStalled();
+      }
     },
     setPeripherals({ headphones, externalDisplay } = {}) {
       const prevHp = peripheralsState.headphones;
