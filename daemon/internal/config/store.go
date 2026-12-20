@@ -412,9 +412,9 @@ func validateAndNormalize(cfg *model.Config) error {
 	}
 	cfg.BubblePosition = strings.ToLower(strings.TrimSpace(cfg.BubblePosition))
 	switch cfg.BubblePosition {
-	case "smart_side", "left", "right", "top":
+	case "smart_vertical", "top", "bottom", "smart_side":
 	default:
-		cfg.BubblePosition = "smart_side"
+		cfg.BubblePosition = "smart_vertical"
 	}
 	cfg.FxLevel = strings.ToLower(strings.TrimSpace(cfg.FxLevel))
 	switch cfg.FxLevel {

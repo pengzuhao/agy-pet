@@ -383,19 +383,19 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         // Bubble docking position submenu
         let bPosName: String
         switch currentConfig.bubblePosition {
-        case "left": bPosName = "左侧"
-        case "right": bPosName = "右侧"
-        case "top": bPosName = "头顶"
-        default: bPosName = "智能侧边"
+        case "top": bPosName = "正上方"
+        case "bottom": bPosName = "正下方"
+        case "smart_side": bPosName = "智能侧边"
+        default: bPosName = "智能上下"
         }
         let bPosParent = makeItem(title: "说话气泡位置（\(bPosName)）", symbol: "text.bubble")
         let bPosMenu = NSMenu()
         bPosMenu.autoenablesItems = false
         let bPosOptions: [(String, String)] = [
-            ("smart_side", "智能侧边（推荐，不挡头顶）"),
-            ("left", "固定左侧肩旁"),
-            ("right", "固定右侧肩旁"),
-            ("top", "固定头顶上方")
+            ("smart_vertical", "智能上下（默认，按屏幕 Y 轴放正上/正下）"),
+            ("top", "固定人物正上方"),
+            ("bottom", "固定人物正下方"),
+            ("smart_side", "智能左右侧边")
         ]
         for (val, title) in bPosOptions {
             bPosMenu.addItem(makeItem(
