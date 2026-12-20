@@ -217,6 +217,7 @@ final class VoiceRecognizer {
     private(set) var lastRecordedWAV: Data?
     private(set) var lastRecordedDurationSec: Double = 0
     var contextualStrings: [String] = AppConfig.defaultSTTHotwords
+    var activePackId: String = ""
     private var pendingFinalizeContinuation: CheckedContinuation<String, Never>?
     private var lastLevelEmitTime: TimeInterval = 0
     private var activeSessionID: UInt64 = 0
@@ -379,7 +380,7 @@ final class VoiceRecognizer {
 
                 if let result = result {
                     let rawText = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let text = AppConfig.applySTTCorrections(rawText)
+                    let text = AppConfig.applySTTCorrections(rawText, activePackId: self.activePackId)
                     if !text.isEmpty {
                         self.latestTranscript = text
                         self.onPartialTranscript?(text)

@@ -488,3 +488,47 @@ func TestImport3DValidationArchetypesAndHotReload(t *testing.T) {
 		t.Fatal("expected traversal companionProp to fail ValidatePackAssets")
 	}
 }
+
+func TestLoaderNewFullBodyPackDefaults(t *testing.T) {
+	root := t.TempDir()
+	cases := []struct {
+		id          string
+		wantSelf    string
+		wantArch    string
+		wantPersona string
+		wantVoice   string
+	}{
+		{"gemini-guofeng", "Gemini 娘", "moe", "tsundere_cat", "neko_sweet"},
+		{"qwen-chan", "千问娘", "moe", "genki_helper", "genki_girl"},
+		{"grok-chan", "Grok 娘", "ojou", "sarcastic_buddy", "lazy_oneesan"},
+	}
+	for _, tc := range cases {
+		vidDir := filepath.Join(root, "packs", tc.id, "videos")
+		if err := os.MkdirAll(vidDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(vidDir, "idle.mp4"), []byte("MP4DATA"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"id":"` + tc.id + `","name":"` + tc.id + `","engine":"video","videos":{"idle":"videos/idle.mp4"}}`
+		if err := os.WriteFile(filepath.Join(root, "packs", tc.id, "pack.json"), []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loader := NewLoader(root)
+	for _, tc := range cases {
+		pk, ok := loader.Get(tc.id)
+		if !ok {
+			t.Fatalf("expected %s to load", tc.id)
+		}
+		if pk.SelfName != tc.wantSelf || pk.Archetype != tc.wantArch ||
+			pk.RecommendedPersonaID != tc.wantPersona || pk.RecommendedVoiceID != tc.wantVoice ||
+			pk.CharacterBio == "" || len(pk.IdleThoughts) == 0 {
+			t.Fatalf("unexpected defaults for %s: %+v", tc.id, pk)
+		}
+	}
+	if got := loader.ResolveValidPackID("nonexistent"); got != "gemini-guofeng" {
+		t.Fatalf("expected fallback to gemini-guofeng when only new packs exist, got %q", got)
+	}
+}

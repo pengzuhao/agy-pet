@@ -5182,7 +5182,7 @@
   // =========================================================================
   async function fetchPackManifest(requestedPackId, baseUrl) {
     const cleanBase = (baseUrl || currentBaseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
-    const fallbacks = [requestedPackId || 'dafeiyu', 'dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan'];
+    const fallbacks = [requestedPackId || 'dafeiyu', 'dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-guofeng', 'qwen-chan', 'grok-chan'];
     const tried = new Set();
     let resp = null;
     let targetPackId = fallbacks[0];

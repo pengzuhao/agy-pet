@@ -1669,7 +1669,7 @@
               <div class="sw-title">🏷️ 语音识别技术热词（逗号分隔）</div>
               <div class="sw-sub">提升中英混说专有名词命中率，同时作用于系统实时预览与本地精转</div>
             </div>
-            <input type="text" id="inp-stt-hotwords" placeholder="Antigravity, K8s, Docker, PR, API, Daemon, Bug..." style="width:100%; padding:7px 10px; font-size:12px;" />
+            <input type="text" id="inp-stt-hotwords" placeholder="Antigravity, 大肥鱼, Grok 娘, Claude 大小姐, Gemini 娘, GPT 大小姐, 千问娘..." style="width:100%; padding:7px 10px; font-size:12px;" />
           </div>
           <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:8px;">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
@@ -1753,7 +1753,7 @@
       autoMatchPackPersona: true,
       ttsEnabled: true,
       sttBackend: 'qwen3_asr',
-      sttHotwords: ['Antigravity', 'AGY-Pet', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'PR', 'API', 'CPU', 'RAM', 'MLX', 'Qwen3', 'Daemon', 'Cursor', 'Bug', 'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'],
+      sttHotwords: ['Antigravity', 'AGY-Pet', '大肥鱼', 'DeepSeek', 'Grok', 'Grok 娘', 'Claude', 'Claude 大小姐', 'Gemini', 'Gemini 娘', 'GPT', 'GPT 大小姐', 'G姐', '千问娘', 'Qwen', 'Qwen3', '美女豆姐', '豆姐', '憨批豆包', '豆包', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'PR', 'API', 'CPU', 'RAM', 'MLX', 'Daemon', 'Cursor', 'Bug', 'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'],
       sttSilenceTimeoutSec: 2.8,
       sttFinalizeTimeoutSec: 1.2,
       jealousyEnabled: true,
@@ -2200,7 +2200,7 @@
   const motionUiModes = {}; // per-pack transient edit mode: 'default' | 'pinned' | 'carousel'
 
   function getSortedPacks() {
-    const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan'];
+    const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-guofeng', 'qwen-chan', 'grok-chan'];
     const rank = (p) => {
       if (String(p.id || '').startsWith('custom-')) return -1;
       const idx = order.indexOf(p.id);

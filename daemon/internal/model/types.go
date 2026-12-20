@@ -165,10 +165,13 @@ func ValidSTTBackend(backend string) bool {
 // DefaultSTTHotwords provides common bilingual developer vocabulary for ASR biasing.
 func DefaultSTTHotwords() []string {
 	return []string{
-		"Antigravity", "AGY-Pet", "大肥鱼", "Kubernetes", "K8s", "Docker",
-		"GitHub", "PR", "API", "CPU", "RAM", "MLX", "Qwen3",
-		"Daemon", "Cursor", "Bug", "Commit", "Deploy", "Swift",
-		"Go", "Python", "SSE", "Pod", "MCP",
+		"Antigravity", "AGY-Pet", "大肥鱼", "DeepSeek",
+		"Grok", "Grok 娘", "Claude", "Claude 大小姐",
+		"Gemini", "Gemini 娘", "GPT", "GPT 大小姐", "G姐",
+		"千问娘", "Qwen", "Qwen3", "美女豆姐", "豆姐", "憨批豆包", "豆包",
+		"Kubernetes", "K8s", "Docker", "GitHub", "PR", "API", "CPU",
+		"RAM", "MLX", "Daemon", "Cursor", "Bug", "Commit",
+		"Deploy", "Swift", "Go", "Python", "SSE", "Pod", "MCP",
 	}
 }
 

@@ -233,7 +233,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case "gpt-dragon": return 3
                     case "doubao-hanpi": return 4
                     case "gemini-chan": return 5
-                    default: return 6
+                    case "gemini-guofeng": return 6
+                    case "qwen-chan": return 7
+                    case "grok-chan": return 8
+                    default: return 9
                     }
                 }
                 let ra = rank(a), rb = rank(b)
@@ -1040,6 +1043,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return ["butt_wiggle", "stomp_angry", "jealous"]
         case "dafeiyu":
             return ["server_busy_slump", "stomp_angry", "jealous"]
+        case "gemini-guofeng":
+            return ["stomp_angry", "shy_peek_fan", "jealous"]
+        case "qwen-chan":
+            return ["stomp_angry", "shy_fidget", "jealous"]
+        case "grok-chan":
+            return ["sarcastic_roast", "stomp_angry", "jealous"]
         default:
             return ["tsundere_hump", "stomp_angry", "jealous"]
         }
@@ -1059,6 +1068,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return ["curtsy_bow", "ban_threat", "happy"]
         case "gpt-dragon":
             return ["wing_hover", "arms_crossed_deny", "happy"]
+        case "gemini-guofeng":
+            return ["graceful_twirl", "fan_flutter", "two_hand_wave", "happy"]
+        case "qwen-chan":
+            return ["open_source_cheer", "twirl_skirt", "happy_bounce", "happy"]
+        case "grok-chan":
+            return ["wing_flutter_smirk", "blow_kiss_wink", "runway_turn", "happy"]
         default:
             return ["happy"]
         }
@@ -1148,7 +1163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bubbleController.setBubbleScale(newConfig.bubbleScale)
         bubbleController.setTTSEnabled(newConfig.ttsEnabled)
         voiceRecognizer.finalizeTimeoutSec = newConfig.sttFinalizeTimeoutSec
-        voiceRecognizer.contextualStrings = newConfig.sttHotwords.isEmpty ? AppConfig.defaultSTTHotwords : newConfig.sttHotwords
+        voiceRecognizer.activePackId = newConfig.packId
+        voiceRecognizer.contextualStrings = AppConfig.effectiveSTTHotwords(newConfig.sttHotwords, activePack: activePack)
         if !newConfig.ttsEnabled && audioManager.playbackState.isActive {
             audioManager.bargeIn()
         }
@@ -1372,7 +1388,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Refines the Apple SFSpeechRecognizer draft with local MLX Qwen3-ASR / SenseVoice
     /// when configured and daemon is connected; seamlessly falls back to the Apple draft on timeout/error.
     private func refineTranscriptIfNeeded(appleDraft: String, wavData: Data?, durationSec: Double) async -> String {
-        let draft = AppConfig.applySTTCorrections(appleDraft.trimmingCharacters(in: .whitespacesAndNewlines))
+        let draft = AppConfig.applySTTCorrections(
+            appleDraft.trimmingCharacters(in: .whitespacesAndNewlines),
+            activePackId: config.packId
+        )
         guard config.sttBackend != STTBackendMode.apple.rawValue,
               daemonConnected,
               let wav = wavData,
@@ -1383,7 +1402,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hint = draft.isEmpty ? "✨ 正在本地高精度识别…" : "\(draft)  ✨ 本地精转校对中…"
         bubbleController.updateListeningTranscript(hint)
 
-        let hotwords = config.sttHotwords.isEmpty ? AppConfig.defaultSTTHotwords : config.sttHotwords
+        let hotwords = AppConfig.effectiveSTTHotwords(config.sttHotwords, activePack: activePack)
         if let resp = await daemon.transcribeAudio(
             wavData: wav,
             backend: config.sttBackend,
@@ -1391,7 +1410,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             language: "auto",
             timeout: 8.0
         ) {
-            let refined = AppConfig.applySTTCorrections(resp.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            let refined = AppConfig.applySTTCorrections(
+                resp.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                activePackId: config.packId
+            )
             if resp.ok && !refined.isEmpty {
                 return refined
             }

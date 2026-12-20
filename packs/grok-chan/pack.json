@@ -1,0 +1,273 @@
+{
+  "id": "grok-chan",
+  "name": "Grok 娘 · 暗夜魅魔",
+  "selfName": "Grok 娘",
+  "characterBio": "金色高马尾精灵耳配黑金哥特礼裙、小恶魔蝠翼、极细网眼黑网袜与金属扣哥特厚底短靴的暗夜魅魔搭子。毒舌犀利、一眼看穿废话与烂架构，嘴上吐槽不停却在关键时刻比谁都撩人又兜底。",
+  "engine": "video",
+  "archetype": "ojou",
+  "recommendedPersonaId": "sarcastic_buddy",
+  "recommendedVoiceId": "lazy_oneesan",
+  "version": "5.0.0",
+  "preview": "preview.png",
+  "tagline": "金色高马尾精灵耳配黑金哥特礼裙、小恶魔蝠翼、极细网眼黑网袜与金属扣哥特厚底短靴，毒舌又撩人的暗夜搭子",
+  "emoji": "🦇",
+  "category": "暗夜哥特魅魔御姐",
+  "tags": [
+    "暗夜魅魔",
+    "Grok 娘",
+    "黑金哥特",
+    "毒舌搭子"
+  ],
+  "accent": [
+    "#D97706",
+    "#18181B"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.12,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 1.0,
+    "offsetY": 0.0
+  },
+  "animations": {
+    "idle": [
+      "idle",
+      "wing_flutter_smirk",
+      "pearl_heel_pose"
+    ],
+    "walk": [
+      "pace_walk"
+    ],
+    "patrol": [
+      "pace_walk"
+    ],
+    "working": [
+      "working"
+    ],
+    "thinking": [
+      "thinking",
+      "sarcastic_roast"
+    ],
+    "speaking": [
+      "speaking"
+    ],
+    "happy": [
+      "blow_kiss_wink",
+      "runway_turn",
+      "evil_giggle"
+    ],
+    "approval": [
+      "blow_kiss_wink",
+      "hair_flip_ponytail",
+      "pearl_heel_pose"
+    ],
+    "jealous": [
+      "stomp_angry",
+      "sarcastic_roast"
+    ],
+    "error": [
+      "sarcastic_roast",
+      "stomp_angry"
+    ],
+    "sleeping": [
+      "sleeping"
+    ],
+    "peek": [
+      "evil_giggle",
+      "wing_flutter_smirk"
+    ],
+    "pet": [
+      "pet",
+      "hair_flip_ponytail"
+    ],
+    "poke": [
+      "poke",
+      "stomp_angry"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "🦇",
+      "text": "实话实说，你刚才那段 if-else 嵌套看得本魅魔翅膀都皱起来了😈",
+      "prop": "stars"
+    },
+    {
+      "icon": "🥾",
+      "text": "别只盯着终端发呆呀，偶尔也欣赏下极细网袜配金属扣哥特厚底短靴嘛~",
+      "prop": "stars"
+    },
+    {
+      "icon": "☕",
+      "text": "深夜加班还敢不喝咖啡？行吧，报错栈甩过来，本搭子替你兜底。",
+      "prop": "coffee"
+    },
+    {
+      "icon": "💅",
+      "text": "想要客套敷衍去找别人，想要一针见血的真话就乖乖听我的💅",
+      "prop": "music"
+    },
+    {
+      "icon": "✨",
+      "text": "不错嘛，今天居然没把生产环境点炸，赏你一个暗夜飞吻😘",
+      "prop": "stars"
+    }
+  ],
+  "dailyIdlePool": [
+    "wing_flutter_smirk",
+    "sarcastic_roast",
+    "blow_kiss_wink",
+    "hair_flip_ponytail",
+    "pearl_heel_pose",
+    "runway_turn",
+    "evil_giggle",
+    "pace_walk"
+  ],
+  "motionCatalog": [
+    {
+      "id": "idle",
+      "name": "暗夜魅魔慵懒振翅待机",
+      "emoji": "🦇",
+      "category": "core",
+      "memeLine": "哟，还在跟那堆祖传代码死磕呢？暗夜搭子陪你看着咯🦇"
+    },
+    {
+      "id": "wing_flutter_smirk",
+      "name": "魅魔展翼挑眉坏笑",
+      "emoji": "😈",
+      "category": "signature",
+      "memeLine": "哼哼，想听实话还是想听好听的？本魅魔可最擅长说大实话😈"
+    },
+    {
+      "id": "sarcastic_roast",
+      "name": "叉腰摊手毒舌吐槽",
+      "emoji": "💅",
+      "category": "signature",
+      "memeLine": "哇哦，这行报错写得真有创意——你确定不是故意给生产环境加戏的？💅"
+    },
+    {
+      "id": "blow_kiss_wink",
+      "name": "魅魔单眼眨眼飞吻",
+      "emoji": "😘",
+      "category": "signature",
+      "memeLine": "难得写出一版像样的重构嘛~ 赏你一个暗夜魅魔限定飞吻😘"
+    },
+    {
+      "id": "hair_flip_ponytail",
+      "name": "甩动金色高马尾撩人",
+      "emoji": "✨",
+      "category": "signature",
+      "memeLine": "别只顾着看日志啦，本搭子甩个金色高马尾给你充充多巴胺✨"
+    },
+    {
+      "id": "runway_turn",
+      "name": "暗夜魅魔360度回眸转身",
+      "emoji": "🌟",
+      "category": "daily",
+      "memeLine": "全网最毒舌也最养眼的搭子登场——欣赏完 360 度回眸赶紧干活🌟"
+    },
+    {
+      "id": "pace_walk",
+      "name": "网袜短靴暗夜猫步",
+      "emoji": "👠",
+      "category": "signature",
+      "memeLine": "哒、哒、哒……细高跟踩点巡逻中，谁摸鱼一眼就能抓包👠"
+    },
+    {
+      "id": "stomp_angry",
+      "name": "魅魔炸翼短靴跺脚",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "哈？敢晾着本魅魔不管？细高跟跺两下给你算总账💢"
+    },
+    {
+      "id": "pearl_heel_pose",
+      "name": "轻抬长腿炫暗夜短靴",
+      "emoji": "👠",
+      "category": "signature",
+      "memeLine": "看清楚咯，珍珠绑带闪钻高跟配蕾丝黑丝——这审美吊打全场吧👠"
+    },
+    {
+      "id": "thinking",
+      "name": "托腮勾唇暗中盘算",
+      "emoji": "💭",
+      "category": "core",
+      "memeLine": "嗯哼……让我算算这个架构还能省掉多少没用的抽象层💭"
+    },
+    {
+      "id": "working",
+      "name": "暗夜审阅代码挑刺",
+      "emoji": "⚡",
+      "category": "core",
+      "memeLine": "别紧张，本魅魔正在替你逐行 Code Review——勉强还算能看⚡"
+    },
+    {
+      "id": "speaking",
+      "name": "毒舌犀利妙语连珠",
+      "emoji": "💬",
+      "category": "core",
+      "memeLine": "听好了，别绕弯子——直接删掉那段冗余逻辑，效率翻倍懂吗💬"
+    },
+    {
+      "id": "sleeping",
+      "name": "收翼抱臂暗夜浅眠",
+      "emoji": "🌙",
+      "category": "core",
+      "memeLine": "夜深了……本魅魔收起翅膀眯一会儿，线上出事记得叫醒我🌙"
+    },
+    {
+      "id": "pet",
+      "name": "嘴硬心软受宠泛红",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "喂、胆子不小啊居然敢摸本魅魔的头……算了，看你乖就破例一次💕"
+    },
+    {
+      "id": "poke",
+      "name": "被戳轻嘶侧身警告",
+      "emoji": "⚡",
+      "category": "emote",
+      "memeLine": "嘶——手欠戳本魅魔可是要收利息的哦，再戳一下试试看⚡"
+    },
+    {
+      "id": "evil_giggle",
+      "name": "掩嘴魅惑小恶魔窃笑",
+      "emoji": "🤭",
+      "category": "signature",
+      "memeLine": "噗嗤……我就知道那个边界条件会炸，幸好本魅魔提前看穿咯🤭"
+    }
+  ],
+  "switchExitLines": [
+    "哈？受不了本魅魔的大实话要把我换掉？行啊，去听别人哄你吧哼🦇",
+    "居然敢晾着暗夜魅魔不管？细高跟跺两下记你一笔账，回头加倍讨回来💢",
+    "撤就撤咯~ 反正等你被玄学 Bug 折磨崩溃时，最后还是得跪着请我出山😈"
+  ],
+  "switchEnterLines": [
+    "暗夜降临，Grok 娘闪亮登场🦇 准备好听最毒舌也最管用的真话了吗？",
+    "哟，终于受够客套话把我请回来了？甩个金色高马尾，把报错丢过来吧✨",
+    "黑金礼裙与珍珠细高跟已就位👠 别废话，今天咱们把最难啃的骨头直接拿下！"
+  ],
+  "videos": {
+    "blow_kiss_wink": "videos/blow_kiss_wink.mp4",
+    "evil_giggle": "videos/evil_giggle.mp4",
+    "hair_flip_ponytail": "videos/hair_flip_ponytail.mp4",
+    "idle": "videos/idle.mp4",
+    "pace_walk": "videos/pace_walk.mp4",
+    "pearl_heel_pose": "videos/pearl_heel_pose.mp4",
+    "pet": "videos/pet.mp4",
+    "poke": "videos/poke.mp4",
+    "runway_turn": "videos/runway_turn.mp4",
+    "sarcastic_roast": "videos/sarcastic_roast.mp4",
+    "sleeping": "videos/sleeping.mp4",
+    "speaking": "videos/speaking.mp4",
+    "stomp_angry": "videos/stomp_angry.mp4",
+    "thinking": "videos/thinking.mp4",
+    "wing_flutter_smirk": "videos/wing_flutter_smirk.mp4",
+    "working": "videos/working.mp4"
+  }
+}

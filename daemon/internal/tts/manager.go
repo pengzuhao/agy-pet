@@ -157,6 +157,7 @@ func (m *Manager) Transcribe(
 	backend string,
 	language string,
 	hotwords []string,
+	packID string,
 ) (TranscribeResponse, error) {
 	if len(wavBytes) == 0 {
 		return TranscribeResponse{}, errors.New("empty audio")
@@ -171,6 +172,7 @@ func (m *Manager) Transcribe(
 		"backend":     backend,
 		"language":    language,
 		"hotwords":    hotwords,
+		"packId":      packID,
 	}
 	raw, err := json.Marshal(reqBody)
 	if err != nil {
