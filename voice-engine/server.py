@@ -932,7 +932,22 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         mlx_cfg = voice_cfg.get("mlxCosyvoice", {})
         ref_rel = str(voice_cfg.get("refAudio") or mlx_cfg.get("refAudio") or "").strip()
         ref_text = str(voice_cfg.get("refText") or mlx_cfg.get("refText") or "").strip()
-        ref_path = (BASE_DIR / ref_rel) if ref_rel else None
+        ref_path: Path | None = None
+        if ref_rel:
+            candidate = Path(ref_rel) if os.path.isabs(ref_rel) else (BASE_DIR / ref_rel)
+            try:
+                resolved = candidate.resolve()
+                allowed_roots = [
+                    (BASE_DIR / "refs").resolve(),
+                    (Path.home() / ".config" / "agy-pet" / "custom_voices").resolve(),
+                ]
+                if any(
+                    resolved == root or root in resolved.parents
+                    for root in allowed_roots
+                ):
+                    ref_path = resolved
+            except Exception:
+                ref_path = None
         is_voice_design = self._is_voice_design_model()
         is_base_clone = (not is_voice_design) and self._is_base_clone_model()
 
@@ -1198,6 +1213,8 @@ class VoiceEngine:
         self.voices_by_id: dict[str, dict[str, Any]] = {
             v["id"]: v for v in self.catalog.get("voices", [])
         }
+        self._custom_voices_mtime: float = -1.0
+        self._custom_voices_by_id: dict[str, dict[str, Any]] = {}
         self.voice_aliases: dict[str, str] = {
             **DEFAULT_VOICE_ALIASES,
             **{str(k): str(v) for k, v in self.catalog.get("voiceAliases", {}).items()},
@@ -1245,12 +1262,63 @@ class VoiceEngine:
     def available_backend_names(self) -> list[str]:
         return [name for name, b in self.backends.items() if b.is_available()]
 
+    def _load_custom_voices(self) -> dict[str, dict[str, Any]]:
+        custom_dir = (Path.home() / ".config" / "agy-pet" / "custom_voices").resolve()
+        manifest = custom_dir / "voices.json"
+        try:
+            st = manifest.stat()
+        except OSError:
+            self._custom_voices_mtime = -1.0
+            self._custom_voices_by_id = {}
+            return self._custom_voices_by_id
+        if st.st_mtime == self._custom_voices_mtime:
+            return self._custom_voices_by_id
+        loaded: dict[str, dict[str, Any]] = {}
+        try:
+            items = json.loads(manifest.read_text(encoding="utf-8"))
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    vid = str(item.get("id") or "").strip()
+                    ref_audio = str(item.get("refAudio") or "").strip()
+                    if not vid or not ref_audio:
+                        continue
+                    ref_p = Path(ref_audio).resolve()
+                    if custom_dir not in ref_p.parents or not ref_p.is_file():
+                        continue
+                    loaded[vid] = {
+                        "id": vid,
+                        "name": str(item.get("name") or vid),
+                        "speed": float(item.get("speed") or 1.0),
+                        "seed": 1024 + (abs(hash(vid)) % 9000),
+                        "refAudio": str(ref_p),
+                        "refText": str(item.get("refText") or ""),
+                        "kokoro": {"voice": "zf_xiaobei", "speed": float(item.get("speed") or 1.0)},
+                        "macosSay": {"voice": "Tingting", "rate": 195},
+                    }
+        except Exception as exc:
+            logger.warning("Failed to load custom voices manifest: %s", exc)
+        self._custom_voices_mtime = st.st_mtime
+        self._custom_voices_by_id = loaded
+        return loaded
+
     def resolve_voice_id(self, voice_id: str) -> str:
-        """Resolve canonical voice ID with transparent backwards-compatible aliasing."""
+        """Resolve canonical voice ID with transparent backwards-compatible aliasing + custom voices."""
         mapped = self.voice_aliases.get(voice_id, voice_id)
         if mapped in self.voices_by_id:
             return mapped
+        if mapped in self._load_custom_voices():
+            return mapped
         return self.default_voice_id
+
+    def get_voice_cfg(self, resolved_voice_id: str) -> dict[str, Any]:
+        if resolved_voice_id in self.voices_by_id:
+            return self.voices_by_id[resolved_voice_id]
+        custom = self._load_custom_voices()
+        if resolved_voice_id in custom:
+            return custom[resolved_voice_id]
+        return self.voices_by_id[self.default_voice_id]
 
     def has_usable_backend(self) -> bool:
         return len(self.available_backend_names()) > 0
@@ -1387,7 +1455,7 @@ class VoiceEngine:
 
         resolved_voice_id = self.resolve_voice_id(voice_id)
         resolved_emotion = emotion if emotion in self.emotions_by_id else "neutral"
-        voice_cfg = self.voices_by_id[resolved_voice_id]
+        voice_cfg = self.get_voice_cfg(resolved_voice_id)
         emotion_cfg = self.emotions_by_id[resolved_emotion]
         clamped_speed = max(0.6, min(1.8, float(speed)))
         return cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed

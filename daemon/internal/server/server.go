@@ -136,7 +136,7 @@ func (s *Server) Handler() http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range")
 			w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type")
 		}
@@ -158,9 +158,16 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("POST /api/config", s.handlePostConfig)
 	s.mux.HandleFunc("GET /api/personas", s.handlePersonas)
+	s.mux.HandleFunc("GET /api/personas/template", s.handlePersonaTemplate)
+	s.mux.HandleFunc("POST /api/personas/import", s.handleImportPersona)
+	s.mux.HandleFunc("DELETE /api/personas/{id}", s.handleDeletePersona)
 	s.mux.HandleFunc("GET /api/voices", s.handleVoices)
+	s.mux.HandleFunc("POST /api/voices/import", s.handleImportVoice)
+	s.mux.HandleFunc("DELETE /api/voices/{id}", s.handleDeleteVoice)
 	s.mux.HandleFunc("GET /api/packs", s.handlePacks)
 	s.mux.HandleFunc("POST /api/packs/import-3d", s.handleImport3DPack)
+	s.mux.HandleFunc("POST /api/packs/import-pack", s.handleImportGeneralPack)
+	s.mux.HandleFunc("DELETE /api/packs/{id}", s.handleDeletePack)
 	s.mux.HandleFunc("GET /packs/", s.handlePackAsset)
 	s.mux.HandleFunc("GET /audio/", s.handleAudioAsset)
 
@@ -260,6 +267,15 @@ func (s *Server) handlePersonas(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVoices(w http.ResponseWriter, r *http.Request) {
 	if live, err := s.deps.TTS.FetchVoices(r.Context()); err == nil && len(live) > 0 {
+		seen := make(map[string]bool, len(live))
+		for _, v := range live {
+			seen[v.ID] = true
+		}
+		for _, v := range voices.All() {
+			if v.IsCustom && !seen[v.ID] {
+				live = append(live, v)
+			}
+		}
 		writeJSON(w, http.StatusOK, live)
 		return
 	}
@@ -406,6 +422,351 @@ func (s *Server) handleImport3DPack(w http.ResponseWriter, r *http.Request) {
 		"ok":   true,
 		"pack": imported,
 	})
+}
+
+type importGeneralPackJSONRequest struct {
+	FilePath  string `json:"filePath"`
+	DirPath   string `json:"dirPath"`
+	Name      string `json:"name"`
+	SelfName  string `json:"selfName"`
+	Archetype string `json:"archetype"`
+	Activate  *bool  `json:"activate"`
+}
+
+func (s *Server) handleImportGeneralPack(w http.ResponseWriter, r *http.Request) {
+	if s.deps.PackLoader == nil {
+		writeError(w, http.StatusInternalServerError, "pack loader not configured")
+		return
+	}
+
+	var params packs.ImportPackParams
+	activate := true
+	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, packs.MaxImportPackZipBytes+(4<<20))
+		if err := r.ParseMultipartForm(16 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("解析上传素材包失败：%v", err))
+			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "缺少上传文件字段 file")
+			return
+		}
+		defer file.Close()
+
+		params.Reader = file
+		params.FileName = header.Filename
+		params.Name = strings.TrimSpace(r.FormValue("name"))
+		params.SelfName = strings.TrimSpace(r.FormValue("selfName"))
+		params.Archetype = strings.TrimSpace(r.FormValue("archetype"))
+		if rawAct := strings.TrimSpace(r.FormValue("activate")); rawAct != "" {
+			activate = !(strings.EqualFold(rawAct, "false") || rawAct == "0")
+		}
+	} else {
+		var req importGeneralPackJSONRequest
+		if err := decodeJSON(r.Body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.FilePath = strings.TrimSpace(req.FilePath)
+		params.DirPath = strings.TrimSpace(req.DirPath)
+		params.Name = strings.TrimSpace(req.Name)
+		params.SelfName = strings.TrimSpace(req.SelfName)
+		params.Archetype = strings.TrimSpace(req.Archetype)
+		if req.Activate != nil {
+			activate = *req.Activate
+		}
+	}
+
+	imported, err := s.deps.PackLoader.ImportPack(params)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, packs.ErrPackArchiveTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+
+	if activate {
+		packID := imported.ID
+		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{PackID: &packID}); uErr == nil {
+			s.deps.Machine.BroadcastConfig(updated)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"pack": imported,
+	})
+}
+
+func (s *Server) handleDeletePack(w http.ResponseWriter, r *http.Request) {
+	if s.deps.PackLoader == nil {
+		writeError(w, http.StatusInternalServerError, "pack loader not configured")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.deps.PackLoader.DeleteCustomPack(id); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, packs.ErrPackNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, packs.ErrPackBuiltinProtected) {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	if s.deps.ConfigStore.Get().PackID == id {
+		fallback := s.deps.PackLoader.ResolveValidPackID("")
+		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{PackID: &fallback}); uErr == nil {
+			s.deps.Machine.BroadcastConfig(updated)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deletedId": id})
+}
+
+type importVoiceJSONRequest struct {
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Tagline     string  `json:"tagline"`
+	Description string  `json:"description"`
+	Archetype   string  `json:"archetype"`
+	Speed       float64 `json:"speed"`
+	RefText     string  `json:"refText"`
+	SampleText  string  `json:"sampleText"`
+	FilePath    string  `json:"filePath"`
+	Activate    *bool   `json:"activate"`
+}
+
+func (s *Server) handleImportVoice(w http.ResponseWriter, r *http.Request) {
+	var params voices.ImportVoiceParams
+	activate := true
+	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, voices.MaxImportVoiceWAVBytes+(2<<20))
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("解析上传音频失败：%v", err))
+			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "缺少音频文件字段 file")
+			return
+		}
+		defer file.Close()
+
+		params.Reader = file
+		params.FileName = header.Filename
+		params.ID = strings.TrimSpace(r.FormValue("id"))
+		params.Name = strings.TrimSpace(r.FormValue("name"))
+		params.Tagline = strings.TrimSpace(r.FormValue("tagline"))
+		params.Description = strings.TrimSpace(r.FormValue("description"))
+		params.Archetype = strings.TrimSpace(r.FormValue("archetype"))
+		params.RefText = strings.TrimSpace(r.FormValue("refText"))
+		params.SampleText = strings.TrimSpace(r.FormValue("sampleText"))
+		if rawSpd := strings.TrimSpace(r.FormValue("speed")); rawSpd != "" {
+			if spd, pErr := strconv.ParseFloat(rawSpd, 64); pErr == nil {
+				params.Speed = spd
+			}
+		}
+		if rawAct := strings.TrimSpace(r.FormValue("activate")); rawAct != "" {
+			activate = !(strings.EqualFold(rawAct, "false") || rawAct == "0")
+		}
+	} else {
+		var req importVoiceJSONRequest
+		if err := decodeJSON(r.Body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.ID = req.ID
+		params.Name = req.Name
+		params.Tagline = req.Tagline
+		params.Description = req.Description
+		params.Archetype = req.Archetype
+		params.Speed = req.Speed
+		params.RefText = req.RefText
+		params.SampleText = req.SampleText
+		params.FilePath = req.FilePath
+		if req.Activate != nil {
+			activate = *req.Activate
+		}
+	}
+
+	imported, err := voices.ImportCustom(params)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, voices.ErrVoiceTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+
+	if activate {
+		vid := imported.ID
+		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{VoiceID: &vid}); uErr == nil {
+			s.deps.Machine.BroadcastConfig(updated)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"voice": imported,
+	})
+}
+
+func (s *Server) handleDeleteVoice(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := voices.DeleteCustom(id); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, voices.ErrVoiceNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, voices.ErrVoiceBuiltin) {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	if s.deps.ConfigStore.Get().VoiceID == id {
+		fallback := "neko_sweet"
+		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{VoiceID: &fallback}); uErr == nil {
+			s.deps.Machine.BroadcastConfig(updated)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deletedId": id})
+}
+
+func (s *Server) handlePersonaTemplate(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="agy-pet-persona-template.json"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(personas.TemplateJSON())
+}
+
+func (s *Server) handleImportPersona(w http.ResponseWriter, r *http.Request) {
+	activate := true
+	var rawJSON []byte
+	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, personas.MaxImportPersonaBytes+(1<<20))
+		if err := r.ParseMultipartForm(2 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("解析性格文件失败：%v", err))
+			return
+		}
+		if r.MultipartForm != nil {
+			defer r.MultipartForm.RemoveAll()
+		}
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "缺少性格 JSON 文件字段 file")
+			return
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, personas.MaxImportPersonaBytes+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "读取性格文件失败")
+			return
+		}
+		rawJSON = data
+		if rawAct := strings.TrimSpace(r.FormValue("activate")); rawAct != "" {
+			activate = !(strings.EqualFold(rawAct, "false") || rawAct == "0")
+		}
+	} else {
+		body, err := io.ReadAll(io.LimitReader(r.Body, personas.MaxImportPersonaBytes+1))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "读取请求体失败")
+			return
+		}
+		// Check if body wraps { "filePath": "...", "activate": true } from native NSOpenPanel
+		var wrapper struct {
+			FilePath string `json:"filePath"`
+			Activate *bool  `json:"activate"`
+		}
+		if json.Unmarshal(body, &wrapper) == nil && strings.TrimSpace(wrapper.FilePath) != "" {
+			fp := filepath.Clean(strings.TrimSpace(wrapper.FilePath))
+			if !filepath.IsAbs(fp) || strings.ToLower(filepath.Ext(fp)) != ".json" {
+				writeError(w, http.StatusBadRequest, "请选择本地 .json 性格配置文件")
+				return
+			}
+			linfo, sErr := os.Lstat(fp)
+			if sErr != nil || linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
+				writeError(w, http.StatusBadRequest, "无效的性格 JSON 文件路径")
+				return
+			}
+			if linfo.Size() > personas.MaxImportPersonaBytes {
+				writeError(w, http.StatusRequestEntityTooLarge, personas.ErrPersonaTooLarge.Error())
+				return
+			}
+			fileBytes, rErr := os.ReadFile(fp)
+			if rErr != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("读取性格文件失败：%v", rErr))
+				return
+			}
+			rawJSON = fileBytes
+			if wrapper.Activate != nil {
+				activate = *wrapper.Activate
+			}
+		} else {
+			rawJSON = body
+			if wrapper.Activate != nil {
+				activate = *wrapper.Activate
+			}
+		}
+	}
+
+	imported, err := personas.ImportCustom(rawJSON)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, personas.ErrPersonaTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+
+	if activate {
+		pid := imported.ID
+		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{PersonaID: &pid}); uErr == nil {
+			s.deps.Machine.BroadcastConfig(updated)
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"persona": imported,
+	})
+}
+
+func (s *Server) handleDeletePersona(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := personas.DeleteCustom(id); err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, personas.ErrPersonaNotFound) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, personas.ErrPersonaBuiltin) {
+			status = http.StatusForbidden
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	if s.deps.ConfigStore.Get().PersonaID == id {
+		fallback := "tsundere_cat"
+		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{PersonaID: &fallback}); uErr == nil {
+			s.deps.Machine.BroadcastConfig(updated)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deletedId": id})
 }
 
 func (s *Server) handlePackAsset(w http.ResponseWriter, r *http.Request) {

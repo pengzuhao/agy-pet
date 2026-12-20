@@ -492,7 +492,7 @@ type HealthResponse struct {
 	TTSStatus   string `json:"ttsStatus"` // sleeping | starting | ready
 }
 
-// VoicePreset describes one of the 6 voice presets in contract v2.
+// VoicePreset describes one built-in or user-imported voice preset.
 type VoicePreset struct {
 	ID             string  `json:"id"`
 	Name           string  `json:"name"`
@@ -502,6 +502,9 @@ type VoicePreset struct {
 	DefaultEmotion Emotion `json:"defaultEmotion"`
 	Speed          float64 `json:"speed"`
 	SampleText     string  `json:"sampleText"`
+	IsCustom       bool    `json:"isCustom,omitempty"`
+	RefAudio       string  `json:"refAudio,omitempty"`
+	RefText        string  `json:"refText,omitempty"`
 }
 
 // PackStateAsset describes one state entry in pack.json.

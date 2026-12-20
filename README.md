@@ -314,6 +314,10 @@
 </picture>
 
 - 完整 HTTP / SSE 接口契约、状态机流转与 Hook 协议详见 [DESIGN.md](./DESIGN.md)。
+- **定制与扩展指南**：
+  - 🎬 **[素材生成与导入指南](./docs/ASSET_GENERATION.md)**：24fps 上下拼合透明视频制作管线、绿幕抠图、首尾帧对齐/活力倍速校准、`pack.json` 规范及 `.zip` / 文件夹 / `.mp4` / 3D 模型一键导入。
+  - 🎙️ **[音频合成与自定义音色指南](./docs/VOICE_SYNTHESIS.md)**：本地 Qwen3-TTS 零样本克隆架构、7 套内置音色说明、4–10 秒干声 WAV 录制规范及自定义音色一键导入。
+  - 🎭 **[性格与脾气定制指南](./docs/PERSONA_GUIDE.md)**：4 层动态人设架构、性格 JSON Schema 与昵称占位符语法、一键下载模板 / 表单新建 / JSON 导入。
 
 ---
 
@@ -326,9 +330,10 @@ agy-pet/
 │   ├── bundle.sh                       # Release 编译、打包 AgyPet.app 与 ad-hoc 签名
 │   └── Sources/AgyPetApp/
 │       ├── AppDelegate.swift           # 主控、连续聊天状态机、语音断句与生命周期
-│       ├── PetPanelController.swift    # 透明宠物 NSPanel（全屏置顶 / 拖拽 / 缩放 / 防录屏）
-│       ├── BubblePanelController.swift # 独立气泡 NSPanel（垂直 3 气泡 / 播控 / 审批 / 额度卡）
-│       ├── SettingsWindowController.swift # 设置中心窗口
+│       ├── NativeMetalPetView.swift    # 原生 Swift AVPlayer + Metal NV12 24fps 透明视频渲染器（0 WebKit）
+│       ├── PetPanelController.swift    # 透明宠物 NSPanel（全屏置顶 / 拖拽 / 缩放 / 防录屏 / 3D 懒加载回退）
+│       ├── BubblePanelController.swift # 纯原生 AppKit 磨砂玻璃气泡（极简说话卡 / 听写 / 审批 / 额度倒计时 / 系统卡）
+│       ├── SettingsWindowController.swift # 设置中心窗口（含素材/音色/性格原生导入选择器）
 │       ├── StatusBarController.swift   # macOS 顶部菜单栏控制入口
 │       ├── SystemMonitor.swift         # 21 类硬件/电源/网络/麦摄开会感知
 │       ├── AppWatcher.swift            # 前台应用切换、全屏避让与吃醋彩蛋检测
@@ -336,39 +341,39 @@ agy-pet/
 │       ├── HotkeyManager.swift         # Carbon 全局快捷键注册 (⌥Space / ⌥⇧Space / ⌥⌃Space)
 │       ├── AudioManager.swift          # 音频顺序播放、硬打断与实时口型振幅回传
 │       ├── DaemonClient.swift          # HTTP & 原生字节流 SSE 客户端
-│       └── Resources/web/              # 透明舞台 pet.html、气泡 bubble.html、设置页 settings.html
+│       └── Resources/web/              # 3D 懒加载回退舞台 pet.html、设置中心 settings.html
 ├── daemon/                             # Go 本地核心服务 (127.0.0.1:17388，纯标准库)
 │   ├── cmd/agy-petd/main.go            # 服务入口与各模块装配
 │   └── internal/
 │       ├── agy/                        # Antigravity LS 侧边栏直连、陪伴脑、转录解析与额度查询
 │       ├── state/                      # 状态机、21 类系统事件 6 级优先级仲裁与轮播控制
-│       ├── personas/                   # 6 套灵魂性格 Prompt、台词库与系统事件文案
-│       ├── voices/                     # 7 套声线元数据与兼容别名映射
-│       ├── packs/                      # 素材包扫描、防路径穿越静态服务与 3D 模型热导入
-│       ├── tts/                        # voice-engine 进程按需拉起、流式代理与闲置卸载
+│       ├── personas/                   # 内置性格 Prompt、台词库与自定义性格 JSON 导入/持久层
+│       ├── voices/                     # 7 套内置声线与自定义 WAV 音色导入/持久层
+│       ├── packs/                      # 素材包缓存扫描、防路径穿越服务、ZIP/目录/MP4 与 3D 模型热导入
+│       ├── tts/                        # voice-engine 进程按需拉起、代理与闲置卸载
 │       ├── approval/                   # PreToolUse 高危命令气泡审批挂起与超时回退
 │       ├── audio/                      # TTS WAV 缓存与按声线短音效路由
 │       ├── config/                     # ~/.config/agy-pet/config.json 原子持久化
 │       ├── sse/                        # 实时事件广播中心
-│       └── server/                     # 全量 HTTP API 与 SSE 路由
+│       └── server/                     # 全量 HTTP API（严格本机 CORS）与 SSE 路由
 ├── voice-engine/                       # 本地离线情感 TTS 引擎 (127.0.0.1:17389，Python 3.12)
-│   ├── pyproject.toml                  # uv 依赖声明（支持 optional [mlx]）
+│   ├── pyproject.toml                  # uv 依赖声明（含 scipy 与 optional [mlx]）
 │   ├── setup.sh                        # 一键建 venv 与按需下载 MLX Qwen3-TTS / Kokoro 模型
-│   ├── server.py                       # FastAPI 服务（MLX / Kokoro / Sherpa / say 四级降级）
+│   ├── server.py                       # FastAPI 服务（MLX 克隆 / Kokoro / say 三级降级 + 自定义音色热加载）
 │   ├── voices.json                     # 7 套声线、7 维情绪与 8 类短音效配置
-│   ├── cues/                           # 8 套声线专属瞬发 WAV 音效库
+│   ├── cues/                           # 声线专属瞬发 WAV 音效库
 │   └── test_smoke.py                   # 端到端语音与声学 QA 冒烟测试
-├── packs/                              # 热插拔角色素材包目录
-│   ├── dafeiyu/                        # 大肥鱼（16 条视频 + 3D GLB + 巨无霸电饭煲道具 + 精灵帧）
-│   ├── gemini-chan/                    # Gemini 娘（16 条视频 + 3D GLB + 精灵帧）
-│   ├── doujie-heisi/                   # 美女豆姐（16 条视频 + 3D GLB + 精灵帧）
-│   ├── claude-ojou/                    # Claude 大小姐（16 条视频 + 3D GLB + 精灵帧）
-│   ├── gpt-dragon/                     # GPT 白龙女王（16 条视频 + 3D GLB + 精灵帧）
-│   ├── doubao-hanpi/                   # 憨批豆包（17 条视频 + 3D GLB + 精灵帧）
+├── packs/                              # 热插拔角色素材包目录（9 角色全 24fps 电影级透明视频）
+│   ├── dafeiyu/                        # 大肥鱼（16 条视频 + 缩略图）
+│   ├── gemini-chan/                    # Gemini 娘（16 条视频 + 缩略图）
+│   ├── doujie-heisi/                   # 美女豆姐（16 条视频 + 缩略图）
+│   ├── claude-ojou/                    # Claude 大小姐（16 条视频 + 缩略图）
+│   ├── gpt-dragon/                     # GPT 白龙女王（16 条视频 + 缩略图）
+│   ├── doubao-hanpi/                   # 憨批豆包（17 条视频 + 缩略图）
 │   ├── gemini-violet/                  # Gemini 娘 · 紫罗兰星语（16 条视频 + 缩略图）
 │   ├── qwen-chan/                      # 千问娘 · 国风青花（16 条视频 + 缩略图）
 │   ├── grok-chan/                      # Grok 娘 · 暗夜魅魔（16 条视频 + 缩略图）
-│   ├── _animations/                    # 38 套共享 3D 动捕库（20 .vrma + 18 .bvh）
+│   ├── _animations/                    # 31 套共享 3D 动捕库（19 .vrma + 12 .bvh，供自定义 3D 复用）
 │   └── _vendor/                        # MIT 开源浏览器 3D/渲染模块（Three.js / three-vrm / Pixi）
 ├── install.sh                          # macOS 一键安装脚本（支持 curl | bash 与本地运行）
 ├── scripts/                            # 运维与素材工具脚本
@@ -376,9 +381,18 @@ agy-pet/
 │   ├── uninstall.sh                    # 安全停止服务、移除 agy-pet hooks 与快捷命令
 │   ├── install-hooks.sh                # 安全备份并合并/卸载 ~/.gemini/config/hooks.json
 │   ├── hook-bridge.sh                  # AGY Hook stdin/stdout 桥接脚本
+│   ├── process_greenscreen_video.py    # 绿幕视频批量抠图打包为 512×1024 Stacked-Alpha MP4
+│   ├── calibrate_clip_transforms.py    # 零重拍亚像素脚底对齐校准
+│   ├── calibrate_clip_speeds.py        # 动作活力倍速自动校准
 │   ├── convert-pack.sh                 # 社区透明 .webm / APNG / WebP 动图包转码脚本
 │   └── regen_cues.py                   # 批量重生成全声线短音效 + 声学 QA 脚本
-├── docs/assets/                        # README 9 角色头图、18 条动作 GIF 与 Light/Dark 架构图
+├── docs/                               # 指南与文档资源
+│   ├── ASSET_GENERATION.md             # 素材生成与导入指南
+│   ├── VOICE_SYNTHESIS.md              # 音频合成与自定义音色指南
+│   ├── PERSONA_GUIDE.md                # 性格与脾气定制指南
+│   ├── DONATION.md                     # 赞赏说明
+│   ├── MARKETPLACE_SUBMISSION.md       # 插件市场上架清单
+│   └── assets/                         # README 9 角色头图、18 条动作 GIF 与 Light/Dark 架构图
 ├── DESIGN.md                           # 架构设计与接口契约文档
 ├── LICENSE                             # MIT License
 └── THIRD_PARTY_NOTICES.md              # 第三方开源组件许可声明

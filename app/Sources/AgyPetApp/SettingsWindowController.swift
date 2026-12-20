@@ -48,6 +48,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onPlayMotionRequested: ((_ clip: String, _ label: String, _ packId: String) -> Void)?
     var onImport3DModelRequested: ((_ filePath: String, _ name: String, _ selfName: String, _ archetype: String, _ accessories: [String]) -> Void)?
     var onPack3DImportedFromWeb: ((_ packId: String?) -> Void)?
+    var onImportGeneralPackRequested: ((_ path: String, _ isDirectory: Bool, _ name: String, _ archetype: String) -> Void)?
+    var onImportVoiceRequested: ((_ filePath: String, _ name: String, _ refText: String, _ speed: Double, _ archetype: String) -> Void)?
+    var onImportPersonaRequested: ((_ filePath: String) -> Void)?
+    var onRefreshCatalogRequested: (() -> Void)?
 
     func show(tab: String? = nil) {
         if let tab = tab, !tab.isEmpty {
@@ -126,6 +130,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
         if let json = JSONBridge.dictToJSONString(payload) {
             evalJS("window.agySettings && window.agySettings.onImport3DDone(\(json))")
+        }
+    }
+
+    func notifyCustomImportResult(kind: String, ok: Bool, message: String) {
+        if let json = JSONBridge.dictToJSONString(["kind": kind, "ok": ok, "message": message]) {
+            evalJS("window.agySettings && window.agySettings.onCustomImportResult && window.agySettings.onCustomImportResult(\(json))")
         }
     }
 
@@ -259,6 +269,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             }
         case "pick3DModel":
             present3DModelOpenPanel(options: dict)
+        case "pickGeneralPack":
+            presentGeneralPackOpenPanel(options: dict)
+        case "pickVoiceFile":
+            presentVoiceOpenPanel(options: dict)
+        case "pickPersonaFile":
+            presentPersonaOpenPanel()
+        case "refreshCatalog":
+            onRefreshCatalogRequested?()
         case "pack3DImported":
             let packId = dict["packId"] as? String
             onPack3DImportedFromWeb?(packId)
@@ -371,6 +389,83 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             )
         }
 
+        if let win = window, win.isVisible {
+            panel.beginSheetModal(for: win, completionHandler: handleChoice)
+        } else {
+            panel.begin(completionHandler: handleChoice)
+        }
+    }
+
+    private func presentGeneralPackOpenPanel(options: [String: Any]) {
+        let rawName = ((options["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let archetype = ((options["archetype"] as? String) ?? "moe").lowercased()
+
+        let panel = NSOpenPanel()
+        panel.title = "选择本地角色素材包（.zip / 素材文件夹 / .mp4）"
+        panel.message = "支持完整角色 .zip 包、含 pack.json 的本地文件夹，或单条 512×1024 上下拼合透明 .mp4"
+        panel.prompt = "导入并激活角色"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowedContentTypes = [UTType.zip, UTType.mpeg4Movie]
+
+        let handleChoice: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self = self, response == .OK, let url = panel.url else { return }
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            self.notifyImport3DStarting(fileName: url.lastPathComponent)
+            self.onImportGeneralPackRequested?(url.path, isDir.boolValue, rawName, archetype)
+        }
+        if let win = window, win.isVisible {
+            panel.beginSheetModal(for: win, completionHandler: handleChoice)
+        } else {
+            panel.begin(completionHandler: handleChoice)
+        }
+    }
+
+    private func presentVoiceOpenPanel(options: [String: Any]) {
+        let rawName = ((options["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let refText = ((options["refText"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let speed = (options["speed"] as? Double) ?? 1.0
+        let archetype = ((options["archetype"] as? String) ?? "moe").lowercased()
+
+        let panel = NSOpenPanel()
+        panel.title = "选择自定义音色参考音频（.wav）"
+        panel.message = "推荐 4–10 秒干净单人干声 WAV（无背景音乐），Qwen3-TTS 将本地零样本克隆该声线"
+        panel.prompt = "导入并切换音色"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType.wav]
+
+        let handleChoice: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self = self, response == .OK, let url = panel.url else { return }
+            let base = url.deletingPathExtension().lastPathComponent
+            let effectiveName = rawName.isEmpty ? base : rawName
+            self.onImportVoiceRequested?(url.path, effectiveName, refText, speed, archetype)
+        }
+        if let win = window, win.isVisible {
+            panel.beginSheetModal(for: win, completionHandler: handleChoice)
+        } else {
+            panel.begin(completionHandler: handleChoice)
+        }
+    }
+
+    private func presentPersonaOpenPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "选择自定义性格配置文件（.json）"
+        panel.message = "导入符合 AGY-Pet 性格格式的 .json 文件（可先在设置页下载标准模板修改）"
+        panel.prompt = "导入并切换性格"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType.json]
+
+        let handleChoice: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self = self, response == .OK, let url = panel.url else { return }
+            self.onImportPersonaRequested?(url.path)
+        }
         if let win = window, win.isVisible {
             panel.beginSheetModal(for: win, completionHandler: handleChoice)
         } else {

@@ -392,6 +392,115 @@ final class DaemonClient: @unchecked Sendable {
     }
 
     @discardableResult
+    func importGeneralPack(
+        filePath: String = "",
+        dirPath: String = "",
+        name: String = "",
+        selfName: String = "",
+        archetype: String = "moe",
+        activate: Bool = true
+    ) async -> Import3DPackResponse? {
+        var body: [String: Any] = [
+            "archetype": archetype,
+            "activate": activate
+        ]
+        if !filePath.isEmpty { body["filePath"] = filePath }
+        if !dirPath.isEmpty { body["dirPath"] = dirPath }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { body["name"] = trimmedName }
+        let trimmedSelf = selfName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSelf.isEmpty { body["selfName"] = trimmedSelf }
+
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/packs/import-pack"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 60
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            if let decoded = try? JSONBridge.decoder.decode(Import3DPackResponse.self, from: data) {
+                return decoded
+            }
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                let errText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return Import3DPackResponse(ok: false, pack: nil, error: errText?.isEmpty == false ? errText : "HTTP \(http.statusCode)")
+            }
+            return nil
+        } catch {
+            return Import3DPackResponse(ok: false, pack: nil, error: error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func importCustomVoice(
+        filePath: String,
+        name: String,
+        refText: String,
+        speed: Double,
+        archetype: String = "moe",
+        activate: Bool = true
+    ) async -> (ok: Bool, message: String) {
+        let body: [String: Any] = [
+            "filePath": filePath,
+            "name": name,
+            "refText": refText,
+            "speed": speed,
+            "archetype": archetype,
+            "activate": activate
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else {
+            return (false, "编码请求失败")
+        }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/voices/import"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 20
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let ok = (obj?["ok"] as? Bool) ?? false
+            if ok, let voiceObj = obj?["voice"] as? [String: Any], let vName = voiceObj["name"] as? String {
+                return (true, "🎉 自定义音色「\(vName)」已导入并激活！点击下方即可试听克隆效果")
+            }
+            let errMsg = (obj?["error"] as? String) ?? ((resp as? HTTPURLResponse).map { "HTTP \($0.statusCode)" } ?? "导入失败")
+            return (false, "⚠️ \(errMsg)")
+        } catch {
+            return (false, "⚠️ \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    func importCustomPersona(filePath: String, activate: Bool = true) async -> (ok: Bool, message: String) {
+        let body: [String: Any] = [
+            "filePath": filePath,
+            "activate": activate
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else {
+            return (false, "编码请求失败")
+        }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/personas/import"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let ok = (obj?["ok"] as? Bool) ?? false
+            if ok, let pObj = obj?["persona"] as? [String: Any], let pName = pObj["name"] as? String {
+                return (true, "🎉 自定义性格「\(pName)」已导入并立即生效！")
+            }
+            let errMsg = (obj?["error"] as? String) ?? ((resp as? HTTPURLResponse).map { "HTTP \($0.statusCode)" } ?? "导入失败")
+            return (false, "⚠️ \(errMsg)")
+        } catch {
+            return (false, "⚠️ \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
     func sendVoiceInput(text: String, mode: String, target: String = "app_sidebar") async -> VoiceInputResponse? {
         let body: [String: Any] = [
             "text": text,
