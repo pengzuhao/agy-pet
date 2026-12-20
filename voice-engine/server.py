@@ -25,8 +25,7 @@ Streaming wire format (`POST /synthesize/stream`):
 Pluggable TTS backends (auto-selected in priority order):
   1. mlx     (Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit on Apple Silicon MLX, streaming)
   2. kokoro  (sherpa-onnx Kokoro v1.1 multilingual ZH/EN neural TTS, clean natural output)
-  3. sherpa  (optional sherpa-onnx Chinese VITS fallback)
-  4. say     (zero-download macOS native Chinese voice fallback, clean natural output)
+  3. say     (zero-download macOS native Chinese voice fallback, clean natural output)
 """
 
 from __future__ import annotations
@@ -797,103 +796,6 @@ class KokoroSherpaBackend(BaseTTSBackend):
         return _polish_waveform(samples, sr, gain_db=gain_db), sr
 
 
-class SherpaVitsBackend(BaseTTSBackend):
-    """Optional sherpa-onnx Chinese VITS fallback (clean natural output)."""
-
-    name = "sherpa"
-
-    def __init__(self, models_dir: Path, num_threads: int = 4) -> None:
-        super().__init__(models_dir, num_threads=num_threads)
-        self._tts: Any = None
-        self._lock = threading.Lock()
-
-    def _find_model_dir(self) -> tuple[Path, Path] | None:
-        if not self.models_dir.exists():
-            return None
-        for child in sorted(self.models_dir.iterdir()):
-            if not child.is_dir() or "vits" not in child.name.lower():
-                continue
-            onnx_files = sorted(child.glob("*.onnx"))
-            tokens = child / "tokens.txt"
-            if onnx_files and tokens.is_file():
-                return child, onnx_files[0]
-        return None
-
-    def is_available(self) -> bool:
-        try:
-            import sherpa_onnx  # noqa: F401
-        except Exception:
-            return False
-        return self._find_model_dir() is not None
-
-    def load(self) -> None:
-        import sherpa_onnx
-
-        found = self._find_model_dir()
-        if found is None:
-            raise RuntimeError(f"No sherpa-onnx VITS model found in {self.models_dir}")
-        model_dir, onnx_path = found
-        lexicon = model_dir / "lexicon.txt"
-        dict_dir = model_dir / "dict"
-        fst_files = [
-            str(model_dir / fname)
-            for fname in ("phone.fst", "date.fst", "number.fst", "new_heteronym.fst")
-            if (model_dir / fname).is_file()
-        ]
-        vits_cfg = sherpa_onnx.OfflineTtsVitsModelConfig(
-            model=str(onnx_path),
-            lexicon=str(lexicon) if lexicon.is_file() else "",
-            tokens=str(model_dir / "tokens.txt"),
-            dict_dir=str(dict_dir) if dict_dir.is_dir() else "",
-        )
-        tts_cfg = sherpa_onnx.OfflineTtsConfig(
-            model=sherpa_onnx.OfflineTtsModelConfig(
-                vits=vits_cfg,
-                num_threads=self.num_threads,
-                provider="cpu",
-            ),
-            rule_fsts=",".join(fst_files),
-            max_num_sentences=1,
-        )
-        self._tts = sherpa_onnx.OfflineTts(tts_cfg)
-        self.loaded = True
-        logger.info("Loaded Sherpa VITS TTS from %s", model_dir.name)
-
-    def unload(self) -> None:
-        with self._lock:
-            self._tts = None
-            self.loaded = False
-        gc.collect()
-
-    def synthesize(
-        self,
-        text: str,
-        voice_cfg: dict[str, Any],
-        emotion_cfg: dict[str, Any],
-        speed: float,
-        is_cancelled: CancelCheck | None = None,
-    ) -> tuple[np.ndarray, int]:
-        if not self.loaded or self._tts is None:
-            raise RuntimeError("Sherpa VITS backend not loaded")
-        if is_cancelled and is_cancelled():
-            raise SynthesisCancelledError("cancelled before sherpa synthesis")
-
-        k_cfg = voice_cfg.get("kokoro", {})
-        sid = int(k_cfg.get("sid", 0)) % max(1, self._tts.num_speakers)
-        eff_speed = max(
-            0.84,
-            min(1.35, float(k_cfg.get("baseSpeed", 1.0)) * float(emotion_cfg.get("speedScale", 1.0)) * speed),
-        )
-        with self._lock:
-            if is_cancelled and is_cancelled():
-                raise SynthesisCancelledError("cancelled waiting for sherpa lock")
-            audio = self._tts.generate(text, sid=sid, speed=eff_speed)
-
-        samples = np.asarray(audio.samples, dtype=np.float32)
-        sr = int(audio.sample_rate)
-        return _polish_waveform(samples, sr, gain_db=float(emotion_cfg.get("gainDb", 0.0))), sr
-
-
 class MlxQwenVoiceDesignBackend(BaseTTSBackend):
     """Primary Apple Silicon MLX backend for Qwen3-TTS (prefers Base ICL voice-clone lock, falls back to VoiceDesign)."""
 
@@ -1147,10 +1049,6 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         return _polish_waveform(samples, sr, gain_db=float(emotion_cfg.get("gainDb", 0.0))), sr
 
 
-# Backwards-compatible alias for any external import
-MlxCosyVoiceBackend = MlxQwenVoiceDesignBackend
-
-
 class MacOSSayBackend(BaseTTSBackend):
     """Zero-download fallback using macOS native `say` (clean natural voice, no pitch warping)."""
 
@@ -1315,7 +1213,6 @@ class VoiceEngine:
                 models_dir, num_threads=num_threads, metal_lock=METAL_LOCK
             ),
             "kokoro": KokoroSherpaBackend(models_dir, num_threads=num_threads),
-            "sherpa": SherpaVitsBackend(models_dir, num_threads=num_threads),
             "say": MacOSSayBackend(models_dir, num_threads=num_threads),
         }
         self.stt = LocalSTTEngine(
@@ -1360,7 +1257,7 @@ class VoiceEngine:
 
     def _candidate_order(self) -> list[str]:
         if self.requested_backend == "auto":
-            return ["mlx", "kokoro", "sherpa", "say"]
+            return ["mlx", "kokoro", "say"]
         if self.requested_backend in self.backends:
             order = [self.requested_backend]
             if self.requested_backend != "say":
@@ -1962,7 +1859,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--backend",
         default="auto",
-        choices=["auto", "kokoro", "sherpa", "mlx", "say"],
+        choices=["auto", "kokoro", "mlx", "say"],
         help="TTS backend to use (default: auto)",
     )
     parser.add_argument(

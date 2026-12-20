@@ -3,11 +3,16 @@ package agy
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+)
+
+var (
+	ErrInvalidTranscriptPath = errors.New("invalid or out-of-scope transcript path")
 )
 
 const maxTranscriptTailBytes = 256 * 1024
@@ -39,31 +44,67 @@ func FindTranscriptPath(convID string) string {
 		filepath.Join(home, ".gemini", "antigravity-cli", "brain", convID, ".system_generated", "logs", "transcript.jsonl"),
 	}
 	for _, p := range candidates {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p
+		if validPath, err := ValidateTranscriptPath(p); err == nil {
+			return validPath
 		}
 	}
 	return ""
 }
 
+// ValidateTranscriptPath verifies that rawPath cleans and symlink-resolves to a regular file
+// strictly inside the user's ~/.gemini/ directory, rejecting directory traversal, symlinks
+// escaping ~/.gemini/, FIFOs, device files, and directories.
+func ValidateTranscriptPath(rawPath string) (string, error) {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" || strings.ContainsRune(rawPath, 0) {
+		return "", ErrInvalidTranscriptPath
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", ErrInvalidTranscriptPath
+	}
+	geminiRoot := filepath.Join(home, ".gemini")
+	realGeminiRoot, err := filepath.EvalSymlinks(geminiRoot)
+	if err != nil {
+		return "", ErrInvalidTranscriptPath
+	}
+
+	cleaned := filepath.Clean(rawPath)
+	realPath, err := filepath.EvalSymlinks(cleaned)
+	if err != nil {
+		return "", ErrInvalidTranscriptPath
+	}
+	rel, err := filepath.Rel(realGeminiRoot, realPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", ErrInvalidTranscriptPath
+	}
+
+	info, err := os.Lstat(realPath)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", ErrInvalidTranscriptPath
+	}
+	return realPath, nil
+}
+
 // ExtractLastAssistantSummary reads the tail of a transcript.jsonl file and returns
 // a clean, speech-friendly Chinese/English summary of the assistant's final visible reply.
 func ExtractLastAssistantSummary(transcriptPath string, maxRunes int) string {
-	if strings.TrimSpace(transcriptPath) == "" {
+	validPath, err := ValidateTranscriptPath(transcriptPath)
+	if err != nil {
 		return ""
 	}
 	if maxRunes <= 0 {
 		maxRunes = 95
 	}
 
-	f, err := os.Open(transcriptPath)
+	f, err := os.Open(validPath)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
-	if err != nil || info.Size() == 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return ""
 	}
 

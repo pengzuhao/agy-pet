@@ -343,7 +343,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return ra != rb ? ra < rb : a.id < b.id
         }
         for pk in sortedPacks {
-            let suffix = (pk.engineBadge == "3D") ? "（3D）" : ""
+            let suffix = pk.is3DModel ? "（3D）" : ""
             sub.addItem(makeItem(
                 title: "\(pk.name)\(suffix)",
                 action: #selector(handleSelectPack(_:)),

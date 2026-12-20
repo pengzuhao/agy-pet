@@ -96,7 +96,7 @@ if [[ "${INSTALL_MLX}" -eq 1 && "${DOWNLOAD_MODEL}" -eq 1 ]]; then
     echo "[voice-engine] Qwen3-TTS Base MLX model already present at ${QWEN_BASE_DIR}"
   else
     echo "[voice-engine] Downloading mlx-community/Qwen3-TTS-12Hz-1.7B-Base-6bit (~1.7GB, voice-locked ICL)..."
-    "${VENV_DIR}/bin/python" -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/Qwen3-TTS-12Hz-1.7B-Base-6bit', local_dir='${QWEN_BASE_DIR}')"
+    "${VENV_DIR}/bin/python" -c "import sys; from huggingface_hub import snapshot_download; snapshot_download('mlx-community/Qwen3-TTS-12Hz-1.7B-Base-6bit', local_dir=sys.argv[1])" "${QWEN_BASE_DIR}"
   fi
 fi
 
@@ -106,7 +106,7 @@ if [[ "${INSTALL_STT}" -eq 1 ]]; then
     echo "[voice-engine] Qwen3-ASR-0.6B-8bit model already present at ${STT_DIR}"
   else
     echo "[voice-engine] Downloading mlx-community/Qwen3-ASR-0.6B-8bit (~700MB)..."
-    "${VENV_DIR}/bin/python" -c "from huggingface_hub import snapshot_download; snapshot_download('mlx-community/Qwen3-ASR-0.6B-8bit', local_dir='${STT_DIR}')"
+    "${VENV_DIR}/bin/python" -c "import sys; from huggingface_hub import snapshot_download; snapshot_download('mlx-community/Qwen3-ASR-0.6B-8bit', local_dir=sys.argv[1])" "${STT_DIR}"
   fi
 fi
 

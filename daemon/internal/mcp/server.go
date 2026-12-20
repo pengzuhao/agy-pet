@@ -132,11 +132,6 @@ func New(opts Options) (*Server, error) {
 	return s, nil
 }
 
-// PanelHTML returns the embedded MCP App HTML document.
-func PanelHTML() string {
-	return panelHTML
-}
-
 func extractOrigin(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {

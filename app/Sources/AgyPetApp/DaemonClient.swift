@@ -4,9 +4,22 @@ final class DaemonClient: @unchecked Sendable {
     let baseURL: URL
     private let session: URLSession
     private let sseSession: URLSession
-    private var sseTask: Task<Void, Never>?
-    private var isStopped = false
-    private var spawnedDaemonProcess: Process?
+    private let stateLock = NSLock()
+    private var _sseTask: Task<Void, Never>?
+    private var _isStopped = false
+
+    private var isStopped: Bool {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _isStopped
+        }
+        set {
+            stateLock.lock()
+            _isStopped = newValue
+            stateLock.unlock()
+        }
+    }
 
     var onConnectionChanged: ((Bool) -> Void)?
     var onState: ((DaemonStateSnapshot) -> Void)?
@@ -41,9 +54,14 @@ final class DaemonClient: @unchecked Sendable {
     }
 
     func stop() {
-        isStopped = true
-        sseTask?.cancel()
-        sseTask = nil
+        stateLock.lock()
+        _isStopped = true
+        let task = _sseTask
+        _sseTask = nil
+        stateLock.unlock()
+        task?.cancel()
+        session.invalidateAndCancel()
+        sseSession.invalidateAndCancel()
     }
 
     // MARK: - Daemon Auto-Launch
@@ -112,7 +130,6 @@ final class DaemonClient: @unchecked Sendable {
                 proc.standardError = FileHandle.nullDevice
                 do {
                     try proc.run()
-                    self.spawnedDaemonProcess = proc
                     return true
                 } catch {
                     continue
@@ -125,9 +142,13 @@ final class DaemonClient: @unchecked Sendable {
     // MARK: - SSE Event Loop
 
     func startSSE() {
-        isStopped = false
-        sseTask?.cancel()
-        sseTask = Task { [weak self] in
+        stateLock.lock()
+        _isStopped = false
+        let oldTask = _sseTask
+        stateLock.unlock()
+        oldTask?.cancel()
+
+        let task = Task { [weak self] in
             var backoffSec: Double = 1.0
             while let self = self, !self.isStopped, !Task.isCancelled {
                 do {
@@ -145,6 +166,9 @@ final class DaemonClient: @unchecked Sendable {
                 backoffSec = min(backoffSec * 1.6, 5.0)
             }
         }
+        stateLock.lock()
+        _sseTask = task
+        stateLock.unlock()
     }
 
     private func runSSEOnce(onConnected: () -> Void) async throws {
@@ -269,10 +293,6 @@ final class DaemonClient: @unchecked Sendable {
 
     func fetchState() async -> DaemonStateSnapshot? {
         return await getJSON(path: "api/state", as: DaemonStateSnapshot.self)
-    }
-
-    func fetchConfig() async -> AppConfig? {
-        return await getJSON(path: "api/config", as: AppConfig.self)
     }
 
     @discardableResult
@@ -501,26 +521,6 @@ final class DaemonClient: @unchecked Sendable {
     }
 
     @discardableResult
-    func snoozeSystemCategory(category: String, durationSec: Int = 3600, eventType: String? = nil) async -> Bool {
-        var body: [String: Any] = [
-            "category": category,
-            "durationSec": durationSec,
-            "durationMin": max(1, durationSec / 60)
-        ]
-        if let ev = eventType, !ev.isEmpty {
-            body["eventType"] = ev
-        } else {
-            body["eventType"] = category
-        }
-        return await postJSON(path: "api/system/snooze", body: body, timeout: 5) != nil
-    }
-
-    @discardableResult
-    func snoozeSystemEvent(eventType: String, durationMin: Int = 60) async -> Bool {
-        return await snoozeSystemCategory(category: eventType, durationSec: durationMin * 60, eventType: eventType)
-    }
-
-    @discardableResult
     func startShowcase(stepMs: Int? = nil) async -> ShowcaseResponse? {
         var body: [String: Any] = [:]
         if let stepMs = stepMs {
@@ -556,10 +556,6 @@ final class DaemonClient: @unchecked Sendable {
         _ = await postJSON(path: "api/tasks/ack", body: [:], timeout: 4)
     }
 
-    func playMotion(clip: String, label: String = "", packId: String = "") async {
-        _ = await postJSON(path: "api/motion/play", body: ["clip": clip, "label": label, "packId": packId], timeout: 4)
-    }
-
     private static func decodeConfig(from data: Data) -> AppConfig? {
         if let cfg = try? JSONBridge.decoder.decode(AppConfig.self, from: data) {
             return cfg
@@ -570,10 +566,18 @@ final class DaemonClient: @unchecked Sendable {
 
     func downloadAudio(urlString: String) async -> Data? {
         let targetURL: URL
-        if urlString.hasPrefix("http://") || urlString.hasPrefix("https://"), let parsed = URL(string: urlString) {
+        if urlString.hasPrefix("http://") || urlString.hasPrefix("https://") {
+            guard let parsed = URL(string: urlString),
+                  parsed.scheme == baseURL.scheme,
+                  parsed.host == baseURL.host,
+                  parsed.port == baseURL.port else {
+                return nil
+            }
             targetURL = parsed
         } else {
+            guard !urlString.contains("://") else { return nil }
             let trimmed = urlString.hasPrefix("/") ? String(urlString.dropFirst()) : urlString
+            guard !trimmed.isEmpty, !trimmed.contains("..") else { return nil }
             targetURL = baseURL.appendingPathComponent(trimmed)
         }
 

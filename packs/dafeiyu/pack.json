@@ -4,7 +4,6 @@
   "selfName": "大肥鱼",
   "characterBio": "1.5头身蓝发小鲸尾女仆团子，怀里永远死抱着一只冒着热气的巨无霸满锅电饭煲。软糯贪吃但写代码和盯后台任务意外靠谱，最喜欢一边干饭一边陪着码农干活。",
   "engine": "video",
-  "model": "model/avatar.glb",
   "archetype": "moe",
   "recommendedPersonaId": "genki_helper",
   "recommendedVoiceId": "mochi_moe",
@@ -35,11 +34,6 @@
   "framing": {
     "scale": 0.96,
     "offsetY": 0.0
-  },
-  "customization": {
-    "proportionPreset": "standard",
-    "accessories": [],
-    "lightingPreset": "soft_pastel"
   },
   "animations": {
     "idle": [
@@ -132,73 +126,6 @@
       "prop": "ramen"
     }
   ],
-  "states": {
-    "idle": {
-      "file": "sprites/idle.png",
-      "blink": "sprites/idle_blink.png"
-    },
-    "walk": {
-      "frames": [
-        "sprites/walk_1.png",
-        "sprites/walk_2.png",
-        "sprites/walk_3.png",
-        "sprites/walk_4.png"
-      ],
-      "fps": 7
-    },
-    "working": {
-      "frames": [
-        "sprites/working_1.png",
-        "sprites/working_2.png"
-      ],
-      "fps": 5
-    },
-    "speaking": {
-      "frames": [
-        "sprites/idle.png",
-        "sprites/speaking_mouth.png"
-      ],
-      "mode": "lipsync"
-    },
-    "dragged": {
-      "frames": [
-        "sprites/dragged_1.png",
-        "sprites/dragged_2.png"
-      ],
-      "fps": 6
-    },
-    "peek": {
-      "file": "sprites/peek.png"
-    },
-    "thinking": {
-      "file": "sprites/thinking.png"
-    },
-    "happy": {
-      "file": "sprites/happy.png"
-    },
-    "approval": {
-      "file": "sprites/approval.png"
-    },
-    "jealous": {
-      "file": "sprites/jealous.png"
-    },
-    "error": {
-      "file": "sprites/error.png"
-    },
-    "sleeping": {
-      "file": "sprites/sleeping.png"
-    }
-  },
-  "modelUrl": "model/avatar.glb",
-  "companionProp": "model/prop_rice_cooker.glb",
-  "companionPropConfig": {
-    "heightRatio": 0.43,
-    "x": 0.24,
-    "y": 0.0,
-    "z": 0.42,
-    "rotationY": -0.2,
-    "steam": true
-  },
   "dailyIdlePool": [
     "eat_gobble",
     "hug_cooker",

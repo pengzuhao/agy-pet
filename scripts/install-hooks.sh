@@ -72,6 +72,7 @@ fi
 RESULT_JSON="$("$PYTHON_BIN" - "$TARGET_FILE" "$BRIDGE_PATH" "$MODE" <<'PY'
 import json
 import os
+import shlex
 import sys
 
 target_path, bridge_path, mode = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -91,7 +92,7 @@ if mode == "uninstall":
     data.pop("agy-pet", None)
 else:
     def cmd(event):
-        return f'"{bridge_abs}" {event}'
+        return f"{shlex.quote(bridge_abs)} {shlex.quote(event)}"
 
     data["agy-pet"] = {
         "enabled": True,

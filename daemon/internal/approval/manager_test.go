@@ -2,11 +2,29 @@ package approval
 
 import (
 	"context"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
+
+var approvalIDPattern = regexp.MustCompile(`^apr-[0-9a-f]{32}$`)
+
+func TestCreateGeneratesUnpredictableRandomIDs(t *testing.T) {
+	mgr := NewManager()
+	seen := make(map[string]bool, 32)
+	for i := 0; i < 32; i++ {
+		req := mgr.Create("run_command", "test", "git push", "conv-1", 5)
+		if !approvalIDPattern.MatchString(req.RequestID) {
+			t.Fatalf("expected apr-<32 hex chars>, got %q", req.RequestID)
+		}
+		if seen[req.RequestID] {
+			t.Fatalf("duplicate approval ID generated: %q", req.RequestID)
+		}
+		seen[req.RequestID] = true
+	}
+}
 
 func TestIsHighRiskDetection(t *testing.T) {
 	cfg := model.DefaultConfig()

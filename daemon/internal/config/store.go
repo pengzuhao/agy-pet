@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -13,6 +14,13 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
 )
+
+var validPackIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
+// IsValidPackID reports whether packID matches ^[a-zA-Z0-9_-]+$ (no path separators or traversal).
+func IsValidPackID(packID string) bool {
+	return validPackIDPattern.MatchString(packID)
+}
 
 // Store manages persisted configuration with atomic writes and thread safety.
 type Store struct {
@@ -100,6 +108,9 @@ func (s *Store) load() error {
 	sanitized := sanitizeLoadedConfig(&next)
 	if err := validateAndNormalize(&next); err != nil {
 		// Fall back to defaults on invalid persisted IDs rather than failing startup.
+		if !IsValidPackID(next.PackID) {
+			next.PackID = model.DefaultConfig().PackID
+		}
 		if !personas.Valid(next.PersonaID) {
 			next.PersonaID = model.DefaultConfig().PersonaID
 		}
@@ -255,8 +266,9 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 
 func sanitizeLoadedConfig(cfg *model.Config) bool {
 	changed := false
-	// Auto-heal deleted/rejected legacy pack IDs (doujie, vrm-hero, deepseek-*, static ai-*) to dafeiyu.
+	// Auto-heal deleted/rejected legacy pack IDs (doujie, vrm-hero, deepseek-*, static ai-*) or invalid packIds to dafeiyu.
 	if cfg.PackID == "" ||
+		!IsValidPackID(cfg.PackID) ||
 		cfg.PackID == "doujie" ||
 		cfg.PackID == "vrm-hero" ||
 		cfg.PackID == "deepseek-vrm" ||
@@ -299,6 +311,10 @@ func sanitizeLoadedConfig(cfg *model.Config) bool {
 }
 
 func validateAndNormalize(cfg *model.Config) error {
+	cfg.PackID = strings.TrimSpace(cfg.PackID)
+	if !IsValidPackID(cfg.PackID) {
+		return fmt.Errorf("invalid packId %q", cfg.PackID)
+	}
 	if !personas.Valid(cfg.PersonaID) {
 		return fmt.Errorf("invalid personaId %q", cfg.PersonaID)
 	}
@@ -441,6 +457,9 @@ func validateAndNormalize(cfg *model.Config) error {
 			key := strings.TrimSpace(packID)
 			if key == "" {
 				continue
+			}
+			if !IsValidPackID(key) {
+				return fmt.Errorf("invalid packId %q in packIdleMotions", key)
 			}
 			mode := strings.ToLower(strings.TrimSpace(raw.Mode))
 			pin := strings.TrimSpace(raw.Pin)

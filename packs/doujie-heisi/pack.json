@@ -4,7 +4,6 @@
   "selfName": "美女豆姐",
   "characterBio": "深黑顺发、系着酒红羊绒围巾、身着黑色针织开衫灰短裙与透肉黑丝高跟的知性慵懒御姐。语气温柔磁性带点松弛调侃，从不催命，总能在你加班疲惫时端上一杯热拿铁把节奏稳下来。",
   "engine": "video",
-  "model": "model/avatar.glb",
   "archetype": "ojou",
   "recommendedPersonaId": "gentle_sister",
   "recommendedVoiceId": "lazy_oneesan",
@@ -35,11 +34,6 @@
   "framing": {
     "scale": 1.0,
     "offsetY": 0.0
-  },
-  "customization": {
-    "proportionPreset": "standard",
-    "accessories": [],
-    "lightingPreset": "warm_anime"
   },
   "animations": {
     "idle": [
@@ -134,64 +128,6 @@
       "prop": "stars"
     }
   ],
-  "states": {
-    "idle": {
-      "file": "sprites/idle.png",
-      "blink": "sprites/idle_blink.png"
-    },
-    "walk": {
-      "frames": [
-        "sprites/walk_1.png",
-        "sprites/walk_2.png",
-        "sprites/walk_3.png",
-        "sprites/walk_4.png"
-      ],
-      "fps": 7
-    },
-    "working": {
-      "frames": [
-        "sprites/working_1.png",
-        "sprites/working_2.png"
-      ],
-      "fps": 4
-    },
-    "speaking": {
-      "frames": [
-        "sprites/idle.png",
-        "sprites/speaking_mouth.png"
-      ],
-      "mode": "lipsync"
-    },
-    "dragged": {
-      "frames": [
-        "sprites/dragged_1.png",
-        "sprites/dragged_2.png"
-      ],
-      "fps": 6
-    },
-    "peek": {
-      "file": "sprites/peek.png"
-    },
-    "thinking": {
-      "file": "sprites/thinking.png"
-    },
-    "happy": {
-      "file": "sprites/happy.png"
-    },
-    "approval": {
-      "file": "sprites/approval.png"
-    },
-    "jealous": {
-      "file": "sprites/jealous.png"
-    },
-    "error": {
-      "file": "sprites/error.png"
-    },
-    "sleeping": {
-      "file": "sprites/sleeping.png"
-    }
-  },
-  "modelUrl": "model/avatar.glb",
   "dailyIdlePool": [
     "arms_crossed",
     "hair_flip",

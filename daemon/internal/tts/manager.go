@@ -50,13 +50,12 @@ type TranscribeResponse struct {
 
 // Options configures the on-demand TTS manager.
 type Options struct {
-	BaseURL         string // default http://127.0.0.1:17389
-	RepoRoot        string
-	CfgStore        *config.Store
-	HTTPClient      *http.Client
-	StartTimeout    time.Duration // default 15s
-	DisableSpawn    bool          // true when external server is already managed or in unit tests
-	IdleCheckPeriod time.Duration // optional override for testing
+	BaseURL      string // default http://127.0.0.1:17389
+	RepoRoot     string
+	CfgStore     *config.Store
+	HTTPClient   *http.Client
+	StartTimeout time.Duration // default 15s
+	DisableSpawn bool          // true when external server is already managed or in unit tests
 }
 
 // Manager lazily starts the Python voice-engine subprocess on demand, synthesizes speech,
@@ -70,12 +69,12 @@ type Manager struct {
 	startTimeout time.Duration
 	disableSpawn bool
 
-	status       string
-	cmd          *exec.Cmd
-	lastUsed     time.Time
-	inFlight     int
-	idleTimer    *time.Timer
-	closed       bool
+	status    string
+	cmd       *exec.Cmd
+	exitCh    chan struct{}
+	inFlight  int
+	idleTimer *time.Timer
+	closed    bool
 }
 
 // NewManager creates an on-demand TTS Manager initially in "sleeping" status.
@@ -305,9 +304,11 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		m.idleTimer = nil
 	}
 	cmd := m.cmd
+	exitCh := m.exitCh
 	wasActive := m.status != StatusSleeping || cmd != nil
 	m.status = StatusSleeping
 	m.cmd = nil
+	m.exitCh = nil
 	m.mu.Unlock()
 
 	if !wasActive {
@@ -322,16 +323,15 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		}
 	}
 
-	if cmd != nil && cmd.Process != nil {
-		done := make(chan struct{})
-		go func() {
-			_ = cmd.Wait()
-			close(done)
-		}()
+	if cmd != nil && cmd.Process != nil && exitCh != nil {
 		select {
-		case <-done:
+		case <-exitCh:
 		case <-time.After(2 * time.Second):
 			_ = cmd.Process.Kill()
+			select {
+			case <-exitCh:
+			case <-time.After(500 * time.Millisecond):
+			}
 		}
 	}
 }
@@ -407,19 +407,23 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 			m.mu.Unlock()
 			return fmt.Errorf("%w: start voice-engine: %v", ErrUnavailable, err)
 		}
+		exitCh := make(chan struct{})
 		m.cmd = cmd
+		m.exitCh = exitCh
 		m.status = StatusStarting
 
-		// Reap process if it exits unexpectedly.
-		go func(c *exec.Cmd) {
+		// Single reaper goroutine owns cmd.Wait() so Shutdown never races on Wait().
+		go func(c *exec.Cmd, done chan struct{}) {
 			_ = c.Wait()
+			close(done)
 			m.mu.Lock()
 			if m.cmd == c {
 				m.cmd = nil
+				m.exitCh = nil
 				m.status = StatusSleeping
 			}
 			m.mu.Unlock()
-		}(cmd)
+		}(cmd, exitCh)
 	}
 	m.mu.Unlock()
 
@@ -508,7 +512,6 @@ func (m *Manager) touchIdleTimer() {
 	if m.closed || m.inFlight > 0 || m.status != StatusReady {
 		return
 	}
-	m.lastUsed = time.Now()
 	if m.idleTimer != nil {
 		m.idleTimer.Stop()
 	}

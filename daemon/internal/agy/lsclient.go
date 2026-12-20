@@ -1,7 +1,6 @@
 package agy
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,16 +9,17 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
 var (
-	ErrLSNotConnected = errors.New("antigravity language server not connected")
+	ErrLSNotConnected    = errors.New("antigravity language server not connected")
+	ErrInvalidLSAddress  = errors.New("antigravity language server address must be a loopback address")
 )
 
 // LSContext holds runtime Antigravity Desktop App LS credentials in memory ONLY.
@@ -42,39 +42,72 @@ type Dispatcher struct {
 	lsCtx       LSContext
 	lsUnhealthy bool
 	httpClient  *http.Client
-	agyBin      string
-	cliSeq      atomic.Uint64
-
-	// Optional callbacks for CLI-dispatched background tasks.
-	onCLIConvID   func(cliTaskID, realConvID string)
-	onCLIComplete func(cliTaskID, realConvID, output, errText string)
-
-	// Optional test hook to override CLI execution.
-	cliRunner func(ctx context.Context, prompt string) (string, error)
 }
 
 // NewDispatcher initializes a Dispatcher, seeding LS context from process env if present.
-func NewDispatcher(agyBin string, httpClient *http.Client) *Dispatcher {
-	if agyBin == "" {
-		agyBin = "agy"
-	}
+func NewDispatcher(_ string, httpClient *http.Client) *Dispatcher {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
 	d := &Dispatcher{
 		httpClient: httpClient,
-		agyBin:     agyBin,
-		lsCtx: LSContext{
-			LSAddress: strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS")),
-			csrfToken: strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")),
-			ProjectID: strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID")),
-		},
+	}
+	envAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+	envToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+	envProj := strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID"))
+	if envAddr != "" && isLoopbackLSAddress(envAddr) {
+		d.lsCtx = LSContext{
+			LSAddress: envAddr,
+			csrfToken: envToken,
+			ProjectID: envProj,
+		}
+	} else if envAddr == "" {
+		d.lsCtx = LSContext{
+			csrfToken: envToken,
+			ProjectID: envProj,
+		}
 	}
 	return d
 }
 
+// isLoopbackLSAddress strictly validates that raw resolves to a loopback HTTP(S) host
+// (127.0.0.1, ::1, or localhost) with no userinfo, path traversal, query, or fragment.
+func isLoopbackLSAddress(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	candidate := raw
+	if !strings.Contains(candidate, "://") {
+		candidate = "http://" + candidate
+	}
+	u, err := url.Parse(candidate)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return host == "127.0.0.1" || host == "::1" || host == "localhost"
+}
+
 // UpdateLSContext updates the in-memory LS credentials from hook HTTP headers or /api/ls/connect.
-// Empty values do not erase previously captured non-empty values.
+// Non-loopback addresses are rejected to prevent SSRF and CSRF token exfiltration.
+// When address changes without a new csrfToken, the previous csrfToken is cleared so old
+// credentials are never forwarded to a different endpoint.
 // Returns true if the context changed or recovered from an unhealthy state.
 func (d *Dispatcher) UpdateLSContext(address, csrfToken, projectID string) bool {
 	address = strings.TrimSpace(address)
@@ -83,14 +116,31 @@ func (d *Dispatcher) UpdateLSContext(address, csrfToken, projectID string) bool 
 	if address == "" && csrfToken == "" && projectID == "" {
 		return false
 	}
+	if address != "" && !isLoopbackLSAddress(address) {
+		log.Printf("rejected non-loopback LS address: %q", address)
+		return false
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	changed := false
+	addressChanged := false
 	if address != "" && address != d.lsCtx.LSAddress {
 		d.lsCtx.LSAddress = address
+		addressChanged = true
 		changed = true
 	}
-	if csrfToken != "" && csrfToken != d.lsCtx.csrfToken {
+	if addressChanged {
+		if csrfToken != "" {
+			if csrfToken != d.lsCtx.csrfToken {
+				d.lsCtx.csrfToken = csrfToken
+				changed = true
+			}
+		} else if d.lsCtx.csrfToken != "" {
+			// Clear stale CSRF token when switching to a new LS address without a fresh token.
+			d.lsCtx.csrfToken = ""
+			changed = true
+		}
+	} else if csrfToken != "" && csrfToken != d.lsCtx.csrfToken {
 		d.lsCtx.csrfToken = csrfToken
 		changed = true
 	}
@@ -98,7 +148,7 @@ func (d *Dispatcher) UpdateLSContext(address, csrfToken, projectID string) bool 
 		d.lsCtx.ProjectID = projectID
 		changed = true
 	}
-	if d.lsUnhealthy && (address != "" || csrfToken != "") {
+	if d.lsUnhealthy && d.lsCtx.LSAddress != "" && d.lsCtx.csrfToken != "" && (address != "" || csrfToken != "") {
 		d.lsUnhealthy = false
 		changed = true
 	}
@@ -131,24 +181,6 @@ func (d *Dispatcher) markLSUnhealthy() {
 	d.mu.Unlock()
 }
 
-// SetCLIRunner overrides CLI fallback execution (for unit tests).
-func (d *Dispatcher) SetCLIRunner(fn func(ctx context.Context, prompt string) (string, error)) {
-	d.mu.Lock()
-	d.cliRunner = fn
-	d.mu.Unlock()
-}
-
-// SetCLICallbacks registers lifecycle callbacks for background CLI-dispatched tasks.
-func (d *Dispatcher) SetCLICallbacks(
-	onConvID func(cliTaskID, realConvID string),
-	onComplete func(cliTaskID, realConvID, output, errText string),
-) {
-	d.mu.Lock()
-	d.onCLIConvID = onConvID
-	d.onCLIComplete = onComplete
-	d.mu.Unlock()
-}
-
 type createConvRequest struct {
 	ProjectID string             `json:"projectId,omitempty"`
 	Title     string             `json:"title,omitempty"`
@@ -178,6 +210,9 @@ func (d *Dispatcher) CreateConversation(ctx context.Context, title, prompt strin
 
 	if ls.LSAddress == "" || ls.csrfToken == "" {
 		return "", ErrLSNotConnected
+	}
+	if !isLoopbackLSAddress(ls.LSAddress) {
+		return "", ErrInvalidLSAddress
 	}
 
 	if title == "" {
@@ -270,6 +305,9 @@ func (d *Dispatcher) GetConversationState(ctx context.Context, convID string) (r
 	if ls.LSAddress == "" || ls.csrfToken == "" {
 		return "", "", ErrLSNotConnected
 	}
+	if !isLoopbackLSAddress(ls.LSAddress) {
+		return "", "", ErrInvalidLSAddress
+	}
 	rawBody, err := json.Marshal(map[string]string{"conversationId": convID})
 	if err != nil {
 		return "", "", err
@@ -328,115 +366,6 @@ func (d *Dispatcher) Dispatch(ctx context.Context, prompt, target string) (strin
 	return "dispatch_app", convID, nil
 }
 
-// DispatchCLI spawns `agy -p <prompt> --output-format stream-json` in the background.
-func (d *Dispatcher) DispatchCLI(ctx context.Context, prompt string) (string, error) {
-	d.mu.RLock()
-	runner := d.cliRunner
-	agyBin := d.agyBin
-	onConvID := d.onCLIConvID
-	onComplete := d.onCLIComplete
-	d.mu.RUnlock()
-
-	if runner != nil {
-		return runner(ctx, prompt)
-	}
-
-	if _, err := exec.LookPath(agyBin); err != nil {
-		return "", fmt.Errorf("agy binary not found (%s): %w", agyBin, err)
-	}
-
-	// Bound headless CLI fallback tasks (prevent infinite hangs on network drops or interactive prompts).
-	taskCtx, cancelTask := context.WithTimeout(context.Background(), 5*time.Minute)
-	cmd := exec.CommandContext(taskCtx, agyBin, "-p", prompt, "--mode", "auto", "--print-timeout", "5m", "--output-format", "stream-json")
-	cmd.Stdin = nil
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		cancelTask()
-		return "", err
-	}
-	var stderrBuf limitedBuffer
-	stderrBuf.limit = 2048
-	cmd.Stderr = &stderrBuf
-	if err := cmd.Start(); err != nil {
-		cancelTask()
-		return "", err
-	}
-
-	cliTaskID := fmt.Sprintf("cli-%d", d.cliSeq.Add(1))
-	convCh := make(chan string, 1)
-	var timedOut atomic.Bool
-
-	go func() {
-		defer cancelTask()
-		scanner := bufio.NewScanner(stdout)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-
-		var realConvID string
-		var replyBuf strings.Builder
-		var errText string
-		sent := false
-
-		for scanner.Scan() {
-			line := scanner.Bytes()
-			evConvID, textDelta, finalResp, _, evErr := parseStreamJSONEvent(line)
-			if evConvID == "" {
-				evConvID = extractConversationID(line)
-			}
-			if evConvID != "" && realConvID == "" {
-				realConvID = evConvID
-				if !timedOut.Load() && !sent {
-					convCh <- realConvID
-					sent = true
-				} else if onConvID != nil {
-					onConvID(cliTaskID, realConvID)
-				}
-			}
-			if textDelta != "" {
-				replyBuf.WriteString(textDelta)
-			} else if replyBuf.Len() == 0 && finalResp != "" {
-				replyBuf.WriteString(finalResp)
-			}
-			if evErr != nil && errText == "" {
-				errText = evErr.Error()
-			}
-		}
-		if !sent {
-			close(convCh)
-		}
-
-		waitErr := cmd.Wait()
-		if waitErr != nil && errText == "" {
-			if taskCtx.Err() == context.DeadlineExceeded {
-				errText = "CLI 任务超时（超过 5 分钟未返回，可能断网或卡在等待）"
-			} else if msg := strings.TrimSpace(stderrBuf.String()); msg != "" {
-				errText = fmt.Sprintf("%v: %s", waitErr, msg)
-			} else {
-				errText = waitErr.Error()
-			}
-		}
-		if errText != "" {
-			log.Printf("dispatch_cli finished with error (task=%s conv=%s): %s", cliTaskID, realConvID, errText)
-		} else {
-			log.Printf("dispatch_cli completed (task=%s conv=%s replyChars=%d)", cliTaskID, realConvID, len([]rune(replyBuf.String())))
-		}
-		if onComplete != nil {
-			onComplete(cliTaskID, realConvID, replyBuf.String(), errText)
-		}
-	}()
-
-	select {
-	case id := <-convCh:
-		if id != "" {
-			return id, nil
-		}
-	case <-time.After(300 * time.Millisecond):
-		timedOut.Store(true)
-	case <-ctx.Done():
-		timedOut.Store(true)
-	}
-	return cliTaskID, nil
-}
-
 func makeShortTitle(prompt string) string {
 	s := strings.TrimSpace(prompt)
 	s = strings.ReplaceAll(s, "\n", " ")
@@ -448,52 +377,4 @@ func makeShortTitle(prompt string) string {
 		return "AGY-Pet 语音任务"
 	}
 	return s
-}
-
-func extractConversationID(line []byte) string {
-	var raw map[string]any
-	if err := json.Unmarshal(line, &raw); err != nil {
-		return ""
-	}
-	for _, k := range []string{"conversationId", "conversation_id", "session_id", "sessionId"} {
-		if v, ok := raw[k].(string); ok && v != "" {
-			return v
-		}
-	}
-	for _, nested := range []string{"init", "step_update", "result"} {
-		if sub, ok := raw[nested].(map[string]any); ok {
-			for _, k := range []string{"conversationId", "conversation_id", "session_id", "sessionId"} {
-				if v, ok := sub[k].(string); ok && v != "" {
-					return v
-				}
-			}
-		}
-	}
-	return ""
-}
-
-type limitedBuffer struct {
-	mu    sync.Mutex
-	buf   bytes.Buffer
-	limit int
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rem := b.limit - b.buf.Len()
-	if rem > 0 {
-		if len(p) > rem {
-			b.buf.Write(p[:rem])
-		} else {
-			b.buf.Write(p)
-		}
-	}
-	return len(p), nil
-}
-
-func (b *limitedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
 }

@@ -1,0 +1,2403 @@
+import Foundation
+import AppKit
+import AVFoundation
+import Metal
+import MetalKit
+import CoreVideo
+import QuartzCore
+
+// MARK: - Pack Video Manifest (Parsed directly from packs/<id>/pack.json)
+
+struct NativeMotionCatalogItem: Decodable {
+    let id: String
+    let name: String?
+}
+
+struct NativeClipAlignConfig: Decodable {
+    let refFootY: Double?
+    let targetH: Double?
+    let clips: [String: [Double]]?
+}
+
+struct NativePackManifest: Decodable {
+    let id: String?
+    let name: String?
+    let selfName: String?
+    let engine: String?
+    let archetype: String?
+    let videos: [String: String]?
+    let animations: [String: [String]]?
+    let dailyIdlePool: [String]?
+    let motionCatalog: [NativeMotionCatalogItem]?
+    let idleThoughts: [PackIdleThought]?
+    let anchor: PackAnchor?
+    let clipAlign: NativeClipAlignConfig?
+    let clipSpeeds: [String: Double]?
+}
+
+// MARK: - Metal Uniforms (64 bytes, 16-byte aligned)
+
+private struct MetalVideoUniforms {
+    var alignA: SIMD4<Float>    // (scale, cx, footY, hasA)
+    var alignB: SIMD4<Float>    // (scale, cx, footY, hasB)
+    var params: SIMD4<Float>    // (mixVal, flipX, refFootY, 0)
+    var colorMeta: SIMD4<Float> // (fullRangeA, bt709A, fullRangeB, bt709B)
+}
+
+private let kStackedAlphaMetalShader = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct VertexOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+struct Uniforms {
+    float4 alignA;
+    float4 alignB;
+    float4 params;
+    float4 colorMeta;
+};
+
+vertex VertexOut stackedVideoVertex(uint vid [[vertex_id]]) {
+    constexpr float2 positions[4] = {
+        float2(-1.0, -1.0),
+        float2( 1.0, -1.0),
+        float2(-1.0,  1.0),
+        float2( 1.0,  1.0)
+    };
+    float2 p = positions[vid];
+    VertexOut out;
+    out.position = float4(p, 0.0, 1.0);
+    out.uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+static inline float3 ycbcrToRGB(float ySample, float2 cbcrSample, bool isFullRange, bool isBT709) {
+    float y;
+    float2 cbcr;
+    if (isFullRange) {
+        y = ySample;
+        cbcr = cbcrSample - float2(128.0 / 255.0);
+    } else {
+        y = (ySample - (16.0 / 255.0)) * (255.0 / 219.0);
+        cbcr = (cbcrSample - float2(128.0 / 255.0)) * (255.0 / 224.0);
+    }
+    float cb = cbcr.x;
+    float cr = cbcr.y;
+    float3 rgb;
+    if (isBT709) {
+        rgb = float3(
+            y + 1.574800 * cr,
+            y - 0.187324 * cb - 0.468124 * cr,
+            y + 1.855600 * cb
+        );
+    } else {
+        rgb = float3(
+            y + 1.402000 * cr,
+            y - 0.344136 * cb - 0.714136 * cr,
+            y + 1.772000 * cb
+        );
+    }
+    return clamp(rgb, 0.0, 1.0);
+}
+
+static inline float4 sampleStackedAligned(
+    texture2d<float> texY,
+    texture2d<float> texCbCr,
+    sampler s,
+    float2 uv,
+    float4 al,
+    float refFootY,
+    bool isFullRange,
+    bool isBT709
+) {
+    float sc = max(0.25, al.x);
+    float2 suv = float2((uv.x - 0.5) / sc + al.y, (uv.y - refFootY) / sc + al.z);
+    if (suv.x < 0.002 || suv.x > 0.998 || suv.y < 0.002 || suv.y > 0.998) {
+        return float4(0.0);
+    }
+    float2 rgbUV = float2(suv.x, suv.y * 0.5);
+    float ySample = texY.sample(s, rgbUV).r;
+    float2 cbcrSample = texCbCr.sample(s, rgbUV).rg;
+    float3 rgb = ycbcrToRGB(ySample, cbcrSample, isFullRange, isBT709);
+
+    float aY = texY.sample(s, float2(suv.x, 0.5 + suv.y * 0.5)).r;
+    float a = isFullRange ? aY : ((aY - (16.0 / 255.0)) * (255.0 / 219.0));
+    a = smoothstep(0.02, 0.98, clamp(a, 0.0, 1.0));
+    return float4(rgb * a, a);
+}
+
+fragment float4 stackedVideoFragment(
+    VertexOut in [[stage_in]],
+    constant Uniforms &u [[buffer(0)]],
+    texture2d<float> texYA [[texture(0)]],
+    texture2d<float> texCbCrA [[texture(1)]],
+    texture2d<float> texYB [[texture(2)]],
+    texture2d<float> texCbCrB [[texture(3)]]
+) {
+    constexpr sampler s(address::clamp_to_edge, filter::linear);
+    float2 uv = float2(u.params.y > 0.5 ? (1.0 - in.uv.x) : in.uv.x, in.uv.y);
+    float refFootY = u.params.z;
+    float4 ca = (u.alignA.w > 0.5)
+        ? sampleStackedAligned(texYA, texCbCrA, s, uv, u.alignA, refFootY, u.colorMeta.x > 0.5, u.colorMeta.y > 0.5)
+        : float4(0.0);
+    float4 cb = (u.alignB.w > 0.5)
+        ? sampleStackedAligned(texYB, texCbCrB, s, uv, u.alignB, refFootY, u.colorMeta.z > 0.5, u.colorMeta.w > 0.5)
+        : float4(0.0);
+    return mix(ca, cb, clamp(u.params.x, 0.0, 1.0));
+}
+"""
+
+@MainActor
+private final class EndOnceGuard {
+    var fired = false
+}
+
+// MARK: - Dual Hardware Video Slot
+
+@MainActor
+private final class MetalVideoSlot {
+    let player: AVPlayer
+    var item: AVPlayerItem?
+    var videoOutput: AVPlayerItemVideoOutput?
+    var statusObs: NSKeyValueObservation?
+    var endObserver: NSObjectProtocol?
+    var clipName: String = ""
+    var duration: Double = 4.83
+    var loop: Bool = true
+    var playbackRate: Float = 1.0
+    var token: Int = 0
+    var hasFrame: Bool = false
+    var lastItemTime: Double = -1
+    var cvTexY: CVMetalTexture?
+    var mtlTexY: MTLTexture?
+    var cvTexCbCr: CVMetalTexture?
+    var mtlTexCbCr: MTLTexture?
+    var isFullRange: Bool = false
+    var isBT709: Bool = false
+
+    init() {
+        let p = AVPlayer()
+        p.isMuted = true
+        p.automaticallyWaitsToMinimizeStalling = false
+        p.actionAtItemEnd = .none
+        self.player = p
+    }
+
+    func releaseMedia() {
+        statusObs?.invalidate()
+        statusObs = nil
+        if let obs = endObserver {
+            NotificationCenter.default.removeObserver(obs)
+            endObserver = nil
+        }
+        player.pause()
+        if let it = item, let out = videoOutput {
+            it.remove(out)
+        }
+        player.replaceCurrentItem(with: nil)
+        item = nil
+        videoOutput = nil
+        clipName = ""
+        hasFrame = false
+        lastItemTime = -1
+        cvTexY = nil
+        mtlTexY = nil
+        cvTexCbCr = nil
+        mtlTexCbCr = nil
+        isFullRange = false
+        isBT709 = false
+    }
+}
+
+// MARK: - Pass-Through MTKView (Never Swallows Mouse/Drag/Click Events)
+
+private final class PassThroughMTKView: MTKView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+// MARK: - Hold-to-Talk & Hover-Aware Native Pill Buttons
+
+private final class HoldMicButton: NSButton {
+    var onPress: ((VoiceHotkeyMode) -> Void)?
+    var onRelease: ((VoiceHotkeyMode) -> Void)?
+    private var activeMode: VoiceHotkeyMode?
+    nonisolated(unsafe) private var resignObservers: [NSObjectProtocol] = []
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        installResignObservers()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        installResignObservers()
+    }
+
+    deinit {
+        for obs in resignObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    private func installResignObservers() {
+        let center = NotificationCenter.default
+        let winObs = center.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in
+            let resignedObjID = (note.object as AnyObject?).map(ObjectIdentifier.init)
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let rid = resignedObjID, let myWin = self.window, ObjectIdentifier(myWin) != rid { return }
+                self.finishPressIfNeeded()
+            }
+        }
+        let appObs = center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.finishPressIfNeeded()
+            }
+        }
+        resignObservers = [winObs, appObs]
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            finishPressIfNeeded()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func finishPressIfNeeded() {
+        guard let mode = activeMode else { return }
+        activeMode = nil
+        layer?.backgroundColor = NSColor.clear.cgColor
+        onRelease?(mode)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        finishPressIfNeeded()
+        let mode: VoiceHotkeyMode = event.modifierFlags.contains(.shift) ? .dispatch : .auto
+        activeMode = mode
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedRed: 0.96, green: 0.25, blue: 0.37, alpha: 0.85).cgColor
+        onPress?(mode)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        finishPressIfNeeded()
+    }
+}
+
+private final class HoverAwareButton: NSButton {
+    var onHoverChanged: ((Bool) -> Void)?
+    private var area: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = area { removeTrackingArea(a) }
+        let a = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(a)
+        area = a
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onHoverChanged?(false)
+    }
+}
+
+// MARK: - NativeMetalPetView (0-WebKit Hardware AVPlayer + Metal Renderer)
+
+@MainActor
+final class NativeMetalPetView: NSView, MTKViewDelegate {
+    // Public Callbacks (1:1 parity with PetInteractiveWebView + pet.html JS bridge)
+    var onDragBegan: (() -> Void)?
+    var onDragMoved: ((NSPoint) -> Void)?
+    var onDragEnded: (() -> Void)?
+    var onCommandScrollZoom: ((CGFloat) -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
+    var onContextMenuRequested: ((NSEvent) -> NSMenu?)?
+
+    var onInteract: ((String, Int) -> Void)?
+    var onVoicePress: ((VoiceHotkeyMode) -> Void)?
+    var onVoiceRelease: ((VoiceHotkeyMode) -> Void)?
+    var onToggleChatModeRequested: (() -> Void)?
+    var onQuickQuotaRequested: (() -> Void)?
+    var onQuotaHoverChanged: ((Bool) -> Void)?
+    var onOpenSettingsRequested: (() -> Void)?
+    var onStopSpeechRequested: (() -> Void)?
+    var onSystemMonitorRequested: (() -> Void)?
+    var onOpenMoreMenuRequested: (() -> Void)?
+    var onAckTasksRequested: (() -> Void)?
+    var onAutonomousThought: ((_ icon: String, _ text: String, _ durationMs: Int) -> Void)?
+    var onPackLoaded: ((_ packId: String, _ engine: String, _ archetype: String, _ bubbleOffsetY: CGFloat) -> Void)?
+    var onRequiresWebFallback: ((_ packId: String, _ baseURL: String) -> Void)?
+    var onPackTransitionEvent: ((_ phase: String, _ packId: String, _ switchId: String) -> Void)?
+
+    // Metal Rendering Core
+    private var metalDevice: MTLDevice?
+    private var commandQueue: MTLCommandQueue?
+    private var pipelineState: MTLRenderPipelineState?
+    private var textureCache: CVMetalTextureCache?
+    private var dummyTexY: MTLTexture?
+    private var dummyTexCbCr: MTLTexture?
+    private let mtkView: PassThroughMTKView
+    private var isRenderPausedByVisibility: Bool = false
+
+    private let slotA = MetalVideoSlot()
+    private let slotB = MetalVideoSlot()
+    private var activeSlot: Int = 0
+    private var fading: Bool = false
+    private var fadeT: Float = 0
+    private let fadeDuration: Float = 0.30
+    private var fadeWaitingForFrame: Bool = false
+    private var pendingTargetSlot: Int = -1
+    private var fadeWaitElapsed: Double = 0
+    private var lastDrawTime: CFTimeInterval = CACurrentMediaTime()
+    private var lastDrawnMix: Float = -1
+    private var lastDrawnFlip: Bool?
+    private var frameCounter: Int = 0
+
+    // Pack & Playback State
+    private var packId: String = "dafeiyu"
+    private var daemonBaseURL: String = "http://127.0.0.1:17388"
+    private var localRepoRoot: URL?
+    private var manifest: NativePackManifest?
+    private var videosMap: [String: String] = [:]
+    private var assetCache: [URL: AVURLAsset] = [:]
+    private var clipAlignMap: [String: [Double]] = [:]
+    private var clipSpeedsMap: [String: Double] = [:]
+    private var refFootY: Float = 0.935
+
+    private var currentClip: String = ""
+    private var currentState: PetState = .idle
+    private var currentBehavior: ShimejiBehavior = .none
+    private var flipX: Bool = false
+    private var isDragging: Bool = false
+    private var isHovering: Bool = false
+    private var isShowcase: Bool = false
+    private var isSwitchingPack: Bool = false
+    private var speechActive: Bool = false
+    private var chatModePhase: ChatModePhase = .off
+    private var sceneBackgroundEnabled: Bool = false
+    private var autonomousLifeEnabled: Bool = true
+    private var chatterLevel: String = "normal"
+    private var fxLevel: String = "minimal"
+    private var motionSpeedPreset: String = "lively"
+
+    // System Mood & Task Badge State
+    private var systemMonitorEnabled: Bool = true
+    private var topPillMode: String = "abnormal"
+    private var manualMood: String = ""
+    private var systemMetrics: SystemMetrics = .initial
+    private var activeTasks: [ActiveSessionInfo] = []
+    private var completedTasks: [CompletedTaskInfo] = []
+    private var tasksHydrated: Bool = false
+    private var seenCompletedIds: Set<String> = []
+    private var packIdleThoughts: [PackIdleThought] = []
+
+    // Idle Motion, Shuffle-Bag & Work Phase Director
+    private var idleMotionPackId: String = ""
+    private var idleMotionConfig: PackIdleMotionConfig = .default
+    private struct ShuffleBagState {
+        var sig: String
+        var queue: [String]
+        var lastPlayed: String
+    }
+    private var shuffleBags: [String: ShuffleBagState] = [:]
+    private var defaultIdleNeedsBreath: Bool = true
+    private var workPhase: String = ""
+    private var workPhaseIdx: Int = 0
+    private var taskEventActive: Bool = false
+    private var taskEventCycleIdx: [String: Int] = [:]
+    private var pendingToken: Int = 0
+    private var loadSeq: Int = 0
+    private var switchSeq: Int = 0
+
+    private struct EarlyEndHook {
+        let token: Int
+        let slot: Int
+        let leadSec: Double
+        var fired: Bool
+        let callback: () -> Void
+    }
+    private var activeEarlyEnd: EarlyEndHook?
+    private var carouselTimer: Timer?
+    private var workRetryTimer: Timer?
+    private var oneShotFallbackTimer: Timer?
+    private var previewActive: Bool = false
+    private var autonomousThoughtTimer: Timer?
+    private var lastThoughtText: String = ""
+    private var taskDoneFadeTimer: Timer?
+    private var flashHideTimer: Timer?
+    private var ambientFxTimer: Timer?
+
+    // Mouse / Drag / Click Tracking
+    private var trackingArea: NSTrackingArea?
+    private var mouseDownScreenPoint: NSPoint = .zero
+    private var windowOriginAtMouseDown: NSPoint = .zero
+    private var didMoveBeyondDragThreshold: Bool = false
+    private var singleClickTimer: Timer?
+    private var lastMouseDownAt: TimeInterval = 0
+
+    // Native AppKit / CALayer Micro-UI Overlays
+    private let fxHostLayer = CALayer()
+    private let softGlowLayer = CAGradientLayer()
+    private let shadowLayer = CAShapeLayer()
+    private let chatHaloLayer = CAShapeLayer()
+
+    private let moodPillBtn = NSButton()
+    private let taskBadgeBtn = NSButton()
+    private let flashChipLabel = NSTextField(labelWithString: "")
+    private let hoverDock = NSView()
+    private let dockChatBtn = NSButton()
+    private let dockMicBtn = HoldMicButton()
+    private let dockStopBtn = NSButton()
+    private let dockQuotaBtn = HoverAwareButton()
+    private let dockSettingsBtn = NSButton()
+    private let dockMoreBtn = NSButton()
+
+    private static let moodCatalog: [String: (label: String, bg: NSColor, border: NSColor)] = [
+        "coding":     ("💻 写代码中",   NSColor(calibratedRed: 0.04, green: 0.35, blue: 0.28, alpha: 0.84), NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.55)),
+        "focus":      ("🔥 深度心流",   NSColor(calibratedRed: 0.04, green: 0.35, blue: 0.28, alpha: 0.84), NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.55)),
+        "debug":      ("🐛 Debug 救火", NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86), NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)),
+        "ai_sprint":  ("⚡ AI 狂飙中",  NSColor(calibratedRed: 0.04, green: 0.35, blue: 0.28, alpha: 0.84), NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.55)),
+        "dnd":        ("🤫 开会勿扰",   NSColor(calibratedRed: 0.20, green: 0.18, blue: 0.50, alpha: 0.86), NSColor(calibratedRed: 0.50, green: 0.55, blue: 0.97, alpha: 0.58)),
+        "meeting":    ("🤫 开会静音中", NSColor(calibratedRed: 0.20, green: 0.18, blue: 0.50, alpha: 0.86), NSColor(calibratedRed: 0.50, green: 0.55, blue: 0.97, alpha: 0.58)),
+        "eating":     ("🍚 干饭时间",   NSColor(calibratedRed: 0.14, green: 0.11, blue: 0.26, alpha: 0.84), NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.44)),
+        "coffee":     ("☕ 咖啡续命",   NSColor(calibratedRed: 0.14, green: 0.11, blue: 0.26, alpha: 0.84), NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.44)),
+        "music":      ("🎧 听歌放松",   NSColor(calibratedRed: 0.14, green: 0.11, blue: 0.26, alpha: 0.84), NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.44)),
+        "boba":       ("🧋 奶茶续命",   NSColor(calibratedRed: 0.14, green: 0.11, blue: 0.26, alpha: 0.84), NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.44)),
+        "late_night": ("🌙 深夜修仙",   NSColor(calibratedRed: 0.20, green: 0.18, blue: 0.50, alpha: 0.86), NSColor(calibratedRed: 0.50, green: 0.55, blue: 0.97, alpha: 0.58)),
+        "happy":      ("✨ 心情超好",   NSColor(calibratedRed: 0.36, green: 0.11, blue: 0.30, alpha: 0.84), NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.71, alpha: 0.52)),
+        "need_pet":   ("🥺 求摸摸头",   NSColor(calibratedRed: 0.36, green: 0.11, blue: 0.30, alpha: 0.84), NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.71, alpha: 0.52)),
+        "busy_grump": ("💢 勿cue",     NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86), NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)),
+        "sleepy":     ("💤 犯困充电",   NSColor(calibratedRed: 0.14, green: 0.11, blue: 0.26, alpha: 0.84), NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.44))
+    ]
+
+    override init(frame frameRect: NSRect) {
+        let dev = MTLCreateSystemDefaultDevice()
+        self.metalDevice = dev
+        self.mtkView = PassThroughMTKView(frame: NSRect(origin: .zero, size: frameRect.size), device: dev)
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.clear.cgColor
+        localRepoRoot = Self.detectLocalRepoRoot()
+        setupMetal()
+        setupLayersAndOverlays()
+        scheduleAutonomousThought(isInitial: true)
+        syncAmbientFxTimer()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) not supported")
+    }
+
+    deinit {
+        MainActor.assumeIsolated {
+            shutdown()
+        }
+    }
+
+    func shutdown() {
+        mtkView.isPaused = true
+        mtkView.delegate = nil
+        clearTimers()
+        autonomousThoughtTimer?.invalidate()
+        autonomousThoughtTimer = nil
+        ambientFxTimer?.invalidate()
+        ambientFxTimer = nil
+        taskDoneFadeTimer?.invalidate()
+        taskDoneFadeTimer = nil
+        flashHideTimer?.invalidate()
+        flashHideTimer = nil
+        singleClickTimer?.invalidate()
+        singleClickTimer = nil
+        slotA.releaseMedia()
+        slotB.releaseMedia()
+        assetCache.removeAll()
+        if let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
+        textureCache = nil
+    }
+
+    func setRenderPaused(_ paused: Bool) {
+        isRenderPausedByVisibility = paused
+        if paused {
+            mtkView.isPaused = true
+            slotA.player.pause()
+            slotB.player.pause()
+            clearTimers()
+            autonomousThoughtTimer?.invalidate()
+            autonomousThoughtTimer = nil
+            ambientFxTimer?.invalidate()
+            ambientFxTimer = nil
+        } else {
+            mtkView.isPaused = false
+            lastDrawnMix = -1
+            let active = (activeSlot == 0) ? slotA : slotB
+            if active.item != nil {
+                active.player.rate = active.playbackRate
+            }
+            if autonomousLifeEnabled {
+                scheduleAutonomousThought(isInitial: false)
+            }
+            syncAmbientFxTimer()
+            if manifest != nil && !isSwitchingPack && !isShowcase {
+                if taskEventActive {
+                    taskEventActive = false
+                }
+                resumeCurrentState(immediate: false)
+            }
+        }
+    }
+
+    private static func detectLocalRepoRoot() -> URL? {
+        // Resolve <repo>/app/dist/AgyPet.app -> <repo>
+        var cur = Bundle.main.bundleURL
+        let fm = FileManager.default
+        for _ in 0..<6 {
+            cur = cur.deletingLastPathComponent()
+            let packsDir = cur.appendingPathComponent("packs")
+            if fm.fileExists(atPath: packsDir.appendingPathComponent("dafeiyu/pack.json").path) {
+                return cur
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Metal Setup
+
+    private func setupMetal() {
+        mtkView.wantsLayer = true
+        mtkView.autoresizingMask = [.width, .height]
+        mtkView.layer?.isOpaque = false
+        if let metalLayer = mtkView.layer as? CAMetalLayer {
+            metalLayer.isOpaque = false
+            metalLayer.maximumDrawableCount = 2
+        }
+        mtkView.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        mtkView.colorPixelFormat = .bgra8Unorm
+        mtkView.framebufferOnly = true
+        mtkView.sampleCount = 1
+        mtkView.preferredFramesPerSecond = 24
+        mtkView.enableSetNeedsDisplay = false
+        mtkView.isPaused = false
+        mtkView.delegate = self
+
+        addSubview(mtkView)
+
+        guard let dev = metalDevice else { return }
+        commandQueue = dev.makeCommandQueue()
+
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, dev, nil, &cache)
+        textureCache = cache
+
+        let dummyYDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)
+        dummyYDesc.usage = [.shaderRead]
+        if let dtY = dev.makeTexture(descriptor: dummyYDesc) {
+            var zeroY: UInt8 = 16 // TV-range black (maps to 0.0 luma / 0.0 alpha)
+            dtY.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zeroY, bytesPerRow: 1)
+            dummyTexY = dtY
+        }
+
+        let dummyCbCrDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: 1, height: 1, mipmapped: false)
+        dummyCbCrDesc.usage = [.shaderRead]
+        if let dtCbCr = dev.makeTexture(descriptor: dummyCbCrDesc) {
+            var neutralCbCr: [UInt8] = [128, 128] // Neutral chroma
+            dtCbCr.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &neutralCbCr, bytesPerRow: 2)
+            dummyTexCbCr = dtCbCr
+        }
+
+        do {
+            let lib = try dev.makeLibrary(source: kStackedAlphaMetalShader, options: nil)
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction = lib.makeFunction(name: "stackedVideoVertex")
+            desc.fragmentFunction = lib.makeFunction(name: "stackedVideoFragment")
+            desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+            desc.colorAttachments[0].isBlendingEnabled = false
+            pipelineState = try dev.makeRenderPipelineState(descriptor: desc)
+        } catch {
+            NSLog("[NativeMetalPetView] Metal shader compile failed: \(error)")
+        }
+    }
+
+    // MARK: - Native AppKit / CoreAnimation Overlays
+
+    private func setupLayersAndOverlays() {
+        // Optional whisper-soft radial glow (off by default)
+        softGlowLayer.type = .radial
+        softGlowLayer.colors = [
+            NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.22).cgColor,
+            NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.71, alpha: 0.10).cgColor,
+            NSColor.clear.cgColor
+        ]
+        softGlowLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        softGlowLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        softGlowLayer.opacity = 0
+        layer?.insertSublayer(softGlowLayer, at: 0)
+
+        // Subtle contact shadow under feet
+        shadowLayer.fillColor = NSColor(calibratedWhite: 0.0, alpha: 0.14).cgColor
+        layer?.insertSublayer(shadowLayer, at: 1)
+
+        // Ground chat-mode breathing halo under feet
+        chatHaloLayer.fillColor = NSColor.clear.cgColor
+        chatHaloLayer.strokeColor = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.62).cgColor
+        chatHaloLayer.lineWidth = 1.5
+        chatHaloLayer.opacity = 0
+        layer?.insertSublayer(chatHaloLayer, at: 2)
+
+        // FX particle / ripple layer above MTKView
+        fxHostLayer.masksToBounds = false
+        layer?.addSublayer(fxHostLayer)
+
+        // 1. Top Mood / System Status Micro-Pill
+        configurePillButton(moodPillBtn, fontSize: 10.5)
+        moodPillBtn.target = self
+        moodPillBtn.action = #selector(handleMoodPillClick)
+        moodPillBtn.isHidden = true
+        addSubview(moodPillBtn)
+
+        // 2. Right-Shoulder Multi-Task Micro-Badge
+        configurePillButton(taskBadgeBtn, fontSize: 10.5)
+        taskBadgeBtn.target = self
+        taskBadgeBtn.action = #selector(handleTaskBadgeClick)
+        taskBadgeBtn.isHidden = true
+        addSubview(taskBadgeBtn)
+
+        // 3. Brief Flash Chip (pack switch / idle mode change)
+        flashChipLabel.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        flashChipLabel.textColor = NSColor(calibratedRed: 0.92, green: 0.84, blue: 1.0, alpha: 1.0)
+        flashChipLabel.alignment = .center
+        flashChipLabel.wantsLayer = true
+        flashChipLabel.layer?.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.07, blue: 0.18, alpha: 0.82).cgColor
+        flashChipLabel.layer?.borderColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.36).cgColor
+        flashChipLabel.layer?.borderWidth = 1
+        flashChipLabel.layer?.cornerRadius = 9
+        flashChipLabel.isHidden = true
+        addSubview(flashChipLabel)
+
+        // 4. Compact Bottom Hover Dock
+        hoverDock.wantsLayer = true
+        hoverDock.layer?.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.06, blue: 0.16, alpha: 0.82).cgColor
+        hoverDock.layer?.borderColor = NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.30).cgColor
+        hoverDock.layer?.borderWidth = 1
+        hoverDock.layer?.cornerRadius = 15
+        hoverDock.alphaValue = 0
+        hoverDock.isHidden = true
+        addSubview(hoverDock)
+
+        configureDockBtn(dockChatBtn, title: "💬", tip: "连续聊天模式 (⌥⌃Space)", action: #selector(handleDockChat))
+        configureDockBtn(dockMicBtn, title: "🎤", tip: "按住说话 (⌥Space / ⇧派活)", action: nil)
+        dockMicBtn.onPress = { [weak self] mode in self?.onVoicePress?(mode) }
+        dockMicBtn.onRelease = { [weak self] mode in self?.onVoiceRelease?(mode) }
+
+        configureDockBtn(dockStopBtn, title: "⏹", tip: "停止朗读", action: #selector(handleDockStop))
+        dockStopBtn.isHidden = true
+
+        configureDockBtn(dockQuotaBtn, title: "✦", tip: "查看 AGY 实时额度", action: #selector(handleDockQuota))
+        dockQuotaBtn.onHoverChanged = { [weak self] h in self?.onQuotaHoverChanged?(h) }
+
+        configureDockBtn(dockSettingsBtn, title: "⚙", tip: "设置中心", action: #selector(handleDockSettings))
+        configureDockBtn(dockMoreBtn, title: "⋯", tip: "更多菜单", action: #selector(handleDockMore))
+
+        for btn in [dockChatBtn, dockMicBtn, dockStopBtn, dockQuotaBtn, dockSettingsBtn, dockMoreBtn] {
+            hoverDock.addSubview(btn)
+        }
+        layoutOverlays()
+    }
+
+    private func setStyledTitle(_ btn: NSButton, _ text: String, fontSize: CGFloat, weight: NSFont.Weight = .semibold) {
+        btn.attributedTitle = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: fontSize, weight: weight),
+                .foregroundColor: NSColor.white
+            ]
+        )
+    }
+
+    private func configurePillButton(_ btn: NSButton, fontSize: CGFloat) {
+        btn.isBordered = false
+        btn.wantsLayer = true
+        btn.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
+        btn.layer?.cornerRadius = 10
+        btn.layer?.borderWidth = 1
+        btn.layer?.backgroundColor = NSColor(calibratedRed: 0.10, green: 0.08, blue: 0.20, alpha: 0.84).cgColor
+        btn.layer?.borderColor = NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.36).cgColor
+    }
+
+    private func configureDockBtn(_ btn: NSButton, title: String, tip: String, action: Selector?) {
+        btn.isBordered = false
+        btn.wantsLayer = true
+        setStyledTitle(btn, title, fontSize: 13, weight: .regular)
+        btn.toolTip = tip
+        btn.layer?.cornerRadius = 12
+        btn.target = self
+        btn.action = action
+    }
+
+    override func layout() {
+        super.layout()
+        mtkView.frame = bounds
+        layoutOverlays()
+    }
+
+    private func layoutOverlays() {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 10, h > 10 else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fxHostLayer.frame = bounds
+        softGlowLayer.frame = bounds.insetBy(dx: w * 0.05, dy: h * 0.05)
+
+        let shW = w * 0.42
+        let shH = max(6, h * 0.042)
+        shadowLayer.path = CGPath(ellipseIn: CGRect(x: (w - shW) * 0.5, y: h * 0.045, width: shW, height: shH), transform: nil)
+
+        let haloW = w * 0.54
+        let haloH = max(12, h * 0.10)
+        chatHaloLayer.path = CGPath(ellipseIn: CGRect(x: (w - haloW) * 0.5, y: h * 0.04, width: haloW, height: haloH), transform: nil)
+        CATransaction.commit()
+
+        // Top Mood Pill (AppKit Y-up: top is h - height - 4)
+        if !moodPillBtn.isHidden {
+            moodPillBtn.sizeToFit()
+            let pw = min(w - 16, moodPillBtn.frame.width + 18)
+            let ph: CGFloat = 21
+            moodPillBtn.frame = NSRect(x: ((w - pw) * 0.5).rounded(), y: (h - ph - 4).rounded(), width: pw.rounded(), height: ph)
+        }
+
+        // Right-Shoulder Task Badge
+        if !taskBadgeBtn.isHidden {
+            taskBadgeBtn.sizeToFit()
+            let tw = min(w * 0.55, taskBadgeBtn.frame.width + 14)
+            let th: CGFloat = 20
+            taskBadgeBtn.frame = NSRect(x: (w - tw - 8).rounded(), y: (h * 0.72).rounded(), width: tw.rounded(), height: th)
+        }
+
+        // Brief Flash Chip
+        if !flashChipLabel.isHidden {
+            flashChipLabel.sizeToFit()
+            let fw = min(w - 16, flashChipLabel.frame.width + 18)
+            let fh: CGFloat = 20
+            flashChipLabel.frame = NSRect(x: ((w - fw) * 0.5).rounded(), y: (h - fh - 28).rounded(), width: fw.rounded(), height: fh)
+        }
+
+        // Compact Bottom Hover Dock
+        let visibleBtns = [dockChatBtn, dockMicBtn, dockStopBtn, dockQuotaBtn, dockSettingsBtn, dockMoreBtn].filter { !$0.isHidden }
+        let btnSize: CGFloat = 24
+        let gap: CGFloat = 3
+        let padX: CGFloat = 7
+        let dockW = CGFloat(visibleBtns.count) * btnSize + CGFloat(max(0, visibleBtns.count - 1)) * gap + padX * 2
+        let dockH: CGFloat = 30
+        hoverDock.frame = NSRect(x: ((w - dockW) * 0.5).rounded(), y: 6, width: dockW, height: dockH)
+        var x = padX
+        for b in visibleBtns {
+            b.frame = NSRect(x: x, y: (dockH - btnSize) * 0.5, width: btnSize, height: btnSize)
+            x += btnSize + gap
+        }
+    }
+
+    // MARK: - Dock & Pill Actions
+
+    @objc private func handleMoodPillClick() { onSystemMonitorRequested?() }
+    @objc private func handleTaskBadgeClick() {
+        if activeTasks.isEmpty && !completedTasks.isEmpty {
+            completedTasks = []
+            updateTaskBadge()
+            onAckTasksRequested?()
+        }
+    }
+    @objc private func handleDockChat() { onToggleChatModeRequested?() }
+    @objc private func handleDockStop() { onStopSpeechRequested?() }
+    @objc private func handleDockQuota() { onQuickQuotaRequested?() }
+    @objc private func handleDockSettings() { onOpenSettingsRequested?() }
+    @objc private func handleDockMore() { onOpenMoreMenuRequested?() }
+
+    // MARK: - Mouse / Drag / Click / Scroll / Context Menu
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area = trackingArea { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        setHover(true)
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        setHover(false)
+        onHoverChanged?(false)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = onContextMenuRequested?(event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        } else {
+            super.rightMouseDown(with: event)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.004 : 0.04)
+            if abs(delta) > 0.001 {
+                onCommandScrollZoom?(delta)
+            }
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let loc = convert(event.locationInWindow, from: nil)
+        // Let native buttons handle their own clicks cleanly
+        if (!hoverDock.isHidden && hoverDock.frame.contains(loc)) ||
+           (!moodPillBtn.isHidden && moodPillBtn.frame.contains(loc)) ||
+           (!taskBadgeBtn.isHidden && taskBadgeBtn.frame.contains(loc)) {
+            super.mouseDown(with: event)
+            return
+        }
+        mouseDownScreenPoint = NSEvent.mouseLocation
+        windowOriginAtMouseDown = window?.frame.origin ?? .zero
+        didMoveBeyondDragThreshold = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let cur = NSEvent.mouseLocation
+        let dx = cur.x - mouseDownScreenPoint.x
+        let dy = cur.y - mouseDownScreenPoint.y
+        if !didMoveBeyondDragThreshold {
+            if hypot(dx, dy) >= 4.0 {
+                didMoveBeyondDragThreshold = true
+                singleClickTimer?.invalidate()
+                singleClickTimer = nil
+                isDragging = true
+                updateShadowAndPillVisibility()
+                onDragBegan?()
+            } else {
+                return
+            }
+        }
+        let proposed = NSPoint(x: windowOriginAtMouseDown.x + dx, y: windowOriginAtMouseDown.y + dy)
+        onDragMoved?(proposed)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if didMoveBeyondDragThreshold {
+            didMoveBeyondDragThreshold = false
+            isDragging = false
+            updateShadowAndPillVisibility()
+            onDragEnded?()
+            return
+        }
+        let loc = convert(event.locationInWindow, from: nil)
+        if (!hoverDock.isHidden && hoverDock.frame.contains(loc)) ||
+           (!moodPillBtn.isHidden && moodPillBtn.frame.contains(loc)) ||
+           (!taskBadgeBtn.isHidden && taskBadgeBtn.frame.contains(loc)) {
+            super.mouseUp(with: event)
+            return
+        }
+
+        // Single vs double click separation (220ms), upper 45% = pet, lower 55% = poke
+        let now = ProcessInfo.processInfo.systemUptime
+        let relYFromTop = 1.0 - (loc.y / max(1, bounds.height))
+        if event.clickCount >= 2 || (now - lastMouseDownAt) < 0.25 {
+            lastMouseDownAt = 0
+            singleClickTimer?.invalidate()
+            singleClickTimer = nil
+            triggerBurstEffect("happy", at: loc)
+            onInteract?("double_click", 2)
+        } else {
+            lastMouseDownAt = now
+            let action = (relYFromTop < 0.45) ? "pet" : "poke"
+            singleClickTimer?.invalidate()
+            singleClickTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self = self else { return }
+                    self.singleClickTimer = nil
+                    self.triggerBurstEffect(action == "poke" ? "poke" : "pet", at: loc)
+                    self.onInteract?(action, 1)
+                }
+            }
+        }
+    }
+
+    // MARK: - Path Safety Helpers
+
+    private static func isValidPackId(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        for scalar in id.unicodeScalars {
+            let v = scalar.value
+            let ok = (v >= 0x30 && v <= 0x39) || // 0-9
+                     (v >= 0x41 && v <= 0x5A) || // A-Z
+                     (v >= 0x61 && v <= 0x7A) || // a-z
+                     v == 0x5F || v == 0x2D      // _ -
+            if !ok { return false }
+        }
+        return true
+    }
+
+    private static func isSafeRelativePackPath(_ rel: String) -> Bool {
+        guard !rel.isEmpty, !rel.hasPrefix("/"), !rel.hasPrefix("\\") else { return false }
+        for seg in rel.split(separator: "/", omittingEmptySubsequences: false) {
+            if seg == ".." || seg == "." || seg.isEmpty { return false }
+        }
+        return true
+    }
+
+    private func validatedPackFileURL(packId: String, relativePath: String) -> URL? {
+        guard Self.isValidPackId(packId), Self.isSafeRelativePackPath(relativePath), let root = localRepoRoot else {
+            return nil
+        }
+        let packDir = root
+            .appendingPathComponent("packs", isDirectory: true)
+            .appendingPathComponent(packId, isDirectory: true)
+            .standardizedFileURL
+        let candidate = packDir.appendingPathComponent(relativePath).standardizedFileURL
+        let packDirPrefix = packDir.path.hasSuffix("/") ? packDir.path : packDir.path + "/"
+        guard candidate.path.hasPrefix(packDirPrefix) else { return nil }
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            let resolvedDir = packDir.resolvingSymlinksInPath().path
+            let resolvedPrefix = resolvedDir.hasSuffix("/") ? resolvedDir : resolvedDir + "/"
+            let resolvedCandidate = candidate.resolvingSymlinksInPath().path
+            guard resolvedCandidate.hasPrefix(resolvedPrefix) else { return nil }
+        }
+        return candidate
+    }
+
+    // MARK: - Pack Loading & Lifecycle API
+
+    func loadPack(
+        packId: String,
+        baseURL: String,
+        enterCandidates: [String]? = nil,
+        onManifestReady: (() -> Void)? = nil,
+        onFallbackOrFailed: (() -> Void)? = nil,
+        onEnterFinished: (() -> Void)? = nil
+    ) {
+        self.packId = packId
+        self.daemonBaseURL = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        loadSeq += 1
+        let seq = loadSeq
+
+        guard Self.isValidPackId(packId) else {
+            NSLog("[NativeMetalPetView] Rejected invalid packId: %@", packId)
+            self.isSwitchingPack = false
+            self.mtkView.alphaValue = 1.0
+            onFallbackOrFailed?()
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            guard let loaded = await self.fetchPackManifest(packId: packId) else {
+                guard seq == self.loadSeq else { return }
+                self.isSwitchingPack = false
+                self.mtkView.alphaValue = 1.0
+                onFallbackOrFailed?()
+                self.onRequiresWebFallback?(packId, baseURL)
+                return
+            }
+            guard seq == self.loadSeq else { return }
+
+            let eng = (loaded.engine ?? "").lowercased()
+            let hasVideos = !(loaded.videos ?? [:]).isEmpty
+            if eng != "video" || !hasVideos {
+                // Non-video 3D/VRM/Live2D custom pack -> seamlessly hand off to lazy WKWebView
+                self.mtkView.isPaused = true
+                self.slotA.releaseMedia()
+                self.slotB.releaseMedia()
+                self.assetCache.removeAll()
+                self.isSwitchingPack = false
+                self.mtkView.alphaValue = 1.0
+                onFallbackOrFailed?()
+                self.onRequiresWebFallback?(packId, baseURL)
+                return
+            }
+
+            self.mtkView.isPaused = self.isRenderPausedByVisibility
+            self.applyLoadedManifest(
+                loaded,
+                packId: packId,
+                enterCandidates: enterCandidates,
+                onManifestReady: onManifestReady,
+                onEnterFinished: onEnterFinished
+            )
+        }
+    }
+
+    func switchPackWithTransition(
+        packId: String,
+        baseURL: String,
+        switchId: String,
+        exitCandidates: [String],
+        enterCandidates: [String],
+        exitLabel: String,
+        enterLabel: String,
+        exitHoldMs: Int
+    ) {
+        self.packId = packId
+        self.daemonBaseURL = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        switchSeq += 1
+        let mySeq = switchSeq
+        isSwitchingPack = true
+        clearTimers()
+        taskEventActive = false
+
+        if !exitLabel.isEmpty { flashChip(exitLabel) }
+        let exitClip = resolveBestClip(exitCandidates, fallbackState: "jealous", preferNonIdle: true)
+        if !exitClip.isEmpty {
+            playClip(exitClip, loop: false, immediate: false, forceReplay: true, onFinished: nil)
+        }
+
+        let holdSec = max(0.35, min(1.8, Double(exitHoldMs) / 1000.0))
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdSec) { [weak self] in
+            guard let self = self, mySeq == self.switchSeq else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.22
+                self.mtkView.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self = self, mySeq == self.switchSeq else { return }
+                    self.loadPack(
+                        packId: packId,
+                        baseURL: baseURL,
+                        enterCandidates: enterCandidates,
+                        onManifestReady: { [weak self] in
+                            guard let self = self, mySeq == self.switchSeq else { return }
+                            if !enterLabel.isEmpty { self.flashChip(enterLabel) }
+                            self.triggerBurstEffect("sparkle")
+                            NSAnimationContext.runAnimationGroup { ctx in
+                                ctx.duration = 0.26
+                                self.mtkView.animator().alphaValue = 1.0
+                            }
+                            self.onPackTransitionEvent?("entered", packId, switchId)
+                        },
+                        onFallbackOrFailed: { [weak self] in
+                            guard let self = self, mySeq == self.switchSeq else { return }
+                            self.isSwitchingPack = false
+                            self.mtkView.alphaValue = 1.0
+                            self.onPackTransitionEvent?("entered", packId, switchId)
+                            self.onPackTransitionEvent?("finished", packId, switchId)
+                        },
+                        onEnterFinished: { [weak self] in
+                            guard let self = self, mySeq == self.switchSeq else { return }
+                            self.isSwitchingPack = false
+                            self.onPackTransitionEvent?("finished", packId, switchId)
+                            self.resumeCurrentState(immediate: false)
+                        }
+                    )
+                }
+            })
+        }
+    }
+
+    private func fetchPackManifest(packId: String) async -> NativePackManifest? {
+        guard Self.isValidPackId(packId) else { return nil }
+        // 1. Fast local disk read (0 HTTP overhead!)
+        if let localPath = validatedPackFileURL(packId: packId, relativePath: "pack.json") {
+            if let data = try? Data(contentsOf: localPath),
+               let parsed = try? JSONDecoder().decode(NativePackManifest.self, from: data) {
+                return parsed
+            }
+        }
+        // 2. HTTP fallback from local daemon
+        guard let url = URL(string: "\(daemonBaseURL)/packs/\(packId)/pack.json") else { return nil }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4.0)
+        req.httpMethod = "GET"
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let parsed = try? JSONDecoder().decode(NativePackManifest.self, from: data) else {
+            return nil
+        }
+        return parsed
+    }
+
+    private func applyLoadedManifest(
+        _ m: NativePackManifest,
+        packId: String,
+        enterCandidates: [String]?,
+        onManifestReady: (() -> Void)? = nil,
+        onEnterFinished: (() -> Void)? = nil
+    ) {
+        clearTimers()
+        slotA.releaseMedia()
+        slotB.releaseMedia()
+        assetCache.removeAll()
+        if let cache = textureCache { CVMetalTextureCacheFlush(cache, 0) }
+
+        self.manifest = m
+        self.packId = packId
+        self.videosMap = m.videos ?? [:]
+        self.refFootY = Float(m.clipAlign?.refFootY ?? 0.935)
+        self.clipAlignMap = m.clipAlign?.clips ?? [:]
+        self.clipSpeedsMap = m.clipSpeeds ?? [:]
+        if let thoughts = m.idleThoughts, !thoughts.isEmpty {
+            self.packIdleThoughts = thoughts
+        }
+
+        self.activeSlot = 0
+        self.fading = false
+        self.fadeT = 0
+        self.fadeWaitingForFrame = false
+        self.pendingTargetSlot = -1
+        self.currentClip = ""
+        self.defaultIdleNeedsBreath = true
+        self.workPhase = ""
+        self.workPhaseIdx = 0
+        self.taskEventActive = false
+        self.flipX = false
+        self.lastDrawnMix = -1
+
+        let arch = (m.archetype ?? "moe").lowercased()
+        let offsetY = CGFloat(m.anchor?.bubbleOffsetY ?? 12.0)
+        onPackLoaded?(packId, "video", arch, offsetY)
+
+        if let enter = enterCandidates, !enter.isEmpty {
+            let enterClip = resolveBestClip(enter, fallbackState: "happy", preferNonIdle: true)
+            if !enterClip.isEmpty && enterClip != "idle" {
+                playClip(enterClip, loop: false, immediate: true, forceReplay: true) { [weak self] in
+                    onEnterFinished?()
+                    if self?.isSwitchingPack == false {
+                        self?.resumeCurrentState(immediate: false)
+                    }
+                }
+                if let onManifestReady {
+                    onManifestReady()
+                } else {
+                    mtkView.alphaValue = 1.0
+                }
+                return
+            }
+        }
+        if let onManifestReady {
+            onManifestReady()
+        } else {
+            mtkView.alphaValue = 1.0
+        }
+        if isSwitchingPack {
+            isSwitchingPack = false
+            onEnterFinished?()
+        }
+        resumeCurrentState(immediate: true)
+    }
+
+    // MARK: - Public Controls (Called by PetPanelController)
+
+    func setState(_ state: PetState) {
+        currentState = state
+        updateTaskBadge()
+        if isSwitchingPack || isShowcase { return }
+        if taskEventActive && (state == .happy || state == .idle || state == .working) {
+            return
+        }
+        taskEventActive = false
+        previewActive = false
+        resumeCurrentState(immediate: false)
+    }
+
+    func setBehavior(_ behavior: ShimejiBehavior, facing: Int) {
+        currentBehavior = behavior
+        updateShadowAndPillVisibility()
+        if isSwitchingPack { return }
+        if behavior == .patrol {
+            taskEventActive = false
+            clearTimers()
+            workPhase = ""
+            flipX = (facing < 0)
+            let walkClip = resolveBestClip([], fallbackState: "walk", preferNonIdle: true)
+            if !walkClip.isEmpty {
+                playClip(walkClip, loop: true, immediate: false, forceReplay: false, onFinished: nil)
+            }
+        } else {
+            flipX = false
+            if !isShowcase {
+                resumeCurrentState(immediate: false)
+            }
+        }
+    }
+
+    func setShowcase(_ active: Bool) {
+        let was = isShowcase
+        isShowcase = active
+        if was && !active {
+            previewActive = false
+            resumeCurrentState(immediate: false)
+        }
+    }
+
+    func setChatMode(_ phase: ChatModePhase) {
+        chatModePhase = phase
+        updateChatHalo()
+    }
+
+    func setSpeechActive(_ active: Bool) {
+        speechActive = active
+        dockStopBtn.isHidden = !active
+        layoutOverlays()
+    }
+
+    func setQuotaButtonActive(_ active: Bool) {
+        dockQuotaBtn.layer?.backgroundColor = active
+            ? NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.34).cgColor
+            : NSColor.clear.cgColor
+    }
+
+    func setSceneOptions(sceneBackground: Bool, autonomousLife: Bool) {
+        sceneBackgroundEnabled = sceneBackground
+        softGlowLayer.opacity = sceneBackground ? 0.85 : 0.0
+        autonomousLifeEnabled = autonomousLife
+        if autonomousLife {
+            scheduleAutonomousThought(isInitial: false)
+        } else {
+            autonomousThoughtTimer?.invalidate()
+            autonomousThoughtTimer = nil
+        }
+    }
+
+    func setChatterLevel(_ level: String) {
+        chatterLevel = AppConfig.normalizeChatterLevel(level)
+        scheduleAutonomousThought(isInitial: false)
+    }
+
+    func setPackMeta(selfName: String, idleThoughts: [PackIdleThought]?) {
+        _ = selfName
+        if let t = idleThoughts, !t.isEmpty { packIdleThoughts = t }
+    }
+
+    func setFxLevel(_ level: String) {
+        fxLevel = AppConfig.normalizeFxLevel(level)
+        updateChatHalo()
+        if fxLevel == "off" {
+            fxHostLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
+        }
+        syncAmbientFxTimer()
+    }
+
+    func setMotionSpeed(_ speed: String) {
+        motionSpeedPreset = AppConfig.normalizeMotionSpeed(speed)
+        if !slotA.clipName.isEmpty {
+            let r = effectivePlaybackRate(for: slotA.clipName)
+            slotA.playbackRate = r
+            if slotA.player.timeControlStatus == .playing { slotA.player.rate = r }
+        }
+        if !slotB.clipName.isEmpty {
+            let r = effectivePlaybackRate(for: slotB.clipName)
+            slotB.playbackRate = r
+            if slotB.player.timeControlStatus == .playing { slotB.player.rate = r }
+        }
+    }
+
+    func setSystemState(_ metrics: SystemMetrics, enabled: Bool, topPillMode: String, manualMood: String) {
+        self.systemMetrics = metrics
+        self.systemMonitorEnabled = enabled
+        self.topPillMode = topPillMode
+        self.manualMood = manualMood.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        updateMoodPill()
+    }
+
+    func setTasksState(active: [ActiveSessionInfo], completed: [CompletedTaskInfo]) {
+        let prevActiveCount = activeTasks.count
+        var newlyCompleted: [CompletedTaskInfo] = []
+        for item in completed {
+            let key = "\(item.conversationId):\(item.completedAt ?? "")"
+            if !seenCompletedIds.contains(key) {
+                seenCompletedIds.insert(key)
+                if tasksHydrated { newlyCompleted.append(item) }
+            }
+        }
+        if completed.isEmpty { seenCompletedIds.removeAll() }
+        tasksHydrated = true
+
+        activeTasks = active
+        completedTasks = completed
+        updateTaskBadge()
+
+        let hasSuccess = newlyCompleted.contains { $0.status != "error" }
+        if hasSuccess {
+            playTaskEvent(activeTasks.isEmpty ? "all_done" : "subtask_done")
+        } else if (prevActiveCount >= 2) != (activeTasks.count >= 2) {
+            if currentState == .working && currentBehavior == .none && !isSwitchingPack && !isShowcase && !taskEventActive {
+                let nextPhase = resolveWorkPhase(.working)
+                if !nextPhase.isEmpty && nextPhase != workPhase {
+                    playWorkPhaseLoop(nextPhase, immediate: false)
+                }
+            }
+        }
+    }
+
+    func setIdleMotionConfig(_ config: PackIdleMotionConfig, packId: String, announce: Bool) {
+        let prevClips = idleMotionConfig.clips ?? []
+        let prevMode = idleMotionConfig.normalizedMode
+        let prevPin = idleMotionConfig.pin ?? ""
+
+        idleMotionPackId = packId
+        idleMotionConfig = config
+
+        let nextMode = config.normalizedMode
+        let nextClips = config.clips ?? []
+        let nextPin = config.pin ?? ""
+        let changed = (prevMode != nextMode || prevPin != nextPin || prevClips != nextClips)
+
+        var addedClip = ""
+        if nextMode == "carousel" && !nextClips.isEmpty {
+            if let added = nextClips.first(where: { !prevClips.contains($0) }) {
+                addedClip = added
+            }
+        }
+        if changed {
+            shuffleBags.removeValue(forKey: "\(self.packId):carousel")
+        }
+
+        if announce && (packId.isEmpty || packId == self.packId) {
+            let catalog = manifest?.motionCatalog ?? []
+            let labelFor: (String) -> String = { id in catalog.first(where: { $0.id == id })?.name ?? id }
+            if nextMode == "pinned", !nextPin.isEmpty {
+                flashChip("📌 常驻：\(labelFor(nextPin))")
+            } else if nextMode == "carousel", !nextClips.isEmpty {
+                flashChip("🔁 随机轮播（\(nextClips.count)/\(max(nextClips.count, catalog.count))）")
+            } else {
+                flashChip("✨ 已恢复智能随机轮播")
+            }
+        }
+
+        if (changed || announce) && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !taskEventActive {
+            if currentState == .idle && currentBehavior == .none {
+                previewActive = false
+                defaultIdleNeedsBreath = false
+                playIdleFromConfig(immediate: false, preferredFirst: addedClip)
+            } else if announce {
+                let preview = (nextMode == "pinned" && !nextPin.isEmpty) ? nextPin : (!addedClip.isEmpty ? addedClip : (nextClips.first ?? "idle"))
+                if videosMap[preview] != nil {
+                    playMotionClip(preview, label: nil)
+                }
+            }
+        }
+    }
+
+    func playMotionClip(_ clip: String, label: String?) {
+        let target = resolveBestClip([clip], fallbackState: clip, preferNonIdle: clip != "idle")
+        guard !target.isEmpty else { return }
+        if let lbl = label, !lbl.isEmpty { flashChip("🎬 \(lbl)") }
+        previewActive = !isShowcase
+        playClip(target, loop: isShowcase, immediate: false, forceReplay: true) { [weak self] in
+            guard let self = self else { return }
+            self.previewActive = false
+            if !self.isShowcase {
+                self.resumeCurrentState(immediate: false)
+            }
+        }
+    }
+
+    func cycleNextDailyScene() {
+        triggerAutonomousThought(isManual: true)
+        scheduleAutonomousThought(isInitial: false)
+    }
+
+    // MARK: - Hover, Mood Pill, Task Badge & Flash Chip
+
+    private func setHover(_ hovering: Bool) {
+        isHovering = hovering
+        updateMoodPill()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            if hovering {
+                hoverDock.isHidden = false
+                hoverDock.animator().alphaValue = 1.0
+            } else {
+                hoverDock.animator().alphaValue = 0.0
+            }
+        } completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self, !self.isHovering else { return }
+                self.hoverDock.isHidden = true
+            }
+        }
+    }
+
+    private func updateShadowAndPillVisibility() {
+        let airborne = isDragging || currentBehavior == .dragged || currentBehavior == .falling || currentBehavior == .peekLeft || currentBehavior == .peekRight
+        shadowLayer.opacity = airborne ? 0.0 : 1.0
+        updateMoodPill()
+    }
+
+    private func updateMoodPill() {
+        let moodRaw = systemMetrics.mood.lowercased()
+        if topPillMode == "hidden" || manualMood == "off" || moodRaw == "off" {
+            moodPillBtn.isHidden = true
+            return
+        }
+        let hasManual = !manualMood.isEmpty && Self.moodCatalog[manualMood] != nil
+        if !hasManual && !systemMonitorEnabled {
+            moodPillBtn.isHidden = true
+            return
+        }
+        let effectiveMood = hasManual ? manualMood : (moodRaw.isEmpty ? "normal" : moodRaw)
+        let isAbnormalOrManual = hasManual || (effectiveMood != "normal" && effectiveMood != "off")
+        let allowed = (topPillMode == "hover") ? (isHovering || isAbnormalOrManual) : isAbnormalOrManual
+        let show = allowed && !isDragging && currentBehavior != .peekLeft && currentBehavior != .peekRight
+        guard show else {
+            moodPillBtn.isHidden = true
+            return
+        }
+
+        var label = "💻 \(systemMetrics.cpuPercent)% · 内存 \(systemMetrics.memoryPercent)%"
+        var bg = NSColor(calibratedRed: 0.10, green: 0.08, blue: 0.20, alpha: 0.84)
+        var border = NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.36)
+
+        if let info = Self.moodCatalog[effectiveMood] {
+            label = info.label
+            bg = info.bg
+            border = info.border
+        } else if effectiveMood == "overheat" {
+            label = "🔥 CPU \(systemMetrics.cpuPercent)% · 发烫"
+            bg = NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86)
+            border = NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)
+        } else if effectiveMood == "mem_stress" {
+            label = "🧠 内存 \(systemMetrics.memoryPercent)% 偏高"
+            bg = NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86)
+            border = NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)
+        } else if effectiveMood == "low_battery" {
+            label = "🪫 电量 \(systemMetrics.batteryPercent)%"
+            bg = NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86)
+            border = NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)
+        } else if effectiveMood == "charging" {
+            label = "⚡ 充电中 \(systemMetrics.batteryPercent)%"
+            bg = NSColor(calibratedRed: 0.04, green: 0.35, blue: 0.28, alpha: 0.84)
+            border = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.55)
+        } else if effectiveMood == "offline" {
+            label = "📡 网络已断开"
+            bg = NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86)
+            border = NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)
+        } else if effectiveMood == "wellness" {
+            label = "☕ 已专注 \(max(30, systemMetrics.activeMinutes))m"
+        }
+
+        setStyledTitle(moodPillBtn, label, fontSize: 10.5)
+        moodPillBtn.layer?.backgroundColor = bg.cgColor
+        moodPillBtn.layer?.borderColor = border.cgColor
+        moodPillBtn.isHidden = false
+        layoutOverlays()
+    }
+
+    private func updateTaskBadge() {
+        taskDoneFadeTimer?.invalidate()
+        taskDoneFadeTimer = nil
+
+        if activeTasks.isEmpty && completedTasks.isEmpty {
+            if currentState == .thinking {
+                setStyledTitle(taskBadgeBtn, "…", fontSize: 10.5)
+                taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.22, green: 0.16, blue: 0.44, alpha: 0.86).cgColor
+                taskBadgeBtn.isHidden = false
+                layoutOverlays()
+            } else {
+                taskBadgeBtn.isHidden = true
+            }
+            return
+        }
+
+        if !activeTasks.isEmpty {
+            let txt = completedTasks.isEmpty
+                ? "⚡\(activeTasks.count)"
+                : "⚡\(activeTasks.count) · ✓\(completedTasks.count)"
+            setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
+            taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.30, green: 0.16, blue: 0.52, alpha: 0.88).cgColor
+            taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.55).cgColor
+        } else {
+            let txt = completedTasks.count > 1 ? "✓ \(completedTasks.count)项完成" : "✓ 全部完成"
+            setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
+            taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.38, blue: 0.28, alpha: 0.88).cgColor
+            taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.58).cgColor
+            taskDoneFadeTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.activeTasks.isEmpty else { return }
+                    self.taskBadgeBtn.isHidden = true
+                    self.onAckTasksRequested?()
+                }
+            }
+        }
+        taskBadgeBtn.isHidden = false
+        layoutOverlays()
+    }
+
+    private func flashChip(_ text: String) {
+        flashChipLabel.stringValue = "  \(text)  "
+        flashChipLabel.isHidden = false
+        flashChipLabel.alphaValue = 0.95
+        layoutOverlays()
+        flashHideTimer?.invalidate()
+        flashHideTimer = Timer.scheduledTimer(withTimeInterval: 2.4, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.25
+                    self.flashChipLabel.animator().alphaValue = 0.0
+                }, completionHandler: { [weak self] in
+                    Task { @MainActor [weak self] in self?.flashChipLabel.isHidden = true }
+                })
+            }
+        }
+    }
+
+    // MARK: - CoreAnimation Cinema Bokeh & Hairline Ripple FX (Zero CPU Polling!)
+
+    private func updateChatHalo() {
+        chatHaloLayer.removeAllAnimations()
+        if fxLevel == "off" || chatModePhase == .off {
+            chatHaloLayer.opacity = 0
+            return
+        }
+        let col: NSColor
+        switch chatModePhase {
+        case .listening: col = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.65)
+        case .thinking:  col = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.62)
+        case .speaking:  col = NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.71, alpha: 0.65)
+        case .paused:    col = NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.50)
+        case .off:       col = .clear
+        }
+        chatHaloLayer.strokeColor = col.cgColor
+        chatHaloLayer.opacity = 0.9
+
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 0.45
+        pulse.toValue = 0.95
+        pulse.duration = 1.1
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        chatHaloLayer.add(pulse, forKey: "breath")
+    }
+
+    private func characterFxColors() -> [NSColor] {
+        switch packId {
+        case "dafeiyu":
+            return [NSColor(calibratedRed: 0.73, green: 0.90, blue: 0.99, alpha: 0.85), NSColor(calibratedRed: 0.88, green: 0.95, blue: 1.0, alpha: 0.80)]
+        case "qwen-chan":
+            return [NSColor(calibratedRed: 0.58, green: 0.77, blue: 0.99, alpha: 0.82), NSColor(calibratedRed: 0.99, green: 0.90, blue: 0.54, alpha: 0.78)]
+        case "gemini-violet", "gemini-chan":
+            return [NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.85), NSColor(calibratedRed: 0.98, green: 0.66, blue: 0.83, alpha: 0.75)]
+        case "grok-chan":
+            return [NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.80), NSColor(calibratedRed: 0.96, green: 0.25, blue: 0.37, alpha: 0.72)]
+        default:
+            return [NSColor(calibratedRed: 0.99, green: 0.90, blue: 0.54, alpha: 0.85), NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.75)]
+        }
+    }
+
+    func triggerBurstEffect(_ kind: String, at point: NSPoint? = nil) {
+        guard fxLevel != "off" else { return }
+        let origin = point ?? NSPoint(x: bounds.midX, y: bounds.height * 0.62)
+        let palette = characterFxColors()
+
+        // Hairline expanding ripple ring
+        let ring = CAShapeLayer()
+        let ringColor: NSColor = (kind == "poke" || kind == "jealous")
+            ? NSColor(calibratedRed: 0.98, green: 0.44, blue: 0.52, alpha: 0.75)
+            : palette[0]
+        ring.fillColor = NSColor.clear.cgColor
+        ring.strokeColor = ringColor.cgColor
+        ring.lineWidth = 1.3
+        ring.frame = CGRect(x: origin.x - 1, y: origin.y - 1, width: 2, height: 2)
+        ring.path = CGPath(ellipseIn: CGRect(x: -16, y: -16, width: 32, height: 32), transform: nil)
+        fxHostLayer.addSublayer(ring)
+
+        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
+        scaleAnim.fromValue = 0.25
+        scaleAnim.toValue = 1.65
+        let fadeAnim = CABasicAnimation(keyPath: "opacity")
+        fadeAnim.fromValue = 0.75
+        fadeAnim.toValue = 0.0
+        let grp = CAAnimationGroup()
+        grp.animations = [scaleAnim, fadeAnim]
+        grp.duration = 0.58
+        grp.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        grp.fillMode = .forwards
+        grp.isRemovedOnCompletion = false
+        ring.add(grp, forKey: "ripple")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) { ring.removeFromSuperlayer() }
+
+        // Soft outer-halo bokeh orbs (4-5 subtle drifting orbs)
+        let count = (kind == "poke" || kind == "jealous") ? 3 : 5
+        for i in 0..<count {
+            let side: CGFloat = (i % 2 == 0) ? -1 : 1
+            let sx = origin.x + side * CGFloat.random(in: 14...32)
+            let sy = origin.y + CGFloat.random(in: -10...14)
+            let rad = CGFloat.random(in: 3.5...6.0)
+            spawnBokehOrb(at: CGPoint(x: sx, y: sy), radius: rad, dx: side * CGFloat.random(in: 6...16), dy: CGFloat.random(in: 20...38), duration: Double.random(in: 0.65...0.95), color: palette[i % palette.count])
+        }
+    }
+
+    private func spawnBokehOrb(at pos: CGPoint, radius: CGFloat, dx: CGFloat, dy: CGFloat, duration: Double, color: NSColor) {
+        let dot = CALayer()
+        dot.frame = CGRect(x: pos.x - radius, y: pos.y - radius, width: radius * 2, height: radius * 2)
+        dot.cornerRadius = radius
+        dot.backgroundColor = color.cgColor
+        dot.shadowColor = color.cgColor
+        dot.shadowRadius = radius * 1.4
+        dot.shadowOpacity = 0.85
+        dot.shadowOffset = .zero
+        fxHostLayer.addSublayer(dot)
+
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = dot.position
+        move.toValue = CGPoint(x: dot.position.x + dx, y: dot.position.y + dy)
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [0.0, 0.75, 0.0]
+        fade.keyTimes = [0.0, 0.22, 1.0]
+        let grp = CAAnimationGroup()
+        grp.animations = [move, fade]
+        grp.duration = duration
+        grp.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        grp.fillMode = .forwards
+        grp.isRemovedOnCompletion = false
+        dot.add(grp, forKey: "bokeh")
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.05) { dot.removeFromSuperlayer() }
+    }
+
+    private func syncAmbientFxTimer() {
+        ambientFxTimer?.invalidate()
+        ambientFxTimer = nil
+        guard fxLevel == "ambient", !isRenderPausedByVisibility else { return }
+        ambientFxTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.fxLevel == "ambient", !self.isDragging, self.currentBehavior == .none else { return }
+                let w = self.bounds.width
+                let h = self.bounds.height
+                guard w > 40, h > 40 else { return }
+                let onRight = Bool.random()
+                let x = onRight ? w * CGFloat.random(in: 0.78...0.90) : w * CGFloat.random(in: 0.10...0.22)
+                let y = h * CGFloat.random(in: 0.28...0.68)
+                let palette = self.characterFxColors()
+                self.spawnBokehOrb(at: CGPoint(x: x, y: y), radius: CGFloat.random(in: 2.6...4.2), dx: CGFloat.random(in: -4...4), dy: CGFloat.random(in: 18...32), duration: Double.random(in: 2.2...3.0), color: palette.randomElement() ?? palette[0])
+            }
+        }
+    }
+
+    // MARK: - Autonomous Idle Thoughts
+
+    private func scheduleAutonomousThought(isInitial: Bool) {
+        autonomousThoughtTimer?.invalidate()
+        autonomousThoughtTimer = nil
+        guard autonomousLifeEnabled, !isRenderPausedByVisibility else { return }
+        let range: ClosedRange<Double>
+        switch chatterLevel {
+        case "quiet": range = isInitial ? 24.0...38.0 : 55.0...80.0
+        case "lively": range = isInitial ? 6.0...11.0 : 14.0...24.0
+        default: range = isInitial ? 12.0...18.0 : 26.0...42.0
+        }
+        autonomousThoughtTimer = Timer.scheduledTimer(withTimeInterval: Double.random(in: range), repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if self.autonomousLifeEnabled && self.currentState == .idle && self.currentBehavior == .none && !self.isDragging && !self.speechActive && !self.isShowcase && self.chatModePhase == .off && self.systemMetrics.mood != "meeting" {
+                    self.triggerAutonomousThought(isManual: false)
+                }
+                self.scheduleAutonomousThought(isInitial: false)
+            }
+        }
+    }
+
+    private func triggerAutonomousThought(isManual: Bool) {
+        let pool = packIdleThoughts.filter { !$0.text.isEmpty }
+        guard !pool.isEmpty else { return }
+        let candidates = pool.filter { $0.text != lastThoughtText }
+        let chosen = (candidates.isEmpty ? pool : candidates).randomElement() ?? pool[0]
+        lastThoughtText = chosen.text
+        onAutonomousThought?(chosen.icon, chosen.text, isManual ? 5200 : 5400)
+        if isManual { triggerBurstEffect("sparkle") }
+    }
+
+    // MARK: - Shuffle-Bag & 6-Phase Work Director
+
+    private func effectiveIdleMotion() -> (mode: String, pin: String, clips: [String]) {
+        if !idleMotionPackId.isEmpty && idleMotionPackId != packId {
+            return ("default", "", [])
+        }
+        let mode = idleMotionConfig.normalizedMode
+        if mode == "pinned", let pin = idleMotionConfig.pin, videosMap[pin] != nil {
+            return ("pinned", pin, [])
+        }
+        if mode == "carousel", let clips = idleMotionConfig.clips {
+            let valid = clips.filter { videosMap[$0] != nil }
+            if !valid.isEmpty { return ("carousel", "", valid) }
+        }
+        return ("default", "", [])
+    }
+
+    private func fisherYatesShuffle(_ items: [String], avoidFirst: String) -> [String] {
+        var arr = items
+        if arr.count > 1 {
+            for i in stride(from: arr.count - 1, through: 1, by: -1) {
+                let j = Int.random(in: 0...i)
+                arr.swapAt(i, j)
+            }
+            if !avoidFirst.isEmpty && arr[0] == avoidFirst {
+                let swapIdx = Int.random(in: 1..<arr.count)
+                arr.swapAt(0, swapIdx)
+            }
+        }
+        return arr
+    }
+
+    private func drawFromShuffleBag(bagKey: String, rawPool: [String], preferredFirst: String = "") -> String {
+        var unique: [String] = []
+        var seen = Set<String>()
+        for c in rawPool where videosMap[c] != nil && !seen.contains(c) {
+            seen.insert(c)
+            unique.append(c)
+        }
+        guard !unique.isEmpty else { return "" }
+        if unique.count == 1 { return unique[0] }
+
+        let fullKey = "\(packId):\(bagKey)"
+        let sig = unique.sorted().joined(separator: "|")
+        var bag = shuffleBags[fullKey]
+        if bag == nil || bag?.sig != sig {
+            let prevLast = bag?.lastPlayed ?? ""
+            bag = ShuffleBagState(sig: sig, queue: fisherYatesShuffle(unique, avoidFirst: prevLast), lastPlayed: prevLast)
+        }
+        var current = bag!
+
+        if !preferredFirst.isEmpty && seen.contains(preferredFirst) {
+            if let pos = current.queue.firstIndex(of: preferredFirst) {
+                current.queue.remove(at: pos)
+            } else {
+                current.queue = fisherYatesShuffle(unique.filter { $0 != preferredFirst }, avoidFirst: preferredFirst)
+            }
+            current.lastPlayed = preferredFirst
+            shuffleBags[fullKey] = current
+            return preferredFirst
+        }
+
+        if current.queue.isEmpty {
+            current.queue = fisherYatesShuffle(unique, avoidFirst: current.lastPlayed)
+        }
+        let picked = current.queue.removeFirst()
+        current.lastPlayed = picked
+        shuffleBags[fullKey] = current
+        return picked
+    }
+
+    private func defaultDailyPool() -> [String] {
+        let raw = (manifest?.dailyIdlePool ?? []).filter { $0 != "idle" && videosMap[$0] != nil }
+        if !raw.isEmpty { return raw }
+        return (manifest?.motionCatalog ?? []).map { $0.id }.filter { $0 != "idle" && videosMap[$0] != nil }
+    }
+
+    private func phaseClips(_ phase: String) -> [String] {
+        let anims = manifest?.animations ?? [:]
+        func pick(_ arr: [String]?) -> [String] {
+            var out: [String] = []
+            var seen = Set<String>()
+            for c in arr ?? [] where videosMap[c] != nil && !seen.contains(c) {
+                seen.insert(c)
+                out.append(c)
+            }
+            return out
+        }
+        var list = pick(anims[phase])
+        if !list.isEmpty { return list }
+        if phase == "busy" { list = pick(anims["working"]) }
+        else if phase == "subtask_done" { list = pick(anims["approval"]); if list.isEmpty { list = pick(anims["happy"]) } }
+        else if phase == "all_done" { list = pick(anims["happy"]) }
+        if !list.isEmpty { return list }
+        let fb = resolveBestClip([], fallbackState: phase == "busy" ? "working" : phase, preferNonIdle: true)
+        return fb.isEmpty ? [] : [fb]
+    }
+
+    private func resolveWorkPhase(_ state: PetState) -> String {
+        switch state {
+        case .working: return activeTasks.count >= 2 ? "busy" : "working"
+        case .thinking: return "thinking"
+        case .approval: return "approval"
+        case .error: return "error"
+        default: return ""
+        }
+    }
+
+    private func resolveBestClip(_ candidates: [String], fallbackState: String, preferNonIdle: Bool) -> String {
+        for c in candidates where videosMap[c] != nil {
+            if !preferNonIdle || c != "idle" { return c }
+        }
+        if let anims = manifest?.animations?[fallbackState] {
+            for c in anims where videosMap[c] != nil {
+                if !preferNonIdle || c != "idle" { return c }
+            }
+        }
+        if videosMap[fallbackState] != nil { return fallbackState }
+        if videosMap["idle"] != nil { return "idle" }
+        return videosMap.keys.sorted().first ?? ""
+    }
+
+    private func clearTimers() {
+        carouselTimer?.invalidate(); carouselTimer = nil
+        workRetryTimer?.invalidate(); workRetryTimer = nil
+        oneShotFallbackTimer?.invalidate(); oneShotFallbackTimer = nil
+        activeEarlyEnd = nil
+    }
+
+    private func resumeCurrentState(immediate: Bool) {
+        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive else { return }
+        if currentBehavior == .patrol {
+            let walkClip = resolveBestClip([], fallbackState: "walk", preferNonIdle: true)
+            if !walkClip.isEmpty { playClip(walkClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil) }
+            return
+        }
+        flipX = false
+        if currentState == .idle {
+            defaultIdleNeedsBreath = true
+            playIdleFromConfig(immediate: immediate)
+            return
+        }
+        let wp = resolveWorkPhase(currentState)
+        if !wp.isEmpty {
+            playWorkPhaseLoop(wp, immediate: immediate)
+            return
+        }
+        clearTimers()
+        workPhase = ""
+        let clip = resolveBestClip([], fallbackState: currentState.rawValue, preferNonIdle: false)
+        if !clip.isEmpty {
+            playClip(clip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
+        }
+    }
+
+    private func playIdleFromConfig(immediate: Bool, preferredFirst: String = "") {
+        clearTimers()
+        workPhase = ""
+        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, currentState == .idle, currentBehavior == .none else { return }
+
+        let pref = effectiveIdleMotion()
+        let expectedPack = packId
+
+        if pref.mode == "pinned" {
+            playClip(pref.pin, loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
+            return
+        }
+
+        if pref.mode == "carousel" {
+            if pref.clips.count == 1 {
+                playClip(pref.clips[0], loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
+                return
+            }
+            let clip = drawFromShuffleBag(bagKey: "carousel", rawPool: pref.clips, preferredFirst: preferredFirst)
+            guard !clip.isEmpty else { return }
+            playClip(clip, loop: false, immediate: immediate, forceReplay: true) { [weak self] in
+                guard let self = self, self.packId == expectedPack else { return }
+                guard self.effectiveIdleMotion().mode == "carousel" else { return }
+                if self.isSwitchingPack || self.isShowcase || self.taskEventActive || self.currentState != .idle || self.currentBehavior != .none || self.isDragging || self.speechActive || self.previewActive {
+                    self.carouselTimer?.invalidate()
+                    self.carouselTimer = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: false) { [weak self] _ in
+                        Task { @MainActor [weak self] in self?.playIdleFromConfig(immediate: false) }
+                    }
+                    return
+                }
+                self.playIdleFromConfig(immediate: false)
+            }
+            return
+        }
+
+        // Smart default idle: calm 9.2s idle breath <-> 1 unique clip from Fisher-Yates daily shuffle-bag
+        let daily = defaultDailyPool()
+        let idleClip = resolveBestClip([], fallbackState: "idle", preferNonIdle: false)
+        if daily.isEmpty {
+            if !idleClip.isEmpty { playClip(idleClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil) }
+            return
+        }
+
+        let advance: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self = self, self.packId == expectedPack else { return }
+            guard self.effectiveIdleMotion().mode == "default" else { return }
+            if self.isSwitchingPack || self.isShowcase || self.taskEventActive || self.currentState != .idle || self.currentBehavior != .none || self.isDragging || self.speechActive || self.previewActive {
+                self.carouselTimer?.invalidate()
+                self.carouselTimer = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: false) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.playIdleFromConfig(immediate: false) }
+                }
+                return
+            }
+            self.playIdleFromConfig(immediate: false)
+        }
+
+        if defaultIdleNeedsBreath && !idleClip.isEmpty && preferredFirst.isEmpty {
+            defaultIdleNeedsBreath = false
+            playClip(idleClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
+            carouselTimer?.invalidate()
+            carouselTimer = Timer.scheduledTimer(withTimeInterval: 9.2, repeats: false) { _ in
+                Task { @MainActor in advance() }
+            }
+        } else {
+            defaultIdleNeedsBreath = true
+            let nextDaily = drawFromShuffleBag(bagKey: "default_daily", rawPool: daily, preferredFirst: preferredFirst)
+            guard !nextDaily.isEmpty else { return }
+            playClip(nextDaily, loop: false, immediate: immediate, forceReplay: true, onFinished: advance)
+        }
+    }
+
+    private func playWorkPhaseLoop(_ phase: String, immediate: Bool) {
+        clearTimers()
+        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, currentBehavior != .patrol else { return }
+        let list = phaseClips(phase)
+        guard !list.isEmpty else { return }
+        if workPhase != phase {
+            workPhase = phase
+            workPhaseIdx = 0
+        }
+        if list.count == 1 {
+            playClip(list[0], loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
+            return
+        }
+        let expectedPack = packId
+        let idx = workPhaseIdx % list.count
+        let clip = list[idx]
+        playClip(clip, loop: false, immediate: immediate, forceReplay: true) { [weak self] in
+            guard let self = self, self.packId == expectedPack else { return }
+            guard !self.isSwitchingPack, !self.isShowcase, !self.taskEventActive, self.currentBehavior != .patrol else { return }
+            let activePhase = self.resolveWorkPhase(self.currentState)
+            if activePhase.isEmpty {
+                self.resumeCurrentState(immediate: false)
+                return
+            }
+            if self.isDragging || self.previewActive {
+                self.workRetryTimer?.invalidate()
+                self.workRetryTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: false) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.playWorkPhaseLoop(activePhase, immediate: false) }
+                }
+                return
+            }
+            if activePhase != phase {
+                self.workPhase = activePhase
+                self.workPhaseIdx = 0
+                self.playWorkPhaseLoop(activePhase, immediate: false)
+                return
+            }
+            self.workPhaseIdx = (idx + 1) % list.count
+            self.playWorkPhaseLoop(phase, immediate: false)
+        }
+    }
+
+    private func playTaskEvent(_ eventKind: String) {
+        guard manifest != nil, !isSwitchingPack, !isShowcase, !isDragging, currentBehavior != .patrol else { return }
+        let list = phaseClips(eventKind)
+        guard !list.isEmpty else { return }
+        let key = "\(packId):\(eventKind)"
+        let idx = (taskEventCycleIdx[key] ?? 0) % list.count
+        taskEventCycleIdx[key] = (idx + 1) % list.count
+        let clip = list[idx]
+
+        clearTimers()
+        previewActive = false
+        taskEventActive = true
+        let expectedPack = packId
+        triggerBurstEffect(eventKind == "all_done" ? "happy" : "sparkle")
+
+        playClip(clip, loop: false, immediate: false, forceReplay: true) { [weak self] in
+            guard let self = self else { return }
+            self.taskEventActive = false
+            guard self.packId == expectedPack else { return }
+            self.resumeCurrentState(immediate: false)
+        }
+    }
+
+    // MARK: - Dual-Slot Hardware Video Playback
+
+    private func effectivePlaybackRate(for clipName: String) -> Float {
+        let base = clipSpeedsMap[clipName] ?? 1.15
+        let mult: Double = (motionSpeedPreset == "calm") ? 0.85 : ((motionSpeedPreset == "fast") ? 1.18 : 1.0)
+        return Float(max(0.75, min(1.95, base * mult)))
+    }
+
+    private func resolveVideoURL(for clipName: String) -> URL? {
+        guard Self.isValidPackId(packId), let rel = videosMap[clipName], !rel.isEmpty else { return nil }
+        if rel.hasPrefix("http://") || rel.hasPrefix("https://") {
+            guard let url = URL(string: rel),
+                  let base = URL(string: daemonBaseURL),
+                  url.scheme == base.scheme,
+                  url.host == base.host,
+                  url.port == base.port else {
+                return nil
+            }
+            return url
+        }
+        guard Self.isSafeRelativePackPath(rel) else { return nil }
+        // Prefer direct local file URL (zero HTTP / zero socket overhead!)
+        if let fileURL = validatedPackFileURL(packId: packId, relativePath: rel) {
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                return fileURL
+            }
+        }
+        return URL(string: "\(daemonBaseURL)/packs/\(packId)/\(rel)")
+    }
+
+    private func playClip(_ clipName: String, loop: Bool, immediate: Bool, forceReplay: Bool, onFinished: (@MainActor @Sendable () -> Void)?) {
+        guard let url = resolveVideoURL(for: clipName) else {
+            onFinished?()
+            return
+        }
+        if !forceReplay && clipName == currentClip && !fading && !fadeWaitingForFrame {
+            return
+        }
+
+        pendingToken += 1
+        let token = pendingToken
+        oneShotFallbackTimer?.invalidate()
+        oneShotFallbackTimer = nil
+        activeEarlyEnd = nil
+
+        if !immediate {
+            let fadingSlotIdx = 1 - activeSlot
+            let fadingSlot = (fadingSlotIdx == 0) ? slotA : slotB
+            if fading && fadeT >= 0.5 && fadingSlot.hasFrame {
+                let prevSlot = (activeSlot == 0) ? slotA : slotB
+                activeSlot = fadingSlotIdx
+                prevSlot.releaseMedia()
+            }
+            fading = false
+            fadeT = 0
+            fadeWaitingForFrame = false
+            pendingTargetSlot = -1
+            fadeWaitElapsed = 0
+        }
+
+        let targetIdx = immediate ? activeSlot : (1 - activeSlot)
+        let slot = (targetIdx == 0) ? slotA : slotB
+        slot.releaseMedia()
+
+        let asset: AVURLAsset
+        if let cached = assetCache[url] {
+            asset = cached
+        } else {
+            let created = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
+            assetCache[url] = created
+            asset = created
+        }
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 0.5
+        let attrs: [String: any Sendable] = [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
+        item.add(output)
+
+        let rate = effectivePlaybackRate(for: clipName)
+        slot.item = item
+        slot.videoOutput = output
+        slot.clipName = clipName
+        slot.loop = loop
+        slot.playbackRate = rate
+        slot.token = token
+        slot.duration = 4.83
+
+        let endedFlag = EndOnceGuard()
+        let handleEnded: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self = self, !endedFlag.fired else { return }
+            endedFlag.fired = true
+            self.oneShotFallbackTimer?.invalidate()
+            self.oneShotFallbackTimer = nil
+            guard token == self.pendingToken else { return }
+            onFinished?()
+        }
+
+        slot.endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak slot] _ in
+            Task { @MainActor [weak slot] in
+                guard let slot = slot, slot.token == token else { return }
+                if slot.loop {
+                    let weakSlot = slot
+                    weakSlot.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak weakSlot] _ in
+                        Task { @MainActor [weak weakSlot] in
+                            guard let s = weakSlot, s.token == token else { return }
+                            s.player.rate = s.playbackRate
+                        }
+                    }
+                } else {
+                    handleEnded()
+                }
+            }
+        }
+
+        slot.statusObs = item.observe(\.status, options: [.new, .initial]) { [weak self, weak slot] observedItem, _ in
+            Task { @MainActor [weak self, weak slot] in
+                guard let self = self, let slot = slot, slot.token == token else { return }
+                if observedItem.status == .readyToPlay {
+                    slot.statusObs?.invalidate()
+                    slot.statusObs = nil
+                    let dur = observedItem.duration.seconds
+                    if dur.isFinite && dur > 0.3 {
+                        slot.duration = dur
+                    }
+                    self.beginSlotPlayback(slot: slot, targetIdx: targetIdx, immediate: immediate, loop: loop, token: token, handleEnded: handleEnded)
+                } else if observedItem.status == .failed {
+                    slot.statusObs?.invalidate()
+                    slot.statusObs = nil
+                    handleEnded()
+                }
+            }
+        }
+
+        slot.player.replaceCurrentItem(with: item)
+    }
+
+    private func beginSlotPlayback(
+        slot: MetalVideoSlot,
+        targetIdx: Int,
+        immediate: Bool,
+        loop: Bool,
+        token: Int,
+        handleEnded: @escaping @MainActor @Sendable () -> Void
+    ) {
+        guard token == pendingToken else { return }
+        if !isRenderPausedByVisibility {
+            slot.player.rate = slot.playbackRate
+        }
+        currentClip = slot.clipName
+
+        // Tune MTKView frame rate gently: 20fps for calm idle, 24fps for lively clips & crossfades
+        mtkView.preferredFramesPerSecond = (slot.clipName == "idle" || slot.clipName == "sleeping") ? 20 : 24
+
+        if immediate {
+            activeSlot = targetIdx
+            fading = false
+            fadeT = 0
+            fadeWaitingForFrame = false
+            pendingTargetSlot = -1
+            let other = (targetIdx == 0) ? slotB : slotA
+            other.releaseMedia()
+        } else {
+            fading = false
+            fadeT = 0
+            fadeWaitingForFrame = true
+            pendingTargetSlot = targetIdx
+            fadeWaitElapsed = 0
+            mtkView.preferredFramesPerSecond = 24
+        }
+
+        if !loop {
+            activeEarlyEnd = EarlyEndHook(token: token, slot: targetIdx, leadSec: 0.34, fired: false, callback: handleEnded)
+            let effDur = slot.duration / Double(max(0.5, slot.playbackRate))
+            let fallbackSec = min(10.0, max(0.8, effDur + 0.35))
+            oneShotFallbackTimer?.invalidate()
+            oneShotFallbackTimer = Timer.scheduledTimer(withTimeInterval: fallbackSec, repeats: false) { _ in
+                Task { @MainActor in handleEnded() }
+            }
+        }
+    }
+
+    // MARK: - MTKViewDelegate (Zero-Copy Hardware Metal Frame Loop)
+
+    private func alignVector(for slot: MetalVideoSlot) -> SIMD4<Float> {
+        let has: Float = (slot.hasFrame && slot.mtlTexY != nil && slot.mtlTexCbCr != nil) ? 1.0 : 0.0
+        guard has > 0.5, let entry = clipAlignMap[slot.clipName], entry.count >= 6 else {
+            return SIMD4<Float>(1.0, 0.5, refFootY, has)
+        }
+        let cur = slot.player.currentTime().seconds
+        let p: Double = (cur.isFinite && slot.duration > 0.1) ? max(0.0, min(1.0, cur / slot.duration)) : 0.0
+        let sc = Float(entry[0] + (entry[3] - entry[0]) * p)
+        let cx = Float(entry[1] + (entry[4] - entry[1]) * p)
+        let fy = Float(entry[2] + (entry[5] - entry[2]) * p)
+        return SIMD4<Float>(sc, cx, fy, 1.0)
+    }
+
+    private func refreshTexture(for slot: MetalVideoSlot) -> Bool {
+        guard let output = slot.videoOutput, let cache = textureCache else { return false }
+        let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
+        guard itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime) else {
+            return false
+        }
+        guard let pb = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else {
+            return false
+        }
+        guard CVPixelBufferGetPlaneCount(pb) >= 2 else { return false }
+        let wY = CVPixelBufferGetWidthOfPlane(pb, 0)
+        let hY = CVPixelBufferGetHeightOfPlane(pb, 0)
+        let wCbCr = CVPixelBufferGetWidthOfPlane(pb, 1)
+        let hCbCr = CVPixelBufferGetHeightOfPlane(pb, 1)
+        guard wY > 0, hY > 0, wCbCr > 0, hCbCr > 0 else { return false }
+
+        let fmt = CVPixelBufferGetPixelFormatType(pb)
+        let isFullRange = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        let isBT709: Bool
+        if let matrixRef = CVBufferCopyAttachment(pb, kCVImageBufferYCbCrMatrixKey, nil) {
+            isBT709 = CFEqual(matrixRef, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        } else {
+            isBT709 = false
+        }
+
+        var cvTexY: CVMetalTexture?
+        let statusY = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            cache,
+            pb,
+            nil,
+            .r8Unorm,
+            wY,
+            hY,
+            0,
+            &cvTexY
+        )
+        var cvTexCbCr: CVMetalTexture?
+        let statusCbCr = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            cache,
+            pb,
+            nil,
+            .rg8Unorm,
+            wCbCr,
+            hCbCr,
+            1,
+            &cvTexCbCr
+        )
+        if statusY == kCVReturnSuccess,
+           statusCbCr == kCVReturnSuccess,
+           let ctY = cvTexY, let mtY = CVMetalTextureGetTexture(ctY),
+           let ctCbCr = cvTexCbCr, let mtCbCr = CVMetalTextureGetTexture(ctCbCr) {
+            slot.cvTexY = ctY
+            slot.mtlTexY = mtY
+            slot.cvTexCbCr = ctCbCr
+            slot.mtlTexCbCr = mtCbCr
+            slot.isFullRange = isFullRange
+            slot.isBT709 = isBT709
+            slot.hasFrame = true
+            slot.lastItemTime = itemTime.seconds
+            return true
+        }
+        return false
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        lastDrawnMix = -1
+    }
+
+    func draw(in view: MTKView) {
+        let now = CACurrentMediaTime()
+        let dt = min(0.08, max(0.001, now - lastDrawTime))
+        lastDrawTime = now
+
+        let needA = (activeSlot == 0) || fading || fadeWaitingForFrame
+        let needB = (activeSlot == 1) || fading || fadeWaitingForFrame
+
+        let updatedA = needA ? refreshTexture(for: slotA) : false
+        let updatedB = needB ? refreshTexture(for: slotB) : false
+        let hasA = needA && slotA.hasFrame && slotA.mtlTexY != nil && slotA.mtlTexCbCr != nil
+        let hasB = needB && slotB.hasFrame && slotB.mtlTexY != nil && slotB.mtlTexCbCr != nil
+        guard hasA || hasB else { return }
+
+        if fadeWaitingForFrame {
+            let targetReady = (pendingTargetSlot == 0) ? hasA : hasB
+            if targetReady {
+                fadeWaitingForFrame = false
+                pendingTargetSlot = -1
+                fadeWaitElapsed = 0
+                fading = true
+                fadeT = 0
+            } else {
+                fadeWaitElapsed += dt
+                if fadeWaitElapsed > 2.5 {
+                    fadeWaitingForFrame = false
+                    pendingTargetSlot = -1
+                    fadeWaitElapsed = 0
+                }
+            }
+        }
+
+        if fading {
+            let targetReady = (activeSlot == 0) ? hasB : hasA
+            if targetReady {
+                fadeT += Float(dt) / max(0.05, fadeDuration)
+                if fadeT >= 1.0 {
+                    let oldSlot = (activeSlot == 0) ? slotA : slotB
+                    activeSlot = 1 - activeSlot
+                    fading = false
+                    fadeT = 0
+                    oldSlot.releaseMedia()
+                    if let cache = textureCache { CVMetalTextureCacheFlush(cache, 0) }
+                    let curSlot = (activeSlot == 0) ? slotA : slotB
+                    mtkView.preferredFramesPerSecond = (curSlot.clipName == "idle" || curSlot.clipName == "sleeping") ? 20 : 24
+                }
+            }
+        }
+
+        // Lookahead early-trigger overlap (~0.34s wall-clock before ended)
+        if !fading && !fadeWaitingForFrame, var ae = activeEarlyEnd, !ae.fired {
+            if ae.token == pendingToken && ae.slot == activeSlot {
+                let activeS = (activeSlot == 0) ? slotA : slotB
+                let curSec = activeS.player.currentTime().seconds
+                if curSec.isFinite && activeS.duration > 1.0 {
+                    let remWall = (activeS.duration - curSec) / Double(max(0.5, activeS.playbackRate))
+                    if remWall <= ae.leadSec && remWall > -0.15 {
+                        ae.fired = true
+                        activeEarlyEnd = ae
+                        ae.callback()
+                    }
+                }
+            }
+        }
+
+        let rawT = min(1.0, max(0.0, fadeT))
+        let easedT = rawT * rawT * (3.0 - 2.0 * rawT)
+        let mixVal: Float = (activeSlot == 0) ? (fading ? easedT : 0.0) : (fading ? (1.0 - easedT) : 1.0)
+
+        // Skip GPU submit completely when no new decoded video frame arrived and mix/flip unchanged
+        if !updatedA && !updatedB && mixVal == lastDrawnMix && flipX == lastDrawnFlip {
+            return
+        }
+        lastDrawnMix = mixVal
+        lastDrawnFlip = flipX
+
+        frameCounter &+= 1
+        if frameCounter % 120 == 0, let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
+
+        guard let pipeline = pipelineState,
+              let queue = commandQueue,
+              let fallbackTexY = dummyTexY,
+              let fallbackTexCbCr = dummyTexCbCr,
+              let rpd = view.currentRenderPassDescriptor,
+              let drawable = view.currentDrawable,
+              let cmdBuf = queue.makeCommandBuffer(),
+              let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
+            return
+        }
+
+        var uniforms = MetalVideoUniforms(
+            alignA: alignVector(for: slotA),
+            alignB: alignVector(for: slotB),
+            params: SIMD4<Float>(mixVal, flipX ? 1.0 : 0.0, refFootY, 0.0),
+            colorMeta: SIMD4<Float>(
+                slotA.isFullRange ? 1.0 : 0.0,
+                slotA.isBT709 ? 1.0 : 0.0,
+                slotB.isFullRange ? 1.0 : 0.0,
+                slotB.isBT709 ? 1.0 : 0.0
+            )
+        )
+
+        enc.setRenderPipelineState(pipeline)
+        enc.setFragmentBytes(&uniforms, length: MemoryLayout<MetalVideoUniforms>.stride, index: 0)
+        enc.setFragmentTexture(slotA.mtlTexY ?? fallbackTexY, index: 0)
+        enc.setFragmentTexture(slotA.mtlTexCbCr ?? fallbackTexCbCr, index: 1)
+        enc.setFragmentTexture(slotB.mtlTexY ?? fallbackTexY, index: 2)
+        enc.setFragmentTexture(slotB.mtlTexCbCr ?? fallbackTexCbCr, index: 3)
+        enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        enc.endEncoding()
+
+        cmdBuf.present(drawable)
+        cmdBuf.commit()
+    }
+}

@@ -86,21 +86,70 @@ func TestDispatchRequiresLSAndNeverFallsBackToCLI(t *testing.T) {
 	d.lsCtx = LSContext{}
 	d.mu.Unlock()
 
-	cliCalled := false
-	d.SetCLIRunner(func(ctx context.Context, prompt string) (string, error) {
-		cliCalled = true
-		return "conv-cli-7", nil
-	})
-
 	route, convID, err := d.Dispatch(context.Background(), "跑一下单测", "app_sidebar")
 	if err == nil {
 		t.Fatalf("expected ErrLSNotConnected when LS unavailable, got route=%q convID=%q", route, convID)
 	}
-	if cliCalled {
-		t.Fatal("Dispatch must never fall back to CLI")
-	}
 	if route != "dispatch_app" || convID != "" {
 		t.Fatalf("unexpected result: route=%q convID=%q err=%v", route, convID, err)
+	}
+}
+
+func TestUpdateLSContextLoopbackOnlyAndClearsTokenOnAddressChange(t *testing.T) {
+	d := NewDispatcher("agy", nil)
+	d.mu.Lock()
+	d.lsCtx = LSContext{}
+	d.mu.Unlock()
+
+	// Seed valid loopback LS context with secret CSRF token.
+	if !d.UpdateLSContext("127.0.0.1:42100", "real-secret-token", "proj-1") {
+		t.Fatal("expected initial loopback LS update to succeed")
+	}
+	if !d.LSConnected() {
+		t.Fatal("expected LSConnected() == true after valid loopback update")
+	}
+
+	// Non-loopback / SSRF addresses must be rejected without modifying stored address or token.
+	badAddrs := []string{
+		"https://evil.example.com",
+		"http://169.254.169.254",
+		"http://10.0.0.1:8080",
+		"http://localhost.evil.com:42100",
+		"http://127.0.0.1.evil.com:42100",
+		"http://127.0.0.1@evil.example.com:42100",
+		"http://127.0.0.1:42100/extra/path",
+		"http://127.0.0.1:42100?q=1",
+		"ftp://127.0.0.1:42100",
+	}
+	for _, addr := range badAddrs {
+		if d.UpdateLSContext(addr, "", "") {
+			t.Fatalf("expected non-loopback address %q to be rejected", addr)
+		}
+		if d.UpdateLSContext(addr, "attacker-tok", "proj-evil") {
+			t.Fatalf("expected non-loopback address %q with token to be rejected", addr)
+		}
+	}
+	if !d.LSConnected() || d.lsCtx.LSAddress != "127.0.0.1:42100" || d.lsCtx.csrfToken != "real-secret-token" {
+		t.Fatalf("rejected updates mutated LSContext: addr=%q hasTok=%v", d.lsCtx.LSAddress, d.lsCtx.csrfToken != "")
+	}
+
+	// Switching to a different loopback address without a new csrfToken MUST clear old csrfToken.
+	if !d.UpdateLSContext("http://localhost:42101", "", "") {
+		t.Fatal("expected loopback address change to succeed")
+	}
+	if d.LSConnected() {
+		t.Fatal("expected LSConnected() == false after address change without new csrfToken")
+	}
+	if d.lsCtx.csrfToken != "" {
+		t.Fatal("old csrfToken must be cleared when LS address changes without a new token")
+	}
+
+	// IPv6 loopback with fresh token is accepted.
+	if !d.UpdateLSContext("http://[::1]:42102", "fresh-v6-token", "proj-2") {
+		t.Fatal("expected IPv6 loopback update to succeed")
+	}
+	if !d.LSConnected() {
+		t.Fatal("expected LSConnected() == true for IPv6 loopback with fresh token")
 	}
 }
 
@@ -311,13 +360,6 @@ func TestParseQuotaJSONNestedGroupsAndResetCountdown(t *testing.T) {
 	}
 }
 
-func TestExtractConversationIDNestedStreamJSON(t *testing.T) {
-	line := []byte(`{"event":"init","init":{"conversation_id":"conv-nested-42"}}`)
-	if got := extractConversationID(line); got != "conv-nested-42" {
-		t.Fatalf("expected conv-nested-42, got %q", got)
-	}
-}
-
 func TestCompanionBrainShowcaseTagAndIntentDetection(t *testing.T) {
 	cb := NewCompanionBrainWithBackend(&mockCompanionBackend{
 		convID: "companion-showcase-1",
@@ -414,18 +456,10 @@ func TestStaleLSMarksUnhealthyAndRecoversOnUpdate(t *testing.T) {
 
 	d := NewDispatcher("agy", client)
 	d.UpdateLSContext("127.0.0.1:42100", "stale-tok", "proj-1")
-	cliCalled := false
-	d.SetCLIRunner(func(ctx context.Context, prompt string) (string, error) {
-		cliCalled = true
-		return "cli-fallback-1", nil
-	})
 
 	route, convID, err := d.Dispatch(context.Background(), "检查一下日志", "app_sidebar")
 	if err == nil {
 		t.Fatalf("expected error on 401 stale token (no CLI fallback), got route=%q convID=%q", route, convID)
-	}
-	if cliCalled {
-		t.Fatal("Dispatch must never fall back to CLI on stale LS token")
 	}
 	if d.LSConnected() {
 		t.Fatal("expected LSConnected() == false after 401 stale token")

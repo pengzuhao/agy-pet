@@ -74,7 +74,6 @@ class TransparentWKWebView: WKWebView {
         let proxy = WeakScriptMessageHandler(handler: messageHandler)
         controller.add(proxy, name: "agyPet")
         controller.add(proxy, name: "pick3DModel")
-        controller.add(proxy, name: "snoozeSystemCategory")
         config.userContentController = controller
         return config
     }
@@ -162,8 +161,6 @@ final class PetInteractiveWebView: TransparentWKWebView {
     var onDragMoved: ((NSPoint) -> Void)?
     var onDragEnded: (() -> Void)?
     var onCommandScrollZoom: ((CGFloat) -> Void)?
-    /// Optional explicit guard (e.g., while mic hold-to-talk or dock interaction is active).
-    var shouldBlockDrag: (() -> Bool)?
 
     private var mouseDownScreenPoint: NSPoint?
     private var initialWindowOrigin: NSPoint?
@@ -182,7 +179,7 @@ final class PetInteractiveWebView: TransparentWKWebView {
 
     override func mouseDown(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
-        let blocked = isPointInInteractiveChrome(loc) || (shouldBlockDrag?() == true)
+        let blocked = isPointInInteractiveChrome(loc)
         dragBlockedForPress = blocked
         isDragging = false
         if blocked {

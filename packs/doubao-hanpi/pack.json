@@ -4,7 +4,6 @@
   "selfName": "憨批豆包",
   "characterBio": "偏分深棕短发、肉嘟嘟胖脸蛋、围着厚红围巾穿藏青卫衣的傻憨憨豆包。眼神清澈又愚蠢，嘴角常年挂着晶莹口水丝，单核大脑经常转到一半就宕机发呆，却总是笨拙又黏人地蹲在桌角陪你。",
   "engine": "video",
-  "model": "model/avatar.glb",
   "archetype": "moe",
   "recommendedPersonaId": "silly_goof",
   "recommendedVoiceId": "hanpi_doubao",
@@ -35,11 +34,6 @@
   "framing": {
     "scale": 1.0,
     "offsetY": 0.0
-  },
-  "customization": {
-    "proportionPreset": "standard",
-    "accessories": [],
-    "lightingPreset": "warm_anime"
   },
   "animations": {
     "idle": [
@@ -133,64 +127,6 @@
       "prop": "ramen"
     }
   ],
-  "states": {
-    "idle": {
-      "file": "sprites/idle.png",
-      "blink": "sprites/idle_blink.png"
-    },
-    "walk": {
-      "frames": [
-        "sprites/walk_1.png",
-        "sprites/walk_2.png",
-        "sprites/walk_3.png",
-        "sprites/walk_4.png"
-      ],
-      "fps": 7
-    },
-    "working": {
-      "frames": [
-        "sprites/working.png",
-        "sprites/working_2.png"
-      ],
-      "fps": 5
-    },
-    "speaking": {
-      "frames": [
-        "sprites/idle.png",
-        "sprites/speaking_mouth.png"
-      ],
-      "mode": "lipsync"
-    },
-    "dragged": {
-      "frames": [
-        "sprites/dragged_1.png",
-        "sprites/dragged_2.png"
-      ],
-      "fps": 6
-    },
-    "peek": {
-      "file": "sprites/peek.png"
-    },
-    "thinking": {
-      "file": "sprites/thinking.png"
-    },
-    "happy": {
-      "file": "sprites/happy.png"
-    },
-    "approval": {
-      "file": "sprites/approval.png"
-    },
-    "jealous": {
-      "file": "sprites/jealous.png"
-    },
-    "error": {
-      "file": "sprites/error.png"
-    },
-    "sleeping": {
-      "file": "sprites/sleeping.png"
-    }
-  },
-  "modelUrl": "model/avatar.glb",
   "dailyIdlePool": [
     "drool_scuff",
     "geyou_lounge",

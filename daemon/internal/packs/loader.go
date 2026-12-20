@@ -8,10 +8,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
 )
+
+const packListCacheTTL = 2 * time.Second
 
 var (
 	ErrInvalidPath = errors.New("invalid pack asset path")
@@ -21,6 +25,12 @@ var (
 // Loader discovers packs under <repoRoot>/packs and resolves asset paths safely.
 type Loader struct {
 	packsDir string
+
+	cacheMu     sync.RWMutex
+	cachedList  []model.PackManifest
+	cachedAt    time.Time
+	cachedMtime time.Time
+	cacheValid  bool
 }
 
 // NewLoader creates a Loader rooted at <repoRoot>/packs.
@@ -30,13 +40,35 @@ func NewLoader(repoRoot string) *Loader {
 	}
 }
 
-// PacksDir returns the filesystem directory containing all character packs.
-func (l *Loader) PacksDir() string {
-	return l.packsDir
+// InvalidateCache clears the cached pack list so subsequent List/Get calls rescan disk.
+func (l *Loader) InvalidateCache() {
+	l.cacheMu.Lock()
+	l.cachedList = nil
+	l.cachedAt = time.Time{}
+	l.cachedMtime = time.Time{}
+	l.cacheValid = false
+	l.cacheMu.Unlock()
 }
 
 // List scans <packsDir>/*/pack.json and returns all valid manifests sorted by ID.
+// Results are cached in memory keyed on <packsDir> mtime with a short TTL (2s)
+// and explicitly invalidated on Import3D.
 func (l *Loader) List() []model.PackManifest {
+	dirInfo, statErr := os.Stat(l.packsDir)
+	if statErr != nil {
+		return []model.PackManifest{}
+	}
+	dirMtime := dirInfo.ModTime()
+
+	l.cacheMu.RLock()
+	if l.cacheValid && l.cachedMtime.Equal(dirMtime) && time.Since(l.cachedAt) < packListCacheTTL {
+		cp := make([]model.PackManifest, len(l.cachedList))
+		copy(cp, l.cachedList)
+		l.cacheMu.RUnlock()
+		return cp
+	}
+	l.cacheMu.RUnlock()
+
 	entries, err := os.ReadDir(l.packsDir)
 	if err != nil {
 		return []model.PackManifest{}
@@ -88,6 +120,16 @@ func (l *Loader) List() []model.PackManifest {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ID < out[j].ID
 	})
+
+	cp := make([]model.PackManifest, len(out))
+	copy(cp, out)
+	l.cacheMu.Lock()
+	l.cachedList = cp
+	l.cachedAt = time.Now()
+	l.cachedMtime = dirMtime
+	l.cacheValid = true
+	l.cacheMu.Unlock()
+
 	return out
 }
 

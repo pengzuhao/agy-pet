@@ -62,10 +62,68 @@ func HasFBXHeader(header []byte) bool {
 	if bytes.HasPrefix(trimmed, []byte("FBXHeaderExtension")) {
 		return true
 	}
-	if bytes.HasPrefix(trimmed, []byte(";")) && bytes.Contains(bytes.ToUpper(trimmed), []byte("FBX")) {
+	if bytes.HasPrefix(trimmed, []byte("; FBX")) {
 		return true
 	}
 	return false
+}
+
+func hasPathTraversalSegment(raw string) bool {
+	if strings.ContainsRune(raw, 0) {
+		return true
+	}
+	normalized := strings.ReplaceAll(raw, "\\", "/")
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func validateImportSourcePath(rawPath string) (string, error) {
+	rawPath = strings.TrimSpace(rawPath)
+	if rawPath == "" || hasPathTraversalSegment(rawPath) {
+		return "", ErrInvalidPath
+	}
+	cleanPath := filepath.Clean(rawPath)
+	if !filepath.IsAbs(cleanPath) {
+		return "", ErrInvalidPath
+	}
+	ext := strings.ToLower(filepath.Ext(cleanPath))
+	if !isSupported3DExt(ext) {
+		return "", ErrUnsupportedFormat
+	}
+	// Reject symlinks directly so attackers cannot point a .vrm/.glb/.fbx symlink at arbitrary local files.
+	linfo, err := os.Lstat(cleanPath)
+	if err != nil {
+		return "", fmt.Errorf("open model file: %w", err)
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: symlinks are not allowed", ErrInvalidPath)
+	}
+	if !linfo.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: invalid model file path %q", ErrInvalidPath, cleanPath)
+	}
+	realPath, err := filepath.EvalSymlinks(cleanPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve model file: %w", err)
+	}
+	realExt := strings.ToLower(filepath.Ext(realPath))
+	if !isSupported3DExt(realExt) {
+		return "", ErrUnsupportedFormat
+	}
+	rinfo, err := os.Stat(realPath)
+	if err != nil {
+		return "", fmt.Errorf("open model file: %w", err)
+	}
+	if !rinfo.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: invalid model file path %q", ErrInvalidPath, cleanPath)
+	}
+	if rinfo.Size() > MaxImport3DBytes {
+		return "", ErrFileTooLarge
+	}
+	return realPath, nil
 }
 
 func isSupported3DExt(ext string) bool {
@@ -129,31 +187,36 @@ func (l *Loader) Import3D(params Import3DParams) (model.PackManifest, error) {
 	origName := strings.TrimSpace(params.FileName)
 
 	if strings.TrimSpace(params.FilePath) != "" {
-		cleanPath := filepath.Clean(strings.TrimSpace(params.FilePath))
+		realPath, err := validateImportSourcePath(params.FilePath)
+		if err != nil {
+			return model.PackManifest{}, err
+		}
 		if origName == "" {
-			origName = filepath.Base(cleanPath)
+			origName = filepath.Base(realPath)
 		}
-		ext := strings.ToLower(filepath.Ext(cleanPath))
-		if !isSupported3DExt(ext) {
-			return model.PackManifest{}, ErrUnsupportedFormat
-		}
-		info, err := os.Stat(cleanPath)
+		f, err := os.Open(realPath)
 		if err != nil {
 			return model.PackManifest{}, fmt.Errorf("open model file: %w", err)
 		}
-		if info.IsDir() || !info.Mode().IsRegular() {
-			return model.PackManifest{}, fmt.Errorf("invalid model file path %q", cleanPath)
+		finfo, err := f.Stat()
+		if err != nil || !finfo.Mode().IsRegular() {
+			f.Close()
+			return model.PackManifest{}, ErrInvalidPath
 		}
-		if info.Size() > MaxImport3DBytes {
+		if finfo.Size() > MaxImport3DBytes {
+			f.Close()
 			return model.PackManifest{}, ErrFileTooLarge
-		}
-		f, err := os.Open(cleanPath)
-		if err != nil {
-			return model.PackManifest{}, fmt.Errorf("open model file: %w", err)
 		}
 		src = f
 		closer = f
 	} else if params.Reader != nil {
+		if strings.ContainsRune(origName, 0) {
+			return model.PackManifest{}, ErrInvalidPath
+		}
+		origName = filepath.Base(strings.ReplaceAll(origName, "\\", "/"))
+		if origName == "." || origName == ".." || origName == "/" {
+			origName = ""
+		}
 		src = params.Reader
 	} else {
 		return model.PackManifest{}, ErrMissingModelInput
@@ -211,7 +274,14 @@ func (l *Loader) Import3D(params Import3DParams) (model.PackManifest, error) {
 		return model.PackManifest{}, err
 	}
 
-	packDir := filepath.Join(l.packsDir, packID)
+	baseAbs, err := filepath.Abs(l.packsDir)
+	if err != nil {
+		return model.PackManifest{}, fmt.Errorf("resolve packs dir: %w", err)
+	}
+	packDir := filepath.Clean(filepath.Join(baseAbs, packID))
+	if rel, err := filepath.Rel(baseAbs, packDir); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return model.PackManifest{}, ErrInvalidPath
+	}
 	modelDir := filepath.Join(packDir, "model")
 	if err := os.MkdirAll(modelDir, 0o755); err != nil {
 		return model.PackManifest{}, fmt.Errorf("create pack directory: %w", err)
@@ -260,11 +330,13 @@ func (l *Loader) Import3D(params Import3DParams) (model.PackManifest, error) {
 	}
 
 	committed = true
+	l.InvalidateCache()
 
 	// Hot-refresh via Loader.Get (which runs Loader.List + ValidatePackAssets).
 	loaded, ok := l.Get(packID)
 	if !ok {
 		_ = os.RemoveAll(packDir)
+		l.InvalidateCache()
 		return model.PackManifest{}, fmt.Errorf("imported pack %q failed post-import validation", packID)
 	}
 	return loaded, nil

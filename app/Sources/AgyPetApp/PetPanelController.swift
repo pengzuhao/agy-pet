@@ -21,11 +21,20 @@ enum ShimejiBehavior: String {
 @MainActor
 final class PetPanelController: NSObject, WKNavigationDelegate {
     let panel: OverlayPanel
-    let webView: PetInteractiveWebView
+    let metalView: NativeMetalPetView
+    private(set) var webView: PetInteractiveWebView?
+    private var isUsingMetal: Bool = true
+    var needsAudioAmplitudeMetering: Bool { !isUsingMetal }
+    private var isMetalLoaded: Bool = false
+
+    private var isRendererReady: Bool {
+        isUsingMetal ? isMetalLoaded : isWebLoaded
+    }
 
     private let baseCanvasSize: CGFloat = 220.0 // Clean pure-transparent desktop pet canvas
     private(set) var scale: Double = 1.0
     private(set) var packId: String = "dafeiyu"
+    private(set) var activeEngine: String = "video"
     private(set) var archetype: String = "moe" // ojou | moe | genki
     private(set) var currentState: PetState = .idle
     private(set) var bubbleOffsetY: CGFloat = -10.0
@@ -52,7 +61,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var isBusyKeepingVisible = false
     private(set) var isShowcaseActive = false
     private(set) var isChatModeActive = false
-    private var hidePeekTimer: Timer?
+    private nonisolated(unsafe) var hidePeekTimer: Timer?
     private var isManuallyHidden = false
     private var isAutoHidden = false
 
@@ -61,19 +70,17 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var facing: Int = 1 // 1 = right, -1 = left
     private var isDragging = false
     private var lastDragTimestamp: TimeInterval = 0
-    private var lastDragOrigin: NSPoint = .zero
     private var smoothedDragVx: CGFloat = 0
     private var smoothedDragVy: CGFloat = 0
 
     // 60Hz active physics timer (runs ONLY during patrol/scamper/falling; 0% CPU when idle!)
-    private var physicsTimer: Timer?
+    private nonisolated(unsafe) var physicsTimer: Timer?
     private var lastPhysicsTick: TimeInterval = 0
-    private var patrolScheduleTimer: Timer?
-    private var landSettleTimer: Timer?
-    private var autoPeekReturnTimer: Timer?
+    private nonisolated(unsafe) var patrolScheduleTimer: Timer?
+    private nonisolated(unsafe) var landSettleTimer: Timer?
+    private nonisolated(unsafe) var autoPeekReturnTimer: Timer?
 
     // Patrol & Dodge kinematics (smooth trapezoidal ease-in/ease-out)
-    private var patrolStartX: CGFloat = 0
     private var patrolTargetX: CGFloat = 0
     private var patrolMaxSpeed: CGFloat = 74.0
     private var patrolElapsed: TimeInterval = 0
@@ -97,6 +104,11 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastPointerNY: CGFloat = 0
     private var lastIdleMotionPackId: String = ""
     private var lastIdleMotionConfig: PackIdleMotionConfig = .default
+    private var lastActiveTasks: [ActiveSessionInfo] = []
+    private var lastCompletedTasks: [CompletedTaskInfo] = []
+    private var lastChatModePhase: ChatModePhase = .off
+    private var lastSpeechActive: Bool = false
+    private var lastQuotaActive: Bool = false
 
     private let posXKey = "agypet.pet.originX"
     private let posYKey = "agypet.pet.originY"
@@ -112,10 +124,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     var onQuotaHoverChanged: ((Bool) -> Void)?
     var onPetHoverChanged: ((Bool) -> Void)?
     var onOpenSettingsRequested: (() -> Void)?
-    var onToggleShowcaseRequested: (() -> Void)?
     var onStopSpeechRequested: (() -> Void)?
-    var onToggleSceneBackgroundRequested: (() -> Void)?
-    var onNextPackRequested: (() -> Void)?
     var onSystemMonitorRequested: (() -> Void)?
     var onOpenMoreMenuRequested: (() -> Void)?
     var onAckTasksRequested: (() -> Void)?
@@ -126,29 +135,23 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     override init() {
         let initialRect = NSRect(x: 0, y: 0, width: baseCanvasSize, height: baseCanvasSize)
         self.panel = OverlayPanel(contentRect: initialRect)
-        var messageHandlerRef: ((String, Any) -> Void)?
-        self.webView = PetInteractiveWebView(frame: NSRect(origin: .zero, size: initialRect.size)) { name, body in
-            messageHandlerRef?(name, body)
-        }
+        self.metalView = NativeMetalPetView(frame: NSRect(origin: .zero, size: initialRect.size))
         super.init()
 
-        messageHandlerRef = { [weak self] name, body in
-            Task { @MainActor [weak self] in
-                self?.handleJSMessage(name: name, body: body)
-            }
-        }
+        metalView.autoresizingMask = [.width, .height]
+        panel.contentView = metalView
 
-        webView.autoresizingMask = [.width, .height]
-        webView.navigationDelegate = self
-        panel.contentView = webView
-
-        wireWebViewCallbacks()
+        wireMetalViewCallbacks()
         restoreSavedPosition()
-        loadHTML()
-        startGlobalMouseTracking()
+        syncMouseTrackingForEngine()
     }
 
     deinit {
+        hidePeekTimer?.invalidate()
+        physicsTimer?.invalidate()
+        patrolScheduleTimer?.invalidate()
+        landSettleTimer?.invalidate()
+        autoPeekReturnTimer?.invalidate()
         if let gm = globalMouseMonitor {
             NSEvent.removeMonitor(gm)
         }
@@ -159,6 +162,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     func stopMouseTracking() {
         stopAllPhysicsAndTimers()
+        metalView.shutdown()
         if let gm = globalMouseMonitor {
             NSEvent.removeMonitor(gm)
             globalMouseMonitor = nil
@@ -182,26 +186,34 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         autoPeekReturnTimer = nil
     }
 
-    private func startGlobalMouseTracking() {
-        if let gm = globalMouseMonitor { NSEvent.removeMonitor(gm); globalMouseMonitor = nil }
-        if let lm = localMouseMonitor { NSEvent.removeMonitor(lm); localMouseMonitor = nil }
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.pushGlobalMouseGaze()
+    private func syncMouseTrackingForEngine() {
+        if activeEngine == "video" {
+            if let gm = globalMouseMonitor { NSEvent.removeMonitor(gm); globalMouseMonitor = nil }
+            if let lm = localMouseMonitor { NSEvent.removeMonitor(lm); localMouseMonitor = nil }
+            return
+        }
+        if globalMouseMonitor == nil {
+            globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged]) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.pushGlobalMouseGaze()
+                }
             }
         }
-        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
-            Task { @MainActor [weak self] in
-                self?.pushGlobalMouseGaze()
+        if localMouseMonitor == nil {
+            localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
+                Task { @MainActor [weak self] in
+                    self?.pushGlobalMouseGaze()
+                }
+                return event
             }
-            return event
         }
     }
 
     private func pushGlobalMouseGaze() {
-        guard isVisible, isWebLoaded else { return }
+        // Video engine uses pre-rendered 24fps MP4s and does not use eye gaze — skip 30Hz JS IPC completely!
+        guard isVisible, !isUsingMetal, isWebLoaded, activeEngine != "video" else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastPointerPushAt >= 0.033 else { return } // ~30Hz throttle
+        guard now - lastPointerPushAt >= 0.05 else { return } // ~20Hz throttle for VRM/Live2D/sprite
 
         let mouseLoc = NSEvent.mouseLocation
         let frame = panel.frame
@@ -220,133 +232,251 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         evalJS("window.agyPet && window.agyPet.setPointer(\(String(format: "%.3f", nx)), \(String(format: "%.3f", ny)))")
     }
 
-    private func wireWebViewCallbacks() {
-        webView.onContextMenuRequested = { [weak self] event in
+    private func wireMetalViewCallbacks() {
+        metalView.onContextMenuRequested = { [weak self] event in
             return self?.onContextMenuRequested?(event)
         }
+        metalView.onDragBegan = { [weak self] in self?.handleDragBegan() }
+        metalView.onDragMoved = { [weak self] origin in self?.handleDragMoved(origin) }
+        metalView.onDragEnded = { [weak self] in self?.handleDragEnded() }
+        metalView.onCommandScrollZoom = { [weak self] delta in self?.handleCommandScrollZoom(delta) }
+        metalView.onHoverChanged = { [weak self] hovering in self?.handleHoverChanged(hovering) }
 
-        webView.onDragBegan = { [weak self] in
-            guard let self = self else { return }
-            self.stopActivePhysics()
-            self.patrolScheduleTimer?.invalidate()
-            self.landSettleTimer?.invalidate()
-            self.autoPeekReturnTimer?.invalidate()
-            self.hidePeekTimer?.invalidate()
-            self.isPeekingHidden = false
-            self.dockedEdge = .none
-            self.isDragging = true
-            self.lastDragTimestamp = ProcessInfo.processInfo.systemUptime
-            self.lastDragOrigin = self.panel.frame.origin
-            self.smoothedDragVx = 0
-            self.smoothedDragVy = 0
-            self.evalJS("window.agyPet && window.agyPet.setDragging(true)")
-            self.evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
-            self.evalJS("window.agyPet && window.agyPet.setPeeking(false)")
-            self.setBehavior(.dragged, facing: self.facing)
+        metalView.onInteract = { [weak self] action, count in
+            self?.recordInteractionClick()
+            self?.onInteract?(action, count)
         }
-
-        webView.onDragMoved = { [weak self] proposedOrigin in
+        metalView.onVoicePress = { [weak self] mode in self?.onVoicePress?(mode) }
+        metalView.onVoiceRelease = { [weak self] mode in self?.onVoiceRelease?(mode) }
+        metalView.onToggleChatModeRequested = { [weak self] in self?.onToggleChatModeRequested?() }
+        metalView.onQuickQuotaRequested = { [weak self] in self?.onQuickQuotaRequested?() }
+        metalView.onQuotaHoverChanged = { [weak self] hovering in
             guard let self = self else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            let dt = max(0.004, min(0.1, now - self.lastDragTimestamp))
-            let prevOrigin = self.panel.frame.origin
-            let clamped = self.clampOriginForDrag(proposedOrigin)
-            let dx = clamped.x - prevOrigin.x
-            let dy = clamped.y - prevOrigin.y
-
-            let instVx = dx / CGFloat(dt)
-            let instVy = dy / CGFloat(dt)
-            self.smoothedDragVx = self.smoothedDragVx * 0.65 + instVx * 0.35
-            self.smoothedDragVy = self.smoothedDragVy * 0.65 + instVy * 0.35
-            self.lastDragTimestamp = now
-            self.lastDragOrigin = clamped
-
-            if abs(self.smoothedDragVx) > 220 {
-                self.facing = self.smoothedDragVx >= 0 ? 1 : -1
+            if self.isHoveringQuotaButton != hovering {
+                self.isHoveringQuotaButton = hovering
+                self.onQuotaHoverChanged?(hovering)
             }
-
-            self.panel.setFrameOrigin(clamped)
-            self.evalJS("window.agyPet && window.agyPet.setDragVelocity(\(String(format: "%.1f", self.smoothedDragVx)))")
-            self.evalJS("window.agyPet && window.agyPet.onDragDelta(\(String(format: "%.2f", dx)), \(String(format: "%.2f", -dy)))")
+        }
+        metalView.onOpenSettingsRequested = { [weak self] in self?.onOpenSettingsRequested?() }
+        metalView.onStopSpeechRequested = { [weak self] in self?.onStopSpeechRequested?() }
+        metalView.onSystemMonitorRequested = { [weak self] in self?.onSystemMonitorRequested?() }
+        metalView.onOpenMoreMenuRequested = { [weak self] in self?.onOpenMoreMenuRequested?() }
+        metalView.onAckTasksRequested = { [weak self] in self?.onAckTasksRequested?() }
+        metalView.onAutonomousThought = { [weak self] icon, text, dur in
+            self?.onAutonomousThought?(icon, text, dur)
+        }
+        metalView.onPackTransitionEvent = { [weak self] phase, eventPackId, switchId in
+            self?.onPackTransitionEvent?(phase, eventPackId, switchId)
+        }
+        metalView.onPackLoaded = { [weak self] _, engine, archetype, offsetY in
+            guard let self = self else { return }
+            self.isMetalLoaded = true
+            self.activeEngine = engine
+            self.archetype = archetype
+            self.bubbleOffsetY = offsetY
+            self.syncMouseTrackingForEngine()
             self.onFrameChanged?(self.panel.frame)
+            self.scheduleNextPatrol(delayRange: 4.5...9.0)
+        }
+        metalView.onRequiresWebFallback = { [weak self] packId, baseURL in
+            self?.switchToWebFallback(packId: packId, baseURL: baseURL)
+        }
+    }
+
+    private func switchToWebFallback(packId: String, baseURL: String) {
+        self.packId = packId
+        self.lastDaemonBaseURL = baseURL
+        isUsingMetal = false
+        metalView.setRenderPaused(true)
+
+        if webView == nil {
+            let size = panel.contentView?.bounds.size ?? panel.frame.size
+            let wv = PetInteractiveWebView(frame: NSRect(origin: .zero, size: size)) { [weak self] name, body in
+                Task { @MainActor [weak self] in
+                    self?.handleJSMessage(name: name, body: body)
+                }
+            }
+            wv.autoresizingMask = [.width, .height]
+            wv.navigationDelegate = self
+            wireWebViewCallbacks(wv)
+            self.webView = wv
+            self.isWebLoaded = false
+            self.pendingJS.removeAll()
+            panel.contentView = wv
+            loadHTML()
+        } else if let wv = webView {
+            wv.frame = NSRect(origin: .zero, size: panel.frame.size)
+            panel.contentView = wv
+            if isWebLoaded {
+                if let payload = JSONBridge.dictToJSONString(["packId": packId, "baseUrl": baseURL]) {
+                    evalJS("window.agyPet && window.agyPet.loadPack(\(payload))")
+                }
+            }
+        }
+    }
+
+    private func switchToMetalIfNeeded() {
+        guard !isUsingMetal else { return }
+        if let wv = webView {
+            wv.stopLoading()
+            wv.navigationDelegate = nil
+            wv.loadHTMLString("", baseURL: nil)
+            webView = nil
+        }
+        isWebLoaded = false
+        pendingJS.removeAll()
+        isUsingMetal = true
+        metalView.frame = NSRect(origin: .zero, size: panel.frame.size)
+        panel.contentView = metalView
+        metalView.setRenderPaused(!isVisible)
+
+        // Sync cached state into NativeMetalPetView
+        metalView.setSceneOptions(sceneBackground: sceneBackgroundEnabled, autonomousLife: autonomousLifeEnabled)
+        metalView.setChatterLevel(chatterLevel)
+        metalView.setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts)
+        metalView.setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
+        metalView.setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
+        metalView.setFxLevel(lastFxLevel)
+        metalView.setMotionSpeed(lastMotionSpeed)
+        metalView.setTasksState(active: lastActiveTasks, completed: lastCompletedTasks)
+        metalView.setChatMode(lastChatModePhase)
+        metalView.setSpeechActive(lastSpeechActive)
+        metalView.setQuotaButtonActive(lastQuotaActive)
+        metalView.setState(currentState)
+    }
+
+    private func handleDragBegan() {
+        stopActivePhysics()
+        patrolScheduleTimer?.invalidate()
+        landSettleTimer?.invalidate()
+        autoPeekReturnTimer?.invalidate()
+        hidePeekTimer?.invalidate()
+        isPeekingHidden = false
+        dockedEdge = .none
+        isDragging = true
+        lastDragTimestamp = ProcessInfo.processInfo.systemUptime
+        smoothedDragVx = 0
+        smoothedDragVy = 0
+        if !isUsingMetal {
+            evalJS("window.agyPet && window.agyPet.setDragging(true)")
+            evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
+            evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+        }
+        setBehavior(.dragged, facing: facing)
+    }
+
+    private func handleDragMoved(_ proposedOrigin: NSPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = max(0.004, min(0.1, now - lastDragTimestamp))
+        let prevOrigin = panel.frame.origin
+        let clamped = clampOriginForDrag(proposedOrigin)
+        let dx = clamped.x - prevOrigin.x
+        let dy = clamped.y - prevOrigin.y
+
+        let instVx = dx / CGFloat(dt)
+        let instVy = dy / CGFloat(dt)
+        smoothedDragVx = smoothedDragVx * 0.65 + instVx * 0.35
+        smoothedDragVy = smoothedDragVy * 0.65 + instVy * 0.35
+        lastDragTimestamp = now
+
+        if abs(smoothedDragVx) > 220 {
+            facing = smoothedDragVx >= 0 ? 1 : -1
         }
 
-        webView.onDragEnded = { [weak self] in
-            guard let self = self else { return }
-            self.isDragging = false
-            self.evalJS("window.agyPet && window.agyPet.setDragging(false)")
-            self.evalJS("window.agyPet && window.agyPet.setDragVelocity(0)")
+        panel.setFrameOrigin(clamped)
+        if !isUsingMetal {
+            evalJS("window.agyPet && window.agyPet.setDragVelocity(\(String(format: "%.1f", smoothedDragVx)))")
+            evalJS("window.agyPet && window.agyPet.onDragDelta(\(String(format: "%.2f", dx)), \(String(format: "%.2f", -dy)))")
+        }
+        onFrameChanged?(panel.frame)
+    }
 
-            if self.tryDockEdgePeekOnRelease() {
-                self.savePosition()
-                self.onFrameChanged?(self.panel.frame)
+    private func handleDragEnded() {
+        isDragging = false
+        if !isUsingMetal {
+            evalJS("window.agyPet && window.agyPet.setDragging(false)")
+            evalJS("window.agyPet && window.agyPet.setDragVelocity(0)")
+        }
+
+        if tryDockEdgePeekOnRelease() {
+            savePosition()
+            onFrameChanged?(panel.frame)
+            return
+        }
+
+        // Gravity drop if released above the bottom edge!
+        let frame = panel.frame
+        if let screen = screenContaining(frame: frame) ?? NSScreen.main {
+            let vf = screen.visibleFrame
+            if patrolEnabled && frame.minY > vf.minY + 10.0 {
+                let throwVx = max(-900, min(900, smoothedDragVx * 0.45))
+                let throwVy = max(-400, min(420, smoothedDragVy * 0.25))
+                startGravityDrop(vx: throwVx, vy: throwVy)
                 return
             }
-
-            // Gravity drop if released above the bottom edge!
-            let frame = self.panel.frame
-            if let screen = self.screenContaining(frame: frame) ?? NSScreen.main {
-                let vf = screen.visibleFrame
-                if self.patrolEnabled && frame.minY > vf.minY + 10.0 {
-                    let throwVx = max(-900, min(900, self.smoothedDragVx * 0.45))
-                    let throwVy = max(-400, min(420, self.smoothedDragVy * 0.25))
-                    self.startGravityDrop(vx: throwVx, vy: throwVy)
-                    return
-                }
-                if abs(frame.minY - vf.minY) <= 10.0 && frame.minY != vf.minY {
-                    self.panel.setFrameOrigin(NSPoint(x: frame.origin.x, y: vf.minY))
-                }
+            if abs(frame.minY - vf.minY) <= 10.0 && frame.minY != vf.minY {
+                panel.setFrameOrigin(NSPoint(x: frame.origin.x, y: vf.minY))
             }
-
-            self.setBehavior(.none, facing: self.facing)
-            self.savePosition()
-            self.onFrameChanged?(self.panel.frame)
-            self.scheduleNextPatrol()
         }
 
-        webView.onCommandScrollZoom = { [weak self] delta in
-            guard let self = self else { return }
-            let next = ScalePreset.clamp(self.scale + Double(delta))
-            guard abs(next - self.scale) >= 0.01 else { return }
-            self.setScale(next, notifyGesture: true)
-        }
+        setBehavior(.none, facing: facing)
+        savePosition()
+        onFrameChanged?(panel.frame)
+        scheduleNextPatrol()
+    }
 
-        webView.onHoverChanged = { [weak self] hovering in
-            guard let self = self else { return }
-            self.isHovering = hovering
-            self.onPetHoverChanged?(hovering)
-            self.evalJS("window.agyPet && window.agyPet.setHover(\(hovering ? "true" : "false"))")
-            if hovering {
-                self.hidePeekTimer?.invalidate()
-                self.autoPeekReturnTimer?.invalidate()
-                if self.behavior == .patrol {
-                    self.pausePatrol()
-                }
-                if self.isPeekingHidden {
-                    self.revealFromEdge()
-                }
+    private func handleCommandScrollZoom(_ delta: CGFloat) {
+        let next = ScalePreset.clamp(scale + Double(delta))
+        guard abs(next - scale) >= 0.01 else { return }
+        setScale(next, notifyGesture: true)
+    }
+
+    private func handleHoverChanged(_ hovering: Bool) {
+        isHovering = hovering
+        onPetHoverChanged?(hovering)
+        if !isUsingMetal {
+            evalJS("window.agyPet && window.agyPet.setHover(\(hovering ? "true" : "false"))")
+        }
+        if hovering {
+            hidePeekTimer?.invalidate()
+            autoPeekReturnTimer?.invalidate()
+            if behavior == .patrol {
+                pausePatrol()
+            }
+            if isPeekingHidden {
+                revealFromEdge()
+            }
+        } else {
+            if isHoveringQuotaButton {
+                isHoveringQuotaButton = false
+                onQuotaHoverChanged?(false)
+            }
+            if dockedEdge != .none {
+                scheduleEdgePeekIfDocked()
             } else {
-                if self.isHoveringQuotaButton {
-                    self.isHoveringQuotaButton = false
-                    self.onQuotaHoverChanged?(false)
-                }
-                if self.dockedEdge != .none {
-                    self.scheduleEdgePeekIfDocked()
-                } else {
-                    self.scheduleNextPatrol()
-                }
+                scheduleNextPatrol()
             }
         }
+    }
 
-        webView.onPointerMoved = { [weak self] nx, ny in
-            guard let self = self else { return }
+    private func wireWebViewCallbacks(_ wv: PetInteractiveWebView) {
+        wv.onContextMenuRequested = { [weak self] event in
+            return self?.onContextMenuRequested?(event)
+        }
+        wv.onDragBegan = { [weak self] in self?.handleDragBegan() }
+        wv.onDragMoved = { [weak self] origin in self?.handleDragMoved(origin) }
+        wv.onDragEnded = { [weak self] in self?.handleDragEnded() }
+        wv.onCommandScrollZoom = { [weak self] delta in self?.handleCommandScrollZoom(delta) }
+        wv.onHoverChanged = { [weak self] hovering in self?.handleHoverChanged(hovering) }
+        wv.onPointerMoved = { [weak self] nx, ny in
+            guard let self = self, !self.isUsingMetal else { return }
             self.evalJS("window.agyPet && window.agyPet.setPointer(\(String(format: "%.3f", nx)), \(String(format: "%.3f", ny)))")
         }
     }
 
     private func loadHTML() {
-        if let url = WebResources.url(forPage: "pet.html") {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        if let url = WebResources.url(forPage: "pet.html"), let wv = webView {
+            wv.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
     }
 
@@ -355,7 +485,11 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private func setBehavior(_ next: ShimejiBehavior, facing newFacing: Int) {
         self.behavior = next
         self.facing = newFacing >= 0 ? 1 : -1
-        evalJS("window.agyPet && window.agyPet.setBehavior('\(next.rawValue)', \(self.facing))")
+        if isUsingMetal {
+            metalView.setBehavior(next, facing: self.facing)
+        } else {
+            evalJS("window.agyPet && window.agyPet.setBehavior('\(next.rawValue)', \(self.facing))")
+        }
     }
 
     private func stopActivePhysics() {
@@ -383,7 +517,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private func canStartPatrol() -> Bool {
         return patrolEnabled
             && isVisible
-            && isWebLoaded
+            && isRendererReady
             && currentState == .idle
             && !isHovering
             && !isDragging
@@ -423,6 +557,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     private func pushPatrolSpeedRatio(_ ratio: CGFloat, force: Bool = false) {
+        guard !isUsingMetal else { return }
         let clamped = max(0.0, min(1.5, ratio))
         if !force && abs(clamped - lastPushedSpeedRatio) < 0.04 { return }
         lastPushedSpeedRatio = clamped
@@ -467,7 +602,6 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         autoPeekReturnTimer?.invalidate()
 
         let frame = panel.frame
-        patrolStartX = frame.origin.x
         patrolTargetX = targetX
         patrolMaxSpeed = max(30.0, speed)
         patrolElapsed = 0
@@ -478,7 +612,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         pushPatrolSpeedRatio(0.08, force: true)
         lastPhysicsTick = ProcessInfo.processInfo.systemUptime
 
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.stepWalkPhysics()
             }
@@ -721,12 +855,14 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     private func updatePanelVisibility() {
         if isVisible {
+            if isUsingMetal { metalView.setRenderPaused(false) }
             panel.orderFrontRegardless()
             onFrameChanged?(panel.frame)
             scheduleNextPatrol()
         } else {
             pausePatrol()
             patrolScheduleTimer?.invalidate()
+            if isUsingMetal { metalView.setRenderPaused(true) }
             panel.orderOut(nil)
         }
     }
@@ -794,9 +930,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             default: self.archetype = "ojou"
             }
         }
-        if let payload = JSONBridge.dictToJSONString(["packId": packId, "baseUrl": daemonBaseURL]) {
-            evalJS("window.agyPet && window.agyPet.loadPack(\(payload))")
-        }
+        switchToMetalIfNeeded()
+        metalView.loadPack(packId: packId, baseURL: daemonBaseURL)
     }
 
     func switchPackWithTransition(
@@ -825,26 +960,27 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         patrolScheduleTimer?.invalidate()
         patrolScheduleTimer = nil
 
-        guard isWebLoaded else {
+        if !isUsingMetal {
+            switchToMetalIfNeeded()
+        }
+
+        guard isMetalLoaded else {
             setPack(packId: packId, archetype: archetype, daemonBaseURL: daemonBaseURL)
             onPackTransitionEvent?("entered", packId, switchId)
             onPackTransitionEvent?("finished", packId, switchId)
             return
         }
 
-        let dict: [String: Any] = [
-            "packId": packId,
-            "baseUrl": daemonBaseURL,
-            "switchId": switchId,
-            "exitCandidates": exitCandidates,
-            "enterCandidates": enterCandidates,
-            "exitLabel": exitLabel,
-            "enterLabel": enterLabel,
-            "exitHoldMs": exitHoldMs
-        ]
-        if let payload = JSONBridge.dictToJSONString(dict) {
-            evalJS("window.agyPet && window.agyPet.switchPackWithTransition(\(payload))")
-        }
+        metalView.switchPackWithTransition(
+            packId: packId,
+            baseURL: daemonBaseURL,
+            switchId: switchId,
+            exitCandidates: exitCandidates,
+            enterCandidates: enterCandidates,
+            exitLabel: exitLabel,
+            enterLabel: enterLabel,
+            exitHoldMs: exitHoldMs
+        )
     }
 
     func resumePatrolAfterTransition() {
@@ -854,12 +990,16 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setState(_ state: PetState, emotion: String? = nil) {
         let prevState = self.currentState
         self.currentState = state
-        var dict: [String: Any] = ["state": state.rawValue]
-        if let emotion = emotion {
-            dict["emotion"] = emotion
-        }
-        if let payload = JSONBridge.dictToJSONString(dict) {
-            evalJS("window.agyPet && window.agyPet.setState(\(payload))")
+        if isUsingMetal {
+            metalView.setState(state)
+        } else {
+            var dict: [String: Any] = ["state": state.rawValue]
+            if let emotion = emotion {
+                dict["emotion"] = emotion
+            }
+            if let payload = JSONBridge.dictToJSONString(dict) {
+                evalJS("window.agyPet && window.agyPet.setState(\(payload))")
+            }
         }
 
         if state != prevState {
@@ -880,7 +1020,11 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setShowcaseActive(_ active: Bool) {
         guard isShowcaseActive != active else { return }
         isShowcaseActive = active
-        evalJS("window.agyPet && window.agyPet.setShowcase(\(active ? "true" : "false"))")
+        if isUsingMetal {
+            metalView.setShowcase(active)
+        } else {
+            evalJS("window.agyPet && window.agyPet.setShowcase(\(active ? "true" : "false"))")
+        }
         if active {
             pausePatrol()
             patrolScheduleTimer?.invalidate()
@@ -894,7 +1038,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setChatModeState(_ phase: ChatModePhase) {
         let active = (phase != .off)
         isChatModeActive = active
-        if let json = JSONBridge.dictToJSONString([
+        lastChatModePhase = phase
+        if isUsingMetal {
+            metalView.setChatMode(phase)
+        } else if let json = JSONBridge.dictToJSONString([
             "active": active,
             "phase": phase.rawValue
         ]) {
@@ -911,12 +1058,15 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     func setSpeakingAmplitude(_ amplitude: Double) {
+        guard !isUsingMetal else { return }
         let clamped = max(0.0, min(1.0, amplitude))
         evalJS("window.agyPet && window.agyPet.setAmplitude(\(String(format: "%.3f", clamped)))")
     }
 
     func triggerBurstEffect(_ kind: String) {
-        if let payload = JSONBridge.dictToJSONString(["kind": kind]) {
+        if isUsingMetal {
+            metalView.triggerBurstEffect(kind)
+        } else if let payload = JSONBridge.dictToJSONString(["kind": kind]) {
             evalJS("window.agyPet && window.agyPet.triggerEffect(\(payload))")
         }
     }
@@ -924,7 +1074,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setSceneOptions(sceneBackground: Bool, autonomousLife: Bool) {
         self.sceneBackgroundEnabled = sceneBackground
         self.autonomousLifeEnabled = autonomousLife
-        if let payload = JSONBridge.dictToJSONString([
+        if isUsingMetal {
+            metalView.setSceneOptions(sceneBackground: sceneBackground, autonomousLife: autonomousLife)
+        } else if let payload = JSONBridge.dictToJSONString([
             "sceneBackground": sceneBackground,
             "autonomousLife": autonomousLife
         ]) {
@@ -935,7 +1087,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setChatterLevel(_ level: String) {
         let normalized = AppConfig.normalizeChatterLevel(level)
         self.chatterLevel = normalized
-        if let payload = JSONBridge.dictToJSONString(["chatterLevel": normalized]) {
+        if isUsingMetal {
+            metalView.setChatterLevel(normalized)
+        } else if let payload = JSONBridge.dictToJSONString(["chatterLevel": normalized]) {
             evalJS("window.agyPet && window.agyPet.setChatterLevel(\(payload))")
         }
     }
@@ -948,6 +1102,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if let thoughts = idleThoughts {
             self.packIdleThoughts = thoughts
         }
+        if isUsingMetal {
+            metalView.setPackMeta(selfName: self.packSelfName, idleThoughts: self.packIdleThoughts)
+            return
+        }
         var dict: [String: Any] = ["selfName": self.packSelfName]
         if let data = try? JSONBridge.encoder.encode(self.packIdleThoughts),
            let arr = try? JSONSerialization.jsonObject(with: data) {
@@ -959,15 +1117,29 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     func cycleNextDailyScene() {
-        evalJS("window.agyPet && window.agyPet.nextScene()")
+        if isUsingMetal {
+            metalView.cycleNextDailyScene()
+        } else {
+            evalJS("window.agyPet && window.agyPet.nextScene()")
+        }
     }
 
     func setQuotaButtonActive(_ active: Bool) {
-        evalJS("window.agyPet && window.agyPet.setQuotaActive(\(active ? "true" : "false"))")
+        lastQuotaActive = active
+        if isUsingMetal {
+            metalView.setQuotaButtonActive(active)
+        } else {
+            evalJS("window.agyPet && window.agyPet.setQuotaActive(\(active ? "true" : "false"))")
+        }
     }
 
     func setSpeechActive(_ active: Bool) {
-        evalJS("window.agyPet && window.agyPet.setSpeechActive(\(active ? "true" : "false"))")
+        lastSpeechActive = active
+        if isUsingMetal {
+            metalView.setSpeechActive(active)
+        } else {
+            evalJS("window.agyPet && window.agyPet.setSpeechActive(\(active ? "true" : "false"))")
+        }
     }
 
     func setSystemState(_ metrics: SystemMetrics, enabled: Bool, topPillMode: String? = nil, manualMood: String? = nil) {
@@ -978,6 +1150,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
         if let mm = manualMood {
             self.lastManualMood = mm
+        }
+        if isUsingMetal {
+            metalView.setSystemState(metrics, enabled: enabled, topPillMode: self.lastTopPillMode, manualMood: self.lastManualMood)
+            return
         }
         if let data = try? JSONBridge.encoder.encode(metrics),
            let metricsObj = try? JSONSerialization.jsonObject(with: data),
@@ -998,7 +1174,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setFxLevel(_ level: String) {
         let normalized = AppConfig.normalizeFxLevel(level)
         self.lastFxLevel = normalized
-        if let payload = JSONBridge.dictToJSONString(["fxLevel": normalized]) {
+        if isUsingMetal {
+            metalView.setFxLevel(normalized)
+        } else if let payload = JSONBridge.dictToJSONString(["fxLevel": normalized]) {
             evalJS("window.agyPet && window.agyPet.setFxLevel(\(payload))")
         }
     }
@@ -1006,12 +1184,18 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setMotionSpeed(_ speed: String) {
         let normalized = AppConfig.normalizeMotionSpeed(speed)
         self.lastMotionSpeed = normalized
-        if let payload = JSONBridge.dictToJSONString(["motionSpeed": normalized]) {
-            evalJS("window.agyPet && window.agyPet.setMotionSpeed(\(payload))")
+        if isUsingMetal {
+            metalView.setMotionSpeed(normalized)
         }
     }
 
     func setTasksState(active: [ActiveSessionInfo], completed: [CompletedTaskInfo]) {
+        self.lastActiveTasks = active
+        self.lastCompletedTasks = completed
+        if isUsingMetal {
+            metalView.setTasksState(active: active, completed: completed)
+            return
+        }
         guard let aData = try? JSONBridge.encoder.encode(active),
               let cData = try? JSONBridge.encoder.encode(completed),
               let aObj = try? JSONSerialization.jsonObject(with: aData),
@@ -1023,7 +1207,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     func playMotionClip(_ clip: String, label: String? = nil) {
-        if let payload = JSONBridge.dictToJSONString(["clip": clip, "label": label ?? clip]) {
+        if isUsingMetal {
+            metalView.playMotionClip(clip, label: label)
+        } else if let payload = JSONBridge.dictToJSONString(["clip": clip, "label": label ?? clip]) {
             evalJS("window.agyPet && window.agyPet.playMotionClip(\(payload))")
         }
     }
@@ -1031,20 +1217,19 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setIdleMotionConfig(_ config: PackIdleMotionConfig, packId: String, announce: Bool = false) {
         self.lastIdleMotionPackId = packId
         self.lastIdleMotionConfig = config
-        var dict = config.toDict()
-        dict["packId"] = packId
-        dict["announce"] = announce
-        if let payload = JSONBridge.dictToJSONString(dict) {
-            evalJS("window.agyPet && window.agyPet.setIdleMotionConfig(\(payload))")
+        if isUsingMetal {
+            metalView.setIdleMotionConfig(config, packId: packId, announce: announce)
         }
     }
 
     func popMoreContextMenu() {
         guard let event = NSApp.currentEvent, let menu = onContextMenuRequested?(event) else { return }
-        NSMenu.popUpContextMenu(menu, with: event, for: webView)
+        let targetView: NSView = isUsingMetal ? metalView : (webView ?? metalView)
+        NSMenu.popUpContextMenu(menu, with: event, for: targetView)
     }
 
     func setPeripherals(headphones: Bool, externalDisplay: Bool) {
+        guard !isUsingMetal else { return }
         if let payload = JSONBridge.dictToJSONString([
             "headphones": headphones,
             "externalDisplay": externalDisplay
@@ -1276,14 +1461,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             }
         case "openSettings":
             onOpenSettingsRequested?()
-        case "toggleShowcase":
-            onToggleShowcaseRequested?()
         case "stopSpeech":
             onStopSpeechRequested?()
-        case "toggleSceneBg":
-            onToggleSceneBackgroundRequested?()
-        case "nextPack":
-            onNextPackRequested?()
         case "openSystemMonitor":
             onSystemMonitorRequested?()
         case "openMoreMenu":
@@ -1298,6 +1477,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
                 onAutonomousThought?(icon, text, dur)
             }
         case "packLoaded":
+            if let eng = dict["engine"] as? String, !eng.isEmpty {
+                self.activeEngine = eng.lowercased()
+                self.syncMouseTrackingForEngine()
+            }
             if let arch = dict["archetype"] as? String, !arch.isEmpty {
                 self.archetype = arch.lowercased()
             }
@@ -1305,45 +1488,46 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
                 self.bubbleOffsetY = CGFloat(offsetY)
                 self.onFrameChanged?(self.panel.frame)
             }
-        case "packTransitionEvent":
-            let phase = (dict["phase"] as? String) ?? ""
-            let eventPackId = (dict["packId"] as? String) ?? self.packId
-            let switchId = (dict["switchId"] as? String) ?? ""
-            if !phase.isEmpty {
-                onPackTransitionEvent?(phase, eventPackId, switchId)
-            }
         default:
             break
         }
     }
 
     private func evalJS(_ script: String) {
-        guard isWebLoaded else {
+        guard !isUsingMetal else { return }
+        guard isWebLoaded, let wv = webView else {
             pendingJS.append(script)
             return
         }
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        wv.evaluateJavaScript(script, completionHandler: nil)
     }
 
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !isUsingMetal else { return }
         isWebLoaded = true
         let queued = pendingJS
         pendingJS.removeAll()
         for js in queued {
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
-        setScale(scale, force: true)
+        evalJS("window.agyPet && window.agyPet.setScale(\(scale))")
         setSceneOptions(sceneBackground: sceneBackgroundEnabled, autonomousLife: autonomousLifeEnabled)
         setChatterLevel(chatterLevel)
         setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts)
         setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
-        setPack(packId: packId, archetype: archetype, daemonBaseURL: lastDaemonBaseURL)
+        if let payload = JSONBridge.dictToJSONString(["packId": packId, "baseUrl": lastDaemonBaseURL]) {
+            evalJS("window.agyPet && window.agyPet.loadPack(\(payload))")
+        }
         setState(currentState)
         setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
         setFxLevel(lastFxLevel)
         setMotionSpeed(lastMotionSpeed)
+        setTasksState(active: lastActiveTasks, completed: lastCompletedTasks)
+        setChatModeState(lastChatModePhase)
+        setSpeechActive(lastSpeechActive)
+        setQuotaButtonActive(lastQuotaActive)
         scheduleNextPatrol(delayRange: 4.5...9.0)
     }
 }

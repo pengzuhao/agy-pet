@@ -5,13 +5,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
-func TestExtractLastAssistantSummary(t *testing.T) {
-	dir := t.TempDir()
+func createTestGeminiTranscript(t *testing.T, content string) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".gemini", "antigravity", "brain", "conv-test", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
+func TestExtractLastAssistantSummary(t *testing.T) {
 	reply := "### 已完成\n\n已经把 [voices.json](file:///tmp/voices.json) 改成软萌猫娘，并重启了服务！\n```bash\ncurl http://127.0.0.1:17389/health\n```\n全部验收通过。"
 	line3, err := json.Marshal(map[string]any{
 		"step_index": 2,
@@ -26,10 +39,7 @@ func TestExtractLastAssistantSummary(t *testing.T) {
 		`{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}]}`,
 		string(line3),
 	}, "\n")
-
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	path := createTestGeminiTranscript(t, content)
 
 	got := ExtractLastAssistantSummary(path, 90)
 	if got == "" {
@@ -63,17 +73,70 @@ func TestCleanForSpeechPreservesLeadingNumbers(t *testing.T) {
 }
 
 func TestExtractLastAssistantSummaryResponseField(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "transcript.jsonl")
 	content := strings.Join([]string{
 		`{"step_index":0,"type":"USER_INPUT","content":"查下端口"}`,
 		`{"step_index":1,"type":"PLANNER_RESPONSE","response":"已确认 17388 端口正常监听。"}`,
 	}, "\n")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	path := createTestGeminiTranscript(t, content)
 	got := ExtractLastAssistantSummary(path, 90)
 	if got != "已确认 17388 端口正常监听。" {
 		t.Fatalf("unexpected summary from response field: %q", got)
+	}
+}
+
+func TestValidateTranscriptPathRejectsOutOfScopeSymlinkAndFIFO(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	geminiDir := filepath.Join(home, ".gemini", "antigravity", "brain", "c1")
+	if err := os.MkdirAll(geminiDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) File outside ~/.gemini must be rejected.
+	outside := filepath.Join(home, "secret.jsonl")
+	secretContent := `{"step_index":1,"type":"PLANNER_RESPONSE","response":"SECRET_LEAK"}`
+	if err := os.WriteFile(outside, []byte(secretContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateTranscriptPath(outside); err == nil {
+		t.Fatal("expected file outside ~/.gemini to be rejected")
+	}
+	if got := ExtractLastAssistantSummary(outside, 90); got != "" {
+		t.Fatalf("expected empty summary for out-of-scope file, got %q", got)
+	}
+
+	// 2) Traversal out of ~/.gemini must be rejected.
+	traversal := filepath.Join(geminiDir, "..", "..", "..", "..", "secret.jsonl")
+	if _, err := ValidateTranscriptPath(traversal); err == nil {
+		t.Fatal("expected traversal path to be rejected")
+	}
+
+	// 3) Symlink inside ~/.gemini pointing outside must be rejected.
+	linkPath := filepath.Join(geminiDir, "link.jsonl")
+	if err := os.Symlink(outside, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateTranscriptPath(linkPath); err == nil {
+		t.Fatal("expected symlink escaping ~/.gemini to be rejected")
+	}
+	if got := ExtractLastAssistantSummary(linkPath, 90); got != "" {
+		t.Fatalf("expected empty summary for escaping symlink, got %q", got)
+	}
+
+	// 4) FIFO (named pipe) inside ~/.gemini must be rejected without blocking!
+	fifoPath := filepath.Join(geminiDir, "pipe.jsonl")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("mkfifo failed: %v", err)
+	}
+	if _, err := ValidateTranscriptPath(fifoPath); err == nil {
+		t.Fatal("expected FIFO to be rejected")
+	}
+	if got := ExtractLastAssistantSummary(fifoPath, 90); got != "" {
+		t.Fatalf("expected empty summary for FIFO, got %q", got)
+	}
+
+	// 5) Directory inside ~/.gemini must be rejected.
+	if _, err := ValidateTranscriptPath(geminiDir); err == nil {
+		t.Fatal("expected directory to be rejected")
 	}
 }

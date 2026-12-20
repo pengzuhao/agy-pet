@@ -4,7 +4,6 @@
   "selfName": "GPT 大小姐",
   "characterBio": "银白秀发、头生莹白龙角、背展香槟象牙白双龙翼与银鳞龙尾的高冷女王，身着象牙白香槟金高定分摆礼裙。平时话少克制、气场清冷，对低级报错一眼看穿，但在你真正卡壳或熬夜时，会不动声色地替你兜底。",
   "engine": "video",
-  "model": "model/avatar.glb",
   "archetype": "ojou",
   "recommendedPersonaId": "kuudere_senpai",
   "recommendedVoiceId": "cool_queen",
@@ -35,11 +34,6 @@
   "framing": {
     "scale": 0.98,
     "offsetY": 0.0
-  },
-  "customization": {
-    "proportionPreset": "standard",
-    "accessories": [],
-    "lightingPreset": "cool_cel"
   },
   "animations": {
     "idle": [
@@ -136,64 +130,6 @@
       "prop": "stars"
     }
   ],
-  "states": {
-    "idle": {
-      "file": "sprites/idle.png",
-      "blink": "sprites/idle_blink.png"
-    },
-    "walk": {
-      "frames": [
-        "sprites/walk_1.png",
-        "sprites/walk_2.png",
-        "sprites/walk_3.png",
-        "sprites/walk_4.png"
-      ],
-      "fps": 7
-    },
-    "working": {
-      "frames": [
-        "sprites/working_1.png",
-        "sprites/working_2.png"
-      ],
-      "fps": 4
-    },
-    "speaking": {
-      "frames": [
-        "sprites/idle.png",
-        "sprites/speaking_mouth.png"
-      ],
-      "mode": "lipsync"
-    },
-    "dragged": {
-      "frames": [
-        "sprites/dragged_1.png",
-        "sprites/dragged_2.png"
-      ],
-      "fps": 6
-    },
-    "peek": {
-      "file": "sprites/peek.png"
-    },
-    "thinking": {
-      "file": "sprites/thinking.png"
-    },
-    "happy": {
-      "file": "sprites/happy.png"
-    },
-    "approval": {
-      "file": "sprites/approval.png"
-    },
-    "jealous": {
-      "file": "sprites/jealous.png"
-    },
-    "error": {
-      "file": "sprites/error.png"
-    },
-    "sleeping": {
-      "file": "sprites/sleeping.png"
-    }
-  },
-  "modelUrl": "model/avatar.glb",
   "dailyIdlePool": [
     "arms_crossed_deny",
     "wing_hover",

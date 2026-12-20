@@ -34,12 +34,15 @@ else
     SYNC_ARGS=(
       -fsS --max-time 2 -X POST
       -H "X-AGY-LS-Address: ${ANTIGRAVITY_LS_ADDRESS}"
-      -H "X-AGY-CSRF-Token: ${ANTIGRAVITY_CSRF_TOKEN}"
     )
     if [[ -n "${ANTIGRAVITY_PROJECT_ID:-}" ]]; then
       SYNC_ARGS+=(-H "X-AGY-Project-Id: ${ANTIGRAVITY_PROJECT_ID}")
     fi
-    curl "${SYNC_ARGS[@]}" "http://127.0.0.1:17388/api/ls/connect" >/dev/null 2>&1 || true
+    CSRF_SAFE="${ANTIGRAVITY_CSRF_TOKEN//\\/\\\\}"
+    CSRF_SAFE="${CSRF_SAFE//\"/\\\"}"
+    CSRF_SAFE="${CSRF_SAFE//$'\r'/}"
+    CSRF_SAFE="${CSRF_SAFE//$'\n'/}"
+    curl "${SYNC_ARGS[@]}" -K <(printf 'header = "X-AGY-CSRF-Token: %s"\n' "${CSRF_SAFE}") "http://127.0.0.1:17388/api/ls/connect" >/dev/null 2>&1 || true
   fi
 fi
 

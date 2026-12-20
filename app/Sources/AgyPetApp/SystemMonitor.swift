@@ -1246,9 +1246,13 @@ final class SystemMonitor {
         }
     }
 
-    private static func formattedNow() -> String {
+    private static let timeFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.dateFormat = "HH:mm:ss"
-        return fmt.string(from: Date())
+        return fmt
+    }()
+
+    private static func formattedNow() -> String {
+        return timeFormatter.string(from: Date())
     }
 }

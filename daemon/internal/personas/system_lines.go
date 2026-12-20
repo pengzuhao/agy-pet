@@ -865,11 +865,6 @@ func (p Persona) FormatSystemEventLine(eventType, detail string) string {
 	return p.FormatSystemEventLineWithProc(eventType, detail, "", "")
 }
 
-// FormatSystemEventLineForUser returns a persona-flavored system event line with avoid-last and userNickname applied.
-func (p Persona) FormatSystemEventLineForUser(eventType, detail, userNickname string) string {
-	return p.FormatSystemEventLineWithProc(eventType, detail, "", userNickname)
-}
-
 // FormatSystemEventLineWithProc formats a system event line with avoid-last anti-repetition,
 // {{proc}} Top-1 process name injection (for overheat), time-of-day greeting fallback, and userNickname substitution.
 func (p Persona) FormatSystemEventLineWithProc(eventType, detail, topProc, userNickname string) string {

@@ -4,11 +4,20 @@ import CoreGraphics
 
 @MainActor
 final class AppWatcher {
-    private var workspaceObservers: [NSObjectProtocol] = []
-    private var jealousyTimer: Timer?
-    private var fullscreenPollTimer: Timer?
+    private nonisolated(unsafe) var workspaceObservers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var jealousyTimer: Timer?
+    private nonisolated(unsafe) var fullscreenPollTimer: Timer?
     private var lastJealousyTriggerAt: Date = .distantPast
     private var isAutoHidden = false
+
+    deinit {
+        jealousyTimer?.invalidate()
+        fullscreenPollTimer?.invalidate()
+        let center = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            center.removeObserver(obs)
+        }
+    }
 
     var config: AppConfig = .default {
         didSet {
@@ -63,12 +72,24 @@ final class AppWatcher {
 
         workspaceObservers = [activateObs, spaceObs]
 
-        // Light periodic check (every 1.5s) to catch in-app fullscreen toggles (e.g. IINA/VLC/Keynote/Browser video)
-        fullscreenPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+        // Light periodic check (every 3.0s) ONLY when frontmost app is a browser or fullscreen-blacklisted app
+        fullscreenPollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                self.evaluateFullscreenAutoHide()
-                self.notifyForegroundScene(NSWorkspace.shared.frontmostApplication)
+                let front = NSWorkspace.shared.frontmostApplication
+                let isBrowser = self.isBrowserApp(front)
+                let isBlacklisted = self.isBlacklistedFullscreenApp(front)
+                guard isBrowser || isBlacklisted else {
+                    if self.isAutoHidden {
+                        self.setAutoHidden(false)
+                    }
+                    return
+                }
+                let fullscreen = front.map { self.isProcessFullscreen(pid: $0.processIdentifier) } ?? false
+                self.setAutoHidden(isBlacklisted && fullscreen)
+                if isBrowser {
+                    self.notifyForegroundScene(front, knownFullscreen: fullscreen)
+                }
             }
         }
 
@@ -133,16 +154,36 @@ final class AppWatcher {
         return nil
     }
 
-    private func notifyForegroundScene(_ app: NSRunningApplication?) {
+    private func isBrowserApp(_ app: NSRunningApplication?) -> Bool {
+        guard let app = app else { return false }
+        let bundleId = (app.bundleIdentifier ?? "").lowercased()
+        let name = (app.localizedName ?? "").lowercased()
+        let browserBundles = [
+            "com.google.chrome", "com.apple.safari", "company.thebrowser.browser",
+            "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.browser",
+            "com.vivaldi.vivaldi", "com.operasoftware.opera"
+        ]
+        return browserBundles.contains(where: { bundleId.hasPrefix($0) })
+            || name.contains("chrome") || name.contains("safari") || name.contains("firefox") || name == "arc"
+    }
+
+    private func isBlacklistedFullscreenApp(_ app: NSRunningApplication?) -> Bool {
+        guard let bundleId = app?.bundleIdentifier else { return false }
+        return config.hideOnFullscreenApps.contains {
+            $0.caseInsensitiveCompare(bundleId) == .orderedSame
+        }
+    }
+
+    private func notifyForegroundScene(_ app: NSRunningApplication?, knownFullscreen: Bool? = nil) {
         let appName = app?.localizedName ?? ""
-        let (scene, isMeeting) = classifyAppScene(app)
+        let (scene, isMeeting) = classifyAppScene(app, knownFullscreen: knownFullscreen)
         let key = "\(scene)|\(appName)|\(isMeeting)"
         guard key != lastSceneKey else { return }
         lastSceneKey = key
         onSceneChanged?(scene, appName, isMeeting)
     }
 
-    private func classifyAppScene(_ app: NSRunningApplication?) -> (scene: String, isMeeting: Bool) {
+    private func classifyAppScene(_ app: NSRunningApplication?, knownFullscreen: Bool? = nil) -> (scene: String, isMeeting: Bool) {
         guard let app = app else { return ("idle", false) }
         let bundleId = (app.bundleIdentifier ?? "").lowercased()
         let name = (app.localizedName ?? "").lowercased()
@@ -192,14 +233,9 @@ final class AppWatcher {
         }
 
         // 5. Browsers (detect browser fullscreen video -> video_chill, otherwise browser)
-        let browserBundles = [
-            "com.google.chrome", "com.apple.safari", "company.thebrowser.browser",
-            "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.browser",
-            "com.vivaldi.vivaldi", "com.operasoftware.opera"
-        ]
-        if browserBundles.contains(where: { bundleId.hasPrefix($0) })
-            || name.contains("chrome") || name.contains("safari") || name.contains("firefox") || name == "arc" {
-            if isProcessFullscreen(pid: app.processIdentifier) {
+        if isBrowserApp(app) {
+            let fullscreen = knownFullscreen ?? isProcessFullscreen(pid: app.processIdentifier)
+            if fullscreen {
                 return ("video_chill", false)
             }
             return ("browser", false)
@@ -216,16 +252,7 @@ final class AppWatcher {
 
     private func evaluateFullscreenAutoHide() {
         guard let front = NSWorkspace.shared.frontmostApplication,
-              let bundleId = front.bundleIdentifier else {
-            setAutoHidden(false)
-            return
-        }
-
-        let isBlacklisted = config.hideOnFullscreenApps.contains {
-            $0.caseInsensitiveCompare(bundleId) == .orderedSame
-        }
-
-        guard isBlacklisted else {
+              isBlacklistedFullscreenApp(front) else {
             setAutoHidden(false)
             return
         }
