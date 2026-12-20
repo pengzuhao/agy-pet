@@ -4722,10 +4722,23 @@
       }
 
       if ((prevSig !== nextSig || payload.announce) && this.ready && activeEngine === 'video' && (!nextPackId || nextPackId === this.packId)) {
-        if (!isSwitchingPack && !isShowcase && currentState === 'idle' && currentBehavior === 'none') {
-          clearTimeout(this.previewTimer);
-          this.previewTimer = null;
-          this._playIdleFromConfig(false);
+        if (!isSwitchingPack && !isShowcase) {
+          if (currentState === 'idle' && currentBehavior === 'none') {
+            clearTimeout(this.previewTimer);
+            this.previewTimer = null;
+            this._playIdleFromConfig(false);
+          } else if (payload.announce) {
+            // Even when pet is currently working/thinking/sleeping, give immediate visual preview of the chosen motion!
+            const pref = this._effectiveIdleMotion();
+            const previewClip = pref.mode === 'pinned'
+              ? pref.pin
+              : (pref.mode === 'carousel' && pref.clips.length > 0 ? pref.clips[this.carouselIndex % pref.clips.length] : 'idle');
+            if (previewClip && this.videosMap[previewClip]) {
+              clearTimeout(this.previewTimer);
+              this.previewTimer = null;
+              this.playClip(previewClip, { loop: false, returnToIdle: true, forceReplay: true });
+            }
+          }
         }
       }
     },
@@ -5092,7 +5105,7 @@
           this.fadeT = 0;
         } else {
           this.fadeWaitElapsed += dt;
-          if (this.fadeWaitElapsed > 0.8) {
+          if (this.fadeWaitElapsed > 2.5) {
             this.fadeWaitingForFrame = false;
             this.pendingTargetSlot = -1;
             this.fadeWaitElapsed = 0;

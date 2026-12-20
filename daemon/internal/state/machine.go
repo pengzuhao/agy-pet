@@ -454,7 +454,24 @@ func (m *Machine) isBusyLocked() bool {
 // SetState transitions the pet state, optionally sets a bubble, and broadcasts SSE.
 // If fallbackToIdle > 0, schedules an automatic return to idle (or active state if busy).
 func (m *Machine) SetState(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration) {
+	m.setStateInternal(st, bubbleText, emotion, ttlMs, kind, fallbackToIdle, false)
+}
+
+// SetStateFromHook transitions the pet state for background IDE lifecycle hooks.
+// If the user explicitly started an expression/motion showcase, hook transitions
+// are deferred so background IDE activity never cuts the showcase short.
+func (m *Machine) SetStateFromHook(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration) {
+	m.setStateInternal(st, bubbleText, emotion, ttlMs, kind, fallbackToIdle, true)
+}
+
+func (m *Machine) setStateInternal(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration, preserveShowcase bool) {
 	m.mu.Lock()
+	if preserveShowcase && m.showcaseActive {
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		m.hub.Broadcast("state", snap)
+		return
+	}
 	m.stopShowcaseLocked()
 	m.petState = st
 	if bubbleText != "" {

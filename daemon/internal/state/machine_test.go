@@ -281,6 +281,18 @@ func TestShowcaseFullCarouselAndPreemption(t *testing.T) {
 	if !sup.Suppressed || sup.Reason != "approval_pending" || m.IsShowcaseActive() {
 		t.Fatalf("expected showcase suppressed during pending approval, got %+v", sup)
 	}
+	m.SetApproval(nil, "")
+
+	// Background IDE hooks (SetStateFromHook) must NOT abort an active showcase.
+	resHook := m.StartShowcase(ShowcaseOptions{StepInterval: time.Second})
+	if !resHook.OK || !resHook.ShowcaseActive {
+		t.Fatalf("expected showcase active before hook test, got %+v", resHook)
+	}
+	m.SetStateFromHook(model.StateWorking, "", model.EmotionNeutral, 3000, "status", 0)
+	if !m.IsShowcaseActive() {
+		t.Fatal("expected SetStateFromHook not to cancel active showcase")
+	}
+	m.StopShowcase()
 }
 
 func snapUnmarshal(raw []byte, dst *model.StateSnapshot) error {
