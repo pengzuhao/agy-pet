@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "./scripts/plugin-hook.sh cursor beforeSubmitPrompt"
+      }
+    ],
+    "beforeShellExecution": [
+      {
+        "command": "./scripts/plugin-hook.sh cursor beforeShellExecution"
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "./scripts/plugin-hook.sh cursor preToolUse"
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "./scripts/plugin-hook.sh cursor afterFileEdit"
+      }
+    ],
+    "stop": [
+      {
+        "command": "./scripts/plugin-hook.sh cursor stop"
+      }
+    ]
+  }
+}

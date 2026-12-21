@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agy-pet": {
+      "command": "bash",
+      "args": [
+        "./scripts/mcp-server.sh"
+      ]
+    }
+  }
+}
