@@ -789,9 +789,9 @@ function detectNearEdge(bounds, hysteresis = 0) {
   return 'none';
 }
 
-function sendPetEdgeDwell(edge, progress, remainingSec, readyToRelease) {
+function sendPetEdgeDwell(edge, progress, remainingSec, clipInset = 0) {
   if (petWin && !petWin.isDestroyed()) {
-    petWin.webContents.send('pet:edge-dwell', { edge, progress, remainingSec, readyToRelease });
+    petWin.webContents.send('pet:edge-dwell', { edge, progress, remainingSec, clipInset });
   }
 }
 
@@ -807,7 +807,7 @@ function cancelPendingEdgeDwell() {
     edgeDwellTimer = null;
   }
   pendingDockEdge = 'none';
-  sendPetEdgeDwell('none', 0, 0, false);
+  sendPetEdgeDwell('none', 0, 0, 0);
 }
 
 function animatePetX(targetX, targetY, durationMs = 260) {
@@ -865,7 +865,15 @@ function startEdgeDwellTimer() {
     const elapsed = Math.max(0, Date.now() - edgeDwellStartMs);
     const progress = Math.min(1, elapsed / EDGE_DWELL_MS);
     const remainingSec = Math.max(0, (EDGE_DWELL_MS - elapsed) / 1000);
-    sendPetEdgeDwell(pendingDockEdge, progress, remainingSec, false);
+    let clipInset = 0;
+    if (petWin && !petWin.isDestroyed()) {
+      const b = petWin.getBounds();
+      const wa = screen.getDisplayMatching(b).workArea;
+      clipInset = pendingDockEdge === 'right'
+        ? Math.max(0, (b.x + b.width) - (wa.x + wa.width))
+        : Math.max(0, wa.x - b.x);
+    }
+    sendPetEdgeDwell(pendingDockEdge, progress, remainingSec, clipInset);
     if (elapsed >= EDGE_DWELL_MS) {
       const edge = pendingDockEdge;
       isPetDragging = false;

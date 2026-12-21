@@ -727,15 +727,20 @@
     updateMoodPill();
   });
 
-  api.on('pet:edge-dwell', ({ edge, progress, remainingSec, readyToRelease }) => {
+  api.on('pet:edge-dwell', ({ edge, progress, remainingSec, clipInset }) => {
     if (!edge || edge === 'none') {
       edgeGuide.classList.remove('visible', 'left', 'right');
       dwellChip.classList.remove('visible', 'left', 'right');
       return;
     }
+    const inset = Math.max(0, Math.min(window.innerWidth * 0.45, Number(clipInset) || 0));
     edgeGuide.className = `edge-guide ${edge} visible`;
+    edgeGuide.style.right = edge === 'right' ? `${Math.round(inset + 1)}px` : 'auto';
+    edgeGuide.style.left = edge === 'left' ? `${Math.round(inset + 1)}px` : 'auto';
     edgeGuideFill.style.height = `${Math.round(Math.min(1, Math.max(0, Number(progress) || 0)) * 100)}%`;
     dwellChip.className = `dwell-chip ${edge} visible`;
+    dwellChip.style.right = edge === 'right' ? `${Math.round(inset + 10)}px` : 'auto';
+    dwellChip.style.left = edge === 'left' ? `${Math.round(inset + 10)}px` : 'auto';
     dwellChip.textContent = `按住贴边 ${Math.max(0, Number(remainingSec) || 0).toFixed(1)}s`;
   });
 
