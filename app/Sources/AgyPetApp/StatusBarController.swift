@@ -14,6 +14,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var isChatModeActive: Bool = false
     var isSpeechActive: Bool = false
     var isSpeechPaused: Bool = false
+    var runningTaskCount: Int = 0
+    var pendingApprovalCount: Int = 0
     var personas: [PersonaPreset] = PersonaPreset.defaults
     var voices: [VoicePreset] = VoicePreset.defaults
     var packs: [PackInfo] = PackInfo.defaults
@@ -159,16 +161,26 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    // MARK: - Menu Population (Compact Native macOS HIG Layout)
+    // MARK: - Menu Population (Plan 1: Ultra-Clean Native macOS Layout)
 
     private func populate(menu: NSMenu) {
         menu.removeAllItems()
 
-        // 1. Minimal Status Header
+        // 1. Minimal Live Status Header (with live running / pending approval counts)
         let activePack = packs.first(where: { $0.id == currentConfig.packId })
-        let packLabel = activePack?.name ?? "桌面伴侣"
-        let stateText = isChatModeActive ? "连续聊天中" : currentState.displayLabel
-        let headerTitle = daemonConnected ? "\(packLabel) · \(stateText)" : "\(packLabel) · 离线"
+        let packLabel = activePack?.selfName ?? activePack?.name ?? "AGY-Pet"
+        let headerTitle: String
+        if !daemonConnected {
+            headerTitle = "\(packLabel) · 离线"
+        } else if runningTaskCount > 0 || pendingApprovalCount > 0 {
+            var parts: [String] = [packLabel]
+            if runningTaskCount > 0 { parts.append("⚡\(runningTaskCount) 运行中") }
+            if pendingApprovalCount > 0 { parts.append("🛡️\(pendingApprovalCount) 待审批") }
+            headerTitle = parts.joined(separator: " · ")
+        } else {
+            let stateText = isChatModeActive ? "连续聊天中" : currentState.displayLabel
+            headerTitle = "\(packLabel) · \(stateText)"
+        }
         let header = makeItem(
             title: headerTitle,
             symbol: "circle.fill",
@@ -198,7 +210,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        // 3. Primary Voice Actions (hidden in minimal mode to keep menu clean)
+        // 3. Primary Voice Actions (shown in super mode only)
         if !currentConfig.isMinimalMode {
             menu.addItem(makeItem(
                 title: isChatModeActive ? "退出连续聊天" : "连续聊天模式",
@@ -211,31 +223,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             ))
 
             menu.addItem(makeItem(
-                title: "语音对话",
+                title: "按住语音对话",
                 symbol: "mic",
                 action: #selector(handleVoiceAuto),
                 keyEquivalent: " ",
                 modifiers: [.option],
-                toolTip: "按住说话或点击触发一次语音对话"
-            ))
-
-            menu.addItem(makeItem(
-                title: "语音直发任务",
-                symbol: "paperplane",
-                action: #selector(handleVoiceDispatch),
-                keyEquivalent: " ",
-                modifiers: [.shift, .option],
-                toolTip: "直接派发任务到 Antigravity 侧边栏新建会话"
+                toolTip: "按住说话或点击触发一次语音对话（⇧⌥Space 直发任务）"
             ))
 
             menu.addItem(.separator())
         }
 
-        // 3.5 Runtime Mode Switcher (Super vs Minimal)
-        menu.addItem(buildRuntimeModeSubmenu())
-        menu.addItem(.separator())
+        // 4. High-Frequency Core Actions
+        menu.addItem(buildSwitchPackSubmenu(activeLabel: packLabel))
 
-        // 4. Quick Glance Cards
         menu.addItem(makeItem(
             title: "查看额度",
             symbol: "chart.bar",
@@ -250,17 +251,27 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // 5. Organized Submenus (keeps top-level crisp and scannable)
-        menu.addItem(buildMoodSubmenu())
-        menu.addItem(buildAppearanceSubmenu())
-        menu.addItem(buildInteractionSubmenu())
-        menu.addItem(buildPersonaVoiceSubmenu())
+        // 5. Direct One-Click Toggles (no nested submenus)
+        menu.addItem(makeItem(
+            title: "极简省资源模式（关闭语音）",
+            symbol: "leaf",
+            action: #selector(handleToggleMinimalMode),
+            state: currentConfig.isMinimalMode ? .on : .off,
+            toolTip: "立即关闭语音引擎与语音交流，保留动画与 Agent 联动"
+        ))
+
+        menu.addItem(makeItem(
+            title: "防录屏 / 共享屏幕隐身",
+            symbol: "eye.trianglebadge.exclamationmark",
+            action: #selector(handleToggleAntiScreenshare),
+            state: currentConfig.antiScreenshare ? .on : .off
+        ))
 
         menu.addItem(.separator())
 
         // 6. App Controls
         menu.addItem(makeItem(
-            title: "设置中心…",
+            title: "设置…",
             symbol: "gearshape",
             action: #selector(handleOpenSettings),
             keyEquivalent: ",",
@@ -281,6 +292,58 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             keyEquivalent: "q",
             modifiers: [.command]
         ))
+    }
+
+    // MARK: - Plan 1 Lightweight Pack Switcher Submenu
+
+    private func buildSwitchPackSubmenu(activeLabel: String) -> NSMenuItem {
+        let parent = makeItem(title: "切换角色（\(activeLabel)）", symbol: "person.crop.circle")
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+
+        let sortedPacks = packs.sorted { a, b in
+            let rank: (PackInfo) -> Int = { p in
+                switch p.id {
+                case "dafeiyu": return 0
+                case "doujie-heisi": return 1
+                case "claude-ojou": return 2
+                case "gpt-dragon": return 3
+                case "doubao-hanpi": return 4
+                case "gemini-chan": return 5
+                case "gemini-violet": return 6
+                case "qwen-chan": return 7
+                case "grok-chan": return 8
+                default: return 9
+                }
+            }
+            let ra = rank(a), rb = rank(b)
+            return ra != rb ? ra < rb : a.id < b.id
+        }
+
+        for pk in sortedPacks {
+            let suffix = pk.is3DModel ? "（3D）" : ""
+            sub.addItem(makeItem(
+                title: "\(pk.name)\(suffix)",
+                action: #selector(handleSelectPack(_:)),
+                state: pk.id == currentConfig.packId ? .on : .off,
+                representedObject: pk.id
+            ))
+        }
+
+        sub.addItem(.separator())
+        sub.addItem(makeItem(
+            title: "管理动作、倍速与招牌…",
+            symbol: "slider.horizontal.3",
+            action: #selector(handleOpenMotionPickerInSettings)
+        ))
+
+        parent.submenu = sub
+        return parent
+    }
+
+    @objc private func handleToggleMinimalMode() {
+        let nextMode = currentConfig.isMinimalMode ? "super" : "minimal"
+        onSelectRuntimeMode?(nextMode)
     }
 
     // MARK: - Submenu Builders

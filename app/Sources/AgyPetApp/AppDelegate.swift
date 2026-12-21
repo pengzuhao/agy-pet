@@ -1061,11 +1061,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let quota = snapshot.quota {
             self.latestQuota = quota
         }
+        let activeList = snapshot.activeSessions ?? []
+        let pendingCount = snapshot.pendingApprovals ?? 0
         petController.setTasksState(
-            active: snapshot.activeSessions ?? [],
-            pendingApprovals: snapshot.pendingApprovals ?? 0,
+            active: activeList,
+            pendingApprovals: pendingCount,
             completed: snapshot.completedTasks ?? []
         )
+        statusBarController.runningTaskCount = activeList.filter { $0.status != "approval" }.count
+        statusBarController.pendingApprovalCount = max(activeList.filter { $0.status == "approval" }.count, pendingCount)
         systemMonitor.syncSnoozedCategoriesFromDaemon(snapshot.snoozedCategoryNames)
 
         let daemonShowcase = snapshot.showcaseActive ?? false
