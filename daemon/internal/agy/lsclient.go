@@ -343,6 +343,90 @@ func (d *Dispatcher) GetConversationState(ctx context.Context, convID string) (r
 	return parsed.State.RunState, parsed.State.Summary, nil
 }
 
+// LSConversationInfo summarizes a single conversation returned by ConversationService/ListConversations.
+type LSConversationInfo struct {
+	ID       string
+	Title    string
+	Summary  string
+	RunState string
+}
+
+type listConvsResponse struct {
+	Conversations []struct {
+		ID          string `json:"id"`
+		Annotations struct {
+			Title string `json:"title"`
+		} `json:"annotations"`
+		State struct {
+			Summary  string `json:"summary"`
+			RunState string `json:"runState"`
+		} `json:"state"`
+	} `json:"conversations"`
+}
+
+// ListConversations fetches recent interactive conversations from Antigravity LS
+// to reconcile running/completed session counts accurately.
+func (d *Dispatcher) ListConversations(ctx context.Context, pageSize int) ([]LSConversationInfo, error) {
+	d.mu.RLock()
+	ls := d.lsCtx
+	d.mu.RUnlock()
+
+	if ls.LSAddress == "" || ls.csrfToken == "" {
+		return nil, ErrLSNotConnected
+	}
+	if !isLoopbackLSAddress(ls.LSAddress) {
+		return nil, ErrInvalidLSAddress
+	}
+	if pageSize <= 0 || pageSize > 50 {
+		pageSize = 30
+	}
+	rawBody, err := json.Marshal(map[string]any{
+		"pageSize":        pageSize,
+		"includeArchived": false,
+	})
+	if err != nil {
+		return nil, err
+	}
+	base := ls.LSAddress
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	endpoint := strings.TrimRight(base, "/") + "/product.v1.ConversationService/ListConversations"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	req.Header.Set("x-antigravity-csrf-token", ls.csrfToken)
+
+	resp, err := d.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("ListConversations returned HTTP %d", resp.StatusCode)
+	}
+	var parsed listConvsResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&parsed); err != nil {
+		return nil, err
+	}
+	out := make([]LSConversationInfo, 0, len(parsed.Conversations))
+	for _, c := range parsed.Conversations {
+		if c.ID == "" {
+			continue
+		}
+		out = append(out, LSConversationInfo{
+			ID:       c.ID,
+			Title:    strings.TrimSpace(c.Annotations.Title),
+			Summary:  strings.TrimSpace(c.State.Summary),
+			RunState: strings.TrimSpace(c.State.RunState),
+		})
+	}
+	return out, nil
+}
+
 // Dispatch routes a user task exclusively by opening a new Antigravity conversation
 // in the Desktop App sidebar (`CreateConversation`). It intentionally never falls back
 // to headless `agy -p` CLI execution.

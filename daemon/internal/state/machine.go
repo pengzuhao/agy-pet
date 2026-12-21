@@ -70,12 +70,13 @@ type Machine struct {
 	now           func() time.Time
 	bubbleSeq     atomic.Uint64
 
-	petState      model.PetState
-	bubble        *model.Bubble
-	approval      *model.ApprovalRequest
-	quota          *model.QuotaInfo
-	sessions       map[string]*model.ActiveSession
-	completedTasks []model.CompletedTask
+	petState             model.PetState
+	bubble               *model.Bubble
+	approval             *model.ApprovalRequest
+	pendingApprovalCount int
+	quota                *model.QuotaInfo
+	sessions             map[string]*model.ActiveSession
+	completedTasks       []model.CompletedTask
 
 	lastJealousAt     time.Time
 	lastPokeAt        time.Time
@@ -381,13 +382,35 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 		cp.Items = append([]model.QuotaItem{}, m.quota.Items...)
 		quotaCopy = &cp
 	}
+	now := m.now()
+	// Prune stale sessions that missed Stop/disconnect events so counts never drift.
+	for id, s := range m.sessions {
+		ttl := 8 * time.Minute
+		if s.Status == "approval" {
+			ttl = 20 * time.Minute
+		}
+		if !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > ttl {
+			delete(m.sessions, id)
+		}
+	}
 	sessions := make([]model.ActiveSession, 0, len(m.sessions))
+	approvalSessions := 0
 	for _, s := range m.sessions {
+		if s.Status == "approval" {
+			approvalSessions++
+		}
 		sessions = append(sessions, *s)
 	}
 	sort.Slice(sessions, func(i, j int) bool {
 		return sessions[i].UpdatedAt.After(sessions[j].UpdatedAt)
 	})
+	pendingApprovals := approvalSessions
+	if m.pendingApprovalCount > pendingApprovals {
+		pendingApprovals = m.pendingApprovalCount
+	}
+	if m.approval != nil && pendingApprovals == 0 {
+		pendingApprovals = 1
+	}
 	var sysSnapCopy *model.SystemSnapshot
 	if m.systemSnap != nil {
 		cp := *m.systemSnap
@@ -401,7 +424,6 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 		}
 		sysSnapCopy = &cp
 	}
-	now := m.now()
 	// Prune completed tasks older than 10 minutes (or older than 90s when idle with no active sessions).
 	keepCompleted := make([]model.CompletedTask, 0, len(m.completedTasks))
 	maxAge := 10 * time.Minute
@@ -409,6 +431,10 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 		maxAge = 90 * time.Second
 	}
 	for _, ct := range m.completedTasks {
+		// Never double-count a conversation that is currently active.
+		if _, active := m.sessions[ct.ConversationID]; active {
+			continue
+		}
 		if now.Sub(ct.CompletedAt) <= maxAge {
 			keepCompleted = append(keepCompleted, ct)
 		}
@@ -421,6 +447,7 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 		Approval:          approvalCopy,
 		Quota:             quotaCopy,
 		ActiveSessions:    sessions,
+		PendingApprovals:  pendingApprovals,
 		CompletedTasks:    completedCopy,
 		Config:            m.cfgStore.Get(),
 		MoodScore:         m.currentMoodScoreLocked(now),
@@ -565,6 +592,63 @@ func (m *Machine) SetQuota(q model.QuotaInfo) {
 	m.hub.Broadcast("state", snap)
 }
 
+// SetPendingApprovalCount updates the count of suspended approval manager entries.
+func (m *Machine) SetPendingApprovalCount(n int) {
+	if n < 0 {
+		n = 0
+	}
+	m.mu.Lock()
+	changed := m.pendingApprovalCount != n
+	m.pendingApprovalCount = n
+	if !changed {
+		m.mu.Unlock()
+		return
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.hub.Broadcast("state", snap)
+}
+
+// SetSessionApproval marks an active session as waiting for user approval (or clears approval summary).
+func (m *Machine) SetSessionApproval(convID, toolName, summary string) {
+	if convID == "" {
+		return
+	}
+	now := m.now()
+	m.mu.Lock()
+	s, ok := m.sessions[convID]
+	if !ok {
+		s = &model.ActiveSession{
+			ConversationID: convID,
+			StartedAt:      now,
+		}
+		m.sessions[convID] = s
+	}
+	if toolName != "" {
+		s.LastTool = toolName
+	}
+	s.ApprovalSummary = strings.TrimSpace(summary)
+	s.Status = "approval"
+	s.UpdatedAt = now
+	m.removeFromCompletedLocked(convID)
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.hub.Broadcast("state", snap)
+}
+
+func (m *Machine) removeFromCompletedLocked(convID string) {
+	if len(m.completedTasks) == 0 {
+		return
+	}
+	kept := m.completedTasks[:0]
+	for _, ct := range m.completedTasks {
+		if ct.ConversationID != convID {
+			kept = append(kept, ct)
+		}
+	}
+	m.completedTasks = kept
+}
+
 // UpsertSession records or updates an active AGY session from hook payloads.
 func (m *Machine) UpsertSession(convID, modelName, cwd, lastTool, lastUserInput, status string) {
 	if convID == "" {
@@ -594,9 +678,139 @@ func (m *Machine) UpsertSession(convID, modelName, cwd, lastTool, lastUserInput,
 	}
 	if status != "" {
 		s.Status = status
+		if status != "approval" {
+			s.ApprovalSummary = ""
+		}
 	}
 	s.UpdatedAt = now
+	// Remove any previous completed entry for this conversation so it is never counted in both buckets.
+	m.removeFromCompletedLocked(convID)
 	m.mu.Unlock()
+}
+
+// LSConvState represents a minimal conversation state snapshot from Antigravity LS.
+type LSConvState struct {
+	RunState string
+	Title    string
+	Summary  string
+}
+
+// ReconcileSessions aligns tracked sessions with live Antigravity LS states and prunes stale entries.
+// Returns true if state changed and was broadcast.
+func (m *Machine) ReconcileSessions(lsStates map[string]LSConvState, isOwnConv func(string) bool) bool {
+	now := m.now()
+	m.mu.Lock()
+	changed := false
+
+	// 1. Prune stale non-LS or orphaned sessions past TTL.
+	for id, s := range m.sessions {
+		if ls, found := lsStates[id]; found {
+			switch ls.RunState {
+			case "RUN_STATE_RUNNING":
+				// Confirmed actively running by LS: keep heartbeat fresh.
+				s.UpdatedAt = now
+				if s.LastUserInput == "" {
+					if ls.Title != "" {
+						s.LastUserInput = ls.Title
+					} else if ls.Summary != "" {
+						s.LastUserInput = ls.Summary
+					}
+				}
+				continue
+			case "RUN_STATE_IDLE":
+				// LS reports finished but Stop hook was missed: move to completed cleanly.
+				summary := strings.TrimSpace(s.LastUserInput)
+				if summary == "" {
+					summary = strings.TrimSpace(ls.Title)
+				}
+				if summary == "" {
+					summary = strings.TrimSpace(ls.Summary)
+				}
+				if summary == "" {
+					summary = "已完成任务"
+				}
+				if runes := []rune(summary); len(runes) > 48 {
+					summary = string(runes[:48]) + "…"
+				}
+				durSec := 1
+				if !s.StartedAt.IsZero() {
+					if d := int(now.Sub(s.StartedAt).Seconds()); d > 1 {
+						durSec = d
+					}
+				}
+				delete(m.sessions, id)
+				m.removeFromCompletedLocked(id)
+				m.completedTasks = append(m.completedTasks, model.CompletedTask{
+					ConversationID: id,
+					Summary:        summary,
+					Status:         "done",
+					CompletedAt:    now,
+					DurationSec:    durSec,
+				})
+				if len(m.completedTasks) > 8 {
+					m.completedTasks = m.completedTasks[len(m.completedTasks)-8:]
+				}
+				changed = true
+				continue
+			case "RUN_STATE_CANCELLING":
+				delete(m.sessions, id)
+				changed = true
+				continue
+			}
+		}
+
+		// Not in LS map (non-AGY agent or old session): enforce TTL pruning.
+		ttl := 8 * time.Minute
+		if s.Status == "approval" {
+			ttl = 20 * time.Minute
+		}
+		if !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > ttl {
+			delete(m.sessions, id)
+			changed = true
+		}
+	}
+
+	// 2. Discover running Antigravity conversations that started before daemon boot or missed SessionStart.
+	for id, ls := range lsStates {
+		if ls.RunState != "RUN_STATE_RUNNING" {
+			continue
+		}
+		if isOwnConv != nil && isOwnConv(id) {
+			continue
+		}
+		if _, exists := m.sessions[id]; !exists {
+			title := ls.Title
+			if title == "" {
+				title = ls.Summary
+			}
+			m.sessions[id] = &model.ActiveSession{
+				ConversationID: id,
+				AgentID:        "agy",
+				AgentName:      "Antigravity",
+				LastUserInput:  title,
+				Status:         "working",
+				StartedAt:      now,
+				UpdatedAt:      now,
+			}
+			m.removeFromCompletedLocked(id)
+			changed = true
+		}
+	}
+
+	// 3. If all active sessions just cleared while pet was still in working/thinking, return to idle.
+	if changed && len(m.sessions) == 0 && m.approval == nil && (m.petState == model.StateWorking || m.petState == model.StateThinking) {
+		m.petState = model.StateIdle
+		m.resetSleepTimerLocked()
+	}
+
+	if !changed {
+		m.mu.Unlock()
+		return false
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.hub.Broadcast("state", snap)
+	return true
 }
 
 // RemoveSession removes a completed AGY session without recording it in CompletedTasks.

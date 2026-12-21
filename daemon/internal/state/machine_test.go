@@ -295,6 +295,62 @@ func TestShowcaseFullCarouselAndPreemption(t *testing.T) {
 	m.StopShowcase()
 }
 
+func TestSessionCountsDeduplicationApprovalAndReconcile(t *testing.T) {
+	now := time.Now()
+	curTime := now
+	cfgStore, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	defer hub.Close()
+	m := NewMachine(cfgStore, hub, Options{
+		NowFunc: func() time.Time { return curTime },
+	})
+	defer m.Close()
+
+	// 1. Complete a session, then start a follow-up turn in the SAME conversation: must NOT be double-counted.
+	m.UpsertSession("conv-1", "gemini", "/tmp", "run_command", "task 1", "working")
+	m.CompleteSession("conv-1", "task 1", "done")
+	if snap := m.Snapshot(); len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 1 {
+		t.Fatalf("expected 0 active / 1 completed, got %d / %d", len(snap.ActiveSessions), len(snap.CompletedTasks))
+	}
+	m.UpsertSession("conv-1", "gemini", "/tmp", "run_command", "task 1 follow-up", "working")
+	if snap := m.Snapshot(); len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected follow-up to remove conv-1 from completedTasks, got active=%d completed=%d", len(snap.ActiveSessions), len(snap.CompletedTasks))
+	}
+
+	// 2. Mark a second session as awaiting approval and verify pendingApprovals count.
+	m.UpsertSession("conv-2", "gemini", "/tmp", "run_command", "deploy", "working")
+	m.SetSessionApproval("conv-2", "run_command", "等待审批: git push")
+	snap := m.Snapshot()
+	if snap.PendingApprovals != 1 || len(snap.ActiveSessions) != 2 {
+		t.Fatalf("expected PendingApprovals=1 and ActiveSessions=2, got pending=%d active=%d", snap.PendingApprovals, len(snap.ActiveSessions))
+	}
+
+	// 3. Stale non-LS ghost session expires after TTL (>8m) while LS-confirmed running session stays alive,
+	//    and LS-reported IDLE session moves cleanly to completedTasks.
+	m.UpsertSession("ghost-cursor", "cursor", "/tmp", "Bash", "old", "working")
+	curTime = curTime.Add(10 * time.Minute)
+	changed := m.ReconcileSessions(map[string]LSConvState{
+		"conv-1": {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
+		"conv-2": {RunState: "RUN_STATE_IDLE", Title: "deploy"},
+	}, nil)
+	if !changed {
+		t.Fatal("expected ReconcileSessions to detect changes")
+	}
+	snap = m.Snapshot()
+	if len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "conv-1" {
+		t.Fatalf("expected only conv-1 active after reconcile, got %+v", snap.ActiveSessions)
+	}
+	if snap.PendingApprovals != 0 {
+		t.Fatalf("expected PendingApprovals=0 after conv-2 completed, got %d", snap.PendingApprovals)
+	}
+	if len(snap.CompletedTasks) != 1 || snap.CompletedTasks[0].ConversationID != "conv-2" {
+		t.Fatalf("expected conv-2 in completedTasks, got %+v", snap.CompletedTasks)
+	}
+}
+
 func snapUnmarshal(raw []byte, dst *model.StateSnapshot) error {
 	return json.Unmarshal(raw, dst)
 }

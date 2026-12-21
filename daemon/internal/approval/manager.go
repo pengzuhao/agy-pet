@@ -112,6 +112,50 @@ func matchesHighRiskPattern(cmdLower, patLower string) bool {
 	}
 }
 
+// NeedsUserApproval detects tool calls that pause for interactive user approval/input
+// in the host IDE even when AGY-Pet's own popup approval is disabled.
+func NeedsUserApproval(tc *model.ToolCall, cfg model.Config) (bool, string, string) {
+	if tc == nil {
+		return false, "", ""
+	}
+	nameLower := strings.ToLower(strings.TrimSpace(tc.Name))
+	if nameLower == "ask_question" || nameLower == "askuserquestion" {
+		return true, "等待回答问题", ExtractCommand(tc)
+	}
+	if hasBoolArg(tc.Args, "BlockedOnUser", true) {
+		return true, "等待用户确认", ExtractCommand(tc)
+	}
+	if hasBoolArg(tc.Args, "SafeToAutoRun", false) {
+		cmd := ExtractCommand(tc)
+		summary := "等待命令审批"
+		if cmd != "" {
+			summary = "等待审批: " + truncate(cmd, 60)
+		}
+		return true, summary, cmd
+	}
+	return IsHighRisk(tc, cfg)
+}
+
+func hasBoolArg(args map[string]any, key string, want bool) bool {
+	for k, v := range args {
+		if !strings.EqualFold(k, key) {
+			continue
+		}
+		switch val := v.(type) {
+		case bool:
+			return val == want
+		case string:
+			if want && strings.EqualFold(strings.TrimSpace(val), "true") {
+				return true
+			}
+			if !want && strings.EqualFold(strings.TrimSpace(val), "false") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ExtractCommand extracts a human-readable command or argument summary from a ToolCall.
 func ExtractCommand(tc *model.ToolCall) string {
 	if tc == nil || len(tc.Args) == 0 {
@@ -261,6 +305,13 @@ func (m *Manager) Current() *model.ApprovalRequest {
 		return &cp
 	}
 	return nil
+}
+
+// PendingCount returns the number of currently suspended approval requests.
+func (m *Manager) PendingCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.pending)
 }
 
 func (m *Manager) remove(requestID string) {

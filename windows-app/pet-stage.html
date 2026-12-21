@@ -137,7 +137,9 @@
   let packs = [];
   let currentPack = null;
   let petState = 'idle';
-  let activeTasks = 0;
+  let runningTasksCount = 0;
+  let approvalTasksCount = 0;
+  let completedTasksCount = 0;
   let showcaseActive = false;
   let showcaseTimer = null;
   let showcaseIdx = 0;
@@ -436,12 +438,30 @@
   }
 
   function updateTaskBadge() {
-    if (activeTasks > 0) {
-      taskBadge.textContent = `⚡ ${activeTasks}`;
-      taskBadge.classList.add('visible');
-    } else {
+    if (runningTasksCount === 0 && approvalTasksCount === 0 && completedTasksCount === 0) {
       taskBadge.classList.remove('visible');
+      return;
     }
+    const parts = [];
+    if (runningTasksCount > 0) parts.push(`⚡${runningTasksCount}`);
+    if (approvalTasksCount > 0) parts.push(`🛡️${approvalTasksCount}`);
+    if (completedTasksCount > 0) parts.push(`✓${completedTasksCount}`);
+    if (runningTasksCount === 0 && approvalTasksCount > 0 && completedTasksCount === 0) {
+      taskBadge.textContent = `🛡️ ${approvalTasksCount}项待审批`;
+    } else if (runningTasksCount === 0 && approvalTasksCount === 0) {
+      taskBadge.textContent = completedTasksCount > 1 ? `✓ ${completedTasksCount}项完成` : '✓ 全部完成';
+    } else {
+      taskBadge.textContent = parts.join(' · ');
+    }
+    if (approvalTasksCount > 0) {
+      taskBadge.style.background = 'linear-gradient(135deg, #D97706, #B45309)';
+    } else if (runningTasksCount > 0) {
+      taskBadge.style.background = 'linear-gradient(135deg, #8B5CF6, #EC4899)';
+    } else {
+      taskBadge.style.background = 'linear-gradient(135deg, #10B981, #059669)';
+    }
+    taskBadge.title = `进行中 ${runningTasksCount} · 审批中 ${approvalTasksCount} · 已完成 ${completedTasksCount}`;
+    taskBadge.classList.add('visible');
   }
 
   function setShowcase(active) {
@@ -538,7 +558,12 @@
   api.on('pet:state', (st) => {
     if (!st) return;
     petState = st.state || 'idle';
-    activeTasks = Number(st.activeTasks) || 0;
+    const sessions = Array.isArray(st.activeSessions) ? st.activeSessions : [];
+    const done = Array.isArray(st.completedTasks) ? st.completedTasks : [];
+    const approvalSess = sessions.filter((s) => s && s.status === 'approval').length;
+    runningTasksCount = sessions.filter((s) => s && s.status !== 'approval').length;
+    approvalTasksCount = Math.max(approvalSess, Number(st.pendingApprovals) || 0);
+    completedTasksCount = done.length;
     updateTaskBadge();
     if (!showcaseActive) {
       playClip(pickStateClip(petState));

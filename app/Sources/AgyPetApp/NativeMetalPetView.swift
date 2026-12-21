@@ -396,6 +396,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var manualMood: String = ""
     private var systemMetrics: SystemMetrics = .initial
     private var activeTasks: [ActiveSessionInfo] = []
+    private var pendingApprovalCount: Int = 0
     private var completedTasks: [CompletedTaskInfo] = []
     private var tasksHydrated: Bool = false
     private var seenCompletedIds: Set<String> = []
@@ -781,7 +782,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         // Right-Shoulder Task Badge
         if !taskBadgeBtn.isHidden {
             taskBadgeBtn.sizeToFit()
-            let tw = min(w * 0.55, taskBadgeBtn.frame.width + 14)
+            let tw = min(w * 0.78, taskBadgeBtn.frame.width + 14)
             let th: CGFloat = 20
             taskBadgeBtn.frame = NSRect(x: (w - tw - 8).rounded(), y: (h * 0.72).rounded(), width: tw.rounded(), height: th)
         }
@@ -813,7 +814,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     @objc private func handleMoodPillClick() { onSystemMonitorRequested?() }
     @objc private func handleTaskBadgeClick() {
-        if activeTasks.isEmpty && !completedTasks.isEmpty {
+        let approvalCount = max(activeTasks.filter { $0.status == "approval" }.count, pendingApprovalCount)
+        let runningCount = activeTasks.filter { $0.status != "approval" }.count
+        if runningCount == 0 && approvalCount == 0 && !completedTasks.isEmpty {
             completedTasks = []
             updateTaskBadge()
             onAckTasksRequested?()
@@ -1316,7 +1319,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         updateMoodPill()
     }
 
-    func setTasksState(active: [ActiveSessionInfo], completed: [CompletedTaskInfo]) {
+    func setTasksState(active: [ActiveSessionInfo], pendingApprovals: Int = 0, completed: [CompletedTaskInfo]) {
         let prevActiveCount = activeTasks.count
         var newlyCompleted: [CompletedTaskInfo] = []
         for item in completed {
@@ -1330,6 +1333,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         tasksHydrated = true
 
         activeTasks = active
+        pendingApprovalCount = max(0, pendingApprovals)
         completedTasks = completed
         updateTaskBadge()
 
@@ -1504,38 +1508,78 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         taskDoneFadeTimer?.invalidate()
         taskDoneFadeTimer = nil
 
-        if activeTasks.isEmpty && completedTasks.isEmpty {
+        let runningTasks = activeTasks.filter { $0.status != "approval" }
+        let approvalTasks = activeTasks.filter { $0.status == "approval" }
+        let runningCount = runningTasks.count
+        let approvalCount = max(approvalTasks.count, pendingApprovalCount)
+        let doneCount = completedTasks.count
+
+        if runningCount == 0 && approvalCount == 0 && doneCount == 0 {
             if currentState == .thinking {
                 setStyledTitle(taskBadgeBtn, "…", fontSize: 10.5)
                 taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.22, green: 0.16, blue: 0.44, alpha: 0.86).cgColor
+                taskBadgeBtn.toolTip = "思考中…"
                 taskBadgeBtn.isHidden = false
                 layoutOverlays()
             } else {
+                taskBadgeBtn.toolTip = nil
                 taskBadgeBtn.isHidden = true
             }
             return
         }
 
-        if !activeTasks.isEmpty {
-            let txt = completedTasks.isEmpty
-                ? "⚡\(activeTasks.count)"
-                : "⚡\(activeTasks.count) · ✓\(completedTasks.count)"
-            setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
-            taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.30, green: 0.16, blue: 0.52, alpha: 0.88).cgColor
-            taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.55).cgColor
-        } else {
-            let txt = completedTasks.count > 1 ? "✓ \(completedTasks.count)项完成" : "✓ 全部完成"
+        // Strict display order: 进行中 (⚡) -> 审批中 (🛡️) -> 已完成 (✓)
+        if runningCount == 0 && approvalCount == 0 {
+            let txt = doneCount > 1 ? "✓ \(doneCount)项完成" : "✓ 全部完成"
             setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
             taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.38, blue: 0.28, alpha: 0.88).cgColor
             taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.58).cgColor
             taskDoneFadeTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self = self, self.activeTasks.isEmpty else { return }
+                    guard let self = self,
+                          self.activeTasks.isEmpty,
+                          self.pendingApprovalCount == 0 else { return }
                     self.taskBadgeBtn.isHidden = true
                     self.onAckTasksRequested?()
                 }
             }
+        } else if runningCount == 0 && doneCount == 0 {
+            let txt = "🛡️ \(approvalCount)项待审批"
+            setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
+            taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.57, green: 0.25, blue: 0.05, alpha: 0.92).cgColor
+            taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.75).cgColor
+        } else {
+            var parts: [String] = []
+            if runningCount > 0 { parts.append("⚡\(runningCount)") }
+            if approvalCount > 0 { parts.append("🛡️\(approvalCount)") }
+            if doneCount > 0 { parts.append("✓\(doneCount)") }
+            let txt = parts.joined(separator: " · ")
+            setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
+            if approvalCount > 0 {
+                taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.57, green: 0.25, blue: 0.05, alpha: 0.92).cgColor
+                taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.75).cgColor
+            } else {
+                taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.30, green: 0.16, blue: 0.52, alpha: 0.88).cgColor
+                taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.55).cgColor
+            }
         }
+
+        // Detailed hover tooltip in exact order: 进行中 · 审批中 · 已完成
+        var tipLines: [String] = ["进行中 \(runningCount) · 审批中 \(approvalCount) · 已完成 \(doneCount)"]
+        for s in runningTasks.prefix(3) {
+            let label = (s.lastUserInput?.isEmpty == false ? s.lastUserInput! : (s.lastTool ?? "处理中")).prefix(36)
+            tipLines.append("⚡ \(label)")
+        }
+        for s in approvalTasks.prefix(3) {
+            let label = (s.approvalSummary?.isEmpty == false ? s.approvalSummary! : (s.lastTool ?? "等待审批")).prefix(36)
+            tipLines.append("🛡️ \(label)")
+        }
+        for d in completedTasks.suffix(3).reversed() {
+            let icon = d.status == "error" ? "⚠️" : "✓"
+            tipLines.append("\(icon) \(d.summary.prefix(36))")
+        }
+        taskBadgeBtn.toolTip = tipLines.joined(separator: "\n")
+
         taskBadgeBtn.isHidden = false
         layoutOverlays()
     }

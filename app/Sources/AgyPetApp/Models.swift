@@ -1272,6 +1272,7 @@ struct ActiveSessionInfo: Codable, Equatable {
     let cwd: String?
     let lastTool: String?
     let lastUserInput: String?
+    let approvalSummary: String?
     let status: String
     let startedAt: String?
     let updatedAt: String?
@@ -1316,6 +1317,7 @@ struct DaemonStateSnapshot: Codable {
     let approval: ApprovalRequest?
     let quota: QuotaData?
     let activeSessions: [ActiveSessionInfo]?
+    let pendingApprovals: Int?
     let completedTasks: [CompletedTaskInfo]?
     let config: AppConfig?
     let showcaseActive: Bool?
@@ -1324,7 +1326,7 @@ struct DaemonStateSnapshot: Codable {
     let snoozedCategoryNames: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case state, bubble, approval, quota, activeSessions, completedTasks, config
+        case state, bubble, approval, quota, activeSessions, pendingApprovals, completedTasks, config
         case showcaseActive, showcaseStep, showcaseTotal, snoozedCategories
     }
 
@@ -1335,6 +1337,7 @@ struct DaemonStateSnapshot: Codable {
         self.approval = try? c.decode(ApprovalRequest.self, forKey: .approval)
         self.quota = try? c.decode(QuotaData.self, forKey: .quota)
         self.activeSessions = try? c.decode([ActiveSessionInfo].self, forKey: .activeSessions)
+        self.pendingApprovals = try? c.decode(Int.self, forKey: .pendingApprovals)
         self.completedTasks = try? c.decode([CompletedTaskInfo].self, forKey: .completedTasks)
         self.config = try? c.decode(AppConfig.self, forKey: .config)
         self.showcaseActive = try? c.decode(Bool.self, forKey: .showcaseActive)
@@ -1358,6 +1361,7 @@ struct DaemonStateSnapshot: Codable {
         try c.encodeIfPresent(approval, forKey: .approval)
         try c.encodeIfPresent(quota, forKey: .quota)
         try c.encodeIfPresent(activeSessions, forKey: .activeSessions)
+        try c.encodeIfPresent(pendingApprovals, forKey: .pendingApprovals)
         try c.encodeIfPresent(completedTasks, forKey: .completedTasks)
         try c.encodeIfPresent(config, forKey: .config)
         try c.encodeIfPresent(showcaseActive, forKey: .showcaseActive)

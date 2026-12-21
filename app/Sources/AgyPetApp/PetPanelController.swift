@@ -105,6 +105,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastIdleMotionPackId: String = ""
     private var lastIdleMotionConfig: PackIdleMotionConfig = .default
     private var lastActiveTasks: [ActiveSessionInfo] = []
+    private var lastPendingApprovals: Int = 0
     private var lastCompletedTasks: [CompletedTaskInfo] = []
     private var lastChatModePhase: ChatModePhase = .off
     private var lastSpeechActive: Bool = false
@@ -1189,18 +1190,19 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
-    func setTasksState(active: [ActiveSessionInfo], completed: [CompletedTaskInfo]) {
+    func setTasksState(active: [ActiveSessionInfo], pendingApprovals: Int = 0, completed: [CompletedTaskInfo]) {
         self.lastActiveTasks = active
+        self.lastPendingApprovals = pendingApprovals
         self.lastCompletedTasks = completed
         if isUsingMetal {
-            metalView.setTasksState(active: active, completed: completed)
+            metalView.setTasksState(active: active, pendingApprovals: pendingApprovals, completed: completed)
             return
         }
         guard let aData = try? JSONBridge.encoder.encode(active),
               let cData = try? JSONBridge.encoder.encode(completed),
               let aObj = try? JSONSerialization.jsonObject(with: aData),
               let cObj = try? JSONSerialization.jsonObject(with: cData),
-              let payload = JSONBridge.dictToJSONString(["active": aObj, "completed": cObj]) else {
+              let payload = JSONBridge.dictToJSONString(["active": aObj, "pendingApprovals": pendingApprovals, "completed": cObj]) else {
             return
         }
         evalJS("window.agyPet && window.agyPet.setTasksState(\(payload))")
