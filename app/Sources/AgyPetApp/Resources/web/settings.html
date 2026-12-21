@@ -1108,6 +1108,111 @@
     font-size: 11px;
     color: var(--gold);
   }
+
+  /* Multi-Agent Integration Cards */
+  .agent-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 11px;
+  }
+  .agent-card {
+    padding: 13px 14px;
+    border-radius: 15px;
+    background: var(--bg-card);
+    border: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 0.16s ease, background 0.16s ease;
+  }
+  .agent-card.is-connected {
+    border-color: rgba(52, 211, 153, 0.48);
+    background: linear-gradient(155deg, rgba(16, 185, 129, 0.12), rgba(41, 30, 72, 0.62));
+  }
+  .agent-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .agent-title {
+    font-size: 14px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .agent-vendor {
+    font-size: 11px;
+    color: var(--text-muted);
+    font-weight: 500;
+  }
+  .agent-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .agent-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid rgba(216, 180, 254, 0.24);
+    background: rgba(15, 10, 30, 0.5);
+    color: var(--text-muted);
+  }
+  .agent-pill.ok {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: #A7F3D0;
+  }
+  .agent-pill.warn {
+    background: rgba(245, 158, 11, 0.18);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #FDE68A;
+  }
+  .agent-pill.active {
+    background: rgba(236, 72, 153, 0.22);
+    border-color: rgba(244, 114, 182, 0.55);
+    color: #FBCFE8;
+  }
+  .agent-desc {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+  .agent-path {
+    font-family: ui-monospace, "SF Mono", Consolas, monospace;
+    font-size: 10.5px;
+    color: rgba(196, 181, 253, 0.78);
+    background: rgba(12, 8, 26, 0.52);
+    padding: 4px 8px;
+    border-radius: 8px;
+    word-break: break-all;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .agent-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: auto;
+    padding-top: 4px;
+  }
+  .agent-snippet {
+    font-family: ui-monospace, "SF Mono", Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #E9D5FF;
+    background: rgba(12, 8, 26, 0.68);
+    border: 1px solid rgba(216, 180, 254, 0.22);
+    border-radius: 10px;
+    padding: 10px 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
+    -webkit-user-select: text;
+  }
 </style>
 </head>
 <body>
@@ -1125,6 +1230,7 @@
       <button class="nav-btn" data-tab="persona">💖 性格脾气</button>
       <button class="nav-btn" data-tab="voice">🎵 萌系声线</button>
       <button class="nav-btn" data-tab="packs">🎨 素材画廊</button>
+      <button class="nav-btn" data-tab="agents">🤖 AI Agent 接入</button>
       <button class="nav-btn" data-tab="sysmon">💻 电脑状态感知</button>
       <button class="nav-btn" data-tab="privacy">🛡️ 隐私与互动</button>
 
@@ -1445,6 +1551,54 @@
         </div>
 
         <div class="pack-grid" id="pack-grid"></div>
+      </section>
+
+      <!-- 4.2 Multi-Agent Integration Tab -->
+      <section class="section" id="tab-agents">
+        <div class="panel-head" style="margin-bottom:4px;">
+          <h1 class="sec-title" style="margin:0;">跨平台多 AI Agent 统一接入</h1>
+          <button class="secondary-btn" id="btn-refresh-agents">↻ 重新扫描本机 Agent</button>
+        </div>
+        <p class="sec-desc">原生兼容 Antigravity、Claude Code、Codex / GPT、Cursor、WorkBuddy、DSH 与任意支持 MCP / Hook / Webhook 的 AI 工具（macOS &amp; Windows 零 Bash 依赖）。</p>
+
+        <div class="panel">
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">🎙️ 语音派活默认目标 Agent</div>
+              <div class="sw-sub">「智能自动」优先派往已连接的 Antigravity 侧边栏，未连接时自动降级到本机已安装的 Claude Code / Codex / Cursor CLI</div>
+            </div>
+            <select id="sel-preferred-agent" style="min-width:196px;">
+              <option value="auto">✨ 智能自动（推荐）</option>
+              <option value="agy">🚀 Antigravity (AGY)</option>
+              <option value="claude">🟣 Claude Code</option>
+              <option value="codex">🟢 OpenAI Codex / GPT</option>
+              <option value="cursor">⚡ Cursor</option>
+              <option value="workbuddy">🤝 WorkBuddy</option>
+              <option value="dsh">🐚 DSH</option>
+            </select>
+          </div>
+          <div class="import-3d-status" id="agent-action-status"></div>
+        </div>
+
+        <div class="agent-grid" id="agent-grid"></div>
+
+        <div class="panel" style="margin-top:14px;">
+          <div class="panel-head" style="margin-bottom:8px;">
+            <span class="panel-label">🔌 通用接入（任意自定义 Agent / 脚本 / CI）</span>
+            <span class="value-pill" id="agent-platform-pill">Cross-Platform</span>
+          </div>
+          <div class="agent-snippet" id="agent-generic-snippet"># 1. 通用 CLI 钩子（macOS / Windows 通用，无需 bash 或 curl）
+agy-petd hook --agent generic --event Stop
+
+# 2. HTTP Webhook 事件推送（status: working / thinking / done / error）
+curl -X POST http://127.0.0.1:17388/api/agents/generic/event \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"done","summary":"构建与测试全部通过"}'
+
+# 3. 命令行一键安装/查看所有 Agent
+agy-petd agents
+agy-petd install-agent --agent claude --agent cursor --agent codex --agent workbuddy --agent dsh</div>
+        </div>
       </section>
 
       <!-- 4.5 Computer System Monitor Tab -->
@@ -1771,6 +1925,7 @@
   let state = {
     config: {
       packId: 'dafeiyu',
+      preferredAgent: 'auto',
       scale: 1.0,
       bubbleScale: 1.0,
       personaId: 'genki_helper',
@@ -1862,6 +2017,7 @@
       document.querySelectorAll('.section').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${tab}`));
       if (mainScroller) mainScroller.scrollTop = 0;
       if (tab === 'sysmon') renderSystemMetrics();
+      if (tab === 'agents') loadAgents();
     });
   });
 
@@ -2972,6 +3128,7 @@
   const swSysScene = document.getElementById('sw-sys-scene');
   const swSysSound = document.getElementById('sw-sys-sound');
   const selTaskReport = document.getElementById('sel-task-report');
+  const selPreferredAgent = document.getElementById('sel-preferred-agent');
   const selSTTBackend = document.getElementById('sel-stt-backend');
   const inpSTTHotwords = document.getElementById('inp-stt-hotwords');
   const selTopPillMode = document.getElementById('sel-top-pill-mode');
@@ -2991,6 +3148,7 @@
     swJealous.checked = !!state.config.jealousyEnabled;
     swTts.checked = !!state.config.ttsEnabled;
     if (selTaskReport) selTaskReport.value = state.config.taskReportMode || 'dispatched';
+    if (selPreferredAgent) selPreferredAgent.value = state.config.preferredAgent || 'auto';
     if (selSTTBackend) selSTTBackend.value = state.config.sttBackend || 'qwen3_asr';
     if (inpSTTHotwords && document.activeElement !== inpSTTHotwords) {
       const hw = Array.isArray(state.config.sttHotwords) ? state.config.sttHotwords : [];
@@ -3023,6 +3181,10 @@
   swJealous.onchange = () => postNative({ type: 'updateConfig', patch: { jealousyEnabled: swJealous.checked } });
   swTts.onchange = () => postNative({ type: 'updateConfig', patch: { ttsEnabled: swTts.checked } });
   if (selTaskReport) selTaskReport.onchange = () => postNative({ type: 'updateConfig', patch: { taskReportMode: selTaskReport.value } });
+  if (selPreferredAgent) selPreferredAgent.onchange = () => {
+    state.config.preferredAgent = selPreferredAgent.value;
+    postNative({ type: 'updateConfig', patch: { preferredAgent: selPreferredAgent.value } });
+  };
   if (selSTTBackend) selSTTBackend.onchange = () => {
     state.config.sttBackend = selSTTBackend.value;
     postNative({ type: 'updateConfig', patch: { sttBackend: selSTTBackend.value } });
@@ -3235,6 +3397,128 @@
     listEl.innerHTML = hkHtml + gestureHtml;
   }
 
+  // Multi-Agent Integration Tab
+  let agentsCache = [];
+  let agentsLoading = false;
+  const agentGridEl = document.getElementById('agent-grid');
+  const agentStatusEl = document.getElementById('agent-action-status');
+  const agentPlatformPill = document.getElementById('agent-platform-pill');
+  const btnRefreshAgents = document.getElementById('btn-refresh-agents');
+
+  function setAgentStatus(msg, tone) {
+    if (!agentStatusEl) return;
+    agentStatusEl.textContent = msg || '';
+    agentStatusEl.classList.remove('ok', 'err');
+    if (tone === 'ok') agentStatusEl.classList.add('ok');
+    if (tone === 'err') agentStatusEl.classList.add('err');
+  }
+
+  function renderAgents() {
+    if (!agentGridEl) return;
+    if (!Array.isArray(agentsCache) || agentsCache.length === 0) {
+      agentGridEl.innerHTML = `<div class="panel" style="grid-column:1/-1; margin:0;"><div class="sw-sub">${agentsLoading ? '正在扫描本机已安装的 AI Agent…' : '暂无检测数据（请确认 agy-petd 正在运行后点击右上角刷新）'}</div></div>`;
+      return;
+    }
+    agentGridEl.innerHTML = agentsCache.map((a) => {
+      const caps = Array.isArray(a.capabilities) ? a.capabilities : [];
+      const connected = !!(a.connected || a.hookInstalled || a.mcpInstalled);
+      const pills = [];
+      if (a.detected) {
+        pills.push('<span class="agent-pill ok">✓ 已检测到</span>');
+      } else if (a.id !== 'generic') {
+        pills.push('<span class="agent-pill">未检测到本机目录</span>');
+      }
+      if (a.hookInstalled) pills.push('<span class="agent-pill ok">Hook / Skill 已就绪</span>');
+      if (a.mcpInstalled) pills.push('<span class="agent-pill ok">MCP 已接入</span>');
+      if (a.activeTasks > 0) pills.push(`<span class="agent-pill active">🔥 运行中 ${a.activeTasks}</span>`);
+      if (caps.includes('dispatch')) pills.push('<span class="agent-pill warn">🎙️ 支持语音派活</span>');
+
+      const actionHtml = a.id === 'generic'
+        ? '<span class="agent-pill">使用下方 CLI / Webhook 接入</span>'
+        : `
+          <button type="button" class="primary-btn" data-agent-install="${escapeHtml(a.id)}" style="padding:6px 12px; font-size:11.5px;">${connected ? '↻ 重新同步接入' : '⚡ 一键接入'}</button>
+          ${connected ? `<button type="button" class="secondary-btn" data-agent-uninstall="${escapeHtml(a.id)}" style="padding:6px 10px; font-size:11.5px;">卸载</button>` : ''}
+        `;
+
+      const pathLines = [a.hookConfig, a.mcpConfig].filter(Boolean);
+      const pathHtml = pathLines.length > 0
+        ? `<div class="agent-path">${escapeHtml(pathLines.join(' · '))}</div>`
+        : '';
+
+      return `
+        <div class="agent-card ${connected ? 'is-connected' : ''}">
+          <div class="agent-head">
+            <div class="agent-title">${escapeHtml(a.emoji || '🤖')} ${escapeHtml(a.name || a.id)}</div>
+            <span class="agent-vendor">${escapeHtml(a.vendor || '')}</span>
+          </div>
+          <div class="agent-badges">${pills.join('')}</div>
+          <div class="agent-desc">${escapeHtml(a.description || '')}</div>
+          ${pathHtml}
+          <div class="agent-actions">${actionHtml}</div>
+        </div>
+      `;
+    }).join('');
+
+    agentGridEl.querySelectorAll('[data-agent-install]').forEach((btn) => {
+      btn.addEventListener('click', () => runAgentMutation(btn.getAttribute('data-agent-install'), 'install', btn));
+    });
+    agentGridEl.querySelectorAll('[data-agent-uninstall]').forEach((btn) => {
+      btn.addEventListener('click', () => runAgentMutation(btn.getAttribute('data-agent-uninstall'), 'uninstall', btn));
+    });
+  }
+
+  async function loadAgents() {
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/+$/, '');
+    agentsLoading = true;
+    renderAgents();
+    try {
+      const resp = await fetch(`${base}/api/agents`, { method: 'GET' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      agentsCache = Array.isArray(data.agents) ? data.agents : [];
+      if (agentPlatformPill && data.platform) {
+        agentPlatformPill.textContent = `${data.platform}`;
+      }
+      if (data.preferredAgent && selPreferredAgent) {
+        state.config.preferredAgent = data.preferredAgent;
+        selPreferredAgent.value = data.preferredAgent;
+      }
+      setAgentStatus('');
+    } catch (err) {
+      setAgentStatus(`⚠️ 获取 Agent 列表失败：${err.message || err}`, 'err');
+    } finally {
+      agentsLoading = false;
+      renderAgents();
+    }
+  }
+
+  async function runAgentMutation(agentId, action, btnEl) {
+    if (!agentId) return;
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/+$/, '');
+    if (btnEl) btnEl.disabled = true;
+    setAgentStatus(action === 'install' ? `正在一键配置 ${agentId}（自动备份原配置）…` : `正在安全移除 ${agentId} 的 AGY-Pet 接入项…`);
+    try {
+      const resp = await fetch(`${base}/api/agents/${encodeURIComponent(agentId)}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data.error) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      const files = Array.isArray(data.modifiedFiles) && data.modifiedFiles.length > 0 ? ` (${data.modifiedFiles.join(', ')})` : '';
+      const detail = (data.message || (action === 'install' ? '接入成功' : '已卸载')) + files;
+      setAgentStatus(`✓ ${agentId}：${detail}`, 'ok');
+      await loadAgents();
+    } catch (err) {
+      setAgentStatus(`⚠️ ${agentId} 操作失败：${err.message || err}`, 'err');
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  if (btnRefreshAgents) btnRefreshAgents.onclick = () => loadAgents();
+
   function renderAll() {
     syncScaleUI();
     renderPersonas();
@@ -3245,6 +3529,7 @@
     syncDaemonStatus();
     renderSystemMetrics();
     renderBrandAndHotkeys();
+    if (activeTabName === 'agents') loadAgents();
   }
 
   window.agySettings = {

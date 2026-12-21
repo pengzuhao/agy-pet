@@ -1,0 +1,320 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
+	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
+)
+
+func (s *Server) handleListAgents(w http.ResponseWriter, _ *http.Request) {
+	snap := s.deps.Machine.Snapshot()
+	activeByAgent := make(map[string]int)
+	for _, sess := range snap.ActiveSessions {
+		aid := sess.AgentID
+		if aid == "" {
+			if idx := strings.Index(sess.ConversationID, ":"); idx > 0 {
+				aid = agents.NormalizeAgentID(sess.ConversationID[:idx])
+			} else {
+				aid = agents.AgentAGY
+			}
+		}
+		activeByAgent[aid]++
+	}
+	list := agents.DetectAll("", s.deps.Dispatcher.LSConnected(), activeByAgent)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
+		"preferredAgent": snap.Config.PreferredAgent,
+		"agents":         list,
+	})
+}
+
+func (s *Server) handleInstallAgent(w http.ResponseWriter, r *http.Request) {
+	agentID := strings.TrimSpace(r.PathValue("agent"))
+	exePath, _ := os.Executable()
+	res, err := agents.Install(agentID, exePath, "", "")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleUninstallAgent(w http.ResponseWriter, r *http.Request) {
+	agentID := strings.TrimSpace(r.PathValue("agent"))
+	res, err := agents.Uninstall(agentID, "")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// handleAgentHook processes lifecycle hooks from any supported AI agent (AGY, Claude Code,
+// Codex/GPT, Cursor, WorkBuddy, DSH, Generic) and returns the agent's native approval dialect.
+func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
+	rawAgent := strings.TrimSpace(r.PathValue("agent"))
+	rawEvent := strings.TrimSpace(r.PathValue("event"))
+	canonAgent := agents.NormalizeAgentID(rawAgent)
+	if canonAgent == "auto" {
+		canonAgent = agents.AgentGeneric
+	}
+
+	// Preserve full native Antigravity LS + transcript hook pipeline when agent == agy
+	if canonAgent == agents.AgentAGY {
+		r.SetPathValue("event", agents.NormalizeEventName(agents.AgentAGY, rawEvent))
+		s.handleHook(w, r)
+		return
+	}
+
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	ev := agents.NormalizeHookPayload(canonAgent, rawEvent, body)
+	cfg := s.deps.ConfigStore.Get()
+	p := personas.MustGet(cfg.PersonaID)
+	tagPrefix := fmt.Sprintf("[%s] ", ev.AgentName)
+
+	switch ev.Event {
+	case "UserPromptSubmit":
+		s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, "", ev.Prompt, "thinking")
+		s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 0, "status", 0)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case "PreToolUse":
+		s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
+		if cfg.ApprovalEnabled && s.isHighRiskTool(cfg, ev.ToolName, ev.Command) {
+			timeoutSec := cfg.ApprovalTimeoutSec
+			if timeoutSec < 5 {
+				timeoutSec = 30
+			}
+			summary := tagPrefix + "执行高危操作：" + ev.ToolName
+			if ev.Command != "" {
+				summary = tagPrefix + ev.Command
+				if len([]rune(summary)) > 72 {
+					summary = string([]rune(summary)[:72]) + "…"
+				}
+			}
+			reqObj := s.deps.Approvals.Create(ev.ToolName, summary, ev.Command, ev.ConversationID, timeoutSec)
+			reqObj.AgentID = ev.AgentID
+			reqObj.AgentName = ev.AgentName
+			bubbleLine := tagPrefix + p.PickLineForUser("approval", cfg.UserNickname)
+			s.deps.Machine.SetApproval(&reqObj, bubbleLine)
+			s.deps.Hub.Broadcast("approval_request", reqObj)
+			s.emitCueForVoice(model.CueAlert, cfg.VoiceID, "", model.EmotionWorried, true)
+
+			decision, timedOut := s.deps.Approvals.Wait(r.Context(), reqObj.RequestID, time.Duration(timeoutSec)*time.Second)
+			s.deps.Hub.Broadcast("approval_resolved", model.ApprovalResolved{
+				RequestID: reqObj.RequestID,
+				Decision:  decision,
+			})
+			s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
+			reason := ""
+			if decision == "deny" {
+				reason = "Denied by user via AGY-Pet"
+			} else if decision != "allow" && timedOut {
+				reason = "Approval timed out in AGY-Pet"
+			}
+			writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, decision, reason))
+			return
+		}
+		s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
+		writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, "allow", ""))
+
+	case "PostToolUse":
+		s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
+		s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case "Stop":
+		status := "done"
+		if ev.IsError {
+			status = "error"
+		}
+		summary := strings.TrimSpace(ev.Summary)
+		if len([]rune(summary)) > 110 {
+			summary = string([]rune(summary)[:110]) + "…"
+		}
+		remaining := s.deps.Machine.CompleteSession(ev.ConversationID, tagPrefix+summary, status)
+
+		reportLine := tagPrefix + p.FormatTaskReportForUser(ev.IsError, false, summary, cfg.UserNickname)
+		nextState := model.StateHappy
+		em := p.EmotionForState(model.StateHappy)
+		cue := model.CueHappy
+		if ev.IsError {
+			nextState = model.StateError
+			em = model.EmotionWorried
+			cue = model.CueError
+		}
+		if remaining > 0 {
+			s.deps.Machine.ShowBubble(reportLine, em, 5200, "status")
+		} else if cfg.TaskReportMode != model.TaskReportOff {
+			s.deps.Machine.SetStateFromHook(nextState, reportLine, em, 5600, "status", 5*time.Second)
+		} else {
+			s.deps.Machine.SetStateFromHook(model.StateIdle, "", p.EmotionForState(model.StateIdle), 0, "status", 0)
+		}
+		if cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled {
+			go s.speakSingle(s.closeCtx, 0, reportLine, cfg.VoiceID, em, cue, false)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	case "Notification":
+		msg := strings.TrimSpace(ev.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(ev.Summary)
+		}
+		if msg != "" {
+			s.deps.Machine.ShowBubble(tagPrefix+msg, p.EmotionForState(model.StateSpeaking), 5200, "status")
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
+type agentWebhookEventRequest struct {
+	ConversationID string `json:"conversationId"`
+	Status         string `json:"status"` // thinking | working | done | error | notify
+	Summary        string `json:"summary"`
+	ToolName       string `json:"toolName,omitempty"`
+	Cwd            string `json:"cwd,omitempty"`
+}
+
+// handleAgentWebhookEvent provides a simple, universal JSON webhook for DSH, WorkBuddy,
+// and custom scripts that do not speak Claude/Cursor hook schemas.
+func (s *Server) handleAgentWebhookEvent(w http.ResponseWriter, r *http.Request) {
+	rawAgent := strings.TrimSpace(r.PathValue("agent"))
+	canonAgent := agents.NormalizeAgentID(rawAgent)
+	if canonAgent == "auto" {
+		canonAgent = agents.AgentGeneric
+	}
+	var req agentWebhookEventRequest
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	status := strings.ToLower(strings.TrimSpace(req.Status))
+	var hookEvent string
+	switch status {
+	case "thinking":
+		hookEvent = "UserPromptSubmit"
+	case "working", "tool":
+		hookEvent = "PostToolUse"
+	case "done", "complete", "error", "failed":
+		hookEvent = "Stop"
+	default:
+		hookEvent = "Notification"
+	}
+
+	raw, _ := json.Marshal(map[string]any{
+		"conversation_id": req.ConversationID,
+		"status":          status,
+		"summary":         req.Summary,
+		"message":         req.Summary,
+		"tool_name":       req.ToolName,
+		"cwd":             req.Cwd,
+		"is_error":        status == "error" || status == "failed",
+	})
+	cloned := r.Clone(r.Context())
+	cloned.Body = io.NopCloser(strings.NewReader(string(raw)))
+	cloned.SetPathValue("agent", canonAgent)
+	cloned.SetPathValue("event", hookEvent)
+	s.handleAgentHook(w, cloned)
+}
+
+func (s *Server) isHighRiskTool(cfg model.Config, toolName, command string) bool {
+	if command == "" {
+		return false
+	}
+	lowerTool := strings.ToLower(strings.TrimSpace(toolName))
+	toolMatch := lowerTool == "" || lowerTool == "bash" || lowerTool == "shell" || lowerTool == "run_command"
+	for _, t := range cfg.HighRiskTools {
+		if strings.EqualFold(strings.TrimSpace(t), toolName) {
+			toolMatch = true
+			break
+		}
+	}
+	if !toolMatch {
+		return false
+	}
+	lowerCmd := strings.ToLower(command)
+	for _, pat := range cfg.HighRiskPatterns {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p != "" && strings.Contains(lowerCmd, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// dispatchVoiceTaskMultiAgent routes voice dispatch requests to Antigravity LS (default when
+// connected) or headless CLI agents (Claude Code / Codex GPT / Cursor Agent) based on preferredAgent.
+func (s *Server) dispatchVoiceTaskMultiAgent(
+	ctx context.Context,
+	cfg model.Config,
+	p personas.Persona,
+	text, target string,
+	turnCtx context.Context,
+	turnGen uint64,
+) (route, convID string, err error) {
+	chosen := agents.ResolveDispatchTarget(cfg.PreferredAgent, s.deps.Dispatcher.LSConnected())
+	if chosen == agents.AgentAGY {
+		return s.deps.Dispatcher.Dispatch(ctx, text, target)
+	}
+
+	switch chosen {
+	case agents.AgentClaude, agents.AgentCodex, agents.AgentCursor:
+		convID = fmt.Sprintf("%s:voice-%d", chosen, time.Now().UnixMilli())
+		route = chosen + "_cli"
+		s.deps.Machine.UpsertSession(convID, chosen, "", "", text, "working")
+		go func(agentID, cid, prompt string) {
+			res, runErr := agents.RunHeadlessCLITask(s.closeCtx, agentID, prompt, "")
+			status := "done"
+			isErr := runErr != nil
+			summary := res.Output
+			if isErr {
+				status = "error"
+				if summary == "" {
+					summary = runErr.Error()
+				}
+			}
+			s.deps.Machine.CompleteSession(cid, fmt.Sprintf("[%s] %s", res.AgentName, summary), status)
+			curCfg := s.deps.ConfigStore.Get()
+			curP := personas.MustGet(curCfg.PersonaID)
+			line := fmt.Sprintf("[%s] %s", res.AgentName, curP.FormatTaskReportForUser(isErr, true, summary, curCfg.UserNickname))
+			em := curP.EmotionForState(model.StateHappy)
+			cue := model.CueHappy
+			st := model.StateHappy
+			if isErr {
+				em = model.EmotionWorried
+				cue = model.CueError
+				st = model.StateError
+			}
+			s.deps.Machine.SetState(st, line, em, 6200, "status", 5*time.Second)
+			if curCfg.TTSEnabled && curCfg.TaskReportMode != model.TaskReportOff && curCfg.TaskReportMode != model.TaskReportBubbleOnly {
+				go s.speakSingle(s.closeCtx, 0, line, curCfg.VoiceID, em, cue, true)
+			}
+			log.Printf("multi-agent headless dispatch finished: agent=%s convID=%s err=%v", agentID, cid, runErr)
+		}(chosen, convID, text)
+		return route, convID, nil
+
+	default:
+		// Fall back to Antigravity LS if available, otherwise return informative error
+		if s.deps.Dispatcher.LSConnected() {
+			return s.deps.Dispatcher.Dispatch(ctx, text, target)
+		}
+		return "", "", errors.Join(agy.ErrLSNotConnected, fmt.Errorf("当前目标 Agent (%s) 暂未检测到可用 CLI，请在设置中心接入 Antigravity / Claude Code / Codex / Cursor", agents.DisplayName(chosen)))
+	}
+}

@@ -130,6 +130,14 @@ func collectReadOnlyResourcesFresh(ctx context.Context, ttsBaseURL, ttsStatus st
 		},
 	}
 
+	if collectPlatformHostMetrics(probeCtx, &snap) {
+		resCacheMu.Lock()
+		resCacheSnap = snap
+		resCacheAt = time.Now()
+		resCacheMu.Unlock()
+		return snap
+	}
+
 	var (
 		mu sync.Mutex
 		wg sync.WaitGroup

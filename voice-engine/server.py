@@ -939,7 +939,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                 resolved = candidate.resolve()
                 allowed_roots = [
                     (BASE_DIR / "refs").resolve(),
-                    (Path.home() / ".config" / "agy-pet" / "custom_voices").resolve(),
+                    _custom_voices_dir(),
                 ]
                 if any(
                     resolved == root or root in resolved.parents
@@ -1175,6 +1175,72 @@ class MacOSSayBackend(BaseTTSBackend):
         ), int(sr)
 
 
+def _custom_voices_dir() -> Path:
+    if sys.platform == "win32":
+        app_data = os.environ.get("APPDATA", "").strip()
+        if app_data:
+            return (Path(app_data) / "agy-pet" / "custom_voices").resolve()
+    return (Path.home() / ".config" / "agy-pet" / "custom_voices").resolve()
+
+
+class WindowsSapiBackend(BaseTTSBackend):
+    """Zero-download Windows fallback using built-in PowerShell System.Speech.Synthesis."""
+
+    name = "sapi"
+
+    def is_available(self) -> bool:
+        return sys.platform == "win32" and shutil.which("powershell") is not None
+
+    def load(self) -> None:
+        if not self.is_available():
+            raise RuntimeError("Windows SAPI PowerShell TTS is unavailable")
+        self.loaded = True
+
+    def synthesize(
+        self,
+        text: str,
+        voice_cfg: dict[str, Any],
+        emotion_cfg: dict[str, Any],
+        speed: float,
+        is_cancelled: CancelCheck | None = None,
+    ) -> tuple[np.ndarray, int]:
+        if is_cancelled and is_cancelled():
+            raise SynthesisCancelledError("cancelled before sapi synthesis")
+        if not self.loaded:
+            self.load()
+        rate = int(max(-5, min(5, round((speed - 1.0) * 6.0))))
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            tmp_path = tf.name
+        try:
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                "$s.Rate = [int]$args[0]; "
+                "$s.SetOutputToWaveFile($args[1]); "
+                "$s.Speak($args[2]); "
+                "$s.Dispose()"
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script, str(rate), tmp_path, text],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=20,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError(f"Windows SAPI failed: {proc.stderr.decode('utf-8', errors='ignore')}")
+            samples, sr = sf.read(tmp_path, dtype="float32", always_2d=False)
+            if samples.ndim > 1:
+                samples = samples.mean(axis=1)
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        samples = apply_voice_character_dsp(np.asarray(samples, dtype=np.float32), int(sr), voice_cfg)
+        return _polish_waveform(samples, int(sr), gain_db=float(emotion_cfg.get("gainDb", 0.0))), int(sr)
+
+
 # ---------------------------------------------------------------------------
 # Engine Manager & FastAPI App
 # ---------------------------------------------------------------------------
@@ -1231,6 +1297,7 @@ class VoiceEngine:
             ),
             "kokoro": KokoroSherpaBackend(models_dir, num_threads=num_threads),
             "say": MacOSSayBackend(models_dir, num_threads=num_threads),
+            "sapi": WindowsSapiBackend(models_dir, num_threads=num_threads),
         }
         self.stt = LocalSTTEngine(
             models_dir=models_dir,
@@ -1263,7 +1330,7 @@ class VoiceEngine:
         return [name for name, b in self.backends.items() if b.is_available()]
 
     def _load_custom_voices(self) -> dict[str, dict[str, Any]]:
-        custom_dir = (Path.home() / ".config" / "agy-pet" / "custom_voices").resolve()
+        custom_dir = _custom_voices_dir()
         manifest = custom_dir / "voices.json"
         try:
             st = manifest.stat()
@@ -1325,11 +1392,12 @@ class VoiceEngine:
 
     def _candidate_order(self) -> list[str]:
         if self.requested_backend == "auto":
-            return ["mlx", "kokoro", "say"]
+            return ["mlx", "kokoro", "say", "sapi"]
         if self.requested_backend in self.backends:
             order = [self.requested_backend]
-            if self.requested_backend != "say":
-                order.append("say")
+            for fb in ("say", "sapi"):
+                if fb != self.requested_backend and fb not in order:
+                    order.append(fb)
             return order
         raise ValueError(f"Unsupported backend: {self.requested_backend}")
 

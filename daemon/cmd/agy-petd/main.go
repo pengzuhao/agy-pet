@@ -27,6 +27,9 @@ import (
 )
 
 func main() {
+	if runSubcommand(os.Args) {
+		return
+	}
 	addr := flag.String("addr", "127.0.0.1:17388", "HTTP listen address")
 	configPath := flag.String("config", config.DefaultPath(), "Path to config.json")
 	repoRoot := flag.String("repo-root", detectRepoRoot(), "Path to agy-pet repository root (for packs/ and voice-engine/)")

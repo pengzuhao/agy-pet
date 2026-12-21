@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 
+	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
@@ -29,8 +31,13 @@ type Store struct {
 	cfg  model.Config
 }
 
-// DefaultPath returns ~/.config/agy-pet/config.json.
+// DefaultPath returns %APPDATA%\agy-pet\config.json on Windows or ~/.config/agy-pet/config.json on macOS/Linux.
 func DefaultPath() string {
+	if runtime.GOOS == "windows" {
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			return filepath.Join(appData, "agy-pet", "config.json")
+		}
+	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return "config.json"
@@ -246,6 +253,12 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	}
 	if p.MotionSpeed != nil {
 		cfg.MotionSpeed = *p.MotionSpeed
+	}
+	if p.PreferredAgent != nil {
+		norm := agents.NormalizeAgentID(*p.PreferredAgent)
+		if agents.ValidPreferredAgent(norm) {
+			cfg.PreferredAgent = norm
+		}
 	}
 	if p.HideOnFullscreenApps != nil {
 		cfg.HideOnFullscreenApps = append([]string{}, (*p.HideOnFullscreenApps)...)
