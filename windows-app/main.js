@@ -298,6 +298,9 @@ function positionBubble(width, height) {
 }
 
 function showBubble(channel, payload) {
+  if (dockedEdge !== 'none' && channel === 'bubble:show') {
+    return;
+  }
   if (!bubbleWin) createBubbleWindow();
   bubbleWin.webContents.send('bubble:scale', { scale: appState.config.bubbleScale || 1.0 });
   bubbleWin.webContents.send(channel, payload);
@@ -848,6 +851,7 @@ function commitEdgeDock(edge) {
     : Math.round(wa.x + wa.width - b.width * 0.56);
   const targetY = Math.max(wa.y, Math.min(wa.y + wa.height - b.height, b.y));
   sendPetEdgeDock(true, edge, true, 'dock');
+  hideBubble();
   animatePetX(targetX, targetY, 260);
 }
 

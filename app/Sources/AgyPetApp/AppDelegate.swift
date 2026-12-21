@@ -216,6 +216,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.bubbleController.setPetPanelHovering(hovering)
         }
 
+        petController.onEdgeDockedChanged = { [weak self] docked in
+            self?.bubbleController.setEdgeDockedSpeechMuted(docked)
+        }
+        bubbleController.setEdgeDockedSpeechMuted(petController.dockedEdge != .none)
+
         petController.onOpenSettingsRequested = { [weak self] in
             self?.openSettingsWindow()
         }
