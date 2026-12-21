@@ -55,20 +55,22 @@ type Options struct {
 	RepoRoot     string
 	CfgStore     *config.Store
 	HTTPClient   *http.Client
-	StartTimeout time.Duration // default 15s
-	DisableSpawn bool          // true when external server is already managed or in unit tests
+	StartTimeout         time.Duration // default 15s
+	DisableSpawn         bool          // true when external server is already managed or in unit tests
+	EnableNativeFallback bool          // fall back to built-in OS TTS (macOS say / Windows SAPI) if voice-engine is unavailable
 }
 
 // Manager lazily starts the Python voice-engine subprocess on demand, synthesizes speech,
 // and gracefully calls POST /shutdown after ttsIdleUnloadSec of inactivity to free RAM.
 type Manager struct {
-	mu           sync.Mutex
-	baseURL      string
-	repoRoot     string
-	cfgStore     *config.Store
-	httpClient   *http.Client
-	startTimeout time.Duration
-	disableSpawn bool
+	mu                   sync.Mutex
+	baseURL              string
+	repoRoot             string
+	cfgStore             *config.Store
+	httpClient           *http.Client
+	startTimeout         time.Duration
+	disableSpawn         bool
+	enableNativeFallback bool
 
 	status    string
 	cmd       *exec.Cmd
@@ -97,9 +99,10 @@ func NewManager(opts Options) *Manager {
 		repoRoot:     opts.RepoRoot,
 		cfgStore:     opts.CfgStore,
 		httpClient:   client,
-		startTimeout: startTimeout,
-		disableSpawn: opts.DisableSpawn,
-		status:       StatusSleeping,
+		startTimeout:         startTimeout,
+		disableSpawn:         opts.DisableSpawn,
+		enableNativeFallback: opts.EnableNativeFallback,
+		status:               StatusSleeping,
 	}
 }
 
@@ -212,6 +215,11 @@ func (m *Manager) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 	m.beginUse()
 	defer m.endUse()
 	if err := m.ensureRunning(ctx); err != nil {
+		if m.enableNativeFallback {
+			if wav, fbErr := synthesizeNativeOS(ctx, req.Text, req.Speed); fbErr == nil {
+				return wav, nil
+			}
+		}
 		return nil, err
 	}
 

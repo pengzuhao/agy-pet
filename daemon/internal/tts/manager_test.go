@@ -106,6 +106,28 @@ func TestDegradesGracefullyWhenUnavailable(t *testing.T) {
 	}
 }
 
+func TestNativeFallbackSynthesizesWithoutPython(t *testing.T) {
+	mgr := NewManager(Options{
+		BaseURL:              "http://127.0.0.1:1",
+		RepoRoot:             t.TempDir(),
+		StartTimeout:         100 * time.Millisecond,
+		EnableNativeFallback: true,
+	})
+	defer mgr.Close()
+
+	wav, err := mgr.Synthesize(context.Background(), SynthesizeRequest{
+		Text:    "测试原生兜底",
+		VoiceID: "neko_sweet",
+		Speed:   1.0,
+	})
+	if err != nil {
+		t.Fatalf("expected native OS fallback to succeed, got error: %v", err)
+	}
+	if len(wav) < 44 || string(wav[:4]) != "RIFF" {
+		t.Fatalf("expected valid RIFF WAV bytes, got len=%d", len(wav))
+	}
+}
+
 func TestShutdownConcurrentWithReaperNoRace(t *testing.T) {
 	repoRoot := t.TempDir()
 	venvBin := filepath.Join(repoRoot, "voice-engine", ".venv", "bin")
