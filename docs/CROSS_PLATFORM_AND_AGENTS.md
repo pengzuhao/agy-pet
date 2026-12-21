@@ -12,7 +12,7 @@ AGY-Pet 现已全面升级为 **跨平台（macOS + Windows）** 与 **跨 AI Ag
 | **防录屏隐身** | 原生 `NSWindow.sharingType = .none` | 原生 `BrowserWindow.setContentProtection(true)`（`WDA_EXCLUDEFROMCAPTURE`） |
 | **气泡与审批卡** | 纯原生 AppKit 磨砂玻璃浮层（极简文本 + `×`） | 无边框透明独立浮层（极简文本 + `×` / 审批放行 / 额度倒计时） |
 | **设置中心 UI** | 共用 `settings.html`（含素材/音色/性格导入 + AI Agent 接入页） | 共用同一份 `settings.html`（Electron IPC 桥接原生文件对话框，零重复维护） |
-| **本地离线语音 TTS** | MLX Qwen3-TTS ➔ Kokoro ➔ Sherpa ➔ macOS `say` | Kokoro / Sherpa ➔ **Windows 原生 SAPI（零下载开箱即用）** |
+| **本地离线语音 TTS** | MLX Qwen3-TTS + Kokoro（全量版） / 无语音进程（极简版） | Kokoro v1.1-zh（全量版） / 无语音进程（极简版） |
 | **后台守护进程** | Go 单文件 `daemon/bin/agy-petd`（`127.0.0.1:17388`） | Go 单文件 `daemon/bin/agy-petd.exe`（`x64` & `arm64`） |
 | **配置与资产路径** | `~/.config/agy-pet/` | `%APPDATA%\agy-pet\` |
 | **一键安装方式** | `curl -fsSL .../install.sh \| bash` | `irm .../install.ps1 \| iex` |

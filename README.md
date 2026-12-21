@@ -11,7 +11,7 @@
 [![Swift](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](./app/Package.swift)
 [![Go](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)](./daemon/go.mod)
 [![Multi-Agent](https://img.shields.io/badge/Agents-AGY%20%7C%20Claude%20%7C%20Codex%20%7C%20Cursor%20%7C%20WorkBuddy%20%7C%20DSH-8B5CF6)](./docs/CROSS_PLATFORM_AND_AGENTS.md)
-[![Privacy](https://img.shields.io/badge/100%25%20Local-Zero%20Cloud%20API-10B981)](#-系统架构)
+[![Privacy](https://img.shields.io/badge/100%25%20Local-Zero%20Cloud%20API-10B981)](#-系统架构与扩展文档)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366F1.svg)](./LICENSE)
 
 <br/>
@@ -19,35 +19,97 @@
 <img src="./docs/assets/hero-cast.png" alt="AGY-Pet 9位内置角色阵容：大肥鱼、Gemini娘、美女豆姐、Claude大小姐、GPT白龙女王、憨批豆包、紫罗兰Gemini娘、国风千问娘、Grok娘" width="100%" />
 
 <p>
-  <a href="#-跨平台与多-ai-agent-支持">跨平台 &amp; 多 Agent</a> •
+  <a href="#-快速开始">快速安装</a> •
+  <a href="#-支持的-ai-agent">支持 Agent</a> •
   <a href="#-角色与素材展示">角色与素材</a> •
   <a href="#-动作动图展示">动作动图</a> •
   <a href="#-性格脾气与本地声线">性格与声线</a> •
   <a href="#-核心交互与系统感知">核心功能</a> •
-  <a href="#-系统架构">系统架构</a> •
-  <a href="#-一键安装与快速开始">一键安装</a> •
-  <a href="#-作为-antigravity-agy-插件安装双轨方案">AGY 插件</a>
+  <a href="#-系统架构与扩展文档">架构与文档</a>
 </p>
 
 </div>
 
 ---
 
-## 🌐 跨平台与多 AI Agent 支持
+## 🚀 快速开始
 
-AGY-Pet 已重构为 **跨平台（macOS 13+ & Windows 10/11）+ 跨 AI Agent** 统一桌面伴侣，一套纯 Go 后台引擎（`agy-petd`）无 Bash/curl 依赖地驱动双端渲染与 7 类主流 Agent：
+### 1. 一行命令安装
 
-| AI Agent | 接入能力 | 一键接入命令（或在设置中心「🤖 AI Agent 接入」点击按钮） |
+提供两种安装版本，按需选一条复制运行即可：
+
+| 版本 | 包含内容 | 默认运行模式 |
 |---|---|---|
-| **Antigravity (AGY)** | Hooks 全生命周期 + 高危审批 + MCP + 侧边栏语音派活 | `agy-petd install-agent --agent agy` |
-| **Claude Code** | `PreToolUse/PostToolUse/Stop` Hooks + 审批方言 + MCP + `claude -p` 派活 | `agy-petd install-agent --agent claude` |
-| **OpenAI Codex / GPT** | `config.toml` `notify` 钩子 + `[mcp_servers.agy-pet]` + `codex exec` 派活 | `agy-petd install-agent --agent codex` |
-| **Cursor** | `hooks.json`（含 `beforeShellExecution` 审批）+ `mcp.json` + CLI 派活 | `agy-petd install-agent --agent cursor` |
-| **WorkBuddy** | `mcp.json` 自动挂载 + 内置 `SKILL.md` | `agy-petd install-agent --agent workbuddy` |
-| **DSH** | 内置 `SKILL.md` + CLI Hook & HTTP Webhook 实时同步 | `agy-petd install-agent --agent dsh` |
-| **任意自定义 Agent / 脚本** | `agy-petd hook --agent generic` / `POST /api/agents/generic/event` / stdio MCP | 详见 [跨平台与多 Agent 接入指南](./docs/CROSS_PLATFORM_AND_AGENTS.md) |
+| **全量版（默认）** | 全部功能 + `voice-engine` 本地离线语音模型、语音识别与音效 | 🚀 超级模式 |
+| **非聊天极简版** | 透明动画、换装、摸头互动、多 Agent 联动、气泡/额度/电脑感知；**不含语音引擎、模型与声音素材（免装 Python/`uv`）** | 🪶 极简模式 |
 
-> 完整平台能力对比、Windows 打包与通用 Webhook 协议详见 **[docs/CROSS_PLATFORM_AND_AGENTS.md](./docs/CROSS_PLATFORM_AND_AGENTS.md)**。
+**macOS（13+，需 Xcode CLT、Go 1.24+；全量版自动装 `uv`）**
+
+```bash
+# 默认全量安装
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash
+
+# 可选：非聊天极简版
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --lite
+```
+
+**Windows（10/11，需 Git、Go 1.24+、Node.js 20+；全量版需 `uv` 或 Python 3.12）**
+
+```powershell
+# 默认全量安装
+irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
+
+# 可选：非聊天极简版
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition lite
+```
+
+### 2. 接入你的 AI Agent（可选）
+
+安装完成后，打开桌宠 **设置中心 → 「🤖 AI Agent 接入」**，自动检测本机已装工具，点卡片上的 **「⚡ 一键接入」** 即可（自动备份原配置，随时可点卸载）。
+
+<details>
+<summary>命令行接入方式（macOS / Windows 通用）</summary>
+
+```bash
+# 查看本机已检测到的 Agent
+~/.agy-pet/daemon/bin/agy-petd agents
+
+# 按需一键接入（支持 agy / claude / codex / cursor / workbuddy / dsh）
+~/.agy-pet/daemon/bin/agy-petd install-agent --agent claude --agent cursor --agent codex
+```
+
+</details>
+
+### 3. 运行时切换「超级模式 / 极简模式」
+
+运行期间随时可在 **设置中心首页**、**macOS 菜单栏 / Windows 托盘右键** 或命令行一键切换：
+
+- **🚀 超级模式（`super`）**：全功能开启（语音对话、连续聊天、本地语音识别与情感播报）。
+- **🪶 极简模式（`minimal`）**：立即关闭语音交流并退出 `voice-engine` 释放内存，最大化省资源；展示、换装、互动、多 Agent 联动与气泡提醒全部保留。
+
+```bash
+agy-pet start          # 启动（可加 --minimal 或 --super 指定模式）
+agy-pet stop           # 停止
+agy-pet mode minimal   # 运行中一键切极简模式（切回用 agy-pet mode super）
+agy-pet update         # 更新到最新版本
+agy-pet uninstall      # 完整卸载
+```
+
+> Windows 启停使用 `.\scripts\start.ps1`（支持 `-Mode minimal|super`）与 `.\scripts\stop.ps1`。更多进阶参数、源码安装与 AGY 插件安装见文末 **[进阶与开发文档](#-进阶选项与开发)**。
+
+---
+
+## 🤖 支持的 AI Agent
+
+| AI Agent | 支持能力 | 一键接入 |
+|---|---|---|
+| **Antigravity (AGY)** | 生命周期 Hooks · 高危审批 · MCP · 侧边栏语音派活 · 额度查询 | 设置中心一键接入 / `--agent agy` |
+| **Claude Code** | `PreToolUse/PostToolUse/Stop` Hooks · 审批弹窗 · MCP · `claude -p` 派活 | 设置中心一键接入 / `--agent claude` |
+| **OpenAI Codex / GPT** | `config.toml` `notify` 钩子 · MCP · `codex exec` 派活 | 设置中心一键接入 / `--agent codex` |
+| **Cursor** | `hooks.json`（含 Shell 审批）· MCP · CLI 派活 | 设置中心一键接入 / `--agent cursor` |
+| **WorkBuddy** | `mcp.json` 自动挂载 · 内置 `SKILL.md` | 设置中心一键接入 / `--agent workbuddy` |
+| **DSH** | 内置 `SKILL.md` · CLI Hook & HTTP Webhook | 设置中心一键接入 / `--agent dsh` |
+| **任意其他 Agent / 脚本** | `agy-petd hook --agent generic` · `POST /api/agents/generic/event` · stdio MCP | 详见 [多 Agent 接入指南](./docs/CROSS_PLATFORM_AND_AGENTS.md) |
 
 ---
 
@@ -321,7 +383,7 @@ AGY-Pet 已重构为 **跨平台（macOS 13+ & Windows 10/11）+ 跨 AI Agent** 
 
 ---
 
-## 🏗️ 系统架构
+## 🏗️ 系统架构与扩展文档
 
 三进程全本地架构（均监听 `127.0.0.1` 回环地址，无任何外部云端 API 依赖）：
 
@@ -331,246 +393,81 @@ AGY-Pet 已重构为 **跨平台（macOS 13+ & Windows 10/11）+ 跨 AI Agent** 
   <img src="./docs/assets/architecture-light.png" alt="AGY-Pet 本地多进程系统架构图" width="100%" />
 </picture>
 
-- 完整 HTTP / SSE 接口契约、状态机流转与 Hook 协议详见 [DESIGN.md](./DESIGN.md)。
-- **定制与扩展指南**：
-  - 🌐 **[跨平台（macOS & Windows）与多 AI Agent 接入指南](./docs/CROSS_PLATFORM_AND_AGENTS.md)**：Windows 一键安装与打包、Antigravity / Claude Code / Codex (GPT) / Cursor / WorkBuddy / DSH / 通用 Webhook 一键接入与卸载。
-  - 🎬 **[素材生成与导入指南](./docs/ASSET_GENERATION.md)**：24fps 上下拼合透明视频制作管线、绿幕抠图、首尾帧对齐/活力倍速校准、`pack.json` 规范及 `.zip` / 文件夹 / `.mp4` / 3D 模型一键导入。
-  - 🎙️ **[音频合成与自定义音色指南](./docs/VOICE_SYNTHESIS.md)**：本地 Qwen3-TTS 零样本克隆架构、7 套内置音色说明、4–10 秒干声 WAV 录制规范及自定义音色一键导入。
-  - 🎭 **[性格与脾气定制指南](./docs/PERSONA_GUIDE.md)**：4 层动态人设架构、性格 JSON Schema 与昵称占位符语法、一键下载模板 / 表单新建 / JSON 导入。
+- 📐 **[DESIGN.md](./DESIGN.md)**：HTTP / SSE 接口契约、状态机流转与 Hook 协议。
+- 🌐 **[跨平台与多 AI Agent 接入指南](./docs/CROSS_PLATFORM_AND_AGENTS.md)**：Windows 打包（NSIS / 便携版）、7 类 Agent 配置路径与通用 Webhook 协议。
+- 🎬 **[素材生成与导入指南](./docs/ASSET_GENERATION.md)**：24fps 透明视频制作、`pack.json` 规范及 `.zip` / 文件夹 / `.mp4` / 3D 模型一键导入。
+- 🎙️ **[音频合成与自定义音色指南](./docs/VOICE_SYNTHESIS.md)**：本地语音克隆与 4–10 秒干声 WAV 自定义音色导入。
+- 🎭 **[性格与脾气定制指南](./docs/PERSONA_GUIDE.md)**：4 层动态人设与自定义性格 JSON 导入。
 
 ---
 
-## 📂 项目结构
+## 🛠️ 进阶选项与开发
+
+<details>
+<summary>📂 展开查看项目目录结构</summary>
 
 ```text
 agy-pet/
-├── app/                                # macOS 原生 SwiftPM 浮层客户端 (Swift 6)
-│   ├── Package.swift                   # SwiftPM 清单（无第三方 Swift 依赖）
-│   ├── bundle.sh                       # Release 编译、打包 AgyPet.app 与 ad-hoc 签名
-│   └── Sources/AgyPetApp/
-│       ├── AppDelegate.swift           # 主控、连续聊天状态机、语音断句与生命周期
-│       ├── NativeMetalPetView.swift    # 原生 Swift AVPlayer + Metal NV12 24fps 透明视频渲染器（0 WebKit）
-│       ├── PetPanelController.swift    # 透明宠物 NSPanel（全屏置顶 / 拖拽 / 缩放 / 防录屏 / 3D 懒加载回退）
-│       ├── BubblePanelController.swift # 纯原生 AppKit 磨砂玻璃气泡（极简说话卡 / 听写 / 审批 / 额度倒计时 / 系统卡）
-│       ├── SettingsWindowController.swift # 设置中心窗口（含素材/音色/性格原生导入选择器）
-│       ├── StatusBarController.swift   # macOS 顶部菜单栏控制入口
-│       ├── SystemMonitor.swift         # 21 类硬件/电源/网络/麦摄开会感知
-│       ├── AppWatcher.swift            # 前台应用切换、全屏避让与吃醋彩蛋检测
-│       ├── VoiceRecognizer.swift       # macOS 离线 SFSpeechRecognizer 语音识别
-│       ├── HotkeyManager.swift         # Carbon 全局快捷键注册 (⌥Space / ⌥⇧Space / ⌥⌃Space)
-│       ├── AudioManager.swift          # 音频顺序播放、硬打断与实时口型振幅回传
-│       ├── DaemonClient.swift          # HTTP & 原生字节流 SSE 客户端
-│       └── Resources/web/              # 3D 懒加载回退舞台 pet.html、设置中心 settings.html
-├── windows-app/                        # Windows 10/11 跨平台 Electron 悬浮客户端（WebGL2 透明视频 + 共用 settings.html）
-│   ├── package.json                    # Electron & electron-builder（NSIS / Portable）打包配置
-│   ├── main.js                         # 透明置顶双窗、防录屏、系统托盘、SSE 驱动与自启 agy-petd.exe
-│   ├── pet-stage.html                  # GPU WebGL2 512×1024 Stacked-Alpha 双槽平滑过渡舞台
-│   ├── bubble.html                     # 极简说话气泡（文本 + ×）/ 审批卡 / 额度倒计时卡
-│   └── preload-{pet,settings}.js       # 安全 IPC 桥接与 settings.html 无缝兼容垫片
-├── daemon/                             # Go 本地核心服务 (127.0.0.1:17388，跨平台 macOS + Windows，纯标准库)
-│   ├── cmd/agy-petd/                   # 服务入口 + 跨平台子命令（hook / install-agent / uninstall-agent / agents）
-│   └── internal/
-│       ├── agents/                     # 多 Agent 统一注册表、事件/审批方言归一化、一键安装/卸载与跨 Agent 语音派活
-│       ├── agy/                        # Antigravity LS 侧边栏直连、陪伴脑、转录解析与额度查询
-│       ├── state/                      # 状态机、21 类系统事件 6 级优先级仲裁与轮播控制
-│       ├── personas/                   # 内置性格 Prompt、台词库与自定义性格 JSON 导入/持久层
-│       ├── voices/                     # 7 套内置声线与自定义 WAV 音色导入/持久层
-│       ├── packs/                      # 素材包缓存扫描、防路径穿越服务、ZIP/目录/MP4 与 3D 模型热导入
-│       ├── tts/                        # voice-engine 进程按需拉起、代理与闲置卸载
-│       ├── approval/                   # PreToolUse 高危命令气泡审批挂起与超时回退
-│       ├── audio/                      # TTS WAV 缓存与按声线短音效路由
-│       ├── config/                     # ~/.config/agy-pet/config.json 原子持久化
-│       ├── sse/                        # 实时事件广播中心
-│       └── server/                     # 全量 HTTP API（严格本机 CORS）与 SSE 路由
-├── voice-engine/                       # 本地离线情感 TTS 引擎 (127.0.0.1:17389，Python 3.12)
-│   ├── pyproject.toml                  # uv 依赖声明（含 scipy 与 optional [mlx]）
-│   ├── setup.sh                        # 一键建 venv 与按需下载 MLX Qwen3-TTS / Kokoro 模型
-│   ├── server.py                       # FastAPI 服务（MLX 克隆 / Kokoro / say 三级降级 + 自定义音色热加载）
-│   ├── voices.json                     # 7 套声线、7 维情绪与 8 类短音效配置
-│   ├── cues/                           # 声线专属瞬发 WAV 音效库
-│   └── test_smoke.py                   # 端到端语音与声学 QA 冒烟测试
-├── packs/                              # 热插拔角色素材包目录（9 角色全 24fps 电影级透明视频）
-│   ├── dafeiyu/                        # 大肥鱼（16 条视频 + 缩略图）
-│   ├── gemini-chan/                    # Gemini 娘（16 条视频 + 缩略图）
-│   ├── doujie-heisi/                   # 美女豆姐（16 条视频 + 缩略图）
-│   ├── claude-ojou/                    # Claude 大小姐（16 条视频 + 缩略图）
-│   ├── gpt-dragon/                     # GPT 白龙女王（16 条视频 + 缩略图）
-│   ├── doubao-hanpi/                   # 憨批豆包（17 条视频 + 缩略图）
-│   ├── gemini-violet/                  # Gemini 娘 · 紫罗兰星语（16 条视频 + 缩略图）
-│   ├── qwen-chan/                      # 千问娘 · 国风青花（16 条视频 + 缩略图）
-│   ├── grok-chan/                      # Grok 娘 · 暗夜魅魔（16 条视频 + 缩略图）
-│   ├── _animations/                    # 31 套共享 3D 动捕库（19 .vrma + 12 .bvh，供自定义 3D 复用）
-│   └── _vendor/                        # MIT 开源浏览器 3D/渲染模块（Three.js / three-vrm / Pixi）
-├── install.sh                          # macOS 一键安装脚本（支持 curl | bash 与本地运行）
-├── install.ps1                         # Windows PowerShell 一键安装脚本（支持 irm | iex）
-├── scripts/                            # 运维与素材工具脚本
-│   ├── start.sh / stop.sh              # macOS 一键构建、同步 LS 上下文、启动与优雅停止
-│   ├── start.ps1 / stop.ps1            # Windows 一键启动与安全停止脚本
-│   ├── uninstall.sh                    # 安全停止服务、移除 agy-pet hooks 与快捷命令
-│   ├── install-hooks.sh                # 安全备份并合并/卸载 ~/.gemini/config/hooks.json
-│   ├── hook-bridge.sh                  # AGY Hook stdin/stdout 桥接脚本
-│   ├── process_greenscreen_video.py    # 绿幕视频批量抠图打包为 512×1024 Stacked-Alpha MP4
-│   ├── calibrate_clip_transforms.py    # 零重拍亚像素脚底对齐校准
-│   ├── calibrate_clip_speeds.py        # 动作活力倍速自动校准
-│   ├── convert-pack.sh                 # 社区透明 .webm / APNG / WebP 动图包转码脚本
-│   └── regen_cues.py                   # 批量重生成全声线短音效 + 声学 QA 脚本
-├── docs/                               # 指南与文档资源
-│   ├── ASSET_GENERATION.md             # 素材生成与导入指南
-│   ├── VOICE_SYNTHESIS.md              # 音频合成与自定义音色指南
-│   ├── PERSONA_GUIDE.md                # 性格与脾气定制指南
-│   ├── MARKETPLACE_SUBMISSION.md       # 插件市场上架清单
-│   └── assets/                         # README 9 角色头图、18 条动作 GIF 与 Light/Dark 架构图
-├── DESIGN.md                           # 架构设计与接口契约文档
-├── LICENSE                             # MIT License
-└── THIRD_PARTY_NOTICES.md              # 第三方开源组件许可声明
+├── app/                   # macOS 原生 Swift 6 客户端（Metal NV12 透明渲染 + AppKit 气泡）
+├── windows-app/           # Windows 10/11 Electron 客户端（WebGL2 透明渲染 + 共用 settings.html）
+├── daemon/                # Go 跨平台后台服务 (127.0.0.1:17388) + 多 Agent 接入与 MCP Server
+├── voice-engine/          # 本地离线语音引擎 (127.0.0.1:17389，全量版安装；非聊天极简版不下载)
+├── packs/                 # 9 位内置角色 24fps 透明视频素材包 + 3D 共享动捕库
+├── install.sh             # macOS 一键安装脚本（默认全量 / --lite 非聊天极简版）
+├── install.ps1            # Windows 一键安装脚本（默认全量 / -Edition lite 非聊天极简版）
+├── scripts/               # macOS & Windows 启停、Hook 与素材工具脚本
+└── docs/                  # 跨平台、素材、音频、性格定制指南
 ```
 
----
+</details>
 
-## 🚀 一键安装与快速开始
-
-### 环境要求
-- **macOS**：macOS 13+（推荐 Apple Silicon 启用 MLX 本地语音），Xcode Command Line Tools、Go 1.24+、`uv`
-- **Windows**：Windows 10/11（x64 / ARM64），Git、Go 1.24+、Node.js 20+（内置 Windows 原生 SAPI 零模型下载发声）
-- **可选**：Antigravity / Claude Code / Codex (GPT) / Cursor / WorkBuddy / DSH 等任意 AI Agent
-
-### Windows 终端一行命令一键安装（PowerShell）
-
-```powershell
-# 默认全量安装（超级模式：含 voice-engine 与 Kokoro v1.1-zh 本地语音模型）
-irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
-
-# 可选非聊天极简版（仅展示、互动、换装、多 Agent 联动、气泡与监控；不含 voice-engine/模型/声音素材，免装 uv/Python）
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition lite
-```
-
-### macOS 终端一行命令一键安装（推荐）
-
-自动完成：检测环境 → 克隆仓库到 `~/.agy-pet` → 初始化本地离线语音引擎 → 编译守护进程与签名 `AgyPet.app` → 注册 `~/.local/bin/agy-pet` 快捷命令 → 安全合并 Antigravity Hooks → 启动桌宠：
+<details>
+<summary>⚙️ 本地源码安装与进阶安装参数</summary>
 
 ```bash
-# 默认全量安装（超级模式：含 voice-engine、本地语音模型、语音识别与声音素材）
-curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash
-
-# 可选非聊天极简版（极简模式：不含 voice-engine、模型与声音素材，免装 uv/Python，体积最小、资源最省）
-curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --lite
+# 从源码目录安装（macOS）
+git clone https://github.com/pengzuhao/agy-pet.git && cd agy-pet
+./install.sh              # 全量安装
+./install.sh --lite       # 非聊天极简版
+./install.sh --dir ~/Applications/agy-pet --no-hooks --no-start
 ```
 
-### 运行时双模式随时切换（超级模式 / 极简模式）
+- **命令行未找到 `agy-pet`**：将 `~/.local/bin` 加入 `PATH`（`export PATH="$HOME/.local/bin:$PATH"`）。
+- **Antigravity 侧边栏直连**：在 Antigravity 对话内执行一次 `agy-pet start`，即可内存热同步侧边栏上下文。
+- **Live2D Cubism 4 模型**：因许可合规原因未内置闭源 runtime，如需使用请自行下载 `live2dcubismcore.min.js` 放入 `packs/_vendor/`。
 
-无论安装哪个版本，运行期均可在 **设置中心「运行模式与外观缩放」**、**macOS 菜单栏 / Windows 托盘右键** 或 **命令行** 一键切换：
+</details>
 
-- **🚀 超级模式（`super`）**：开启全部功能（语音对话、连续聊天、本地 ASR 精转、情感 TTS 播报与 `voice-engine` 服务）。
-- **🪶 极简模式（`minimal`）**：立即关闭语音交流并释放 `voice-engine` 进程内存，最大化节省系统资源；同时完整保留角色透明动画、换装、动作常驻/轮播、摸头互动、多 Agent Hook/MCP 联动、气泡提醒、额度倒计时与电脑状态感知。
-
-```bash
-agy-pet mode minimal        # 运行中一键切极简模式（立刻释放 voice-engine）
-agy-pet mode super          # 运行中一键切回超级模式
-./scripts/start.sh --minimal # macOS 以极简模式启动
-.\scripts\start.ps1 -Mode minimal  # Windows 以极简模式启动
-```
-
-按需定制安装参数（远程使用 `bash -s --` 传参）：
+<details>
+<summary>🔌 作为 Antigravity (AGY) 插件安装</summary>
 
 ```bash
-# 轻量安装：仅下载 Kokoro int8 (~147MB)，跳过大模型与本地 ASR
-curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --voice lite --no-stt
-
-# 零模型极速体验（使用 macOS 系统语音，不下载任何语音模型）
-curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --voice none --no-stt
-
-# 不自动写入 hooks.json / 自定义安装目录
-curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --dir ~/Applications/agy-pet --no-hooks
-```
-
-### 方式二：已克隆仓库本地一键安装
-
-```bash
-git clone https://github.com/pengzuhao/agy-pet.git
-cd agy-pet
-./install.sh
-```
-
-> 首次使用语音功能时，macOS 会弹出麦克风与语音识别授权提示。
-
-### 日常管理命令（安装后自带 `agy-pet` CLI）
-
-```bash
-agy-pet start      # 启动守护进程与桌面宠物（在 Antigravity 内置终端运行可同步侧边栏直连）
-agy-pet stop       # 优雅停止全部服务
-agy-pet restart    # 重启服务与桌面宠物
-agy-pet status     # 查看守护进程健康状态、LS 直连与 TTS 状态
-agy-pet update     # 拉取最新代码并快速重新编译重启（跳过模型重下）
-agy-pet uninstall  # 停止服务、安全移除 agy-pet Hooks 与快捷命令（加 --purge 同时清 ~/.config/agy-pet）
-```
-
-> 若终端提示 `command not found: agy-pet`，把 `~/.local/bin` 加入 PATH（`export PATH="$HOME/.local/bin:$PATH"`），或直接运行仓库内的 `./scripts/start.sh` / `./scripts/stop.sh` / `./scripts/uninstall.sh`。
-
-### 手动管理 Antigravity Hooks（可选）
-
-`install.sh` 默认已自动备份并安全合并 `~/.gemini/config/hooks.json`（保留你已有的其他 hooks）。如需手动预览、安装或卸载：
-
-```bash
-./scripts/install-hooks.sh --dry-run    # 仅预览合并后的 JSON，不改文件
-./scripts/install-hooks.sh              # 备份原文件并安装
-./scripts/install-hooks.sh --uninstall  # 仅移除 agy-pet 条目，完整保留其他 hooks
-```
-
-> **提示**：若希望直接往 Antigravity Desktop App 侧边栏新建可见会话，请在 Antigravity 对话内执行一次 `agy-pet start`（或 `./scripts/start.sh`），Daemon 会在内存中自动同步当前 LS 上下文（绝不落盘、绝不写日志）。
-
----
-
-## 🔌 作为 Antigravity (AGY) 插件安装（双轨方案）
-
-除了作为独立的 macOS 桌面应用运行，AGY-Pet 也提供完整的 **Antigravity (AGY) 原生插件** 支持，采用清晰的**双轨分发方案**满足直接体验与官方市场上架两种场景：
-
-### 轨 1：仓库直装完整版（立即体验完整 9 角色 145 动作）
-
-在终端执行一行命令即可直接从本仓库安装完整版 AGY 插件：
-
-```bash
+# 仓库直装完整版（含 9 角色、自动 Hooks、MCP 与侧边栏面板）
 agy plugin install https://github.com/pengzuhao/agy-pet
+
+# 校验官方 Marketplace 干净原创包（DeskPaw Companion）
+agy plugin validate --strict ./marketplace-plugin
 ```
 
-- **自动托管 Hooks**：通过根目录 `plugin.json` 与 `hooks.json` 自动接管 `SessionStart` / `PreInvocation` / `PreToolUse` / `PostToolUse` / `PostInvocation` / `Stop` 生命周期，无需手动维护 `~/.gemini/config/hooks.json`。
-- **MCP 对话控宠**：内置纯 Go 标准库 stdio MCP Server（`agy-petd --mcp`），可直接在 Antigravity 对话中查询宠物状态、切换 9 位内置角色、设置常驻单动作 / 自选多动作轮播、或启停动作演示。
-- **侧边栏 / 全局 MCP App 面板**：提供 Antigravity 原生侧边栏（`aux_pane`）与全局（`global`）交互面板，内置迷你 24fps Stacked-Alpha 透明舞台与角色/动作控制台。
-- **macOS 原生悬浮联动**：可从 MCP 工具或侧边栏面板一键拉起/联动本机双 `NSPanel` 全屏置顶悬浮桌宠，兼顾 IDE 内面板与跨桌面沉浸陪伴。
+上架说明与发布清单详见 [docs/MARKETPLACE_SUBMISSION.md](./docs/MARKETPLACE_SUBMISSION.md)。
 
-### 轨 2：官方 Marketplace 干净原创版（`DeskPaw Companion`）
+</details>
 
-面向 Antigravity 官方插件市场审核与轻量化分发，仓库内独立维护了无第三方商标依赖的干净原创插件包，位于 [`marketplace-plugin/`](./marketplace-plugin/)：
-
-- **独立原创品牌**：使用 `DeskPaw Companion`（`desk-paw`）命名与原创极简矢量图标，包体轻量、按需拉取运行组件。
-- **严格官方校验**：支持直接通过 Antigravity CLI 严格模式校验：
-  ```bash
-  agy plugin validate --strict ./marketplace-plugin
-  ```
-- **GitHub Release 自动化打包**：仓库配置了 Release 工作流，推送 `v*` 标签即可自动构建并打包 macOS `agy-petd`、`AgyPet.app` 与 `desk-paw-plugin.zip`。
-- **上架指引与审核清单**：完整的提交表单预填项与品牌/合规注意事项详见 [`docs/MARKETPLACE_SUBMISSION.md`](./docs/MARKETPLACE_SUBMISSION.md)。
-
----
-
-## 🎨 自定义角色与素材包
-
-- **一键热导入 3D 模型**：打开设置页 → 角色素材包 → 直接拖放或选择 `.vrm` / `.glb` / `.fbx` 文件，自动接入共享 38 套 3D 动捕库。
-- **导入社区透明动图包（`.webm` / APNG / WebP / GIF）**：
-  ```bash
-  ./scripts/convert-pack.sh --input /path/to/webm_dir --pack-id my-pet --name "我的角色" --format hevc
-  ```
-- **可选 Live2D Cubism 4 支持**：出于许可合规原因，闭源的 `live2dcubismcore.min.js` 未随本仓库分发。如你需要导入 Live2D Cubism 4 模型包，请自行从 Live2D 官网下载 Cubism SDK for Web，并将 `live2dcubismcore.min.js` 放入 `packs/_vendor/`。
-
----
-
-## 🛠️ 开发与测试
+<details>
+<summary>🧪 本地开发与单测</summary>
 
 ```bash
-# 运行 Go Daemon 全量单测
-go test -C daemon -count=1 ./...
+# Go Daemon 全量单测（含竞态检测）
+go test -C daemon -race -count=1 ./...
 
-# 运行语音引擎端到端冒烟与声学 QA（需先完成 setup.sh）
-voice-engine/.venv/bin/python voice-engine/test_smoke.py
+# macOS Release 打包与签名
+./app/bundle.sh
+
+# Windows 客户端打包（需在 Windows 下执行）
+cd windows-app && npm install && npm run dist:win
 ```
+
+</details>
 
 ---
 
