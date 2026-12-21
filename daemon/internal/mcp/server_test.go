@@ -239,7 +239,7 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 		"ui/notifications/host-context-changed",
 		"tools/call",
 		"ui/open-link",
-		"https://github.com/sponsors/pengzuhao",
+		"https://github.com/pengzuhao/agy-pet",
 		"--color-background-primary",
 	} {
 		if !strings.Contains(html, token) {

@@ -579,7 +579,7 @@
     min-height: 27px;
   }
 
-  /* Support / Donation Footer */
+  /* Open Source Footer */
   .support-card {
     background: var(--bg-secondary);
     border: 1px solid var(--border-secondary);
@@ -716,14 +716,13 @@
     <div class="motion-grid" id="motion-grid"></div>
   </section>
 
-  <!-- Support / Donation Footer -->
+  <!-- Open Source Footer -->
   <footer class="support-card">
     <div class="support-copy">
-      <div class="support-title">☕ 支持作者 · AGY-Pet 开源项目</div>
-      <div class="support-desc">如果桌宠让你的编码时光更轻松，欢迎点个 Star 或请作者喝杯咖啡</div>
+      <div class="support-title">⭐ AGY-Pet 开源项目</div>
+      <div class="support-desc">100% 本地离线运行，欢迎前往 GitHub 查看文档与源码</div>
     </div>
     <div class="support-links">
-      <button type="button" class="btn btn-sm" id="btn-sponsor">☕ GitHub Sponsors</button>
       <button type="button" class="btn btn-sm" id="btn-repo">⭐ GitHub 仓库</button>
     </div>
   </footer>
@@ -735,7 +734,6 @@
 (() => {
   'use strict';
 
-  const SPONSOR_URL = 'https://github.com/sponsors/pengzuhao';
   const REPO_URL = 'https://github.com/pengzuhao/agy-pet';
 
   // --- MCP Apps JSON-RPC 2.0 postMessage Bridge (SEP-1865) ---
@@ -1132,7 +1130,6 @@
     modeBar: document.getElementById('mode-bar'),
     motionSub: document.getElementById('motion-sub'),
     motionGrid: document.getElementById('motion-grid'),
-    btnSponsor: document.getElementById('btn-sponsor'),
     btnRepo: document.getElementById('btn-repo'),
     toast: document.getElementById('toast')
   };
@@ -1772,7 +1769,6 @@
     }
   });
 
-  els.btnSponsor.addEventListener('click', () => bridge.openLink(SPONSOR_URL));
   els.btnRepo.addEventListener('click', () => bridge.openLink(REPO_URL));
 
   // --- Host Notifications & Bootstrap ---

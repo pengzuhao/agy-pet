@@ -25,8 +25,7 @@
   <a href="#-系统架构">系统架构</a> •
   <a href="#-项目结构">项目结构</a> •
   <a href="#-一键安装与快速开始">一键安装</a> •
-  <a href="#-作为-antigravity-agy-插件安装双轨方案">AGY 插件</a> •
-  <a href="#-支持与赞赏donation">赞赏支持</a>
+  <a href="#-作为-antigravity-agy-插件安装双轨方案">AGY 插件</a>
 </p>
 
 </div>
@@ -390,7 +389,6 @@ agy-pet/
 │   ├── ASSET_GENERATION.md             # 素材生成与导入指南
 │   ├── VOICE_SYNTHESIS.md              # 音频合成与自定义音色指南
 │   ├── PERSONA_GUIDE.md                # 性格与脾气定制指南
-│   ├── DONATION.md                     # 赞赏说明
 │   ├── MARKETPLACE_SUBMISSION.md       # 插件市场上架清单
 │   └── assets/                         # README 9 角色头图、18 条动作 GIF 与 Light/Dark 架构图
 ├── DESIGN.md                           # 架构设计与接口契约文档
@@ -516,19 +514,6 @@ go test -C daemon -count=1 ./...
 # 运行语音引擎端到端冒烟与声学 QA（需先完成 setup.sh）
 voice-engine/.venv/bin/python voice-engine/test_smoke.py
 ```
-
----
-
-## ☕ 支持与赞赏（Donation）
-
-AGY-Pet 坚持 **100% 开源免费、完全本地离线运行**（零云端付费 API、零订阅墙、零遥测）。如果这位桌面伴侣为你的日常开发增添了一点乐趣，欢迎通过以下方式支持项目持续迭代：
-
-[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/pengzuhao)
-[![GitHub Stars](https://img.shields.io/badge/Star-pengzuhao%2Fagy--pet-F59E0B?logo=github&logoColor=white)](https://github.com/pengzuhao/agy-pet)
-
-- **❤️ GitHub Sponsors**：通过 [github.com/sponsors/pengzuhao](https://github.com/sponsors/pengzuhao) 请作者喝杯咖啡（也可直接点击仓库顶部的 `Sponsor` 按钮）。
-- **⭐ 点星与分享**：给 [pengzuhao/agy-pet](https://github.com/pengzuhao/agy-pet) 点亮一颗 Star、分享给同样使用 macOS / Antigravity 的开发者，或提 Issue / PR 一起完善它。
-- **📖 更多赞赏说明（含微信/支付宝赞赏码自配置指引）**：详见 [`docs/DONATION.md`](./docs/DONATION.md)（你也可以在桌面端 **设置中心 → 左侧栏「☕ 请作者喝杯咖啡」** 随时访问）。
 
 ---
 
