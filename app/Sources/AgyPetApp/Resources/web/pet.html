@@ -369,21 +369,21 @@
     transform: translateY(0);
   }
 
-  /* Ultra-compact Right-Shoulder Multi-Task Progress Micro-Badge (always visible when busy/just-done; hover for full list) */
+  /* Ultra-compact Top-Centered Multi-Task Progress Micro-Badge (always visible when busy/just-done; hover for full list) */
   #task-badge-wrap {
     position: absolute;
-    top: 24px;
-    right: 6px;
+    top: 4px;
+    left: 50%;
     z-index: 13;
     opacity: 0;
     pointer-events: none;
-    transform: translateY(-4px) scale(0.92);
+    transform: translateX(-50%) translateY(-4px) scale(0.92);
     transition: opacity 0.24s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }
   #task-badge-wrap.visible {
     opacity: 1;
     pointer-events: auto;
-    transform: translateY(0) scale(1);
+    transform: translateX(-50%) translateY(0) scale(1);
   }
   #task-badge {
     display: inline-flex;

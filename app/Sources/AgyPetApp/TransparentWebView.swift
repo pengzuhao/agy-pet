@@ -27,6 +27,7 @@ final class OverlayPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         isMovableByWindowBackground = false
         ignoresMouseEvents = false
+        acceptsMouseMovedEvents = true
     }
 
     func applyAntiScreenshare(_ enabled: Bool) {
@@ -58,6 +59,7 @@ class TransparentWKWebView: WKWebView {
     private let opaqueBackground: Bool
     private let enableHoverTracking: Bool
     private var hoverTrackingArea: NSTrackingArea?
+    private var isPointerHovering = false
 
     private static var didPurgeStaleDiskCache = false
 
@@ -121,6 +123,10 @@ class TransparentWKWebView: WKWebView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        if enableHoverTracking && !isPointerHovering {
+            isPointerHovering = true
+            onHoverChanged?(true)
+        }
         let loc = convert(event.locationInWindow, from: nil)
         guard bounds.width > 0, bounds.height > 0 else { return }
         let nx = (loc.x / bounds.width) * 2.0 - 1.0
@@ -130,11 +136,16 @@ class TransparentWKWebView: WKWebView {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
+        isPointerHovering = true
         onHoverChanged?(true)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        if let win = window, win.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) {
+            return
+        }
+        isPointerHovering = false
         onHoverChanged?(false)
     }
 
