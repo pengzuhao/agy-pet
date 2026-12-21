@@ -97,10 +97,9 @@ func main() {
 		}
 	}
 	ttsMgr := tts.NewManager(tts.Options{
-		BaseURL:              *ttsAddr,
-		RepoRoot:             *repoRoot,
-		CfgStore:             cfgStore,
-		EnableNativeFallback: true,
+		BaseURL:  *ttsAddr,
+		RepoRoot: *repoRoot,
+		CfgStore: cfgStore,
 	})
 	defer ttsMgr.Close()
 
