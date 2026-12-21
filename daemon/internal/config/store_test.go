@@ -111,6 +111,28 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 	if supCfg.RuntimeMode != model.RuntimeModeSuper || !supCfg.TTSEnabled {
 		t.Fatalf("expected super mode with ttsEnabled=true, got %+v", supCfg)
 	}
+
+	// Per-clip speed overrides: set, merge sibling clip, clamp, single-clip reset (0), and whole-pack reset ({}).
+	p1 := map[string]map[string]float64{"gemini-violet": {"happy_bounce": 1.95}}
+	c1, err := reloaded.Update(model.ConfigPatch{PackClipSpeeds: &p1})
+	if err != nil || c1.PackClipSpeeds["gemini-violet"]["happy_bounce"] != 1.95 {
+		t.Fatalf("expected happy_bounce=1.95, err=%v got=%+v", err, c1.PackClipSpeeds)
+	}
+	p2 := map[string]map[string]float64{"gemini-violet": {"twirl_skirt": 4.0}}
+	c2, err := reloaded.Update(model.ConfigPatch{PackClipSpeeds: &p2})
+	if err != nil || c2.PackClipSpeeds["gemini-violet"]["happy_bounce"] != 1.95 || c2.PackClipSpeeds["gemini-violet"]["twirl_skirt"] != 2.5 {
+		t.Fatalf("expected merged+clamped speeds, err=%v got=%+v", err, c2.PackClipSpeeds)
+	}
+	pResetOne := map[string]map[string]float64{"gemini-violet": {"happy_bounce": 0}}
+	c3, err := reloaded.Update(model.ConfigPatch{PackClipSpeeds: &pResetOne})
+	if err != nil || len(c3.PackClipSpeeds["gemini-violet"]) != 1 || c3.PackClipSpeeds["gemini-violet"]["twirl_skirt"] != 2.5 {
+		t.Fatalf("expected single-clip reset, err=%v got=%+v", err, c3.PackClipSpeeds)
+	}
+	pResetPack := map[string]map[string]float64{"gemini-violet": {}}
+	c4, err := reloaded.Update(model.ConfigPatch{PackClipSpeeds: &pResetPack})
+	if err != nil || len(c4.PackClipSpeeds) != 0 {
+		t.Fatalf("expected pack reset to clear overrides, err=%v got=%+v", err, c4.PackClipSpeeds)
+	}
 }
 
 func TestStoreMigratesLegacyHealingLoliOnLoad(t *testing.T) {

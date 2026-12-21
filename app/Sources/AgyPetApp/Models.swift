@@ -419,6 +419,7 @@ struct AppConfig: Codable, Equatable {
     var runtimeMode: String
     var preferredAgent: String
     var packIdleMotions: [String: PackIdleMotionConfig]
+    var packClipSpeeds: [String: [String: Double]]
     var scale: Double
     var bubbleScale: Double
     var personaId: String
@@ -749,6 +750,7 @@ struct AppConfig: Codable, Equatable {
         runtimeMode: "super",
         preferredAgent: "auto",
         packIdleMotions: [:],
+        packClipSpeeds: [:],
         scale: 1.0,
         bubbleScale: 1.0,
         personaId: "genki_helper",
@@ -806,6 +808,7 @@ struct AppConfig: Codable, Equatable {
         runtimeMode: String = "super",
         preferredAgent: String = "auto",
         packIdleMotions: [String: PackIdleMotionConfig] = [:],
+        packClipSpeeds: [String: [String: Double]] = [:],
         scale: Double,
         bubbleScale: Double,
         personaId: String,
@@ -848,6 +851,7 @@ struct AppConfig: Codable, Equatable {
         self.runtimeMode = Self.normalizeRuntimeMode(runtimeMode)
         self.preferredAgent = Self.normalizePreferredAgent(preferredAgent)
         self.packIdleMotions = packIdleMotions
+        self.packClipSpeeds = packClipSpeeds
         self.scale = scale
         self.bubbleScale = bubbleScale
         self.personaId = personaId
@@ -894,6 +898,7 @@ struct AppConfig: Codable, Equatable {
         self.runtimeMode = Self.normalizeRuntimeMode(try? c.decode(String.self, forKey: .runtimeMode))
         self.preferredAgent = Self.normalizePreferredAgent(try? c.decode(String.self, forKey: .preferredAgent))
         self.packIdleMotions = (try? c.decode([String: PackIdleMotionConfig].self, forKey: .packIdleMotions)) ?? [:]
+        self.packClipSpeeds = (try? c.decode([String: [String: Double]].self, forKey: .packClipSpeeds)) ?? [:]
         self.scale = ScalePreset.clamp((try? c.decode(Double.self, forKey: .scale)) ?? d.scale)
         self.bubbleScale = ScalePreset.clampBubble((try? c.decode(Double.self, forKey: .bubbleScale)) ?? d.bubbleScale)
         self.personaId = (try? c.decode(String.self, forKey: .personaId)) ?? d.personaId
@@ -937,6 +942,10 @@ struct AppConfig: Codable, Equatable {
 
     func idleMotion(for packId: String) -> PackIdleMotionConfig {
         return packIdleMotions[packId] ?? .default
+    }
+
+    func clipSpeedOverrides(for packId: String) -> [String: Double] {
+        return packClipSpeeds[packId] ?? [:]
     }
 }
 
@@ -1625,6 +1634,7 @@ struct PackInfo: Codable, Identifiable {
     let dailyIdlePool: [String]?
     let motionCatalog: [PackMotionItem]?
     let videos: [String: String]?
+    let clipSpeeds: [String: Double]?
     let switchExitLines: [String]?
     let switchEnterLines: [String]?
     let archetype: String?
@@ -1646,7 +1656,7 @@ struct PackInfo: Codable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id, name, selfName, characterBio, engine, model, modelUrl
         case textureSource, flipTextureY, companionProp
-        case framing, customization, animations, dailyIdlePool, motionCatalog, videos, switchExitLines, switchEnterLines, archetype
+        case framing, customization, animations, dailyIdlePool, motionCatalog, videos, clipSpeeds, switchExitLines, switchEnterLines, archetype
         case recommendedPersonaId, recommendedVoiceId, idleThoughts
         case tagline, emoji, category, tags, accent, author
         case defaultScale, baseSize, anchor, states, previewUrl
@@ -1669,6 +1679,7 @@ struct PackInfo: Codable, Identifiable {
         dailyIdlePool: [String]? = nil,
         motionCatalog: [PackMotionItem]? = nil,
         videos: [String: String]? = nil,
+        clipSpeeds: [String: Double]? = nil,
         switchExitLines: [String]? = nil,
         switchEnterLines: [String]? = nil,
         archetype: String? = nil,
@@ -1703,6 +1714,7 @@ struct PackInfo: Codable, Identifiable {
         self.dailyIdlePool = dailyIdlePool
         self.motionCatalog = motionCatalog
         self.videos = videos
+        self.clipSpeeds = clipSpeeds
         self.switchExitLines = switchExitLines
         self.switchEnterLines = switchEnterLines
         self.archetype = archetype
@@ -1760,6 +1772,7 @@ struct PackInfo: Codable, Identifiable {
         self.dailyIdlePool = (try? c.decode([String].self, forKey: .dailyIdlePool)) ?? fallback?.dailyIdlePool
         self.motionCatalog = (try? c.decode([PackMotionItem].self, forKey: .motionCatalog)) ?? fallback?.motionCatalog
         self.videos = (try? c.decode([String: String].self, forKey: .videos)) ?? fallback?.videos
+        self.clipSpeeds = (try? c.decode([String: Double].self, forKey: .clipSpeeds)) ?? fallback?.clipSpeeds
         self.switchExitLines = (try? c.decode([String].self, forKey: .switchExitLines)) ?? fallback?.switchExitLines
         self.switchEnterLines = (try? c.decode([String].self, forKey: .switchEnterLines)) ?? fallback?.switchEnterLines
         self.archetype = (try? c.decode(String.self, forKey: .archetype)) ?? fallback?.archetype
@@ -1798,6 +1811,7 @@ struct PackInfo: Codable, Identifiable {
         try c.encodeIfPresent(dailyIdlePool, forKey: .dailyIdlePool)
         try c.encodeIfPresent(motionCatalog, forKey: .motionCatalog)
         try c.encodeIfPresent(videos, forKey: .videos)
+        try c.encodeIfPresent(clipSpeeds, forKey: .clipSpeeds)
         try c.encodeIfPresent(switchExitLines, forKey: .switchExitLines)
         try c.encodeIfPresent(switchEnterLines, forKey: .switchEnterLines)
         try c.encodeIfPresent(archetype, forKey: .archetype)
