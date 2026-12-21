@@ -671,6 +671,27 @@ final class DaemonClient: @unchecked Sendable {
         _ = await postJSON(path: "api/tasks/ack", body: [:], timeout: 4)
     }
 
+    func fetchAgentsRaw() async -> Data? {
+        return await getRaw(path: "api/agents", timeout: 6)
+    }
+
+    func mutateAgentRaw(agentId: String, action: String) async -> (ok: Bool, statusCode: Int, data: Data?) {
+        let safeAgent = agentId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? agentId
+        let safeAction = (action == "uninstall") ? "uninstall" : "install"
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/agents/\(safeAgent)/\(safeAction)"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data("{}".utf8)
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            return ((200...299).contains(code), code, data)
+        } catch {
+            return (false, 0, nil)
+        }
+    }
+
     private static func decodeConfig(from data: Data) -> AppConfig? {
         if let cfg = try? JSONBridge.decoder.decode(AppConfig.self, from: data) {
             return cfg

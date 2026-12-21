@@ -213,8 +213,9 @@ type Config struct {
 	PackClipSpeeds         map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
 	PackSignatureClips     map[string][]string             `json:"packSignatureClips,omitempty"`
 	Scale                  float64                         `json:"scale"`
-	BubbleScale            float64  `json:"bubbleScale"`
-	PersonaID              string   `json:"personaId"`
+	BubbleScale            float64                         `json:"bubbleScale"`
+	BubbleScaleLinked      bool                            `json:"bubbleScaleLinked"`
+	PersonaID              string                          `json:"personaId"`
 	VoiceID                string   `json:"voiceId"`
 	UserNickname           string   `json:"userNickname"`
 	ChatterLevel           string   `json:"chatterLevel"`
@@ -260,8 +261,9 @@ type ConfigPatch struct {
 	PackClipSpeeds         *map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
 	PackSignatureClips     *map[string][]string             `json:"packSignatureClips,omitempty"`
 	Scale                  *float64                         `json:"scale,omitempty"`
-	BubbleScale            *float64  `json:"bubbleScale,omitempty"`
-	PersonaID              *string   `json:"personaId,omitempty"`
+	BubbleScale            *float64                         `json:"bubbleScale,omitempty"`
+	BubbleScaleLinked      *bool                            `json:"bubbleScaleLinked,omitempty"`
+	PersonaID              *string                          `json:"personaId,omitempty"`
 	VoiceID                *string   `json:"voiceId,omitempty"`
 	UserNickname           *string   `json:"userNickname,omitempty"`
 	ChatterLevel           *string   `json:"chatterLevel,omitempty"`
@@ -306,6 +308,7 @@ func DefaultConfig() Config {
 		RuntimeMode:            RuntimeModeSuper,
 		Scale:                  1.0,
 		BubbleScale:            1.0,
+		BubbleScaleLinked:      true,
 		PersonaID:              "tsundere_cat",
 		VoiceID:                "neko_sweet",
 		UserNickname:           "",

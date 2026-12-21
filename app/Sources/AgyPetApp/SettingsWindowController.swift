@@ -52,6 +52,8 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onImportVoiceRequested: ((_ filePath: String, _ name: String, _ refText: String, _ speed: Double, _ archetype: String) -> Void)?
     var onImportPersonaRequested: ((_ filePath: String) -> Void)?
     var onRefreshCatalogRequested: (() -> Void)?
+    var onLoadAgentsRequested: (() -> Void)?
+    var onAgentMutationRequested: ((_ agentId: String, _ action: String) -> Void)?
 
     func show(tab: String? = nil) {
         if let tab = tab, !tab.isEmpty {
@@ -136,6 +138,22 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     func notifyCustomImportResult(kind: String, ok: Bool, message: String) {
         if let json = JSONBridge.dictToJSONString(["kind": kind, "ok": ok, "message": message]) {
             evalJS("window.agySettings && window.agySettings.onCustomImportResult && window.agySettings.onCustomImportResult(\(json))")
+        }
+    }
+
+    func notifyAgentsLoaded(rawJSON: String) {
+        evalJS("window.agySettings && window.agySettings.onAgentsLoaded && window.agySettings.onAgentsLoaded(\(rawJSON))")
+    }
+
+    func notifyAgentsLoadError(_ message: String) {
+        if let json = JSONBridge.dictToJSONString(["error": message]) {
+            evalJS("window.agySettings && window.agySettings.onAgentsLoaded && window.agySettings.onAgentsLoaded(\(json))")
+        }
+    }
+
+    func notifyAgentMutationResult(agentId: String, ok: Bool, message: String) {
+        if let json = JSONBridge.dictToJSONString(["agentId": agentId, "ok": ok, "message": message]) {
+            evalJS("window.agySettings && window.agySettings.onAgentMutationDone && window.agySettings.onAgentMutationDone(\(json))")
         }
     }
 
@@ -290,6 +308,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             presentPersonaOpenPanel()
         case "refreshCatalog":
             onRefreshCatalogRequested?()
+        case "loadAgents":
+            onLoadAgentsRequested?()
+        case "agentMutation":
+            let agentId = (dict["agentId"] as? String) ?? ""
+            let action = (dict["action"] as? String) ?? "install"
+            if !agentId.isEmpty {
+                onAgentMutationRequested?(agentId, action)
+            }
         case "pack3DImported":
             let packId = dict["packId"] as? String
             onPack3DImportedFromWeb?(packId)
