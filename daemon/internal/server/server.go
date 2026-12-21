@@ -2668,28 +2668,29 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 		if transcriptPath == "" && convID != "" {
 			transcriptPath = agy.FindTranscriptPath(convID)
 		}
-		if sum := agy.ExtractLastAssistantSummary(transcriptPath, maxSummaryRunes); sum != "" {
-			return sum
+		if raw := agy.ExtractLastAssistantText(transcriptPath, 2000); raw != "" {
+			return raw
 		}
 		if strings.TrimSpace(fallbackSummary) != "" {
-			return agy.CleanForSpeech(fallbackSummary, maxSummaryRunes)
+			return agy.PrepareTextForSummary(fallbackSummary, 2000)
 		}
 		return ""
 	}
 
-	summary := readSummary()
-	if summary == "" {
+	rawSummary := readSummary()
+	if rawSummary == "" {
 		// Allow transcript.jsonl a brief moment to flush final PLANNER_RESPONSE if not yet visible.
 		time.Sleep(250 * time.Millisecond)
-		summary = readSummary()
+		rawSummary = readSummary()
 	}
 
 	p := personas.MustGet(cfg.PersonaID)
-	reportSummary := summary
-	if isErr && reportSummary == "" && errText != "" {
-		reportSummary = agy.CleanForSpeech(errText, maxSummaryRunes)
+	rawForSummary := rawSummary
+	if isErr && rawForSummary == "" && errText != "" {
+		rawForSummary = agy.PrepareTextForSummary(errText, 2000)
 	}
-	reportText := p.FormatTaskReportForUser(isErr, wasDispatched, reportSummary, cfg.UserNickname)
+	fallbackSnippet := agy.CleanForSpeech(rawForSummary, maxSummaryRunes)
+	fallbackReportText := p.FormatTaskReportForUser(isErr, wasDispatched, fallbackSnippet, cfg.UserNickname)
 
 	var st model.PetState
 	var emotion model.Emotion
@@ -2702,21 +2703,71 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 	}
 
 	// Non-speaking mode (normal IDE task under default "dispatched" mode, "bubble_only", or TTS muted):
-	// show a single concise silent bubble immediately with zero TTS synthesis or queue blocking.
-	if !shouldSpeak || !cfg.TTSEnabled || (!wasDispatched && summary == "" && !isErr) {
-		s.deps.Machine.SetState(st, reportText, emotion, 9000, "report", 9*time.Second)
+	// show a single concise silent bubble immediately with zero LLM/TTS call or queue blocking.
+	if !shouldSpeak || !cfg.TTSEnabled || (!wasDispatched && rawSummary == "" && !isErr) {
+		s.deps.Machine.SetState(st, fallbackReportText, emotion, 9000, "report", 9*time.Second)
 		return
 	}
 
+	s.speakTaskReport("", isErr, wasDispatched, rawForSummary, lastUserInput, fallbackReportText, emotion, st, 9*time.Second)
+}
+
+func (s *Server) speakTaskReport(
+	agentName string,
+	isErr, wasDispatched bool,
+	rawForSummary, taskPrompt, fallbackReportText string,
+	emotion model.Emotion,
+	finalState model.PetState,
+	finalFallback time.Duration,
+) {
 	// Active voice reporting: preempt any stale speech turn so reports never pile up or block,
-	// enter StateSpeaking first for accurate lipsync animation, protect against casual click barge-in,
-	// and transition to the final happy/error state after clauses complete.
+	// protect against casual click barge-in while summarizing & speaking, and transition to
+	// StateSpeaking right before TTS playback for accurate lipsync animation.
 	turnCtx, turnGen := s.beginVoiceTurn()
 	s.reportGen.Store(turnGen)
 	defer func() {
 		s.reportGen.CompareAndSwap(turnGen, 0)
 	}()
-	reportCtx, cancel := context.WithTimeout(turnCtx, 45*time.Second)
+
+	cfg := s.deps.ConfigStore.Get()
+	p := personas.MustGet(cfg.PersonaID)
+	reportText := fallbackReportText
+
+	if s.deps.Companion != nil && strings.TrimSpace(rawForSummary) != "" {
+		packSelfName := ""
+		if s.deps.PackLoader != nil {
+			if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok {
+				packSelfName = pk.SelfName
+			}
+		}
+		sumCtx, sumCancel := context.WithTimeout(turnCtx, 15*time.Second)
+		summarized, err := s.deps.Companion.SummarizeTaskReport(sumCtx, agy.TaskReportSummaryRequest{
+			PackSelfName:  packSelfName,
+			PersonaName:   p.Name,
+			PersonaTraits: p.CoreTraits,
+			UserNickname:  cfg.UserNickname,
+			AgentName:     agentName,
+			UserPrompt:    taskPrompt,
+			RawOutput:     rawForSummary,
+			IsError:       isErr,
+			WasDispatched: wasDispatched,
+		})
+		sumCancel()
+		if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
+			return
+		}
+		if err == nil && strings.TrimSpace(summarized) != "" {
+			reportText = summarized
+		} else if err != nil {
+			log.Printf("task report summarization failed (falling back): %v", err)
+		}
+	}
+
+	if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
+		return
+	}
+
+	ttsCtx, cancel := context.WithTimeout(turnCtx, 45*time.Second)
 	defer cancel()
 
 	s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
@@ -2731,7 +2782,7 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 	}
 	close(sentCh)
 
-	s.consumeSpeechQueueWithFinalState(reportCtx, turnGen, sentCh, cfg.VoiceID, emotion, nil, st, 9*time.Second)
+	s.consumeSpeechQueueWithFinalState(ttsCtx, turnGen, sentCh, cfg.VoiceID, emotion, nil, finalState, finalFallback)
 }
 
 func (s *Server) emitCue(cue model.Cue, text string, emotion model.Emotion, interrupt bool) {

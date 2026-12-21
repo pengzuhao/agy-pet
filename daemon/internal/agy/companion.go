@@ -20,6 +20,24 @@ import (
 // filtered immediately, even before stdout yields the companion's conversationId.
 const CompanionPromptMarker = "[AGY-PET-COMPANION]"
 
+// TaskReportSummaryMarker marks standalone task-report summarization prompts sent
+// to CompanionBrain so callers/tests can distinguish them from chat turns.
+const TaskReportSummaryMarker = "[TASK-REPORT-SUMMARY]"
+
+// TaskReportSummaryRequest carries context for generating a short, colloquial
+// spoken summary of a finished agent task.
+type TaskReportSummaryRequest struct {
+	PackSelfName  string
+	PersonaName   string
+	PersonaTraits string
+	UserNickname  string
+	AgentName     string
+	UserPrompt    string
+	RawOutput     string
+	IsError       bool
+	WasDispatched bool
+}
+
 // CompanionReply represents the outcome of one companion brain turn.
 type CompanionReply struct {
 	IsDispatch     bool
@@ -479,6 +497,142 @@ func (c *CompanionBrain) ChatWithContext(
 		DispatchPrompt: dispatchPrompt,
 		SpokenText:     spokenFinal,
 	}, nil
+}
+
+// SummarizeTaskReport converts a raw completed/failed agent reply into a short,
+// natural colloquial Chinese voice report (1-2 sentences) in the active persona's tone.
+// It uses the companion backend without recording into chat memory so task outputs
+// never pollute persistent conversation history.
+func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReportSummaryRequest) (string, error) {
+	rawOut := PrepareTextForSummary(req.RawOutput, 2000)
+	if rawOut == "" {
+		return "", errors.New("empty task output to summarize")
+	}
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return "", errors.New("companion brain closed")
+	}
+	c.activeTurns++
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+	}
+	backend := c.backend
+	c.mu.Unlock()
+
+	defer func() {
+		c.mu.Lock()
+		c.activeTurns--
+		if c.activeTurns == 0 && !c.closed && c.idleTimeout > 0 {
+			c.idleTimer = time.AfterFunc(c.idleTimeout, func() {
+				c.mu.Lock()
+				if c.activeTurns == 0 && !c.closed {
+					if proc, ok := c.backend.(*persistentAGYProcess); ok {
+						proc.stopLocked()
+					}
+				}
+				c.mu.Unlock()
+			})
+		}
+		c.mu.Unlock()
+	}()
+
+	selfName := strings.TrimSpace(req.PackSelfName)
+	if selfName == "" {
+		selfName = "桌面伙伴"
+	}
+	personaName := strings.TrimSpace(req.PersonaName)
+	if personaName == "" {
+		personaName = "自然贴心伙伴"
+	}
+	traits := strings.TrimSpace(req.PersonaTraits)
+	if traits == "" {
+		traits = "自然口语、简洁直白、亲切像桌边熟人"
+	}
+	addrLine := "默认用自然亲近的称呼（不要喊“用户”）。"
+	if nick := strings.TrimSpace(req.UserNickname); nick != "" {
+		addrLine = fmt.Sprintf("称呼对方为「%s」（自然带过即可，不要生硬重复）。", nick)
+	}
+	outcome := "已正常完成"
+	if req.IsError {
+		outcome = "执行失败/报错"
+	}
+	source := "当前 IDE 会话"
+	if req.WasDispatched {
+		source = "刚刚派发出去的任务"
+	}
+	if ag := strings.TrimSpace(req.AgentName); ag != "" && !strings.EqualFold(ag, "Antigravity") && !strings.EqualFold(ag, "agy") {
+		source = fmt.Sprintf("%s 的%s", ag, source)
+	}
+	userPromptLine := ""
+	if up := PrepareTextForSummary(req.UserPrompt, 240); up != "" {
+		userPromptLine = fmt.Sprintf("- 原始任务需求：%s\n", up)
+	}
+
+	prompt := fmt.Sprintf(
+		"%s\n%s\n"+
+			"这是一次性的独立任务语音播报总结请求：请不要调用任何工具，不要延续之前的闲聊，也不要把本次内容当作聊天对话。\n\n"+
+			"[你的角色与语气]\n"+
+			"- 名字：%s（性格：%s）\n"+
+			"- 语气特点：%s\n"+
+			"- 称呼：%s\n\n"+
+			"[待汇报任务]\n"+
+			"- 任务来源：%s\n"+
+			"- 任务结果：%s\n"+
+			"%s"+
+			"- 任务最后生成的回复原文：\n%s\n\n"+
+			"[输出硬性要求]\n"+
+			"1. 先读懂原文核心结论，再用 1～2 句简短、顺口的中文大白话做口语化总结（建议 20～65 字），直接输出可朗读的最终台词。\n"+
+			"2. 严禁直接照搬截断原文，严禁念出 Markdown 标题/符号、文件路径、URL、代码块、命令片段或逐项罗列清单。\n"+
+			"3. 重点讲清楚“做成了什么 / 核心结论是什么 / 测试或验证情况”；如果失败，讲清楚“大致卡在哪类原因、下一步建议看哪”。\n"+
+			"4. 自然融入你的角色口吻，但不要啰嗦抢戏，不要加引号、前缀标签（如 [CHAT]、[DISPATCH]、[SHOWCASE]）或任何解释。",
+		CompanionPromptMarker,
+		TaskReportSummaryMarker,
+		selfName,
+		personaName,
+		traits,
+		addrLine,
+		source,
+		outcome,
+		userPromptLine,
+		rawOut,
+	)
+
+	var out strings.Builder
+	convID, err := backend.SendTurn(ctx, prompt, func(delta string) {
+		out.WriteString(delta)
+	})
+	if convID != "" {
+		c.RegisterOwnConversation(convID)
+	}
+	if err != nil {
+		return "", err
+	}
+	summary := sanitizeTaskReportSummary(out.String())
+	if summary == "" {
+		return "", errors.New("companion returned empty task report summary")
+	}
+	return summary, nil
+}
+
+func sanitizeTaskReportSummary(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimLeft(s, "`*")
+	if strings.HasPrefix(s, "[DISPATCH]") {
+		if _, after, ok := strings.Cut(s, "\n"); ok {
+			s = after
+		} else {
+			return ""
+		}
+	} else if strings.HasPrefix(s, "[SHOWCASE]") {
+		s = strings.TrimPrefix(s, "[SHOWCASE]")
+	} else if strings.HasPrefix(s, "[CHAT]") {
+		s = strings.TrimPrefix(s, "[CHAT]")
+	}
+	s = strings.TrimSpace(s)
+	s = strings.Trim(s, "\"“”'`")
+	return CleanForSpeech(s, 160)
 }
 
 // Close shuts down the companion brain backend.

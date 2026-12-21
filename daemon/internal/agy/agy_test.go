@@ -584,3 +584,44 @@ func TestListConversationsMarksUnhealthyOnRepeatedAuthFailure(t *testing.T) {
 		t.Fatal("expected LSConnected() == true after UpdateLSContext recovery")
 	}
 }
+
+func TestCompanionBrainSummarizeTaskReportNoMemoryPollutionAndSanitize(t *testing.T) {
+	memFile := t.TempDir() + "/companion_memory.json"
+	cap := &capturingCompanionBackend{
+		chunks: []string{"[CHAT] “语音汇报优化搞定啦，现在会先总结再念出来，单测也都过了~”"},
+	}
+	cb := NewCompanionBrainWithBackend(cap)
+	cb.EnablePersistentMemory(memFile)
+	defer cb.Close()
+
+	got, err := cb.SummarizeTaskReport(context.Background(), TaskReportSummaryRequest{
+		PackSelfName:  "大肥鱼",
+		PersonaName:   "傲娇吃醋猫娘",
+		PersonaTraits: "嘴硬心软",
+		UserNickname:  "阿豪",
+		UserPrompt:    "优化语音汇报逻辑",
+		RawOutput:     "### 改动说明\n重构了 server.go。\n```go\nfunc foo() {}\n```\n结论：go test 全部通过。",
+		WasDispatched: true,
+	})
+	if err != nil {
+		t.Fatalf("SummarizeTaskReport failed: %v", err)
+	}
+	if got != "语音汇报优化搞定啦，现在会先总结再念出来，单测也都过了~" {
+		t.Fatalf("unexpected sanitized summary: %q", got)
+	}
+	for _, want := range []string{CompanionPromptMarker, TaskReportSummaryMarker, "大肥鱼", "阿豪", "优化语音汇报逻辑", "go test 全部通过"} {
+		if !strings.Contains(cap.lastPrompt, want) {
+			t.Errorf("summary prompt missing %q:\n%s", want, cap.lastPrompt)
+		}
+	}
+	if !cb.IsOwnHook("cap-conv-1", "/home/u/.gemini/antigravity-cli/t.jsonl", "") {
+		t.Fatal("expected summary convID registered as own hook")
+	}
+	// Persistent chat memory must NOT be polluted by task summaries.
+	cb.mu.Lock()
+	memLen := len(cb.memoryTurns)
+	cb.mu.Unlock()
+	if memLen != 0 {
+		t.Fatalf("expected 0 memoryTurns after SummarizeTaskReport, got %d", memLen)
+	}
+}

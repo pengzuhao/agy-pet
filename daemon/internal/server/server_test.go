@@ -45,12 +45,23 @@ func inMemClient(h http.Handler) *http.Client {
 }
 
 type stubCompanion struct {
-	convID string
-	chunks []string
-	delay  time.Duration
+	convID     string
+	chunks     []string
+	delay      time.Duration
+	summaryFn  func(ctx context.Context, prompt string) (string, error)
 }
 
 func (s *stubCompanion) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
+	if strings.Contains(prompt, agy.TaskReportSummaryMarker) && s.summaryFn != nil {
+		res, err := s.summaryFn(ctx, prompt)
+		if err != nil {
+			return s.convID, err
+		}
+		if res != "" {
+			onDelta(res)
+		}
+		return s.convID, nil
+	}
 	for _, c := range s.chunks {
 		if s.delay > 0 {
 			select {
@@ -185,6 +196,14 @@ func newTestHarness(t *testing.T, compBackend agy.CompanionBackend) *testHarness
 		compBackend = &stubCompanion{
 			convID: "companion-own-id",
 			chunks: []string{"哼，才不是特意陪你的呢！", "不过写代码加油喵~"},
+			summaryFn: func(_ context.Context, prompt string) (string, error) {
+				_, after, ok := strings.Cut(prompt, "任务最后生成的回复原文：\n")
+				if !ok {
+					return "任务搞定啦！", nil
+				}
+				raw, _, _ := strings.Cut(after, "\n\n[输出硬性要求]")
+				return strings.TrimSpace(raw), nil
+			},
 		}
 	}
 	companion := agy.NewCompanionBrainWithBackend(compBackend)
@@ -1897,5 +1916,157 @@ func TestWatchDispatchedAppTaskExitsOnServerClose(t *testing.T) {
 	case <-done:
 	case <-time.After(1 * time.Second):
 		t.Fatal("watchDispatchedAppTask did not exit promptly after Server.Close()")
+	}
+}
+
+func TestDispatchedTaskVoiceReportSummarizesInsteadOfTruncating(t *testing.T) {
+	var seenPrompt atomic.Value
+	comp := &stubCompanion{
+		convID: "comp-sum-1",
+		chunks: []string{"普通聊天回复"},
+		summaryFn: func(_ context.Context, prompt string) (string, error) {
+			seenPrompt.Store(prompt)
+			return "语音汇报优化搞定啦，现在会先总结再念出来，单测也都过了~", nil
+		},
+	}
+	h := newTestHarness(t, comp)
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	longReply := "### 详细变更\n" + strings.Repeat("这里是一大段技术细节与文件路径说明。", 12) + "\n```go\nfmt.Println(\"ignored\")\n```\n最终结论：核心问题已定位并全部通过验证。"
+	replyLine, _ := json.Marshal(map[string]any{
+		"step_index": 2,
+		"type":       "PLANNER_RESPONSE",
+		"content":    longReply,
+	})
+	transcriptPath := createTestTranscriptUnderHome(t, "sum-conv-1", replyLine)
+	h.srv.trackDispatchedTask("sum-conv-1", "优化任务语音汇报", "dispatch_app")
+
+	stopBody, _ := json.Marshal(map[string]any{
+		"conversationId":    "sum-conv-1",
+		"transcriptPath":    transcriptPath,
+		"lastUserInput":     "优化任务语音汇报",
+		"terminationReason": "NO_TOOL_CALL",
+	})
+	resp, err := h.client.Post(h.baseURL+"/api/hooks/Stop", "application/json", strings.NewReader(string(stopBody)))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("Stop hook failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	var gotAudio string
+	var gotBubble string
+	deadline := time.After(2 * time.Second)
+	for gotAudio == "" || gotBubble == "" {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				var ap model.AudioPlayEvent
+				_ = json.Unmarshal(ev.Data, &ap)
+				if strings.HasPrefix(ap.URL, "/audio/tts-") {
+					gotAudio = ap.Text
+				}
+			} else if ev.Type == "bubble" {
+				var b model.Bubble
+				_ = json.Unmarshal(ev.Data, &b)
+				if b.Kind == "speech_sync" {
+					gotBubble = b.Text
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for summarized voice report (audio=%q bubble=%q)", gotAudio, gotBubble)
+		}
+	}
+
+	if !strings.Contains(gotAudio, "现在会先总结再念出来") || strings.Contains(gotAudio, "这里是一大段技术细节") {
+		t.Fatalf("expected summarized spoken report rather than truncated raw text, got audio=%q", gotAudio)
+	}
+	if gotBubble != gotAudio {
+		t.Fatalf("expected bubble synced with summary audio, bubble=%q audio=%q", gotBubble, gotAudio)
+	}
+	promptStr, _ := seenPrompt.Load().(string)
+	if !strings.Contains(promptStr, "核心问题已定位并全部通过验证") {
+		t.Fatalf("expected full tail conclusion sent to summarizer, got prompt:\n%s", promptStr)
+	}
+}
+
+func TestDispatchedTaskVoiceReportFallsBackWhenSummaryFails(t *testing.T) {
+	comp := &stubCompanion{
+		convID: "comp-sum-fail",
+		chunks: []string{"普通聊天回复"},
+		summaryFn: func(_ context.Context, _ string) (string, error) {
+			return "", io.EOF
+		},
+	}
+	h := newTestHarness(t, comp)
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	h.srv.trackDispatchedTask("sum-fail-conv-1", "排查问题", "dispatch_app")
+	go h.srv.announceTaskCompletion("sum-fail-conv-1", "", "排查问题", "NO_TOOL_CALL", "", "兜底结论：服务已恢复正常。")
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				var ap model.AudioPlayEvent
+				_ = json.Unmarshal(ev.Data, &ap)
+				if strings.HasPrefix(ap.URL, "/audio/tts-") && strings.Contains(ap.Text, "兜底结论：服务已恢复正常") {
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for fallback voice report when summarizer failed")
+		}
+	}
+}
+
+func TestAgentStopHookVoiceReportSummarizesAndUsesActiveVoiceGen(t *testing.T) {
+	comp := &stubCompanion{
+		convID: "comp-agent-sum",
+		summaryFn: func(_ context.Context, prompt string) (string, error) {
+			if !strings.Contains(prompt, "Claude") || !strings.Contains(prompt, "全部修复并通过单测") {
+				return "", io.ErrUnexpectedEOF
+			}
+			return "Claude 那边搞定啦，问题都修好了，单测也全过了。", nil
+		},
+	}
+	h := newTestHarness(t, comp)
+
+	// Bump voiceGen above 0 to verify multi-agent Stop voice report no longer silently drops on gen=0!
+	_, _ = h.srv.beginVoiceTurn()
+	h.srv.cancelVoiceTurn()
+
+	rCfg, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"taskReportMode":"all"}`))
+	if err != nil || rCfg.StatusCode != http.StatusOK {
+		t.Fatalf("set taskReportMode=all failed: %v", err)
+	}
+	rCfg.Body.Close()
+
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	body := `{"session_id":"cl-1","summary":"### 修复清单\n` + strings.Repeat("修改详情说明。", 25) + `\n最终结果：全部修复并通过单测。"}`
+	resp, err := h.client.Post(h.baseURL+"/api/agents/claude/hook/Stop", "application/json", strings.NewReader(body))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("claude Stop hook failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				var ap model.AudioPlayEvent
+				_ = json.Unmarshal(ev.Data, &ap)
+				if strings.HasPrefix(ap.URL, "/audio/tts-") && strings.Contains(ap.Text, "Claude 那边搞定啦") {
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for summarized Claude Stop hook voice report")
+		}
 	}
 }

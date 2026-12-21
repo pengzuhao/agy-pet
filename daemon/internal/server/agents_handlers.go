@@ -155,30 +155,34 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 		if ev.IsError {
 			status = "error"
 		}
-		summary := strings.TrimSpace(ev.Summary)
-		if len([]rune(summary)) > 110 {
-			summary = string([]rune(summary)[:110]) + "…"
-		}
-		remaining := s.deps.Machine.CompleteSession(ev.ConversationID, tagPrefix+summary, status)
+		rawSummary := strings.TrimSpace(ev.Summary)
+		shortSummary := agy.CleanForSpeech(rawSummary, 110)
+		remaining := s.deps.Machine.CompleteSession(ev.ConversationID, tagPrefix+shortSummary, status)
 
-		reportLine := tagPrefix + p.FormatTaskReportForUser(ev.IsError, false, summary, cfg.UserNickname)
+		reportLine := tagPrefix + p.FormatTaskReportForUser(ev.IsError, false, shortSummary, cfg.UserNickname)
 		nextState := model.StateHappy
 		em := p.EmotionForState(model.StateHappy)
-		cue := model.CueHappy
 		if ev.IsError {
 			nextState = model.StateError
 			em = model.EmotionWorried
-			cue = model.CueError
 		}
-		if remaining > 0 {
+		shouldSpeak := cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled && rawSummary != ""
+		if shouldSpeak {
+			finalState := nextState
+			finalFallback := 5 * time.Second
+			if remaining > 0 {
+				finalState = model.StateWorking
+				finalFallback = 0
+			} else {
+				s.deps.Machine.SetStateFromHook(nextState, "", em, 0, "status", 5*time.Second)
+			}
+			go s.speakTaskReport(ev.AgentName, ev.IsError, false, agy.PrepareTextForSummary(rawSummary, 2000), ev.Prompt, reportLine, em, finalState, finalFallback)
+		} else if remaining > 0 {
 			s.deps.Machine.ShowBubble(reportLine, em, 5200, "status")
 		} else if cfg.TaskReportMode != model.TaskReportOff {
 			s.deps.Machine.SetStateFromHook(nextState, reportLine, em, 5600, "status", 5*time.Second)
 		} else {
 			s.deps.Machine.SetStateFromHook(model.StateIdle, "", p.EmotionForState(model.StateIdle), 0, "status", 0)
-		}
-		if cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled {
-			go s.speakSingle(s.closeCtx, 0, reportLine, cfg.VoiceID, em, cue, false)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
@@ -314,21 +318,23 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 					summary = runErr.Error()
 				}
 			}
-			s.deps.Machine.CompleteSession(cid, fmt.Sprintf("[%s] %s", res.AgentName, summary), status)
+			rawSummary := summary
+			shortSummary := agy.CleanForSpeech(rawSummary, 80)
+			s.deps.Machine.CompleteSession(cid, fmt.Sprintf("[%s] %s", res.AgentName, shortSummary), status)
 			curCfg := s.deps.ConfigStore.Get()
 			curP := personas.MustGet(curCfg.PersonaID)
-			line := fmt.Sprintf("[%s] %s", res.AgentName, curP.FormatTaskReportForUser(isErr, true, summary, curCfg.UserNickname))
+			line := fmt.Sprintf("[%s] %s", res.AgentName, curP.FormatTaskReportForUser(isErr, true, shortSummary, curCfg.UserNickname))
 			em := curP.EmotionForState(model.StateHappy)
-			cue := model.CueHappy
 			st := model.StateHappy
 			if isErr {
 				em = model.EmotionWorried
-				cue = model.CueError
 				st = model.StateError
 			}
-			s.deps.Machine.SetState(st, line, em, 6200, "status", 5*time.Second)
 			if curCfg.TTSEnabled && curCfg.TaskReportMode != model.TaskReportOff && curCfg.TaskReportMode != model.TaskReportBubbleOnly {
-				go s.speakSingle(s.closeCtx, 0, line, curCfg.VoiceID, em, cue, true)
+				s.deps.Machine.SetState(st, "", em, 0, "status", 5*time.Second)
+				s.speakTaskReport(res.AgentName, isErr, true, agy.PrepareTextForSummary(rawSummary, 2000), prompt, line, em, st, 5*time.Second)
+			} else if curCfg.TaskReportMode != model.TaskReportOff {
+				s.deps.Machine.SetState(st, line, em, 6200, "status", 5*time.Second)
 			}
 			log.Printf("multi-agent headless dispatch finished: agent=%s convID=%s err=%v", agentID, cid, runErr)
 		}(chosen, convID, text)

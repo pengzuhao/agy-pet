@@ -331,12 +331,28 @@ func ValidateTranscriptPath(rawPath string) (string, error) {
 // ExtractLastAssistantSummary reads the tail of a transcript.jsonl file and returns
 // a clean, speech-friendly Chinese/English summary of the assistant's final visible reply.
 func ExtractLastAssistantSummary(transcriptPath string, maxRunes int) string {
+	text := readLastAssistantRawText(transcriptPath)
+	if text == "" {
+		return ""
+	}
+	return CleanForSpeech(text, maxRunes)
+}
+
+// ExtractLastAssistantText reads the tail of a transcript.jsonl file and returns
+// the assistant's final visible reply stripped of heavy markdown/code/URL noise,
+// preserving head and tail context up to maxRunes for LLM voice summarization.
+func ExtractLastAssistantText(transcriptPath string, maxRunes int) string {
+	text := readLastAssistantRawText(transcriptPath)
+	if text == "" {
+		return ""
+	}
+	return PrepareTextForSummary(text, maxRunes)
+}
+
+func readLastAssistantRawText(transcriptPath string) string {
 	validPath, err := ValidateTranscriptPath(transcriptPath)
 	if err != nil {
 		return ""
-	}
-	if maxRunes <= 0 {
-		maxRunes = 95
 	}
 
 	f, err := os.Open(validPath)
@@ -377,15 +393,49 @@ func ExtractLastAssistantSummary(transcriptPath string, maxRunes int) string {
 	}
 
 	for i := len(lines) - 1; i >= 0; i-- {
-		text := extractAssistantTextFromTranscriptLine([]byte(lines[i]))
-		if text != "" {
-			cleaned := CleanForSpeech(text, maxRunes)
-			if cleaned != "" {
-				return cleaned
-			}
+		if text := extractAssistantTextFromTranscriptLine([]byte(lines[i])); text != "" {
+			return text
 		}
 	}
 	return ""
+}
+
+// PrepareTextForSummary cleans markdown/code/URL noise while preserving structure
+// and keeping both head and tail when the text exceeds maxRunes so an LLM summarizer
+// sees both the opening result and closing conclusions.
+func PrepareTextForSummary(raw string, maxRunes int) string {
+	if maxRunes <= 0 {
+		maxRunes = 2000
+	}
+	s := reCodeFence.ReplaceAllString(raw, " [代码块] ")
+	s = reMarkdownImg.ReplaceAllString(s, " ")
+	s = reMarkdownLnk.ReplaceAllString(s, "$1")
+	s = reHTMLTag.ReplaceAllString(s, " ")
+	s = reRawURL.ReplaceAllString(s, " ")
+
+	var lines []string
+	for _, line := range strings.Split(s, "\n") {
+		l := strings.TrimSpace(line)
+		if l == "" || strings.HasPrefix(l, "---") || strings.HasPrefix(l, "|---") || strings.HasPrefix(l, "| ---") {
+			continue
+		}
+		l = strings.ReplaceAll(l, "**", "")
+		l = strings.ReplaceAll(l, "__", "")
+		l = strings.ReplaceAll(l, "`", "")
+		l = strings.TrimSpace(reMultiSpace.ReplaceAllString(l, " "))
+		if l != "" {
+			lines = append(lines, l)
+		}
+	}
+
+	out := strings.TrimSpace(strings.Join(lines, "\n"))
+	runes := []rune(out)
+	if len(runes) <= maxRunes {
+		return out
+	}
+	headLen := maxRunes / 2
+	tailLen := maxRunes - headLen
+	return strings.TrimSpace(string(runes[:headLen])) + "\n…\n" + strings.TrimSpace(string(runes[len(runes)-tailLen:]))
 }
 
 func extractAssistantTextFromTranscriptLine(line []byte) string {

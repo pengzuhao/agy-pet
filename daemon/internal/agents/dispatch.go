@@ -92,8 +92,8 @@ func RunHeadlessCLITask(ctx context.Context, agentID, prompt, workdir string) (D
 	if out == "" {
 		out = strings.TrimSpace(stderr.String())
 	}
-	if len([]rune(out)) > 400 {
-		out = string([]rune(out)[:400]) + "…"
+	if len([]rune(out)) > 2000 {
+		out = string([]rune(out)[:2000]) + "…"
 	}
 	res := DispatchResult{
 		AgentID:   canon,
