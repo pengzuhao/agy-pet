@@ -1678,12 +1678,19 @@
             <button class="preset-btn" data-scale="1.7">XL · 170%</button>
           </div>
 
-          <div class="switch-row" style="margin-top:12px; padding-bottom:2px; flex-direction:column; align-items:stretch; gap:4px;">
-            <div style="display:flex; align-items:center; justify-content:space-between;">
-              <span class="sw-title">气泡与审批卡缩放（70% – 160%）</span>
-              <span class="value-pill" id="bubble-scale-pill">100%</span>
+          <div class="switch-row" style="margin-top:12px; padding-bottom:2px; flex-direction:column; align-items:stretch; gap:6px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <span class="sw-title">气泡与审批卡缩放（60% – 200%）</span>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <div class="capsule-row" id="bubble-link-mode" style="gap:4px;">
+                  <button type="button" class="capsule-btn active" data-bubble-link="linked" style="padding:3px 9px; font-size:11px;">🔗 等比例（默认）</button>
+                  <button type="button" class="capsule-btn" data-bubble-link="free" style="padding:3px 9px; font-size:11px;">🎛️ 任意调节</button>
+                </div>
+                <span class="value-pill" id="bubble-scale-pill">100%</span>
+              </div>
             </div>
-            <input type="range" id="bubble-scale-slider" min="70" max="160" step="1" value="100" />
+            <input type="range" id="bubble-scale-slider" min="60" max="200" step="1" value="100" />
+            <div class="sw-sub" id="bubble-scale-hint">当前与人物大小 1:1 等比例联动；直接拖动上方滑块可随时切为任意调节。</div>
           </div>
         </div>
 
@@ -2317,6 +2324,7 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
       preferredAgent: 'auto',
       scale: 1.0,
       bubbleScale: 1.0,
+      bubbleScaleLinked: true,
       personaId: 'genki_helper',
       voiceId: 'mochi_moe',
       userNickname: '',
@@ -2447,26 +2455,47 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
   const scalePill = document.getElementById('scale-pill');
   const bubbleSlider = document.getElementById('bubble-scale-slider');
   const bubblePill = document.getElementById('bubble-scale-pill');
+  const bubbleScaleHint = document.getElementById('bubble-scale-hint');
+
+  function isBubbleScaleLinked() {
+    return state.config.bubbleScaleLinked !== false;
+  }
 
   function syncScaleUI() {
-    const pct = Math.round((state.config.scale || 1.0) * 100);
-    const pt = Math.round(220 * (state.config.scale || 1.0));
+    const scaleVal = Number(state.config.scale) || 1.0;
+    const linked = isBubbleScaleLinked();
+    const bubbleVal = linked ? scaleVal : (Number(state.config.bubbleScale) || 1.0);
+
+    const pct = Math.round(scaleVal * 100);
+    const pt = Math.round(220 * scaleVal);
     scaleSlider.value = String(pct);
     scalePill.textContent = `${pct}% · ${pt}×${pt} pt`;
 
     document.querySelectorAll('#scale-presets .preset-btn').forEach((btn) => {
       const val = parseFloat(btn.getAttribute('data-scale'));
-      btn.classList.toggle('active', Math.abs((state.config.scale || 1.0) - val) < 0.04);
+      btn.classList.toggle('active', Math.abs(scaleVal - val) < 0.04);
     });
 
-    const bPct = Math.round((state.config.bubbleScale || 1.0) * 100);
+    const bPct = Math.round(bubbleVal * 100);
     bubbleSlider.value = String(bPct);
-    bubblePill.textContent = `${bPct}%`;
+    bubblePill.textContent = linked ? `🔗 ${bPct}%` : `${bPct}%`;
+    document.querySelectorAll('#bubble-link-mode [data-bubble-link]').forEach((btn) => {
+      const wantLinked = btn.getAttribute('data-bubble-link') === 'linked';
+      btn.classList.toggle('active', wantLinked === linked);
+    });
+    if (bubbleScaleHint) {
+      bubbleScaleHint.textContent = linked
+        ? '当前与人物大小 1:1 等比例联动；直接拖动气泡滑块可随时切为任意调节。'
+        : '当前为独立任意调节模式（60% – 200%）；点击「等比例」可立即对齐人物尺寸。';
+    }
   }
 
   scaleSlider.addEventListener('input', () => {
     const val = Number(scaleSlider.value) / 100;
     state.config.scale = val;
+    if (isBubbleScaleLinked()) {
+      state.config.bubbleScale = val;
+    }
     syncScaleUI();
     postNative({ type: 'previewScale', scale: val });
   });
@@ -2475,16 +2504,39 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
     btn.addEventListener('click', () => {
       const val = parseFloat(btn.getAttribute('data-scale'));
       state.config.scale = val;
+      const patch = { scale: val };
+      if (isBubbleScaleLinked()) {
+        state.config.bubbleScale = val;
+        patch.bubbleScale = val;
+      }
       syncScaleUI();
-      postNative({ type: 'updateConfig', patch: { scale: val } });
+      postNative({ type: 'updateConfig', patch });
     });
   });
 
   bubbleSlider.addEventListener('input', () => {
     const val = Number(bubbleSlider.value) / 100;
     state.config.bubbleScale = val;
+    if (isBubbleScaleLinked()) {
+      state.config.bubbleScaleLinked = false;
+    }
     syncScaleUI();
     postNative({ type: 'previewBubbleScale', bubbleScale: val });
+  });
+
+  document.querySelectorAll('#bubble-link-mode [data-bubble-link]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const wantLinked = btn.getAttribute('data-bubble-link') === 'linked';
+      state.config.bubbleScaleLinked = wantLinked;
+      const patch = { bubbleScaleLinked: wantLinked };
+      if (wantLinked) {
+        const target = Number(state.config.scale) || 1.0;
+        state.config.bubbleScale = target;
+        patch.bubbleScale = target;
+      }
+      syncScaleUI();
+      postNative({ type: 'updateConfig', patch });
+    });
   });
 
   // Personas & Personalization Capsules
@@ -4376,36 +4428,52 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
     });
   }
 
+  function applyAgentsPayload(data) {
+    agentsLoading = false;
+    if (!data || data.error) {
+      setAgentStatus(`⚠️ 获取 Agent 列表失败：${(data && data.error) || '未知错误'}`, 'err');
+      renderAgents();
+      return;
+    }
+    agentsCache = Array.isArray(data.agents) ? data.agents : [];
+    if (agentPlatformPill && data.platform) {
+      agentPlatformPill.textContent = `${data.platform}`;
+    }
+    if (data.preferredAgent && selPreferredAgent) {
+      state.config.preferredAgent = data.preferredAgent;
+      selPreferredAgent.value = data.preferredAgent;
+    }
+    setAgentStatus('');
+    renderAgents();
+  }
+
   async function loadAgents() {
-    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/+$/, '');
     agentsLoading = true;
     renderAgents();
+    if (bridge) {
+      postNative({ type: 'loadAgents' });
+      return;
+    }
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/+$/, '');
     try {
       const resp = await fetch(`${base}/api/agents`, { method: 'GET' });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      agentsCache = Array.isArray(data.agents) ? data.agents : [];
-      if (agentPlatformPill && data.platform) {
-        agentPlatformPill.textContent = `${data.platform}`;
-      }
-      if (data.preferredAgent && selPreferredAgent) {
-        state.config.preferredAgent = data.preferredAgent;
-        selPreferredAgent.value = data.preferredAgent;
-      }
-      setAgentStatus('');
+      applyAgentsPayload(data);
     } catch (err) {
-      setAgentStatus(`⚠️ 获取 Agent 列表失败：${err.message || err}`, 'err');
-    } finally {
-      agentsLoading = false;
-      renderAgents();
+      applyAgentsPayload({ error: err.message || String(err) });
     }
   }
 
   async function runAgentMutation(agentId, action, btnEl) {
     if (!agentId) return;
-    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/+$/, '');
     if (btnEl) btnEl.disabled = true;
     setAgentStatus(action === 'install' ? `正在一键配置 ${agentId}（自动备份原配置）…` : `正在安全移除 ${agentId} 的 AGY-Pet 接入项…`);
+    if (bridge) {
+      postNative({ type: 'agentMutation', agentId, action });
+      return;
+    }
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/+$/, '');
     try {
       const resp = await fetch(`${base}/api/agents/${encodeURIComponent(agentId)}/${action}`, {
         method: 'POST',
@@ -4539,6 +4607,12 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
       } else if (kind === 'persona') {
         setPersonaImportStatus(message || '', ok ? 'ok' : 'err');
       }
+    },
+    onAgentsLoaded(data) {
+      applyAgentsPayload(data);
+    },
+    onAgentMutationDone({ agentId, ok, message }) {
+      setAgentStatus((ok ? `✓ ${agentId}：` : `⚠️ ${agentId} 操作失败：`) + (message || ''), ok ? 'ok' : 'err');
     }
   };
 

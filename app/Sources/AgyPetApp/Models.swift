@@ -325,7 +325,7 @@ struct ScalePreset {
     }
 
     static func clampBubble(_ scale: Double) -> Double {
-        return min(1.6, max(0.7, (scale * 100).rounded() / 100))
+        return min(2.0, max(0.6, (scale * 100).rounded() / 100))
     }
 }
 
@@ -423,6 +423,7 @@ struct AppConfig: Codable, Equatable {
     var packSignatureClips: [String: [String]]
     var scale: Double
     var bubbleScale: Double
+    var bubbleScaleLinked: Bool
     var personaId: String
     var voiceId: String
     var userNickname: String
@@ -755,6 +756,7 @@ struct AppConfig: Codable, Equatable {
         packSignatureClips: [:],
         scale: 1.0,
         bubbleScale: 1.0,
+        bubbleScaleLinked: true,
         personaId: "genki_helper",
         voiceId: "mochi_moe",
         userNickname: "",
@@ -814,6 +816,7 @@ struct AppConfig: Codable, Equatable {
         packSignatureClips: [String: [String]] = [:],
         scale: Double,
         bubbleScale: Double,
+        bubbleScaleLinked: Bool = true,
         personaId: String,
         voiceId: String,
         userNickname: String = "",
@@ -858,6 +861,7 @@ struct AppConfig: Codable, Equatable {
         self.packSignatureClips = packSignatureClips
         self.scale = scale
         self.bubbleScale = bubbleScale
+        self.bubbleScaleLinked = bubbleScaleLinked
         self.personaId = personaId
         self.voiceId = Self.normalizeVoiceId(voiceId)
         self.userNickname = userNickname
@@ -905,7 +909,9 @@ struct AppConfig: Codable, Equatable {
         self.packClipSpeeds = (try? c.decode([String: [String: Double]].self, forKey: .packClipSpeeds)) ?? [:]
         self.packSignatureClips = (try? c.decode([String: [String]].self, forKey: .packSignatureClips)) ?? [:]
         self.scale = ScalePreset.clamp((try? c.decode(Double.self, forKey: .scale)) ?? d.scale)
-        self.bubbleScale = ScalePreset.clampBubble((try? c.decode(Double.self, forKey: .bubbleScale)) ?? d.bubbleScale)
+        self.bubbleScaleLinked = (try? c.decode(Bool.self, forKey: .bubbleScaleLinked)) ?? d.bubbleScaleLinked
+        let rawBubbleScale = (try? c.decode(Double.self, forKey: .bubbleScale)) ?? (self.bubbleScaleLinked ? self.scale : d.bubbleScale)
+        self.bubbleScale = ScalePreset.clampBubble(rawBubbleScale)
         self.personaId = (try? c.decode(String.self, forKey: .personaId)) ?? d.personaId
         self.voiceId = Self.normalizeVoiceId((try? c.decode(String.self, forKey: .voiceId)) ?? d.voiceId)
         self.userNickname = (try? c.decode(String.self, forKey: .userNickname)) ?? d.userNickname

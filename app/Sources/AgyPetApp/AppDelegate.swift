@@ -153,11 +153,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         petController.onScaleChangedByGesture = { [weak self] newScale in
             guard let self = self else { return }
-            self.config.scale = newScale
+            let clamped = ScalePreset.clamp(newScale)
+            self.config.scale = clamped
+            var patch: [String: Any] = ["scale": clamped]
+            if self.config.bubbleScaleLinked {
+                let bClamped = ScalePreset.clampBubble(clamped)
+                self.config.bubbleScale = bClamped
+                self.bubbleController.setBubbleScale(bClamped)
+                patch["bubbleScale"] = bClamped
+            }
             self.statusBarController.currentConfig = self.config
             self.settingsController.updateConfig(self.config)
-            self.bubbleController.showToast("✦ 人物尺寸 \(Int((newScale * 100).rounded()))%", duration: 1.2)
-            self.debounceConfigPatch(key: "scale", value: newScale)
+            let suffix = self.config.bubbleScaleLinked ? "（气泡等比例联动）" : ""
+            self.bubbleController.showToast("✦ 人物尺寸 \(Int((clamped * 100).rounded()))%\(suffix)", duration: 1.2)
+            self.debounceScalePatch(patch)
         }
 
         petController.onInteract = { [weak self] action, count in
@@ -666,16 +675,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let clamped = ScalePreset.clamp(scale)
             self.config.scale = clamped
             self.petController.setScale(clamped)
+            var patch: [String: Any] = ["scale": clamped]
+            if self.config.bubbleScaleLinked {
+                let bClamped = ScalePreset.clampBubble(clamped)
+                self.config.bubbleScale = bClamped
+                self.bubbleController.setBubbleScale(bClamped)
+                patch["bubbleScale"] = bClamped
+            }
             self.statusBarController.currentConfig = self.config
-            self.debounceConfigPatch(key: "scale", value: clamped)
+            self.debounceScalePatch(patch)
         }
 
         settingsController.onLiveBubbleScalePreview = { [weak self] scale in
             guard let self = self else { return }
             let clamped = ScalePreset.clampBubble(scale)
             self.config.bubbleScale = clamped
+            var patch: [String: Any] = ["bubbleScale": clamped]
+            if self.config.bubbleScaleLinked {
+                self.config.bubbleScaleLinked = false
+                patch["bubbleScaleLinked"] = false
+            }
             self.bubbleController.setBubbleScale(clamped)
-            self.debounceBubbleScalePatch(clamped)
+            self.debounceBubbleScalePatch(patch)
         }
 
         settingsController.onConfigPatch = { [weak self] patch in
@@ -845,6 +866,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self = self else { return }
             Task { @MainActor [weak self] in
                 await self?.syncAllFromDaemon()
+            }
+        }
+
+        settingsController.onLoadAgentsRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let data = await self.daemon.fetchAgentsRaw(),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyAgentsLoaded(rawJSON: raw)
+                } else {
+                    self.settingsController.notifyAgentsLoadError("无法连接本地 agy-petd (127.0.0.1:17388)")
+                }
+            }
+        }
+
+        settingsController.onAgentMutationRequested = { [weak self] agentId, action in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                let res = await self.daemon.mutateAgentRaw(agentId: agentId, action: action)
+                var msg = action == "uninstall" ? "已卸载" : "接入成功"
+                var ok = res.ok
+                if let data = res.data,
+                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    if let errStr = obj["error"] as? String, !errStr.isEmpty {
+                        ok = false
+                        msg = errStr
+                    } else {
+                        let baseMsg = (obj["message"] as? String) ?? msg
+                        if let files = obj["modifiedFiles"] as? [String], !files.isEmpty {
+                            msg = "\(baseMsg) (\(files.joined(separator: ", ")))"
+                        } else {
+                            msg = baseMsg
+                        }
+                    }
+                } else if !ok {
+                    msg = res.statusCode > 0 ? "HTTP \(res.statusCode)" : "无法连接本地 agy-petd"
+                }
+                self.settingsController.notifyAgentMutationResult(agentId: agentId, ok: ok, message: msg)
+                if let data = await self.daemon.fetchAgentsRaw(),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyAgentsLoaded(rawJSON: raw)
+                }
             }
         }
 
@@ -1343,8 +1408,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         var next = config
         var packChanged = false
 
-        if let s = patch["scale"] as? Double { next.scale = ScalePreset.clamp(s) }
-        if let bs = patch["bubbleScale"] as? Double { next.bubbleScale = ScalePreset.clampBubble(bs) }
+        var effectivePatch = patch
+        if let linked = patch["bubbleScaleLinked"] as? Bool {
+            next.bubbleScaleLinked = linked
+        }
+        if let s = patch["scale"] as? Double {
+            next.scale = ScalePreset.clamp(s)
+            if next.bubbleScaleLinked && patch["bubbleScale"] == nil {
+                next.bubbleScale = ScalePreset.clampBubble(next.scale)
+                effectivePatch["bubbleScale"] = next.bubbleScale
+            }
+        }
+        if let bs = patch["bubbleScale"] as? Double {
+            next.bubbleScale = ScalePreset.clampBubble(bs)
+        } else if let linked = patch["bubbleScaleLinked"] as? Bool, linked {
+            next.bubbleScale = ScalePreset.clampBubble(next.scale)
+            effectivePatch["bubbleScale"] = next.bubbleScale
+        }
         if let pid = patch["personaId"] as? String { next.personaId = pid }
         if let vid = patch["voiceId"] as? String { next.voiceId = AppConfig.normalizeVoiceId(vid) }
         if let nick = patch["userNickname"] as? String { next.userNickname = nick }
@@ -1476,7 +1556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let patchSeq = latestConfigPatchSeq
         inFlightConfigPatches += 1
         lastLocalConfigPatchAt = Date()
-        guard let patchData = try? JSONSerialization.data(withJSONObject: patch) else {
+        guard let patchData = try? JSONSerialization.data(withJSONObject: effectivePatch) else {
             inFlightConfigPatches = max(0, inFlightConfigPatches - 1)
             return
         }
@@ -1490,21 +1570,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func debounceConfigPatch(key: String, value: Double) {
+    private func debounceScalePatch(_ patch: [String: Any]) {
+        guard let patchData = try? JSONSerialization.data(withJSONObject: patch) else { return }
         scaleDebounceTask?.cancel()
         scaleDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled, let self = self else { return }
-            _ = await self.daemon.updateConfig([key: value])
+            _ = await self.daemon.updateConfigData(patchData)
         }
     }
 
-    private func debounceBubbleScalePatch(_ value: Double) {
+    private func debounceBubbleScalePatch(_ patch: [String: Any]) {
+        guard let patchData = try? JSONSerialization.data(withJSONObject: patch) else { return }
         bubbleScaleDebounceTask?.cancel()
         bubbleScaleDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled, let self = self else { return }
-            _ = await self.daemon.updateConfig(["bubbleScale": value])
+            _ = await self.daemon.updateConfigData(patchData)
         }
     }
 

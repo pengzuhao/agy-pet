@@ -234,11 +234,22 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 			}
 		}
 	}
+	if p.BubbleScaleLinked != nil {
+		cfg.BubbleScaleLinked = *p.BubbleScaleLinked
+	}
 	if p.Scale != nil {
 		cfg.Scale = *p.Scale
+		if cfg.BubbleScaleLinked && p.BubbleScale == nil {
+			cfg.BubbleScale = cfg.Scale
+		}
 	}
 	if p.BubbleScale != nil {
 		cfg.BubbleScale = *p.BubbleScale
+		if p.BubbleScaleLinked == nil && math.Abs(cfg.BubbleScale-cfg.Scale) > 0.005 {
+			cfg.BubbleScaleLinked = false
+		}
+	} else if p.BubbleScaleLinked != nil && *p.BubbleScaleLinked {
+		cfg.BubbleScale = cfg.Scale
 	}
 	if p.PersonaID != nil {
 		cfg.PersonaID = *p.PersonaID
@@ -446,6 +457,9 @@ func validateAndNormalize(cfg *model.Config) error {
 	}
 	if cfg.BubbleScale > 2.0 {
 		cfg.BubbleScale = 2.0
+	}
+	if cfg.BubbleScaleLinked {
+		cfg.BubbleScale = cfg.Scale
 	}
 	if cfg.TTSIdleUnloadSec < 10 {
 		cfg.TTSIdleUnloadSec = 10

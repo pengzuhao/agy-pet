@@ -312,6 +312,44 @@ func TestStorePackIDValidation(t *testing.T) {
 	}
 }
 
+func TestBubbleScaleLinkedDefaultAndFreeMode(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	if !store.Get().BubbleScaleLinked {
+		t.Fatal("expected BubbleScaleLinked to default to true")
+	}
+
+	// Linked mode: updating scale automatically updates bubbleScale proportionally.
+	sc1 := 1.45
+	cfg, err := store.Update(model.ConfigPatch{Scale: &sc1})
+	if err != nil || cfg.Scale != 1.45 || cfg.BubbleScale != 1.45 || !cfg.BubbleScaleLinked {
+		t.Fatalf("expected proportional bubbleScale=1.45, got %+v err=%v", cfg, err)
+	}
+
+	// Free mode: bubbleScale can be adjusted independently up to 2.0 / down to 0.6.
+	unlinked := false
+	bsFree := 1.85
+	cfg, err = store.Update(model.ConfigPatch{BubbleScaleLinked: &unlinked, BubbleScale: &bsFree})
+	if err != nil || cfg.BubbleScaleLinked || cfg.BubbleScale != 1.85 || cfg.Scale != 1.45 {
+		t.Fatalf("expected free bubbleScale=1.85 with scale=1.45, got %+v err=%v", cfg, err)
+	}
+	sc2 := 0.85
+	cfg, err = store.Update(model.ConfigPatch{Scale: &sc2})
+	if err != nil || cfg.Scale != 0.85 || cfg.BubbleScale != 1.85 {
+		t.Fatalf("expected scale=0.85 to preserve free bubbleScale=1.85, got %+v err=%v", cfg, err)
+	}
+
+	// Re-linking immediately aligns bubbleScale back to scale.
+	linked := true
+	cfg, err = store.Update(model.ConfigPatch{BubbleScaleLinked: &linked})
+	if err != nil || !cfg.BubbleScaleLinked || cfg.BubbleScale != 0.85 {
+		t.Fatalf("expected re-link to snap bubbleScale to scale=0.85, got %+v err=%v", cfg, err)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		found := false
