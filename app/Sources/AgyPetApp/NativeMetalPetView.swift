@@ -372,6 +372,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var assetCache: [URL: AVURLAsset] = [:]
     private var clipAlignMap: [String: [Double]] = [:]
     private var clipSpeedsMap: [String: Double] = [:]
+    private var clipSpeedOverridesPackId: String = ""
+    private var clipSpeedOverridesMap: [String: Double] = [:]
     private var refFootY: Float = 0.935
 
     private var currentClip: String = ""
@@ -1399,6 +1401,16 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     func setMotionSpeed(_ speed: String) {
         motionSpeedPreset = AppConfig.normalizeMotionSpeed(speed)
+        refreshActiveSlotPlaybackRates()
+    }
+
+    func setClipSpeedOverrides(_ overrides: [String: Double], packId: String) {
+        clipSpeedOverridesPackId = packId
+        clipSpeedOverridesMap = overrides
+        refreshActiveSlotPlaybackRates()
+    }
+
+    private func refreshActiveSlotPlaybackRates() {
         if !slotA.clipName.isEmpty {
             let r = effectivePlaybackRate(for: slotA.clipName)
             slotA.playbackRate = r
@@ -2310,9 +2322,12 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     // MARK: - Dual-Slot Hardware Video Playback
 
     private func effectivePlaybackRate(for clipName: String) -> Float {
-        let base = clipSpeedsMap[clipName] ?? 1.15
+        let overrideVal: Double? = (clipSpeedOverridesPackId.isEmpty || clipSpeedOverridesPackId == packId)
+            ? clipSpeedOverridesMap[clipName]
+            : nil
+        let base = overrideVal ?? clipSpeedsMap[clipName] ?? 1.15
         let mult: Double = (motionSpeedPreset == "calm") ? 0.85 : ((motionSpeedPreset == "fast") ? 1.18 : 1.0)
-        return Float(max(0.75, min(1.95, base * mult)))
+        return Float(max(0.50, min(2.50, base * mult)))
     }
 
     private func resolveVideoURL(for clipName: String) -> URL? {

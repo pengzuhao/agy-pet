@@ -430,6 +430,15 @@
     return `${baseUrl}/packs/${encodeURIComponent(pack.id)}/${rel.replace(/^\/+/, '')}`;
   }
 
+  function effectiveClipRate(pack, clip) {
+    const customMap = config && config.packClipSpeeds && pack && config.packClipSpeeds[pack.id];
+    const customRate = customMap && Number(customMap[clip]);
+    const baseRate = (Number.isFinite(customRate) && customRate > 0)
+      ? customRate
+      : ((pack && pack.clipSpeeds && Number(pack.clipSpeeds[clip])) || 1.0);
+    return Math.max(0.5, Math.min(2.5, baseRate * motionSpeedMultiplier()));
+  }
+
   function playClip(clip, opts = {}) {
     if (!currentPack) return;
     const map = currentPack.videoClips || {};
@@ -450,8 +459,7 @@
     slot.clip = target;
     slot.ready = false;
 
-    const baseRate = (currentPack.clipSpeeds && Number(currentPack.clipSpeeds[target])) || 1.0;
-    const rate = Math.max(0.6, Math.min(2.2, baseRate * motionSpeedMultiplier()));
+    const rate = effectiveClipRate(currentPack, target);
 
     slot.video.oncanplay = () => {
       slot.ready = true;
@@ -708,6 +716,13 @@
     config = Object.assign({}, config, cfg);
     idleBag = [];
     applyPack();
+    if (currentPack) {
+      for (const s of slots) {
+        if (s.ready && s.clip) {
+          s.video.playbackRate = effectiveClipRate(currentPack, s.clip);
+        }
+      }
+    }
     updateMoodPill();
   });
 

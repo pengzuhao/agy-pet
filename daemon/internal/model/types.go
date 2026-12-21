@@ -210,6 +210,7 @@ type Config struct {
 	PackID                 string                          `json:"packId"`
 	RuntimeMode            string                          `json:"runtimeMode"` // super | minimal
 	PackIdleMotions        map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
+	PackClipSpeeds         map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
 	Scale                  float64                         `json:"scale"`
 	BubbleScale            float64  `json:"bubbleScale"`
 	PersonaID              string   `json:"personaId"`
@@ -255,6 +256,7 @@ type ConfigPatch struct {
 	PackID                 *string                          `json:"packId,omitempty"`
 	RuntimeMode            *string                          `json:"runtimeMode,omitempty"`
 	PackIdleMotions        *map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
+	PackClipSpeeds         *map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
 	Scale                  *float64                         `json:"scale,omitempty"`
 	BubbleScale            *float64  `json:"bubbleScale,omitempty"`
 	PersonaID              *string   `json:"personaId,omitempty"`
@@ -684,6 +686,7 @@ type PackManifest struct {
 	DailyIdlePool        []string                   `json:"dailyIdlePool,omitempty"`
 	MotionCatalog        []PackMotionItem           `json:"motionCatalog,omitempty"`
 	Videos               map[string]string          `json:"videos,omitempty"`
+	ClipSpeeds           map[string]float64         `json:"clipSpeeds,omitempty"`
 	SwitchExitLines      []string                   `json:"switchExitLines,omitempty"`
 	SwitchEnterLines     []string                   `json:"switchEnterLines,omitempty"`
 	Model                string                     `json:"model,omitempty"`

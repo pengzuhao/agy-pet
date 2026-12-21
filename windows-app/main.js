@@ -463,15 +463,41 @@ function createSystemTray() {
 }
 
 async function patchConfig(patch) {
-  appState.config = Object.assign({}, appState.config, patch);
+  const nextCfg = Object.assign({}, appState.config, patch);
+  if (patch && patch.packClipSpeeds && typeof patch.packClipSpeeds === 'object') {
+    const merged = Object.assign({}, appState.config.packClipSpeeds || {});
+    for (const [pid, clips] of Object.entries(patch.packClipSpeeds)) {
+      if (!clips || typeof clips !== 'object' || Object.keys(clips).length === 0) {
+        delete merged[pid];
+        continue;
+      }
+      const cur = Object.assign({}, merged[pid] || {});
+      for (const [ck, spd] of Object.entries(clips)) {
+        const n = Number(spd);
+        if (!Number.isFinite(n) || n <= 0) {
+          delete cur[ck];
+        } else {
+          cur[ck] = Math.round(Math.max(0.5, Math.min(2.5, n)) * 100) / 100;
+        }
+      }
+      if (Object.keys(cur).length === 0) delete merged[pid];
+      else merged[pid] = cur;
+    }
+    nextCfg.packClipSpeeds = merged;
+  }
+  appState.config = nextCfg;
   applyPetWindowConfig();
   if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:config', appState.config);
   if (settingsWin && !settingsWin.isDestroyed()) {
     settingsWin.webContents.send('settings:eval', { method: 'updateConfig', arg: appState.config });
   }
-  const res = await apiRequest('PUT', '/api/config', patch);
+  const res = await apiRequest('POST', '/api/config', patch);
   if (res.ok && res.data) {
     appState.config = Object.assign({}, appState.config, res.data);
+    if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:config', appState.config);
+    if (settingsWin && !settingsWin.isDestroyed()) {
+      settingsWin.webContents.send('settings:eval', { method: 'updateConfig', arg: appState.config });
+    }
   }
 }
 

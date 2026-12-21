@@ -1293,6 +1293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         petController.setFxLevel(newConfig.fxLevel)
         petController.setMotionSpeed(newConfig.motionSpeed)
+        petController.setClipSpeedOverrides(newConfig.clipSpeedOverrides(for: newConfig.packId), packId: newConfig.packId)
         bubbleController.setBubbleScale(newConfig.bubbleScale)
         bubbleController.setBubblePosition(newConfig.bubblePosition)
         bubbleController.setTTSEnabled(newConfig.ttsEnabled)
@@ -1403,6 +1404,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if idleMotionChangedForActivePack && isShowcaseActive {
                 stopShowcase()
             }
+        }
+        if let rawSpeeds = patch["packClipSpeeds"] as? [String: Any] {
+            var updatedSpeeds = next.packClipSpeeds
+            for (pid, val) in rawSpeeds {
+                guard let clipDict = val as? [String: Any] else { continue }
+                if clipDict.isEmpty {
+                    updatedSpeeds.removeValue(forKey: pid)
+                    continue
+                }
+                var curPackMap = updatedSpeeds[pid] ?? [:]
+                for (clipKey, rawVal) in clipDict {
+                    let ck = clipKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !ck.isEmpty else { continue }
+                    let num: Double?
+                    if let d = rawVal as? Double { num = d }
+                    else if let n = rawVal as? NSNumber { num = n.doubleValue }
+                    else { num = nil }
+                    guard let spd = num else { continue }
+                    if spd <= 0 || !spd.isFinite {
+                        curPackMap.removeValue(forKey: ck)
+                    } else {
+                        let clamped = (min(2.5, max(0.5, spd)) * 100.0).rounded() / 100.0
+                        curPackMap[ck] = clamped
+                    }
+                }
+                if curPackMap.isEmpty {
+                    updatedSpeeds.removeValue(forKey: pid)
+                } else {
+                    updatedSpeeds[pid] = curPackMap
+                }
+            }
+            next.packClipSpeeds = updatedSpeeds
         }
 
         applyConfigLocally(next, updatePack: packChanged, animatePackSwitch: packChanged, announceIdleMotion: idleMotionChangedForActivePack)

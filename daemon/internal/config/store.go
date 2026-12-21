@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -162,6 +163,44 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 				Mode:  mode,
 				Pin:   strings.TrimSpace(raw.Pin),
 				Clips: append([]string{}, raw.Clips...),
+			}
+		}
+	}
+	if p.PackClipSpeeds != nil {
+		if cfg.PackClipSpeeds == nil {
+			cfg.PackClipSpeeds = map[string]map[string]float64{}
+		}
+		for packID, clips := range *p.PackClipSpeeds {
+			key := strings.TrimSpace(packID)
+			if key == "" {
+				continue
+			}
+			// Empty map clears all speed overrides for this pack (one-click reset).
+			if len(clips) == 0 {
+				delete(cfg.PackClipSpeeds, key)
+				continue
+			}
+			dst := cfg.PackClipSpeeds[key]
+			if dst == nil {
+				dst = map[string]float64{}
+			}
+			for clipID, spd := range clips {
+				ck := strings.TrimSpace(clipID)
+				if ck == "" {
+					continue
+				}
+				// Speed <= 0 removes the per-clip override so it falls back to pack.json default.
+				if spd <= 0 || math.IsNaN(spd) || math.IsInf(spd, 0) {
+					delete(dst, ck)
+					continue
+				}
+				clamped := math.Round(math.Max(0.5, math.Min(2.5, spd))*100) / 100
+				dst[ck] = clamped
+			}
+			if len(dst) == 0 {
+				delete(cfg.PackClipSpeeds, key)
+			} else {
+				cfg.PackClipSpeeds[key] = dst
 			}
 		}
 	}
@@ -516,6 +555,34 @@ func validateAndNormalize(cfg *model.Config) error {
 		}
 		cfg.PackIdleMotions = normalized
 	}
+	if len(cfg.PackClipSpeeds) > 0 {
+		normalized := make(map[string]map[string]float64, len(cfg.PackClipSpeeds))
+		for packID, clips := range cfg.PackClipSpeeds {
+			key := strings.TrimSpace(packID)
+			if key == "" || len(clips) == 0 {
+				continue
+			}
+			if !IsValidPackID(key) {
+				return fmt.Errorf("invalid packId %q in packClipSpeeds", key)
+			}
+			outClips := make(map[string]float64, len(clips))
+			for clipID, spd := range clips {
+				ck := strings.TrimSpace(clipID)
+				if ck == "" || spd <= 0 || math.IsNaN(spd) || math.IsInf(spd, 0) {
+					continue
+				}
+				outClips[ck] = math.Round(math.Max(0.5, math.Min(2.5, spd))*100) / 100
+			}
+			if len(outClips) > 0 {
+				normalized[key] = outClips
+			}
+		}
+		if len(normalized) > 0 {
+			cfg.PackClipSpeeds = normalized
+		} else {
+			cfg.PackClipSpeeds = nil
+		}
+	}
 	return nil
 }
 
@@ -536,6 +603,26 @@ func cloneConfig(c model.Config) model.Config {
 		c.PackIdleMotions = cloned
 	} else {
 		c.PackIdleMotions = nil
+	}
+	if len(c.PackClipSpeeds) > 0 {
+		cloned := make(map[string]map[string]float64, len(c.PackClipSpeeds))
+		for pid, clips := range c.PackClipSpeeds {
+			if len(clips) == 0 {
+				continue
+			}
+			cm := make(map[string]float64, len(clips))
+			for ck, v := range clips {
+				cm[ck] = v
+			}
+			cloned[pid] = cm
+		}
+		if len(cloned) > 0 {
+			c.PackClipSpeeds = cloned
+		} else {
+			c.PackClipSpeeds = nil
+		}
+	} else {
+		c.PackClipSpeeds = nil
 	}
 	return c
 }
