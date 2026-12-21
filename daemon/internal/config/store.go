@@ -204,6 +204,36 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 			}
 		}
 	}
+	if p.PackSignatureClips != nil {
+		if cfg.PackSignatureClips == nil {
+			cfg.PackSignatureClips = map[string][]string{}
+		}
+		for packID, clips := range *p.PackSignatureClips {
+			key := strings.TrimSpace(packID)
+			if key == "" {
+				continue
+			}
+			// Empty slice clears custom signature override (resets to pack.json default).
+			if len(clips) == 0 {
+				delete(cfg.PackSignatureClips, key)
+				continue
+			}
+			seen := make(map[string]bool, len(clips))
+			cleaned := make([]string, 0, len(clips))
+			for _, c := range clips {
+				ck := strings.TrimSpace(c)
+				if ck != "" && !seen[ck] {
+					seen[ck] = true
+					cleaned = append(cleaned, ck)
+				}
+			}
+			if len(cleaned) == 0 {
+				delete(cfg.PackSignatureClips, key)
+			} else {
+				cfg.PackSignatureClips[key] = cleaned
+			}
+		}
+	}
 	if p.Scale != nil {
 		cfg.Scale = *p.Scale
 	}
@@ -583,6 +613,35 @@ func validateAndNormalize(cfg *model.Config) error {
 			cfg.PackClipSpeeds = nil
 		}
 	}
+	if len(cfg.PackSignatureClips) > 0 {
+		normalized := make(map[string][]string, len(cfg.PackSignatureClips))
+		for packID, clips := range cfg.PackSignatureClips {
+			key := strings.TrimSpace(packID)
+			if key == "" || len(clips) == 0 {
+				continue
+			}
+			if !IsValidPackID(key) {
+				return fmt.Errorf("invalid packId %q in packSignatureClips", key)
+			}
+			seen := make(map[string]bool, len(clips))
+			out := make([]string, 0, len(clips))
+			for _, c := range clips {
+				ck := strings.TrimSpace(c)
+				if ck != "" && !seen[ck] {
+					seen[ck] = true
+					out = append(out, ck)
+				}
+			}
+			if len(out) > 0 {
+				normalized[key] = out
+			}
+		}
+		if len(normalized) > 0 {
+			cfg.PackSignatureClips = normalized
+		} else {
+			cfg.PackSignatureClips = nil
+		}
+	}
 	return nil
 }
 
@@ -623,6 +682,22 @@ func cloneConfig(c model.Config) model.Config {
 		}
 	} else {
 		c.PackClipSpeeds = nil
+	}
+	if len(c.PackSignatureClips) > 0 {
+		cloned := make(map[string][]string, len(c.PackSignatureClips))
+		for pid, clips := range c.PackSignatureClips {
+			if len(clips) == 0 {
+				continue
+			}
+			cloned[pid] = append([]string{}, clips...)
+		}
+		if len(cloned) > 0 {
+			c.PackSignatureClips = cloned
+		} else {
+			c.PackSignatureClips = nil
+		}
+	} else {
+		c.PackSignatureClips = nil
 	}
 	return c
 }

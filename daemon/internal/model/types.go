@@ -211,6 +211,7 @@ type Config struct {
 	RuntimeMode            string                          `json:"runtimeMode"` // super | minimal
 	PackIdleMotions        map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
 	PackClipSpeeds         map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
+	PackSignatureClips     map[string][]string             `json:"packSignatureClips,omitempty"`
 	Scale                  float64                         `json:"scale"`
 	BubbleScale            float64  `json:"bubbleScale"`
 	PersonaID              string   `json:"personaId"`
@@ -257,6 +258,7 @@ type ConfigPatch struct {
 	RuntimeMode            *string                          `json:"runtimeMode,omitempty"`
 	PackIdleMotions        *map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
 	PackClipSpeeds         *map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
+	PackSignatureClips     *map[string][]string             `json:"packSignatureClips,omitempty"`
 	Scale                  *float64                         `json:"scale,omitempty"`
 	BubbleScale            *float64  `json:"bubbleScale,omitempty"`
 	PersonaID              *string   `json:"personaId,omitempty"`

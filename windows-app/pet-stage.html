@@ -488,9 +488,15 @@
       const filtered = idleCfg.clips.filter((c) => all.includes(c));
       if (filtered.length > 0) pool = filtered;
     } else {
-      const exclude = new Set(['error', 'approval', 'jealous']);
-      const natural = all.filter((c) => !exclude.has(c));
-      if (natural.length > 0) pool = natural;
+      const customSigs = config.packSignatureClips && config.packSignatureClips[currentPack.id];
+      if (Array.isArray(customSigs) && customSigs.length > 0) {
+        const filtered = customSigs.filter((c) => all.includes(c));
+        if (filtered.length > 0) pool = filtered;
+      } else {
+        const exclude = new Set(['error', 'approval', 'jealous']);
+        const natural = all.filter((c) => !exclude.has(c));
+        if (natural.length > 0) pool = natural;
+      }
     }
 
     if (idleBag.length === 0) {

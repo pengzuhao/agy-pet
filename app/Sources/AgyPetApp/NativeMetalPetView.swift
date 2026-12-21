@@ -374,6 +374,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var clipSpeedsMap: [String: Double] = [:]
     private var clipSpeedOverridesPackId: String = ""
     private var clipSpeedOverridesMap: [String: Double] = [:]
+    private var signatureClipsPackId: String = ""
+    private var signatureClipsOverride: [String]? = nil
     private var refFootY: Float = 0.935
 
     private var currentClip: String = ""
@@ -1410,6 +1412,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         refreshActiveSlotPlaybackRates()
     }
 
+    func setSignatureClipsOverride(_ clips: [String]?, packId: String) {
+        let changed = (signatureClipsPackId != packId || signatureClipsOverride != clips)
+        signatureClipsPackId = packId
+        signatureClipsOverride = clips
+        if changed {
+            shuffleBags.removeValue(forKey: "\(self.packId):default_daily")
+        }
+    }
+
     private func refreshActiveSlotPlaybackRates() {
         if !slotA.clipName.isEmpty {
             let r = effectivePlaybackRate(for: slotA.clipName)
@@ -2090,6 +2101,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func defaultDailyPool() -> [String] {
+        if (signatureClipsPackId.isEmpty || signatureClipsPackId == packId), let custom = signatureClipsOverride {
+            let valid = custom.filter { videosMap[$0] != nil }
+            if !valid.isEmpty { return valid }
+        }
         let raw = (manifest?.dailyIdlePool ?? []).filter { $0 != "idle" && videosMap[$0] != nil }
         if !raw.isEmpty { return raw }
         return (manifest?.motionCatalog ?? []).map { $0.id }.filter { $0 != "idle" && videosMap[$0] != nil }

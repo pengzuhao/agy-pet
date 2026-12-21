@@ -1294,6 +1294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         petController.setFxLevel(newConfig.fxLevel)
         petController.setMotionSpeed(newConfig.motionSpeed)
         petController.setClipSpeedOverrides(newConfig.clipSpeedOverrides(for: newConfig.packId), packId: newConfig.packId)
+        petController.setSignatureClipsOverride(newConfig.signatureClipsOverride(for: newConfig.packId), packId: newConfig.packId)
         bubbleController.setBubbleScale(newConfig.bubbleScale)
         bubbleController.setBubblePosition(newConfig.bubblePosition)
         bubbleController.setTTSEnabled(newConfig.ttsEnabled)
@@ -1436,6 +1437,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             next.packClipSpeeds = updatedSpeeds
+        }
+        if let rawSigs = patch["packSignatureClips"] as? [String: Any] {
+            var updatedSigs = next.packSignatureClips
+            for (pid, val) in rawSigs {
+                guard let arr = val as? [Any] else { continue }
+                let cleaned = arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                if cleaned.isEmpty {
+                    updatedSigs.removeValue(forKey: pid)
+                } else {
+                    updatedSigs[pid] = cleaned
+                }
+            }
+            next.packSignatureClips = updatedSigs
         }
 
         applyConfigLocally(next, updatePack: packChanged, animatePackSwitch: packChanged, announceIdleMotion: idleMotionChangedForActivePack)
