@@ -58,8 +58,9 @@
   .mood-pill.visible { opacity: 1; }
   .task-badge {
     position: absolute;
-    top: 22%;
-    right: 6%;
+    top: 6px;
+    left: 50%;
+    transform: translateX(-50%);
     min-width: 24px;
     height: 22px;
     padding: 0 7px;
@@ -80,26 +81,30 @@
   }
   .task-badge.visible { display: flex; }
   .task-badge.fading { opacity: 0; }
-  /* Edge-docked badge hugs the exact visible screen edge (never floats in center) */
+  /* Edge-docked badge hugs the exact visible screen edge at top (never floats in center) */
   .stage.docked-right.peeking-hidden .task-badge {
-    top: 14%;
+    top: 6px;
     right: calc(44% + 6px);
     left: auto;
+    transform: none;
   }
   .stage.docked-right:not(.peeking-hidden) .task-badge {
-    top: 14%;
+    top: 6px;
     right: 6px;
     left: auto;
+    transform: none;
   }
   .stage.docked-left.peeking-hidden .task-badge {
-    top: 14%;
+    top: 6px;
     left: calc(44% + 6px);
     right: auto;
+    transform: none;
   }
   .stage.docked-left:not(.peeking-hidden) .task-badge {
-    top: 14%;
+    top: 6px;
     left: 6px;
     right: auto;
+    transform: none;
   }
   .edge-guide {
     position: absolute;

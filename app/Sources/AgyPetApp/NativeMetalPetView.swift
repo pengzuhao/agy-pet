@@ -450,6 +450,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     // Mouse / Drag / Click Tracking
     private var trackingArea: NSTrackingArea?
+    private var hoverStayTimer: Timer?
+    private var hoverExitTimer: Timer?
+    private var hoverAnimSeq: UInt64 = 0
     private var mouseDownScreenPoint: NSPoint = .zero
     private var windowOriginAtMouseDown: NSPoint = .zero
     private var didMoveBeyondDragThreshold: Bool = false
@@ -533,6 +536,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         flashHideTimer = nil
         singleClickTimer?.invalidate()
         singleClickTimer = nil
+        hoverStayTimer?.invalidate()
+        hoverStayTimer = nil
+        hoverExitTimer?.invalidate()
+        hoverExitTimer = nil
         slotA.releaseMedia()
         slotB.releaseMedia()
         assetCache.removeAll()
@@ -745,7 +752,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         dockStopBtn.isHidden = true
 
         configureDockBtn(dockQuotaBtn, title: "✦", tip: "查看 AGY 实时额度", action: #selector(handleDockQuota))
-        dockQuotaBtn.onHoverChanged = { [weak self] h in self?.onQuotaHoverChanged?(h) }
+        dockQuotaBtn.onHoverChanged = { [weak self] h in
+            guard let self = self else { return }
+            if h { self.enterHoverIfNeeded() }
+            self.onQuotaHoverChanged?(h)
+        }
 
         configureDockBtn(dockSettingsBtn, title: "⚙", tip: "设置中心", action: #selector(handleDockSettings))
         configureDockBtn(dockMoreBtn, title: "⋯", tip: "更多菜单", action: #selector(handleDockMore))
@@ -819,35 +830,38 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         CATransaction.commit()
 
         // Top Mood Pill (AppKit Y-up: top is h - height - 4)
+        var topStackCursorY: CGFloat = h - 4
         if !moodPillBtn.isHidden {
             moodPillBtn.sizeToFit()
             let pw = min(w - 16, moodPillBtn.frame.width + 18)
             let ph: CGFloat = 21
-            moodPillBtn.frame = NSRect(x: ((w - pw) * 0.5).rounded(), y: (h - ph - 4).rounded(), width: pw.rounded(), height: ph)
+            let py = (topStackCursorY - ph).rounded()
+            moodPillBtn.frame = NSRect(x: ((w - pw) * 0.5).rounded(), y: py, width: pw.rounded(), height: ph)
+            topStackCursorY = py - 4
         }
 
-        // Right-Shoulder / Edge-Docked Task Badge
+        // Top-Centered Task Badge (hugs visible screen edge at top when edge-docked)
         if !taskBadgeBtn.isHidden {
             taskBadgeBtn.sizeToFit()
-            let maxW: CGFloat = (edgeDocked && edgePeekingHidden) ? (w * 0.50) : (w * 0.78)
+            let maxW: CGFloat = (edgeDocked && edgePeekingHidden) ? (w * 0.50) : (w - 16)
             let tw = min(maxW, taskBadgeBtn.frame.width + 14)
             let th: CGFloat = 20
-            var bx: CGFloat
-            var by: CGFloat = (h * 0.72).rounded()
+            let by = (topStackCursorY - th).rounded()
+            let bx: CGFloat
             if dockedEdgeSide == .right {
                 // Hug the exact visible right screen edge (never drift into screen center)
                 let visibleRight = edgePeekingHidden ? (w * 0.56) : w
                 bx = max(4, visibleRight - tw - 6)
-                by = (h * 0.78).rounded()
             } else if dockedEdgeSide == .left {
                 // Hug the exact visible left screen edge
                 let visibleLeft = edgePeekingHidden ? (w * 0.44) : 0
                 bx = min(w - tw - 4, visibleLeft + 6)
-                by = (h * 0.78).rounded()
             } else {
-                bx = (w - tw - 8).rounded()
+                // Normal mode: centered directly above the pet's head (no side overhang)
+                bx = ((w - tw) * 0.5).rounded()
             }
             taskBadgeBtn.frame = NSRect(x: bx.rounded(), y: by, width: tw.rounded(), height: th)
+            topStackCursorY = by - 4
         }
 
         // Edge-dwell 2.0s vertical guide bar & countdown pill (pinned inside visible screen edge)
@@ -876,12 +890,13 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
         }
 
-        // Brief Flash Chip
+        // Brief Flash Chip (stacks neatly below top mood/task pills so nothing overlaps)
         if !flashChipLabel.isHidden {
             flashChipLabel.sizeToFit()
             let fw = min(w - 16, flashChipLabel.frame.width + 18)
             let fh: CGFloat = 20
-            flashChipLabel.frame = NSRect(x: ((w - fw) * 0.5).rounded(), y: (h - fh - 28).rounded(), width: fw.rounded(), height: fh)
+            let fy = min((h - fh - 28).rounded(), (topStackCursorY - fh).rounded())
+            flashChipLabel.frame = NSRect(x: ((w - fw) * 0.5).rounded(), y: max(42, fy), width: fw.rounded(), height: fh)
         }
 
         // Compact Bottom Hover Dock
@@ -924,21 +939,109 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let area = trackingArea { removeTrackingArea(area) }
-        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        // Include .mouseMoved so entering across transparent (alpha==0) window margins onto opaque
+        // character pixels always triggers hover even when WindowServer skipped border mouseEntered.
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
         addTrackingArea(area)
         trackingArea = area
     }
 
+    private func isPointerInsidePanelFrame(pad: CGFloat = 0) -> Bool {
+        guard let win = window, win.isVisible else { return false }
+        return win.frame.insetBy(dx: -pad, dy: -pad).contains(NSEvent.mouseLocation)
+    }
+
+    func syncHoverWithCurrentPointer() {
+        if isPointerInsidePanelFrame(pad: 0) {
+            enterHoverIfNeeded()
+        } else if isHovering {
+            scheduleHoverExit()
+        }
+    }
+
+    private func enterHoverIfNeeded() {
+        hoverExitTimer?.invalidate()
+        hoverExitTimer = nil
+        if !isHovering {
+            setHover(true)
+            onHoverChanged?(true)
+        }
+        startHoverStayMonitorIfNeeded()
+    }
+
+    private func startHoverStayMonitorIfNeeded() {
+        guard hoverStayTimer == nil else { return }
+        // Runs ONLY while actively hovering (0% CPU when mouse is away) so crossing transparent
+        // gaps inside the 220x220 canvas between the character and bottom dock never drops hover.
+        let t = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if !self.isHovering {
+                    self.stopHoverStayMonitor()
+                    return
+                }
+                if self.isDragging {
+                    return
+                }
+                if !self.isPointerInsidePanelFrame(pad: 6) {
+                    self.stopHoverStayMonitor()
+                    self.scheduleHoverExit()
+                }
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        hoverStayTimer = t
+    }
+
+    private func stopHoverStayMonitor() {
+        hoverStayTimer?.invalidate()
+        hoverStayTimer = nil
+    }
+
+    private func scheduleHoverExit() {
+        guard isHovering else { return }
+        if hoverExitTimer != nil { return }
+        hoverExitTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.hoverExitTimer = nil
+                if self.isPointerInsidePanelFrame(pad: 4) {
+                    self.startHoverStayMonitorIfNeeded()
+                    return
+                }
+                self.stopHoverStayMonitor()
+                if self.isHovering {
+                    self.setHover(false)
+                    self.onHoverChanged?(false)
+                }
+            }
+        }
+    }
+
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        setHover(true)
-        onHoverChanged?(true)
+        enterHoverIfNeeded()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        enterHoverIfNeeded()
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        setHover(false)
-        onHoverChanged?(false)
+        // Transparent gaps between the character silhouette and the bottom hoverDock can trigger
+        // spurious WindowServer mouseExited while the cursor is still inside the pet's panel frame.
+        if isPointerInsidePanelFrame(pad: 4) {
+            startHoverStayMonitorIfNeeded()
+            return
+        }
+        scheduleHoverExit()
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -966,6 +1069,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         isDragging = false
         singleClickTimer?.invalidate()
         singleClickTimer = nil
+        hoverStayTimer?.invalidate()
+        hoverStayTimer = nil
+        hoverExitTimer?.invalidate()
+        hoverExitTimer = nil
         updateShadowAndPillVisibility()
     }
 
@@ -1658,9 +1765,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func setHover(_ hovering: Bool) {
         isHovering = hovering
+        hoverAnimSeq &+= 1
+        let seq = hoverAnimSeq
         updateMoodPill()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
+            ctx.duration = 0.16
             if hovering {
                 hoverDock.isHidden = false
                 hoverDock.animator().alphaValue = 1.0
@@ -1669,7 +1778,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
         } completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self = self, !self.isHovering else { return }
+                guard let self = self, self.hoverAnimSeq == seq, !self.isHovering else { return }
                 self.hoverDock.isHidden = true
             }
         }
@@ -1682,14 +1791,17 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func updateMoodPill() {
+        let wasHidden = moodPillBtn.isHidden
         let moodRaw = systemMetrics.mood.lowercased()
         if topPillMode == "hidden" || manualMood == "off" || moodRaw == "off" {
             moodPillBtn.isHidden = true
+            if !wasHidden { layoutOverlays() }
             return
         }
         let hasManual = !manualMood.isEmpty && Self.moodCatalog[manualMood] != nil
         if !hasManual && !systemMonitorEnabled {
             moodPillBtn.isHidden = true
+            if !wasHidden { layoutOverlays() }
             return
         }
         let effectiveMood = hasManual ? manualMood : (moodRaw.isEmpty ? "normal" : moodRaw)
@@ -1698,6 +1810,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let show = allowed && !isDragging && currentBehavior != .peekLeft && currentBehavior != .peekRight
         guard show else {
             moodPillBtn.isHidden = true
+            if !wasHidden { layoutOverlays() }
             return
         }
 

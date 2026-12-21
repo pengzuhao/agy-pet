@@ -455,6 +455,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         setBehavior(.none, facing: facing)
         savePosition()
         onFrameChanged?(panel.frame)
+        if isUsingMetal {
+            metalView.syncHoverWithCurrentPointer()
+        }
         scheduleNextPatrol()
     }
 
@@ -892,6 +895,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             if isUsingMetal { metalView.setRenderPaused(false) }
             panel.orderFrontRegardless()
             onFrameChanged?(panel.frame)
+            if isUsingMetal {
+                metalView.syncHoverWithCurrentPointer()
+            }
             scheduleNextPatrol()
         } else {
             pausePatrol()
