@@ -27,6 +27,9 @@ func runSubcommand(args []string) bool {
 	case "hook":
 		runHookCLI(args[2:])
 		return true
+	case "connect-ls":
+		runConnectLSCLI(args[2:])
+		return true
 	case "install-agent":
 		runInstallAgentCLI(args[2:], true)
 		return true
@@ -91,8 +94,8 @@ func runHookCLI(args []string) {
 	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); v != "" {
 		req.Header.Set("X-AGY-CSRF-Token", v)
 	}
-	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_SCHEME")); v != "" {
-		req.Header.Set("X-AGY-LS-Scheme", v)
+	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID")); v != "" {
+		req.Header.Set("X-AGY-Project-Id", v)
 	}
 
 	client := &http.Client{Timeout: timeout}
@@ -120,6 +123,68 @@ func writeHookFailOpen(agentID, canonEvent string) {
 		return
 	}
 	_, _ = os.Stdout.Write([]byte("{}\n"))
+}
+
+func runConnectLSCLI(args []string) {
+	fs := flag.NewFlagSet("connect-ls", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", mcp.DefaultDaemonURL, "Local agy-petd HTTP URL")
+	_ = fs.Parse(args)
+
+	base := strings.TrimRight(strings.TrimSpace(*daemonURL), "/")
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	addr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+	csrf := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+	proj := strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID"))
+
+	if addr == "" || csrf == "" {
+		// Check if daemon is already connected before reporting missing shell env.
+		if resp, err := client.Get(base + "/api/health"); err == nil && resp != nil {
+			var h struct {
+				OK          bool `json:"ok"`
+				LSConnected bool `json:"lsConnected"`
+			}
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&h)
+			resp.Body.Close()
+			if h.OK && h.LSConnected {
+				fmt.Println("[agy-pet] LS status: connected (already synced with Antigravity sidebar)")
+				return
+			}
+		}
+		fmt.Fprintln(os.Stderr, "[agy-pet] LS status: NOT connected (missing ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN in this shell)")
+		fmt.Fprintln(os.Stderr, "[agy-pet] 说明: Antigravity 仅向「左侧 AI 对话框」中由 Agent 执行的命令注入侧边栏令牌，不会向普通终端或 IDE 底部 Terminal 注入。")
+		fmt.Fprintln(os.Stderr, "[agy-pet] 解决: 请在 Antigravity AI 对话框发送 `/pet-connect`，或让 AI 执行 `agy-petd connect-ls`。")
+		os.Exit(2)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, base+"/api/ls/connect", nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[agy-pet] failed to build connect-ls request: %v\n", err)
+		os.Exit(1)
+	}
+	req.Header.Set("X-AGY-LS-Address", addr)
+	req.Header.Set("X-AGY-CSRF-Token", csrf)
+	if proj != "" {
+		req.Header.Set("X-AGY-Project-Id", proj)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[agy-pet] agy-petd not reachable at %s: %v\n", base, err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		OK          bool   `json:"ok"`
+		LSConnected bool   `json:"lsConnected"`
+		Error       string `json:"error,omitempty"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&out)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && out.LSConnected {
+		fmt.Println("[agy-pet] LS status: connected (Antigravity sidebar synced successfully)")
+		return
+	}
+	fmt.Fprintf(os.Stderr, "[agy-pet] LS sync failed (HTTP %d): %s\n", resp.StatusCode, out.Error)
+	os.Exit(1)
 }
 
 func runInstallAgentCLI(args []string, doInstall bool) {

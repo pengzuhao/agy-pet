@@ -54,6 +54,12 @@ if (-not $Healthy) {
   } catch {}
 }
 
+if ($env:ANTIGRAVITY_LS_ADDRESS -and $env:ANTIGRAVITY_CSRF_TOKEN) {
+  try {
+    & $DaemonExe connect-ls | Out-Null
+  } catch {}
+}
+
 Write-Host "==> 启动 AGY-Pet Windows 桌面伴侣..." -ForegroundColor Cyan
 $WinAppDir = Join-Path $RootDir "windows-app"
 if (-not (Test-Path (Join-Path $WinAppDir "node_modules"))) {

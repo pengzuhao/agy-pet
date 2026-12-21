@@ -289,10 +289,15 @@ EOF
 chmod +x "${CLI_PATH}"
 info "已安装快捷命令: ${CLI_PATH}"
 
-# 7. Install Antigravity Hooks (Safe Merge + Backup)
+# 7. Install Antigravity Hooks & /pet-connect Skill (Safe Merge + Backup)
 if [[ "${INSTALL_HOOKS}" -eq 1 ]]; then
   info "安全挂载 Antigravity Hooks (~/.gemini/config/hooks.json)..."
   "${REPO_ROOT}/scripts/install-hooks.sh"
+  mkdir -p "${HOME}/.gemini/config/skills/pet-connect"
+  if [[ -f "${REPO_ROOT}/skills/pet-connect/SKILL.md" ]]; then
+    cp "${REPO_ROOT}/skills/pet-connect/SKILL.md" "${HOME}/.gemini/config/skills/pet-connect/SKILL.md"
+    info "已安装 Antigravity /pet-connect 侧边栏接通指令 (~/.gemini/config/skills/pet-connect/SKILL.md)"
+  fi
 fi
 
 # 8. Launch AGY-Pet
@@ -315,4 +320,4 @@ if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
   echo "  提示     : 如需全局直接使用 agy-pet 命令，请把 ${BIN_DIR} 加入 PATH:"
   echo "             export PATH=\"${BIN_DIR}:\$PATH\""
 fi
-echo "  侧边栏直连: 如需语音直发 Antigravity 侧边栏会话，请在 Antigravity 对话内执行一次 agy-pet start"
+echo "  侧边栏直连: 如需语音直发 Antigravity 侧边栏会话，请在 Antigravity 左侧 AI 对话框发送 /pet-connect（注意底部终端面板拿不到侧边栏令牌）"

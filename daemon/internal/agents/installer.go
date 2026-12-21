@@ -143,57 +143,147 @@ func installAGY(home, daemonBin string) (InstallResult, error) {
 	if err != nil {
 		return InstallResult{}, err
 	}
-	hooksMap, _ := root["hooks"].(map[string]any)
-	if hooksMap == nil {
-		hooksMap = map[string]any{}
-	}
-	events := []string{"UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification"}
-	for _, ev := range events {
-		arr, _ := hooksMap[ev].([]any)
-		filtered := make([]any, 0, len(arr)+1)
-		for _, item := range arr {
-			if !entryMentionsAgyPet(item) {
-				filtered = append(filtered, item)
+	// Clean any legacy Claude-style nested "hooks" entries previously written for agy-pet.
+	if legacyHooks, ok := root["hooks"].(map[string]any); ok {
+		for ev, rawList := range legacyHooks {
+			if arr, ok := rawList.([]any); ok {
+				kept := make([]any, 0, len(arr))
+				for _, item := range arr {
+					if !entryMentionsAgyPet(item) {
+						kept = append(kept, item)
+					}
+				}
+				if len(kept) == 0 {
+					delete(legacyHooks, ev)
+				} else {
+					legacyHooks[ev] = kept
+				}
 			}
 		}
-		filtered = append(filtered, map[string]any{
-			"matcher": "*",
-			"hooks": []any{
-				map[string]any{
-					"type":    "command",
-					"command": quoteHookCommand(daemonBin, AgentAGY, ev),
+		if len(legacyHooks) == 0 {
+			delete(root, "hooks")
+		} else {
+			root["hooks"] = legacyHooks
+		}
+	}
+
+	// Official Antigravity hooks.json schema: top-level named hook map ("agy-pet").
+	root["agy-pet"] = map[string]any{
+		"enabled": true,
+		"SessionStart": []any{
+			map[string]any{"type": "command", "command": quoteHookCommand(daemonBin, AgentAGY, "SessionStart"), "timeout": 2},
+		},
+		"PreInvocation": []any{
+			map[string]any{"type": "command", "command": quoteHookCommand(daemonBin, AgentAGY, "PreInvocation"), "timeout": 2},
+		},
+		"PreToolUse": []any{
+			map[string]any{
+				"matcher": "*",
+				"hooks": []any{
+					map[string]any{"type": "command", "command": quoteHookCommand(daemonBin, AgentAGY, "PreToolUse"), "timeout": 35},
 				},
 			},
-		})
-		hooksMap[ev] = filtered
+		},
+		"PostToolUse": []any{
+			map[string]any{
+				"matcher": "*",
+				"hooks": []any{
+					map[string]any{"type": "command", "command": quoteHookCommand(daemonBin, AgentAGY, "PostToolUse"), "timeout": 2},
+				},
+			},
+		},
+		"PostInvocation": []any{
+			map[string]any{"type": "command", "command": quoteHookCommand(daemonBin, AgentAGY, "PostInvocation"), "timeout": 2},
+		},
+		"Stop": []any{
+			map[string]any{"type": "command", "command": quoteHookCommand(daemonBin, AgentAGY, "Stop"), "timeout": 2},
+		},
 	}
-	root["hooks"] = hooksMap
 	if err := writeJSONObjectAtomic(hooksPath, root); err != nil {
 		return InstallResult{}, err
 	}
 
-	mcpPath := filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")
-	_ = upsertMCPServerJSON(mcpPath, daemonBin)
+	mcpPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+	if err := upsertMCPServerJSON(mcpPath, daemonBin); err != nil {
+		return InstallResult{}, err
+	}
+
+	skillPath := filepath.Join(home, ".gemini", "config", "skills", "pet-connect", "SKILL.md")
+	if err := writeAGYConnectSkill(skillPath, daemonBin); err != nil {
+		return InstallResult{}, err
+	}
 
 	return InstallResult{
 		AgentID:       AgentAGY,
 		OK:            true,
-		ModifiedFiles: []string{hooksPath, mcpPath},
-		Message:       "已配置 Antigravity 生命周期 Hooks 与 MCP Server",
+		ModifiedFiles: []string{hooksPath, mcpPath, skillPath},
+		Message:       "已配置 Antigravity Hooks、MCP Server 与 /pet-connect 侧边栏接通指令",
 	}, nil
 }
 
 func uninstallAGY(home string) (InstallResult, error) {
 	hooksPath := filepath.Join(home, ".gemini", "config", "hooks.json")
 	var modified []string
-	if cleanNestedHooksJSON(hooksPath, "hooks") {
-		modified = append(modified, hooksPath)
+	if root, err := readJSONObject(hooksPath); err == nil {
+		changed := false
+		if _, ok := root["agy-pet"]; ok {
+			delete(root, "agy-pet")
+			changed = true
+		}
+		if changed && writeJSONObjectAtomic(hooksPath, root) == nil {
+			modified = append(modified, hooksPath)
+		}
 	}
-	mcpPath := filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")
+	if cleanNestedHooksJSON(hooksPath, "hooks") {
+		if len(modified) == 0 || modified[len(modified)-1] != hooksPath {
+			modified = append(modified, hooksPath)
+		}
+	}
+	mcpPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
 	if removeMCPServerJSON(mcpPath) {
 		modified = append(modified, mcpPath)
 	}
-	return InstallResult{AgentID: AgentAGY, OK: true, ModifiedFiles: modified, Message: "已移除 Antigravity 钩子与 MCP 配置"}, nil
+	legacyMCPPath := filepath.Join(home, ".gemini", "antigravity", "mcp_config.json")
+	if removeMCPServerJSON(legacyMCPPath) {
+		modified = append(modified, legacyMCPPath)
+	}
+	skillDir := filepath.Join(home, ".gemini", "config", "skills", "pet-connect")
+	if dirExists(skillDir) {
+		_ = os.RemoveAll(skillDir)
+		modified = append(modified, skillDir)
+	}
+	return InstallResult{AgentID: AgentAGY, OK: true, ModifiedFiles: modified, Message: "已移除 Antigravity 钩子、MCP 与 /pet-connect 技能"}, nil
+}
+
+func writeAGYConnectSkill(path, daemonBin string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	content := fmt.Sprintf(`---
+name: pet-connect
+description: >-
+  Connect the running local AGY-Pet desktop companion to the active Antigravity
+  Desktop App sidebar (ConversationService LS). Use when the user invokes
+  /pet-connect or says the pet is not connected to Antigravity / cannot create
+  IDE conversations.
+---
+
+# Connect AGY-Pet to Antigravity Sidebar
+
+Antigravity only exposes `+"`ANTIGRAVITY_LS_ADDRESS`"+` and `+"`ANTIGRAVITY_CSRF_TOKEN`"+`
+to shell commands executed by the Antigravity AI agent (not to normal shells or
+the IDE bottom Terminal panel).
+
+Run this single command via `+"`run_command`"+` to hot-sync the active Antigravity
+Language Server context into the running local `+"`agy-petd`"+` daemon (in-memory only,
+never printed or persisted):
+
+`+"```bash\n\"%s\" connect-ls\n```"+`
+
+If `+"`agy-petd`"+` is not running yet, start it with `+"`agy-pet start`"+` or `+"`./scripts/start.sh`"+`
+inside this Antigravity chat, then confirm `+"`lsConnected: true`"+` and reply briefly to the user.
+`, daemonBin)
+	return os.WriteFile(path, []byte(content), 0o644)
 }
 
 // --- 2. Claude Code ---

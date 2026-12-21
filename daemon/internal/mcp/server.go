@@ -164,6 +164,8 @@ type rpcResponse struct {
 
 // ServeStdio reads newline-delimited JSON-RPC 2.0 messages from r and writes responses to w.
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
+	// Best-effort auto-sync if the host IDE injected Antigravity LS env vars into this MCP process.
+	go s.syncLSContextFromEnv(ctx)
 	reader := bufio.NewReaderSize(r, 64*1024)
 	for {
 		if ctx.Err() != nil {
@@ -797,7 +799,7 @@ func formatStatusSummary(p panelStatePayload) string {
 	if p.DaemonOnline {
 		status = "在线"
 	}
-	lsStatus := "未同步"
+	lsStatus := "未同步（在 Antigravity AI 对话框发 /pet-connect 即可 1 秒接通）"
 	if p.LSConnected {
 		lsStatus = "已连接"
 	}
@@ -1134,6 +1136,37 @@ func (s *Server) toolAppUpdateConfig(ctx context.Context, rawArgs json.RawMessag
 
 // --- Daemon HTTP Client & Offline Fallback Helpers ---
 
+// syncLSContextFromEnv forwards Antigravity LS env vars (if present on the MCP process)
+// to the running local agy-petd daemon in memory ONLY (never logged or persisted).
+func (s *Server) syncLSContextFromEnv(ctx context.Context) bool {
+	addr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
+	csrf := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+	if addr == "" || csrf == "" {
+		return false
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(syncCtx, http.MethodPost, s.daemonURL+"/api/ls/connect", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("X-AGY-LS-Address", addr)
+	req.Header.Set("X-AGY-CSRF-Token", csrf)
+	if proj := strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID")); proj != "" {
+		req.Header.Set("X-AGY-Project-Id", proj)
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var res struct {
+		LSConnected bool `json:"lsConnected"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&res)
+	return resp.StatusCode >= 200 && resp.StatusCode < 300 && res.LSConnected
+}
+
 func (s *Server) fetchHealth(ctx context.Context) (model.HealthResponse, bool) {
 	hCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
@@ -1141,6 +1174,9 @@ func (s *Server) fetchHealth(ctx context.Context) (model.HealthResponse, bool) {
 	status, err := s.getJSON(hCtx, "/api/health", &health)
 	if err != nil || status != http.StatusOK || !health.OK {
 		return model.HealthResponse{}, false
+	}
+	if !health.LSConnected && s.syncLSContextFromEnv(ctx) {
+		health.LSConnected = true
 	}
 	return health, true
 }

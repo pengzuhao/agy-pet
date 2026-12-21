@@ -997,6 +997,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         daemon.onMotionPlay = { [weak self] mp in
             self?.petController.playMotionClip(mp.clip, label: mp.label)
         }
+
+        daemon.onLSStatusChanged = { [weak self] lsConnected in
+            guard let self = self else { return }
+            if let cur = self.latestHealth {
+                self.latestHealth = HealthResponse(
+                    ok: cur.ok,
+                    version: cur.version,
+                    lsConnected: lsConnected,
+                    ttsStatus: cur.ttsStatus,
+                    runtimeMode: cur.runtimeMode
+                )
+            }
+            self.settingsController.updateLSConnected(lsConnected)
+        }
     }
 
     // MARK: - Daemon Bootstrap
