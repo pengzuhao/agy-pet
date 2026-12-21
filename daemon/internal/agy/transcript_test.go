@@ -140,3 +140,20 @@ func TestValidateTranscriptPathRejectsOutOfScopeSymlinkAndFIFO(t *testing.T) {
 		t.Fatal("expected directory to be rejected")
 	}
 }
+
+func TestInspectTranscriptExplicitApprovalAvoidsRunningCommandFalsePositives(t *testing.T) {
+	// A run_command with BypassSandbox:true has HasPendingToolCall=true (caught when LS is IDLE)
+	// but ExplicitApprovalTool=false (must NOT false-positive while LS is RUN_STATE_RUNNING).
+	p1 := createTestGeminiTranscript(t, `{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"git push origin main","BypassSandbox":true}}]}`)
+	st1 := InspectTranscriptFile(p1)
+	if !st1.HasPendingToolCall || st1.ExplicitApprovalTool {
+		t.Fatalf("expected HasPendingToolCall=true ExplicitApprovalTool=false for BypassSandbox run_command, got %+v", st1)
+	}
+
+	// ask_question unconditionally awaits user input even under RUN_STATE_RUNNING.
+	p2 := createTestGeminiTranscript(t, `{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"ask_question","args":{"questions":[]}}]}`)
+	st2 := InspectTranscriptFile(p2)
+	if !st2.HasPendingToolCall || !st2.ExplicitApprovalTool {
+		t.Fatalf("expected HasPendingToolCall=true ExplicitApprovalTool=true for ask_question, got %+v", st2)
+	}
+}

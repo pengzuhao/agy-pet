@@ -140,12 +140,9 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, decision, reason))
 			return
 		}
-		if isRisky {
-			s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, tagPrefix+"等待确认: "+ev.ToolName)
-			s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
-		} else {
-			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
-		}
+		// When AGY-Pet popup approval is disabled, keep status as working; external agents
+		// emit explicit Notification(permission_prompt) hooks when actually awaiting confirmation.
+		s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
 		writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, "allow", ""))
 
 	case "PostToolUse":

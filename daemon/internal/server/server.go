@@ -161,11 +161,14 @@ func (s *Server) reconcileSessionsOnce() {
 					// Antigravity LS reports RUN_STATE_IDLE while a conversation is blocked
 					// on a user approval/question dialog, whereas transcript.jsonl ends on
 					// a PLANNER_RESPONSE with pending tool_calls and no result step yet.
-					if c.RunState == "RUN_STATE_IDLE" && tail.HasPendingToolCall && now.Sub(tail.ModTime) <= 12*time.Hour {
+					// Require >=1.5s settle age so a fresh PLANNER_RESPONSE written just before
+					// LS flips IDLE -> RUNNING never triggers a transient false approval flash.
+					tailAge := now.Sub(tail.ModTime)
+					if c.RunState == "RUN_STATE_IDLE" && tail.HasPendingToolCall && tailAge >= 1500*time.Millisecond && tailAge <= 12*time.Hour {
 						st.PendingApproval = true
 						st.ApprovalTool = tail.ToolName
 						st.ApprovalSummary = tail.ToolSummary
-					} else if c.RunState == "RUN_STATE_RUNNING" && tail.HasPendingToolCall && tail.ExplicitApprovalTool && now.Sub(tail.ModTime) >= 2*time.Second {
+					} else if c.RunState == "RUN_STATE_RUNNING" && tail.HasPendingToolCall && tail.ExplicitApprovalTool && tailAge >= 2*time.Second {
 						st.PendingApproval = true
 						st.ApprovalTool = tail.ToolName
 						st.ApprovalSummary = tail.ToolSummary
