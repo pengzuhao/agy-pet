@@ -2456,6 +2456,18 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		}
+		isCanceled := strings.EqualFold(payload.TerminationReason, "USER_CANCELED") ||
+			strings.EqualFold(payload.TerminationReason, "USER_CANCELLED")
+		if isCanceled {
+			remaining := s.deps.Machine.CancelSession(payload.ConversationID)
+			if remaining > 0 {
+				s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
+			} else {
+				s.deps.Machine.SetStateFromHook(model.StateIdle, "", p.EmotionForState(model.StateIdle), 0, "status", 0)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
 		isErr := payload.Error != "" || strings.EqualFold(payload.TerminationReason, "ERROR")
 		statusLabel := "done"
 		if isErr {

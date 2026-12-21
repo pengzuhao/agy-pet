@@ -809,6 +809,12 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 				}
 				continue
 			case "RUN_STATE_IDLE":
+				// Guard against transient hook-before-LS race: a brand-new session updated by
+				// SessionStart/PreInvocation within the last 4s may still show RUN_STATE_IDLE
+				// in ListConversations before LS flips to RUN_STATE_RUNNING.
+				if !ls.TranscriptTerminal && !ls.TranscriptCanceled && !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < 4*time.Second {
+					continue
+				}
 				// LS reports finished AND transcript confirms not waiting on approval.
 				delete(m.sessions, id)
 				m.recentlyCompleted[id] = now
@@ -880,6 +886,12 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 		}
 		if isOwnConv != nil && isOwnConv(id) {
 			continue
+		}
+		// Prevent resurrection right after Stop/Cancel hook while LS still lags on RUN_STATE_RUNNING.
+		if !ls.PendingApproval {
+			if doneAt, recent := m.recentlyCompleted[id]; recent && now.Sub(doneAt) <= 6*time.Second {
+				continue
+			}
 		}
 		if _, exists := m.sessions[id]; !exists {
 			title := ls.Title
@@ -956,6 +968,24 @@ func (m *Machine) RemoveSession(convID string) {
 	m.mu.Lock()
 	delete(m.sessions, convID)
 	m.mu.Unlock()
+}
+
+// CancelSession removes a user-canceled session without counting it as a completed task,
+// marks recentlyCompleted so lagging LS polls do not resurrect it, and broadcasts updated state.
+func (m *Machine) CancelSession(convID string) (remainingActive int) {
+	if convID == "" {
+		return 0
+	}
+	now := m.now()
+	m.mu.Lock()
+	delete(m.sessions, convID)
+	m.removeFromCompletedLocked(convID)
+	m.recentlyCompleted[convID] = now
+	remainingActive = len(m.sessions)
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.hub.Broadcast("state", snap)
+	return remainingActive
 }
 
 // CompleteSession removes an active AGY session and appends a summary entry to CompletedTasks
