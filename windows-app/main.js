@@ -401,50 +401,53 @@ function pushSettingsBootstrap() {
 }
 
 function buildContextMenu() {
+  const activePack = (appState.packs || []).find((p) => p.id === appState.config.packId);
+  const activeLabel = (activePack && (activePack.selfName || activePack.name)) || 'AGY-Pet';
   const packItems = (appState.packs || []).map((p) => ({
-    label: `${p.emoji || '✨'} ${p.name || p.id}`,
+    label: p.name || p.id,
     type: 'radio',
     checked: appState.config.packId === p.id,
     click: () => patchConfig({ packId: p.id })
   }));
+  if (packItems.length) {
+    packItems.push({ type: 'separator' });
+  }
+  packItems.push({ label: '管理动作、倍速与招牌…', click: () => openSettingsWindow('packs') });
 
   const isMinimal = appState.config.runtimeMode === 'minimal';
+  const isVisible = petWin && !petWin.isDestroyed() && petWin.isVisible();
   return Menu.buildFromTemplate([
-    { label: '🤖 AI Agent 接入管理…', click: () => openSettingsWindow('agents') },
-    { label: '⚙️ 打开设置中心…', click: () => openSettingsWindow('size') },
+    { label: `${activeLabel} · ${appState.connected ? '在线' : '离线'}`, enabled: false },
+    { type: 'separator' },
+    { label: `切换角色（${activeLabel}）`, submenu: packItems },
+    { label: '查看额度', click: () => triggerRefreshQuota() },
+    { type: 'separator' },
     {
-      label: `⚡ 运行模式（${isMinimal ? '极简模式' : '超级模式'}）`,
-      submenu: [
-        {
-          label: '🚀 超级模式（全功能：含语音与语音引擎）',
-          type: 'radio',
-          checked: !isMinimal,
-          click: () => patchConfig({ runtimeMode: 'super', ttsEnabled: true })
-        },
-        {
-          label: '🪶 极简模式（关闭语音，最大化省资源）',
-          type: 'radio',
-          checked: isMinimal,
-          click: () => {
-            if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:audio-stop', {});
-            patchConfig({ runtimeMode: 'minimal', ttsEnabled: false });
-          }
+      label: '极简省资源模式（关闭语音）',
+      type: 'checkbox',
+      checked: isMinimal,
+      click: (item) => {
+        if (item.checked && petWin && !petWin.isDestroyed()) {
+          petWin.webContents.send('pet:audio-stop', {});
         }
-      ]
+        patchConfig({ runtimeMode: item.checked ? 'minimal' : 'super', ttsEnabled: !item.checked });
+      }
     },
-    { type: 'separator' },
-    { label: '🎨 切换角色素材', submenu: packItems.length ? packItems : [{ label: '暂无素材', enabled: false }] },
     {
-      label: appState.showcaseActive ? '⏹️ 停止动作演示' : '🎭 演示全部表情动作',
-      click: () => toggleShowcase()
-    },
-    { label: '✨ 查看模型额度', click: () => triggerRefreshQuota() },
-    { type: 'separator' },
-    {
-      label: '🛡️ 防录屏隐身',
+      label: '防录屏 / 共享屏幕隐身',
       type: 'checkbox',
       checked: !!appState.config.antiScreenshare,
       click: (item) => patchConfig({ antiScreenshare: item.checked })
+    },
+    { type: 'separator' },
+    { label: '设置…', click: () => openSettingsWindow('general') },
+    {
+      label: isVisible ? '暂时隐藏桌宠' : '显示桌宠',
+      click: () => {
+        if (!petWin || petWin.isDestroyed()) return;
+        if (petWin.isVisible()) petWin.hide();
+        else petWin.show();
+      }
     },
     { type: 'separator' },
     { label: '退出 AGY-Pet', click: () => app.quit() }
