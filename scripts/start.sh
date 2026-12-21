@@ -7,6 +7,23 @@ APP_BUNDLE="${REPO_ROOT}/app/dist/AgyPet.app"
 LOG_DIR="${REPO_ROOT}/.runtime"
 mkdir -p "${LOG_DIR}"
 
+RUNTIME_MODE="${AGY_PET_MODE:-}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --mode)
+      shift
+      RUNTIME_MODE="${1:-}"
+      ;;
+    --minimal)
+      RUNTIME_MODE="minimal"
+      ;;
+    --super)
+      RUNTIME_MODE="super"
+      ;;
+  esac
+  shift || true
+done
+
 if [[ ! -x "${DAEMON_BIN}" ]]; then
   echo "[agy-pet] Building Go daemon..."
   (cd "${REPO_ROOT}/daemon" && go build -o bin/agy-petd ./cmd/agy-petd)
@@ -19,7 +36,11 @@ fi
 
 if ! curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1; then
   echo "[agy-pet] Starting agy-petd on 127.0.0.1:17388..."
-  nohup "${DAEMON_BIN}" --repo-root "${REPO_ROOT}" >"${LOG_DIR}/daemon.log" 2>&1 &
+  DAEMON_ARGS=(--repo-root "${REPO_ROOT}")
+  if [[ -n "${RUNTIME_MODE}" ]]; then
+    DAEMON_ARGS+=(--mode "${RUNTIME_MODE}")
+  fi
+  nohup "${DAEMON_BIN}" "${DAEMON_ARGS[@]}" >"${LOG_DIR}/daemon.log" 2>&1 &
   echo $! >"${LOG_DIR}/daemon.pid"
   for _ in $(seq 1 30); do
     if curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1; then
@@ -29,6 +50,9 @@ if ! curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1;
   done
 else
   echo "[agy-pet] agy-petd already running on 127.0.0.1:17388"
+  if [[ "${RUNTIME_MODE}" == "minimal" || "${RUNTIME_MODE}" == "super" ]]; then
+    curl -fsS --max-time 2 -X POST -H 'Content-Type: application/json' -d "{\"runtimeMode\":\"${RUNTIME_MODE}\"}" "http://127.0.0.1:17388/api/config" >/dev/null 2>&1 || true
+  fi
   if [[ -n "${ANTIGRAVITY_LS_ADDRESS:-}" && -n "${ANTIGRAVITY_CSRF_TOKEN:-}" ]]; then
     echo "[agy-pet] Syncing Antigravity Desktop App LS context to running agy-petd..."
     SYNC_ARGS=(

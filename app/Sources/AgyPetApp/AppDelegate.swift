@@ -523,6 +523,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.applyConfigPatch(["ttsEnabled": !self.config.ttsEnabled])
         }
 
+        statusBarController.onSelectRuntimeMode = { [weak self] mode in
+            guard let self = self else { return }
+            let norm = AppConfig.normalizeRuntimeMode(mode)
+            if norm == "minimal" {
+                if self.isChatModeActive {
+                    self.exitChatMode(reason: nil)
+                }
+                self.stopAllSpeech(clearBubbles: false)
+                self.applyConfigPatch(["runtimeMode": "minimal", "ttsEnabled": false])
+                self.bubbleController.showBubble(BubblePayload(
+                    text: "🪶 已切到极简模式：语音交流与语音引擎已关闭，其余展示与互动全部保留~",
+                    emotion: "happy",
+                    ttlMs: 3600,
+                    kind: "status"
+                ))
+            } else {
+                self.applyConfigPatch(["runtimeMode": "super", "ttsEnabled": true])
+                self.bubbleController.showBubble(BubblePayload(
+                    text: "🚀 已切到超级模式：全部语音与互动功能已解锁！",
+                    emotion: "happy",
+                    ttlMs: 3400,
+                    kind: "status"
+                ))
+            }
+        }
+
         statusBarController.onSelectTaskReportMode = { [weak self] mode in
             self?.applyConfigPatch(["taskReportMode": mode])
         }
@@ -1428,6 +1454,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func beginVoiceCapture(mode: VoiceHotkeyMode, isClickToggle: Bool = false) {
+        if config.isMinimalMode {
+            bubbleController.showBubble(BubblePayload(
+                text: "🪶 当前为极简模式，语音交流已关闭（可在菜单栏或设置中心切回超级模式）",
+                emotion: "neutral",
+                ttlMs: 3600,
+                kind: "status"
+            ))
+            return
+        }
         // Hard Barge-in: immediately silence current audio & notify daemon + pre-warm Gemini/MLX TTS!
         stopLocalShowcase()
         clickCaptureSilenceTimer?.invalidate()
@@ -1637,6 +1672,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func enterChatMode() {
+        if config.isMinimalMode {
+            bubbleController.showBubble(BubblePayload(
+                text: "🪶 当前为极简模式，连续语音聊天已关闭（可在菜单栏或设置中心切回超级模式）",
+                emotion: "neutral",
+                ttlMs: 3600,
+                kind: "status"
+            ))
+            return
+        }
         if isManuallyHidden {
             isManuallyHidden = false
             statusBarController.isPetHidden = false

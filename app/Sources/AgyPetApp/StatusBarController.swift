@@ -24,6 +24,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onTogglePauseSpeech: (() -> Void)?
     var onSkipSpeech: (() -> Void)?
     var onToggleTTS: (() -> Void)?
+    var onSelectRuntimeMode: ((String) -> Void)?
     var onSelectTaskReportMode: ((String) -> Void)?
     var onSelectSTTBackend: ((String) -> Void)?
     var onShowQuota: (() -> Void)?
@@ -197,35 +198,41 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        // 3. Primary Voice Actions (native right-aligned shortcuts)
-        menu.addItem(makeItem(
-            title: isChatModeActive ? "退出连续聊天" : "连续聊天模式",
-            symbol: isChatModeActive ? "waveform.circle.fill" : "bubble.left.and.bubble.right",
-            action: #selector(handleToggleChatMode),
-            keyEquivalent: " ",
-            modifiers: [.control, .option],
-            state: isChatModeActive ? .on : .off,
-            toolTip: "免唤醒多轮语音对话"
-        ))
+        // 3. Primary Voice Actions (hidden in minimal mode to keep menu clean)
+        if !currentConfig.isMinimalMode {
+            menu.addItem(makeItem(
+                title: isChatModeActive ? "退出连续聊天" : "连续聊天模式",
+                symbol: isChatModeActive ? "waveform.circle.fill" : "bubble.left.and.bubble.right",
+                action: #selector(handleToggleChatMode),
+                keyEquivalent: " ",
+                modifiers: [.control, .option],
+                state: isChatModeActive ? .on : .off,
+                toolTip: "免唤醒多轮语音对话"
+            ))
 
-        menu.addItem(makeItem(
-            title: "语音对话",
-            symbol: "mic",
-            action: #selector(handleVoiceAuto),
-            keyEquivalent: " ",
-            modifiers: [.option],
-            toolTip: "按住说话或点击触发一次语音对话"
-        ))
+            menu.addItem(makeItem(
+                title: "语音对话",
+                symbol: "mic",
+                action: #selector(handleVoiceAuto),
+                keyEquivalent: " ",
+                modifiers: [.option],
+                toolTip: "按住说话或点击触发一次语音对话"
+            ))
 
-        menu.addItem(makeItem(
-            title: "语音直发任务",
-            symbol: "paperplane",
-            action: #selector(handleVoiceDispatch),
-            keyEquivalent: " ",
-            modifiers: [.shift, .option],
-            toolTip: "直接派发任务到 Antigravity 侧边栏新建会话"
-        ))
+            menu.addItem(makeItem(
+                title: "语音直发任务",
+                symbol: "paperplane",
+                action: #selector(handleVoiceDispatch),
+                keyEquivalent: " ",
+                modifiers: [.shift, .option],
+                toolTip: "直接派发任务到 Antigravity 侧边栏新建会话"
+            ))
 
+            menu.addItem(.separator())
+        }
+
+        // 3.5 Runtime Mode Switcher (Super vs Minimal)
+        menu.addItem(buildRuntimeModeSubmenu())
         menu.addItem(.separator())
 
         // 4. Quick Glance Cards
@@ -277,6 +284,32 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     // MARK: - Submenu Builders
+
+    private func buildRuntimeModeSubmenu() -> NSMenuItem {
+        let isMin = currentConfig.isMinimalMode
+        let label = isMin ? "极简模式" : "超级模式"
+        let parent = makeItem(
+            title: "运行模式（\(label)）",
+            symbol: isMin ? "leaf" : "bolt.fill",
+            tint: isMin ? .systemGreen : .systemPurple
+        )
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        sub.addItem(makeItem(
+            title: "🚀 超级模式（全功能：含语音交流与语音引擎）",
+            action: #selector(handleSelectRuntimeMode(_:)),
+            state: !isMin ? .on : .off,
+            representedObject: "super"
+        ))
+        sub.addItem(makeItem(
+            title: "🪶 极简模式（关闭语音，最大化省资源）",
+            action: #selector(handleSelectRuntimeMode(_:)),
+            state: isMin ? .on : .off,
+            representedObject: "minimal"
+        ))
+        parent.submenu = sub
+        return parent
+    }
 
     private func buildMoodSubmenu() -> NSMenuItem {
         let curLabel = MoodPresetOption.displayLabel(for: currentConfig.manualMood, topPillMode: currentConfig.topPillMode)
@@ -848,6 +881,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleOpenMotionPickerInSettings() {
         onOpenMotionPickerInSettings?()
+    }
+
+    @objc private func handleSelectRuntimeMode(_ sender: NSMenuItem) {
+        if let mode = sender.representedObject as? String {
+            onSelectRuntimeMode?(mode)
+        }
     }
 
     @objc private func handleSelectScale(_ sender: NSMenuItem) {

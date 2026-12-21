@@ -437,7 +437,11 @@ agy-pet/
 ### Windows 终端一行命令一键安装（PowerShell）
 
 ```powershell
+# 默认全量安装（超级模式：含 voice-engine 与 Kokoro v1.1-zh 本地语音模型）
 irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
+
+# 可选非聊天极简版（仅展示、互动、换装、多 Agent 联动、气泡与监控；不含 voice-engine/模型/声音素材，免装 uv/Python）
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition lite
 ```
 
 ### macOS 终端一行命令一键安装（推荐）
@@ -445,7 +449,25 @@ irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
 自动完成：检测环境 → 克隆仓库到 `~/.agy-pet` → 初始化本地离线语音引擎 → 编译守护进程与签名 `AgyPet.app` → 注册 `~/.local/bin/agy-pet` 快捷命令 → 安全合并 Antigravity Hooks → 启动桌宠：
 
 ```bash
+# 默认全量安装（超级模式：含 voice-engine、本地语音模型、语音识别与声音素材）
 curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash
+
+# 可选非聊天极简版（极简模式：不含 voice-engine、模型与声音素材，免装 uv/Python，体积最小、资源最省）
+curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --lite
+```
+
+### 运行时双模式随时切换（超级模式 / 极简模式）
+
+无论安装哪个版本，运行期均可在 **设置中心「运行模式与外观缩放」**、**macOS 菜单栏 / Windows 托盘右键** 或 **命令行** 一键切换：
+
+- **🚀 超级模式（`super`）**：开启全部功能（语音对话、连续聊天、本地 ASR 精转、情感 TTS 播报与 `voice-engine` 服务）。
+- **🪶 极简模式（`minimal`）**：立即关闭语音交流并释放 `voice-engine` 进程内存，最大化节省系统资源；同时完整保留角色透明动画、换装、动作常驻/轮播、摸头互动、多 Agent Hook/MCP 联动、气泡提醒、额度倒计时与电脑状态感知。
+
+```bash
+agy-pet mode minimal        # 运行中一键切极简模式（立刻释放 voice-engine）
+agy-pet mode super          # 运行中一键切回超级模式
+./scripts/start.sh --minimal # macOS 以极简模式启动
+.\scripts\start.ps1 -Mode minimal  # Windows 以极简模式启动
 ```
 
 按需定制安装参数（远程使用 `bash -s --` 传参）：

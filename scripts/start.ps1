@@ -1,7 +1,14 @@
 ﻿<#
 .SYNOPSIS
   启动 AGY-Pet Windows 后台引擎（agy-petd.exe）与桌面伴侣客户端（windows-app）
+.PARAMETER Mode
+  可选覆盖启动运行模式：super（全功能）或 minimal（极简模式，关闭语音与语音引擎省资源）
 #>
+
+param(
+  [ValidateSet("", "super", "minimal")]
+  [string]$Mode = ""
+)
 
 $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $PSScriptRoot
@@ -26,10 +33,11 @@ try {
 
 if (-not $Healthy) {
   Write-Host "==> 启动 agy-petd.exe..." -ForegroundColor Cyan
-  $PacksDir = Join-Path $RootDir "packs"
+  $DaemonArgs = @("--repo-root", $RootDir)
+  if ($Mode) { $DaemonArgs += @("--mode", $Mode) }
   $DaemonLog = Join-Path $RuntimeDir "daemon.log"
   $proc = Start-Process -FilePath $DaemonExe `
-    -ArgumentList @("--packs-dir", $PacksDir) `
+    -ArgumentList $DaemonArgs `
     -WorkingDirectory $RootDir `
     -WindowStyle Hidden `
     -RedirectStandardOutput $DaemonLog `
@@ -37,6 +45,13 @@ if (-not $Healthy) {
     -PassThru
   Set-Content -Path (Join-Path $RuntimeDir "daemon.pid") -Value $proc.Id
   Start-Sleep -Milliseconds 600
+} elseif ($Mode) {
+  try {
+    Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:17388/api/config" `
+      -ContentType "application/json" `
+      -Body (@{ runtimeMode = $Mode } | ConvertTo-Json) `
+      -TimeoutSec 2 | Out-Null
+  } catch {}
 }
 
 Write-Host "==> 启动 AGY-Pet Windows 桌面伴侣..." -ForegroundColor Cyan

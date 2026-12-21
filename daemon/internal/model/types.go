@@ -110,6 +110,29 @@ func CanonicalCue(c Cue) Cue {
 	}
 }
 
+// RuntimeMode controls whether voice interaction and voice-engine are active.
+const (
+	RuntimeModeSuper   = "super"   // full features: voice chat, ASR, TTS, voice-engine
+	RuntimeModeMinimal = "minimal" // resource-saving mode: display, animations, interactions, multi-agent hooks/MCP/bubbles only; voice-engine off
+)
+
+// NormalizeRuntimeMode canonicalizes aliases (lite/eco -> minimal, full/pro -> super).
+func NormalizeRuntimeMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case RuntimeModeMinimal, "lite", "eco", "quiet_lite", "no-voice":
+		return RuntimeModeMinimal
+	case RuntimeModeSuper, "full", "pro", "":
+		return RuntimeModeSuper
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+// ValidRuntimeMode reports whether mode is super or minimal.
+func ValidRuntimeMode(mode string) bool {
+	return mode == RuntimeModeSuper || mode == RuntimeModeMinimal
+}
+
 // ChatterLevel controls autonomous thought frequency and conversational verbosity.
 const (
 	ChatterQuiet  = "quiet"
@@ -185,6 +208,7 @@ type PackIdleMotionConfig struct {
 // Config is the persisted user configuration defined in DESIGN.md 4.2.
 type Config struct {
 	PackID                 string                          `json:"packId"`
+	RuntimeMode            string                          `json:"runtimeMode"` // super | minimal
 	PackIdleMotions        map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
 	Scale                  float64                         `json:"scale"`
 	BubbleScale            float64  `json:"bubbleScale"`
@@ -229,6 +253,7 @@ type Config struct {
 // ConfigPatch represents a partial merge update for POST /api/config.
 type ConfigPatch struct {
 	PackID                 *string                          `json:"packId,omitempty"`
+	RuntimeMode            *string                          `json:"runtimeMode,omitempty"`
 	PackIdleMotions        *map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
 	Scale                  *float64                         `json:"scale,omitempty"`
 	BubbleScale            *float64  `json:"bubbleScale,omitempty"`
@@ -274,6 +299,7 @@ type ConfigPatch struct {
 func DefaultConfig() Config {
 	return Config{
 		PackID:                 "dafeiyu",
+		RuntimeMode:            RuntimeModeSuper,
 		Scale:                  1.0,
 		BubbleScale:            1.0,
 		PersonaID:              "tsundere_cat",
@@ -499,6 +525,7 @@ type HealthResponse struct {
 	Version     string `json:"version"`
 	LSConnected bool   `json:"lsConnected"`
 	TTSStatus   string `json:"ttsStatus"` // sleeping | starting | ready
+	RuntimeMode string `json:"runtimeMode"`
 }
 
 // VoicePreset describes one built-in or user-imported voice preset.
