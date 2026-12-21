@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,6 +36,7 @@ func main() {
 	repoRoot := flag.String("repo-root", detectRepoRoot(), "Path to agy-pet repository root (for packs/ and voice-engine/)")
 	ttsAddr := flag.String("tts-addr", "http://127.0.0.1:17389", "Local voice-engine HTTP address")
 	agyBin := flag.String("agy-bin", "agy", "Path to agy CLI binary")
+	modeFlag := flag.String("mode", strings.TrimSpace(os.Getenv("AGY_PET_MODE")), "Runtime mode override: super (full) or minimal (no voice/voice-engine)")
 	mcpMode := flag.Bool("mcp", false, "Run as MCP stdio JSON-RPC 2.0 server")
 	dataDir := flag.String("data-dir", "", "Persistent data directory for MCP mode")
 	daemonURL := flag.String("daemon-url", mcp.DefaultDaemonURL, "Local agy-petd HTTP URL for MCP mode")
@@ -76,6 +78,18 @@ func main() {
 	cfgStore, err := config.NewStore(*configPath)
 	if err != nil {
 		log.Fatalf("init config store: %v", err)
+	}
+	if m := strings.TrimSpace(*modeFlag); m != "" {
+		norm := model.NormalizeRuntimeMode(m)
+		if model.ValidRuntimeMode(norm) {
+			if _, uErr := cfgStore.Update(model.ConfigPatch{RuntimeMode: &norm}); uErr != nil {
+				log.Printf("warn: apply --mode=%s: %v", norm, uErr)
+			} else {
+				log.Printf("runtimeMode set via startup flag/env: %s", norm)
+			}
+		} else {
+			log.Printf("warn: ignoring invalid --mode=%q (expected super or minimal)", m)
+		}
 	}
 
 	hub := sse.NewHub()

@@ -1248,8 +1248,31 @@
     <main class="main">
       <!-- 1. Sizing Tab -->
       <section class="section active" id="tab-size">
-        <h1 class="sec-title">外观与无级缩放</h1>
-        <p class="sec-desc">实时调节桌宠人物大小与水晶气泡尺寸，拖动滑块即刻生效并自动同步保存。</p>
+        <h1 class="sec-title">运行模式与外观缩放</h1>
+        <p class="sec-desc">按需切换「超级模式 / 极简模式」平衡功能与资源占用，并实时调节桌宠人物与气泡尺寸。</p>
+
+        <div class="panel">
+          <div class="panel-head">
+            <span class="panel-label">⚡ 服务运行模式</span>
+            <span class="value-pill" id="runtime-mode-pill">🚀 超级模式</span>
+          </div>
+          <div class="card-grid" id="runtime-mode-grid">
+            <div class="choice-card selected" data-runtime-mode="super">
+              <div class="choice-top">
+                <div class="choice-name">🚀 超级模式</div>
+                <span class="check-pill">当前使用</span>
+              </div>
+              <div class="choice-desc">启用全部功能：本地语音交流、连续聊天、语音识别、情感 TTS 播报与语音引擎服务。</div>
+            </div>
+            <div class="choice-card" data-runtime-mode="minimal">
+              <div class="choice-top">
+                <div class="choice-name">🪶 极简模式（省资源）</div>
+                <span class="check-pill">当前使用</span>
+              </div>
+              <div class="choice-desc">立即关闭语音交流与 voice-engine 服务释放内存；完整保留透明动画、动作轮播、摸头互动、多 Agent 联动、气泡、额度与电脑监控。</div>
+            </div>
+          </div>
+        </div>
 
         <div class="panel">
           <div class="panel-head">
@@ -1925,6 +1948,7 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
   let state = {
     config: {
       packId: 'dafeiyu',
+      runtimeMode: 'super',
       preferredAgent: 'auto',
       scale: 1.0,
       bubbleScale: 1.0,
@@ -3138,8 +3162,31 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
   const selMotionSpeed = document.getElementById('sel-motion-speed');
   const sttSilenceSlider = document.getElementById('stt-silence-slider');
   const sttSilencePill = document.getElementById('stt-silence-pill');
+  const runtimeModePill = document.getElementById('runtime-mode-pill');
+
+  function syncRuntimeModeUI() {
+    const mode = state.config.runtimeMode === 'minimal' ? 'minimal' : 'super';
+    if (runtimeModePill) {
+      runtimeModePill.textContent = mode === 'minimal' ? '🪶 极简模式 · 省资源' : '🚀 超级模式 · 全功能';
+    }
+    document.querySelectorAll('#runtime-mode-grid [data-runtime-mode]').forEach((card) => {
+      card.classList.toggle('selected', card.getAttribute('data-runtime-mode') === mode);
+    });
+  }
+
+  document.querySelectorAll('#runtime-mode-grid [data-runtime-mode]').forEach((card) => {
+    card.addEventListener('click', () => {
+      const mode = card.getAttribute('data-runtime-mode') || 'super';
+      state.config.runtimeMode = mode;
+      state.config.ttsEnabled = (mode !== 'minimal');
+      syncRuntimeModeUI();
+      syncSwitches();
+      postNative({ type: 'updateConfig', patch: { runtimeMode: mode, ttsEnabled: mode !== 'minimal' } });
+    });
+  });
 
   function syncSwitches() {
+    syncRuntimeModeUI();
     if (swSceneBg) swSceneBg.checked = !!state.config.sceneBackground;
     if (swAutoLife) swAutoLife.checked = state.config.autonomousLife !== false;
     if (swPatrolEnabled) swPatrolEnabled.checked = state.config.patrolEnabled !== false;
@@ -3349,9 +3396,10 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
     stText.textContent = state.connected ? 'Daemon 已连接' : '离线预览模式';
 
     if (state.connected && state.health) {
-      const ls = state.health.lsConnected ? 'LS 已连接' : '侧边栏未连';
-      const tts = state.health.ttsStatus || 'sleeping';
-      meta.textContent = `${ls} · TTS: ${tts}`;
+      const modeTag = (state.config.runtimeMode === 'minimal' || state.health.runtimeMode === 'minimal') ? '极简模式' : '超级模式';
+      const ls = state.health.lsConnected ? 'LS 已连' : '侧边栏未连';
+      const tts = (state.config.runtimeMode === 'minimal') ? '已关闭' : (state.health.ttsStatus || 'sleeping');
+      meta.textContent = `${modeTag} · ${ls} · 语音:${tts}`;
     } else {
       meta.textContent = '127.0.0.1:17388 未响应';
     }

@@ -65,25 +65,25 @@ Windows PowerShell 下只需将 `./daemon/bin/agy-petd` 替换为 `.\daemon\bin\
 ### 一键安装（PowerShell）
 
 ```powershell
+# 默认全量安装（超级模式：含 voice-engine 及 Kokoro 本地语音模型）
 irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
+
+# 可选非聊天极简版（不下载 voice-engine、模型与声音素材，免装 uv/Python，默认以极简模式启动）
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition lite
 ```
 
-安装脚本会自动完成：
-1. 检查 `git` / `go` / `node` / `npm` 工具链；
-2. 克隆或更新仓库到 `%USERPROFILE%\.agy-pet`；
-3. 原生编译 `daemon\bin\agy-petd.exe`；
-4. 安装 `windows-app` Electron 运行依赖；
-5. 自动扫描本机已安装的 AI Agent 并启动桌面伴侣。
-
-### 日常启停
+### 日常启停与运行模式切换
 
 ```powershell
-# 启动（自动拉起 agy-petd.exe + Windows 透明悬浮桌宠）
+# 启动（可加 -Mode super 或 -Mode minimal 覆盖运行模式）
 .\scripts\start.ps1
+.\scripts\start.ps1 -Mode minimal
 
 # 安全停止
 .\scripts\stop.ps1
 ```
+
+也可随时在桌宠右键 / 托盘菜单的 **「⚡ 运行模式」** 或设置中心顶部卡片一键切换 **🚀 超级模式** 与 **🪶 极简模式**（切换极简模式时会自动关闭 `voice-engine` 释放内存，同时保留全部动画、互动与多 Agent 联动）。
 
 ### Windows 本地打包为安装器（`.exe` NSIS / 绿色便携版）
 

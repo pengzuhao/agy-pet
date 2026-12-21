@@ -36,6 +36,7 @@ let appState = {
   showcaseActive: false,
   config: {
     packId: 'dafeiyu',
+    runtimeMode: 'super',
     preferredAgent: 'auto',
     scale: 1.0,
     bubbleScale: 1.0,
@@ -391,9 +392,30 @@ function buildContextMenu() {
     click: () => patchConfig({ packId: p.id })
   }));
 
+  const isMinimal = appState.config.runtimeMode === 'minimal';
   return Menu.buildFromTemplate([
     { label: '🤖 AI Agent 接入管理…', click: () => openSettingsWindow('agents') },
     { label: '⚙️ 打开设置中心…', click: () => openSettingsWindow('size') },
+    {
+      label: `⚡ 运行模式（${isMinimal ? '极简模式' : '超级模式'}）`,
+      submenu: [
+        {
+          label: '🚀 超级模式（全功能：含语音与语音引擎）',
+          type: 'radio',
+          checked: !isMinimal,
+          click: () => patchConfig({ runtimeMode: 'super', ttsEnabled: true })
+        },
+        {
+          label: '🪶 极简模式（关闭语音，最大化省资源）',
+          type: 'radio',
+          checked: isMinimal,
+          click: () => {
+            if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:audio-stop', {});
+            patchConfig({ runtimeMode: 'minimal', ttsEnabled: false });
+          }
+        }
+      ]
+    },
     { type: 'separator' },
     { label: '🎨 切换角色素材', submenu: packItems.length ? packItems : [{ label: '暂无素材', enabled: false }] },
     {
@@ -518,7 +540,13 @@ function handleSSEEvent(name, rawData) {
       showBubble('bubble:quota', payload);
       break;
     case 'audio':
-      if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:audio', payload);
+    case 'audio_play':
+      if (appState.config.runtimeMode !== 'minimal' && petWin && !petWin.isDestroyed()) {
+        petWin.webContents.send('pet:audio', payload);
+      }
+      break;
+    case 'audio_stop':
+      if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:audio-stop', {});
       break;
     case 'config':
       appState.config = Object.assign({}, appState.config, payload);

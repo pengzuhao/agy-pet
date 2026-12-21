@@ -136,6 +136,13 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.PackID != nil && *p.PackID != "" {
 		cfg.PackID = *p.PackID
 	}
+	if p.RuntimeMode != nil {
+		mode := model.NormalizeRuntimeMode(*p.RuntimeMode)
+		cfg.RuntimeMode = mode
+		if p.TTSEnabled == nil {
+			cfg.TTSEnabled = (mode != model.RuntimeModeMinimal)
+		}
+	}
 	if p.PackIdleMotions != nil {
 		if cfg.PackIdleMotions == nil {
 			cfg.PackIdleMotions = map[string]model.PackIdleMotionConfig{}
@@ -327,6 +334,13 @@ func validateAndNormalize(cfg *model.Config) error {
 	cfg.PackID = strings.TrimSpace(cfg.PackID)
 	if !IsValidPackID(cfg.PackID) {
 		return fmt.Errorf("invalid packId %q", cfg.PackID)
+	}
+	cfg.RuntimeMode = model.NormalizeRuntimeMode(cfg.RuntimeMode)
+	if !model.ValidRuntimeMode(cfg.RuntimeMode) {
+		return fmt.Errorf("invalid runtimeMode %q", cfg.RuntimeMode)
+	}
+	if cfg.RuntimeMode == model.RuntimeModeMinimal {
+		cfg.TTSEnabled = false
 	}
 	if !personas.Valid(cfg.PersonaID) {
 		return fmt.Errorf("invalid personaId %q", cfg.PersonaID)

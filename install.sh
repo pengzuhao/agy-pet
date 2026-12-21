@@ -13,6 +13,7 @@ REPO_URL="${AGY_PET_REPO_URL:-https://github.com/pengzuhao/agy-pet.git}"
 DEFAULT_INSTALL_DIR="${AGY_PET_HOME:-$HOME/.agy-pet}"
 BIN_DIR="${AGY_PET_BIN_DIR:-$HOME/.local/bin}"
 
+INSTALL_EDITION="full" # full | lite (no-chat minimal edition)
 VOICE_MODE="auto" # auto | mlx | lite | none | skip
 WITH_STT="auto"   # auto | yes | no
 INSTALL_HOOKS=1
@@ -24,19 +25,23 @@ usage() {
 AGY-Pet 一键安装脚本 (macOS)
 
 用法:
+  # 默认全量安装（超级模式：含 voice-engine、本地语音模型、语音识别与全部音效）
   curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash
+
+  # 可选非聊天版（极简模式：仅保留展示、互动、切换、多 Agent 联动、气泡/额度/系统感知；不含 voice-engine、模型与声音素材，免装 uv/Python）
+  curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --lite
+
   ./install.sh [选项]
 
 选项:
+  --edition <type>     安装版本:
+                         full  全量版（默认）：含 voice-engine 与本地语音模型，默认以「超级模式」启动
+                         lite  非聊天版：不下载 voice-engine / 模型 / 声音素材（免装 uv/Python），默认以「极简模式」启动
+  --lite, --no-chat    等同于 --edition lite
   --dir <path>         指定安装目录（远程安装默认 ~/.agy-pet；仓库内运行默认当前仓库）
-  --voice <mode>       本地语音模型模式:
-                         auto  Apple Silicon 安装 MLX Qwen3-TTS (声纹锁定) + Kokoro，Intel 安装 Kokoro（默认）
-                         mlx   强制安装 Apple Silicon MLX Qwen3-TTS (~1.7GB) + Kokoro
-                         lite  轻量模式：仅下载 Kokoro v1.1-zh int8 (~147MB)
-                         none  零模型下载，仅使用 macOS 系统 say 兜底
-                         skip  跳过 voice-engine 环境初始化（已配置过时用于快速重装/更新）
-  --with-stt           同时下载本地 Qwen3-ASR-0.6B-8bit (~700MB) 高精度中英语音识别（Apple Silicon 默认开启）
-  --no-stt             跳过本地 Qwen3-ASR 模型下载（仅使用 macOS SFSpeechRecognizer）
+  --voice <mode>       全量版语音模型模式 (auto|mlx|lite|none|skip)
+  --with-stt           下载本地 Qwen3-ASR-0.6B-8bit (~700MB) 高精度中英语音识别（Apple Silicon 全量版默认开启）
+  --no-stt             跳过本地 Qwen3-ASR 模型下载
   --no-hooks           不自动写入 ~/.gemini/config/hooks.json
   --no-start           安装完成后不自动启动桌宠
   -h, --help           显示帮助
@@ -45,6 +50,14 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --edition)
+      shift
+      [[ $# -gt 0 ]] || { echo "[agy-pet] 错误: --edition 需要参数 (full|lite)" >&2; exit 2; }
+      INSTALL_EDITION="$1"
+      ;;
+    --lite|--no-chat)
+      INSTALL_EDITION="lite"
+      ;;
     --dir)
       shift
       [[ $# -gt 0 ]] || { echo "[agy-pet] 错误: --dir 需要指定路径" >&2; exit 2; }
@@ -90,7 +103,16 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 ARCH="$(uname -m)"
-info "检测到 macOS (${ARCH})"
+if [[ "${INSTALL_EDITION}" != "full" && "${INSTALL_EDITION}" != "lite" ]]; then
+  fail "无效的 --edition 参数: ${INSTALL_EDITION}（仅支持 full | lite）"
+fi
+if [[ "${INSTALL_EDITION}" == "lite" ]]; then
+  VOICE_MODE="skip"
+  WITH_STT="no"
+  info "检测到 macOS (${ARCH}) · 安装版本: 非聊天极简版 (lite，不含 voice-engine/模型/声音素材)"
+else
+  info "检测到 macOS (${ARCH}) · 安装版本: 全量版 (full，含 voice-engine 及本地模型)"
+fi
 
 # 2. Check / Install Prerequisites
 if ! xcode-select -p >/dev/null 2>&1; then
@@ -123,7 +145,7 @@ UV_BIN="$(command -v uv || true)"
 if [[ -z "${UV_BIN}" && -x "${HOME}/.local/bin/uv" ]]; then
   UV_BIN="${HOME}/.local/bin/uv"
 fi
-if [[ "${VOICE_MODE}" != "skip" && -z "${UV_BIN}" ]]; then
+if [[ "${INSTALL_EDITION}" == "full" && "${VOICE_MODE}" != "skip" && -z "${UV_BIN}" ]]; then
   if [[ -n "${BREW_BIN}" ]]; then
     info "未检测到 uv，正在通过 Homebrew 自动安装 uv..."
     "${BREW_BIN}" install uv
@@ -161,9 +183,17 @@ if [[ -d "${REPO_ROOT}/.git" && -f "${REPO_ROOT}/daemon/go.mod" ]]; then
     fi
   fi
 else
-  info "正在克隆 AGY-Pet 仓库到 ${REPO_ROOT}（含 6 角色 97 条透明动作视频，首次约 150MB）..."
   mkdir -p "$(dirname "${REPO_ROOT}")"
-  git clone --depth 1 "${REPO_URL}" "${REPO_ROOT}"
+  if [[ "${INSTALL_EDITION}" == "lite" ]]; then
+    info "正在以非聊天极简模式稀疏克隆 AGY-Pet 到 ${REPO_ROOT}（跳过 voice-engine、模型与声音素材）..."
+    git clone --depth 1 --filter=blob:none --no-checkout "${REPO_URL}" "${REPO_ROOT}"
+    git -C "${REPO_ROOT}" sparse-checkout init --no-cone
+    git -C "${REPO_ROOT}" sparse-checkout set '/*' '!/voice-engine/'
+    git -C "${REPO_ROOT}" checkout
+  else
+    info "正在克隆 AGY-Pet 全量仓库到 ${REPO_ROOT}..."
+    git clone --depth 1 "${REPO_URL}" "${REPO_ROOT}"
+  fi
 fi
 
 # 4. Initialize Local Voice Engine
@@ -234,6 +264,15 @@ case "${CMD}" in
     echo ""
     ;;
   hooks)     exec "${REPO_ROOT}/scripts/install-hooks.sh" "$@" ;;
+  mode)
+    MODE_ARG="${1:-}"
+    if [[ "${MODE_ARG}" != "minimal" && "${MODE_ARG}" != "super" ]]; then
+      echo "Usage: agy-pet mode {super|minimal}" >&2
+      exit 2
+    fi
+    curl -fsS -X POST "http://127.0.0.1:17388/api/config" -H 'Content-Type: application/json' -d "{\"runtimeMode\":\"${MODE_ARG}\"}"
+    echo ""
+    ;;
   update)
     "${REPO_ROOT}/scripts/stop.sh" || true
     git -C "${REPO_ROOT}" pull --ff-only
@@ -241,7 +280,7 @@ case "${CMD}" in
     ;;
   uninstall) exec "${REPO_ROOT}/scripts/uninstall.sh" "$@" ;;
   *)
-    echo "Usage: agy-pet {start|stop|restart|status|hooks|update|uninstall}" >&2
+    echo "Usage: agy-pet {start|stop|restart|status|mode|hooks|update|uninstall}" >&2
     exit 2
     ;;
 esac
@@ -257,16 +296,21 @@ if [[ "${INSTALL_HOOKS}" -eq 1 ]]; then
 fi
 
 # 8. Launch AGY-Pet
+TARGET_RUNTIME_MODE="super"
+if [[ "${INSTALL_EDITION}" == "lite" ]]; then
+  TARGET_RUNTIME_MODE="minimal"
+fi
 if [[ "${START_AFTER}" -eq 1 ]]; then
-  info "启动 AGY-Pet 桌面伴侣..."
+  info "启动 AGY-Pet 桌面伴侣（运行模式: ${TARGET_RUNTIME_MODE}）..."
   "${REPO_ROOT}/scripts/stop.sh" >/dev/null 2>&1 || true
-  "${REPO_ROOT}/scripts/start.sh"
+  "${REPO_ROOT}/scripts/start.sh" --mode "${TARGET_RUNTIME_MODE}"
 fi
 
 echo ""
 info "🎉 AGY-Pet 安装完成！"
+echo "  安装版本 : ${INSTALL_EDITION}（默认运行模式: ${TARGET_RUNTIME_MODE}）"
 echo "  安装目录 : ${REPO_ROOT}"
-echo "  快捷命令 : ${CLI_PATH} {start|stop|restart|status|update|uninstall}"
+echo "  快捷命令 : ${CLI_PATH} {start|stop|restart|status|mode|hooks|update|uninstall}"
 if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
   echo "  提示     : 如需全局直接使用 agy-pet 命令，请把 ${BIN_DIR} 加入 PATH:"
   echo "             export PATH=\"${BIN_DIR}:\$PATH\""

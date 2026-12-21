@@ -201,11 +201,13 @@ func (s *Server) registerRoutes() {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	cfg := s.deps.ConfigStore.Get()
 	writeJSON(w, http.StatusOK, model.HealthResponse{
 		OK:          true,
 		Version:     model.Version,
 		LSConnected: s.deps.Dispatcher.LSConnected(),
 		TTSStatus:   s.deps.TTS.Status(),
+		RuntimeMode: cfg.RuntimeMode,
 	})
 }
 
@@ -255,7 +257,11 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.deps.Machine.BroadcastConfig(updated)
-	if prev.TTSEnabled && !updated.TTSEnabled {
+	if updated.RuntimeMode == model.RuntimeModeMinimal && (prev.RuntimeMode != model.RuntimeModeMinimal || s.deps.TTS.Status() != tts.StatusSleeping) {
+		s.cancelVoiceTurn()
+		s.deps.Hub.Broadcast("audio_stop", model.AudioStopEvent{Reason: "minimal_mode"})
+		go s.deps.TTS.Shutdown(s.closeCtx)
+	} else if prev.TTSEnabled && !updated.TTSEnabled {
 		s.cancelVoiceTurn()
 		s.deps.Hub.Broadcast("audio_stop", model.AudioStopEvent{Reason: "muted"})
 	}
@@ -865,9 +871,14 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Cancel any in-flight voice output or active showcase before starting a new turn.
+	cfg := s.deps.ConfigStore.Get()
+	if cfg.RuntimeMode == model.RuntimeModeMinimal {
+		s.deps.Machine.ShowBubble("🪶 当前为极简模式，语音交流已关闭（可在设置中心或菜单栏切回超级模式）", model.EmotionNeutral, 4200, "status")
+		writeError(w, http.StatusConflict, "minimal mode: voice interaction is disabled")
+		return
+	}
 	turnCtx, turnGen := s.beginVoiceTurn()
 	_, stoppedShowcase := s.deps.Machine.StopShowcase()
-	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
 
 	if mode == "auto" && stoppedShowcase && agy.IsStopShowcaseIntent(text) {
@@ -1248,7 +1259,7 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 		return false
 	}
 	cfg := s.deps.ConfigStore.Get()
-	if !cfg.TTSEnabled {
+	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
 		return false
 	}
 	voiceID = voices.ResolveVoiceID(voiceID)
@@ -1451,6 +1462,15 @@ type voiceWarmupRequest struct {
 
 func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.ConfigStore.Get()
+	if cfg.RuntimeMode == model.RuntimeModeMinimal {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"runtimeMode": model.RuntimeModeMinimal,
+			"ttsStatus":   tts.StatusSleeping,
+			"disabled":    true,
+		})
+		return
+	}
 	var req voiceWarmupRequest
 	if r.Body != nil {
 		_ = decodeJSON(r.Body, &req)
@@ -1505,6 +1525,10 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.deps.ConfigStore.Get()
+	if cfg.RuntimeMode == model.RuntimeModeMinimal {
+		writeError(w, http.StatusConflict, "minimal mode: voice recognition is disabled")
+		return
+	}
 	backend := cfg.STTBackend
 	language := "auto"
 	hotwords := cfg.STTHotwords
@@ -1619,11 +1643,12 @@ func (s *Server) handleVoiceAudition(w http.ResponseWriter, r *http.Request) {
 	turnCtx, turnGen := s.beginVoiceTurn()
 	s.deps.Machine.SetState(model.StateSpeaking, req.Text, req.Emotion, 6000, "chat", 5*time.Second)
 
-	if !cfg.TTSEnabled {
+	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":       true,
-			"muted":    true,
-			"degraded": false,
+			"ok":          true,
+			"muted":       true,
+			"degraded":    false,
+			"runtimeMode": cfg.RuntimeMode,
 		})
 		return
 	}
@@ -1706,11 +1731,12 @@ func (s *Server) handleVoiceSpeak(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.deps.ConfigStore.Get()
-	if !cfg.TTSEnabled {
+	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":       true,
-			"muted":    true,
-			"degraded": false,
+			"ok":          true,
+			"muted":       true,
+			"degraded":    false,
+			"runtimeMode": cfg.RuntimeMode,
 		})
 		return
 	}
@@ -2572,7 +2598,8 @@ func (s *Server) emitCue(cue model.Cue, text string, emotion model.Emotion, inte
 }
 
 func (s *Server) emitCueForVoice(cue model.Cue, voiceID, text string, emotion model.Emotion, interrupt bool) {
-	if !s.deps.ConfigStore.Get().TTSEnabled {
+	cfg := s.deps.ConfigStore.Get()
+	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
 		return
 	}
 	url := s.deps.AudioCache.CueURLForVoice(string(cue), voiceID)

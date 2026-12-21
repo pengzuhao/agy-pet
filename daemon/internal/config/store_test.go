@@ -93,6 +93,24 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 	if _, err := reloaded.Update(model.ConfigPatch{ChatterLevel: &badChatter}); err == nil {
 		t.Fatalf("expected error for invalid chatterLevel")
 	}
+
+	// RuntimeMode: minimal disables TTS automatically; super re-enables it.
+	minMode := "minimal"
+	minCfg, err := reloaded.Update(model.ConfigPatch{RuntimeMode: &minMode})
+	if err != nil {
+		t.Fatalf("switch to minimal failed: %v", err)
+	}
+	if minCfg.RuntimeMode != model.RuntimeModeMinimal || minCfg.TTSEnabled {
+		t.Fatalf("expected minimal mode with ttsEnabled=false, got %+v", minCfg)
+	}
+	supMode := "super"
+	supCfg, err := reloaded.Update(model.ConfigPatch{RuntimeMode: &supMode})
+	if err != nil {
+		t.Fatalf("switch to super failed: %v", err)
+	}
+	if supCfg.RuntimeMode != model.RuntimeModeSuper || !supCfg.TTSEnabled {
+		t.Fatalf("expected super mode with ttsEnabled=true, got %+v", supCfg)
+	}
 }
 
 func TestStoreMigratesLegacyHealingLoliOnLoad(t *testing.T) {
