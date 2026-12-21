@@ -359,8 +359,8 @@ function openSettingsWindow(initialTab = '') {
     height: 700,
     minWidth: 740,
     minHeight: 580,
-    title: 'AGY-Pet · 设置中心',
-    backgroundColor: '#120E21',
+    title: 'AGY-Pet · 设置',
+    backgroundColor: '#F5F5F7',
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload-settings.js'),

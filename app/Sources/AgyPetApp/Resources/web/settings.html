@@ -3,22 +3,69 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AGY-Pet · 设置中心</title>
+<title>AGY-Pet · 设置</title>
 <style>
   :root {
-    --bg-deep: #120E21;
-    --bg-panel: rgba(30, 22, 54, 0.72);
-    --bg-card: rgba(41, 30, 72, 0.56);
-    --bg-card-hover: rgba(56, 40, 96, 0.72);
-    --border-soft: rgba(216, 180, 254, 0.20);
-    --border-active: rgba(244, 114, 182, 0.68);
-    --text-main: #FAF5FF;
-    --text-muted: rgba(221, 214, 254, 0.72);
-    --lav: #C4B5FD;
-    --violet: #8B5CF6;
-    --pink: #F472B6;
-    --gold: #FDE68A;
-    --mint: #34D399;
+    color-scheme: light dark;
+    --bg-window: #F5F5F7;
+    --bg-sidebar: #ECECEF;
+    --bg-surface: #FFFFFF;
+    --bg-surface-hover: #F2F2F5;
+    --bg-subtle: #F0F0F3;
+    --bg-pill: #E5E5EA;
+    --bg-input: #FFFFFF;
+    --border: rgba(0, 0, 0, 0.09);
+    --border-strong: rgba(0, 0, 0, 0.16);
+    --divider: rgba(0, 0, 0, 0.07);
+    --text-main: #1D1D1F;
+    --text-secondary: #515154;
+    --text-muted: #6E6E73;
+    --accent: #007AFF;
+    --accent-hover: #0066D6;
+    --accent-soft: rgba(0, 122, 255, 0.10);
+    --accent-border: rgba(0, 122, 255, 0.42);
+    --success: #248A3D;
+    --success-soft: rgba(52, 199, 89, 0.14);
+    --warn: #B25000;
+    --warn-soft: rgba(255, 149, 0, 0.14);
+    --danger: #D70015;
+    --danger-soft: rgba(255, 59, 48, 0.12);
+    --toggle-off: #D1D1D6;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03);
+    --shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.22);
+    --thumb-stage: #F2F2F5;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg-window: #1E1E20;
+      --bg-sidebar: #252528;
+      --bg-surface: #2C2C2F;
+      --bg-surface-hover: #353539;
+      --bg-subtle: #262629;
+      --bg-pill: #3A3A3D;
+      --bg-input: #232326;
+      --border: rgba(255, 255, 255, 0.10);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --divider: rgba(255, 255, 255, 0.07);
+      --text-main: #F5F5F7;
+      --text-secondary: #D1D1D6;
+      --text-muted: #98989D;
+      --accent: #0A84FF;
+      --accent-hover: #3399FF;
+      --accent-soft: rgba(10, 132, 255, 0.18);
+      --accent-border: rgba(10, 132, 255, 0.55);
+      --success: #30D158;
+      --success-soft: rgba(48, 209, 88, 0.16);
+      --warn: #FF9F0A;
+      --warn-soft: rgba(255, 159, 10, 0.16);
+      --danger: #FF453A;
+      --danger-soft: rgba(255, 69, 58, 0.16);
+      --toggle-off: #48484A;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.18);
+      --shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.45);
+      --thumb-stage: #222225;
+    }
   }
 
   * {
@@ -33,442 +80,742 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background:
-      radial-gradient(circle at 12% 16%, rgba(168, 85, 247, 0.22), transparent 44%),
-      radial-gradient(circle at 88% 82%, rgba(244, 114, 182, 0.18), transparent 46%),
-      linear-gradient(155deg, #120E21 0%, #1B1333 55%, #160F29 100%);
-    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "SF Pro Rounded", sans-serif;
+    background: var(--bg-window);
     color: var(--text-main);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
   }
 
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+
+  /* Layout Shell */
   .app-shell {
-    display: grid;
-    grid-template-columns: 204px 1fr;
-    height: 100vh;
+    display: flex;
+    width: 100%;
+    height: 100%;
   }
 
-  /* Sidebar */
+  /* Native macOS Sidebar */
   .sidebar {
-    padding: 44px 14px 18px;
-    background: rgba(17, 12, 32, 0.68);
-    border-right: 1px solid var(--border-soft);
+    width: 204px;
+    flex-shrink: 0;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border);
+    padding: 42px 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 2px;
     -webkit-app-region: drag;
   }
 
   .brand {
-    padding: 4px 10px 16px;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 9px;
+    padding: 4px 8px 14px;
+    margin-bottom: 4px;
   }
 
   .brand-orb {
-    width: 34px;
-    height: 34px;
-    border-radius: 12px;
-    background: linear-gradient(135deg, #A855F7, #EC4899, #FBBF24);
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 17px;
-    box-shadow: 0 6px 18px rgba(236, 72, 153, 0.36);
+    font-size: 16px;
+    flex-shrink: 0;
+    box-shadow: var(--shadow-card);
   }
 
   .brand-title {
-    font-size: 15px;
+    font-size: 13.5px;
     font-weight: 700;
-    letter-spacing: 0.3px;
+    letter-spacing: -0.01em;
+    color: var(--text-main);
   }
 
   .brand-sub {
     font-size: 11px;
     color: var(--text-muted);
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 132px;
   }
 
   .nav-btn {
-    -webkit-app-region: no-drag;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--text-muted);
-    padding: 10px 12px;
-    border-radius: 12px;
-    font-size: 13px;
-    font-weight: 600;
-    text-align: left;
-    cursor: pointer;
+    width: 100%;
     display: flex;
     align-items: center;
     gap: 9px;
-    transition: all 0.18s ease;
+    padding: 7px 10px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-main);
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+
+  .nav-btn svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+    transition: color 0.12s ease;
   }
 
   .nav-btn:hover {
-    background: rgba(196, 181, 253, 0.10);
-    color: var(--text-main);
+    background: var(--bg-surface-hover);
   }
 
   .nav-btn.active {
-    background: linear-gradient(135deg, rgba(139, 92, 246, 0.34), rgba(244, 114, 182, 0.24));
-    border-color: rgba(233, 213, 255, 0.30);
+    background: var(--accent);
     color: #FFFFFF;
-    box-shadow: 0 4px 14px rgba(139, 92, 246, 0.22);
+    font-weight: 600;
+  }
+
+  .nav-btn.active svg {
+    color: #FFFFFF;
   }
 
   .sidebar-bottom {
     margin-top: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--divider);
+    -webkit-app-region: no-drag;
   }
 
   .sidebar-footer {
-    padding: 10px;
-    border-radius: 12px;
-    background: rgba(41, 30, 72, 0.45);
-    border: 1px solid var(--border-soft);
-    font-size: 11px;
-    color: var(--text-muted);
-    line-height: 1.5;
+    padding: 4px 8px;
   }
 
   .status-line {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
+    font-size: 11.5px;
     font-weight: 600;
     color: var(--text-main);
-    margin-bottom: 3px;
   }
 
   .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #F59E0B;
-    box-shadow: 0 0 8px rgba(245, 158, 11, 0.7);
-  }
-  .dot.online {
-    background: var(--mint);
-    box-shadow: 0 0 8px rgba(52, 211, 153, 0.75);
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--text-muted);
+    flex-shrink: 0;
   }
 
-  /* Main Content */
+  .dot.online {
+    background: #34C759;
+  }
+
+  #daemon-meta {
+    margin-top: 3px;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    line-height: 1.35;
+    padding-left: 14px;
+  }
+
+  /* Main Scroll Content */
   .main {
-    padding: 36px 26px 24px;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
     overflow-y: auto;
+    padding: 36px 26px 32px;
+    background: var(--bg-window);
+  }
+
+  .main::-webkit-scrollbar {
+    width: 8px;
+  }
+  .main::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
   }
 
   .section {
     display: none;
+    max-width: 720px;
+    margin: 0 auto;
   }
+
   .section.active {
     display: block;
   }
 
+  .sec-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
   .sec-title {
-    font-size: 20px;
+    margin: 0;
+    font-size: 18px;
     font-weight: 700;
-    margin: 0 0 4px;
-    background: linear-gradient(90deg, #FAF5FF, #FBCFE8, #FDE68A);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
+    letter-spacing: -0.02em;
+    color: var(--text-main);
   }
 
   .sec-desc {
-    font-size: 12.5px;
+    margin: 3px 0 0;
+    font-size: 12px;
     color: var(--text-muted);
-    margin: 0 0 18px;
   }
 
-  /* Glass Panels */
+  .sec-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  /* Group Heading & Inset Native Panel */
+  .group-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 18px 0 7px;
+    padding: 0 2px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+
+  .group-heading:first-of-type {
+    margin-top: 0;
+  }
+
   .panel {
-    background: var(--bg-panel);
-    border: 1px solid var(--border-soft);
-    border-radius: 16px;
-    padding: 16px 18px;
-    margin-bottom: 14px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .panel-flush {
+    padding: 0 14px;
   }
 
   .panel-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 12px;
+    gap: 10px;
+    margin-bottom: 10px;
   }
 
   .panel-label {
-    font-size: 14px;
+    font-size: 12.5px;
     font-weight: 600;
+    color: var(--text-main);
   }
 
   .value-pill {
-    padding: 3px 10px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 700;
-    background: rgba(167, 139, 250, 0.22);
-    border: 1px solid rgba(233, 213, 255, 0.30);
-    color: var(--gold);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    padding: 2px 8px;
+    border-radius: 6px;
+    font-variant-numeric: tabular-nums;
   }
 
-  /* Range Sliders */
+  /* Inset Form Rows */
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 11px 0;
+    border-top: 1px solid var(--divider);
+  }
+
+  .switch-row:first-child,
+  .panel-head + .switch-row,
+  .panel-label + .switch-row {
+    border-top: none;
+  }
+
+  .panel-flush > .switch-row:first-child {
+    border-top: none;
+  }
+
+  .sw-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-main);
+  }
+
+  .sw-sub {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    margin-top: 2px;
+    line-height: 1.4;
+  }
+
+  /* Native Toggle Switch */
+  .toggle {
+    position: relative;
+    display: inline-block;
+    width: 38px;
+    height: 22px;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+
+  .toggle input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+
+  .toggle-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: var(--toggle-off);
+    transition: background-color 0.16s ease;
+  }
+
+  .toggle-track::after {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 2px;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: #FFFFFF;
+    box-shadow: var(--shadow-thumb);
+    transition: transform 0.16s ease;
+  }
+
+  .toggle input:checked + .toggle-track {
+    background: var(--accent);
+  }
+
+  .toggle input:checked + .toggle-track::after {
+    transform: translateX(16px);
+  }
+
+  /* Native Inputs & Selects */
+  input[type="text"],
+  input[type="number"],
+  select,
+  textarea {
+    font-family: inherit;
+    font-size: 12.5px;
+    color: var(--text-main);
+    background: var(--bg-input);
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    padding: 5px 9px;
+    outline: none;
+    user-select: text;
+    -webkit-user-select: text;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+
+  input[type="text"]:focus,
+  input[type="number"]:focus,
+  select:focus,
+  textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+
+  .select-input {
+    min-width: 170px;
+    max-width: 240px;
+  }
+
+  /* Native Sliders */
   input[type="range"] {
     -webkit-appearance: none;
+    appearance: none;
     width: 100%;
-    height: 7px;
+    height: 4px;
     border-radius: 999px;
-    background: linear-gradient(90deg, rgba(139, 92, 246, 0.45), rgba(244, 114, 182, 0.55));
+    background: var(--bg-pill);
     outline: none;
-    margin: 8px 0 12px;
+    margin: 6px 0;
   }
 
   input[type="range"]::-webkit-slider-thumb {
     -webkit-appearance: none;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: linear-gradient(135deg, #FFFFFF, #FBCFE8);
-    border: 2px solid #A855F7;
-    box-shadow: 0 2px 10px rgba(244, 114, 182, 0.55);
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: #FFFFFF;
+    border: 1px solid rgba(0, 0, 0, 0.18);
+    box-shadow: var(--shadow-thumb);
     cursor: pointer;
-    transition: transform 0.14s ease;
   }
 
-  input[type="range"]::-webkit-slider-thumb:hover {
-    transform: scale(1.12);
+  /* Buttons */
+  .primary-btn,
+  .secondary-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 5.5px 12px;
+    border-radius: 7px;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
   }
 
+  .primary-btn {
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: #FFFFFF;
+  }
+
+  .primary-btn:hover {
+    background: var(--accent-hover);
+  }
+
+  .primary-btn:disabled,
+  .secondary-btn:disabled {
+    opacity: 0.48;
+    cursor: default;
+  }
+
+  .secondary-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-main);
+  }
+
+  .secondary-btn:hover {
+    background: var(--bg-surface-hover);
+  }
+
+  .secondary-btn.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* Preset & Capsule Segmented Controls */
   .preset-row {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 8px;
   }
 
   .preset-btn {
-    border: 1px solid var(--border-soft);
-    background: var(--bg-card);
-    color: var(--text-main);
-    padding: 9px 10px;
-    border-radius: 12px;
-    font-size: 12.5px;
-    font-weight: 600;
+    padding: 5px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
     cursor: pointer;
-    transition: all 0.16s ease;
+    transition: all 0.12s ease;
   }
 
   .preset-btn:hover {
-    background: var(--bg-card-hover);
-    border-color: rgba(233, 213, 255, 0.42);
+    border-color: var(--border-strong);
+    color: var(--text-main);
   }
 
   .preset-btn.active {
-    background: linear-gradient(135deg, rgba(139, 92, 246, 0.52), rgba(236, 72, 153, 0.44));
-    border-color: var(--border-active);
-    box-shadow: 0 4px 14px rgba(236, 72, 153, 0.28);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
   }
 
-  .tip-box {
+  .capsule-group {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--text-muted);
-    padding: 10px 12px;
-    border-radius: 12px;
-    background: rgba(139, 92, 246, 0.12);
-    border: 1px dashed rgba(216, 180, 254, 0.28);
+    gap: 6px;
+    margin-top: 8px;
   }
 
-  /* Persona & Voice Cards */
+  .capsule-btn {
+    padding: 4.5px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.12s ease;
+  }
+
+  .capsule-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--text-main);
+  }
+
+  .capsule-btn.active {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #FFFFFF;
+    font-weight: 600;
+  }
+
+  /* Choice Cards (Runtime Mode, Personas, Voices) */
   .card-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 11px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
 
   .choice-card {
-    position: relative;
-    padding: 13px 14px;
-    border-radius: 15px;
-    background: var(--bg-card);
-    border: 1px solid var(--border-soft);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 12px;
     cursor: pointer;
-    transition: all 0.18s ease;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
   }
 
   .choice-card:hover {
-    background: var(--bg-card-hover);
-    transform: translateY(-1px);
+    border-color: var(--border-strong);
+    background: var(--bg-surface-hover);
   }
 
   .choice-card.selected {
-    background: linear-gradient(145deg, rgba(124, 58, 237, 0.36), rgba(219, 39, 119, 0.24));
-    border-color: var(--border-active);
-    box-shadow: 0 8px 22px rgba(236, 72, 153, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.20);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
 
   .choice-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 6px;
+    gap: 8px;
   }
 
   .choice-name {
-    font-size: 14px;
-    font-weight: 700;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-main);
   }
-
-  .check-pill {
-    font-size: 11px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: linear-gradient(135deg, #EC4899, #8B5CF6);
-    color: #fff;
-    font-weight: 700;
-    opacity: 0;
-    transition: opacity 0.16s ease;
-  }
-
-  .choice-card.selected .check-pill { opacity: 1; }
 
   .choice-desc {
     font-size: 11.5px;
     color: var(--text-muted);
-    line-height: 1.48;
-    margin-bottom: 8px;
+    line-height: 1.42;
+  }
+
+  .check-pill {
+    display: none;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--bg-surface);
+    border: 1px solid var(--accent-border);
+    padding: 1px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .choice-card.selected .check-pill {
+    display: inline-flex;
   }
 
   .tag-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
-    margin-bottom: 8px;
+    gap: 4px;
+    margin-top: 2px;
   }
 
-  .tag {
+  .tag,
+  .badge-3d-vrm {
     font-size: 10.5px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: rgba(233, 213, 255, 0.12);
-    color: #EDE9FE;
+    font-weight: 500;
+    padding: 1.5px 6px;
+    border-radius: 5px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+
+  .badge-3d-vrm {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
   }
 
   .quote {
-    font-size: 11.5px;
+    margin-top: 3px;
+    font-size: 11px;
+    color: var(--text-muted);
     font-style: italic;
-    color: #FBCFE8;
-    padding: 6px 8px;
-    border-radius: 9px;
-    background: rgba(15, 10, 30, 0.42);
-    line-height: 1.45;
+    line-height: 1.38;
   }
 
-  /* Audition Bar */
-  .audition-bar {
-    margin-top: 14px;
-    padding: 14px 16px;
-    border-radius: 15px;
-    background: linear-gradient(135deg, rgba(46, 26, 78, 0.85), rgba(68, 28, 76, 0.72));
-    border: 1px solid rgba(244, 114, 182, 0.36);
-  }
-
-  .audition-controls {
-    display: grid;
-    grid-template-columns: 124px 1fr auto;
-    gap: 8px;
-    margin-top: 9px;
-  }
-
-  select, input[type="text"] {
-    background: rgba(15, 10, 30, 0.68);
-    border: 1px solid rgba(216, 180, 254, 0.28);
-    border-radius: 10px;
-    padding: 8px 10px;
-    color: #FAF5FF;
-    font-size: 12.5px;
-    outline: none;
-    user-select: text;
-    -webkit-user-select: text;
-  }
-
-  select:focus, input[type="text"]:focus {
-    border-color: var(--pink);
-  }
-
-  .primary-btn {
-    border: none;
-    outline: none;
+  .custom-del-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--danger);
+    font-size: 10.5px;
+    padding: 1.5px 7px;
+    border-radius: 5px;
     cursor: pointer;
-    padding: 8px 16px;
-    border-radius: 10px;
-    font-size: 12.5px;
-    font-weight: 700;
-    color: #FFFFFF;
-    background: linear-gradient(135deg, #EC4899, #8B5CF6);
-    box-shadow: 0 4px 14px rgba(236, 72, 153, 0.36);
-    transition: transform 0.14s ease, filter 0.16s ease;
   }
 
-  .primary-btn:hover { filter: brightness(1.1); transform: translateY(-1px); }
-  .primary-btn:active { transform: scale(0.96); }
-  .primary-btn:disabled { opacity: 0.55; cursor: default; }
-
-  .secondary-btn {
-    border: 1px solid rgba(233, 213, 255, 0.28);
-    background: rgba(233, 213, 255, 0.12);
-    color: #FAF5FF;
-    padding: 8px 13px;
-    border-radius: 10px;
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: all 0.16s ease;
-  }
-  .secondary-btn:hover {
-    background: rgba(233, 213, 255, 0.22);
+  .custom-del-btn:hover {
+    background: var(--danger-soft);
+    border-color: var(--danger);
   }
 
-  .audition-msg {
-    margin-top: 8px;
+  /* Persona Preferences inside panel */
+  .persona-pref-row {
+    padding: 10px 0;
+    border-top: 1px solid var(--divider);
+  }
+
+  .persona-pref-row:first-child {
+    border-top: none;
+    padding-top: 2px;
+  }
+
+  .persona-pref-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .nick-custom-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 2px;
+  }
+
+  .nick-custom-wrap input {
+    width: 148px;
+    padding: 4px 8px;
     font-size: 11.5px;
-    color: var(--gold);
-    min-height: 16px;
   }
 
-  /* Packs Gallery */
+  /* Packs Gallery & Motion Drawer (Plan 1 Inline Speed Stepper) */
   .pack-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 12px;
-    align-items: stretch;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 
   .pack-card {
-    padding: 13px 14px 11px;
-    border-radius: 16px;
-    background: var(--bg-card);
-    border: 1px solid var(--border-soft);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    justify-content: space-between;
-    gap: 10px;
-    cursor: pointer;
-    transition: all 0.18s ease;
+    box-shadow: var(--shadow-card);
+    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  .pack-card:hover {
+    border-color: var(--border-strong);
+  }
+
+  .pack-card.selected {
+    border-color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .pack-card.drawer-open {
+    border-color: var(--accent);
   }
 
   .pack-card-main {
     display: flex;
+    gap: 11px;
+    padding: 11px;
+    cursor: pointer;
+    flex: 1;
+  }
+
+  .pack-thumb {
+    position: relative;
+    width: 68px;
+    height: 78px;
+    border-radius: 8px;
+    background: var(--thumb-stage);
+    border: 1px solid var(--border);
+    display: flex;
     align-items: center;
-    gap: 12px;
-    min-width: 0;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .pack-preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+
+  .pack-thumb-badge {
+    position: absolute;
+    bottom: 3px;
+    right: 3px;
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
   }
 
   .pack-card-footer {
@@ -476,55 +823,50 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(216, 180, 254, 0.12);
+    padding: 7px 11px;
+    border-top: 1px solid var(--divider);
+    background: var(--bg-subtle);
   }
 
   .pack-mode-pill {
-    font-size: 10.5px;
-    font-weight: 600;
+    font-size: 11px;
     color: var(--text-muted);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    min-width: 0;
   }
 
-  .pack-mode-pill.is-pinned { color: #F9A8D4; }
-  .pack-mode-pill.is-carousel { color: #A7F3D0; }
-
   .pack-motion-btn {
-    border: 1px solid rgba(216, 180, 254, 0.26);
-    background: rgba(15, 10, 30, 0.45);
-    color: #EDE9FE;
-    padding: 3.5px 9px;
-    border-radius: 999px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-main);
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 500;
+    padding: 3px 9px;
+    border-radius: 6px;
     cursor: pointer;
     white-space: nowrap;
     flex-shrink: 0;
-    transition: all 0.15s ease;
   }
 
   .pack-motion-btn:hover {
-    background: rgba(139, 92, 246, 0.28);
-    border-color: rgba(233, 213, 255, 0.5);
+    background: var(--bg-surface-hover);
   }
 
   .pack-motion-btn.active {
-    background: linear-gradient(135deg, rgba(139, 92, 246, 0.62), rgba(236, 72, 153, 0.5));
-    border-color: var(--border-active);
-    color: #FFFFFF;
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
   }
 
   .pack-motion-drawer {
     grid-column: 1 / -1;
-    padding: 14px 16px;
-    border-radius: 16px;
-    background: linear-gradient(155deg, rgba(36, 23, 68, 0.82), rgba(21, 15, 42, 0.88));
-    border: 1px solid rgba(196, 181, 253, 0.36);
-    box-shadow: 0 10px 26px rgba(10, 6, 24, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    background: var(--bg-surface);
+    border: 1px solid var(--accent-border);
+    border-radius: 10px;
+    padding: 13px 14px;
+    box-shadow: var(--shadow-card);
   }
 
   .pack-drawer-head {
@@ -532,35 +874,27 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 10px;
-    flex-wrap: wrap;
   }
 
   .pack-drawer-badges {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex-wrap: wrap;
   }
 
   .pack-live-tag {
     font-size: 10.5px;
-    font-weight: 700;
-    padding: 2px 8px;
+    font-weight: 600;
+    padding: 1.5px 7px;
     border-radius: 999px;
-    background: rgba(16, 185, 129, 0.18);
-    border: 1px solid rgba(52, 211, 153, 0.42);
-    color: #A7F3D0;
+    background: var(--success-soft);
+    color: var(--success);
   }
 
   .pack-live-tag.preset {
-    background: rgba(196, 181, 253, 0.14);
-    border-color: rgba(216, 180, 254, 0.3);
-    color: #DDD6FE;
-  }
-
-  .pack-card.drawer-open {
-    border-color: rgba(196, 181, 253, 0.65);
-    box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.32);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
   }
 
   .motion-thumb-grid {
@@ -577,43 +911,37 @@
     align-items: stretch;
     gap: 5px;
     padding: 6px;
-    border-radius: 12px;
-    border: 1px solid rgba(216, 180, 254, 0.22);
-    background: rgba(18, 12, 36, 0.56);
-    color: #FAF5FF;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text-main);
     text-align: center;
     cursor: pointer;
-    transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+    transition: border-color 0.12s ease, background-color 0.12s ease;
   }
 
   .motion-thumb-card:hover {
-    border-color: rgba(233, 213, 255, 0.52);
-    background: rgba(56, 40, 96, 0.62);
-    transform: translateY(-1px);
-  }
-
-  .motion-thumb-card.is-sig {
-    border-color: rgba(244, 114, 182, 0.42);
-    background: rgba(68, 22, 62, 0.36);
+    border-color: var(--border-strong);
+    background: var(--bg-surface-hover);
   }
 
   .motion-thumb-card.is-checked,
   .motion-thumb-card.is-pinned {
-    border-color: rgba(196, 181, 253, 0.95);
-    background: linear-gradient(155deg, rgba(124, 58, 237, 0.44), rgba(219, 39, 119, 0.28));
-    box-shadow: 0 4px 14px rgba(139, 92, 246, 0.28);
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
 
   .motion-thumb-card.is-readonly {
-    opacity: 0.84;
+    opacity: 0.85;
   }
 
   .motion-thumb-media {
     position: relative;
     width: 100%;
-    height: 78px;
-    border-radius: 9px;
-    background: radial-gradient(circle at 50% 60%, rgba(196, 181, 253, 0.22), rgba(14, 9, 28, 0.72));
+    height: 74px;
+    border-radius: 7px;
+    background: var(--bg-surface);
+    border: 1px solid var(--divider);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -628,7 +956,7 @@
   }
 
   .motion-thumb-fallback {
-    font-size: 28px;
+    font-size: 26px;
     line-height: 1;
   }
 
@@ -636,18 +964,18 @@
     position: absolute;
     top: 4px;
     left: 4px;
-    min-width: 19px;
-    height: 19px;
+    min-width: 18px;
+    height: 18px;
     padding: 0 5px;
     border-radius: 999px;
     font-size: 10px;
-    font-weight: 800;
+    font-weight: 700;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: rgba(15, 10, 30, 0.74);
-    border: 1px solid rgba(216, 180, 254, 0.36);
-    color: rgba(233, 213, 255, 0.88);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    color: var(--text-secondary);
     pointer-events: none;
   }
 
@@ -657,22 +985,16 @@
 
   .motion-thumb-card.is-checked .motion-thumb-badge,
   .motion-thumb-card.is-pinned .motion-thumb-badge {
-    background: linear-gradient(135deg, #8B5CF6, #EC4899);
-    border-color: rgba(255, 255, 255, 0.52);
+    background: var(--accent);
+    border-color: transparent;
     color: #FFFFFF;
-  }
-
-  .motion-thumb-card.is-sig:not(.is-checked):not(.is-pinned) .motion-thumb-badge {
-    background: rgba(236, 72, 153, 0.34);
-    border-color: rgba(244, 114, 182, 0.56);
-    color: #FBCFE8;
   }
 
   .motion-thumb-label {
     font-size: 11px;
-    font-weight: 600;
+    font-weight: 500;
     line-height: 1.3;
-    color: #F5F3FF;
+    color: var(--text-main);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -680,6 +1002,7 @@
     min-height: 28px;
   }
 
+  /* Plan 1: Inline Speed Stepper Bar */
   .motion-speed-bar {
     display: flex;
     align-items: center;
@@ -687,34 +1010,30 @@
     gap: 3px;
     padding-top: 5px;
     margin-top: auto;
-    border-top: 1px solid rgba(216, 180, 254, 0.16);
+    border-top: 1px solid var(--divider);
   }
 
   .motion-speed-btn {
     width: 21px;
     height: 21px;
     padding: 0;
-    border-radius: 6px;
-    border: 1px solid rgba(216, 180, 254, 0.28);
-    background: rgba(24, 16, 48, 0.78);
-    color: #F5F3FF;
+    border-radius: 5px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-main);
     font-size: 12px;
-    font-weight: 800;
+    font-weight: 700;
     line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: border-color 0.12s ease, background 0.12s ease, transform 0.1s ease;
+    transition: border-color 0.1s ease, background-color 0.1s ease;
   }
 
   .motion-speed-btn:hover {
-    border-color: rgba(196, 181, 253, 0.85);
-    background: rgba(124, 58, 237, 0.45);
-  }
-
-  .motion-speed-btn:active {
-    transform: scale(0.92);
+    border-color: var(--accent);
+    color: var(--accent);
   }
 
   .motion-speed-val {
@@ -723,37 +1042,35 @@
     height: 21px;
     padding: 0 2px;
     border: none;
-    border-radius: 6px;
+    border-radius: 5px;
     background: transparent;
-    color: rgba(233, 213, 255, 0.86);
+    color: var(--text-secondary);
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 10.5px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     text-align: center;
     cursor: pointer;
-    transition: color 0.12s ease, background 0.12s ease;
   }
 
   .motion-speed-val:hover {
-    background: rgba(196, 181, 253, 0.14);
-    color: #FFFFFF;
+    background: var(--bg-surface);
+    color: var(--text-main);
   }
 
   .motion-speed-val.is-custom {
-    color: #F9A8D4;
-    font-weight: 800;
+    color: var(--accent);
+    font-weight: 700;
   }
 
   .motion-speed-dot {
     position: absolute;
     top: 5px;
     right: 5px;
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 999px;
-    background: #F472B6;
-    box-shadow: 0 0 6px rgba(244, 114, 182, 0.8);
+    background: var(--accent);
     display: none;
     pointer-events: none;
   }
@@ -762,110 +1079,40 @@
     display: block;
   }
 
-  .pack-card:hover { background: var(--bg-card-hover); }
-  .pack-card.selected {
-    border-color: var(--border-active);
-    background: linear-gradient(145deg, rgba(124, 58, 237, 0.35), rgba(219, 39, 119, 0.22));
+  /* Collapsible Import / Disclosure Panels */
+  .collapsible-panel {
+    display: none;
+    margin-bottom: 12px;
   }
 
-  .pack-thumb {
-    width: 64px;
-    height: 64px;
-    border-radius: 14px;
-    background: radial-gradient(circle, rgba(196, 181, 253, 0.28), rgba(20, 14, 38, 0.65));
-    border: 1px solid rgba(233, 213, 255, 0.24);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    flex-shrink: 0;
-    font-size: 26px;
+  .collapsible-panel.open {
+    display: block;
   }
 
-  .pack-thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-  }
-
-  .pack-thumb {
-    position: relative;
-  }
-
-  .badge-3d-vrm {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 10.5px;
-    font-weight: 800;
-    letter-spacing: 0.35px;
-    color: #FFFFFF;
-    background: linear-gradient(135deg, #8B5CF6 0%, #EC4899 55%, #F59E0B 100%);
-    border: 1px solid rgba(254, 240, 138, 0.55);
-    box-shadow: 0 2px 10px rgba(236, 72, 153, 0.36);
-  }
-
-  .pack-thumb-badge {
-    position: absolute;
-    bottom: 3px;
-    right: 3px;
-    padding: 1.5px 5.5px;
-    border-radius: 6px;
-    font-size: 9px;
-    font-weight: 800;
-    letter-spacing: 0.3px;
-    color: #FFFFFF;
-    background: linear-gradient(135deg, rgba(124, 58, 237, 0.92), rgba(236, 72, 153, 0.92));
-    border: 1px solid rgba(255, 255, 255, 0.35);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
-    pointer-events: none;
-  }
-
-  /* 3D VRM / GLB One-Click Glass Importer Card */
   .import-3d-card {
-    position: relative;
-    margin-bottom: 16px;
-    padding: 16px 18px;
-    border-radius: 18px;
-    background: linear-gradient(145deg, rgba(44, 28, 84, 0.68), rgba(28, 19, 56, 0.76));
-    border: 1.5px dashed rgba(216, 180, 254, 0.38);
-    box-shadow:
-      0 10px 28px rgba(12, 8, 28, 0.36),
-      inset 0 1px 0 rgba(255, 255, 255, 0.14);
-    backdrop-filter: blur(20px) saturate(170%);
-    -webkit-backdrop-filter: blur(20px) saturate(170%);
-    transition: border-color 0.18s ease, background 0.18s ease, transform 0.16s ease, box-shadow 0.18s ease;
-  }
-
-  .import-3d-card.drag-over {
-    border-style: solid;
-    border-color: #F472B6;
-    background: linear-gradient(145deg, rgba(91, 33, 182, 0.46), rgba(190, 24, 93, 0.34));
-    box-shadow:
-      0 12px 32px rgba(236, 72, 153, 0.32),
-      0 0 0 3px rgba(244, 114, 182, 0.18),
-      inset 0 1px 0 rgba(255, 255, 255, 0.28);
-    transform: translateY(-1px);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 14px;
+    box-shadow: var(--shadow-card);
   }
 
   .import-3d-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 11px;
+    gap: 10px;
     flex-wrap: wrap;
+    margin-bottom: 10px;
   }
 
   .import-3d-title {
-    font-size: 14.5px;
-    font-weight: 700;
     display: flex;
     align-items: center;
-    gap: 8px;
-    color: #FAF5FF;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-main);
   }
 
   .import-3d-sub {
@@ -878,13 +1125,17 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 11px 14px;
-    border-radius: 13px;
-    background: rgba(15, 10, 30, 0.46);
-    border: 1px solid rgba(216, 180, 254, 0.20);
-    margin-bottom: 12px;
-    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1.5px dashed var(--border-strong);
+    background: var(--bg-subtle);
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+  }
+
+  .import-3d-dropzone.drag-over {
+    border-color: var(--accent);
+    background: var(--accent-soft);
   }
 
   .import-3d-drop-hint {
@@ -892,196 +1143,253 @@
     align-items: center;
     gap: 10px;
     font-size: 12px;
-    color: #EDE9FE;
   }
 
   .import-3d-orb {
-    width: 34px;
-    height: 34px;
-    border-radius: 11px;
-    background: linear-gradient(135deg, rgba(168, 85, 247, 0.36), rgba(236, 72, 153, 0.36));
-    border: 1px solid rgba(244, 114, 182, 0.42);
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 17px;
+    font-size: 15px;
     flex-shrink: 0;
   }
 
   .import-3d-form {
-    display: grid;
-    grid-template-columns: 180px 1fr;
-    gap: 10px;
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    margin-bottom: 9px;
+    gap: 8px;
+    margin-top: 10px;
   }
 
   .import-3d-row {
     display: flex;
-    align-items: center;
-    gap: 7px;
     flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
   }
 
   .import-3d-label {
     font-size: 11.5px;
-    font-weight: 600;
     color: var(--text-muted);
-    margin-right: 2px;
   }
 
   .acc-chip {
-    border: 1px solid rgba(216, 180, 254, 0.24);
-    background: rgba(15, 10, 30, 0.48);
-    color: var(--text-muted);
-    padding: 4.5px 10px;
-    border-radius: 999px;
+    padding: 3.5px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text-secondary);
     font-size: 11.5px;
-    font-weight: 600;
     cursor: pointer;
-    transition: all 0.15s ease;
-  }
-
-  .acc-chip:hover {
-    background: rgba(139, 92, 246, 0.22);
-    color: #FAF5FF;
-    border-color: rgba(233, 213, 255, 0.42);
   }
 
   .acc-chip.active {
-    background: linear-gradient(135deg, rgba(168, 85, 247, 0.52), rgba(236, 72, 153, 0.46));
-    border-color: rgba(249, 168, 212, 0.72);
-    color: #FFFFFF;
-    box-shadow: 0 3px 10px rgba(236, 72, 153, 0.24);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .custom-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .custom-form-grid .full-span {
+    grid-column: 1 / -1;
+  }
+
+  .custom-form-grid textarea {
+    min-height: 68px;
+    resize: vertical;
   }
 
   .import-3d-status {
     margin-top: 8px;
     font-size: 11.5px;
-    font-weight: 600;
-    color: var(--gold);
-    min-height: 16px;
+    color: var(--text-muted);
   }
-  .import-3d-status.err {
-    color: #FDA4AF;
+
+  .import-3d-status:empty {
+    display: none;
   }
+
   .import-3d-status.ok {
-    color: #6EE7B7;
+    color: var(--success);
   }
-  .custom-del-btn {
-    border: 1px solid rgba(251, 113, 133, 0.35);
-    background: rgba(244, 63, 94, 0.14);
-    color: #FDA4AF;
-    border-radius: 999px;
-    padding: 2px 8px;
-    font-size: 10.5px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background 0.15s ease;
+
+  .import-3d-status.err {
+    color: var(--danger);
   }
-  .custom-del-btn:hover {
-    background: rgba(244, 63, 94, 0.30);
-    color: #FFF1F2;
+
+  /* Audition Compact Bar */
+  .audition-bar {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 14px;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow-card);
   }
-  .custom-form-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+  .audition-controls {
+    display: flex;
+    align-items: center;
     gap: 8px;
     margin-top: 8px;
   }
-  .custom-form-grid .full-span {
-    grid-column: 1 / -1;
+
+  .audition-controls input[type="text"] {
+    flex: 1;
+    min-width: 0;
   }
-  .custom-form-grid input,
-  .custom-form-grid select,
-  .custom-form-grid textarea {
-    width: 100%;
-    box-sizing: border-box;
+
+  .audition-msg {
+    margin-top: 6px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .audition-msg:empty {
+    display: none;
+  }
+
+  /* Agent Integration Cards */
+  .agent-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .agent-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
     border-radius: 10px;
-    border: 1px solid rgba(233, 213, 255, 0.22);
-    background: rgba(15, 10, 32, 0.65);
-    color: #FAF5FF;
-    padding: 7px 10px;
-    font-size: 12px;
-    font-family: inherit;
-    outline: none;
-  }
-  .custom-form-grid textarea {
-    resize: vertical;
-    min-height: 62px;
-  }
-
-  /* Switch Rows */
-  .switch-row {
+    padding: 12px 13px;
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    gap: 6px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .agent-card.is-connected {
+    border-color: var(--accent-border);
+  }
+
+  .agent-head {
+    display: flex;
+    align-items: flex-start;
     justify-content: space-between;
-    padding: 12px 0;
-    border-bottom: 1px solid rgba(216, 180, 254, 0.12);
-  }
-  .switch-row:last-child { border-bottom: none; padding-bottom: 2px; }
-  .switch-row:first-child { padding-top: 2px; }
-
-  .sw-title { font-size: 13.5px; font-weight: 600; margin-bottom: 2px; }
-  .sw-sub { font-size: 11.5px; color: var(--text-muted); }
-
-  .toggle {
-    position: relative;
-    width: 44px;
-    height: 24px;
-    flex-shrink: 0;
-  }
-  .toggle input { opacity: 0; width: 0; height: 0; }
-  .toggle-track {
-    position: absolute;
-    inset: 0;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.16);
-    cursor: pointer;
-    transition: background 0.2s ease;
-  }
-  .toggle-track::before {
-    content: "";
-    position: absolute;
-    width: 18px;
-    height: 18px;
-    left: 3px;
-    top: 3px;
-    border-radius: 50%;
-    background: #FFFFFF;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
-    transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
-  }
-  .toggle input:checked + .toggle-track {
-    background: linear-gradient(135deg, #EC4899, #8B5CF6);
-  }
-  .toggle input:checked + .toggle-track::before {
-    transform: translateX(20px);
+    gap: 8px;
   }
 
-  .test-btn-row {
+  .agent-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-main);
+  }
+
+  .agent-vendor {
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+
+  .agent-badges {
     display: flex;
     flex-wrap: wrap;
-    gap: 9px;
-    margin-top: 10px;
+    gap: 4px;
+    justify-content: flex-end;
   }
 
+  .agent-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+  }
+
+  .agent-pill.ok {
+    background: var(--success-soft);
+    color: var(--success);
+    border-color: transparent;
+  }
+
+  .agent-pill.warn {
+    background: var(--warn-soft);
+    color: var(--warn);
+    border-color: transparent;
+  }
+
+  .agent-desc {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    line-height: 1.4;
+  }
+
+  .agent-path {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10.5px;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+    border: 1px solid var(--divider);
+    border-radius: 6px;
+    padding: 4px 7px;
+    word-break: break-all;
+  }
+
+  .agent-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: auto;
+    padding-top: 6px;
+  }
+
+  .agent-snippet {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    user-select: text;
+    -webkit-user-select: text;
+    margin-top: 8px;
+  }
+
+  /* Shortcuts & Metrics Compact Grid */
   .shortcut-list {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
-    margin-top: 10px;
   }
 
   .kbd-item {
+    background: var(--bg-subtle);
+    border: 1px solid var(--divider);
+    border-radius: 8px;
+    padding: 7px 10px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 9px 11px;
-    border-radius: 10px;
-    background: rgba(15, 10, 30, 0.48);
-    border: 1px solid rgba(216, 180, 254, 0.14);
+    gap: 3px;
     font-size: 12px;
+    color: var(--text-main);
   }
 
   .kbd-row {
@@ -1091,230 +1399,135 @@
     gap: 8px;
   }
 
+  .kbd-item kbd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 5px;
+    padding: 1.5px 6px;
+    white-space: nowrap;
+  }
+
   .kbd-status {
     font-size: 10.5px;
-    font-weight: 600;
-    padding: 2px 7px;
-    border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    align-self: flex-start;
+    font-weight: 500;
   }
 
   .kbd-status.ok {
-    background: rgba(16, 185, 129, 0.18);
-    border: 1px solid rgba(52, 211, 153, 0.36);
-    color: #A7F3D0;
+    color: var(--success);
   }
 
   .kbd-status.err {
-    background: rgba(244, 63, 94, 0.22);
-    border: 1px solid rgba(251, 113, 133, 0.48);
-    color: #FECDD3;
+    color: var(--danger);
   }
 
-  /* Capsule Segmented Controls */
-  .capsule-group {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 7px;
+  /* Native Disclosure (<details>) for low-frequency advanced / test tools */
+  .native-disclosure {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    box-shadow: var(--shadow-card);
   }
 
-  .capsule-btn {
-    border: 1px solid rgba(216, 180, 254, 0.24);
-    background: rgba(15, 10, 30, 0.52);
-    color: var(--text-muted);
-    padding: 6px 13px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
+  .native-disclosure > summary {
     cursor: pointer;
-    transition: all 0.16s ease;
-  }
-
-  .capsule-btn:hover {
-    background: rgba(139, 92, 246, 0.22);
-    color: var(--text-main);
-    border-color: rgba(233, 213, 255, 0.42);
-  }
-
-  .capsule-btn.active {
-    background: linear-gradient(135deg, rgba(139, 92, 246, 0.58), rgba(236, 72, 153, 0.50));
-    border-color: var(--border-active);
-    color: #FFFFFF;
-    box-shadow: 0 4px 12px rgba(236, 72, 153, 0.26);
-  }
-
-  .nick-custom-wrap {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 1 1 160px;
-    min-width: 150px;
-  }
-
-  .nick-custom-wrap input[type="text"] {
-    flex: 1;
-    min-width: 0;
-    padding: 6px 11px;
-    border-radius: 999px;
-    font-size: 12px;
-  }
-
-  .persona-pref-row {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 11px 0;
-    border-bottom: 1px solid rgba(216, 180, 254, 0.12);
-  }
-
-  .persona-pref-row:first-child { padding-top: 2px; }
-  .persona-pref-row:last-child { border-bottom: none; padding-bottom: 2px; }
-
-  .persona-pref-head {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    list-style: none;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
   }
 
-  kbd {
-    padding: 2px 7px;
-    border-radius: 6px;
-    background: rgba(196, 181, 253, 0.18);
-    border: 1px solid rgba(233, 213, 255, 0.28);
-    font-family: ui-monospace, "SF Mono", monospace;
-    font-size: 11px;
-    color: var(--gold);
+  .native-disclosure > summary::-webkit-details-marker {
+    display: none;
   }
 
-  /* Multi-Agent Integration Cards */
-  .agent-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 11px;
-  }
-  .agent-card {
-    padding: 13px 14px;
-    border-radius: 15px;
-    background: var(--bg-card);
-    border: 1px solid var(--border-soft);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    transition: border-color 0.16s ease, background 0.16s ease;
-  }
-  .agent-card.is-connected {
-    border-color: rgba(52, 211, 153, 0.48);
-    background: linear-gradient(155deg, rgba(16, 185, 129, 0.12), rgba(41, 30, 72, 0.62));
-  }
-  .agent-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-  .agent-title {
-    font-size: 14px;
-    font-weight: 700;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .agent-vendor {
+  .native-disclosure > summary::after {
+    content: "展开";
     font-size: 11px;
-    color: var(--text-muted);
     font-weight: 500;
+    color: var(--text-muted);
   }
-  .agent-badges {
+
+  .native-disclosure[open] > summary::after {
+    content: "收起";
+  }
+
+  .native-disclosure[open] > summary {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--divider);
+    margin-bottom: 8px;
+  }
+
+  .test-btn-row {
     display: flex;
     flex-wrap: wrap;
-    gap: 5px;
+    gap: 7px;
+    margin-top: 6px;
   }
-  .agent-pill {
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 999px;
-    border: 1px solid rgba(216, 180, 254, 0.24);
-    background: rgba(15, 10, 30, 0.5);
-    color: var(--text-muted);
-  }
-  .agent-pill.ok {
-    background: rgba(16, 185, 129, 0.18);
-    border-color: rgba(52, 211, 153, 0.45);
-    color: #A7F3D0;
-  }
-  .agent-pill.warn {
-    background: rgba(245, 158, 11, 0.18);
-    border-color: rgba(251, 191, 36, 0.45);
-    color: #FDE68A;
-  }
-  .agent-pill.active {
-    background: rgba(236, 72, 153, 0.22);
-    border-color: rgba(244, 114, 182, 0.55);
-    color: #FBCFE8;
-  }
-  .agent-desc {
+
+  .tip-box {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--divider);
     font-size: 11.5px;
     color: var(--text-muted);
-    line-height: 1.45;
   }
-  .agent-path {
-    font-family: ui-monospace, "SF Mono", Consolas, monospace;
-    font-size: 10.5px;
-    color: rgba(196, 181, 253, 0.78);
-    background: rgba(12, 8, 26, 0.52);
-    padding: 4px 8px;
-    border-radius: 8px;
-    word-break: break-all;
-    user-select: text;
-    -webkit-user-select: text;
-  }
-  .agent-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: auto;
-    padding-top: 4px;
-  }
-  .agent-snippet {
-    font-family: ui-monospace, "SF Mono", Consolas, monospace;
-    font-size: 11px;
-    line-height: 1.5;
-    color: #E9D5FF;
-    background: rgba(12, 8, 26, 0.68);
-    border: 1px solid rgba(216, 180, 254, 0.22);
-    border-radius: 10px;
-    padding: 10px 12px;
-    white-space: pre-wrap;
-    word-break: break-all;
-    user-select: text;
-    -webkit-user-select: text;
+
+  @media (max-width: 720px) {
+    .sidebar { width: 176px; }
+    .card-grid, .pack-grid, .agent-grid, .shortcut-list { grid-template-columns: 1fr; }
+    .motion-thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 </style>
 </head>
 <body>
   <div class="app-shell">
+    <!-- Native macOS Sidebar (5 Consolidated Sections, Monochrome SF-Style SVG Icons) -->
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-orb" id="brand-orb">✦</div>
-        <div>
+        <div style="min-width:0;">
           <div class="brand-title">AGY-Pet</div>
-          <div class="brand-sub" id="brand-sub">桌面伴侣设置中心</div>
+          <div class="brand-sub" id="brand-sub">设置</div>
         </div>
       </div>
 
-      <button class="nav-btn active" data-tab="size">📐 外观与尺寸</button>
-      <button class="nav-btn" data-tab="persona">💖 性格脾气</button>
-      <button class="nav-btn" data-tab="voice">🎵 萌系声线</button>
-      <button class="nav-btn" data-tab="packs">🎨 素材画廊</button>
-      <button class="nav-btn" data-tab="agents">🤖 AI Agent 接入</button>
-      <button class="nav-btn" data-tab="sysmon">💻 电脑状态感知</button>
-      <button class="nav-btn" data-tab="privacy">🛡️ 隐私与互动</button>
+      <button class="nav-btn active" data-tab="general">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>通用与外观</span>
+      </button>
+
+      <button class="nav-btn" data-tab="packs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+        <span>角色与动作</span>
+      </button>
+
+      <button class="nav-btn" data-tab="voice">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+        <span>性格与语音</span>
+      </button>
+
+      <button class="nav-btn" data-tab="agents">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h.01M15 9h.01M9 15h6"/></svg>
+        <span>Agent 接入</span>
+      </button>
+
+      <button class="nav-btn" data-tab="security">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>感知与安全</span>
+      </button>
 
       <div class="sidebar-bottom">
         <div class="sidebar-footer">
@@ -1328,37 +1541,40 @@
     </aside>
 
     <main class="main">
-      <!-- 1. Sizing Tab -->
-      <section class="section active" id="tab-size">
-        <h1 class="sec-title">运行模式与外观缩放</h1>
-        <p class="sec-desc">按需切换「超级模式 / 极简模式」平衡功能与资源占用，并实时调节桌宠人物与气泡尺寸。</p>
-
-        <div class="panel">
-          <div class="panel-head">
-            <span class="panel-label">⚡ 服务运行模式</span>
-            <span class="value-pill" id="runtime-mode-pill">🚀 超级模式</span>
-          </div>
-          <div class="card-grid" id="runtime-mode-grid">
-            <div class="choice-card selected" data-runtime-mode="super">
-              <div class="choice-top">
-                <div class="choice-name">🚀 超级模式</div>
-                <span class="check-pill">当前使用</span>
-              </div>
-              <div class="choice-desc">启用全部功能：本地语音交流、连续聊天、语音识别、情感 TTS 播报与语音引擎服务。</div>
-            </div>
-            <div class="choice-card" data-runtime-mode="minimal">
-              <div class="choice-top">
-                <div class="choice-name">🪶 极简模式（省资源）</div>
-                <span class="check-pill">当前使用</span>
-              </div>
-              <div class="choice-desc">立即关闭语音交流与 voice-engine 服务释放内存；完整保留透明动画、动作轮播、摸头互动、多 Agent 联动、气泡、额度与电脑监控。</div>
-            </div>
+      <!-- 1. General & Appearance Tab -->
+      <section class="section active" id="tab-general">
+        <div class="sec-header">
+          <div>
+            <h1 class="sec-title">通用与外观</h1>
+            <p class="sec-desc">管理服务运行模式、桌宠缩放、气泡停靠位置与整体动作节奏，修改即时生效。</p>
           </div>
         </div>
 
+        <div class="group-heading">
+          <span>服务运行模式</span>
+          <span class="value-pill" id="runtime-mode-pill">超级模式</span>
+        </div>
+        <div class="card-grid" id="runtime-mode-grid" style="margin-bottom:14px;">
+          <div class="choice-card selected" data-runtime-mode="super">
+            <div class="choice-top">
+              <div class="choice-name">超级模式</div>
+              <span class="check-pill">使用中</span>
+            </div>
+            <div class="choice-desc">开启全部能力：本地语音交流、连续聊天、语音识别与情感 TTS 播报。</div>
+          </div>
+          <div class="choice-card" data-runtime-mode="minimal">
+            <div class="choice-top">
+              <div class="choice-name">极简模式（省资源）</div>
+              <span class="check-pill">使用中</span>
+            </div>
+            <div class="choice-desc">立即关闭语音引擎释放内存；保留动画、轮播、互动、多 Agent 联动、额度与监控。</div>
+          </div>
+        </div>
+
+        <div class="group-heading"><span>尺寸与缩放</span></div>
         <div class="panel">
-          <div class="panel-head">
-            <span class="panel-label">人物大小（60% – 200%）</span>
+          <div class="panel-head" style="margin-bottom:4px;">
+            <span class="sw-title">人物大小（60% – 200%）</span>
             <span class="value-pill" id="scale-pill">100% · 220×220 pt</span>
           </div>
           <input type="range" id="scale-slider" min="60" max="200" step="1" value="100" />
@@ -1368,25 +1584,25 @@
             <button class="preset-btn" data-scale="1.35">L · 135%</button>
             <button class="preset-btn" data-scale="1.7">XL · 170%</button>
           </div>
-        </div>
 
-        <div class="panel">
-          <div class="panel-head">
-            <span class="panel-label">气泡与审批卡缩放（70% – 160%）</span>
-            <span class="value-pill" id="bubble-scale-pill">100%</span>
+          <div class="switch-row" style="margin-top:12px; padding-bottom:2px; flex-direction:column; align-items:stretch; gap:4px;">
+            <div style="display:flex; align-items:center; justify-content:space-between;">
+              <span class="sw-title">气泡与审批卡缩放（70% – 160%）</span>
+              <span class="value-pill" id="bubble-scale-pill">100%</span>
+            </div>
+            <input type="range" id="bubble-scale-slider" min="70" max="160" step="1" value="100" />
           </div>
-          <input type="range" id="bubble-scale-slider" min="70" max="160" step="1" value="100" />
         </div>
 
-        <div class="panel">
-          <div class="panel-label">💬 气泡布局与身边特效</div>
+        <div class="group-heading"><span>显示与动效</span></div>
+        <div class="panel panel-flush">
           <div class="switch-row">
             <div>
               <div class="sw-title">说话气泡停靠位置</div>
-              <div class="sw-sub">默认按人物在屏幕 Y 轴的位置自动停靠正上方（下半屏）或正下方（上半屏），不压头不挡字</div>
+              <div class="sw-sub">按人物屏幕位置自动上下停靠；贴边挂起时自动静默不弹气泡</div>
             </div>
             <select id="sel-bubble-position" class="select-input">
-              <option value="smart_vertical">智能上下（默认，按 Y 轴正上/正下）</option>
+              <option value="smart_vertical">智能上下（默认）</option>
               <option value="top">固定人物正上方</option>
               <option value="bottom">固定人物正下方</option>
               <option value="smart_side">智能左右侧边</option>
@@ -1394,45 +1610,217 @@
           </div>
           <div class="switch-row">
             <div>
-              <div class="sw-title">身边特效质感等级</div>
-              <div class="sw-sub">已移除简笔画道具与花哨 Emoji 弹幕，默认仅在摸头/点击/语音时呈现克制柔光微粒</div>
+              <div class="sw-title">身边互动特效</div>
+              <div class="sw-sub">仅在摸头、点击或语音交互时呈现克制柔光粒子</div>
             </div>
             <select id="sel-fx-level" class="select-input">
-              <option value="minimal">✨ 精致互动（默认）</option>
-              <option value="ambient">🌌 精致互动 + 轻氛围微尘</option>
-              <option value="off">🚫 关闭全部特效</option>
+              <option value="minimal">克制互动（默认）</option>
+              <option value="ambient">互动 + 轻氛围微尘</option>
+              <option value="off">关闭全部特效</option>
             </select>
           </div>
           <div class="switch-row">
             <div>
-              <div class="sw-title">动作活力节奏</div>
-              <div class="sw-sub">已按各动作帧间运动量自动分档提速（待机/睡觉舒缓，蹦跳/转圈/跺脚利落），可一键微调整体快慢</div>
+              <div class="sw-title">整体动作节奏</div>
+              <div class="sw-sub">叠加在每个动作的独立倍速之上，可在「角色与动作」单独微调每条动作</div>
             </div>
             <select id="sel-motion-speed" class="select-input">
-              <option value="calm">🌿 舒缓柔和（0.85×）</option>
-              <option value="lively">✨ 灵动活力（默认，自动智能提速）</option>
-              <option value="fast">⚡ 元气快节奏（1.18× 叠加）</option>
+              <option value="calm">舒缓柔和（0.85×）</option>
+              <option value="lively">灵动活力（默认）</option>
+              <option value="fast">元气快节奏（1.18×）</option>
             </select>
           </div>
         </div>
 
         <div class="tip-box">
-          <span>✨</span>
-          <span>小技巧：鼠标悬停在桌宠身上按住 <strong>⌘ + 滚轮</strong> 可随时无级缩放；拖到屏幕左右边缘会自动贴边半隐藏，鼠标划过就会探头出来！</span>
+          <span>悬停宠物按 <strong>⌘ + 滚轮</strong> 可随时缩放；拖到屏幕左右边缘按住不放 <strong>2 秒</strong> 即可挂边，直接松手则完整靠边摆放。</span>
         </div>
       </section>
 
-      <!-- 2. Persona Tab -->
-      <section class="section" id="tab-persona">
-        <h1 class="sec-title">性格脾气与互动风格</h1>
-        <p class="sec-desc">四层动态人设（角色身份 × 性格内核 × 称呼与话痨度 × 实时上下文），告别千篇一律的 AI 腔。</p>
+      <!-- 2. Characters & Motions Tab -->
+      <section class="section" id="tab-packs">
+        <div class="sec-header">
+          <div>
+            <h1 class="sec-title">角色与动作</h1>
+            <p class="sec-desc">切换角色、配置常驻/自选轮播，并在动作卡片底部直接点 − / + 微调单动作倍速。</p>
+          </div>
+          <div class="sec-actions">
+            <button type="button" class="secondary-btn" id="btn-toggle-pack-import">+ 导入素材</button>
+            <button type="button" class="secondary-btn" id="packs-showcase-btn">演示全部</button>
+            <button type="button" class="secondary-btn" id="refresh-packs-btn">刷新</button>
+          </div>
+        </div>
 
+        <!-- Collapsible Asset & 3D Model Importer -->
+        <div class="collapsible-panel" id="pack-import-collapse">
+          <div class="import-3d-card" id="import-3d-card">
+            <div class="import-3d-head">
+              <div>
+                <div class="import-3d-title">
+                  <span>导入自定义角色素材</span>
+                  <span class="badge-3d-vrm">ZIP · MP4 · VRM · GLB · FBX</span>
+                </div>
+                <div class="import-3d-sub">拖放或选择完整素材包 <code>.zip</code>、本地文件夹、透明拼合 <code>.mp4</code> 或 3D 模型文件</div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="primary-btn" id="btn-pick-general-pack">导入素材包 / MP4</button>
+                <button type="button" class="secondary-btn" id="btn-pick-3d-model">导入 3D 模型…</button>
+              </div>
+            </div>
+
+            <div class="import-3d-dropzone" id="import-3d-dropzone">
+              <div class="import-3d-drop-hint">
+                <div class="import-3d-orb">+</div>
+                <div>
+                  <div style="font-weight:600; color:var(--text-main);">拖放 .zip / .mp4 或 .vrm / .glb / .fbx 文件到这里</div>
+                  <div style="font-size:11px; color:var(--text-muted);">自动校验结构并离线保存，导入后立即切换为当前桌宠</div>
+                </div>
+              </div>
+              <span class="tag">纯离线</span>
+            </div>
+
+            <div class="import-3d-form">
+              <input type="text" id="import-3d-name" maxlength="24" placeholder="角色昵称（可选）" style="width:170px;" />
+              <div class="import-3d-row" id="import-3d-archetypes" style="margin-top:0;">
+                <span class="import-3d-label">气质：</span>
+                <button type="button" class="capsule-btn" data-import-arch="ojou">御姐</button>
+                <button type="button" class="capsule-btn active" data-import-arch="moe">软萌</button>
+                <button type="button" class="capsule-btn" data-import-arch="genki">活力</button>
+              </div>
+            </div>
+
+            <div class="import-3d-row" id="import-3d-accessories">
+              <span class="import-3d-label">3D 配饰：</span>
+              <button type="button" class="acc-chip" data-import-acc="cat_ears">猫耳</button>
+              <button type="button" class="acc-chip" data-import-acc="dragon_wings">龙翼</button>
+              <button type="button" class="acc-chip" data-import-acc="red_scarf">红围巾</button>
+              <button type="button" class="acc-chip" data-import-acc="rice_cooker">电饭煲</button>
+              <button type="button" class="acc-chip" data-import-acc="sunflower_pin">向日葵发饰</button>
+            </div>
+
+            <div class="import-3d-status" id="import-3d-status"></div>
+          </div>
+        </div>
+
+        <div class="pack-grid" id="pack-grid"></div>
+      </section>
+
+      <!-- 3. Persona & Voice Tab (Unified from Persona + Voice + STT) -->
+      <section class="section" id="tab-voice">
+        <div class="sec-header">
+          <div>
+            <h1 class="sec-title">性格与语音</h1>
+            <p class="sec-desc">统一管理角色性格、称呼习惯、本地情感声线与离线语音识别。</p>
+          </div>
+          <div class="sec-actions">
+            <button type="button" class="secondary-btn" id="btn-toggle-persona-import">+ 导入性格</button>
+            <button type="button" class="secondary-btn" id="btn-toggle-voice-import">+ 导入音色</button>
+          </div>
+        </div>
+
+        <!-- Collapsible Persona Importer -->
+        <div class="collapsible-panel" id="persona-import-collapse">
+          <div class="import-3d-card" id="import-persona-card">
+            <div class="import-3d-head">
+              <div>
+                <div class="import-3d-title">
+                  <span>导入 / 新建自定义性格</span>
+                  <span class="badge-3d-vrm">JSON / 表单</span>
+                </div>
+                <div class="import-3d-sub">拖入 <code>.json</code> 或填写 Prompt 立即生效（离线存于 <code>~/.config/agy-pet/custom_personas/</code>）</div>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="secondary-btn" id="btn-dl-persona-tpl">下载模板</button>
+                <button type="button" class="secondary-btn" id="btn-toggle-persona-form">快速新建</button>
+                <button type="button" class="primary-btn" id="btn-pick-persona-file">导入 .json</button>
+              </div>
+            </div>
+
+            <div class="import-3d-dropzone" id="import-persona-dropzone">
+              <div class="import-3d-drop-hint">
+                <div class="import-3d-orb">+</div>
+                <div>
+                  <div style="font-weight:600; color:var(--text-main);">拖放性格 .json 文件到这里一键导入</div>
+                  <div style="font-size:11px; color:var(--text-muted);">必填 <code>name</code> 与 <code>systemPrompt</code>，支持 <code>{{user}}</code> 昵称占位符</div>
+                </div>
+              </div>
+            </div>
+
+            <div id="custom-persona-form" style="display:none; margin-top:10px; padding-top:10px; border-top:1px solid var(--divider);">
+              <div class="custom-form-grid">
+                <input type="text" id="cp-name" maxlength="32" placeholder="性格名称（必填）" />
+                <input type="text" id="cp-desc" maxlength="80" placeholder="一句话简介" />
+                <input type="text" id="cp-addr" maxlength="16" placeholder="默认称呼（如：主人 / 老板）" />
+                <select id="cp-jealousy">
+                  <option value="1">吃醋等级 1 · 佛系不吃醋</option>
+                  <option value="2">吃醋等级 2 · 偶尔调侃</option>
+                  <option value="3" selected>吃醋等级 3 · 适中黏人</option>
+                  <option value="4">吃醋等级 4 · 容易炸毛</option>
+                  <option value="5">吃醋等级 5 · 超高醋意</option>
+                </select>
+                <textarea id="cp-prompt" class="full-span" placeholder="核心性格设定 System Prompt（必填）"></textarea>
+                <input type="text" id="cp-sample" class="full-span" placeholder="示例台词（可选）" />
+              </div>
+              <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
+                <button type="button" class="secondary-btn" id="btn-cancel-persona-form">收起</button>
+                <button type="button" class="primary-btn" id="btn-save-custom-persona">保存并启用</button>
+              </div>
+            </div>
+
+            <div class="import-3d-status" id="import-persona-status"></div>
+          </div>
+        </div>
+
+        <!-- Collapsible Voice Importer -->
+        <div class="collapsible-panel" id="voice-import-collapse">
+          <div class="import-3d-card" id="import-voice-card">
+            <div class="import-3d-head">
+              <div>
+                <div class="import-3d-title">
+                  <span>导入自定义音色（WAV 参考音频）</span>
+                  <span class="badge-3d-vrm">零样本克隆</span>
+                </div>
+                <div class="import-3d-sub">选择 4–10 秒干净干声 <code>.wav</code> 离线克隆发声（上限 25MB）</div>
+              </div>
+              <button type="button" class="primary-btn" id="btn-pick-voice-file">选择 .wav 音频…</button>
+            </div>
+
+            <div class="import-3d-dropzone" id="import-voice-dropzone">
+              <div class="import-3d-drop-hint">
+                <div class="import-3d-orb">+</div>
+                <div>
+                  <div style="font-weight:600; color:var(--text-main);">拖放 .wav 文件到这里一键导入</div>
+                  <div style="font-size:11px; color:var(--text-muted);">推荐 24kHz 单声道无 BGM，纯本地推理</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="custom-form-grid">
+              <input type="text" id="iv-name" maxlength="32" placeholder="音色名称（可选）" />
+              <div style="display:flex; gap:6px; align-items:center;">
+                <span class="import-3d-label" style="white-space:nowrap;">语速</span>
+                <input type="number" id="iv-speed" min="0.7" max="1.4" step="0.05" value="1.0" style="width:72px;" />
+                <select id="iv-arch" style="flex:1;">
+                  <option value="moe">萌系 moe</option>
+                  <option value="genki">元气 genki</option>
+                  <option value="ojou">御姐 ojou</option>
+                </select>
+              </div>
+              <input type="text" id="iv-reftext" class="full-span" placeholder="参考音频对应原话（建议填写）" />
+            </div>
+
+            <div class="import-3d-status" id="import-voice-status"></div>
+          </div>
+        </div>
+
+        <!-- Interaction Preferences -->
+        <div class="group-heading" id="sec-persona-group"><span>互动偏好</span></div>
         <div class="panel">
           <div class="persona-pref-row">
             <div class="persona-pref-head">
               <div>
-                <div class="sw-title">🏷️ 称呼方式（希望她怎么叫你）</div>
-                <div class="sw-sub">选“自动”会按当前性格自然称呼，也可以选预设或填自定义昵称</div>
+                <div class="sw-title">称呼方式</div>
+                <div class="sw-sub">选「自动」会按当前性格自然称呼，也可自定义昵称</div>
               </div>
               <span class="value-pill" id="nick-pill">自动</span>
             </div>
@@ -1442,8 +1830,8 @@
               <button class="capsule-btn" data-nick="老板">老板</button>
               <button class="capsule-btn" data-nick="哥们">哥们</button>
               <div class="nick-custom-wrap">
-                <input type="text" id="nick-custom-input" maxlength="12" placeholder="自定义称呼，回车生效…" />
-                <button class="secondary-btn" id="nick-custom-save" style="padding:5px 11px; border-radius:999px; font-size:11.5px;">应用</button>
+                <input type="text" id="nick-custom-input" maxlength="12" placeholder="自定义称呼…" />
+                <button type="button" class="secondary-btn" id="nick-custom-save" style="padding:4px 9px; font-size:11.5px;">应用</button>
               </div>
             </div>
           </div>
@@ -1451,22 +1839,22 @@
           <div class="persona-pref-row">
             <div class="persona-pref-head">
               <div>
-                <div class="sw-title">💬 话痨频率（自主小剧场与碎碎念节奏）</div>
-                <div class="sw-sub">控制空闲时冒出角色小想法与透明微道具动画的频率</div>
+                <div class="sw-title">话痨频率</div>
+                <div class="sw-sub">控制空闲时主动冒出角色小想法的间隔</div>
               </div>
               <span class="value-pill" id="chatter-pill">适中 · 22-38s</span>
             </div>
             <div class="capsule-group" id="chatter-capsules">
-              <button class="capsule-btn" data-chatter="quiet">🤫 安静（55-80s）</button>
-              <button class="capsule-btn active" data-chatter="normal">✨ 适中（22-38s）</button>
-              <button class="capsule-btn" data-chatter="lively">🎉 爱唠嗑（12-22s）</button>
+              <button class="capsule-btn" data-chatter="quiet">安静（55-80s）</button>
+              <button class="capsule-btn active" data-chatter="normal">适中（22-38s）</button>
+              <button class="capsule-btn" data-chatter="lively">爱唠嗑（12-22s）</button>
             </div>
           </div>
 
-          <div class="switch-row" style="padding-top:10px;">
+          <div class="switch-row" style="padding-bottom:2px;">
             <div>
-              <div class="sw-title">🔗 切换角色时自动联动推荐性格与声线</div>
-              <div class="sw-sub">开启后，切到大肥鱼自动配元气+团子音、切美女豆姐自动配温柔+御姐音、切憨批豆包自动配傻憨呆瓜+蜡笔小新音、切 GPT 大小姐自动配高冷+清冷女王音</div>
+              <div class="sw-title">切换角色时自动匹配推荐性格与声线</div>
+              <div class="sw-sub">关闭后可自由混搭任意角色、性格与声线</div>
             </div>
             <label class="toggle">
               <input type="checkbox" id="sw-auto-match-pack" checked />
@@ -1475,451 +1863,161 @@
           </div>
         </div>
 
-        <div class="import-3d-card" id="import-persona-card" style="margin-bottom:14px;">
-          <div class="import-3d-head">
+        <div class="group-heading"><span>性格人设</span></div>
+        <div class="card-grid" id="persona-grid" style="margin-bottom:16px;"></div>
+
+        <!-- Voice & TTS Controls -->
+        <div class="group-heading" id="sec-voice-group"><span>语音播报与声线</span></div>
+        <div class="panel panel-flush">
+          <div class="switch-row">
             <div>
-              <div class="import-3d-title">
-                <span>🎭 导入 / 新建自定义性格</span>
-                <span class="badge-3d-vrm">JSON / 表单</span>
-              </div>
-              <div class="import-3d-sub">拖入或选择 <code>.json</code> 性格文件一键导入，或点「快速新建」直接写一段人设 Prompt 立即生效（离线保存于 <code>~/.config/agy-pet/custom_personas/</code>）</div>
+              <div class="sw-title">本地语音合成（TTS）</div>
+              <div class="sw-sub">按需拉起本地语音引擎，空闲自动卸载释放内存</div>
             </div>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button type="button" class="secondary-btn" id="btn-dl-persona-tpl">📄 下载模板</button>
-              <button type="button" class="secondary-btn" id="btn-toggle-persona-form">✏️ 快速新建</button>
-              <button type="button" class="primary-btn" id="btn-pick-persona-file">📂 导入 .json</button>
-            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-tts" checked />
+              <span class="toggle-track"></span>
+            </label>
           </div>
-
-          <div class="import-3d-dropzone" id="import-persona-dropzone">
-            <div class="import-3d-drop-hint">
-              <div class="import-3d-orb">🎭</div>
-              <div>
-                <div style="font-weight:700; color:#FAF5FF;">拖放性格配置 .json 文件到这里即可导入并切换</div>
-                <div style="font-size:11px; color:var(--text-muted);">必填 <code>name</code> 与 <code>systemPrompt</code>，其余台词/情绪/吃醋等级自动补齐默认值</div>
-              </div>
-            </div>
-            <span class="tag" style="border:1px solid rgba(233,213,255,0.28);">支持 {{user}} 昵称占位符</span>
-          </div>
-
-          <div id="custom-persona-form" style="display:none; margin-top:10px; padding-top:10px; border-top:1px solid rgba(233,213,255,0.14);">
-            <div class="custom-form-grid">
-              <input type="text" id="cp-name" maxlength="32" placeholder="性格名称（必填，如：毒舌二次元猫娘）" />
-              <input type="text" id="cp-desc" maxlength="80" placeholder="一句话简介（如：嘴硬心软、专治线上告警）" />
-              <input type="text" id="cp-addr" maxlength="16" placeholder="默认称呼（如：主人 / 搭子 / 老板）" />
-              <select id="cp-jealousy">
-                <option value="1">吃醋等级 1 · 佛系不吃醋</option>
-                <option value="2">吃醋等级 2 · 偶尔调侃</option>
-                <option value="3" selected>吃醋等级 3 · 适中黏人</option>
-                <option value="4">吃醋等级 4 · 容易炸毛</option>
-                <option value="5">吃醋等级 5 · 超高醋意</option>
-              </select>
-              <textarea id="cp-prompt" class="full-span" placeholder="核心性格设定 System Prompt（必填，例如：你是嘴硬心软的程序员桌宠，说话短促俏皮带口癖，遇到报错先安抚再直击要害……）"></textarea>
-              <input type="text" id="cp-sample" class="full-span" placeholder="示例台词（可选，如：哼，才不是专门等你回来写代码呢{{,user}}~）" />
-            </div>
-            <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:8px;">
-              <button type="button" class="secondary-btn" id="btn-cancel-persona-form">收起</button>
-              <button type="button" class="primary-btn" id="btn-save-custom-persona">✨ 保存并切换为当前性格</button>
-            </div>
-          </div>
-
-          <div class="import-3d-status" id="import-persona-status"></div>
-        </div>
-
-        <div class="card-grid" id="persona-grid"></div>
-      </section>
-
-      <!-- 3. Voice Tab -->
-      <section class="section" id="tab-voice">
-        <h1 class="sec-title">声线库与自定义音色克隆</h1>
-        <p class="sec-desc">本地 Qwen3-TTS 零样本声音克隆 + 情感声线库（含声纹锁与 L1 磁盘缓存），支持一键导入任意 4–10 秒干净 WAV 参考音频。</p>
-
-        <div class="import-3d-card" id="import-voice-card" style="margin-bottom:14px;">
-          <div class="import-3d-head">
+          <div class="switch-row">
             <div>
-              <div class="import-3d-title">
-                <span>🎙️ 导入自定义音色（WAV 参考音频）</span>
-                <span class="badge-3d-vrm">Qwen3-TTS 零样本克隆</span>
-              </div>
-              <div class="import-3d-sub">拖入或选择 4–10 秒干净单人干声 <code>.wav</code>（无 BGM），填好参考音频原话即可本地克隆发声（离线保存于 <code>~/.config/agy-pet/custom_voices/</code>）</div>
+              <div class="sw-title">任务结束自动汇报策略</div>
+              <div class="sw-sub">默认仅语音播报桌宠派发的任务，普通 IDE 任务仅文字气泡</div>
             </div>
-            <button type="button" class="primary-btn" id="btn-pick-voice-file">📂 选择本地 .wav 音频…</button>
+            <select id="sel-task-report" class="select-input">
+              <option value="dispatched">仅派发任务语音（推荐）</option>
+              <option value="all">全部任务语音汇报</option>
+              <option value="bubble_only">全部仅文字气泡</option>
+              <option value="off">关闭任务结束汇报</option>
+            </select>
           </div>
-
-          <div class="import-3d-dropzone" id="import-voice-dropzone">
-            <div class="import-3d-drop-hint">
-              <div class="import-3d-orb">🎙️</div>
-              <div>
-                <div style="font-weight:700; color:#FAF5FF;">拖放 .wav 参考音频文件到这里一键导入并激活</div>
-                <div style="font-size:11px; color:var(--text-muted);">推荐 24kHz 单声道 WAV，上限 25MB · 纯本地推理零上传云端</div>
-              </div>
-            </div>
-            <span class="tag" style="border:1px solid rgba(233,213,255,0.28);">支持下方直接试听</span>
-          </div>
-
-          <div class="custom-form-grid">
-            <input type="text" id="iv-name" maxlength="32" placeholder="音色名称（可选，默认取文件名，如：温柔学姐音）" />
-            <div style="display:flex; gap:6px; align-items:center;">
-              <span class="import-3d-label" style="white-space:nowrap;">语速：</span>
-              <input type="number" id="iv-speed" min="0.7" max="1.4" step="0.05" value="1.0" style="width:76px;" />
-              <select id="iv-arch" style="flex:1;">
-                <option value="moe">🍡 萌系 moe</option>
-                <option value="genki">⚡ 元气 genki</option>
-                <option value="ojou">👑 御姐 ojou</option>
-              </select>
-            </div>
-            <input type="text" id="iv-reftext" class="full-span" placeholder="参考音频对应原话（强烈建议填写，例如：今天的代码写得好顺手呀，我们一起加油吧）" />
-          </div>
-
-          <div class="import-3d-status" id="import-voice-status"></div>
         </div>
-
-        <div class="card-grid" id="voice-grid"></div>
 
         <div class="audition-bar">
-          <div class="panel-label">🎧 实时情绪试听台</div>
+          <div class="panel-label">实时情绪试听</div>
           <div class="audition-controls">
-            <select id="audition-emotion">
-              <option value="tsundere">✨ 傲娇</option>
-              <option value="happy">♥ 开心</option>
-              <option value="jealous">💢 吃醋</option>
-              <option value="shy">🌸 害羞</option>
-              <option value="neutral">✦ 日常</option>
-              <option value="worried">🛡️ 担心</option>
-              <option value="sleepy">🌙 困困</option>
+            <select id="audition-emotion" style="width:110px;">
+              <option value="tsundere">傲娇</option>
+              <option value="happy">开心</option>
+              <option value="jealous">吃醋</option>
+              <option value="shy">害羞</option>
+              <option value="neutral">日常</option>
+              <option value="worried">担心</option>
+              <option value="sleepy">困困</option>
             </select>
             <input type="text" id="audition-text" value="哼，才不是特意来陪你写代码的呢~" placeholder="输入想试听的台词…" />
-            <button class="primary-btn" id="audition-btn">🔊 一键试听</button>
+            <button type="button" class="primary-btn" id="audition-btn">试听</button>
           </div>
           <div class="audition-msg" id="audition-msg"></div>
         </div>
-      </section>
 
-      <!-- 4. Packs Tab -->
-      <section class="section" id="tab-packs">
-        <div class="panel-head" style="margin-bottom:4px;">
-          <h1 class="sec-title" style="margin:0;">角色素材画廊与本地导入</h1>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <button class="secondary-btn" id="packs-showcase-btn">🎭 演示全部表情动作</button>
-            <button class="secondary-btn" id="refresh-packs-btn">↻ 刷新画廊</button>
-          </div>
-        </div>
-        <p class="sec-desc">9 位 24fps 原生 Metal 电影级透明视频桌宠 + 支持一键导入自定义视频素材包（<code>.zip</code> / 本地文件夹 / <code>.mp4</code>）与 3D 骨骼模型（<code>.vrm</code> / <code>.glb</code> / <code>.fbx</code>）。</p>
+        <div class="card-grid" id="voice-grid" style="margin-bottom:14px;"></div>
 
-        <!-- Unified Asset & 3D Model Importer Card -->
-        <div class="import-3d-card" id="import-3d-card">
-          <div class="import-3d-head">
+        <!-- Advanced STT Disclosure -->
+        <details class="native-disclosure">
+          <summary>高级 · 本地语音识别（STT）与热词设置</summary>
+          <div class="switch-row" style="border-top:none;">
             <div>
-              <div class="import-3d-title">
-                <span>✨ 导入自定义角色素材（视频包 / 文件夹 / 3D 模型）</span>
-                <span class="badge-3d-vrm">ZIP · MP4 · VRM · GLB · FBX</span>
-              </div>
-              <div class="import-3d-sub">直接拖放或选择完整素材包 <code>.zip</code>、含 <code>pack.json</code> 的本地文件夹、单条 512×1024 上下拼合透明 <code>.mp4</code>，或 <code>.vrm</code> / <code>.glb</code> / <code>.fbx</code> 3D 模型</div>
+              <div class="sw-title">语音识别引擎</div>
+              <div class="sw-sub">实时草稿走系统原生，松手后由本地 MLX 精转校对</div>
             </div>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="primary-btn" id="btn-pick-general-pack">📦 导入素材包 / 文件夹 / MP4</button>
-              <button class="secondary-btn" id="btn-pick-3d-model">🧊 导入 3D 模型…</button>
-            </div>
-          </div>
-
-          <div class="import-3d-dropzone" id="import-3d-dropzone">
-            <div class="import-3d-drop-hint">
-              <div class="import-3d-orb">📦</div>
-              <div>
-                <div style="font-weight:700; color:#FAF5FF;">拖放 .zip / .mp4 素材包或 .vrm / .glb / .fbx 模型到这里一键导入</div>
-                <div style="font-size:11px; color:var(--text-muted);">自动识别素材类型、校验资产结构与安全边界，导入后立即激活为当前桌宠</div>
-              </div>
-            </div>
-            <span class="tag" style="border:1px solid rgba(233,213,255,0.28);">ZIP 200MB / 3D 120MB · 纯离线</span>
-          </div>
-
-          <div class="import-3d-form">
-            <input type="text" id="import-3d-name" maxlength="24" placeholder="角色昵称（可选，如：星奈）" style="border-radius:999px; padding:6px 12px; font-size:12px;" />
-            <div class="import-3d-row" id="import-3d-archetypes">
-              <span class="import-3d-label">气质：</span>
-              <button type="button" class="capsule-btn" data-import-arch="ojou" style="padding:4.5px 11px; font-size:11.5px;">👑 御姐 ojou</button>
-              <button type="button" class="capsule-btn active" data-import-arch="moe" style="padding:4.5px 11px; font-size:11.5px;">🍡 软萌 moe</button>
-              <button type="button" class="capsule-btn" data-import-arch="genki" style="padding:4.5px 11px; font-size:11.5px;">⚡ 活力 genki</button>
-            </div>
-          </div>
-
-          <div class="import-3d-row" id="import-3d-accessories">
-            <span class="import-3d-label">可选 3D 配饰：</span>
-            <button type="button" class="acc-chip" data-import-acc="cat_ears">🐱 猫耳</button>
-            <button type="button" class="acc-chip" data-import-acc="dragon_wings">🐉 龙翼</button>
-            <button type="button" class="acc-chip" data-import-acc="red_scarf">🧣 红围巾</button>
-            <button type="button" class="acc-chip" data-import-acc="rice_cooker">🍚 电饭煲</button>
-            <button type="button" class="acc-chip" data-import-acc="sunflower_pin">🌻 向日葵发饰</button>
-          </div>
-
-          <div class="import-3d-status" id="import-3d-status"></div>
-        </div>
-
-        <div class="pack-grid" id="pack-grid"></div>
-      </section>
-
-      <!-- 4.2 Multi-Agent Integration Tab -->
-      <section class="section" id="tab-agents">
-        <div class="panel-head" style="margin-bottom:4px;">
-          <h1 class="sec-title" style="margin:0;">跨平台多 AI Agent 统一接入</h1>
-          <button class="secondary-btn" id="btn-refresh-agents">↻ 重新扫描本机 Agent</button>
-        </div>
-        <p class="sec-desc">原生兼容 Antigravity、Claude Code、Codex / GPT、Cursor、WorkBuddy、DSH 与任意支持 MCP / Hook / Webhook 的 AI 工具（macOS &amp; Windows 零 Bash 依赖）。</p>
-
-        <div class="panel">
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🎙️ 语音派活默认目标 Agent</div>
-              <div class="sw-sub">「智能自动」优先派往已连接的 Antigravity 侧边栏，未连接时自动降级到本机已安装的 Claude Code / Codex / Cursor CLI</div>
-            </div>
-            <select id="sel-preferred-agent" style="min-width:196px;">
-              <option value="auto">✨ 智能自动（推荐）</option>
-              <option value="agy">🚀 Antigravity (AGY)</option>
-              <option value="claude">🟣 Claude Code</option>
-              <option value="codex">🟢 OpenAI Codex / GPT</option>
-              <option value="cursor">⚡ Cursor</option>
-              <option value="workbuddy">🤝 WorkBuddy</option>
-              <option value="dsh">🐚 DSH</option>
+            <select id="sel-stt-backend" class="select-input">
+              <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐）</option>
+              <option value="sensevoice">SenseVoiceSmall（极速轻量）</option>
+              <option value="apple">仅 macOS 系统原生</option>
             </select>
           </div>
-          <div class="import-3d-status" id="agent-action-status"></div>
+          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:6px;">
+            <div>
+              <div class="sw-title">识别热词（逗号分隔）</div>
+              <div class="sw-sub">提升中英混说技术名词与角色名命中率</div>
+            </div>
+            <input type="text" id="inp-stt-hotwords" placeholder="Antigravity, 大肥鱼, Kubernetes, Docker..." style="width:100%;" />
+          </div>
+          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:4px; padding-bottom:2px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <div>
+                <div class="sw-title">连续聊天断句等待时间</div>
+                <div class="sw-sub">免唤醒连续聊天停顿多久后自动发送（默认 2.8s）</div>
+              </div>
+              <span class="value-pill" id="stt-silence-pill">2.8s</span>
+            </div>
+            <input type="range" id="stt-silence-slider" min="1.0" max="8.0" step="0.2" value="2.8" />
+          </div>
+        </details>
+      </section>
+
+      <!-- 4. AI Agent Integration Tab -->
+      <section class="section" id="tab-agents">
+        <div class="sec-header">
+          <div>
+            <h1 class="sec-title">Agent 接入</h1>
+            <p class="sec-desc">统一接入 Antigravity、Claude Code、Codex、Cursor、WorkBuddy 与 DSH。</p>
+          </div>
+          <div class="sec-actions">
+            <button type="button" class="secondary-btn" id="btn-refresh-agents">重新扫描</button>
+          </div>
         </div>
 
-        <div class="agent-grid" id="agent-grid"></div>
-
-        <div class="panel" style="margin-top:14px;">
-          <div class="panel-head" style="margin-bottom:8px;">
-            <span class="panel-label">🔌 通用接入（任意自定义 Agent / 脚本 / CI）</span>
-            <span class="value-pill" id="agent-platform-pill">Cross-Platform</span>
+        <div class="panel panel-flush">
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">语音派活默认目标 Agent</div>
+              <div class="sw-sub">「智能自动」优先派往已连接的 Antigravity，否则降级至已安装的 CLI</div>
+            </div>
+            <select id="sel-preferred-agent" class="select-input">
+              <option value="auto">智能自动（推荐）</option>
+              <option value="agy">Antigravity (AGY)</option>
+              <option value="claude">Claude Code</option>
+              <option value="codex">OpenAI Codex / GPT</option>
+              <option value="cursor">Cursor</option>
+              <option value="workbuddy">WorkBuddy</option>
+              <option value="dsh">DSH</option>
+            </select>
           </div>
-          <div class="agent-snippet" id="agent-generic-snippet"># 1. 通用 CLI 钩子（macOS / Windows 通用，无需 bash 或 curl）
+        </div>
+        <div class="import-3d-status" id="agent-action-status" style="margin:-4px 0 10px 2px;"></div>
+
+        <div class="agent-grid" id="agent-grid" style="margin-bottom:14px;"></div>
+
+        <details class="native-disclosure">
+          <summary>
+            <span>通用接入 · CLI 钩子与 HTTP Webhook</span>
+            <span class="value-pill" id="agent-platform-pill" style="margin-right:8px;">Cross-Platform</span>
+          </summary>
+          <div class="agent-snippet" id="agent-generic-snippet"># 1. 通用 CLI 钩子（macOS / Windows 通用）
 agy-petd hook --agent generic --event Stop
 
-# 2. HTTP Webhook 事件推送（status: working / thinking / done / error）
+# 2. HTTP Webhook 事件推送（status: working / thinking / approval / done / error）
 curl -X POST http://127.0.0.1:17388/api/agents/generic/event \
   -H 'Content-Type: application/json' \
   -d '{"status":"done","summary":"构建与测试全部通过"}'
 
-# 3. 命令行一键安装/查看所有 Agent
+# 3. 命令行查看与批量安装
 agy-petd agents
-agy-petd install-agent --agent claude --agent cursor --agent codex --agent workbuddy --agent dsh</div>
-        </div>
+agy-petd install-agent --agent claude --agent cursor --agent codex</div>
+        </details>
       </section>
 
-      <!-- 4.5 Computer System Monitor Tab -->
-      <section class="section" id="tab-sysmon">
-        <div class="panel-head" style="margin-bottom:4px;">
-          <h1 class="sec-title" style="margin:0;">电脑状态实时感知</h1>
-          <button class="secondary-btn" id="btn-open-sys-card">💻 展开桌面状态卡</button>
-        </div>
-        <p class="sec-desc">让宠物实时感知 macOS 性能、电量、网络、蓝牙耳机/外屏、开会麦克风摄像头与作息状态，按当前性格做出对应动作与提示。</p>
-
-        <div class="panel" id="sys-live-panel">
-          <div class="panel-head">
-            <span class="panel-label">📡 当前电脑实时快照</span>
-            <span class="value-pill" id="sys-live-scene">检测中…</span>
+      <!-- 5. System Awareness & Security Tab (Unified from Sysmon + Privacy) -->
+      <section class="section" id="tab-security">
+        <div class="sec-header">
+          <div>
+            <h1 class="sec-title">感知与安全</h1>
+            <p class="sec-desc">管理电脑状态感知、隐私防录屏、审批拦截、桌面互动与全局快捷键。</p>
           </div>
-          <div class="shortcut-list" id="sys-live-grid">
-            <div class="kbd-item"><span>CPU / 内存</span><kbd id="sys-live-cpu">CPU --% · MEM --%</kbd></div>
-            <div class="kbd-item"><span>温度 / 屏幕</span><kbd id="sys-live-thermal">正常 · 1 屏</kbd></div>
-            <div class="kbd-item"><span>电源 / 电池</span><kbd id="sys-live-power">--</kbd></div>
-            <div class="kbd-item"><span>网络 / 会议</span><kbd id="sys-live-net">在线</kbd></div>
+          <div class="sec-actions">
+            <button type="button" class="secondary-btn" id="btn-open-sys-card">展开桌面状态卡</button>
           </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-label">🏷️ 头顶状态标签与手动心情</div>
+        <!-- Privacy & Interaction -->
+        <div class="group-heading" id="sec-privacy-group"><span>隐私与桌面互动</span></div>
+        <div class="panel panel-flush">
           <div class="switch-row">
             <div>
-              <div class="sw-title">头顶状态标签显示策略</div>
-              <div class="sw-sub">默认仅在异常提醒（过热/低电/真实开会）时显示，平时桌面清爽无遮挡</div>
-            </div>
-            <select id="sel-top-pill-mode" class="select-input">
-              <option value="abnormal">仅异常提醒时显示（默认）</option>
-              <option value="hover">鼠标悬停时显示</option>
-              <option value="hidden">始终隐藏头顶标签</option>
-            </select>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">当前心情 / 状态模式</div>
-              <div class="sw-sub">飞书聊天不再误判开会、普通网页出声不再误判听歌；也可随时手动切换心情</div>
-            </div>
-            <select id="sel-manual-mood" class="select-input">
-              <option value="">✨ 自动感知（推荐）</option>
-              <option value="off">🚫 关闭头顶心情/状态</option>
-              <optgroup label="工作与专注">
-                <option value="coding">💻 写代码中</option>
-                <option value="focus">🔥 深度心流</option>
-                <option value="debug">🐛 Debug 救火</option>
-                <option value="ai_sprint">⚡ AI 狂飙中</option>
-                <option value="dnd">🤫 开会勿扰</option>
-              </optgroup>
-              <optgroup label="摸鱼与生活">
-                <option value="eating">🍚 干饭时间</option>
-                <option value="coffee">☕ 咖啡续命</option>
-                <option value="music">🎧 听歌放松</option>
-                <option value="boba">🧋 奶茶续命</option>
-                <option value="late_night">🌙 深夜修仙</option>
-              </optgroup>
-              <optgroup label="情绪与陪伴">
-                <option value="happy">✨ 心情超好</option>
-                <option value="need_pet">🥺 求摸摸头</option>
-                <option value="busy_grump">💢 勿cue</option>
-                <option value="sleepy">💤 犯困充电</option>
-              </optgroup>
-            </select>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">💻 电脑状态实时感知总开关</div>
-              <div class="sw-sub">悬停宠物顶部可查看实时状态药丸，点击即展开详细诊断与 Top 3 耗资源进程</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-sys-enabled" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🔥 性能与温度告警（CPU 飙升 / 内存吃紧 / 机身发烫）</div>
-              <div class="sw-sub">带滞回防刷屏：持续高负载 12 秒才触发红温冒汗动画，气泡可直接查看 Top 3 进程</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-sys-perf" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🔋 电源与外设联动（低电量 / 插拔电源 / 满电 / 耳机 / 外接屏幕）</div>
-              <div class="sw-sub">低于 20% 蔫掉提醒充电，插电满血跳跃，连上蓝牙耳机或外接大屏给彩蛋问候</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-sys-power" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">📡 网络状态感知（断网提醒 / 恢复连网）</div>
-              <div class="sw-sub">防抖 2 秒过滤瞬时切换，离线时挂失联徽章并提醒排查 Wi-Fi 或代理</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-sys-network" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">☕ 作息与健康关怀（休眠唤醒 / 离开回来 / 久坐 90m / 深夜熬夜）</div>
-              <div class="sw-sub">连续专注 90 分钟提醒喝水起身，凌晨 00:30 后温柔催睡，不打断 AGY 工作</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-sys-wellness" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🤫 场景识别与开会免打扰（摄像头/麦克风/会议软件自动闭嘴）</div>
-              <div class="sw-sub">检测到开会时自动静音且不弹告警气泡防社死；平时放歌时宠物会跟着节拍摇摆飘音符</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-sys-scene" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🔔 紧急状态轻提示音（短 WAV 音效）</div>
-              <div class="sw-sub">仅低电量、断网、过热等关键提醒播放轻量短音效，开会期间自动强制静音</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-sys-sound" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-label">🧪 一键预览电脑状态动作与人设提示</div>
-          <div class="test-btn-row">
-            <button class="secondary-btn" data-sys-test="overheat" data-sys-detail="CPU 94% · node 182%">🔥 模拟 CPU 飙升</button>
-            <button class="secondary-btn" data-sys-test="swap_stress" data-sys-detail="Swap 4.8GB · 内存 89%">🧠 模拟 Swap 暴涨</button>
-            <button class="secondary-btn" data-sys-test="low_battery" data-sys-detail="16%">🪫 模拟低电量</button>
-            <button class="secondary-btn" data-sys-test="power_plugged" data-sys-detail="电量 68%">⚡ 模拟插上电源</button>
-            <button class="secondary-btn" data-sys-test="offline" data-sys-detail="网络已断开">📡 模拟断网</button>
-            <button class="secondary-btn" data-sys-test="headphones_connected" data-sys-detail="AirPods Pro">🎧 模拟连上耳机</button>
-            <button class="secondary-btn" data-sys-test="meeting" data-sys-detail="mic">🤫 模拟开会静音</button>
-            <button class="secondary-btn" data-sys-test="wellness" data-sys-detail="90 分钟">☕ 模拟久坐提醒</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- 5. Privacy & Interaction Tab -->
-      <section class="section" id="tab-privacy">
-        <h1 class="sec-title">隐私防护与自主生活</h1>
-        <p class="sec-desc">柔和微缩场景光窗、自主日常生活开关、防社死隐身与快捷键速览。</p>
-
-        <div class="panel">
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">✨ 桌面微光投影（极轻氛围光晕）</div>
-              <div class="sw-sub">默认关闭保持纯透明极简桌宠；开启后仅在角色身后浮现极轻羽化微光，无任何不透明底图与边框</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-scene-bg" />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🌈 自主日常生活小剧场（闲置时自动活动与内心独白）</div>
-              <div class="sw-sub">空闲时她会自动切换干饭、喝奶茶、逛街、发呆思考、听歌、赏夜景等动作并冒出轻柔小想法</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-auto-life" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🐾 桌面自由巡逻（走动 / 拎起重力 / 贴边偷看）</div>
-              <div class="sw-sub">空闲时沿屏幕底部悠闲散步，拎起会晃脚挣扎、松手带重力微弹落地，贴近屏幕左右边会自动探头偷看</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-patrol-enabled" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🛡️ 高危指令弹窗拦截（默认关闭，免打扰）</div>
-              <div class="sw-sub">关闭后桌宠不再拦截或催促点击 Allow；仅在你主动开启时，才对 git push / rm -rf / 等危险命令弹窗确认</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-approval-enabled" />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">🛡️ 防社死隐身（共享屏幕完全不可见）</div>
-              <div class="sw-sub">开启后对双悬浮窗设置 macOS 原生 sharingType = .none，腾讯会议/飞书/录屏均隐身</div>
+              <div class="sw-title">防录屏 / 共享屏幕隐身</div>
+              <div class="sw-sub">在腾讯会议、飞书投屏与录屏中自动完全隐藏桌宠与气泡</div>
             </div>
             <label class="toggle">
               <input type="checkbox" id="sw-anti" checked />
@@ -1929,8 +2027,19 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
 
           <div class="switch-row">
             <div>
-              <div class="sw-title">💢 吃醋彩蛋（切到 Cursor / Claude / ChatGPT 停留 ≥3s）</div>
-              <div class="sw-sub">监测到你在用别的 AI 编辑器时，她会炸毛哈气并醋意大发地提醒你</div>
+              <div class="sw-title">高危命令气泡弹窗拦截</div>
+              <div class="sw-sub">关闭时仅在状态胶囊展示待审批数量，由 IDE 自行确认（默认关闭）</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-approval-enabled" />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">吃醋彩蛋</div>
+              <div class="sw-sub">切到 Cursor / Claude / ChatGPT 停留超过 3 秒时触发互动提醒</div>
             </div>
             <label class="toggle">
               <input type="checkbox" id="sw-jealous" checked />
@@ -1940,80 +2049,161 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
 
           <div class="switch-row">
             <div>
-              <div class="sw-title">🔊 本地语音合成总开关（TTS）</div>
-              <div class="sw-sub">按需拉起本地语音服务，空闲自动卸载释放内存；关闭后仅显示文字气泡</div>
+              <div class="sw-title">自主日常生活小剧场</div>
+              <div class="sw-sub">空闲时自动切换动作与角色内心独白（贴边时自动暂停）</div>
             </div>
             <label class="toggle">
-              <input type="checkbox" id="sw-tts" checked />
+              <input type="checkbox" id="sw-auto-life" checked />
               <span class="toggle-track"></span>
             </label>
           </div>
 
           <div class="switch-row">
             <div>
-              <div class="sw-title">📢 任务结束自动汇报策略</div>
-              <div class="sw-sub">默认仅语音播报通过桌宠派发的任务，普通 IDE 任务仅静默文字气泡，避免阻塞与刷屏</div>
+              <div class="sw-title">桌面自由巡逻</div>
+              <div class="sw-sub">空闲时沿屏幕底部散步、松手带重力微弹落地</div>
             </div>
-            <select id="sel-task-report" style="min-width:176px;">
-              <option value="dispatched">🎙️ 仅派发任务语音（推荐）</option>
-              <option value="all">📢 全部任务语音汇报</option>
-              <option value="bubble_only">💬 全部仅文字气泡（静音）</option>
-              <option value="off">🔕 关闭任务结束汇报</option>
+            <label class="toggle">
+              <input type="checkbox" id="sw-patrol-enabled" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">桌面微光投影</div>
+              <div class="sw-sub">默认关闭保持纯透明；开启后在角色身后呈现极轻柔光晕</div>
+            </div>
+            <label class="toggle">
+              <input type="checkbox" id="sw-scene-bg" />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+        </div>
+
+        <!-- System Monitor & Mood -->
+        <div class="group-heading" id="sec-sysmon-group">
+          <span>电脑状态感知</span>
+          <span class="value-pill" id="sys-live-scene">检测中…</span>
+        </div>
+        <div class="panel" id="sys-live-panel">
+          <div class="shortcut-list" id="sys-live-grid" style="margin-bottom:10px;">
+            <div class="kbd-item"><div class="kbd-row"><span>CPU / 内存</span><kbd id="sys-live-cpu">CPU --% · MEM --%</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>温度 / 屏幕</span><kbd id="sys-live-thermal">正常 · 1 屏</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>电源 / 电池</span><kbd id="sys-live-power">--</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>网络 / 会议</span><kbd id="sys-live-net">在线</kbd></div></div>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">头顶状态标签显示策略</div>
+              <div class="sw-sub">默认仅在异常提醒时显示，平时保持清爽</div>
+            </div>
+            <select id="sel-top-pill-mode" class="select-input">
+              <option value="abnormal">仅异常提醒时显示</option>
+              <option value="hover">鼠标悬停时显示</option>
+              <option value="hidden">始终隐藏</option>
             </select>
           </div>
 
-          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
-              <div>
-                <div class="sw-title">🧠 本地高精度语音识别引擎（STT）</div>
-                <div class="sw-sub">实时草稿走 macOS 原生，松手后由本地 MLX 精转校对（按需加载、闲置自动卸载释放内存）</div>
-              </div>
-              <select id="sel-stt-backend" style="min-width:190px; padding:6px 10px; font-size:12px;">
-                <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐 · 快+准）</option>
-                <option value="sensevoice">SenseVoiceSmall（极速超轻）</option>
-                <option value="apple">仅 macOS 系统原生</option>
-              </select>
-            </div>
-          </div>
-          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:6px;">
+          <div class="switch-row">
             <div>
-              <div class="sw-title">🏷️ 语音识别技术热词（逗号分隔）</div>
-              <div class="sw-sub">提升中英混说专有名词命中率，同时作用于系统实时预览与本地精转</div>
+              <div class="sw-title">当前心情 / 状态模式</div>
+              <div class="sw-sub">自动感知或手动固定当前状态胶囊</div>
             </div>
-            <input type="text" id="inp-stt-hotwords" placeholder="Antigravity, 大肥鱼, Grok 娘, Claude 大小姐, Gemini 娘, GPT 大小姐, 千问娘..." style="width:100%; padding:7px 10px; font-size:12px;" />
+            <select id="sel-manual-mood" class="select-input">
+              <option value="">自动感知（推荐）</option>
+              <option value="off">关闭头顶心情/状态</option>
+              <optgroup label="工作与专注">
+                <option value="coding">写代码中</option>
+                <option value="focus">深度心流</option>
+                <option value="debug">Debug 救火</option>
+                <option value="ai_sprint">AI 狂飙中</option>
+                <option value="dnd">开会勿扰</option>
+              </optgroup>
+              <optgroup label="摸鱼与生活">
+                <option value="eating">干饭时间</option>
+                <option value="coffee">咖啡续命</option>
+                <option value="music">听歌放松</option>
+                <option value="boba">奶茶续命</option>
+                <option value="late_night">深夜修仙</option>
+              </optgroup>
+              <optgroup label="情绪与陪伴">
+                <option value="happy">心情超好</option>
+                <option value="need_pet">求摸摸头</option>
+                <option value="busy_grump">勿cue</option>
+                <option value="sleepy">犯困充电</option>
+              </optgroup>
+            </select>
           </div>
-          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
-              <div>
-                <div class="sw-title">🎙️ 连续聊天断句等待时间（STT 静音超时）</div>
-                <div class="sw-sub">免唤醒连续聊天（⌥⌃Space）停顿多久后自动发送，语速慢或边想边说时建议调大（默认 2.8s）</div>
-              </div>
-              <span class="value-pill" id="stt-silence-pill">2.8s</span>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">电脑状态实时感知总开关</div>
+              <div class="sw-sub">监测性能、电量、网络、开会静音与久坐关怀</div>
             </div>
-            <input type="range" id="stt-silence-slider" min="1.0" max="8.0" step="0.2" value="2.8" />
+            <label class="toggle">
+              <input type="checkbox" id="sw-sys-enabled" checked />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div class="sw-title">性能与温度告警（CPU / 内存 / 发烫）</div>
+            <label class="toggle"><input type="checkbox" id="sw-sys-perf" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div class="sw-title">电源与外设联动（低电量 / 耳机 / 外接屏）</div>
+            <label class="toggle"><input type="checkbox" id="sw-sys-power" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div class="sw-title">网络状态感知（断网 / 重连）</div>
+            <label class="toggle"><input type="checkbox" id="sw-sys-network" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div class="sw-title">作息与健康关怀（久坐 90m / 熬夜提醒）</div>
+            <label class="toggle"><input type="checkbox" id="sw-sys-wellness" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div class="sw-title">开会免打扰（摄像头/麦克风自动静音）</div>
+            <label class="toggle"><input type="checkbox" id="sw-sys-scene" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row" style="padding-bottom:2px;">
+            <div class="sw-title">紧急状态轻提示音</div>
+            <label class="toggle"><input type="checkbox" id="sw-sys-sound" checked /><span class="toggle-track"></span></label>
           </div>
         </div>
 
+        <!-- Global Shortcuts -->
+        <div class="group-heading"><span>全局快捷键与手势</span></div>
         <div class="panel">
-          <div class="panel-label">🧪 互动与浮层自检</div>
-          <div class="test-btn-row">
-            <button class="secondary-btn" id="btn-test-showcase">🎭 轮播演示全部表情动作</button>
-            <button class="secondary-btn" id="btn-test-jealous">💢 测试吃醋反应</button>
-            <button class="secondary-btn" id="btn-test-approval">🛡️ 测试高风险审批卡</button>
-            <button class="secondary-btn" id="btn-test-quota">📊 刷新并展示额度卡</button>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-label">⌨️ 全局快捷键与手势（含冲突检测）</div>
           <div class="shortcut-list" id="shortcut-list">
-            <div class="kbd-item"><div class="kbd-row"><span>开启/关闭连续聊天模式（免唤醒）</span><kbd>⌥ ⌃ Space</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>按住语音对话（自动判断）</span><kbd>⌥ Space</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>开启/关闭连续聊天模式</span><kbd>⌥ ⌃ Space</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>按住语音对话</span><kbd>⌥ Space</kbd></div></div>
             <div class="kbd-item"><div class="kbd-row"><span>按住直发侧边栏任务</span><kbd>⌥ ⇧ Space</kbd></div></div>
             <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>拖到屏幕左右边贴边隐身</span><kbd>拖拽贴边</kbd></div></div>
+            <div class="kbd-item"><div class="kbd-row"><span>拖到边缘按住 2 秒贴边</span><kbd>按住贴边</kbd></div></div>
           </div>
         </div>
+
+        <!-- Low-frequency Self-Test & Preview Tools (Collapsed by default) -->
+        <details class="native-disclosure">
+          <summary>调试与自检 · 一键预览浮层与系统状态动作</summary>
+          <div class="test-btn-row">
+            <button type="button" class="secondary-btn" id="btn-test-showcase">轮播演示全部动作</button>
+            <button type="button" class="secondary-btn" id="btn-test-jealous">测试吃醋反应</button>
+            <button type="button" class="secondary-btn" id="btn-test-approval">测试高风险审批卡</button>
+            <button type="button" class="secondary-btn" id="btn-test-quota">刷新并展示额度卡</button>
+            <button type="button" class="secondary-btn" data-sys-test="overheat" data-sys-detail="CPU 94% · node 182%">模拟 CPU 飙升</button>
+            <button type="button" class="secondary-btn" data-sys-test="swap_stress" data-sys-detail="Swap 4.8GB · 内存 89%">模拟 Swap 暴涨</button>
+            <button type="button" class="secondary-btn" data-sys-test="low_battery" data-sys-detail="16%">模拟低电量</button>
+            <button type="button" class="secondary-btn" data-sys-test="power_plugged" data-sys-detail="电量 68%">模拟插上电源</button>
+            <button type="button" class="secondary-btn" data-sys-test="offline" data-sys-detail="网络已断开">模拟断网</button>
+            <button type="button" class="secondary-btn" data-sys-test="headphones_connected" data-sys-detail="AirPods Pro">模拟连上耳机</button>
+            <button type="button" class="secondary-btn" data-sys-test="meeting" data-sys-detail="mic">模拟开会静音</button>
+            <button type="button" class="secondary-btn" data-sys-test="wellness" data-sys-detail="90 分钟">模拟久坐提醒</button>
+          </div>
+        </details>
       </section>
     </main>
   </div>
@@ -2111,21 +2301,52 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
     }
   }
 
-  // Tabs
-  let activeTabName = 'size';
+  // Tabs (5 consolidated native macOS tabs + full backwards compatibility for legacy tab aliases)
+  const TAB_ALIAS_MAP = {
+    size: 'general',
+    general: 'general',
+    packs: 'packs',
+    persona: 'voice',
+    voice: 'voice',
+    agents: 'agents',
+    sysmon: 'security',
+    privacy: 'security',
+    security: 'security'
+  };
+
+  let activeTabName = 'general';
   const mainScroller = document.querySelector('.main');
+  function activateTab(rawTab) {
+    const tab = TAB_ALIAS_MAP[rawTab] || 'general';
+    activeTabName = tab;
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
+    document.querySelectorAll('.section').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${tab}`));
+    if (mainScroller) mainScroller.scrollTop = 0;
+    if (tab === 'security') renderSystemMetrics();
+    if (tab === 'agents') loadAgents();
+  }
+
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.getAttribute('data-tab');
       if (tab === activeTabName) return;
-      activeTabName = tab;
-      document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('.section').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${tab}`));
-      if (mainScroller) mainScroller.scrollTop = 0;
-      if (tab === 'sysmon') renderSystemMetrics();
-      if (tab === 'agents') loadAgents();
+      activateTab(tab);
     });
   });
+
+  function wireCollapsibleToggle(btnId, panelId, closedText, openText) {
+    const btn = document.getElementById(btnId);
+    const panel = document.getElementById(panelId);
+    if (!btn || !panel) return;
+    btn.addEventListener('click', () => {
+      const isOpen = panel.classList.toggle('open');
+      btn.classList.toggle('active', isOpen);
+      btn.textContent = isOpen ? openText : closedText;
+    });
+  }
+  wireCollapsibleToggle('btn-toggle-pack-import', 'pack-import-collapse', '+ 导入素材', '收起导入');
+  wireCollapsibleToggle('btn-toggle-persona-import', 'persona-import-collapse', '+ 导入性格', '收起导入');
+  wireCollapsibleToggle('btn-toggle-voice-import', 'voice-import-collapse', '+ 导入音色', '收起导入');
 
   // Scale Controls
   const scaleSlider = document.getElementById('scale-slider');
@@ -3608,7 +3829,7 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
     const brandOrb = document.getElementById('brand-orb');
     if (brandSub) {
       const name = activePack ? (activePack.selfName || activePack.name) : '桌面伴侣';
-      brandSub.textContent = `${name} · 设置中心`;
+      brandSub.textContent = name;
     }
     if (brandOrb && activePack && activePack.emoji) {
       brandOrb.textContent = activePack.emoji;
@@ -3637,7 +3858,7 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
     }).join('');
     const gestureHtml = `
       <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
-      <div class="kbd-item"><div class="kbd-row"><span>拖到屏幕左右边贴边隐身</span><kbd>拖拽贴边</kbd></div></div>
+      <div class="kbd-item"><div class="kbd-row"><span>拖到边缘按住 2 秒贴边</span><kbd>按住贴边</kbd></div></div>
     `;
     listEl.innerHTML = hkHtml + gestureHtml;
   }
@@ -3793,7 +4014,7 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
     },
     updateSystemMetrics(metrics) {
       state.metrics = metrics;
-      if (activeTabName === 'sysmon') renderSystemMetrics();
+      if (activeTabName === 'security') renderSystemMetrics();
     },
     setShowcaseActive(active) {
       state.showcaseActive = !!active;
@@ -3802,8 +4023,7 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
     },
     selectTab(tabName) {
       if (!tabName) return;
-      const navBtn = document.querySelector(`.nav-btn[data-tab="${tabName}"]`);
-      if (navBtn) navBtn.click();
+      activateTab(tabName);
       if (tabName === 'packs') {
         const activeId = state.config.packId;
         if (activeId) {
@@ -3813,6 +4033,18 @@ agy-petd install-agent --agent claude --agent cursor --agent codex --agent workb
         renderPacks();
         const mp = document.getElementById('pack-motion-drawer');
         if (mp) setTimeout(() => mp.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+      } else if (tabName === 'persona') {
+        const el = document.getElementById('sec-persona-group');
+        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      } else if (tabName === 'voice') {
+        const el = document.getElementById('sec-voice-group');
+        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      } else if (tabName === 'sysmon') {
+        const el = document.getElementById('sec-sysmon-group');
+        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      } else if (tabName === 'privacy') {
+        const el = document.getElementById('sec-privacy-group');
+        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
       }
     },
     updateConfig(cfg) {
