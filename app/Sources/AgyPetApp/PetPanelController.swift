@@ -129,6 +129,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     var onQuickQuotaRequested: (() -> Void)?
     var onQuotaHoverChanged: ((Bool) -> Void)?
     var onPetHoverChanged: ((Bool) -> Void)?
+    var onEdgeDockedChanged: ((Bool) -> Void)?
     var onOpenSettingsRequested: (() -> Void)?
     var onStopSpeechRequested: (() -> Void)?
     var onSystemMonitorRequested: (() -> Void)?
@@ -378,6 +379,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             evalJS("window.agyPet && window.agyPet.setDragging(true)")
             evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
             evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+        }
+        if wasDocked {
+            onEdgeDockedChanged?(false)
         }
         setBehavior(.dragged, facing: facing)
     }
@@ -1034,7 +1038,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             }
         }
 
-        let keepVisible = isShowcaseActive || isChatModeActive || (state == .speaking || state == .approval || state == .jealous || state == .happy)
+        let keepVisible = isShowcaseActive || isChatModeActive || state == .approval
         setBusyKeepingVisible(keepVisible)
     }
 
@@ -1052,7 +1056,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         } else {
             scheduleNextPatrol()
         }
-        let keepVisible = isShowcaseActive || isChatModeActive || (currentState == .speaking || currentState == .approval || currentState == .jealous || currentState == .happy)
+        let keepVisible = isShowcaseActive || isChatModeActive || currentState == .approval
         setBusyKeepingVisible(keepVisible)
     }
 
@@ -1074,7 +1078,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         } else {
             scheduleNextPatrol()
         }
-        let keepVisible = isShowcaseActive || isChatModeActive || (currentState == .speaking || currentState == .approval || currentState == .jealous || currentState == .happy)
+        let keepVisible = isShowcaseActive || isChatModeActive || currentState == .approval
         setBusyKeepingVisible(keepVisible)
     }
 
@@ -1421,6 +1425,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
         animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y), duration: 0.26)
         setBehavior(edge == .left ? .peekLeft : .peekRight, facing: edge == .left ? 1 : -1)
+        onEdgeDockedChanged?(true)
         savePosition()
     }
 
@@ -1441,6 +1446,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
         animateOrigin(to: NSPoint(x: targetX, y: vf.minY), duration: 0.26)
         setBehavior(edge == .left ? .peekLeft : .peekRight, facing: edge == .left ? 1 : -1)
+        onEdgeDockedChanged?(true)
 
         // Slide smoothly back out after a cute 5–8s peek!
         autoPeekReturnTimer?.invalidate()
@@ -1497,6 +1503,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             } else {
                 evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
             }
+            onEdgeDockedChanged?(false)
         } else if isUsingMetal {
             metalView.setEdgeDocked(true, edge: edge, peekingHidden: false)
             metalView.playEdgeHangSwing(edge: edge, style: .peek)

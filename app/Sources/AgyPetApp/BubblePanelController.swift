@@ -46,6 +46,7 @@ final class BubblePanelController: NSObject {
     private var activeContent: ActiveContent = .none
     private var isVisible = false
     private var isSuppressed = false
+    private var isSpeechBubbleMutedForEdgeDock = false
     private var isListening = false
     private(set) var isShowingQuota = false
     private(set) var isQuotaPinned = false
@@ -163,6 +164,22 @@ final class BubblePanelController: NSObject {
         }
     }
 
+    func setEdgeDockedSpeechMuted(_ muted: Bool) {
+        isSpeechBubbleMutedForEdgeDock = muted
+        guard muted else { return }
+        // Immediately hide any currently visible speech / status / toast bubble when docked at edge.
+        switch activeContent {
+        case .bubbleStack, .toast:
+            bubbleStack.removeAll()
+            renderedBubbleIDs.removeAll()
+            dismissTimer?.invalidate()
+            dismissTimer = nil
+            hidePanel()
+        default:
+            break
+        }
+    }
+
     func setBubbleScale(_ newScale: Double, force: Bool = false) {
         let clamped = ScalePreset.clampBubble(newScale)
         if !force && abs(clamped - bubbleScale) < 0.0001 {
@@ -235,6 +252,7 @@ final class BubblePanelController: NSObject {
     }
 
     func pushBubble(_ bubble: BubblePayload, audioID: String? = nil, replaceStack: Bool = false) {
+        if isSpeechBubbleMutedForEdgeDock { return }
         let trimmed = bubble.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard !isListening else { return }
@@ -442,6 +460,7 @@ final class BubblePanelController: NSObject {
     // MARK: - Mode 2: Toast Pill
 
     func showToast(_ text: String, duration: TimeInterval = 1.6) {
+        if isSpeechBubbleMutedForEdgeDock { return }
         guard !isListening, activeApproval == nil else { return }
         bubbleStack.removeAll()
         renderedBubbleIDs.removeAll()
