@@ -38,10 +38,11 @@ func (c LSContext) String() string {
 // Dispatcher handles task dispatch exclusively by creating Antigravity Desktop App
 // sidebar conversations via ConversationService/CreateConversation.
 type Dispatcher struct {
-	mu          sync.RWMutex
-	lsCtx       LSContext
-	lsUnhealthy bool
-	httpClient  *http.Client
+	mu               sync.RWMutex
+	lsCtx            LSContext
+	lsUnhealthy      bool
+	consecutiveAuthF int
+	httpClient       *http.Client
 }
 
 // NewDispatcher initializes a Dispatcher, seeding LS context from process env if present.
@@ -152,6 +153,9 @@ func (d *Dispatcher) UpdateLSContext(address, csrfToken, projectID string) bool 
 		d.lsUnhealthy = false
 		changed = true
 	}
+	if address != "" || csrfToken != "" {
+		d.consecutiveAuthF = 0
+	}
 	return changed
 }
 
@@ -172,12 +176,22 @@ func (d *Dispatcher) LSConnected() bool {
 func (d *Dispatcher) markLSHealthy() {
 	d.mu.Lock()
 	d.lsUnhealthy = false
+	d.consecutiveAuthF = 0
 	d.mu.Unlock()
 }
 
 func (d *Dispatcher) markLSUnhealthy() {
 	d.mu.Lock()
 	d.lsUnhealthy = true
+	d.mu.Unlock()
+}
+
+func (d *Dispatcher) recordPollAuthFailure() {
+	d.mu.Lock()
+	d.consecutiveAuthF++
+	if d.consecutiveAuthF >= 3 {
+		d.lsUnhealthy = true
+	}
 	d.mu.Unlock()
 }
 
@@ -327,12 +341,19 @@ func (d *Dispatcher) GetConversationState(ctx context.Context, convID string) (r
 
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			d.markLSUnhealthy()
+		}
 		return "", "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			d.recordPollAuthFailure()
+		}
 		return "", "", fmt.Errorf("GetConversation returned HTTP %d", resp.StatusCode)
 	}
+	d.markLSHealthy()
 	var parsed getConvResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed); err != nil {
 		return "", "", err
@@ -404,12 +425,19 @@ func (d *Dispatcher) ListConversations(ctx context.Context, pageSize int) ([]LSC
 
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
+		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			d.markLSUnhealthy()
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			d.recordPollAuthFailure()
+		}
 		return nil, fmt.Errorf("ListConversations returned HTTP %d", resp.StatusCode)
 	}
+	d.markLSHealthy()
 	var parsed listConvsResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&parsed); err != nil {
 		return nil, err

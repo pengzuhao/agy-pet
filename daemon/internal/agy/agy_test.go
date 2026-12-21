@@ -554,3 +554,33 @@ func TestBuildCompanionAGYArgsOmitsInvalidEffortNone(t *testing.T) {
 		t.Fatalf("expected primary model gemini-4-hydrogen-low, got %q", companionModelCandidates[0])
 	}
 }
+
+func TestListConversationsMarksUnhealthyOnRepeatedAuthFailure(t *testing.T) {
+	client := handlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	d := NewDispatcher("agy", client)
+	d.UpdateLSContext("127.0.0.1:42101", "stale-tok", "proj-1")
+	if !d.LSConnected() {
+		t.Fatal("expected LSConnected() == true initially")
+	}
+	// First 2 auth failures tolerate transient glitches; 3rd consecutive failure flips LSConnected to false.
+	for i := 0; i < 2; i++ {
+		if _, err := d.ListConversations(context.Background(), 5); err == nil {
+			t.Fatal("expected 401 error")
+		}
+		if !d.LSConnected() {
+			t.Fatalf("expected LSConnected() still true after %d auth failures", i+1)
+		}
+	}
+	if _, err := d.ListConversations(context.Background(), 5); err == nil {
+		t.Fatal("expected 401 error on 3rd attempt")
+	}
+	if d.LSConnected() {
+		t.Fatal("expected LSConnected() == false after 3 consecutive auth failures")
+	}
+	// Re-syncing fresh credentials recovers immediately.
+	if !d.UpdateLSContext("127.0.0.1:42101", "fresh-tok", "proj-1") || !d.LSConnected() {
+		t.Fatal("expected LSConnected() == true after UpdateLSContext recovery")
+	}
+}

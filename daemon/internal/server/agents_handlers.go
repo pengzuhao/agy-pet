@@ -342,6 +342,6 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 		if s.deps.Dispatcher.LSConnected() {
 			return s.deps.Dispatcher.Dispatch(ctx, text, target)
 		}
-		return "", "", errors.Join(agy.ErrLSNotConnected, fmt.Errorf("当前目标 Agent (%s) 暂未检测到可用 CLI，请在设置中心接入 Antigravity / Claude Code / Codex / Cursor", agents.DisplayName(chosen)))
+		return "", "", errors.Join(agy.ErrLSNotConnected, fmt.Errorf("当前目标 Agent (%s) 暂未检测到可用连接，请在 Antigravity AI 对话框发 /pet-connect 或在设置中心接入 Claude/Codex/Cursor", agents.DisplayName(chosen)))
 	}
 }

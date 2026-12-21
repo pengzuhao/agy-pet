@@ -32,6 +32,7 @@ final class DaemonClient: @unchecked Sendable {
     var onQuota: ((QuotaData) -> Void)?
     var onConfig: ((AppConfig) -> Void)?
     var onMotionPlay: ((MotionPlayEvent) -> Void)?
+    var onLSStatusChanged: ((Bool) -> Void)?
 
     init(baseURLString: String = "http://127.0.0.1:17388") {
         self.baseURL = URL(string: baseURLString)!
@@ -279,6 +280,11 @@ final class DaemonClient: @unchecked Sendable {
         case "motion_play":
             if let mp = try? decoder.decode(MotionPlayEvent.self, from: jsonData) {
                 await MainActor.run { self.onMotionPlay?(mp) }
+            }
+        case "ls_status":
+            struct LSStatusPayload: Decodable { let lsConnected: Bool }
+            if let ls = try? decoder.decode(LSStatusPayload.self, from: jsonData) {
+                await MainActor.run { self.onLSStatusChanged?(ls.lsConnected) }
             }
         default:
             break

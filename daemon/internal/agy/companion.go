@@ -58,16 +58,17 @@ const maxCompanionMemoryTurns = 16
 // process (with auto-restart, model fallback & idle management), persistent multi-turn conversation memory,
 // and tracks its own conversation IDs to prevent hook self-loops.
 type CompanionBrain struct {
-	mu            sync.Mutex
-	backend       CompanionBackend
-	ownConvIDs    map[string]struct{}
-	memoryTurns   []CompanionMemoryTurn
-	memoryPath    string
-	activeTurns   int
-	idleTimeout   time.Duration
-	idleTimer     *time.Timer
-	closed        bool
-	lsConnectedFn func() bool
+	mu               sync.Mutex
+	backend          CompanionBackend
+	ownConvIDs       map[string]struct{}
+	memoryTurns      []CompanionMemoryTurn
+	memoryPath       string
+	activeTurns      int
+	idleTimeout      time.Duration
+	idleTimer        *time.Timer
+	closed           bool
+	lsConnectedFn    func() bool
+	dispatchInfoFn   func() (lsConnected bool, preferredAgent string, resolvedTarget string)
 }
 
 // EnablePersistentMemory loads rolling conversation history from filePath and persists future turns atomically.
@@ -160,6 +161,13 @@ func (c *CompanionBrain) recordMemoryTurn(now time.Time, character, userText, as
 func (c *CompanionBrain) SetLSConnectedProvider(fn func() bool) {
 	c.mu.Lock()
 	c.lsConnectedFn = fn
+	c.mu.Unlock()
+}
+
+// SetDispatchInfoProvider injects live dispatch routing metadata (LS connection + preferred/resolved Agent).
+func (c *CompanionBrain) SetDispatchInfoProvider(fn func() (lsConnected bool, preferredAgent string, resolvedTarget string)) {
+	c.mu.Lock()
+	c.dispatchInfoFn = fn
 	c.mu.Unlock()
 }
 
@@ -277,15 +285,26 @@ func (c *CompanionBrain) ChatWithContext(
 
 	c.mu.Lock()
 	lsFn := c.lsConnectedFn
+	dispatchFn := c.dispatchInfoFn
 	c.mu.Unlock()
 	lsConnected := true
-	if lsFn != nil {
+	preferredAgent := "auto"
+	resolvedTarget := "agy"
+	if dispatchFn != nil {
+		lsConnected, preferredAgent, resolvedTarget = dispatchFn()
+	} else if lsFn != nil {
 		lsConnected = lsFn()
 	}
 
 	dispatchChannelDesc := "- 当前已连接 Antigravity 桌面端侧边栏（LS 已连接）：你通过 `[DISPATCH]` 派发的任务会直接在 Antigravity 左侧边栏新建会话并自动执行，完成后主动语音汇报。"
-	if !lsConnected {
-		dispatchChannelDesc = "- 当前未连接 Antigravity 桌面端侧边栏（LS 未连接）：本宠物已禁止通过后台 CLI 执行任务，只允许通过 Antigravity 新开会话执行。如果对方要求你改代码、修 Bug、跑命令等任务，请不要输出 `[DISPATCH]`，直接用人设口吻如实提醒对方：当前尚未同步到 Antigravity 侧边栏会话令牌，请在 Antigravity 对话里运行一次 `./scripts/start.sh` 即可 1 秒热接通（无需重启宠物），接通后就能直接帮你新开会话啦。"
+	if preferredAgent == "claude" || preferredAgent == "codex" || preferredAgent == "cursor" {
+		dispatchChannelDesc = fmt.Sprintf("- 当前默认语音派活目标已设为 %s CLI：你通过 `[DISPATCH]` 派发的任务会直接交给 %s 执行，完成后主动语音汇报。", preferredAgent, preferredAgent)
+	} else if !lsConnected {
+		if resolvedTarget == "claude" || resolvedTarget == "codex" || resolvedTarget == "cursor" {
+			dispatchChannelDesc = fmt.Sprintf("- 当前未连接 Antigravity 桌面端侧边栏（LS 未连接），但本机已检测到 %s CLI 可作为备选派活通道。如果对方明确要求在 Antigravity IDE 里新开会话，请不要输出 `[DISPATCH]`，用人设口吻清晰提醒对方：Antigravity 出于安全隔离不会给底部 Terminal 终端注入侧边栏令牌，只需在 Antigravity 左侧 AI 对话输入框里发一句 `/pet-connect`（或让 AI 帮忙运行一次 `agy-petd connect-ls`）就能 1 秒热接通；如果对方只是让你直接把活派出去执行，你可以输出 `[DISPATCH]` 交给 %s 执行。", resolvedTarget, resolvedTarget)
+		} else {
+			dispatchChannelDesc = "- 当前未连接 Antigravity 桌面端侧边栏（LS 未连接）：本宠物已禁止通过后台 `agy -p` 执行任务，只允许通过 Antigravity 新开侧边栏会话执行。如果对方要求你改代码、修 Bug、跑命令或新开 IDE 会话，请不要输出 `[DISPATCH]`，直接用人设口吻如实提醒对方：当前尚未同步到 Antigravity 侧边栏令牌（注意 IDE 底部 Terminal 终端里直接跑脚本拿不到令牌哦），只需切到 Antigravity 左侧 AI 对话输入框发一句 `/pet-connect`（或让 AI 帮你跑一次 `./scripts/start.sh`），1 秒就能热接通，无需重启桌宠！"
+		}
 	}
 
 	now := rtCtx.Now

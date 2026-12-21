@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
 	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
@@ -65,6 +66,7 @@ type Server struct {
 	voiceGen    atomic.Uint64
 	reportGen   atomic.Uint64
 	audioSeq    atomic.Uint64
+	lastLSConn  atomic.Bool
 
 	dispatchMu sync.Mutex
 	dispatched map[string]dispatchedTask
@@ -87,8 +89,22 @@ func New(deps Dependencies) *Server {
 		watchPollInterval: 3 * time.Second,
 		watchStopGrace:    1500 * time.Millisecond,
 	}
+	if deps.Dispatcher != nil {
+		s.lastLSConn.Store(deps.Dispatcher.LSConnected())
+	}
 	if deps.Dispatcher != nil && deps.Companion != nil {
 		deps.Companion.SetLSConnectedProvider(deps.Dispatcher.LSConnected)
+		deps.Companion.SetDispatchInfoProvider(func() (bool, string, string) {
+			lsOK := deps.Dispatcher.LSConnected()
+			pref := "auto"
+			if deps.ConfigStore != nil {
+				if p := strings.TrimSpace(deps.ConfigStore.Get().PreferredAgent); p != "" {
+					pref = agents.NormalizeAgentID(p)
+				}
+			}
+			resolved := agents.ResolveDispatchTarget(pref, lsOK)
+			return lsOK, pref, resolved
+		})
 	}
 	s.registerRoutes()
 	go s.sessionReconcileLoop()
@@ -108,6 +124,18 @@ func (s *Server) sessionReconcileLoop() {
 	}
 }
 
+func (s *Server) broadcastLSStatusIfChanged() {
+	if s.deps.Dispatcher == nil || s.deps.Hub == nil {
+		return
+	}
+	cur := s.deps.Dispatcher.LSConnected()
+	if s.lastLSConn.Swap(cur) != cur {
+		s.deps.Hub.Broadcast("ls_status", map[string]any{
+			"lsConnected": cur,
+		})
+	}
+}
+
 func (s *Server) reconcileSessionsOnce() {
 	if s.deps.Machine == nil {
 		return
@@ -118,6 +146,7 @@ func (s *Server) reconcileSessionsOnce() {
 		ctx, cancel := context.WithTimeout(s.closeCtx, 2*time.Second)
 		convs, err := s.deps.Dispatcher.ListConversations(ctx, 30)
 		cancel()
+		s.broadcastLSStatusIfChanged()
 		if err == nil {
 			for _, c := range convs {
 				st := state.LSConvState{
@@ -1062,7 +1091,8 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 			func(route string, dispatchPrompt string) {
 				switch route {
 				case "dispatch":
-					rName, convID, dErr := s.deps.Dispatcher.Dispatch(turnCtx, dispatchPrompt, target)
+					rName, convID, dErr := s.dispatchVoiceTaskMultiAgent(turnCtx, cfg, p, dispatchPrompt, target, turnCtx, turnGen)
+					s.broadcastLSStatusIfChanged()
 					if dErr == nil {
 						log.Printf("voice input (mode=auto): target=%s route=%s convID=%s lsConnected=%v", target, rName, convID, s.deps.Dispatcher.LSConnected())
 						s.trackDispatchedTask(convID, dispatchPrompt, rName)
@@ -1071,7 +1101,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 					}
 					log.Printf("dispatch_app failed (CLI fallback disabled): %v", dErr)
 					if errors.Is(dErr, agy.ErrLSNotConnected) {
-						s.deps.Machine.ShowBubble("⚠️ 还没同步到 Antigravity 侧边栏令牌，无法新开会话（已禁用后台 CLI）。请在 Antigravity 对话里运行 ./scripts/start.sh 即可 1 秒热接通~", model.EmotionWorried, 8000, "error")
+						s.deps.Machine.ShowBubble("⚠️ 还没同步到 Antigravity 侧边栏令牌（底部 Terminal 面板拿不到令牌哦）。请在 Antigravity 左侧 AI 对话框发一句 /pet-connect 即可 1 秒接通~", model.EmotionWorried, 8000, "error")
 					} else {
 						s.deps.Machine.ShowBubble("⚠️ 新开 Antigravity 会话失败："+dErr.Error(), model.EmotionWorried, 8000, "error")
 					}
@@ -1108,7 +1138,8 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 			}
 			// Offline / no-agy graceful fallback: use local heuristic router + persona line (session-only, never CLI).
 			if agy.HeuristicShouldDispatch(text) {
-				route, convID, dErr := s.deps.Dispatcher.Dispatch(turnCtx, text, target)
+				route, convID, dErr := s.dispatchVoiceTaskMultiAgent(turnCtx, cfg, p, text, target, turnCtx, turnGen)
+				s.broadcastLSStatusIfChanged()
 				if dErr == nil {
 					log.Printf("voice input (mode=auto heuristic): target=%s route=%s convID=%s lsConnected=%v", target, route, convID, s.deps.Dispatcher.LSConnected())
 					s.trackDispatchedTask(convID, text, route)
@@ -1118,7 +1149,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				reportRoute("chat", "")
-				s.enqueueSentence(turnCtx, turnGen, sentCh, "还没同步到 Antigravity 侧边栏令牌，暂时没法帮你开新会话哦，在 Antigravity 对话里运行一次 start.sh 就能 1 秒热接通！", model.EmotionWorried)
+				s.enqueueSentence(turnCtx, turnGen, sentCh, "还没同步到 Antigravity 侧边栏令牌（底部终端拿不到哦），在 Antigravity 左侧 AI 对话框发一句 /pet-connect 就能 1 秒热接通！", model.EmotionWorried)
 				return
 			}
 			reportRoute("chat", "")
@@ -2247,6 +2278,7 @@ func (s *Server) handleLSConnect(w http.ResponseWriter, r *http.Request) {
 		log.Printf("LS context synced via /api/ls/connect: %s", s.deps.Dispatcher.LSContextSummary())
 		go s.reconcileSessionsOnce()
 	}
+	s.broadcastLSStatusIfChanged()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"lsConnected": s.deps.Dispatcher.LSConnected(),
@@ -2265,6 +2297,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		log.Printf("LS context updated from hook %s: %s", event, s.deps.Dispatcher.LSContextSummary())
 		go s.reconcileSessionsOnce()
 	}
+	s.broadcastLSStatusIfChanged()
 
 	var payload model.HookPayload
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))

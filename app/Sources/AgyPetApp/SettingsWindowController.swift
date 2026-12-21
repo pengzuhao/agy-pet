@@ -144,6 +144,19 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         evalJS("window.agySettings && window.agySettings.setShowcaseActive(\(active ? "true" : "false"))")
     }
 
+    func updateLSConnected(_ connected: Bool) {
+        if let cur = self.health {
+            self.health = HealthResponse(
+                ok: cur.ok,
+                version: cur.version,
+                lsConnected: connected,
+                ttsStatus: cur.ttsStatus,
+                runtimeMode: cur.runtimeMode
+            )
+        }
+        evalJS("window.agySettings && window.agySettings.updateLSConnected && window.agySettings.updateLSConnected(\(connected ? "true" : "false"))")
+    }
+
     func updateSystemMetrics(_ metrics: SystemMetrics) {
         self.latestMetrics = metrics
         guard isWebLoaded, window?.isVisible == true else { return }
@@ -319,6 +332,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             let packId = (dict["packId"] as? String) ?? ""
             if !clip.isEmpty {
                 onPlayMotionRequested?(clip, label, packId)
+            }
+        case "copyText":
+            if let text = dict["text"] as? String, !text.isEmpty {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
             }
         case "openExternalURL":
             if let raw = (dict["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),

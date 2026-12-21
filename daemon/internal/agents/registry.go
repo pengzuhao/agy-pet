@@ -41,6 +41,7 @@ type AgentStatus struct {
 	HookInstalled bool   `json:"hookInstalled"`
 	MCPInstalled  bool   `json:"mcpInstalled"`
 	Connected     bool   `json:"connected"` // true if hook or MCP or LS is active
+	LSConnected   bool   `json:"lsConnected,omitempty"`
 	ActiveTasks   int    `json:"activeTasks"`
 	Platform      string `json:"platform"`
 }
@@ -54,7 +55,7 @@ var catalog = []AgentSpec{
 		Description:  "原生侧边栏 LS 直连 + Hooks + MCP + 额度查询",
 		Capabilities: []string{"hooks", "mcp", "dispatch", "approval"},
 		HookConfig:   "~/.gemini/config/hooks.json",
-		MCPConfig:    "~/.gemini/antigravity/mcp_config.json",
+		MCPConfig:    "~/.gemini/config/mcp_config.json",
 		CLIHint:      "agy",
 	},
 	{
@@ -229,7 +230,9 @@ func DetectAll(homeOverride string, lsConnected bool, activeByAgent map[string]i
 			st.Detected = st.CLIAvailable || dirExists(filepath.Join(home, ".gemini"))
 			st.HookInstalled = fileContainsMarker(filepath.Join(home, ".gemini", "config", "hooks.json"), "agy-pet") ||
 				fileContainsMarker(filepath.Join(home, ".gemini", "config", "hooks.json"), "hook-bridge")
-			st.MCPInstalled = fileContainsMarker(filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"), "agy-pet")
+			st.MCPInstalled = fileContainsMarker(filepath.Join(home, ".gemini", "config", "mcp_config.json"), "agy-pet") ||
+				fileContainsMarker(filepath.Join(home, ".gemini", "config", "plugins", "agy-pet", "mcp_config.json"), "agy-pet")
+			st.LSConnected = lsConnected
 			st.Connected = lsConnected || st.HookInstalled || st.MCPInstalled
 
 		case AgentClaude:

@@ -55,18 +55,20 @@ else
   fi
   if [[ -n "${ANTIGRAVITY_LS_ADDRESS:-}" && -n "${ANTIGRAVITY_CSRF_TOKEN:-}" ]]; then
     echo "[agy-pet] Syncing Antigravity Desktop App LS context to running agy-petd..."
-    SYNC_ARGS=(
-      -fsS --max-time 2 -X POST
-      -H "X-AGY-LS-Address: ${ANTIGRAVITY_LS_ADDRESS}"
-    )
-    if [[ -n "${ANTIGRAVITY_PROJECT_ID:-}" ]]; then
-      SYNC_ARGS+=(-H "X-AGY-Project-Id: ${ANTIGRAVITY_PROJECT_ID}")
-    fi
-    CSRF_SAFE="${ANTIGRAVITY_CSRF_TOKEN//\\/\\\\}"
-    CSRF_SAFE="${CSRF_SAFE//\"/\\\"}"
-    CSRF_SAFE="${CSRF_SAFE//$'\r'/}"
-    CSRF_SAFE="${CSRF_SAFE//$'\n'/}"
-    curl "${SYNC_ARGS[@]}" -K <(printf 'header = "X-AGY-CSRF-Token: %s"\n' "${CSRF_SAFE}") "http://127.0.0.1:17388/api/ls/connect" >/dev/null 2>&1 || true
+    "${DAEMON_BIN}" connect-ls >/dev/null 2>&1 || {
+      SYNC_ARGS=(
+        -fsS --max-time 2 -X POST
+        -H "X-AGY-LS-Address: ${ANTIGRAVITY_LS_ADDRESS}"
+      )
+      if [[ -n "${ANTIGRAVITY_PROJECT_ID:-}" ]]; then
+        SYNC_ARGS+=(-H "X-AGY-Project-Id: ${ANTIGRAVITY_PROJECT_ID}")
+      fi
+      CSRF_SAFE="${ANTIGRAVITY_CSRF_TOKEN//\\/\\\\}"
+      CSRF_SAFE="${CSRF_SAFE//\"/\\\"}"
+      CSRF_SAFE="${CSRF_SAFE//$'\r'/}"
+      CSRF_SAFE="${CSRF_SAFE//$'\n'/}"
+      curl "${SYNC_ARGS[@]}" -K <(printf 'header = "X-AGY-CSRF-Token: %s"\n' "${CSRF_SAFE}") "http://127.0.0.1:17388/api/ls/connect" >/dev/null 2>&1 || true
+    }
   fi
 fi
 
@@ -91,6 +93,8 @@ HEALTH="$(curl -fsS --max-time 2 "http://127.0.0.1:17388/api/health" 2>/dev/null
 if [[ "${HEALTH}" == *'"lsConnected":true'* ]]; then
   echo "[agy-pet] LS status: connected (voice dispatch -> Antigravity sidebar)"
 else
-  echo "[agy-pet] LS status: NOT connected (normal shell has no Antigravity LS env; run ./scripts/start.sh inside an Antigravity chat to connect sidebar)"
+  echo "[agy-pet] LS status: NOT connected"
+  echo "[agy-pet] 说明: Antigravity 出于安全隔离，不会向普通终端或 IDE 底部 Terminal 面板注入侧边栏令牌 (ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN)，仅向「左侧 AI 对话框」中由 Agent 执行的命令注入。"
+  echo "[agy-pet] 解决: 请直接切到 Antigravity 左侧 AI 对话输入框发送 /pet-connect（或让 AI 执行 ./scripts/start.sh），1 秒即可热接通侧边栏。"
 fi
 echo "[agy-pet] Done! Look for Gemini-chan on your desktop and the tray icon in the menu bar."

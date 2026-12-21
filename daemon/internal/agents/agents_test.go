@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,5 +98,49 @@ func TestInstallAndUninstallAllSixAgents(t *testing.T) {
 		if err != nil || !ures.OK {
 			t.Fatalf("Uninstall(%s) failed: err=%v res=%+v", id, err, ures)
 		}
+	}
+}
+
+func TestInstallAGYUsesOfficialSchemaAndTracksLSConnected(t *testing.T) {
+	fakeHome := t.TempDir()
+	fakeBin := filepath.Join(fakeHome, "bin", "agy-petd")
+
+	res, err := Install(AgentAGY, fakeBin, fakeHome, fakeHome)
+	if err != nil || !res.OK {
+		t.Fatalf("Install(agy) failed: err=%v res=%+v", err, res)
+	}
+
+	// Verify official Antigravity hooks.json top-level "agy-pet" schema (not legacy Claude "hooks" wrapper).
+	hooksBytes, err := os.ReadFile(filepath.Join(fakeHome, ".gemini", "config", "hooks.json"))
+	if err != nil {
+		t.Fatalf("read hooks.json: %v", err)
+	}
+	var hooksObj map[string]any
+	if err := json.Unmarshal(hooksBytes, &hooksObj); err != nil {
+		t.Fatalf("unmarshal hooks.json: %v", err)
+	}
+	if _, ok := hooksObj["agy-pet"]; !ok {
+		t.Fatalf("expected top-level agy-pet key in hooks.json, got: %s", string(hooksBytes))
+	}
+	if _, hasLegacy := hooksObj["hooks"]; hasLegacy {
+		t.Fatalf("unexpected legacy 'hooks' wrapper in Antigravity hooks.json: %s", string(hooksBytes))
+	}
+
+	// Verify official MCP config path ~/.gemini/config/mcp_config.json and /pet-connect skill.
+	if _, err := os.Stat(filepath.Join(fakeHome, ".gemini", "config", "mcp_config.json")); err != nil {
+		t.Fatalf("expected ~/.gemini/config/mcp_config.json to exist: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fakeHome, ".gemini", "config", "skills", "pet-connect", "SKILL.md")); err != nil {
+		t.Fatalf("expected /pet-connect SKILL.md to exist: %v", err)
+	}
+
+	// Verify DetectAll separates LSConnected from HookInstalled/MCPInstalled.
+	stOff := DetectAll(fakeHome, false, nil)[0]
+	if stOff.ID != AgentAGY || !stOff.HookInstalled || !stOff.MCPInstalled || stOff.LSConnected {
+		t.Fatalf("expected HookInstalled=true MCPInstalled=true LSConnected=false, got %+v", stOff)
+	}
+	stOn := DetectAll(fakeHome, true, nil)[0]
+	if !stOn.LSConnected {
+		t.Fatalf("expected LSConnected=true when lsConnected=true, got %+v", stOn)
 	}
 }
