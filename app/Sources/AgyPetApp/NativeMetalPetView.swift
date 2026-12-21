@@ -1862,6 +1862,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let approvalTasks = activeTasks.filter { $0.status == "approval" }
         let runningCount = runningTasks.count
         let approvalCount = max(approvalTasks.count, pendingApprovalCount)
+        let successDoneCount = completedTasks.filter { $0.status != "error" }.count
+        let errorDoneCount = completedTasks.filter { $0.status == "error" }.count
         let doneCount = completedTasks.count
         let compactEdge = edgeDocked && edgePeekingHidden
 
@@ -1879,21 +1881,31 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             return
         }
 
-        // Strict display order: 进行中 (⚡) · 审批中 (🛡️) · 已完成 (✓)
+        // Strict display order: 进行中 (⚡) · 审批中 (🛡️) · 已完成 (✓) / 出错 (⚠️)
         // Retention policy:
         // - 进行中 & 审批中: persistent until resolved (never fade out)
-        // - 已完成 (standalone): display 15s then smoothly fade out (0.5s) and auto-ack; click to dismiss early
-        // - 已完成 (alongside active/approval): rolling 60s window enforced by daemon
+        // - 已完成/出错 (standalone): display 15s then smoothly fade out (0.5s) and auto-ack; click to dismiss early
+        // - 已完成/出错 (alongside active/approval): rolling 60s window enforced by daemon
         if runningCount == 0 && approvalCount == 0 {
             let txt: String
-            if compactEdge {
-                txt = "✓\(doneCount)"
+            if errorDoneCount > 0 && successDoneCount == 0 {
+                txt = compactEdge
+                    ? "⚠️\(errorDoneCount)"
+                    : (errorDoneCount > 1 ? "⚠️ \(errorDoneCount)项出错" : "⚠️ 任务出错")
+                taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.56, green: 0.12, blue: 0.16, alpha: 0.90).cgColor
+                taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.97, green: 0.44, blue: 0.44, alpha: 0.70).cgColor
+            } else if errorDoneCount > 0 && successDoneCount > 0 {
+                txt = "✓\(successDoneCount) · ⚠️\(errorDoneCount)"
+                taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.57, green: 0.25, blue: 0.05, alpha: 0.90).cgColor
+                taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.68).cgColor
             } else {
-                txt = doneCount > 1 ? "✓ \(doneCount)项完成" : "✓ 全部完成"
+                txt = compactEdge
+                    ? "✓\(successDoneCount)"
+                    : (successDoneCount > 1 ? "✓ \(successDoneCount)项完成" : "✓ 全部完成")
+                taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.38, blue: 0.28, alpha: 0.88).cgColor
+                taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.58).cgColor
             }
             setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
-            taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.38, blue: 0.28, alpha: 0.88).cgColor
-            taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.58).cgColor
             taskDoneFadeTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: false) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self = self,
@@ -1926,7 +1938,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             var parts: [String] = []
             if runningCount > 0 { parts.append("⚡\(runningCount)") }
             if approvalCount > 0 { parts.append("🛡️\(approvalCount)") }
-            if doneCount > 0 { parts.append("✓\(doneCount)") }
+            if successDoneCount > 0 { parts.append("✓\(successDoneCount)") }
+            if errorDoneCount > 0 { parts.append("⚠️\(errorDoneCount)") }
             let txt = parts.joined(separator: " · ")
             setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
             if approvalCount > 0 {

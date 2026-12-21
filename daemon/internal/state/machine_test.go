@@ -408,6 +408,41 @@ func TestSessionCountsDeduplicationApprovalAndReconcile(t *testing.T) {
 	if snap.PendingApprovals != 0 || len(snap.CompletedTasks) != 0 || len(snap.ActiveSessions) != 1 {
 		t.Fatalf("unexpected state after cancel: pending=%d done=%d active=%d", snap.PendingApprovals, len(snap.CompletedTasks), len(snap.ActiveSessions))
 	}
+
+	// 7. Freshly started session (<4s) must NOT be prematurely completed when LS transiently reports RUN_STATE_IDLE.
+	m.UpsertSession("conv-fresh", "gemini", "/tmp", "", "new prompt", "thinking")
+	curTime = curTime.Add(1 * time.Second)
+	m.ReconcileSessions(map[string]LSConvState{
+		"conv-1":     {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
+		"conv-fresh": {RunState: "RUN_STATE_IDLE", Title: "new prompt"},
+	}, nil)
+	snap = m.Snapshot()
+	if len(snap.ActiveSessions) != 2 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected fresh session protected during 4s grace window, got active=%d done=%d", len(snap.ActiveSessions), len(snap.CompletedTasks))
+	}
+
+	// 8. Recently completed / canceled session must NOT be resurrected by a lagging LS RUN_STATE_RUNNING poll.
+	m.CompleteSession("conv-fresh", "new prompt", "done")
+	curTime = curTime.Add(2 * time.Second)
+	m.ReconcileSessions(map[string]LSConvState{
+		"conv-1":     {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
+		"conv-fresh": {RunState: "RUN_STATE_RUNNING", Title: "new prompt"},
+	}, nil)
+	snap = m.Snapshot()
+	if len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 1 {
+		t.Fatalf("expected recently completed conv-fresh NOT resurrected by lagging LS, got active=%d done=%d", len(snap.ActiveSessions), len(snap.CompletedTasks))
+	}
+
+	// 9. CancelSession removes active session without adding it to completedTasks and prevents resurrection.
+	m.CancelSession("conv-1")
+	curTime = curTime.Add(1 * time.Second)
+	m.ReconcileSessions(map[string]LSConvState{
+		"conv-1": {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
+	}, nil)
+	snap = m.Snapshot()
+	if len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 1 {
+		t.Fatalf("expected canceled conv-1 cleared without resurrecting or adding completed, got active=%d done=%d", len(snap.ActiveSessions), len(snap.CompletedTasks))
+	}
 }
 
 func snapUnmarshal(raw []byte, dst *model.StateSnapshot) error {
