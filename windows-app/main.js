@@ -485,6 +485,17 @@ async function patchConfig(patch) {
     }
     nextCfg.packClipSpeeds = merged;
   }
+  if (patch && patch.packSignatureClips && typeof patch.packSignatureClips === 'object') {
+    const mergedSigs = Object.assign({}, appState.config.packSignatureClips || {});
+    for (const [pid, arr] of Object.entries(patch.packSignatureClips)) {
+      if (!Array.isArray(arr) || arr.length === 0) {
+        delete mergedSigs[pid];
+      } else {
+        mergedSigs[pid] = arr.filter((s) => typeof s === 'string' && s.trim());
+      }
+    }
+    nextCfg.packSignatureClips = mergedSigs;
+  }
   appState.config = nextCfg;
   applyPetWindowConfig();
   if (petWin && !petWin.isDestroyed()) petWin.webContents.send('pet:config', appState.config);

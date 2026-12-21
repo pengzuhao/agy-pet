@@ -111,6 +111,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastIdleMotionConfig: PackIdleMotionConfig = .default
     private var lastClipSpeedOverridesPackId: String = ""
     private var lastClipSpeedOverrides: [String: Double] = [:]
+    private var lastSignatureClipsPackId: String = ""
+    private var lastSignatureClipsOverride: [String]? = nil
     private var lastActiveTasks: [ActiveSessionInfo] = []
     private var lastPendingApprovals: Int = 0
     private var lastCompletedTasks: [CompletedTaskInfo] = []
@@ -352,6 +354,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.setFxLevel(lastFxLevel)
         metalView.setMotionSpeed(lastMotionSpeed)
         metalView.setClipSpeedOverrides(lastClipSpeedOverrides, packId: lastClipSpeedOverridesPackId.isEmpty ? packId : lastClipSpeedOverridesPackId)
+        metalView.setSignatureClipsOverride(lastSignatureClipsOverride, packId: lastSignatureClipsPackId.isEmpty ? packId : lastSignatureClipsPackId)
         metalView.setTasksState(active: lastActiveTasks, pendingApprovals: lastPendingApprovals, completed: lastCompletedTasks)
         metalView.setEdgeDocked(dockedEdge != .none, edge: dockedEdge, peekingHidden: isPeekingHidden)
         metalView.setChatMode(lastChatModePhase)
@@ -1225,6 +1228,14 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         self.lastClipSpeedOverrides = overrides
         if isUsingMetal {
             metalView.setClipSpeedOverrides(overrides, packId: packId)
+        }
+    }
+
+    func setSignatureClipsOverride(_ clips: [String]?, packId: String) {
+        self.lastSignatureClipsPackId = packId
+        self.lastSignatureClipsOverride = clips
+        if isUsingMetal {
+            metalView.setSignatureClipsOverride(clips, packId: packId)
         }
     }
 

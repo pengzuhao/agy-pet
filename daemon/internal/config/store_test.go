@@ -133,6 +133,18 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 	if err != nil || len(c4.PackClipSpeeds) != 0 {
 		t.Fatalf("expected pack reset to clear overrides, err=%v got=%+v", err, c4.PackClipSpeeds)
 	}
+
+	// Custom signature clips: set, deduplicate, and clear with empty slice.
+	sigSet := map[string][]string{"dafeiyu": {"eat_gobble", "happy_bounce", "eat_gobble"}}
+	s1, err := reloaded.Update(model.ConfigPatch{PackSignatureClips: &sigSet})
+	if err != nil || len(s1.PackSignatureClips["dafeiyu"]) != 2 {
+		t.Fatalf("expected 2 deduplicated signature clips, err=%v got=%+v", err, s1.PackSignatureClips)
+	}
+	sigClear := map[string][]string{"dafeiyu": {}}
+	s2, err := reloaded.Update(model.ConfigPatch{PackSignatureClips: &sigClear})
+	if err != nil || len(s2.PackSignatureClips) != 0 {
+		t.Fatalf("expected signature clips cleared, err=%v got=%+v", err, s2.PackSignatureClips)
+	}
 }
 
 func TestStoreMigratesLegacyHealingLoliOnLoad(t *testing.T) {

@@ -420,6 +420,7 @@ struct AppConfig: Codable, Equatable {
     var preferredAgent: String
     var packIdleMotions: [String: PackIdleMotionConfig]
     var packClipSpeeds: [String: [String: Double]]
+    var packSignatureClips: [String: [String]]
     var scale: Double
     var bubbleScale: Double
     var personaId: String
@@ -751,6 +752,7 @@ struct AppConfig: Codable, Equatable {
         preferredAgent: "auto",
         packIdleMotions: [:],
         packClipSpeeds: [:],
+        packSignatureClips: [:],
         scale: 1.0,
         bubbleScale: 1.0,
         personaId: "genki_helper",
@@ -809,6 +811,7 @@ struct AppConfig: Codable, Equatable {
         preferredAgent: String = "auto",
         packIdleMotions: [String: PackIdleMotionConfig] = [:],
         packClipSpeeds: [String: [String: Double]] = [:],
+        packSignatureClips: [String: [String]] = [:],
         scale: Double,
         bubbleScale: Double,
         personaId: String,
@@ -852,6 +855,7 @@ struct AppConfig: Codable, Equatable {
         self.preferredAgent = Self.normalizePreferredAgent(preferredAgent)
         self.packIdleMotions = packIdleMotions
         self.packClipSpeeds = packClipSpeeds
+        self.packSignatureClips = packSignatureClips
         self.scale = scale
         self.bubbleScale = bubbleScale
         self.personaId = personaId
@@ -899,6 +903,7 @@ struct AppConfig: Codable, Equatable {
         self.preferredAgent = Self.normalizePreferredAgent(try? c.decode(String.self, forKey: .preferredAgent))
         self.packIdleMotions = (try? c.decode([String: PackIdleMotionConfig].self, forKey: .packIdleMotions)) ?? [:]
         self.packClipSpeeds = (try? c.decode([String: [String: Double]].self, forKey: .packClipSpeeds)) ?? [:]
+        self.packSignatureClips = (try? c.decode([String: [String]].self, forKey: .packSignatureClips)) ?? [:]
         self.scale = ScalePreset.clamp((try? c.decode(Double.self, forKey: .scale)) ?? d.scale)
         self.bubbleScale = ScalePreset.clampBubble((try? c.decode(Double.self, forKey: .bubbleScale)) ?? d.bubbleScale)
         self.personaId = (try? c.decode(String.self, forKey: .personaId)) ?? d.personaId
@@ -946,6 +951,11 @@ struct AppConfig: Codable, Equatable {
 
     func clipSpeedOverrides(for packId: String) -> [String: Double] {
         return packClipSpeeds[packId] ?? [:]
+    }
+
+    func signatureClipsOverride(for packId: String) -> [String]? {
+        guard let list = packSignatureClips[packId], !list.isEmpty else { return nil }
+        return list
     }
 }
 
