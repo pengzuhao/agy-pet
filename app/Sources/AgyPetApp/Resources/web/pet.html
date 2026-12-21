@@ -688,6 +688,7 @@
   let systemMetrics = null;
   let activeTasksList = [];
   let completedTasksList = [];
+  let pendingApprovalsCount = 0;
   let tasksStateHydrated = false;
   let seenCompletedTaskIds = new Set();
   let taskDoneFadeTimer = null;
@@ -809,10 +810,13 @@
     clearTimeout(taskDoneFadeTimer);
     taskDoneFadeTimer = null;
 
-    const running = Array.isArray(activeTasksList) ? activeTasksList : [];
+    const allActive = Array.isArray(activeTasksList) ? activeTasksList : [];
+    const running = allActive.filter((s) => s.status !== 'approval');
+    const approvals = allActive.filter((s) => s.status === 'approval');
+    const approvalCount = Math.max(approvals.length, Number(pendingApprovalsCount) || 0);
     const done = Array.isArray(completedTasksList) ? completedTasksList : [];
 
-    if (running.length === 0 && done.length === 0) {
+    if (running.length === 0 && approvalCount === 0 && done.length === 0) {
       if (currentState === 'thinking') {
         taskBadge.className = 'thinking-only';
         taskBadge.innerHTML = '…';
@@ -824,21 +828,27 @@
       return;
     }
 
-    if (running.length > 0) {
-      taskBadge.className = 'running';
-      taskBadge.innerHTML = done.length > 0
-        ? `⚡${running.length} · <span class="tb-done-num">✓${done.length}</span>`
-        : `⚡${running.length}`;
-    } else {
+    if (running.length === 0 && approvalCount === 0) {
       taskBadge.className = 'done-all';
       taskBadge.innerHTML = done.length > 1 ? `✓ ${done.length}项完成` : '✓ 全部完成';
-      // Auto-fade the "All Done" badge after 10s so it never clutters the desktop
       taskDoneFadeTimer = setTimeout(() => {
-        if (activeTasksList.length === 0) {
+        if (activeTasksList.length === 0 && (Number(pendingApprovalsCount) || 0) === 0) {
           taskBadgeWrap.classList.remove('visible');
           postNative({ type: 'ackTasks' });
         }
       }, 10000);
+    } else if (running.length === 0 && done.length === 0) {
+      taskBadge.className = 'running';
+      taskBadge.style.background = 'rgba(146, 64, 14, 0.92)';
+      taskBadge.innerHTML = `🛡️ ${approvalCount}项待审批`;
+    } else {
+      taskBadge.className = 'running';
+      taskBadge.style.background = approvalCount > 0 ? 'rgba(146, 64, 14, 0.92)' : '';
+      const parts = [];
+      if (running.length > 0) parts.push(`⚡${running.length}`);
+      if (approvalCount > 0) parts.push(`🛡️${approvalCount}`);
+      if (done.length > 0) parts.push(`<span class="tb-done-num">✓${done.length}</span>`);
+      taskBadge.innerHTML = parts.join(' · ');
     }
 
     const rows = [];
@@ -847,14 +857,21 @@
       const sub = s.lastTool ? `工具：${s.lastTool}` : (s.status || 'working');
       rows.push(`<div class="tp-row"><span class="tp-dot">⚡</span><span class="tp-text">${escapeTaskHtml(title)}<span class="tp-sub">${escapeTaskHtml(sub)}</span></span></div>`);
     }
+    for (const s of approvals.slice(0, 4)) {
+      const title = s.approvalSummary || s.lastTool || '等待审批确认';
+      const sub = s.lastTool ? `待审批：${s.lastTool}` : '审批中';
+      rows.push(`<div class="tp-row"><span class="tp-dot">🛡️</span><span class="tp-text">${escapeTaskHtml(title)}<span class="tp-sub">${escapeTaskHtml(sub)}</span></span></div>`);
+    }
     for (const d of done.slice(-4).reverse()) {
       const icon = d.status === 'error' ? '⚠️' : '✓';
       const dur = d.durationSec ? `用时 ${d.durationSec}s` : '刚完成';
       rows.push(`<div class="tp-row"><span class="tp-dot">${icon}</span><span class="tp-text">${escapeTaskHtml(d.summary || '已完成任务')}<span class="tp-sub">${escapeTaskHtml(dur)}</span></span></div>`);
     }
-    const headLabel = running.length > 0
-      ? `进行中 ${running.length}${done.length ? ` · 已完成 ${done.length}` : ''}`
-      : `已完成 ${done.length} 项`;
+    const headParts = [];
+    if (running.length > 0) headParts.push(`进行中 ${running.length}`);
+    if (approvalCount > 0) headParts.push(`审批中 ${approvalCount}`);
+    if (done.length > 0) headParts.push(`已完成 ${done.length}`);
+    const headLabel = headParts.join(' · ') || '任务状态';
     taskPopover.innerHTML = `<div class="tp-head"><span>${headLabel}</span>${done.length ? '<button class="tp-ack" id="tp-ack-btn">已读</button>' : ''}</div>${rows.join('')}`;
     const ackBtn = document.getElementById('tp-ack-btn');
     if (ackBtn) {
@@ -5032,6 +5049,7 @@
 
       activeTasksList = nextActive;
       completedTasksList = nextCompleted;
+      pendingApprovalsCount = Number(payload && payload.pendingApprovals) || 0;
       updateTaskBadge();
     },
     playMotionClip(payload) {

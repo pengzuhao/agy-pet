@@ -91,7 +91,49 @@ func New(deps Dependencies) *Server {
 		deps.Companion.SetLSConnectedProvider(deps.Dispatcher.LSConnected)
 	}
 	s.registerRoutes()
+	go s.sessionReconcileLoop()
 	return s
+}
+
+func (s *Server) sessionReconcileLoop() {
+	ticker := time.NewTicker(4 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.closeCtx.Done():
+			return
+		case <-ticker.C:
+			s.reconcileSessionsOnce()
+		}
+	}
+}
+
+func (s *Server) reconcileSessionsOnce() {
+	if s.deps.Machine == nil {
+		return
+	}
+	lsMap := map[string]state.LSConvState{}
+	if s.deps.Dispatcher != nil && s.deps.Dispatcher.LSConnected() {
+		ctx, cancel := context.WithTimeout(s.closeCtx, 2*time.Second)
+		convs, err := s.deps.Dispatcher.ListConversations(ctx, 30)
+		cancel()
+		if err == nil {
+			for _, c := range convs {
+				lsMap[c.ID] = state.LSConvState{
+					RunState: c.RunState,
+					Title:    c.Title,
+					Summary:  c.Summary,
+				}
+			}
+		}
+	}
+	var isOwn func(string) bool
+	if s.deps.Companion != nil {
+		isOwn = func(id string) bool {
+			return s.deps.Companion.IsOwnHook(id, "", "")
+		}
+	}
+	s.deps.Machine.ReconcileSessions(lsMap, isOwn)
 }
 
 // Close cancels any in-flight voice/synthesis and background watcher goroutines cleanly during shutdown.
@@ -2245,14 +2287,24 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
 
 		if !cfg.ApprovalEnabled {
-			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
+			if needsIDEApproval, reason, _ := approval.NeedsUserApproval(payload.ToolCall, cfg); needsIDEApproval {
+				s.deps.Machine.SetSessionApproval(payload.ConversationID, toolName, reason)
+				s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
+			} else {
+				s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 			return
 		}
 
 		highRisk, summary, cmdStr := approval.IsHighRisk(payload.ToolCall, cfg)
 		if !highRisk {
-			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
+			if needsIDEApproval, reason, _ := approval.NeedsUserApproval(payload.ToolCall, cfg); needsIDEApproval {
+				s.deps.Machine.SetSessionApproval(payload.ConversationID, toolName, reason)
+				s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
+			} else {
+				s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 			return
 		}
@@ -2263,6 +2315,8 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			timeoutSec = 30
 		}
 		req := s.deps.Approvals.Create(toolName, summary, cmdStr, payload.ConversationID, timeoutSec)
+		s.deps.Machine.SetSessionApproval(payload.ConversationID, toolName, summary)
+		s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
 		s.deps.Machine.SetApproval(&req, p.PickLineForUser("approval", cfg.UserNickname))
 		s.deps.Hub.Broadcast("approval_request", req)
 		s.emitCue(model.CueAlert, "", model.EmotionWorried, true)
@@ -2273,13 +2327,16 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			RequestID: req.RequestID,
 			Decision:  decision,
 		})
+		s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
 		s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
 
 		switch decision {
 		case "allow":
+			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
 			s.deps.Machine.SetState(model.StateWorking, p.PickLineForUser("working", cfg.UserNickname), p.EmotionForState(model.StateWorking), 4000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 		case "deny":
+			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "thinking")
 			s.deps.Machine.SetState(model.StateIdle, "已拦截该高风险操作！", model.EmotionTsundere, 4000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"decision": "deny",
@@ -2290,7 +2347,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			if timedOut {
 				reason = "Approval timed out in AGY-Pet; falling back to IDE confirmation"
 			}
-			s.deps.Machine.SetState(model.StateThinking, "", model.EmotionNeutral, 3000, "status", 0)
+			// Keep session marked as approval while IDE displays its confirmation dialog.
+			s.deps.Machine.SetSessionApproval(payload.ConversationID, toolName, "等待 IDE 确认")
+			s.deps.Machine.SetState(model.StateApproval, "", model.EmotionNeutral, 3000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"decision": "ask",
 				"reason":   reason,

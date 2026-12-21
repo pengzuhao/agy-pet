@@ -495,10 +495,11 @@ type ActiveSession struct {
 	AgentName      string    `json:"agentName,omitempty"`
 	ModelName      string    `json:"modelName,omitempty"`
 	Cwd            string    `json:"cwd,omitempty"`
-	LastTool       string    `json:"lastTool,omitempty"`
-	LastUserInput  string    `json:"lastUserInput,omitempty"`
-	Status         string    `json:"status"`
-	StartedAt      time.Time `json:"startedAt"`
+	LastTool        string    `json:"lastTool,omitempty"`
+	LastUserInput   string    `json:"lastUserInput,omitempty"`
+	ApprovalSummary string    `json:"approvalSummary,omitempty"`
+	Status          string    `json:"status"` // thinking | working | approval
+	StartedAt       time.Time `json:"startedAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
@@ -509,6 +510,7 @@ type StateSnapshot struct {
 	Approval          *ApprovalRequest `json:"approval"`
 	Quota             *QuotaInfo       `json:"quota"`
 	ActiveSessions    []ActiveSession  `json:"activeSessions"`
+	PendingApprovals  int              `json:"pendingApprovals"`
 	CompletedTasks    []CompletedTask  `json:"completedTasks"`
 	Config            Config           `json:"config"`
 	MoodScore         int              `json:"moodScore"`

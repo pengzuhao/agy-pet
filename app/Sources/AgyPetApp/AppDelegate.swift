@@ -1058,6 +1058,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         petController.setTasksState(
             active: snapshot.activeSessions ?? [],
+            pendingApprovals: snapshot.pendingApprovals ?? 0,
             completed: snapshot.completedTasks ?? []
         )
         systemMonitor.syncSnoozedCategoriesFromDaemon(snapshot.snoozedCategoryNames)

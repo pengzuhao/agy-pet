@@ -94,7 +94,8 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 
 	case "PreToolUse":
 		s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
-		if cfg.ApprovalEnabled && s.isHighRiskTool(cfg, ev.ToolName, ev.Command) {
+		isRisky := s.isHighRiskTool(cfg, ev.ToolName, ev.Command)
+		if cfg.ApprovalEnabled && isRisky {
 			timeoutSec := cfg.ApprovalTimeoutSec
 			if timeoutSec < 5 {
 				timeoutSec = 30
@@ -110,6 +111,8 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			reqObj.AgentID = ev.AgentID
 			reqObj.AgentName = ev.AgentName
 			bubbleLine := tagPrefix + p.PickLineForUser("approval", cfg.UserNickname)
+			s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, summary)
+			s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
 			s.deps.Machine.SetApproval(&reqObj, bubbleLine)
 			s.deps.Hub.Broadcast("approval_request", reqObj)
 			s.emitCueForVoice(model.CueAlert, cfg.VoiceID, "", model.EmotionWorried, true)
@@ -119,7 +122,15 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 				RequestID: reqObj.RequestID,
 				Decision:  decision,
 			})
+			s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
 			s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
+			if decision == "allow" {
+				s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
+			} else if decision == "deny" {
+				s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "thinking")
+			} else {
+				s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, tagPrefix+"等待确认")
+			}
 			reason := ""
 			if decision == "deny" {
 				reason = "Denied by user via AGY-Pet"
@@ -129,7 +140,12 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, decision, reason))
 			return
 		}
-		s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
+		if isRisky {
+			s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, tagPrefix+"等待确认: "+ev.ToolName)
+			s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
+		} else {
+			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
+		}
 		writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, "allow", ""))
 
 	case "PostToolUse":
@@ -174,6 +190,15 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 		if msg == "" {
 			msg = strings.TrimSpace(ev.Summary)
 		}
+		bodyLower := strings.ToLower(string(body))
+		if strings.Contains(bodyLower, "permission_prompt") || strings.Contains(bodyLower, "elicitation_dialog") || strings.Contains(bodyLower, `"status":"approval"`) || strings.Contains(bodyLower, `"status":"waiting_approval"`) {
+			reason := msg
+			if reason == "" {
+				reason = tagPrefix + "等待审批确认"
+			}
+			s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, reason)
+			s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
+		}
 		if msg != "" {
 			s.deps.Machine.ShowBubble(tagPrefix+msg, p.EmotionForState(model.StateSpeaking), 5200, "status")
 		}
@@ -212,6 +237,8 @@ func (s *Server) handleAgentWebhookEvent(w http.ResponseWriter, r *http.Request)
 		hookEvent = "UserPromptSubmit"
 	case "working", "tool":
 		hookEvent = "PostToolUse"
+	case "approval", "waiting_approval", "permission":
+		hookEvent = "Notification"
 	case "done", "complete", "error", "failed":
 		hookEvent = "Stop"
 	default:
