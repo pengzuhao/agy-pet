@@ -157,3 +157,31 @@ func TestInspectTranscriptExplicitApprovalAvoidsRunningCommandFalsePositives(t *
 		t.Fatalf("expected HasPendingToolCall=true ExplicitApprovalTool=true for ask_question, got %+v", st2)
 	}
 }
+
+func TestExtractLastAssistantTextPreservesHeadTailAndStripsNoise(t *testing.T) {
+	middle := strings.Repeat("中间详细日志与分析内容。", 80)
+	reply := "### 修改总结\n开头说明：已完成语音汇报逻辑重构。\n```go\nfmt.Println(\"noisy\")\n```\n查看 [server.go](file:///tmp/server.go) 和 https://example.com\n| col | val |\n|---|---|\n" + middle + "\n最终结论：所有单测已通过，可以直接使用。"
+	line, err := json.Marshal(map[string]any{
+		"step_index": 3,
+		"type":       "PLANNER_RESPONSE",
+		"content":    reply,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := createTestGeminiTranscript(t, string(line))
+
+	got := ExtractLastAssistantText(path, 220)
+	if !strings.Contains(got, "已完成语音汇报逻辑重构") {
+		t.Fatalf("expected head preserved, got: %q", got)
+	}
+	if !strings.Contains(got, "最终结论：所有单测已通过") {
+		t.Fatalf("expected tail preserved, got: %q", got)
+	}
+	if strings.Contains(got, "fmt.Println") || strings.Contains(got, "file:///") || strings.Contains(got, "https://example.com") || strings.Contains(got, "|---|") {
+		t.Fatalf("expected noise stripped, got: %q", got)
+	}
+	if !strings.Contains(got, "[代码块]") || !strings.Contains(got, "server.go") {
+		t.Fatalf("expected code fence placeholder and link text preserved, got: %q", got)
+	}
+}
