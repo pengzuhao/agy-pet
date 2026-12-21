@@ -387,6 +387,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var edgePeekingHidden: Bool = false
     private var edgeDwellSide: DockedEdge = .none
     private var edgeDwellProgress: CGFloat = 0
+    private var edgeDwellClipInset: CGFloat = 0
     private var speechActive: Bool = false
     private var chatModePhase: ChatModePhase = .off
     private var sceneBackgroundEnabled: Bool = false
@@ -845,11 +846,14 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             taskBadgeBtn.frame = NSRect(x: bx.rounded(), y: by, width: tw.rounded(), height: th)
         }
 
-        // Edge-dwell 2.0s vertical guide bar & countdown pill
+        // Edge-dwell 2.0s vertical guide bar & countdown pill (pinned inside visible screen edge)
         if edgeDwellSide != .none {
             let barH = (h * 0.54).rounded()
             let barY = ((h - barH) * 0.5).rounded()
-            let barX: CGFloat = (edgeDwellSide == .right) ? (w - 5) : 1
+            let inset = max(0, min(w * 0.45, edgeDwellClipInset))
+            let visibleRightX = (w - inset).rounded()
+            let visibleLeftX = inset.rounded()
+            let barX: CGFloat = (edgeDwellSide == .right) ? max(2, visibleRightX - 5) : min(w - 6, visibleLeftX + 1)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             edgeGuideTrackLayer.frame = CGRect(x: barX, y: barY, width: 4, height: barH)
@@ -859,9 +863,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
             if !dwellChipLabel.isHidden {
                 dwellChipLabel.sizeToFit()
-                let dw = min(w - 14, dwellChipLabel.frame.width + 14)
+                let dw = min(max(60, w - inset - 14), dwellChipLabel.frame.width + 14)
                 let dh: CGFloat = 20
-                let dx: CGFloat = (edgeDwellSide == .right) ? max(4, w - dw - 10) : min(w - dw - 4, 10)
+                let dx: CGFloat = (edgeDwellSide == .right)
+                    ? max(4, visibleRightX - dw - 10)
+                    : min(w - dw - 4, visibleLeftX + 10)
                 dwellChipLabel.frame = NSRect(x: dx.rounded(), y: (h - dh - 10).rounded(), width: dw.rounded(), height: dh)
             }
         }
@@ -1421,9 +1427,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         case peek
     }
 
-    func setEdgeDwell(edge: DockedEdge, progress: CGFloat, remainingSec: TimeInterval, readyToRelease: Bool) {
+    func setEdgeDwell(edge: DockedEdge, progress: CGFloat, remainingSec: TimeInterval, edgeClipInset: CGFloat = 0) {
         edgeDwellSide = edge
         edgeDwellProgress = progress
+        edgeDwellClipInset = edgeClipInset
         if edge == .none {
             edgeGuideTrackLayer.isHidden = true
             dwellChipLabel.isHidden = true

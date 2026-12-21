@@ -1318,6 +1318,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             pendingDockEdge = edge
             edgeDwellStartAt = ProcessInfo.processInfo.systemUptime
             startEdgeDwellProgressTimer()
+        } else {
+            tickEdgeDwellProgress()
         }
     }
 
@@ -1345,7 +1347,12 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         let remaining = max(0.0, edgeDwellDuration - elapsed)
 
         if isUsingMetal {
-            metalView.setEdgeDwell(edge: pendingDockEdge, progress: CGFloat(progress), remainingSec: remaining, readyToRelease: false)
+            let frame = panel.frame
+            let vf = (screenContaining(frame: frame) ?? NSScreen.main)?.visibleFrame ?? frame
+            let clippedRight = max(0.0, frame.maxX - vf.maxX)
+            let clippedLeft = max(0.0, vf.minX - frame.minX)
+            let edgeInset = (pendingDockEdge == .right) ? clippedRight : clippedLeft
+            metalView.setEdgeDwell(edge: pendingDockEdge, progress: CGFloat(progress), remainingSec: remaining, edgeClipInset: edgeInset)
         }
 
         if !isDragging {
@@ -1372,7 +1379,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         edgeDwellTimer = nil
         pendingDockEdge = .none
         if isUsingMetal {
-            metalView.setEdgeDwell(edge: .none, progress: 0, remainingSec: 0, readyToRelease: false)
+            metalView.setEdgeDwell(edge: .none, progress: 0, remainingSec: 0, edgeClipInset: 0)
         }
     }
 
