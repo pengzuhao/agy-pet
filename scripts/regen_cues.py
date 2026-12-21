@@ -153,8 +153,8 @@ SLOT_SEED_OFFSETS: dict[str, int] = {
 }
 
 # Acoustic QA thresholds for speech cues
-MIN_DUR_MS = 250.0
-MAX_DUR_MS = 1050.0
+MIN_DUR_MS = 280.0
+MAX_DUR_MS = 2600.0
 TARGET_ACTIVE_RMS = 0.130
 MIN_ACTIVE_RMS = 0.115
 MAX_ACTIVE_RMS = 0.145
@@ -397,12 +397,29 @@ def generate_ui_chimes() -> dict[str, dict[str, Any]]:
     return results
 
 
+def _is_chopped_cue(samples: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bool:
+    """Detect cues previously hard-truncated near the legacy 1.04s ceiling mid-syllable."""
+    if samples.size == 0 or sample_rate <= 0:
+        return False
+    dur_ms = (samples.size / float(sample_rate)) * 1000.0
+    if not (1020.0 <= dur_ms <= 1065.0):
+        return False
+    i1 = max(0, samples.size - int(sample_rate * 0.22))
+    i2 = max(i1 + 1, samples.size - int(sample_rate * 0.07))
+    tail_rms = float(np.sqrt(np.mean(samples[i1:i2] ** 2)))
+    full_rms = float(np.sqrt(np.mean(samples ** 2))) + 1e-8
+    return tail_rms > full_rms * 0.65
+
+
 def _generate_one_take(
     model: Any,
     text: str,
     instruct: str,
     seed: int,
     voice_cfg: dict[str, Any] | None = None,
+    use_base_clone: bool = False,
+    ref_audio_mx: Any = None,
+    ref_text: str = "",
 ) -> tuple[np.ndarray, int]:
     import mlx.core as mx
 
@@ -410,18 +427,35 @@ def _generate_one_take(
     mx.random.seed(seed)
     chunks: list[np.ndarray] = []
     sr = SAMPLE_RATE
-    gen = model.generate_voice_design(
-        text=text,
-        instruct=instruct,
-        language=sampling["language"],
-        temperature=sampling["temperature"],
-        top_p=sampling["top_p"],
-        top_k=sampling["top_k"],
-        repetition_penalty=sampling["repetition_penalty"],
-        max_tokens=220,
-        stream=True,
-        streaming_interval=MLX_STREAMING_INTERVAL_SEC,
-    )
+    if use_base_clone and ref_audio_mx is not None:
+        kwargs: dict[str, Any] = {
+            "text": text,
+            "lang_code": sampling["language"],
+            "ref_audio": ref_audio_mx,
+            "temperature": min(sampling["temperature"], 0.60),
+            "top_p": sampling["top_p"],
+            "top_k": sampling["top_k"],
+            "repetition_penalty": max(sampling["repetition_penalty"], 1.15),
+            "max_tokens": 360,
+            "stream": True,
+            "streaming_interval": MLX_STREAMING_INTERVAL_SEC,
+        }
+        if ref_text:
+            kwargs["ref_text"] = ref_text
+        gen = model.generate(**kwargs)
+    else:
+        gen = model.generate_voice_design(
+            text=text,
+            instruct=instruct,
+            language=sampling["language"],
+            temperature=sampling["temperature"],
+            top_p=sampling["top_p"],
+            top_k=sampling["top_k"],
+            repetition_penalty=sampling["repetition_penalty"],
+            max_tokens=360,
+            stream=True,
+            streaming_interval=MLX_STREAMING_INTERVAL_SEC,
+        )
     try:
         for res in gen:
             arr = np.asarray(res.audio, dtype=np.float32)
@@ -487,7 +521,17 @@ def main() -> int:
     parser.add_argument(
         "--voices",
         default="",
-        help="Comma-separated voice IDs to regenerate (default: all 6 voices)",
+        help="Comma-separated voice IDs to regenerate (default: all voices)",
+    )
+    parser.add_argument(
+        "--slots",
+        default="",
+        help="Optional comma-separated slot names to regenerate (e.g. error,happy_1)",
+    )
+    parser.add_argument(
+        "--chopped-only",
+        action="store_true",
+        help="Only regenerate cues detected as previously hard-chopped near 1.04s",
     )
     parser.add_argument(
         "--qa-only",
@@ -497,8 +541,8 @@ def main() -> int:
     parser.add_argument(
         "--max-attempts",
         type=int,
-        default=5,
-        help="Max seed retry attempts per cue to satisfy duration/RMS/peak QA (default: 5)",
+        default=4,
+        help="Max seed retry attempts per cue to satisfy duration/RMS/peak QA (default: 4)",
     )
     args = parser.parse_args()
 
@@ -525,42 +569,84 @@ def main() -> int:
         return 0 if fails == 0 else 1
 
     t_start = time.perf_counter()
-    print("[regen] Synthesizing soft skeuomorphic UI chimes (alert.wav, listen.wav)...")
-    ui_qa = generate_ui_chimes()
-    for fname, qa in ui_qa.items():
-        status = "PASS" if qa["passed"] else f"WARN({qa['issues']})"
-        print(
-            f"  - cues/{fname}: {qa['duration_ms']:.0f}ms, rms={qa['active_rms']:.3f}, "
-            f"peak={qa['peak']:.3f}, sil={qa['lead_sil_ms']:.0f}/{qa['tail_sil_ms']:.0f}ms [{status}]"
-        )
+    slot_filter = {s.strip() for s in args.slots.split(",") if s.strip()}
+    if not args.chopped_only and not slot_filter:
+        print("[regen] Synthesizing soft skeuomorphic UI chimes (alert.wav, listen.wav)...")
+        ui_qa = generate_ui_chimes()
+        for fname, qa in ui_qa.items():
+            status = "PASS" if qa["passed"] else f"WARN({qa['issues']})"
+            print(
+                f"  - cues/{fname}: {qa['duration_ms']:.0f}ms, rms={qa['active_rms']:.3f}, "
+                f"peak={qa['peak']:.3f}, sil={qa['lead_sil_ms']:.0f}/{qa['tail_sil_ms']:.0f}ms [{status}]"
+            )
 
-    model_dir = MODELS_DIR / "qwen3-tts-voicedesign"
+    base_model_dir = MODELS_DIR / "qwen3-tts-base"
+    vd_model_dir = MODELS_DIR / "qwen3-tts-voicedesign"
+    use_base_clone = base_model_dir.is_dir() and (VOICE_ENGINE_DIR / "refs").is_dir()
+    model_dir = base_model_dir if use_base_clone else vd_model_dir
     if not model_dir.is_dir():
-        raise SystemExit(f"Qwen3-TTS VoiceDesign model not found at {model_dir}")
+        raise SystemExit(f"Qwen3-TTS model not found at {base_model_dir} or {vd_model_dir}")
 
-    print(f"[regen] Loading Qwen3-TTS VoiceDesign model from {model_dir}...")
+    print(f"[regen] Loading Qwen3-TTS model ({'base-clone' if use_base_clone else 'voicedesign'}) from {model_dir}...")
+    import mlx.core as mx
     from mlx_audio.tts.utils import load_model
 
     t_load = time.perf_counter()
     model = load_model(str(model_dir))
     print(f"[regen] Model loaded in {(time.perf_counter() - t_load) * 1000:.0f}ms")
 
-    total_takes = sum(len(CUE_SCRIPTS[vid]) for vid in target_voices)
-    done_takes = 0
+    # Build work list before running so progress counts are exact.
+    work_items: list[tuple[str, str, str, str]] = []
+    for vid in target_voices:
+        vdir = CUES_DIR / vid
+        for slot, (line, emo_id) in CUE_SCRIPTS[vid].items():
+            if slot_filter and slot not in slot_filter:
+                continue
+            if args.chopped_only:
+                existing = vdir / f"{slot}.wav"
+                if existing.is_file():
+                    pcm_e, sr_e = read_wav_mono(existing)
+                    if not _is_chopped_cue(pcm_e, sr_e):
+                        continue
+            work_items.append((vid, slot, line, emo_id))
 
+    total_takes = len(work_items)
+    done_takes = 0
+    if total_takes == 0:
+        print("[regen] No cues require regeneration.")
+        return 0
+
+    ref_cache: dict[str, tuple[Any, str]] = {}
     for vid in target_voices:
         vcfg = voices_by_id[vid]
         vseed = int(vcfg.get("seed", 1024))
         vdir = CUES_DIR / vid
         vdir.mkdir(parents=True, exist_ok=True)
-        print(f"\n[regen] === Voice: {vid} ({vcfg['name']}, seed={vseed}) ===")
+        vid_items = [item for item in work_items if item[0] == vid]
+        if not vid_items:
+            continue
+        print(f"\n[regen] === Voice: {vid} ({vcfg['name']}, seed={vseed}, items={len(vid_items)}) ===")
 
-        for slot, (line, emo_id) in CUE_SCRIPTS[vid].items():
+        ref_mx = None
+        ref_text = ""
+        if use_base_clone:
+            if vid not in ref_cache:
+                mlx_cfg = vcfg.get("mlxCosyvoice", {})
+                ref_rel = str(vcfg.get("refAudio") or mlx_cfg.get("refAudio") or f"refs/{vid}.wav").strip()
+                ref_text = str(vcfg.get("refText") or mlx_cfg.get("refText") or "").strip()
+                ref_path = Path(ref_rel) if Path(ref_rel).is_absolute() else (VOICE_ENGINE_DIR / ref_rel)
+                if ref_path.is_file():
+                    ref_pcm, _ = read_wav_mono(ref_path)
+                    ref_mx = mx.array(ref_pcm)
+                ref_cache[vid] = (ref_mx, ref_text)
+            ref_mx, ref_text = ref_cache[vid]
+
+        for _, slot, line, emo_id in vid_items:
             ecfg = emotions_by_id.get(emo_id, emotions_by_id["neutral"])
             base_instruct = build_voice_design_instruct(vcfg, ecfg, speed=1.08)
             cue_instruct = (
                 f"{base_instruct}"
-                "这是一句极简短的自然即时反应短音效，吐字干脆利落、感情鲜明，切忌拉长音或打哈欠，迅速自然收尾。"
+                "这是一句简短自然的即时反应短语，吐字清晰完整、感情鲜明，自然完整说完收尾。"
             )
             slot_offset = SLOT_SEED_OFFSETS[slot]
 
@@ -570,20 +656,30 @@ def main() -> int:
 
             for attempt in range(args.max_attempts):
                 seed = vseed + slot_offset + attempt * 131
-                raw_audio, sr = _generate_one_take(model, line, cue_instruct, seed=seed, voice_cfg=vcfg)
+                raw_audio, sr = _generate_one_take(
+                    model,
+                    line,
+                    cue_instruct,
+                    seed=seed,
+                    voice_cfg=vcfg,
+                    use_base_clone=use_base_clone,
+                    ref_audio_mx=ref_mx,
+                    ref_text=ref_text,
+                )
                 raw_audio = apply_voice_character_dsp(raw_audio, sr, vcfg)
                 proc = process_cue_waveform(raw_audio, sample_rate=sr)
                 qa = measure_cue_qa(proc, sample_rate=sr, is_ui_chime=False)
 
-                # Prefer takes cleanly inside [300ms, 950ms] with zero QA issues
+                # Prefer complete natural utterances inside [450ms, 2200ms] with zero QA issues;
+                # NEVER hard-slice audio mid-word.
                 dur = qa["duration_ms"]
                 dur_penalty = 0.0
                 if dur < MIN_DUR_MS:
                     dur_penalty = (MIN_DUR_MS - dur) * 2.0
                 elif dur > MAX_DUR_MS:
                     dur_penalty = (dur - MAX_DUR_MS) * 2.0
-                elif dur > 920.0:
-                    dur_penalty = (dur - 920.0) * 0.2
+                elif dur > 2100.0:
+                    dur_penalty = (dur - 2100.0) * 0.25
                 score = len(qa["issues"]) * 1000.0 + dur_penalty
 
                 if score < best_score:
@@ -591,18 +687,10 @@ def main() -> int:
                     best_audio = proc
                     best_qa = qa
 
-                if qa["passed"] and dur <= 960.0:
+                if qa["passed"] and 450.0 <= dur <= 2200.0:
                     break
 
             assert best_audio is not None and best_qa is not None
-            # Safety fallback if all attempts slightly exceeded 1050ms: gently trim/fade tail cleanly
-            if best_qa["duration_ms"] > MAX_DUR_MS:
-                max_samples = int(SAMPLE_RATE * (MAX_DUR_MS / 1000.0))
-                trimmed = best_audio[:max_samples].copy()
-                # Re-process trimmed slice to guarantee 48ms silence tail and 12ms smooth fade
-                trim_core = trimmed[: max(1, trimmed.size - int(SAMPLE_RATE * 0.055))]
-                best_audio = process_cue_waveform(trim_core, sample_rate=SAMPLE_RATE)
-                best_qa = measure_cue_qa(best_audio, sample_rate=SAMPLE_RATE, is_ui_chime=False)
 
             out_path = vdir / f"{slot}.wav"
             write_wav_mono16(out_path, best_audio, SAMPLE_RATE)
