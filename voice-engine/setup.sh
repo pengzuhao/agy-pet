@@ -88,13 +88,6 @@ echo "[voice-engine] Installing core dependencies from pyproject.toml..."
 if [[ "${INSTALL_MLX}" -eq 1 || "${INSTALL_STT}" -eq 1 ]]; then
   echo "[voice-engine] Installing MLX-Audio dependencies..."
   "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" mlx-audio
-
-  if [[ -z "${HF_ENDPOINT:-}" ]]; then
-    if ! curl -fsSI --connect-timeout 3 --max-time 5 "https://huggingface.co" >/dev/null 2>&1; then
-      export HF_ENDPOINT="https://hf-mirror.com"
-      echo "[voice-engine] huggingface.co unreachable; automatically switched to mirror: ${HF_ENDPOINT}"
-    fi
-  fi
 fi
 
 if [[ "${INSTALL_MLX}" -eq 1 && "${DOWNLOAD_MODEL}" -eq 1 ]]; then
@@ -132,11 +125,7 @@ if [[ "${DOWNLOAD_MODEL}" -eq 1 ]]; then
     echo "[voice-engine] Neural model already present at ${TARGET_DIR}"
   else
     echo "[voice-engine] Downloading ${MODEL_NAME} from ${MODEL_URL}..."
-    if ! curl -fL --connect-timeout 8 --retry 2 -o "${ARCHIVE_PATH}" "${MODEL_URL}"; then
-      MIRROR_URL="https://gh-proxy.com/${MODEL_URL}"
-      echo "[voice-engine] Primary GitHub download failed; retrying via mirror ${MIRROR_URL}..."
-      curl -fL --connect-timeout 10 --retry 2 -o "${ARCHIVE_PATH}" "${MIRROR_URL}"
-    fi
+    curl -fL --retry 3 -o "${ARCHIVE_PATH}" "${MODEL_URL}"
     echo "[voice-engine] Extracting ${MODEL_NAME}..."
     tar -xjf "${ARCHIVE_PATH}" -C "${MODELS_DIR}"
     rm -f "${ARCHIVE_PATH}"
