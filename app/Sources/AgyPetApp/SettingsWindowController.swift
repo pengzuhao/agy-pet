@@ -160,12 +160,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             backing: .buffered,
             defer: false
         )
-        win.title = "AGY-Pet · 桌面伴侣设置中心"
+        win.title = "AGY-Pet · 设置"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = false
-        win.minSize = NSSize(width: 720, height: 580)
-        win.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.07, blue: 0.14, alpha: 1.0)
+        win.minSize = NSSize(width: 740, height: 580)
+        win.backgroundColor = .windowBackgroundColor
         win.isOpaque = true
         win.center()
         win.isReleasedWhenClosed = false
