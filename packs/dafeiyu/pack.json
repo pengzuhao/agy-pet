@@ -416,7 +416,7 @@
     "deep_think_r1": 1.29,
     "eat_gobble": 1.56,
     "full_lounge": 1.06,
-    "happy_bounce": 1.38,
+    "happy_bounce": 1.8,
     "hug_cooker": 1.18,
     "hungry_beg": 1.18,
     "idle": 1.09,
@@ -427,7 +427,7 @@
     "speaking": 1.34,
     "spin_cheer": 1.35,
     "stomp_angry": 1.56,
-    "tiny_steps": 1.42,
+    "tiny_steps": 1.55,
     "working": 1.3
   }
 }

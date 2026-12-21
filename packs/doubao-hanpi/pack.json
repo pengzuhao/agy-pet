@@ -436,17 +436,17 @@
     "drool_scuff": 1.46,
     "drool_wipe": 1.29,
     "geyou_lounge": 1.0,
-    "happy_bounce": 1.32,
+    "happy_bounce": 1.78,
     "idle": 1.05,
     "peek_derp": 1.3,
     "pet": 1.18,
-    "poke": 1.4,
+    "poke": 1.68,
     "sleeping": 1.09,
     "sneeze_jolt": 1.56,
     "speaking": 1.18,
     "spin_dizzy": 1.35,
     "stomp_angry": 1.48,
-    "tiny_steps": 1.32,
+    "tiny_steps": 1.58,
     "working": 1.2
   }
 }
