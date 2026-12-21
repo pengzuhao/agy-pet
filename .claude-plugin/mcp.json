@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agy-pet": {
+      "command": "bash",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/mcp-server.sh"
+      ]
+    }
+  }
+}

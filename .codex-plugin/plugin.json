@@ -1,0 +1,27 @@
+{
+  "name": "agy-pet",
+  "version": "2.1.0",
+  "description": "Local-first cross-platform desktop companion for OpenAI Codex with 9 animated characters, skills, and MCP pet controls.",
+  "author": {
+    "name": "pengzuhao",
+    "url": "https://github.com/pengzuhao"
+  },
+  "homepage": "https://github.com/pengzuhao/agy-pet",
+  "repository": "https://github.com/pengzuhao/agy-pet",
+  "license": "MIT",
+  "keywords": ["desktop-pet", "companion", "mcp", "codex", "multi-agent"],
+  "skills": "./skills/",
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "AGY-Pet Desktop Companion",
+    "shortDescription": "100% local animated AI desktop companion with MCP controls and task status sync.",
+    "longDescription": "Cross-platform (macOS & Windows) desktop companion featuring 9 animated 24fps transparent characters, customizable motions, system monitor, and MCP controls.",
+    "developerName": "pengzuhao",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "websiteURL": "https://github.com/pengzuhao/agy-pet",
+    "defaultPrompt": [
+      "Check my AGY-Pet desktop companion status and switch character"
+    ]
+  }
+}

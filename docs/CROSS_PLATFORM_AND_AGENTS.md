@@ -35,15 +35,70 @@ AGY-Pet 现已全面升级为 **跨平台（macOS + Windows）** 与 **跨 AI Ag
 
 ---
 
-## 3. 两种一键接入方式
+## 3. 三种一键接入方式
 
-### 方式 A：图形界面一键接入（推荐）
+### 方式 A：直接通过各 Agent CLI 作为原生插件安装（推荐）
+
+本仓库已按各平台官方规范内置完整插件清单，可直接使用对应 Agent 的插件命令安装：
+
+#### 1) Antigravity (`agy` CLI)
+清单：`plugin.json` + `mcp_config.json` + `hooks.json` + `skills/agy-pet/SKILL.md`
+```bash
+agy plugin install https://github.com/pengzuhao/agy-pet
+```
+
+#### 2) Claude Code (`claude` CLI)
+清单：`.claude-plugin/marketplace.json` + `.claude-plugin/plugin.json` + `.claude-plugin/mcp.json` + `hooks/claude-hooks.json` + `skills/agy-pet/SKILL.md`
+```bash
+# 终端命令行安装
+claude plugin marketplace add pengzuhao/agy-pet
+claude plugin install agy-pet@agy-pet
+
+# 或在 Claude Code 对话内执行
+/plugin marketplace add pengzuhao/agy-pet
+/plugin install agy-pet@agy-pet
+```
+
+#### 3) OpenAI Codex / GPT (`codex` CLI)
+清单：`.agents/plugins/marketplace.json` + `.codex-plugin/plugin.json` + `.codex-plugin/mcp.json` + `skills/agy-pet/SKILL.md`
+```bash
+# 通过 Codex 原生插件市场安装
+codex plugin marketplace add pengzuhao/agy-pet
+codex plugin add agy-pet@agy-pet
+
+# 或单独注册 MCP（若已通过 install.sh / install.ps1 安装）
+codex mcp add agy-pet -- ~/.agy-pet/daemon/bin/agy-petd --mcp
+```
+
+#### 4) Cursor (`cursor` / `cursor-agent` CLI)
+清单：`.cursor-plugin/plugin.json` + `.cursor-plugin/marketplace.json` + `.cursor-plugin/mcp.json` + `hooks/cursor-hooks.json` + `skills/agy-pet/SKILL.md`
+```bash
+# 克隆为 Cursor 本地用户级插件（重启 Cursor 或执行 Reload Window 生效）
+git clone --depth 1 https://github.com/pengzuhao/agy-pet.git ~/.cursor/plugins/local/agy-pet
+
+# 或直接通过 AGY-Pet 写入 ~/.cursor/hooks.json 与 ~/.cursor/mcp.json
+~/.agy-pet/daemon/bin/agy-petd install-agent --agent cursor
+```
+
+#### 5) WorkBuddy / DSH / 通用 Agent Skills（Open Agent Skills 标准）
+清单：`skills/agy-pet/SKILL.md` + `agy-petd --mcp`
+```bash
+# 通过开源 Agent Skills CLI 安装技能
+npx skills add pengzuhao/agy-pet
+
+# 或通过 AGY-Pet 写入 WorkBuddy / DSH 配置
+~/.agy-pet/daemon/bin/agy-petd install-agent --agent workbuddy --agent dsh
+```
+
+> 提示：通过各 Agent CLI 安装插件后，如需桌面悬浮透明桌宠，请确保已运行一次 [install.sh](../install.sh)（macOS）或 [install.ps1](../install.ps1)（Windows）完成本地 `agy-petd` 与桌面端构建。
+
+### 方式 B：图形界面一键接入
 1. 打开桌宠右键菜单 → **「🤖 AI Agent 接入管理…」**（或打开设置中心 → 左侧 **「🤖 AI Agent 接入」**）。
 2. 页面会自动扫描本机已安装的 Agent，并展示检测状态、Hook / MCP / Skill 接入状态与活跃任务数。
 3. 点击对应卡片上的 **「⚡ 一键接入」** 即可自动完成备份与配置写入；不需要时点 **「卸载」** 无损清理。
 4. 在页面顶部可自由选择 **「🎙️ 语音派活默认目标 Agent」**（`auto` 智能自动 / 指定 `agy` / `claude` / `codex` / `cursor`）。
 
-### 方式 B：命令行管理（macOS / Windows 通用）
+### 方式 C：统一 CLI 批量管理（macOS / Windows 通用）
 
 ```bash
 # 1. 扫描并查看本机所有 Agent 的接入状态

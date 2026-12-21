@@ -1,0 +1,15 @@
+{
+  "name": "agy-pet",
+  "owner": {
+    "name": "pengzuhao",
+    "url": "https://github.com/pengzuhao"
+  },
+  "plugins": [
+    {
+      "name": "agy-pet",
+      "description": "Local-first cross-platform AI desktop companion with lifecycle hooks and MCP controls.",
+      "version": "2.1.0",
+      "source": "./"
+    }
+  ]
+}

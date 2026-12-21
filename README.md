@@ -63,19 +63,29 @@ irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition lite
 ```
 
-### 2. 接入你的 AI Agent（可选）
+### 2. 接入你的 AI Agent（图形一键 / 各 Agent CLI 插件安装）
 
-安装完成后，打开桌宠 **设置中心 → 「🤖 AI Agent 接入」**，自动检测本机已装工具，点卡片上的 **「⚡ 一键接入」** 即可（自动备份原配置，随时可点卸载）。
+**方式 A（推荐，最省心）**：打开桌宠 **设置中心 → 「🤖 AI Agent 接入」**，自动检测本机已装工具，点卡片上的 **「⚡ 一键接入」**（自动备份原配置，随时可卸载）。
+
+**方式 B（直接通过各 Agent CLI 作为原生插件安装）**：仓库已内置各平台标准插件清单（`plugin.json` / `.claude-plugin/` / `.codex-plugin/` + `.agents/plugins/` / `.cursor-plugin/` / `skills/`）：
+
+| Agent CLI | 作为插件安装命令 |
+|---|---|
+| **Antigravity (`agy`)** | `agy plugin install https://github.com/pengzuhao/agy-pet` |
+| **Claude Code (`claude`)** | `claude plugin marketplace add pengzuhao/agy-pet && claude plugin install agy-pet@agy-pet` |
+| **OpenAI Codex (`codex`)** | `codex plugin marketplace add pengzuhao/agy-pet && codex plugin add agy-pet@agy-pet` |
+| **Cursor (`cursor` / `cursor-agent`)** | `git clone --depth 1 https://github.com/pengzuhao/agy-pet.git ~/.cursor/plugins/local/agy-pet`（或在 CLI 内 `/plugin` 安装） |
+| **WorkBuddy / DSH / 通用 Agent Skills** | `npx skills add pengzuhao/agy-pet` 或 `~/.agy-pet/daemon/bin/agy-petd install-agent --agent workbuddy --agent dsh` |
 
 <details>
-<summary>命令行接入方式（macOS / Windows 通用）</summary>
+<summary>使用内置统一 CLI 一键批量接入任意 Agent（macOS / Windows 通用）</summary>
 
 ```bash
 # 查看本机已检测到的 Agent
 ~/.agy-pet/daemon/bin/agy-petd agents
 
-# 按需一键接入（支持 agy / claude / codex / cursor / workbuddy / dsh）
-~/.agy-pet/daemon/bin/agy-petd install-agent --agent claude --agent cursor --agent codex
+# 一键批量写入对应 Agent 的 Hook / MCP / Skill（自动备份）
+~/.agy-pet/daemon/bin/agy-petd install-agent --agent agy --agent claude --agent codex --agent cursor --agent workbuddy --agent dsh
 ```
 
 </details>
@@ -439,12 +449,9 @@ git clone https://github.com/pengzuhao/agy-pet.git && cd agy-pet
 </details>
 
 <details>
-<summary>🔌 作为 Antigravity (AGY) 插件安装</summary>
+<summary>🔌 Antigravity 官方 Marketplace 干净原创包（DeskPaw Companion）</summary>
 
 ```bash
-# 仓库直装完整版（含 9 角色、自动 Hooks、MCP 与侧边栏面板）
-agy plugin install https://github.com/pengzuhao/agy-pet
-
 # 校验官方 Marketplace 干净原创包（DeskPaw Companion）
 agy plugin validate --strict ./marketplace-plugin
 ```
