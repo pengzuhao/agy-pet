@@ -345,10 +345,11 @@ func (d *Dispatcher) GetConversationState(ctx context.Context, convID string) (r
 
 // LSConversationInfo summarizes a single conversation returned by ConversationService/ListConversations.
 type LSConversationInfo struct {
-	ID       string
-	Title    string
-	Summary  string
-	RunState string
+	ID         string
+	Title      string
+	Summary    string
+	RunState   string
+	UpdateTime time.Time
 }
 
 type listConvsResponse struct {
@@ -358,8 +359,9 @@ type listConvsResponse struct {
 			Title string `json:"title"`
 		} `json:"annotations"`
 		State struct {
-			Summary  string `json:"summary"`
-			RunState string `json:"runState"`
+			Summary    string `json:"summary"`
+			RunState   string `json:"runState"`
+			UpdateTime string `json:"updateTime"`
 		} `json:"state"`
 	} `json:"conversations"`
 }
@@ -417,11 +419,18 @@ func (d *Dispatcher) ListConversations(ctx context.Context, pageSize int) ([]LSC
 		if c.ID == "" {
 			continue
 		}
+		var ut time.Time
+		if rawUT := strings.TrimSpace(c.State.UpdateTime); rawUT != "" {
+			if t, err := time.Parse(time.RFC3339Nano, rawUT); err == nil {
+				ut = t
+			}
+		}
 		out = append(out, LSConversationInfo{
-			ID:       c.ID,
-			Title:    strings.TrimSpace(c.Annotations.Title),
-			Summary:  strings.TrimSpace(c.State.Summary),
-			RunState: strings.TrimSpace(c.State.RunState),
+			ID:         c.ID,
+			Title:      strings.TrimSpace(c.Annotations.Title),
+			Summary:    strings.TrimSpace(c.State.Summary),
+			RunState:   strings.TrimSpace(c.State.RunState),
+			UpdateTime: ut,
 		})
 	}
 	return out, nil

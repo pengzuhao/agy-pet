@@ -61,21 +61,130 @@
     top: 22%;
     right: 6%;
     min-width: 24px;
-    height: 24px;
+    height: 22px;
     padding: 0 7px;
     border-radius: 999px;
     background: linear-gradient(135deg, #8B5CF6, #EC4899);
-    border: 1.5px solid rgba(255, 255, 255, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.55);
     color: #fff;
     font-size: 11px;
     font-weight: 800;
     display: none;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 4px 12px rgba(236, 72, 153, 0.45);
-    pointer-events: none;
+    white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+    cursor: pointer;
+    opacity: 1;
+    transition: opacity 0.45s ease;
   }
   .task-badge.visible { display: flex; }
+  .task-badge.fading { opacity: 0; }
+  /* Edge-docked badge hugs the exact visible screen edge (never floats in center) */
+  .stage.docked-right.peeking-hidden .task-badge {
+    top: 14%;
+    right: calc(44% + 6px);
+    left: auto;
+  }
+  .stage.docked-right:not(.peeking-hidden) .task-badge {
+    top: 14%;
+    right: 6px;
+    left: auto;
+  }
+  .stage.docked-left.peeking-hidden .task-badge {
+    top: 14%;
+    left: calc(44% + 6px);
+    right: auto;
+  }
+  .stage.docked-left:not(.peeking-hidden) .task-badge {
+    top: 14%;
+    left: 6px;
+    right: auto;
+  }
+  .edge-guide {
+    position: absolute;
+    top: 23%;
+    height: 54%;
+    width: 4px;
+    border-radius: 999px;
+    background: rgba(196, 181, 253, 0.24);
+    overflow: hidden;
+    display: none;
+    pointer-events: none;
+  }
+  .edge-guide.right { right: 1px; }
+  .edge-guide.left { left: 1px; }
+  .edge-guide.visible { display: block; }
+  .edge-guide-fill {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 100%;
+    height: 0%;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #A855F7, #F472B6);
+  }
+  .dwell-chip {
+    position: absolute;
+    top: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(24, 17, 44, 0.88);
+    border: 1px solid rgba(196, 181, 253, 0.55);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+    display: none;
+    pointer-events: none;
+  }
+  .dwell-chip.right { right: 10px; left: auto; }
+  .dwell-chip.left { left: 10px; right: auto; }
+  .dwell-chip.visible { display: block; }
+
+  /* Plan 4: Edge Hang Pendulum Swing (canvas only so badge stays upright) */
+  @keyframes win-hang-dock-right {
+    0%   { transform-origin: 90% 25%; transform: rotate(0deg); }
+    24%  { transform-origin: 90% 25%; transform: rotate(15deg); }
+    48%  { transform-origin: 90% 25%; transform: rotate(-9deg); }
+    68%  { transform-origin: 90% 25%; transform: rotate(4.5deg); }
+    84%  { transform-origin: 90% 25%; transform: rotate(-2deg); }
+    100% { transform-origin: 90% 25%; transform: rotate(0deg); }
+  }
+  @keyframes win-hang-dock-left {
+    0%   { transform-origin: 10% 25%; transform: rotate(0deg); }
+    24%  { transform-origin: 10% 25%; transform: rotate(-15deg); }
+    48%  { transform-origin: 10% 25%; transform: rotate(9deg); }
+    68%  { transform-origin: 10% 25%; transform: rotate(-4.5deg); }
+    84%  { transform-origin: 10% 25%; transform: rotate(2deg); }
+    100% { transform-origin: 10% 25%; transform: rotate(0deg); }
+  }
+  @keyframes win-hang-resnap-right {
+    0%   { transform-origin: 90% 25%; transform: rotate(0deg); }
+    30%  { transform-origin: 90% 25%; transform: rotate(8.5deg); }
+    58%  { transform-origin: 90% 25%; transform: rotate(-4deg); }
+    82%  { transform-origin: 90% 25%; transform: rotate(1.8deg); }
+    100% { transform-origin: 90% 25%; transform: rotate(0deg); }
+  }
+  @keyframes win-hang-resnap-left {
+    0%   { transform-origin: 10% 25%; transform: rotate(0deg); }
+    30%  { transform-origin: 10% 25%; transform: rotate(-8.5deg); }
+    58%  { transform-origin: 10% 25%; transform: rotate(4deg); }
+    82%  { transform-origin: 10% 25%; transform: rotate(-1.8deg); }
+    100% { transform-origin: 10% 25%; transform: rotate(0deg); }
+  }
+  @keyframes win-hang-peek-right {
+    0%   { transform-origin: 90% 25%; transform: rotate(0deg); }
+    36%  { transform-origin: 90% 25%; transform: rotate(-5.5deg); }
+    72%  { transform-origin: 90% 25%; transform: rotate(2.2deg); }
+    100% { transform-origin: 90% 25%; transform: rotate(0deg); }
+  }
+  @keyframes win-hang-peek-left {
+    0%   { transform-origin: 10% 25%; transform: rotate(0deg); }
+    36%  { transform-origin: 10% 25%; transform: rotate(5.5deg); }
+    72%  { transform-origin: 10% 25%; transform: rotate(-2.2deg); }
+    100% { transform-origin: 10% 25%; transform: rotate(0deg); }
+  }
   .hover-dock {
     position: absolute;
     bottom: 6px;
@@ -117,6 +226,8 @@
     <img class="fallback-img" id="fallback-img" alt="pet" />
     <div class="mood-pill" id="mood-pill"></div>
     <div class="task-badge" id="task-badge"></div>
+    <div class="edge-guide" id="edge-guide"><div class="edge-guide-fill" id="edge-guide-fill"></div></div>
+    <div class="dwell-chip" id="dwell-chip"></div>
     <div class="hover-dock" id="hover-dock">
       <button class="dock-btn" id="btn-agents" title="AI Agent 接入">🤖</button>
       <button class="dock-btn" id="btn-packs" title="切换角色素材">🎨</button>
@@ -131,6 +242,9 @@
   const fallbackImg = document.getElementById('fallback-img');
   const moodPill = document.getElementById('mood-pill');
   const taskBadge = document.getElementById('task-badge');
+  const edgeGuide = document.getElementById('edge-guide');
+  const edgeGuideFill = document.getElementById('edge-guide-fill');
+  const dwellChip = document.getElementById('dwell-chip');
 
   let baseUrl = 'http://127.0.0.1:17388';
   let config = { packId: 'dafeiyu', motionSpeed: 'lively', topPillMode: 'abnormal', manualMood: '', packIdleMotions: {} };
@@ -140,6 +254,11 @@
   let runningTasksCount = 0;
   let approvalTasksCount = 0;
   let completedTasksCount = 0;
+  let edgeDocked = false;
+  let dockedEdgeSide = 'none';
+  let edgePeekingHidden = false;
+  let doneFadeTimer = null;
+  let doneHideTimer = null;
   let showcaseActive = false;
   let showcaseTimer = null;
   let showcaseIdx = 0;
@@ -382,7 +501,7 @@
   function scheduleIdleLoop() {
     if (clipTimer) clearInterval(clipTimer);
     clipTimer = setInterval(() => {
-      if (showcaseActive || petState !== 'idle') return;
+      if (showcaseActive || edgeDocked || petState !== 'idle') return;
       const next = nextIdleClip();
       if (next !== currentClip) playClip(next);
     }, 8500);
@@ -438,18 +557,38 @@
   }
 
   function updateTaskBadge() {
+    if (doneFadeTimer) { clearTimeout(doneFadeTimer); doneFadeTimer = null; }
+    if (doneHideTimer) { clearTimeout(doneHideTimer); doneHideTimer = null; }
+    taskBadge.classList.remove('fading');
+
     if (runningTasksCount === 0 && approvalTasksCount === 0 && completedTasksCount === 0) {
       taskBadge.classList.remove('visible');
       return;
     }
+    const compactEdge = edgeDocked && edgePeekingHidden;
     const parts = [];
     if (runningTasksCount > 0) parts.push(`⚡${runningTasksCount}`);
     if (approvalTasksCount > 0) parts.push(`🛡️${approvalTasksCount}`);
     if (completedTasksCount > 0) parts.push(`✓${completedTasksCount}`);
     if (runningTasksCount === 0 && approvalTasksCount > 0 && completedTasksCount === 0) {
-      taskBadge.textContent = `🛡️ ${approvalTasksCount}项待审批`;
+      taskBadge.textContent = compactEdge ? `🛡️${approvalTasksCount}` : `🛡️ ${approvalTasksCount}项待审批`;
     } else if (runningTasksCount === 0 && approvalTasksCount === 0) {
-      taskBadge.textContent = completedTasksCount > 1 ? `✓ ${completedTasksCount}项完成` : '✓ 全部完成';
+      taskBadge.textContent = compactEdge
+        ? `✓${completedTasksCount}`
+        : (completedTasksCount > 1 ? `✓ ${completedTasksCount}项完成` : '✓ 全部完成');
+      doneFadeTimer = setTimeout(() => {
+        if (runningTasksCount > 0 || approvalTasksCount > 0) return;
+        taskBadge.classList.add('fading');
+        doneHideTimer = setTimeout(() => {
+          if (runningTasksCount > 0 || approvalTasksCount > 0) {
+            taskBadge.classList.remove('fading');
+            return;
+          }
+          taskBadge.classList.remove('visible', 'fading');
+          completedTasksCount = 0;
+          api.send('pet:ack-tasks', {});
+        }, 500);
+      }, 15000);
     } else {
       taskBadge.textContent = parts.join(' · ');
     }
@@ -463,6 +602,15 @@
     taskBadge.title = `进行中 ${runningTasksCount} · 审批中 ${approvalTasksCount} · 已完成 ${completedTasksCount}`;
     taskBadge.classList.add('visible');
   }
+
+  taskBadge.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (runningTasksCount === 0 && approvalTasksCount === 0 && completedTasksCount > 0) {
+      completedTasksCount = 0;
+      updateTaskBadge();
+      api.send('pet:ack-tasks', {});
+    }
+  });
 
   function setShowcase(active) {
     showcaseActive = !!active;
@@ -490,12 +638,20 @@
   let startScreenX = 0;
   let startScreenY = 0;
 
-  stage.addEventListener('mouseenter', () => { isHovering = true; updateMoodPill(); });
-  stage.addEventListener('mouseleave', () => { isHovering = false; updateMoodPill(); });
+  stage.addEventListener('mouseenter', () => {
+    isHovering = true;
+    updateMoodPill();
+    api.send('pet:hover-changed', { hovering: true });
+  });
+  stage.addEventListener('mouseleave', () => {
+    isHovering = false;
+    updateMoodPill();
+    api.send('pet:hover-changed', { hovering: false });
+  });
 
   stage.addEventListener('mousedown', (ev) => {
     if (ev.button !== 0) return;
-    if (ev.target && ev.target.closest('.hover-dock')) return;
+    if (ev.target && (ev.target.closest('.hover-dock') || ev.target.closest('.task-badge'))) return;
     dragging = true;
     moved = false;
     startScreenX = ev.screenX;
@@ -565,10 +721,53 @@
     approvalTasksCount = Math.max(approvalSess, Number(st.pendingApprovals) || 0);
     completedTasksCount = done.length;
     updateTaskBadge();
-    if (!showcaseActive) {
+    if (!showcaseActive && !edgeDocked) {
       playClip(pickStateClip(petState));
     }
     updateMoodPill();
+  });
+
+  api.on('pet:edge-dwell', ({ edge, progress, remainingSec, readyToRelease }) => {
+    if (!edge || edge === 'none') {
+      edgeGuide.classList.remove('visible', 'left', 'right');
+      dwellChip.classList.remove('visible', 'left', 'right');
+      return;
+    }
+    edgeGuide.className = `edge-guide ${edge} visible`;
+    edgeGuideFill.style.height = `${Math.round(Math.min(1, Math.max(0, Number(progress) || 0)) * 100)}%`;
+    dwellChip.className = `dwell-chip ${edge} visible`;
+    dwellChip.textContent = readyToRelease ? '松手挂边 ✨' : `挂边 ${Math.max(0, Number(remainingSec) || 0).toFixed(1)}s`;
+  });
+
+  api.on('pet:edge-dock', ({ docked, edge, peekingHidden, swingStyle }) => {
+    const wasDocked = edgeDocked;
+    edgeDocked = !!docked;
+    dockedEdgeSide = docked ? (edge || 'right') : 'none';
+    edgePeekingHidden = edgeDocked && !!peekingHidden;
+    stage.classList.toggle('docked-left', edgeDocked && dockedEdgeSide === 'left');
+    stage.classList.toggle('docked-right', edgeDocked && dockedEdgeSide === 'right');
+    stage.classList.toggle('peeking-hidden', edgePeekingHidden);
+    updateTaskBadge();
+
+    if (swingStyle && (dockedEdgeSide === 'left' || dockedEdgeSide === 'right')) {
+      canvas.style.animation = 'none';
+      void canvas.offsetWidth;
+      if (swingStyle === 'dock') {
+        canvas.style.animation = `win-hang-dock-${dockedEdgeSide} 0.95s ease-in-out 1`;
+      } else if (swingStyle === 'resnap') {
+        canvas.style.animation = `win-hang-resnap-${dockedEdgeSide} 0.62s ease-in-out 1`;
+      } else if (swingStyle === 'peek') {
+        canvas.style.animation = `win-hang-peek-${dockedEdgeSide} 0.38s ease-in-out 1`;
+      }
+    } else if (!edgeDocked) {
+      canvas.style.animation = 'none';
+    }
+
+    if (edgeDocked && !wasDocked) {
+      if (currentClip !== 'idle') playClip('idle');
+    } else if (!edgeDocked && wasDocked && !showcaseActive) {
+      playClip(pickStateClip(petState));
+    }
   });
 
   api.on('pet:cue', (cue) => {

@@ -62,6 +62,11 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private(set) var isShowcaseActive = false
     private(set) var isChatModeActive = false
     private nonisolated(unsafe) var hidePeekTimer: Timer?
+    private nonisolated(unsafe) var edgeDwellTimer: Timer?
+    private var pendingDockEdge: DockedEdge = .none
+    private var edgeDwellStartAt: TimeInterval = 0
+    private let edgeDwellDuration: TimeInterval = 2.0
+    private let edgeSnapThreshold: CGFloat = 24.0
     private var isManuallyHidden = false
     private var isAutoHidden = false
 
@@ -149,6 +154,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     deinit {
         hidePeekTimer?.invalidate()
+        edgeDwellTimer?.invalidate()
         physicsTimer?.invalidate()
         patrolScheduleTimer?.invalidate()
         landSettleTimer?.invalidate()
@@ -177,6 +183,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private func stopAllPhysicsAndTimers() {
         hidePeekTimer?.invalidate()
         hidePeekTimer = nil
+        edgeDwellTimer?.invalidate()
+        edgeDwellTimer = nil
+        pendingDockEdge = .none
         physicsTimer?.invalidate()
         physicsTimer = nil
         patrolScheduleTimer?.invalidate()
@@ -339,7 +348,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
         metalView.setFxLevel(lastFxLevel)
         metalView.setMotionSpeed(lastMotionSpeed)
-        metalView.setTasksState(active: lastActiveTasks, completed: lastCompletedTasks)
+        metalView.setTasksState(active: lastActiveTasks, pendingApprovals: lastPendingApprovals, completed: lastCompletedTasks)
+        metalView.setEdgeDocked(dockedEdge != .none, edge: dockedEdge, peekingHidden: isPeekingHidden)
         metalView.setChatMode(lastChatModePhase)
         metalView.setSpeechActive(lastSpeechActive)
         metalView.setQuotaButtonActive(lastQuotaActive)
@@ -352,13 +362,19 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         landSettleTimer?.invalidate()
         autoPeekReturnTimer?.invalidate()
         hidePeekTimer?.invalidate()
+        cancelPendingEdgeDwell()
+        let wasDocked = (dockedEdge != .none)
         isPeekingHidden = false
         dockedEdge = .none
         isDragging = true
         lastDragTimestamp = ProcessInfo.processInfo.systemUptime
         smoothedDragVx = 0
         smoothedDragVy = 0
-        if !isUsingMetal {
+        if isUsingMetal {
+            if wasDocked {
+                metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
+            }
+        } else {
             evalJS("window.agyPet && window.agyPet.setDragging(true)")
             evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
             evalJS("window.agyPet && window.agyPet.setPeeking(false)")
@@ -385,6 +401,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
 
         panel.setFrameOrigin(clamped)
+        updateEdgeDwellDuringDrag(for: panel.frame)
         if !isUsingMetal {
             evalJS("window.agyPet && window.agyPet.setDragVelocity(\(String(format: "%.1f", smoothedDragVx)))")
             evalJS("window.agyPet && window.agyPet.onDragDelta(\(String(format: "%.2f", dx)), \(String(format: "%.2f", -dy)))")
@@ -399,11 +416,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             evalJS("window.agyPet && window.agyPet.setDragVelocity(0)")
         }
 
-        if tryDockEdgePeekOnRelease() {
+        if handleEdgeDwellOnRelease() {
             savePosition()
             onFrameChanged?(panel.frame)
             return
         }
+
+        cancelPendingEdgeDwell()
 
         // Gravity drop if released above the bottom edge!
         let frame = panel.frame
@@ -526,6 +545,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             && !isShowcaseActive
             && !isChatModeActive
             && dockedEdge == .none
+            && pendingDockEdge == .none
             && behavior == .none
     }
 
@@ -1253,7 +1273,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
-    // MARK: - Magnetic Screen-Edge Docking & Peeking
+    // MARK: - Magnetic Screen-Edge Docking (2.0s Dwell + Plan 4 Hang Pendulum Swing)
 
     private func clampOriginForDrag(_ origin: NSPoint) -> NSPoint {
         let frameSize = panel.frame.size
@@ -1267,37 +1287,141 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         return NSPoint(x: x, y: y)
     }
 
-    private func tryDockEdgePeekOnRelease() -> Bool {
+    private func detectNearEdge(for frame: NSRect, hysteresis: CGFloat = 0) -> DockedEdge {
+        guard let screen = screenContaining(frame: frame) ?? NSScreen.main else { return .none }
+        let vf = screen.visibleFrame
+        let thresh = edgeSnapThreshold + hysteresis
+        if frame.minX <= vf.minX + thresh {
+            return .left
+        } else if frame.maxX >= vf.maxX - thresh {
+            return .right
+        }
+        return .none
+    }
+
+    private func updateEdgeDwellDuringDrag(for frame: NSRect) {
+        let edge = detectNearEdge(for: frame, hysteresis: pendingDockEdge != .none ? 10.0 : 0.0)
+        if edge == .none {
+            if pendingDockEdge != .none {
+                cancelPendingEdgeDwell()
+            }
+            return
+        }
+        if pendingDockEdge != edge {
+            pendingDockEdge = edge
+            edgeDwellStartAt = ProcessInfo.processInfo.systemUptime
+            startEdgeDwellProgressTimer()
+        }
+    }
+
+    private func startEdgeDwellProgressTimer() {
+        edgeDwellTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0 / 20.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.tickEdgeDwellProgress()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        edgeDwellTimer = timer
+        tickEdgeDwellProgress()
+    }
+
+    private func tickEdgeDwellProgress() {
+        guard pendingDockEdge != .none else {
+            edgeDwellTimer?.invalidate()
+            edgeDwellTimer = nil
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = max(0.0, now - edgeDwellStartAt)
+        let progress = min(1.0, elapsed / edgeDwellDuration)
+        let remaining = max(0.0, edgeDwellDuration - elapsed)
+
+        if isUsingMetal {
+            metalView.setEdgeDwell(edge: pendingDockEdge, progress: CGFloat(progress), remainingSec: remaining, readyToRelease: isDragging && progress >= 1.0)
+        }
+
+        if !isDragging && elapsed >= edgeDwellDuration {
+            let edge = pendingDockEdge
+            cancelPendingEdgeDwell()
+            commitEdgeDock(edge: edge)
+        }
+    }
+
+    private func cancelPendingEdgeDwell() {
+        edgeDwellTimer?.invalidate()
+        edgeDwellTimer = nil
+        pendingDockEdge = .none
+        if isUsingMetal {
+            metalView.setEdgeDwell(edge: .none, progress: 0, remainingSec: 0, readyToRelease: false)
+        }
+    }
+
+    private func handleEdgeDwellOnRelease() -> Bool {
         let frame = panel.frame
         guard let screen = screenContaining(frame: frame) ?? NSScreen.main else { return false }
         let vf = screen.visibleFrame
-        let snapThreshold: CGFloat = 22.0
-
-        if frame.minX <= vf.minX + snapThreshold {
-            dockedEdge = .left
-            isPeekingHidden = true
-            let targetX = vf.minX - frame.width * 0.44
-            animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y))
-            evalJS("window.agyPet && window.agyPet.setPeekSide('left')")
-            evalJS("window.agyPet && window.agyPet.setPeeking(true)")
-            setBehavior(.peekLeft, facing: 1)
-            return true
-        } else if frame.maxX >= vf.maxX - snapThreshold {
-            dockedEdge = .right
-            isPeekingHidden = true
-            let targetX = vf.maxX - frame.width * 0.56
-            animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y))
-            evalJS("window.agyPet && window.agyPet.setPeekSide('right')")
-            evalJS("window.agyPet && window.agyPet.setPeeking(true)")
-            setBehavior(.peekRight, facing: -1)
-            return true
-        } else {
+        let edge = detectNearEdge(for: frame, hysteresis: pendingDockEdge != .none ? 10.0 : 0.0)
+        guard edge != .none else {
             dockedEdge = .none
             isPeekingHidden = false
-            evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
-            evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+            if isUsingMetal {
+                metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
+            } else {
+                evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
+                evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+            }
             return false
         }
+
+        // Rest cleanly against the screen edge during the 2.0s dwell countdown
+        let restX = (edge == .left) ? vf.minX : (vf.maxX - frame.width)
+        let restY = min(max(frame.origin.y, vf.minY), vf.maxY - frame.height)
+        panel.setFrameOrigin(NSPoint(x: restX, y: restY))
+        setBehavior(.none, facing: edge == .left ? 1 : -1)
+
+        if pendingDockEdge == edge {
+            let elapsed = ProcessInfo.processInfo.systemUptime - edgeDwellStartAt
+            if elapsed >= edgeDwellDuration {
+                cancelPendingEdgeDwell()
+                commitEdgeDock(edge: edge)
+                return true
+            }
+            // Continue remaining dwell countdown until full 2.0s
+            if edgeDwellTimer == nil {
+                startEdgeDwellProgressTimer()
+            }
+            return true
+        }
+
+        pendingDockEdge = edge
+        edgeDwellStartAt = ProcessInfo.processInfo.systemUptime
+        startEdgeDwellProgressTimer()
+        return true
+    }
+
+    private func commitEdgeDock(edge: DockedEdge) {
+        guard edge != .none else { return }
+        guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
+        let vf = screen.visibleFrame
+        let frame = panel.frame
+
+        dockedEdge = edge
+        isPeekingHidden = true
+        let targetX: CGFloat = (edge == .left)
+            ? (vf.minX - frame.width * 0.44)
+            : (vf.maxX - frame.width * 0.56)
+
+        if isUsingMetal {
+            metalView.setEdgeDocked(true, edge: edge, peekingHidden: true)
+            metalView.playEdgeHangSwing(edge: edge, style: .dock)
+        } else {
+            evalJS("window.agyPet && window.agyPet.setPeekSide('\(edge.rawValue)')")
+            evalJS("window.agyPet && window.agyPet.setPeeking(true)")
+        }
+        animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y), duration: 0.26)
+        setBehavior(edge == .left ? .peekLeft : .peekRight, facing: edge == .left ? 1 : -1)
+        savePosition()
     }
 
     private func enterBriefAutonomousPeek(edge: DockedEdge) {
@@ -1308,9 +1432,14 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         isPeekingHidden = true
 
         let targetX = (edge == .left) ? (vf.minX - frame.width * 0.44) : (vf.maxX - frame.width * 0.56)
-        animateOrigin(to: NSPoint(x: targetX, y: vf.minY))
-        evalJS("window.agyPet && window.agyPet.setPeekSide('\(edge.rawValue)')")
-        evalJS("window.agyPet && window.agyPet.setPeeking(true)")
+        if isUsingMetal {
+            metalView.setEdgeDocked(true, edge: edge, peekingHidden: true)
+            metalView.playEdgeHangSwing(edge: edge, style: .dock)
+        } else {
+            evalJS("window.agyPet && window.agyPet.setPeekSide('\(edge.rawValue)')")
+            evalJS("window.agyPet && window.agyPet.setPeeking(true)")
+        }
+        animateOrigin(to: NSPoint(x: targetX, y: vf.minY), duration: 0.26)
         setBehavior(edge == .left ? .peekLeft : .peekRight, facing: edge == .left ? 1 : -1)
 
         // Slide smoothly back out after a cute 5–8s peek!
@@ -1344,8 +1473,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         let targetX: CGFloat = (dockedEdge == .left)
             ? vf.minX - frame.width * 0.44
             : vf.maxX - frame.width * 0.56
-        animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y))
-        evalJS("window.agyPet && window.agyPet.setPeeking(true)")
+        if isUsingMetal {
+            metalView.setEdgeDocked(true, edge: dockedEdge, peekingHidden: true)
+            metalView.playEdgeHangSwing(edge: dockedEdge, style: .resnap)
+        } else {
+            evalJS("window.agyPet && window.agyPet.setPeeking(true)")
+        }
+        animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y), duration: 0.28)
         setBehavior(dockedEdge == .left ? .peekLeft : .peekRight, facing: dockedEdge == .left ? 1 : -1)
     }
 
@@ -1358,27 +1492,36 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         isPeekingHidden = false
         if undock {
             dockedEdge = .none
-            evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
+            if isUsingMetal {
+                metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
+            } else {
+                evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
+            }
+        } else if isUsingMetal {
+            metalView.setEdgeDocked(true, edge: edge, peekingHidden: false)
+            metalView.playEdgeHangSwing(edge: edge, style: .peek)
         }
 
         let targetX: CGFloat
         if edge == .left || frame.minX < vf.minX {
-            targetX = vf.minX + 12.0
+            targetX = vf.minX + 8.0
         } else {
-            targetX = vf.maxX - frame.width - 12.0
+            targetX = vf.maxX - frame.width - 8.0
         }
-        animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y))
-        evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+        animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y), duration: 0.30)
+        if !isUsingMetal {
+            evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+        }
         setBehavior(.none, facing: edge == .left ? 1 : -1)
         if undock {
             scheduleNextPatrol()
         }
     }
 
-    private func animateOrigin(to target: NSPoint) {
+    private func animateOrigin(to target: NSPoint, duration: TimeInterval = 0.34) {
         let newFrame = NSRect(origin: target, size: panel.frame.size)
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.34
+            ctx.duration = duration
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             panel.animator().setFrame(newFrame, display: true)
         } completionHandler: { [weak self] in
@@ -1410,11 +1553,20 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             if let screen = screenContaining(frame: candidate) {
                 let vf = screen.visibleFrame
                 var clampedX = min(max(x, vf.minX), vf.maxX - side)
-                if savedDock == .left { clampedX = vf.minX }
-                if savedDock == .right { clampedX = vf.maxX - side }
+                if savedDock == .left {
+                    clampedX = vf.minX - side * 0.44
+                    isPeekingHidden = true
+                }
+                if savedDock == .right {
+                    clampedX = vf.maxX - side * 0.56
+                    isPeekingHidden = true
+                }
                 let clampedY = min(max(y, vf.minY), vf.maxY - side)
                 dockedEdge = savedDock
                 panel.setFrame(NSRect(x: clampedX, y: clampedY, width: side, height: side), display: true)
+                if savedDock != .none {
+                    metalView.setEdgeDocked(true, edge: savedDock, peekingHidden: true)
+                }
                 return
             }
         }

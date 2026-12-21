@@ -349,6 +349,65 @@ func TestSessionCountsDeduplicationApprovalAndReconcile(t *testing.T) {
 	if len(snap.CompletedTasks) != 1 || snap.CompletedTasks[0].ConversationID != "conv-2" {
 		t.Fatalf("expected conv-2 in completedTasks, got %+v", snap.CompletedTasks)
 	}
+
+	// 4. Antigravity LS reports RUN_STATE_IDLE while blocked on IDE approval dialog (PendingApproval=true):
+	//    ReconcileSessions must discover it as status="approval" and NOT mark it completed!
+	changed = m.ReconcileSessions(map[string]LSConvState{
+		"conv-1": {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
+		"conv-3": {
+			RunState:        "RUN_STATE_IDLE",
+			Title:           "remove duplicate legacy mcp_config.json",
+			PendingApproval: true,
+			ApprovalTool:    "run_command",
+			ApprovalSummary: "Remove duplicate legacy Antigravity mcp_config.json",
+		},
+	}, nil)
+	if !changed {
+		t.Fatal("expected ReconcileSessions to discover idle-but-approval-blocked conv-3")
+	}
+	snap = m.Snapshot()
+	if snap.PendingApprovals != 1 {
+		t.Fatalf("expected PendingApprovals=1 for conv-3, got %d", snap.PendingApprovals)
+	}
+	if len(snap.ActiveSessions) != 2 {
+		t.Fatalf("expected 2 active sessions (1 running + 1 approval), got %d", len(snap.ActiveSessions))
+	}
+
+	// 5. After 65s with active sessions, old completedTasks (conv-2) age out cleanly while running/approval remain.
+	curTime = curTime.Add(65 * time.Second)
+	changed = m.ReconcileSessions(map[string]LSConvState{
+		"conv-1": {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
+		"conv-3": {
+			RunState:        "RUN_STATE_IDLE",
+			Title:           "remove duplicate legacy mcp_config.json",
+			PendingApproval: true,
+			ApprovalTool:    "run_command",
+			ApprovalSummary: "Remove duplicate legacy Antigravity mcp_config.json",
+		},
+	}, nil)
+	if !changed {
+		t.Fatal("expected ReconcileSessions to prune expired completedTasks after 60s")
+	}
+	snap = m.Snapshot()
+	if len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected completedTasks to age out after 60s, got %+v", snap.CompletedTasks)
+	}
+	if snap.PendingApprovals != 1 {
+		t.Fatalf("expected conv-3 approval to stay pinned, got %d", snap.PendingApprovals)
+	}
+
+	// 6. Canceled conversation (TranscriptCanceled=true) clears without falsely incrementing completedTasks.
+	changed = m.ReconcileSessions(map[string]LSConvState{
+		"conv-1": {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
+		"conv-3": {RunState: "RUN_STATE_IDLE", Title: "remove duplicate", TranscriptTerminal: true, TranscriptCanceled: true},
+	}, nil)
+	if !changed {
+		t.Fatal("expected ReconcileSessions to clear canceled conv-3")
+	}
+	snap = m.Snapshot()
+	if snap.PendingApprovals != 0 || len(snap.CompletedTasks) != 0 || len(snap.ActiveSessions) != 1 {
+		t.Fatalf("unexpected state after cancel: pending=%d done=%d active=%d", snap.PendingApprovals, len(snap.CompletedTasks), len(snap.ActiveSessions))
+	}
 }
 
 func snapUnmarshal(raw []byte, dst *model.StateSnapshot) error {
