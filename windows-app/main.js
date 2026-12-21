@@ -858,16 +858,19 @@ function commitEdgeDock(edge) {
 function startEdgeDwellTimer() {
   if (edgeDwellTimer) clearInterval(edgeDwellTimer);
   const tick = () => {
-    if (pendingDockEdge === 'none') {
+    if (pendingDockEdge === 'none' || !isPetDragging) {
       cancelPendingEdgeDwell();
       return;
     }
     const elapsed = Math.max(0, Date.now() - edgeDwellStartMs);
     const progress = Math.min(1, elapsed / EDGE_DWELL_MS);
     const remainingSec = Math.max(0, (EDGE_DWELL_MS - elapsed) / 1000);
-    sendPetEdgeDwell(pendingDockEdge, progress, remainingSec, isPetDragging && progress >= 1);
-    if (!isPetDragging && elapsed >= EDGE_DWELL_MS) {
+    sendPetEdgeDwell(pendingDockEdge, progress, remainingSec, false);
+    if (elapsed >= EDGE_DWELL_MS) {
       const edge = pendingDockEdge;
+      isPetDragging = false;
+      dragOriginWin = null;
+      dragOriginCursor = null;
       cancelPendingEdgeDwell();
       commitEdgeDock(edge);
     }
@@ -887,7 +890,7 @@ function revealFromEdge() {
 }
 
 function hideToEdge() {
-  if (!petWin || petWin.isDestroyed() || dockedEdge === 'none' || isPetHovering || isPetDragging) return;
+  if (!petWin || petWin.isDestroyed() || dockedEdge === 'none' || isEdgePeekingHidden || isPetHovering || isPetDragging) return;
   const b = petWin.getBounds();
   const wa = screen.getDisplayMatching(b).workArea;
   isEdgePeekingHidden = true;
@@ -934,33 +937,20 @@ ipcMain.on('pet:drag-move', (_ev, { screenX, screenY }) => {
   }
 });
 ipcMain.on('pet:drag-end', () => {
+  const wasDragging = isPetDragging;
   isPetDragging = false;
   dragOriginWin = null;
   dragOriginCursor = null;
-  if (!petWin || petWin.isDestroyed()) return;
+  cancelPendingEdgeDwell();
+  if (!wasDragging || !petWin || petWin.isDestroyed() || dockedEdge !== 'none') return;
+  // Releasing before holding 2.0s never docks: keep the full pet cleanly flush inside screen bounds.
   const b = petWin.getBounds();
   const wa = screen.getDisplayMatching(b).workArea;
-  const near = detectNearEdge(b, pendingDockEdge !== 'none' ? 10 : 0);
-  if (near === 'none') {
-    cancelPendingEdgeDwell();
-    return;
+  const clampedX = Math.max(wa.x, Math.min(wa.x + wa.width - b.width, b.x));
+  const clampedY = Math.max(wa.y, Math.min(wa.y + wa.height - b.height, b.y));
+  if (clampedX !== b.x || clampedY !== b.y) {
+    petWin.setPosition(Math.round(clampedX), Math.round(clampedY));
   }
-  // Rest cleanly flush at edge while completing the 2.0s dwell
-  const restX = near === 'left' ? wa.x : (wa.x + wa.width - b.width);
-  const restY = Math.max(wa.y, Math.min(wa.y + wa.height - b.height, b.y));
-  petWin.setPosition(Math.round(restX), Math.round(restY));
-  if (pendingDockEdge === near) {
-    if (Date.now() - edgeDwellStartMs >= EDGE_DWELL_MS) {
-      cancelPendingEdgeDwell();
-      commitEdgeDock(near);
-      return;
-    }
-    if (!edgeDwellTimer) startEdgeDwellTimer();
-    return;
-  }
-  pendingDockEdge = near;
-  edgeDwellStartMs = Date.now();
-  startEdgeDwellTimer();
 });
 ipcMain.on('pet:hover-changed', (_ev, { hovering }) => {
   isPetHovering = !!hovering;

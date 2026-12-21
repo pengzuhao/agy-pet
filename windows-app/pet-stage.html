@@ -736,12 +736,17 @@
     edgeGuide.className = `edge-guide ${edge} visible`;
     edgeGuideFill.style.height = `${Math.round(Math.min(1, Math.max(0, Number(progress) || 0)) * 100)}%`;
     dwellChip.className = `dwell-chip ${edge} visible`;
-    dwellChip.textContent = readyToRelease ? '松手挂边 ✨' : `挂边 ${Math.max(0, Number(remainingSec) || 0).toFixed(1)}s`;
+    dwellChip.textContent = `按住贴边 ${Math.max(0, Number(remainingSec) || 0).toFixed(1)}s`;
   });
 
   api.on('pet:edge-dock', ({ docked, edge, peekingHidden, swingStyle }) => {
     const wasDocked = edgeDocked;
     edgeDocked = !!docked;
+    if (edgeDocked && dragging) {
+      dragging = false;
+      moved = true;
+      stage.classList.remove('dragging');
+    }
     dockedEdgeSide = docked ? (edge || 'right') : 'none';
     edgePeekingHidden = edgeDocked && !!peekingHidden;
     stage.classList.toggle('docked-left', edgeDocked && dockedEdgeSide === 'left');
