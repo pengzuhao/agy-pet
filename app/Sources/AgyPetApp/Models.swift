@@ -416,6 +416,7 @@ struct PackIdleMotionConfig: Codable, Equatable {
 
 struct AppConfig: Codable, Equatable {
     var packId: String
+    var preferredAgent: String
     var packIdleMotions: [String: PackIdleMotionConfig]
     var scale: Double
     var bubbleScale: Double
@@ -454,6 +455,19 @@ struct AppConfig: Codable, Equatable {
     var approvalTimeoutSec: Int
     var highRiskTools: [String]
     var highRiskPatterns: [String]
+
+    static func normalizePreferredAgent(_ raw: String?) -> String {
+        switch (raw ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "agy", "antigravity": return "agy"
+        case "claude", "claude-code": return "claude"
+        case "codex", "gpt", "openai": return "codex"
+        case "cursor": return "cursor"
+        case "workbuddy": return "workbuddy"
+        case "dsh": return "dsh"
+        case "generic": return "generic"
+        default: return "auto"
+        }
+    }
 
     static func normalizeChatterLevel(_ raw: String?) -> String {
         switch (raw ?? "normal").lowercased() {
@@ -720,6 +734,7 @@ struct AppConfig: Codable, Equatable {
 
     static let `default` = AppConfig(
         packId: "dafeiyu",
+        preferredAgent: "auto",
         packIdleMotions: [:],
         scale: 1.0,
         bubbleScale: 1.0,
@@ -775,6 +790,7 @@ struct AppConfig: Codable, Equatable {
 
     init(
         packId: String,
+        preferredAgent: String = "auto",
         packIdleMotions: [String: PackIdleMotionConfig] = [:],
         scale: Double,
         bubbleScale: Double,
@@ -815,6 +831,7 @@ struct AppConfig: Codable, Equatable {
         highRiskPatterns: [String]
     ) {
         self.packId = packId
+        self.preferredAgent = Self.normalizePreferredAgent(preferredAgent)
         self.packIdleMotions = packIdleMotions
         self.scale = scale
         self.bubbleScale = bubbleScale
@@ -859,6 +876,7 @@ struct AppConfig: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppConfig.default
         self.packId = (try? c.decode(String.self, forKey: .packId)) ?? d.packId
+        self.preferredAgent = Self.normalizePreferredAgent(try? c.decode(String.self, forKey: .preferredAgent))
         self.packIdleMotions = (try? c.decode([String: PackIdleMotionConfig].self, forKey: .packIdleMotions)) ?? [:]
         self.scale = ScalePreset.clamp((try? c.decode(Double.self, forKey: .scale)) ?? d.scale)
         self.bubbleScale = ScalePreset.clampBubble((try? c.decode(Double.self, forKey: .bubbleScale)) ?? d.bubbleScale)

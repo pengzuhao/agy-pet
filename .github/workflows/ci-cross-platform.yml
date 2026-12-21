@@ -1,0 +1,90 @@
+name: Cross-Platform CI (macOS & Windows)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-daemon:
+    name: Go Daemon (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: daemon/go.sum
+
+      - name: Run Go tests with race detector
+        working-directory: daemon
+        run: go test -race -count=1 ./...
+
+      - name: Run go vet
+        working-directory: daemon
+        run: go vet ./...
+
+      - name: Build daemon binary (macOS)
+        if: runner.os == 'macOS'
+        working-directory: daemon
+        run: |
+          mkdir -p bin
+          go build -o bin/agy-petd ./cmd/agy-petd
+          GOOS=windows GOARCH=amd64 go build -o bin/agy-petd-win-amd64.exe ./cmd/agy-petd
+          GOOS=windows GOARCH=arm64 go build -o bin/agy-petd-win-arm64.exe ./cmd/agy-petd
+
+      - name: Build daemon binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: daemon
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          go build -o bin\agy-petd.exe .\cmd\agy-petd
+          .\bin\agy-petd.exe agents
+
+  macos-app:
+    name: macOS Native Swift App
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build & bundle AgyPet.app
+        run: ./app/bundle.sh
+
+      - name: Verify code signature
+        run: codesign --verify --deep --strict app/dist/AgyPet.app
+
+  windows-app:
+    name: Windows Electron Client Check
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check Windows Electron client & shared Settings UI
+        shell: pwsh
+        run: |
+          node --check windows-app/main.js
+          node --check windows-app/preload-pet.js
+          node --check windows-app/preload-settings.js
+          python -c "import re, pathlib; s = re.findall(r'<script[^>]*>([\s\S]*?)</script>', pathlib.Path('app/Sources/AgyPetApp/Resources/web/settings.html').read_text()); pathlib.Path('check_settings.js').write_text('\n'.join(s))"
+          node --check check_settings.js
+          Remove-Item check_settings.js -Force

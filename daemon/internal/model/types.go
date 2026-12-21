@@ -216,8 +216,9 @@ type Config struct {
 	TopPillMode            string   `json:"topPillMode"`    // abnormal | hover | hidden
 	ManualMood             string   `json:"manualMood"`     // "" (auto) | off | coding | focus | debug | ai_sprint | dnd | eating | coffee | music | boba | late_night | happy | need_pet | busy_grump | sleepy
 	BubblePosition         string   `json:"bubblePosition"` // smart_vertical | top | bottom | smart_side
-	FxLevel                string   `json:"fxLevel"`        // minimal | ambient | off
-	MotionSpeed            string   `json:"motionSpeed"`    // calm | lively | fast
+	FxLevel                string   `json:"fxLevel"`                  // minimal | ambient | off
+	MotionSpeed            string   `json:"motionSpeed"`              // calm | lively | fast
+	PreferredAgent         string   `json:"preferredAgent,omitempty"` // auto | agy | claude | codex | cursor | workbuddy | dsh | generic
 	HideOnFullscreenApps   []string `json:"hideOnFullscreenApps"`
 	ApprovalEnabled        bool     `json:"approvalEnabled"`
 	ApprovalTimeoutSec     int      `json:"approvalTimeoutSec"`
@@ -261,6 +262,7 @@ type ConfigPatch struct {
 	BubblePosition         *string   `json:"bubblePosition,omitempty"`
 	FxLevel                *string   `json:"fxLevel,omitempty"`
 	MotionSpeed            *string   `json:"motionSpeed,omitempty"`
+	PreferredAgent         *string   `json:"preferredAgent,omitempty"`
 	HideOnFullscreenApps   *[]string `json:"hideOnFullscreenApps,omitempty"`
 	ApprovalEnabled        *bool     `json:"approvalEnabled,omitempty"`
 	ApprovalTimeoutSec     *int      `json:"approvalTimeoutSec,omitempty"`
@@ -304,6 +306,7 @@ func DefaultConfig() Config {
 		BubblePosition:         "smart_vertical",
 		FxLevel:                "minimal",
 		MotionSpeed:            "lively",
+		PreferredAgent:         "auto",
 		HideOnFullscreenApps: []string{
 			"com.apple.iWork.Keynote",
 			"com.colliderli.iina",
@@ -394,6 +397,8 @@ type SystemSnoozeRequest struct {
 // ApprovalRequest represents a pending PreToolUse approval prompt.
 type ApprovalRequest struct {
 	RequestID      string `json:"requestId"`
+	AgentID        string `json:"agentId,omitempty"`
+	AgentName      string `json:"agentName,omitempty"`
 	ToolName       string `json:"toolName"`
 	Summary        string `json:"summary"`
 	Command        string `json:"command"`
@@ -446,18 +451,22 @@ type QuotaInfo struct {
 	Items     []QuotaItem `json:"items"`
 }
 
-// CompletedTask records a recently finished AGY task for multi-task progress badge visibility.
+// CompletedTask records a recently finished agent task for multi-task progress badge visibility.
 type CompletedTask struct {
 	ConversationID string    `json:"conversationId"`
+	AgentID        string    `json:"agentId,omitempty"`
+	AgentName      string    `json:"agentName,omitempty"`
 	Summary        string    `json:"summary"`
 	Status         string    `json:"status"` // done | error
 	CompletedAt    time.Time `json:"completedAt"`
 	DurationSec    int       `json:"durationSec,omitempty"`
 }
 
-// ActiveSession tracks an active AGY conversation reported via hooks.
+// ActiveSession tracks an active AI agent conversation reported via hooks or webhooks.
 type ActiveSession struct {
 	ConversationID string    `json:"conversationId"`
+	AgentID        string    `json:"agentId,omitempty"`
+	AgentName      string    `json:"agentName,omitempty"`
 	ModelName      string    `json:"modelName,omitempty"`
 	Cwd            string    `json:"cwd,omitempty"`
 	LastTool       string    `json:"lastTool,omitempty"`

@@ -190,7 +190,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/tasks/ack", s.handleTasksAck)
 	s.mux.HandleFunc("POST /api/motion/play", s.handleMotionPlay)
 
-	// 4.4 AGY Hooks & LS Runtime Context Sync
+	// 4.4 Multi-Agent Integration, Hooks & LS Runtime Context Sync
+	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
+	s.mux.HandleFunc("POST /api/agents/{agent}/install", s.handleInstallAgent)
+	s.mux.HandleFunc("POST /api/agents/{agent}/uninstall", s.handleUninstallAgent)
+	s.mux.HandleFunc("POST /api/agents/{agent}/hook/{event}", s.handleAgentHook)
+	s.mux.HandleFunc("POST /api/agents/{agent}/event", s.handleAgentWebhookEvent)
 	s.mux.HandleFunc("POST /api/hooks/{event}", s.handleHook)
 	s.mux.HandleFunc("POST /api/ls/connect", s.handleLSConnect)
 }
@@ -879,11 +884,11 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if mode == "dispatch" {
-		route, convID, err := s.deps.Dispatcher.Dispatch(r.Context(), text, target)
+		route, convID, err := s.dispatchVoiceTaskMultiAgent(r.Context(), cfg, p, text, target, turnCtx, turnGen)
 		if err != nil {
 			errMsg := "新开会话失败了：" + err.Error()
 			if errors.Is(err, agy.ErrLSNotConnected) {
-				errMsg = "还没同步到 Antigravity 侧边栏会话令牌，暂时无法新开会话哦~ 请在 Antigravity 对话里跑一下 ./scripts/start.sh 即可 1 秒热接通（不用重启宠物）！"
+				errMsg = "还没检测到可用的 Agent 派活连接哦~ 可在设置中心「AI Agent 接入」一键连接 Antigravity / Claude Code / Codex / Cursor！"
 			}
 			s.deps.Machine.SetState(model.StateError, errMsg, model.EmotionWorried, 6500, "error", 6*time.Second)
 			s.emitCue(model.CueError, "", model.EmotionWorried, true)

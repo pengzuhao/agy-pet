@@ -2,14 +2,15 @@
 
 # ✨ AGY-Pet
 
-**专为 macOS + Google Antigravity 打造的 100% 本地离线原生桌面伴侣**
+**跨平台（macOS & Windows）· 跨 AI Agent 的 100% 本地离线桌面伴侣**
 
-透明置顶全屏 IDE 之上 · 零挡点双浮层 · 9 位内置角色与 145 条 24fps 透明动作视频 · 6 套灵魂性格 · 7 套声纹锁定本地声线 · 21 类电脑状态实时感知
+支持 macOS 原生 Swift Metal + Windows Electron GPU 透明置顶 · 原生接入 Antigravity / Claude Code / Codex (GPT) / Cursor / WorkBuddy / DSH / 通用 MCP · 9 位内置角色与 145 条 24fps 透明动作视频 · 6 套灵魂性格 · 7 套本地声线
 
 [![macOS](https://img.shields.io/badge/macOS-13%2B-000000?logo=apple&logoColor=white)](https://www.apple.com/macos/)
+[![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?logo=windows&logoColor=white)](./docs/CROSS_PLATFORM_AND_AGENTS.md)
 [![Swift](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](./app/Package.swift)
 [![Go](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)](./daemon/go.mod)
-[![Python](https://img.shields.io/badge/Python-3.12%20%C2%B7%20MLX-3776AB?logo=python&logoColor=white)](./voice-engine/pyproject.toml)
+[![Multi-Agent](https://img.shields.io/badge/Agents-AGY%20%7C%20Claude%20%7C%20Codex%20%7C%20Cursor%20%7C%20WorkBuddy%20%7C%20DSH-8B5CF6)](./docs/CROSS_PLATFORM_AND_AGENTS.md)
 [![Privacy](https://img.shields.io/badge/100%25%20Local-Zero%20Cloud%20API-10B981)](#-系统架构)
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366F1.svg)](./LICENSE)
 
@@ -18,17 +19,35 @@
 <img src="./docs/assets/hero-cast.png" alt="AGY-Pet 9位内置角色阵容：大肥鱼、Gemini娘、美女豆姐、Claude大小姐、GPT白龙女王、憨批豆包、紫罗兰Gemini娘、国风千问娘、Grok娘" width="100%" />
 
 <p>
+  <a href="#-跨平台与多-ai-agent-支持">跨平台 &amp; 多 Agent</a> •
   <a href="#-角色与素材展示">角色与素材</a> •
   <a href="#-动作动图展示">动作动图</a> •
   <a href="#-性格脾气与本地声线">性格与声线</a> •
   <a href="#-核心交互与系统感知">核心功能</a> •
   <a href="#-系统架构">系统架构</a> •
-  <a href="#-项目结构">项目结构</a> •
   <a href="#-一键安装与快速开始">一键安装</a> •
   <a href="#-作为-antigravity-agy-插件安装双轨方案">AGY 插件</a>
 </p>
 
 </div>
+
+---
+
+## 🌐 跨平台与多 AI Agent 支持
+
+AGY-Pet 已重构为 **跨平台（macOS 13+ & Windows 10/11）+ 跨 AI Agent** 统一桌面伴侣，一套纯 Go 后台引擎（`agy-petd`）无 Bash/curl 依赖地驱动双端渲染与 7 类主流 Agent：
+
+| AI Agent | 接入能力 | 一键接入命令（或在设置中心「🤖 AI Agent 接入」点击按钮） |
+|---|---|---|
+| **Antigravity (AGY)** | Hooks 全生命周期 + 高危审批 + MCP + 侧边栏语音派活 | `agy-petd install-agent --agent agy` |
+| **Claude Code** | `PreToolUse/PostToolUse/Stop` Hooks + 审批方言 + MCP + `claude -p` 派活 | `agy-petd install-agent --agent claude` |
+| **OpenAI Codex / GPT** | `config.toml` `notify` 钩子 + `[mcp_servers.agy-pet]` + `codex exec` 派活 | `agy-petd install-agent --agent codex` |
+| **Cursor** | `hooks.json`（含 `beforeShellExecution` 审批）+ `mcp.json` + CLI 派活 | `agy-petd install-agent --agent cursor` |
+| **WorkBuddy** | `mcp.json` 自动挂载 + 内置 `SKILL.md` | `agy-petd install-agent --agent workbuddy` |
+| **DSH** | 内置 `SKILL.md` + CLI Hook & HTTP Webhook 实时同步 | `agy-petd install-agent --agent dsh` |
+| **任意自定义 Agent / 脚本** | `agy-petd hook --agent generic` / `POST /api/agents/generic/event` / stdio MCP | 详见 [跨平台与多 Agent 接入指南](./docs/CROSS_PLATFORM_AND_AGENTS.md) |
+
+> 完整平台能力对比、Windows 打包与通用 Webhook 协议详见 **[docs/CROSS_PLATFORM_AND_AGENTS.md](./docs/CROSS_PLATFORM_AND_AGENTS.md)**。
 
 ---
 
@@ -314,6 +333,7 @@
 
 - 完整 HTTP / SSE 接口契约、状态机流转与 Hook 协议详见 [DESIGN.md](./DESIGN.md)。
 - **定制与扩展指南**：
+  - 🌐 **[跨平台（macOS & Windows）与多 AI Agent 接入指南](./docs/CROSS_PLATFORM_AND_AGENTS.md)**：Windows 一键安装与打包、Antigravity / Claude Code / Codex (GPT) / Cursor / WorkBuddy / DSH / 通用 Webhook 一键接入与卸载。
   - 🎬 **[素材生成与导入指南](./docs/ASSET_GENERATION.md)**：24fps 上下拼合透明视频制作管线、绿幕抠图、首尾帧对齐/活力倍速校准、`pack.json` 规范及 `.zip` / 文件夹 / `.mp4` / 3D 模型一键导入。
   - 🎙️ **[音频合成与自定义音色指南](./docs/VOICE_SYNTHESIS.md)**：本地 Qwen3-TTS 零样本克隆架构、7 套内置音色说明、4–10 秒干声 WAV 录制规范及自定义音色一键导入。
   - 🎭 **[性格与脾气定制指南](./docs/PERSONA_GUIDE.md)**：4 层动态人设架构、性格 JSON Schema 与昵称占位符语法、一键下载模板 / 表单新建 / JSON 导入。
@@ -341,9 +361,16 @@ agy-pet/
 │       ├── AudioManager.swift          # 音频顺序播放、硬打断与实时口型振幅回传
 │       ├── DaemonClient.swift          # HTTP & 原生字节流 SSE 客户端
 │       └── Resources/web/              # 3D 懒加载回退舞台 pet.html、设置中心 settings.html
-├── daemon/                             # Go 本地核心服务 (127.0.0.1:17388，纯标准库)
-│   ├── cmd/agy-petd/main.go            # 服务入口与各模块装配
+├── windows-app/                        # Windows 10/11 跨平台 Electron 悬浮客户端（WebGL2 透明视频 + 共用 settings.html）
+│   ├── package.json                    # Electron & electron-builder（NSIS / Portable）打包配置
+│   ├── main.js                         # 透明置顶双窗、防录屏、系统托盘、SSE 驱动与自启 agy-petd.exe
+│   ├── pet-stage.html                  # GPU WebGL2 512×1024 Stacked-Alpha 双槽平滑过渡舞台
+│   ├── bubble.html                     # 极简说话气泡（文本 + ×）/ 审批卡 / 额度倒计时卡
+│   └── preload-{pet,settings}.js       # 安全 IPC 桥接与 settings.html 无缝兼容垫片
+├── daemon/                             # Go 本地核心服务 (127.0.0.1:17388，跨平台 macOS + Windows，纯标准库)
+│   ├── cmd/agy-petd/                   # 服务入口 + 跨平台子命令（hook / install-agent / uninstall-agent / agents）
 │   └── internal/
+│       ├── agents/                     # 多 Agent 统一注册表、事件/审批方言归一化、一键安装/卸载与跨 Agent 语音派活
 │       ├── agy/                        # Antigravity LS 侧边栏直连、陪伴脑、转录解析与额度查询
 │       ├── state/                      # 状态机、21 类系统事件 6 级优先级仲裁与轮播控制
 │       ├── personas/                   # 内置性格 Prompt、台词库与自定义性格 JSON 导入/持久层
@@ -375,8 +402,10 @@ agy-pet/
 │   ├── _animations/                    # 31 套共享 3D 动捕库（19 .vrma + 12 .bvh，供自定义 3D 复用）
 │   └── _vendor/                        # MIT 开源浏览器 3D/渲染模块（Three.js / three-vrm / Pixi）
 ├── install.sh                          # macOS 一键安装脚本（支持 curl | bash 与本地运行）
+├── install.ps1                         # Windows PowerShell 一键安装脚本（支持 irm | iex）
 ├── scripts/                            # 运维与素材工具脚本
-│   ├── start.sh / stop.sh              # 一键构建、同步 LS 上下文、启动与优雅停止
+│   ├── start.sh / stop.sh              # macOS 一键构建、同步 LS 上下文、启动与优雅停止
+│   ├── start.ps1 / stop.ps1            # Windows 一键启动与安全停止脚本
 │   ├── uninstall.sh                    # 安全停止服务、移除 agy-pet hooks 与快捷命令
 │   ├── install-hooks.sh                # 安全备份并合并/卸载 ~/.gemini/config/hooks.json
 │   ├── hook-bridge.sh                  # AGY Hook stdin/stdout 桥接脚本
@@ -401,11 +430,17 @@ agy-pet/
 ## 🚀 一键安装与快速开始
 
 ### 环境要求
-- **系统**：macOS 13+（推荐 Apple Silicon M 系列芯片以启用 MLX 本地声纹锁定语音与本地 ASR）
-- **基础依赖**：Xcode Command Line Tools（`xcode-select --install`）；Go 1.24+ 与 [`uv`](https://docs.astral.sh/uv/)（若本机已安装 Homebrew，`install.sh` 会自动补齐）
-- **可选**：[Google Antigravity](https://antigravity.google/)（用于实时工作状态、额度与侧边栏派活）；`ffmpeg`（仅转换自定义动图包时需要）
+- **macOS**：macOS 13+（推荐 Apple Silicon 启用 MLX 本地语音），Xcode Command Line Tools、Go 1.24+、`uv`
+- **Windows**：Windows 10/11（x64 / ARM64），Git、Go 1.24+、Node.js 20+（内置 Windows 原生 SAPI 零模型下载发声）
+- **可选**：Antigravity / Claude Code / Codex (GPT) / Cursor / WorkBuddy / DSH 等任意 AI Agent
 
-### 方式一：终端一行命令一键安装（推荐）
+### Windows 终端一行命令一键安装（PowerShell）
+
+```powershell
+irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
+```
+
+### macOS 终端一行命令一键安装（推荐）
 
 自动完成：检测环境 → 克隆仓库到 `~/.agy-pet` → 初始化本地离线语音引擎 → 编译守护进程与签名 `AgyPet.app` → 注册 `~/.local/bin/agy-pet` 快捷命令 → 安全合并 Antigravity Hooks → 启动桌宠：
 

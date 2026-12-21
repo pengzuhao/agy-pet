@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>AGY-Pet Stage</title>
+<style>
+  * { box-sizing: border-box; user-select: none; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    font-family: "Segoe UI", "Microsoft YaHei UI", -apple-system, sans-serif;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+  }
+  .stage.dragging { cursor: grabbing; }
+  canvas#gl {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .fallback-img {
+    position: absolute;
+    inset: 10% 8% 4% 8%;
+    width: 84%;
+    height: 86%;
+    object-fit: contain;
+    display: none;
+    pointer-events: none;
+  }
+  .mood-pill {
+    position: absolute;
+    top: 4px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: rgba(24, 17, 44, 0.82);
+    border: 1px solid rgba(216, 180, 254, 0.36);
+    color: #FAF5FF;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.32);
+  }
+  .mood-pill.visible { opacity: 1; }
+  .task-badge {
+    position: absolute;
+    top: 22%;
+    right: 6%;
+    min-width: 24px;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #8B5CF6, #EC4899);
+    border: 1.5px solid rgba(255, 255, 255, 0.65);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 12px rgba(236, 72, 153, 0.45);
+    pointer-events: none;
+  }
+  .task-badge.visible { display: flex; }
+  .hover-dock {
+    position: absolute;
+    bottom: 6px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 5px;
+    padding: 4px 7px;
+    border-radius: 999px;
+    background: rgba(20, 14, 38, 0.82);
+    border: 1px solid rgba(216, 180, 254, 0.30);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s ease;
+  }
+  .stage:hover .hover-dock {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .dock-btn {
+    border: none;
+    background: transparent;
+    color: #FAF5FF;
+    font-size: 13px;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .dock-btn:hover { background: rgba(196, 181, 253, 0.24); }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <canvas id="gl"></canvas>
+    <img class="fallback-img" id="fallback-img" alt="pet" />
+    <div class="mood-pill" id="mood-pill"></div>
+    <div class="task-badge" id="task-badge"></div>
+    <div class="hover-dock" id="hover-dock">
+      <button class="dock-btn" id="btn-agents" title="AI Agent 接入">🤖</button>
+      <button class="dock-btn" id="btn-packs" title="切换角色素材">🎨</button>
+      <button class="dock-btn" id="btn-settings" title="设置中心">⚙️</button>
+    </div>
+  </div>
+<script>
+(function() {
+  const api = window.agyWinPet;
+  const stage = document.getElementById('stage');
+  const canvas = document.getElementById('gl');
+  const fallbackImg = document.getElementById('fallback-img');
+  const moodPill = document.getElementById('mood-pill');
+  const taskBadge = document.getElementById('task-badge');
+
+  let baseUrl = 'http://127.0.0.1:17388';
+  let config = { packId: 'dafeiyu', motionSpeed: 'lively', topPillMode: 'abnormal', manualMood: '', packIdleMotions: {} };
+  let packs = [];
+  let currentPack = null;
+  let petState = 'idle';
+  let activeTasks = 0;
+  let showcaseActive = false;
+  let showcaseTimer = null;
+  let showcaseIdx = 0;
+  let idleBag = [];
+  let currentClip = 'idle';
+  let clipTimer = null;
+  let isHovering = false;
+  let activeAudio = null;
+
+  const MOOD_LABELS = {
+    coding: '💻 写代码中', focus: '🔥 深度心流', debug: '🐛 Debug 救火',
+    ai_sprint: '⚡ AI 狂飙中', dnd: '🤫 开会勿扰', eating: '🍚 干饭时间',
+    coffee: '☕ 咖啡续命', music: '🎧 听歌放松', boba: '🧋 奶茶续命',
+    late_night: '🌙 深夜修仙', happy: '✨ 心情超好', need_pet: '🥺 求摸摸头',
+    busy_grump: '💢 勿cue', sleepy: '💤 犯困充电'
+  };
+
+  // --- WebGL2 Stacked-Alpha (512x1024: top RGB, bottom alpha) Dual-Slot Renderer ---
+  const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true });
+  let prog = null;
+  let vao = null;
+  let uniforms = {};
+  const slots = [createVideoSlot(), createVideoSlot()];
+  let activeSlot = 0;
+  let fadeStart = 0;
+  const FADE_MS = 240;
+
+  function createVideoSlot() {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.crossOrigin = 'anonymous';
+    v.preload = 'auto';
+    let tex = null;
+    if (gl) {
+      tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
+    }
+    return { video: v, tex, ready: false, align: [1, 0, 0], clip: '' };
+  }
+
+  function initGL() {
+    if (!gl) return;
+    const vsSrc = `#version 300 es
+      const vec2 POS[4] = vec2[](vec2(-1.0,-1.0), vec2(1.0,-1.0), vec2(-1.0,1.0), vec2(1.0,1.0));
+      const vec2 UV[4]  = vec2[](vec2(0.0,1.0), vec2(1.0,1.0), vec2(0.0,0.0), vec2(1.0,0.0));
+      out vec2 vUv;
+      void main() {
+        gl_Position = vec4(POS[gl_VertexID], 0.0, 1.0);
+        vUv = UV[gl_VertexID];
+      }`;
+    const fsSrc = `#version 300 es
+      precision mediump float;
+      in vec2 vUv;
+      uniform sampler2D uTexA;
+      uniform sampler2D uTexB;
+      uniform vec3 uAlignA;
+      uniform vec3 uAlignB;
+      uniform float uMix;
+      out vec4 outColor;
+
+      vec4 sampleStacked(sampler2D t, vec2 uv, vec3 al) {
+        float sc = max(0.2, al.x);
+        vec2 p = (uv - vec2(0.5 + al.y, 0.5 + al.z)) / sc + vec2(0.5);
+        if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return vec4(0.0);
+        vec3 rgb = texture(t, vec2(p.x, p.y * 0.5)).rgb;
+        float a = texture(t, vec2(p.x, 0.5 + p.y * 0.5)).r;
+        a = smoothstep(0.04, 0.96, a);
+        return vec4(rgb * a, a);
+      }
+
+      void main() {
+        vec4 ca = sampleStacked(uTexA, vUv, uAlignA);
+        vec4 cb = sampleStacked(uTexB, vUv, uAlignB);
+        float t = smoothstep(0.0, 1.0, clamp(uMix, 0.0, 1.0));
+        outColor = mix(ca, cb, t);
+      }`;
+    const compile = (type, src) => {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    };
+    prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    vao = gl.createVertexArray();
+    uniforms = {
+      uTexA: gl.getUniformLocation(prog, 'uTexA'),
+      uTexB: gl.getUniformLocation(prog, 'uTexB'),
+      uAlignA: gl.getUniformLocation(prog, 'uAlignA'),
+      uAlignB: gl.getUniformLocation(prog, 'uAlignB'),
+      uMix: gl.getUniformLocation(prog, 'uMix')
+    };
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+    const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  }
+
+  function renderFrame(now) {
+    resizeCanvas();
+    if (gl && prog) {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      for (const s of slots) {
+        if (s.ready && s.video.readyState >= 2) {
+          gl.bindTexture(gl.TEXTURE_2D, s.tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, s.video);
+        }
+      }
+      const prevSlot = 1 - activeSlot;
+      const elapsed = now - fadeStart;
+      const mixVal = slots[prevSlot].ready ? Math.min(1, Math.max(0, elapsed / FADE_MS)) : 1.0;
+
+      gl.useProgram(prog);
+      gl.bindVertexArray(vao);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, slots[prevSlot].tex);
+      gl.uniform1i(uniforms.uTexA, 0);
+      gl.uniform3fv(uniforms.uAlignA, slots[prevSlot].align);
+
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, slots[activeSlot].tex);
+      gl.uniform1i(uniforms.uTexB, 1);
+      gl.uniform3fv(uniforms.uAlignB, slots[activeSlot].align);
+
+      gl.uniform1f(uniforms.uMix, mixVal);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    requestAnimationFrame(renderFrame);
+  }
+
+  function motionSpeedMultiplier() {
+    const mode = (config && config.motionSpeed) || 'lively';
+    if (mode === 'calm') return 0.85;
+    if (mode === 'fast') return 1.18;
+    return 1.0;
+  }
+
+  function availableClips(pack) {
+    if (!pack || !pack.videoClips) return [];
+    return Object.keys(pack.videoClips).filter((k) => pack.videoClips[k]);
+  }
+
+  function resolveClipUrl(pack, clip) {
+    if (!pack) return '';
+    const map = pack.videoClips || {};
+    const rel = map[clip] || map.idle || Object.values(map)[0] || '';
+    if (!rel) return '';
+    if (/^https?:\/\//i.test(rel)) return rel;
+    return `${baseUrl}/packs/${encodeURIComponent(pack.id)}/${rel.replace(/^\/+/, '')}`;
+  }
+
+  function playClip(clip, opts = {}) {
+    if (!currentPack) return;
+    const map = currentPack.videoClips || {};
+    const target = map[clip] ? clip : (map.idle ? 'idle' : Object.keys(map)[0]);
+    if (!target) {
+      if (currentPack.previewUrl) {
+        fallbackImg.src = currentPack.previewUrl.startsWith('http') ? currentPack.previewUrl : `${baseUrl}${currentPack.previewUrl}`;
+        fallbackImg.style.display = 'block';
+      }
+      return;
+    }
+    fallbackImg.style.display = 'none';
+    const url = resolveClipUrl(currentPack, target);
+    const nextIdx = 1 - activeSlot;
+    const slot = slots[nextIdx];
+    const alignObj = (currentPack.clipAlign && currentPack.clipAlign[target]) || { scale: 1, dx: 0, dy: 0 };
+    slot.align = [Number(alignObj.scale) || 1, Number(alignObj.dx) || 0, Number(alignObj.dy) || 0];
+    slot.clip = target;
+    slot.ready = false;
+
+    const baseRate = (currentPack.clipSpeeds && Number(currentPack.clipSpeeds[target])) || 1.0;
+    const rate = Math.max(0.6, Math.min(2.2, baseRate * motionSpeedMultiplier()));
+
+    slot.video.oncanplay = () => {
+      slot.ready = true;
+      slot.video.playbackRate = rate;
+      slot.video.play().catch(() => {});
+      activeSlot = nextIdx;
+      fadeStart = performance.now();
+      currentClip = target;
+    };
+    slot.video.src = url;
+    slot.video.load();
+  }
+
+  // Fisher-Yates shuffle bag for idle carousel
+  function nextIdleClip() {
+    if (!currentPack) return 'idle';
+    const all = availableClips(currentPack);
+    if (all.length === 0) return 'idle';
+
+    const idleCfg = (config.packIdleMotions && config.packIdleMotions[currentPack.id]) || { mode: 'default' };
+    if (idleCfg.mode === 'pinned' && idleCfg.pin && all.includes(idleCfg.pin)) {
+      return idleCfg.pin;
+    }
+    let pool = all;
+    if (idleCfg.mode === 'carousel' && Array.isArray(idleCfg.clips) && idleCfg.clips.length > 0) {
+      const filtered = idleCfg.clips.filter((c) => all.includes(c));
+      if (filtered.length > 0) pool = filtered;
+    } else {
+      const exclude = new Set(['error', 'approval', 'jealous']);
+      const natural = all.filter((c) => !exclude.has(c));
+      if (natural.length > 0) pool = natural;
+    }
+
+    if (idleBag.length === 0) {
+      idleBag = pool.slice();
+      for (let i = idleBag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [idleBag[i], idleBag[j]] = [idleBag[j], idleBag[i]];
+      }
+      if (idleBag.length > 1 && idleBag[idleBag.length - 1] === currentClip) {
+        [idleBag[0], idleBag[idleBag.length - 1]] = [idleBag[idleBag.length - 1], idleBag[0]];
+      }
+    }
+    return idleBag.pop() || 'idle';
+  }
+
+  function scheduleIdleLoop() {
+    if (clipTimer) clearInterval(clipTimer);
+    clipTimer = setInterval(() => {
+      if (showcaseActive || petState !== 'idle') return;
+      const next = nextIdleClip();
+      if (next !== currentClip) playClip(next);
+    }, 8500);
+  }
+
+  function pickStateClip(st) {
+    const all = availableClips(currentPack);
+    const pickFirst = (candidates) => candidates.find((c) => all.includes(c)) || 'idle';
+    switch (st) {
+      case 'thinking': return pickFirst(['thinking', 'working', 'idle']);
+      case 'working': return pickFirst(['working', 'typing', 'thinking', 'idle']);
+      case 'happy': return pickFirst(['happy', 'cheer', 'dance', 'idle']);
+      case 'speaking': return pickFirst(['speaking', 'happy', 'idle']);
+      case 'approval': return pickFirst(['approval', 'alert', 'thinking', 'idle']);
+      case 'jealous': return pickFirst(['jealous', 'angry', 'stomp', 'idle']);
+      case 'error': return pickFirst(['error', 'dizzy', 'thinking', 'idle']);
+      case 'sleeping': return pickFirst(['sleeping', 'sleep', 'idle']);
+      default: return nextIdleClip();
+    }
+  }
+
+  function applyPack() {
+    const found = packs.find((p) => p.id === config.packId) || packs[0] || null;
+    const changed = !currentPack || !found || currentPack.id !== found.id;
+    currentPack = found;
+    if (changed) {
+      idleBag = [];
+      playClip(pickStateClip(petState));
+    }
+  }
+
+  function updateMoodPill(abnormalText) {
+    const mode = config.topPillMode || 'abnormal';
+    const manual = config.manualMood || '';
+    if (mode === 'hidden' || manual === 'off') {
+      moodPill.classList.remove('visible');
+      return;
+    }
+    let text = '';
+    if (abnormalText) {
+      text = abnormalText;
+    } else if (manual && MOOD_LABELS[manual]) {
+      text = MOOD_LABELS[manual];
+    } else if (mode === 'hover' && isHovering) {
+      text = petState === 'idle' ? '✨ 待机陪伴中' : `⚡ ${petState}`;
+    }
+    if (text) {
+      moodPill.textContent = text;
+      moodPill.classList.add('visible');
+    } else {
+      moodPill.classList.remove('visible');
+    }
+  }
+
+  function updateTaskBadge() {
+    if (activeTasks > 0) {
+      taskBadge.textContent = `⚡ ${activeTasks}`;
+      taskBadge.classList.add('visible');
+    } else {
+      taskBadge.classList.remove('visible');
+    }
+  }
+
+  function setShowcase(active) {
+    showcaseActive = !!active;
+    if (showcaseTimer) {
+      clearInterval(showcaseTimer);
+      showcaseTimer = null;
+    }
+    if (!showcaseActive) {
+      playClip(pickStateClip(petState));
+      return;
+    }
+    const all = availableClips(currentPack);
+    if (all.length === 0) return;
+    showcaseIdx = 0;
+    playClip(all[0]);
+    showcaseTimer = setInterval(() => {
+      showcaseIdx = (showcaseIdx + 1) % all.length;
+      playClip(all[showcaseIdx]);
+    }, 3400);
+  }
+
+  // --- Mouse drag, wheel zoom, click, right-click ---
+  let dragging = false;
+  let moved = false;
+  let startScreenX = 0;
+  let startScreenY = 0;
+
+  stage.addEventListener('mouseenter', () => { isHovering = true; updateMoodPill(); });
+  stage.addEventListener('mouseleave', () => { isHovering = false; updateMoodPill(); });
+
+  stage.addEventListener('mousedown', (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target && ev.target.closest('.hover-dock')) return;
+    dragging = true;
+    moved = false;
+    startScreenX = ev.screenX;
+    startScreenY = ev.screenY;
+    stage.classList.add('dragging');
+    api.send('pet:drag-start', { screenX: ev.screenX, screenY: ev.screenY });
+  });
+
+  window.addEventListener('mousemove', (ev) => {
+    if (!dragging) return;
+    const dx = ev.screenX - startScreenX;
+    const dy = ev.screenY - startScreenY;
+    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) moved = true;
+    api.send('pet:drag-move', { screenX: ev.screenX, screenY: ev.screenY });
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    stage.classList.remove('dragging');
+    api.send('pet:drag-end', {});
+    if (!moved) {
+      api.send('pet:click', {});
+      playClip(pickStateClip('happy'));
+    }
+  });
+
+  stage.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    api.send('pet:context-menu', {});
+  });
+
+  stage.addEventListener('wheel', (ev) => {
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    api.send('pet:scale-delta', { delta: ev.deltaY < 0 ? 0.08 : -0.08 });
+  }, { passive: false });
+
+  document.getElementById('btn-agents').onclick = () => api.send('pet:open-settings', { tab: 'agents' });
+  document.getElementById('btn-packs').onclick = () => api.send('pet:open-settings', { tab: 'packs' });
+  document.getElementById('btn-settings').onclick = () => api.send('pet:open-settings', { tab: 'size' });
+
+  // --- IPC Subscriptions ---
+  api.on('pet:bootstrap', (data) => {
+    if (data.baseUrl) baseUrl = data.baseUrl;
+    if (data.config) config = Object.assign({}, config, data.config);
+    if (Array.isArray(data.packs)) packs = data.packs;
+    applyPack();
+    updateMoodPill();
+    updateTaskBadge();
+  });
+
+  api.on('pet:config', (cfg) => {
+    config = Object.assign({}, config, cfg);
+    idleBag = [];
+    applyPack();
+    updateMoodPill();
+  });
+
+  api.on('pet:state', (st) => {
+    if (!st) return;
+    petState = st.state || 'idle';
+    activeTasks = Number(st.activeTasks) || 0;
+    updateTaskBadge();
+    if (!showcaseActive) {
+      playClip(pickStateClip(petState));
+    }
+    updateMoodPill();
+  });
+
+  api.on('pet:cue', (cue) => {
+    if (!cue || showcaseActive) return;
+    if (cue.cue) playClip(cue.cue);
+  });
+
+  api.on('pet:play-motion', ({ clip }) => {
+    if (clip) playClip(clip);
+  });
+
+  api.on('pet:showcase', ({ active }) => {
+    setShowcase(active);
+  });
+
+  api.on('pet:audio', ({ url }) => {
+    if (!url) return;
+    if (activeAudio) {
+      try { activeAudio.pause(); } catch {}
+    }
+    const fullUrl = /^https?:\/\//i.test(url) ? url : `${baseUrl}${url}`;
+    activeAudio = new Audio(fullUrl);
+    activeAudio.play().catch(() => {});
+  });
+
+  api.on('pet:audio-stop', () => {
+    if (activeAudio) {
+      try { activeAudio.pause(); activeAudio.currentTime = 0; } catch {}
+      activeAudio = null;
+    }
+  });
+
+  api.on('pet:metrics', (m) => {
+    if (!m) return;
+    if (m.inMeeting) updateMoodPill('🤫 开会静音');
+    else if (m.cpuPercent >= 90) updateMoodPill(`🔥 CPU ${m.cpuPercent}%`);
+    else if (m.hasBattery && !m.isCharging && m.batteryPercent <= 20) updateMoodPill(`🪫 低电 ${m.batteryPercent}%`);
+    else updateMoodPill();
+  });
+
+  initGL();
+  scheduleIdleLoop();
+  requestAnimationFrame(renderFrame);
+  api.send('pet:ready', {});
+})();
+</script>
+</body>
+</html>

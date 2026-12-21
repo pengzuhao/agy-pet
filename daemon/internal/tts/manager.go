@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -366,6 +367,9 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 	}
 	if m.status != StatusStarting {
 		pyBin := filepath.Join(m.repoRoot, "voice-engine", ".venv", "bin", "python")
+		if runtime.GOOS == "windows" {
+			pyBin = filepath.Join(m.repoRoot, "voice-engine", ".venv", "Scripts", "python.exe")
+		}
 		serverPy := filepath.Join(m.repoRoot, "voice-engine", "server.py")
 		if _, err := os.Stat(pyBin); err != nil {
 			m.status = StatusSleeping

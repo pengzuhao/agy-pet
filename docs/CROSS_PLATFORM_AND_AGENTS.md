@@ -1,0 +1,131 @@
+# AGY-Pet 跨平台（macOS & Windows）与多 AI Agent 统一接入指南
+
+AGY-Pet 现已全面升级为 **跨平台（macOS + Windows）** 与 **跨 AI Agent** 统一桌面伴侣框架：一套 Go 核心守护进程（`agy-petd`）同时服务 macOS 原生 Swift Metal 浮层与 Windows Electron GPU 浮层，并通过原生跨平台子命令 `agy-petd hook` + stdio MCP Server（`agy-petd --mcp`）+ HTTP Webhook，无缝兼容主流 AI 编程与办公 Agent。
+
+---
+
+## 1. 跨平台能力矩阵（macOS vs Windows）
+
+| 能力维度 | macOS (`app/`) | Windows 10/11 (`windows-app/`) |
+|---|---|---|
+| **透明悬浮窗渲染** | 原生 Swift `AVPlayer` + Metal NV12 硬件管线（0 WebKit） | Electron 无边框透明置顶窗 + GPU WebGL2 Stacked-Alpha（`512×1024`） |
+| **防录屏隐身** | 原生 `NSWindow.sharingType = .none` | 原生 `BrowserWindow.setContentProtection(true)`（`WDA_EXCLUDEFROMCAPTURE`） |
+| **气泡与审批卡** | 纯原生 AppKit 磨砂玻璃浮层（极简文本 + `×`） | 无边框透明独立浮层（极简文本 + `×` / 审批放行 / 额度倒计时） |
+| **设置中心 UI** | 共用 `settings.html`（含素材/音色/性格导入 + AI Agent 接入页） | 共用同一份 `settings.html`（Electron IPC 桥接原生文件对话框，零重复维护） |
+| **本地离线语音 TTS** | MLX Qwen3-TTS ➔ Kokoro ➔ Sherpa ➔ macOS `say` | Kokoro / Sherpa ➔ **Windows 原生 SAPI（零下载开箱即用）** |
+| **后台守护进程** | Go 单文件 `daemon/bin/agy-petd`（`127.0.0.1:17388`） | Go 单文件 `daemon/bin/agy-petd.exe`（`x64` & `arm64`） |
+| **配置与资产路径** | `~/.config/agy-pet/` | `%APPDATA%\agy-pet\` |
+| **一键安装方式** | `curl -fsSL .../install.sh \| bash` | `irm .../install.ps1 \| iex` |
+
+---
+
+## 2. 支持的 AI Agent 清单与接入方式
+
+所有钩子均直接调用 `agy-petd hook --agent <id> --event <ev>`，**不依赖 bash、jq 或 curl**，在 macOS 与 Windows 上 100% 一致。所有写入配置文件的操作都会先自动生成 `.agypet.bak` 备份，且支持随时无损卸载。
+
+| Agent | 标识 (`id`) | Hook 联动 | MCP 控宠 | Skill 技能 | 语音派活 | 配置文件位置 |
+|---|---|---|---|---|---|---|
+| **Antigravity (AGY)** | `agy` | ✅ 全生命周期 + 高危审批 | ✅ `mcp_config.json` | — | ✅ 侧边栏直连 | `~/.gemini/config/hooks.json` & `~/.gemini/antigravity/mcp_config.json` |
+| **Claude Code** | `claude` | ✅ `PreToolUse` / `PostToolUse` / `UserPromptSubmit` / `Stop` / `Notification` | ✅ `~/.claude.json` | — | ✅ `claude -p` | `~/.claude/settings.json` & `~/.claude.json` |
+| **OpenAI Codex / GPT** | `codex` (别名 `gpt`) | ✅ `notify` (`agent-turn-complete`) | ✅ `[mcp_servers.agy-pet]` | — | ✅ `codex exec` | `~/.codex/config.toml` |
+| **Cursor** | `cursor` | ✅ `beforeSubmitPrompt` / `beforeShellExecution` / `preToolUse` / `afterFileEdit` / `stop` | ✅ `~/.cursor/mcp.json` | — | ✅ `cursor-agent` | `~/.cursor/hooks.json` & `~/.cursor/mcp.json` |
+| **WorkBuddy** | `workbuddy` | — | ✅ `~/.workbuddy/mcp.json` | ✅ `SKILL.md` | — | `~/.workbuddy/mcp.json` & `~/.workbuddy/skills/agy-pet/SKILL.md` |
+| **DSH** | `dsh` | ✅ CLI / Webhook | ✅ `agy-petd --mcp` | ✅ `SKILL.md` | — | `~/.dsh/skills/agy-pet/SKILL.md` |
+| **任意其他 Agent / 脚本** | `generic` | ✅ `agy-petd hook` & Webhook | ✅ `agy-petd --mcp` | — | — | `POST http://127.0.0.1:17388/api/agents/generic/event` |
+
+---
+
+## 3. 两种一键接入方式
+
+### 方式 A：图形界面一键接入（推荐）
+1. 打开桌宠右键菜单 → **「🤖 AI Agent 接入管理…」**（或打开设置中心 → 左侧 **「🤖 AI Agent 接入」**）。
+2. 页面会自动扫描本机已安装的 Agent，并展示检测状态、Hook / MCP / Skill 接入状态与活跃任务数。
+3. 点击对应卡片上的 **「⚡ 一键接入」** 即可自动完成备份与配置写入；不需要时点 **「卸载」** 无损清理。
+4. 在页面顶部可自由选择 **「🎙️ 语音派活默认目标 Agent」**（`auto` 智能自动 / 指定 `agy` / `claude` / `codex` / `cursor`）。
+
+### 方式 B：命令行管理（macOS / Windows 通用）
+
+```bash
+# 1. 扫描并查看本机所有 Agent 的接入状态
+./daemon/bin/agy-petd agents
+
+# 2. 一键接入指定的一个或多个 Agent（支持别名 gpt -> codex）
+./daemon/bin/agy-petd install-agent --agent claude --agent cursor --agent codex --agent agy --agent workbuddy --agent dsh
+
+# 3. 卸载指定 Agent 的 AGY-Pet 钩子与 MCP 配置（不破坏原有其他配置）
+./daemon/bin/agy-petd uninstall-agent --agent claude
+```
+
+Windows PowerShell 下只需将 `./daemon/bin/agy-petd` 替换为 `.\daemon\bin\agy-petd.exe`。
+
+---
+
+## 4. Windows 10 / 11 安装与运行指南
+
+### 一键安装（PowerShell）
+
+```powershell
+irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
+```
+
+安装脚本会自动完成：
+1. 检查 `git` / `go` / `node` / `npm` 工具链；
+2. 克隆或更新仓库到 `%USERPROFILE%\.agy-pet`；
+3. 原生编译 `daemon\bin\agy-petd.exe`；
+4. 安装 `windows-app` Electron 运行依赖；
+5. 自动扫描本机已安装的 AI Agent 并启动桌面伴侣。
+
+### 日常启停
+
+```powershell
+# 启动（自动拉起 agy-petd.exe + Windows 透明悬浮桌宠）
+.\scripts\start.ps1
+
+# 安全停止
+.\scripts\stop.ps1
+```
+
+### Windows 本地打包为安装器（`.exe` NSIS / 绿色便携版）
+
+```powershell
+cd daemon
+go build -o bin\agy-petd.exe .\cmd\agy-petd
+cd ..\windows-app
+npm install
+npm run dist:win
+```
+
+打包产物位于 `windows-app\dist\`。
+
+---
+
+## 5. 通用 HTTP / CLI 事件协议（接入自研 Agent 或脚本）
+
+任何编程语言、CI 流水线、自定义 Agent 或终端脚本都可以通过下面两种方式实时驱动桌宠动画与语音播报：
+
+### 1) HTTP Webhook（最简单）
+
+```bash
+# 汇报开始干活
+curl -X POST http://127.0.0.1:17388/api/agents/dsh/event \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"working","summary":"正在执行集群巡检..."}'
+
+# 汇报任务完成（会触发开心动作 + 气泡提示）
+curl -X POST http://127.0.0.1:17388/api/agents/generic/event \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"done","summary":"镜像构建并推送完成"}'
+```
+
+`status` 支持：`thinking`、`working`、`done`、`error`、`alert`、`idle`。
+
+### 2) 跨平台 CLI 钩子
+
+```bash
+echo '{"tool_name":"Bash","summary":"kubectl get pods"}' | agy-petd hook --agent claude --event PreToolUse
+```
+
+`agy-petd hook` 会根据 `--agent` 自动输出对应客户端期望的审批方言 JSON：
+- **Claude Code**：`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow|deny|ask"}}`
+- **Cursor**：`{"permission":"allow|deny|ask"}`
+- **Antigravity**：`{"decision":"allow|deny|ask"}`
