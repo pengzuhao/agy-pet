@@ -109,3 +109,27 @@ func TestManagerResolveAndTimeout(t *testing.T) {
 		t.Fatalf("expected timeout -> ask, got dec=%q timedOut=%v", dec, timedOut)
 	}
 }
+
+func TestNeedsUserApprovalOnlyForUnconditionalPrompts(t *testing.T) {
+	cfg := model.DefaultConfig()
+	// Auto-runnable commands (even git push / BypassSandbox / SafeToAutoRun:false) must NOT
+	// prematurely flash approval in PreToolUse when AGY-Pet popup approval is disabled.
+	for _, tc := range []*model.ToolCall{
+		{Name: "run_command", Args: map[string]any{"CommandLine": "git push origin main"}},
+		{Name: "run_command", Args: map[string]any{"CommandLine": "docker ps", "BypassSandbox": true}},
+		{Name: "run_command", Args: map[string]any{"CommandLine": "rm -rf /tmp/x", "SafeToAutoRun": false}},
+	} {
+		if ok, _, _ := NeedsUserApproval(tc, cfg); ok {
+			t.Fatalf("expected NeedsUserApproval=false for %+v", tc)
+		}
+	}
+	// Unconditional interactive prompts still mark approval immediately.
+	for _, tc := range []*model.ToolCall{
+		{Name: "ask_question", Args: map[string]any{}},
+		{Name: "notify_user", Args: map[string]any{"BlockedOnUser": true}},
+	} {
+		if ok, _, _ := NeedsUserApproval(tc, cfg); !ok {
+			t.Fatalf("expected NeedsUserApproval=true for %+v", tc)
+		}
+	}
+}

@@ -206,21 +206,19 @@ func unquoteMaybe(s string) string {
 	return s
 }
 
+// isExplicitApprovalToolCall identifies tools that unconditionally block waiting for
+// user input even while LS still reports RUN_STATE_RUNNING (e.g., ask_question).
+// Command-execution flags like BypassSandbox / SafeToAutoRun are intentionally excluded
+// here because an already-approved command runs under RUN_STATE_RUNNING while its
+// PLANNER_RESPONSE remains the last transcript line until completion; genuine blocked
+// command approvals transition LS to RUN_STATE_IDLE and are caught by HasPendingToolCall.
 func isExplicitApprovalToolCall(nameLower string, args map[string]any) bool {
 	if nameLower == "ask_question" || nameLower == "askuserquestion" {
 		return true
 	}
 	for k, v := range args {
-		kl := strings.ToLower(strings.TrimSpace(k))
-		switch kl {
-		case "bypasssandbox", "blockedonuser":
-			if isTruthyArg(v) {
-				return true
-			}
-		case "safetoautorun":
-			if isFalsyArg(v) {
-				return true
-			}
+		if strings.EqualFold(strings.TrimSpace(k), "blockedonuser") && isTruthyArg(v) {
+			return true
 		}
 	}
 	return false
@@ -232,16 +230,6 @@ func isTruthyArg(v any) bool {
 		return val
 	case string:
 		return strings.EqualFold(unquoteMaybe(val), "true")
-	}
-	return false
-}
-
-func isFalsyArg(v any) bool {
-	switch val := v.(type) {
-	case bool:
-		return !val
-	case string:
-		return strings.EqualFold(unquoteMaybe(val), "false")
 	}
 	return false
 }

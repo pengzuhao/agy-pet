@@ -112,9 +112,13 @@ func matchesHighRiskPattern(cmdLower, patLower string) bool {
 	}
 }
 
-// NeedsUserApproval detects tool calls that pause for interactive user approval/input
-// in the host IDE even when AGY-Pet's own popup approval is disabled.
-func NeedsUserApproval(tc *model.ToolCall, cfg model.Config) (bool, string, string) {
+// NeedsUserApproval detects tool calls that unconditionally pause for interactive
+// user input in the host IDE even when AGY-Pet's own popup approval is disabled.
+// It intentionally does NOT guess on run_command / HighRiskPatterns / BypassSandbox
+// because Antigravity Auto / Always-Allow executes those immediately without prompting;
+// genuine IDE command approval dialogs are caught accurately via LS RUN_STATE_IDLE +
+// transcript tail inspection in reconcileSessionsOnce.
+func NeedsUserApproval(tc *model.ToolCall, _ model.Config) (bool, string, string) {
 	if tc == nil {
 		return false, "", ""
 	}
@@ -125,15 +129,7 @@ func NeedsUserApproval(tc *model.ToolCall, cfg model.Config) (bool, string, stri
 	if hasBoolArg(tc.Args, "BlockedOnUser", true) {
 		return true, "等待用户确认", ExtractCommand(tc)
 	}
-	if hasBoolArg(tc.Args, "SafeToAutoRun", false) {
-		cmd := ExtractCommand(tc)
-		summary := "等待命令审批"
-		if cmd != "" {
-			summary = "等待审批: " + truncate(cmd, 60)
-		}
-		return true, summary, cmd
-	}
-	return IsHighRisk(tc, cfg)
+	return false, "", ""
 }
 
 func hasBoolArg(args map[string]any, key string, want bool) bool {
