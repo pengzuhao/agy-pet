@@ -66,6 +66,19 @@ let appState = {
 let dragOriginWin = null;
 let dragOriginCursor = null;
 
+// 2.0s Edge-Dwell & Plan 4 Hang-Swing Docking State
+const EDGE_SNAP_THRESHOLD = 24;
+const EDGE_DWELL_MS = 2000;
+let dockedEdge = 'none'; // 'none' | 'left' | 'right'
+let isEdgePeekingHidden = false;
+let isPetDragging = false;
+let isPetHovering = false;
+let pendingDockEdge = 'none';
+let edgeDwellStartMs = 0;
+let edgeDwellTimer = null;
+let edgeHideTimer = null;
+let petAnimTimer = null;
+
 function resolveRepoRoot() {
   if (app.isPackaged) {
     return process.resourcesPath;
@@ -765,26 +778,201 @@ async function handleSettingsMessage(msg) {
   }
 }
 
+function detectNearEdge(bounds, hysteresis = 0) {
+  const wa = screen.getDisplayMatching(bounds).workArea;
+  const thresh = EDGE_SNAP_THRESHOLD + hysteresis;
+  if (bounds.x <= wa.x + thresh) return 'left';
+  if (bounds.x + bounds.width >= wa.x + wa.width - thresh) return 'right';
+  return 'none';
+}
+
+function sendPetEdgeDwell(edge, progress, remainingSec, readyToRelease) {
+  if (petWin && !petWin.isDestroyed()) {
+    petWin.webContents.send('pet:edge-dwell', { edge, progress, remainingSec, readyToRelease });
+  }
+}
+
+function sendPetEdgeDock(docked, edge, peekingHidden, swingStyle = '') {
+  if (petWin && !petWin.isDestroyed()) {
+    petWin.webContents.send('pet:edge-dock', { docked, edge, peekingHidden, swingStyle });
+  }
+}
+
+function cancelPendingEdgeDwell() {
+  if (edgeDwellTimer) {
+    clearInterval(edgeDwellTimer);
+    edgeDwellTimer = null;
+  }
+  pendingDockEdge = 'none';
+  sendPetEdgeDwell('none', 0, 0, false);
+}
+
+function animatePetX(targetX, targetY, durationMs = 260) {
+  if (!petWin || petWin.isDestroyed()) return;
+  if (petAnimTimer) {
+    clearInterval(petAnimTimer);
+    petAnimTimer = null;
+  }
+  const start = petWin.getBounds();
+  const startTime = Date.now();
+  const dx = targetX - start.x;
+  const dy = targetY - start.y;
+  petAnimTimer = setInterval(() => {
+    if (!petWin || petWin.isDestroyed()) {
+      clearInterval(petAnimTimer);
+      petAnimTimer = null;
+      return;
+    }
+    const t = Math.min(1, (Date.now() - startTime) / Math.max(1, durationMs));
+    const ease = 1 - Math.pow(1 - t, 3);
+    petWin.setPosition(Math.round(start.x + dx * ease), Math.round(start.y + dy * ease));
+    if (bubbleWin && bubbleWin.isVisible()) {
+      const bb = bubbleWin.getBounds();
+      positionBubble(bb.width, bb.height);
+    }
+    if (t >= 1) {
+      clearInterval(petAnimTimer);
+      petAnimTimer = null;
+    }
+  }, 16);
+}
+
+function commitEdgeDock(edge) {
+  if (!petWin || petWin.isDestroyed() || edge === 'none') return;
+  const b = petWin.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  dockedEdge = edge;
+  isEdgePeekingHidden = true;
+  const targetX = edge === 'left'
+    ? Math.round(wa.x - b.width * 0.44)
+    : Math.round(wa.x + wa.width - b.width * 0.56);
+  const targetY = Math.max(wa.y, Math.min(wa.y + wa.height - b.height, b.y));
+  sendPetEdgeDock(true, edge, true, 'dock');
+  animatePetX(targetX, targetY, 260);
+}
+
+function startEdgeDwellTimer() {
+  if (edgeDwellTimer) clearInterval(edgeDwellTimer);
+  const tick = () => {
+    if (pendingDockEdge === 'none') {
+      cancelPendingEdgeDwell();
+      return;
+    }
+    const elapsed = Math.max(0, Date.now() - edgeDwellStartMs);
+    const progress = Math.min(1, elapsed / EDGE_DWELL_MS);
+    const remainingSec = Math.max(0, (EDGE_DWELL_MS - elapsed) / 1000);
+    sendPetEdgeDwell(pendingDockEdge, progress, remainingSec, isPetDragging && progress >= 1);
+    if (!isPetDragging && elapsed >= EDGE_DWELL_MS) {
+      const edge = pendingDockEdge;
+      cancelPendingEdgeDwell();
+      commitEdgeDock(edge);
+    }
+  };
+  tick();
+  edgeDwellTimer = setInterval(tick, 50);
+}
+
+function revealFromEdge() {
+  if (!petWin || petWin.isDestroyed() || dockedEdge === 'none' || !isEdgePeekingHidden) return;
+  const b = petWin.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  isEdgePeekingHidden = false;
+  const targetX = dockedEdge === 'left' ? (wa.x + 8) : (wa.x + wa.width - b.width - 8);
+  sendPetEdgeDock(true, dockedEdge, false, 'peek');
+  animatePetX(targetX, b.y, 280);
+}
+
+function hideToEdge() {
+  if (!petWin || petWin.isDestroyed() || dockedEdge === 'none' || isPetHovering || isPetDragging) return;
+  const b = petWin.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  isEdgePeekingHidden = true;
+  const targetX = dockedEdge === 'left'
+    ? Math.round(wa.x - b.width * 0.44)
+    : Math.round(wa.x + wa.width - b.width * 0.56);
+  sendPetEdgeDock(true, dockedEdge, true, 'resnap');
+  animatePetX(targetX, b.y, 280);
+}
+
 // --- IPC Handlers ---
 ipcMain.on('pet:ready', () => pushPetBootstrap());
 ipcMain.on('pet:drag-start', (_ev, { screenX, screenY }) => {
   if (!petWin) return;
+  if (edgeHideTimer) { clearTimeout(edgeHideTimer); edgeHideTimer = null; }
+  if (petAnimTimer) { clearInterval(petAnimTimer); petAnimTimer = null; }
+  cancelPendingEdgeDwell();
+  isPetDragging = true;
+  if (dockedEdge !== 'none') {
+    dockedEdge = 'none';
+    isEdgePeekingHidden = false;
+    sendPetEdgeDock(false, 'none', false, '');
+  }
   dragOriginWin = petWin.getBounds();
   dragOriginCursor = { x: screenX, y: screenY };
 });
 ipcMain.on('pet:drag-move', (_ev, { screenX, screenY }) => {
   if (!petWin || !dragOriginWin || !dragOriginCursor) return;
-  const nx = dragOriginWin.x + (screenX - dragOriginCursor.x);
-  const ny = dragOriginWin.y + (screenY - dragOriginCursor.y);
-  petWin.setPosition(Math.round(nx), Math.round(ny));
+  const nx = Math.round(dragOriginWin.x + (screenX - dragOriginCursor.x));
+  const ny = Math.round(dragOriginWin.y + (screenY - dragOriginCursor.y));
+  petWin.setPosition(nx, ny);
+  const b = petWin.getBounds();
+  const near = detectNearEdge(b, pendingDockEdge !== 'none' ? 10 : 0);
+  if (near === 'none') {
+    if (pendingDockEdge !== 'none') cancelPendingEdgeDwell();
+  } else if (pendingDockEdge !== near) {
+    pendingDockEdge = near;
+    edgeDwellStartMs = Date.now();
+    startEdgeDwellTimer();
+  }
   if (bubbleWin && bubbleWin.isVisible()) {
     const bb = bubbleWin.getBounds();
     positionBubble(bb.width, bb.height);
   }
 });
 ipcMain.on('pet:drag-end', () => {
+  isPetDragging = false;
   dragOriginWin = null;
   dragOriginCursor = null;
+  if (!petWin || petWin.isDestroyed()) return;
+  const b = petWin.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  const near = detectNearEdge(b, pendingDockEdge !== 'none' ? 10 : 0);
+  if (near === 'none') {
+    cancelPendingEdgeDwell();
+    return;
+  }
+  // Rest cleanly flush at edge while completing the 2.0s dwell
+  const restX = near === 'left' ? wa.x : (wa.x + wa.width - b.width);
+  const restY = Math.max(wa.y, Math.min(wa.y + wa.height - b.height, b.y));
+  petWin.setPosition(Math.round(restX), Math.round(restY));
+  if (pendingDockEdge === near) {
+    if (Date.now() - edgeDwellStartMs >= EDGE_DWELL_MS) {
+      cancelPendingEdgeDwell();
+      commitEdgeDock(near);
+      return;
+    }
+    if (!edgeDwellTimer) startEdgeDwellTimer();
+    return;
+  }
+  pendingDockEdge = near;
+  edgeDwellStartMs = Date.now();
+  startEdgeDwellTimer();
+});
+ipcMain.on('pet:hover-changed', (_ev, { hovering }) => {
+  isPetHovering = !!hovering;
+  if (edgeHideTimer) { clearTimeout(edgeHideTimer); edgeHideTimer = null; }
+  if (dockedEdge === 'none') return;
+  if (isPetHovering) {
+    if (isEdgePeekingHidden) revealFromEdge();
+  } else {
+    edgeHideTimer = setTimeout(() => {
+      edgeHideTimer = null;
+      hideToEdge();
+    }, 750);
+  }
+});
+ipcMain.on('pet:ack-tasks', () => {
+  apiRequest('POST', '/api/tasks/ack', {}).catch(() => {});
 });
 ipcMain.on('pet:context-menu', () => {
   buildContextMenu().popup({ window: petWin || undefined });

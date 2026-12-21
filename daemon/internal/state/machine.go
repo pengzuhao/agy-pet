@@ -77,6 +77,7 @@ type Machine struct {
 	quota                *model.QuotaInfo
 	sessions             map[string]*model.ActiveSession
 	completedTasks       []model.CompletedTask
+	recentlyCompleted    map[string]time.Time
 
 	lastJealousAt     time.Time
 	lastPokeAt        time.Time
@@ -122,6 +123,7 @@ func NewMachine(cfgStore *config.Store, hub *sse.Hub, opts Options) *Machine {
 		now:      nowFn,
 		petState:            model.StateIdle,
 		sessions:            make(map[string]*model.ActiveSession),
+		recentlyCompleted:   make(map[string]time.Time),
 		lastSystemAt:        make(map[string]time.Time),
 		systemSnoozeUntil:   make(map[string]time.Time),
 		categorySnoozeUntil: make(map[string]time.Time),
@@ -385,9 +387,9 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 	now := m.now()
 	// Prune stale sessions that missed Stop/disconnect events so counts never drift.
 	for id, s := range m.sessions {
-		ttl := 8 * time.Minute
+		ttl := 4 * time.Minute
 		if s.Status == "approval" {
-			ttl = 20 * time.Minute
+			ttl = 12 * time.Hour
 		}
 		if !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > ttl {
 			delete(m.sessions, id)
@@ -424,11 +426,14 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 		}
 		sysSnapCopy = &cp
 	}
-	// Prune completed tasks older than 10 minutes (or older than 90s when idle with no active sessions).
+	// Prune completed tasks:
+	// - While concurrent tasks or approvals are active: keep each completed entry for 60s
+	//   so progress like "⚡1 · 🛡️1 · ✓1" reflects current activity without piling up old history.
+	// - When completely idle: keep for up to 20s (frontend fades out gracefully at 15s and acks).
 	keepCompleted := make([]model.CompletedTask, 0, len(m.completedTasks))
-	maxAge := 10 * time.Minute
-	if len(sessions) == 0 {
-		maxAge = 90 * time.Second
+	maxAge := 60 * time.Second
+	if len(sessions) == 0 && pendingApprovals == 0 {
+		maxAge = 20 * time.Second
 	}
 	for _, ct := range m.completedTasks {
 		// Never double-count a conversation that is currently active.
@@ -688,26 +693,112 @@ func (m *Machine) UpsertSession(convID, modelName, cwd, lastTool, lastUserInput,
 	m.mu.Unlock()
 }
 
-// LSConvState represents a minimal conversation state snapshot from Antigravity LS.
+// WasRecentlyCompleted reports whether convID finished within the given grace window
+// (used to ignore out-of-order PostInvocation/PostToolUse hooks arriving right after Stop).
+func (m *Machine) WasRecentlyCompleted(convID string, within time.Duration) bool {
+	if convID == "" || within <= 0 {
+		return false
+	}
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.recentlyCompleted[convID]
+	if !ok {
+		return false
+	}
+	if now.Sub(t) > within {
+		delete(m.recentlyCompleted, convID)
+		return false
+	}
+	return true
+}
+
+// ClearRecentlyCompleted removes the grace-window marker when a brand-new turn starts.
+func (m *Machine) ClearRecentlyCompleted(convID string) {
+	if convID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.recentlyCompleted, convID)
+	m.mu.Unlock()
+}
+
+// LSConvState represents a live conversation state snapshot reconciled from Antigravity LS
+// plus transcript tail inspection (which catches IDE-side pending approvals where LS reports IDLE).
 type LSConvState struct {
-	RunState string
-	Title    string
-	Summary  string
+	RunState           string
+	Title              string
+	Summary            string
+	PendingApproval    bool
+	ApprovalTool       string
+	ApprovalSummary    string
+	TranscriptTerminal bool
+	TranscriptCanceled bool
 }
 
 // ReconcileSessions aligns tracked sessions with live Antigravity LS states and prunes stale entries.
 // Returns true if state changed and was broadcast.
 func (m *Machine) ReconcileSessions(lsStates map[string]LSConvState, isOwnConv func(string) bool) bool {
+	return m.ReconcileSessionsWithOrphanCheck(lsStates, isOwnConv, nil)
+}
+
+// ReconcileSessionsWithOrphanCheck extends ReconcileSessions with an optional orphan inspector
+// for sessions not returned by ListConversations (such as finished subagent conversations).
+func (m *Machine) ReconcileSessionsWithOrphanCheck(
+	lsStates map[string]LSConvState,
+	isOwnConv func(string) bool,
+	isOrphanTerminal func(convID string) bool,
+) bool {
 	now := m.now()
 	m.mu.Lock()
 	changed := false
 
-	// 1. Prune stale non-LS or orphaned sessions past TTL.
+	// Clean expired entries from recentlyCompleted map.
+	for id, t := range m.recentlyCompleted {
+		if now.Sub(t) > 15*time.Second {
+			delete(m.recentlyCompleted, id)
+		}
+	}
+
+	// 1. Reconcile existing tracked sessions against live LS + transcript states.
 	for id, s := range m.sessions {
 		if ls, found := lsStates[id]; found {
+			// Approval-blocked conversations take precedence even when LS reports RUN_STATE_IDLE!
+			if ls.PendingApproval {
+				if s.Status != "approval" {
+					s.Status = "approval"
+					changed = true
+				}
+				if ls.ApprovalTool != "" && s.LastTool != ls.ApprovalTool {
+					s.LastTool = ls.ApprovalTool
+					changed = true
+				}
+				if ls.ApprovalSummary != "" && s.ApprovalSummary != ls.ApprovalSummary {
+					s.ApprovalSummary = ls.ApprovalSummary
+					changed = true
+				}
+				if s.LastUserInput == "" {
+					if ls.Title != "" {
+						s.LastUserInput = ls.Title
+					} else if ls.Summary != "" {
+						s.LastUserInput = ls.Summary
+					}
+				}
+				s.UpdatedAt = now
+				m.removeFromCompletedLocked(id)
+				continue
+			}
+
 			switch ls.RunState {
 			case "RUN_STATE_RUNNING":
 				// Confirmed actively running by LS: keep heartbeat fresh.
+				// If it was previously marked approval via transcript/IDE (not suspended in approval manager),
+				// and LS+transcript no longer indicates approval, transition cleanly back to working.
+				if s.Status == "approval" && (m.approval == nil || m.approval.ConversationID != id) {
+					s.Status = "working"
+					s.ApprovalSummary = ""
+					changed = true
+				}
 				s.UpdatedAt = now
 				if s.LastUserInput == "" {
 					if ls.Title != "" {
@@ -718,7 +809,13 @@ func (m *Machine) ReconcileSessions(lsStates map[string]LSConvState, isOwnConv f
 				}
 				continue
 			case "RUN_STATE_IDLE":
-				// LS reports finished but Stop hook was missed: move to completed cleanly.
+				// LS reports finished AND transcript confirms not waiting on approval.
+				delete(m.sessions, id)
+				m.recentlyCompleted[id] = now
+				changed = true
+				if ls.TranscriptCanceled {
+					continue
+				}
 				summary := strings.TrimSpace(s.LastUserInput)
 				if summary == "" {
 					summary = strings.TrimSpace(ls.Title)
@@ -738,7 +835,6 @@ func (m *Machine) ReconcileSessions(lsStates map[string]LSConvState, isOwnConv f
 						durSec = d
 					}
 				}
-				delete(m.sessions, id)
 				m.removeFromCompletedLocked(id)
 				m.completedTasks = append(m.completedTasks, model.CompletedTask{
 					ConversationID: id,
@@ -750,17 +846,24 @@ func (m *Machine) ReconcileSessions(lsStates map[string]LSConvState, isOwnConv f
 				if len(m.completedTasks) > 8 {
 					m.completedTasks = m.completedTasks[len(m.completedTasks)-8:]
 				}
-				changed = true
 				continue
 			case "RUN_STATE_CANCELLING":
 				delete(m.sessions, id)
+				m.recentlyCompleted[id] = now
 				changed = true
 				continue
 			}
 		}
 
-		// Not in LS map (non-AGY agent or old session): enforce TTL pruning.
-		ttl := 8 * time.Minute
+		// Not in LS map (e.g., subagent or non-AGY agent): prune finished AGY transcripts immediately,
+		// otherwise enforce tight TTL pruning.
+		if isOrphanTerminal != nil && (s.AgentID == "" || s.AgentID == "agy") && isOrphanTerminal(id) {
+			delete(m.sessions, id)
+			m.recentlyCompleted[id] = now
+			changed = true
+			continue
+		}
+		ttl := 4 * time.Minute
 		if s.Status == "approval" {
 			ttl = 20 * time.Minute
 		}
@@ -770,9 +873,9 @@ func (m *Machine) ReconcileSessions(lsStates map[string]LSConvState, isOwnConv f
 		}
 	}
 
-	// 2. Discover running Antigravity conversations that started before daemon boot or missed SessionStart.
+	// 2. Discover running OR approval-waiting Antigravity conversations (even across daemon restarts!).
 	for id, ls := range lsStates {
-		if ls.RunState != "RUN_STATE_RUNNING" {
+		if !ls.PendingApproval && ls.RunState != "RUN_STATE_RUNNING" {
 			continue
 		}
 		if isOwnConv != nil && isOwnConv(id) {
@@ -783,22 +886,54 @@ func (m *Machine) ReconcileSessions(lsStates map[string]LSConvState, isOwnConv f
 			if title == "" {
 				title = ls.Summary
 			}
+			status := "working"
+			approvalSummary := ""
+			lastTool := ""
+			if ls.PendingApproval {
+				status = "approval"
+				approvalSummary = ls.ApprovalSummary
+				lastTool = ls.ApprovalTool
+			}
 			m.sessions[id] = &model.ActiveSession{
-				ConversationID: id,
-				AgentID:        "agy",
-				AgentName:      "Antigravity",
-				LastUserInput:  title,
-				Status:         "working",
-				StartedAt:      now,
-				UpdatedAt:      now,
+				ConversationID:  id,
+				AgentID:         "agy",
+				AgentName:       "Antigravity",
+				LastTool:        lastTool,
+				LastUserInput:   title,
+				ApprovalSummary: approvalSummary,
+				Status:          status,
+				StartedAt:       now,
+				UpdatedAt:       now,
 			}
 			m.removeFromCompletedLocked(id)
 			changed = true
 		}
 	}
 
-	// 3. If all active sessions just cleared while pet was still in working/thinking, return to idle.
-	if changed && len(m.sessions) == 0 && m.approval == nil && (m.petState == model.StateWorking || m.petState == model.StateThinking) {
+	// 3. Also prune expired completedTasks on tick so idle/rolling counts broadcast cleanly when they age out.
+	beforeDone := len(m.completedTasks)
+	if beforeDone > 0 {
+		maxAge := 60 * time.Second
+		if len(m.sessions) == 0 && m.pendingApprovalCount == 0 && m.approval == nil {
+			maxAge = 20 * time.Second
+		}
+		kept := m.completedTasks[:0]
+		for _, ct := range m.completedTasks {
+			if _, active := m.sessions[ct.ConversationID]; active {
+				continue
+			}
+			if now.Sub(ct.CompletedAt) <= maxAge {
+				kept = append(kept, ct)
+			}
+		}
+		m.completedTasks = kept
+		if len(m.completedTasks) != beforeDone {
+			changed = true
+		}
+	}
+
+	// 4. Sync pet FSM when all sessions clear while pet was still working/thinking/approval.
+	if changed && len(m.sessions) == 0 && m.approval == nil && (m.petState == model.StateWorking || m.petState == model.StateThinking || m.petState == model.StateApproval) {
 		m.petState = model.StateIdle
 		m.resetSleepTimerLocked()
 	}
@@ -872,6 +1007,7 @@ func (m *Machine) CompleteSession(convID, summary, status string) (remainingActi
 		filtered = filtered[len(filtered)-8:]
 	}
 	m.completedTasks = filtered
+	m.recentlyCompleted[convID] = now
 	remainingActive = len(m.sessions)
 	snap := m.snapshotLocked()
 	m.mu.Unlock()

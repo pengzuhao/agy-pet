@@ -9,7 +9,261 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 )
+
+// TranscriptTailState summarizes the live execution status inferred from the tail
+// of an Antigravity conversation's transcript.jsonl file.
+type TranscriptTailState struct {
+	Found                bool
+	ModTime              time.Time
+	HasPendingToolCall   bool
+	ExplicitApprovalTool bool
+	ToolName             string
+	ToolSummary          string
+	IsTerminal           bool
+	IsCanceled           bool
+}
+
+type transcriptCacheEntry struct {
+	path    string
+	modTime time.Time
+	size    int64
+	state   TranscriptTailState
+}
+
+var (
+	transcriptCacheMu sync.Mutex
+	transcriptCache   = make(map[string]transcriptCacheEntry)
+)
+
+const inspectTranscriptTailBytes = 48 * 1024
+
+// InspectConversationTranscript inspects the last step of an Antigravity conversation's
+// transcript.jsonl to detect approval-blocked tool calls (where Antigravity LS reports
+// RUN_STATE_IDLE even though a tool call is awaiting user Allow/Deny/Submit) as well as
+// canceled or completed turns. Results are cached by (path, mtime, size) for ~0 I/O overhead.
+func InspectConversationTranscript(convID string) TranscriptTailState {
+	p := FindTranscriptPath(convID)
+	if p == "" {
+		return TranscriptTailState{}
+	}
+	return InspectTranscriptFile(p)
+}
+
+// InspectTranscriptFile inspects a specific transcript.jsonl file (exported for testing).
+func InspectTranscriptFile(path string) TranscriptTailState {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return TranscriptTailState{}
+	}
+	modTime := info.ModTime()
+	size := info.Size()
+
+	transcriptCacheMu.Lock()
+	if cached, ok := transcriptCache[path]; ok && cached.size == size && cached.modTime.Equal(modTime) {
+		st := cached.state
+		transcriptCacheMu.Unlock()
+		return st
+	}
+	transcriptCacheMu.Unlock()
+
+	st := parseTranscriptTail(path, size, modTime)
+
+	transcriptCacheMu.Lock()
+	if len(transcriptCache) > 256 {
+		transcriptCache = make(map[string]transcriptCacheEntry, 64)
+	}
+	transcriptCache[path] = transcriptCacheEntry{
+		path:    path,
+		modTime: modTime,
+		size:    size,
+		state:   st,
+	}
+	transcriptCacheMu.Unlock()
+	return st
+}
+
+func parseTranscriptTail(path string, size int64, modTime time.Time) TranscriptTailState {
+	f, err := os.Open(path)
+	if err != nil {
+		return TranscriptTailState{}
+	}
+	defer f.Close()
+
+	offset := int64(0)
+	if size > inspectTranscriptTailBytes {
+		offset = size - inspectTranscriptTailBytes
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return TranscriptTailState{}
+		}
+	}
+
+	rawBytes, err := io.ReadAll(io.LimitReader(f, inspectTranscriptTailBytes+4096))
+	if err != nil || len(rawBytes) == 0 {
+		return TranscriptTailState{}
+	}
+	text := string(rawBytes)
+	if offset > 0 {
+		if idx := strings.IndexByte(text, '\n'); idx >= 0 {
+			text = text[idx+1:]
+		}
+	}
+
+	lines := strings.Split(text, "\n")
+	var lastLine string
+	for i := len(lines) - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(lines[i]); trimmed != "" {
+			lastLine = trimmed
+			break
+		}
+	}
+	if lastLine == "" {
+		return TranscriptTailState{Found: true, ModTime: modTime}
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(lastLine), &obj); err != nil {
+		return TranscriptTailState{Found: true, ModTime: modTime}
+	}
+
+	out := TranscriptTailState{
+		Found:   true,
+		ModTime: modTime,
+	}
+	typ, _ := obj["type"].(string)
+	status, _ := obj["status"].(string)
+
+	if strings.EqualFold(status, "CANCELED") || strings.EqualFold(status, "CANCELLED") {
+		out.IsTerminal = true
+		out.IsCanceled = true
+		return out
+	}
+	if strings.EqualFold(status, "ERROR") {
+		out.IsTerminal = true
+		return out
+	}
+
+	if typ == "PLANNER_RESPONSE" {
+		rawTCs, _ := obj["tool_calls"].([]any)
+		if len(rawTCs) == 0 {
+			out.IsTerminal = true
+			return out
+		}
+		var firstToolName, firstToolSummary string
+		hasActionableTool := false
+		explicitApproval := false
+		for _, item := range rawTCs {
+			tc, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			name := strings.TrimSpace(asString(tc["name"]))
+			nameLower := strings.ToLower(name)
+			// Passive swarm park tool is not a user approval wait.
+			if nameLower == "swarm_wait" {
+				continue
+			}
+			hasActionableTool = true
+			args, _ := tc["args"].(map[string]any)
+			summary := extractTranscriptToolSummary(name, args)
+			if firstToolName == "" {
+				firstToolName = name
+				firstToolSummary = summary
+			}
+			if isExplicitApprovalToolCall(nameLower, args) {
+				explicitApproval = true
+				firstToolName = name
+				firstToolSummary = summary
+			}
+		}
+		out.HasPendingToolCall = hasActionableTool
+		out.ExplicitApprovalTool = explicitApproval
+		out.ToolName = firstToolName
+		out.ToolSummary = firstToolSummary
+	}
+	return out
+}
+
+func asString(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	return s
+}
+
+func unquoteMaybe(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 && strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`) {
+		var u string
+		if err := json.Unmarshal([]byte(s), &u); err == nil {
+			return strings.TrimSpace(u)
+		}
+		return strings.Trim(s, `"`)
+	}
+	return s
+}
+
+func isExplicitApprovalToolCall(nameLower string, args map[string]any) bool {
+	if nameLower == "ask_question" || nameLower == "askuserquestion" {
+		return true
+	}
+	for k, v := range args {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		switch kl {
+		case "bypasssandbox", "blockedonuser":
+			if isTruthyArg(v) {
+				return true
+			}
+		case "safetoautorun":
+			if isFalsyArg(v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTruthyArg(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return val
+	case string:
+		return strings.EqualFold(unquoteMaybe(val), "true")
+	}
+	return false
+}
+
+func isFalsyArg(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return !val
+	case string:
+		return strings.EqualFold(unquoteMaybe(val), "false")
+	}
+	return false
+}
+
+func extractTranscriptToolSummary(name string, args map[string]any) string {
+	for _, key := range []string{"toolSummary", "ToolSummary", "CommandLine", "commandLine", "command", "Path", "path"} {
+		if raw, ok := args[key]; ok {
+			if s := unquoteMaybe(asString(raw)); s != "" {
+				s = strings.ReplaceAll(s, "\n", " ")
+				runes := []rune(strings.TrimSpace(s))
+				if len(runes) > 52 {
+					return string(runes[:52]) + "…"
+				}
+				return string(runes)
+			}
+		}
+	}
+	if name != "" {
+		return "等待审批: " + name
+	}
+	return "等待用户审批"
+}
 
 var (
 	ErrInvalidTranscriptPath = errors.New("invalid or out-of-scope transcript path")

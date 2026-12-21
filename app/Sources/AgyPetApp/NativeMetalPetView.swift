@@ -382,6 +382,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var isHovering: Bool = false
     private var isShowcase: Bool = false
     private var isSwitchingPack: Bool = false
+    private var edgeDocked: Bool = false
+    private var dockedEdgeSide: DockedEdge = .none
+    private var edgePeekingHidden: Bool = false
+    private var edgeDwellSide: DockedEdge = .none
+    private var edgeDwellProgress: CGFloat = 0
     private var speechActive: Bool = false
     private var chatModePhase: ChatModePhase = .off
     private var sceneBackgroundEnabled: Bool = false
@@ -451,10 +456,13 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private let softGlowLayer = CAGradientLayer()
     private let shadowLayer = CAShapeLayer()
     private let chatHaloLayer = CAShapeLayer()
+    private let edgeGuideTrackLayer = CALayer()
+    private let edgeGuideFillLayer = CAGradientLayer()
 
     private let moodPillBtn = NSButton()
     private let taskBadgeBtn = NSButton()
     private let flashChipLabel = NSTextField(labelWithString: "")
+    private let dwellChipLabel = NSTextField(labelWithString: "")
     private let hoverDock = NSView()
     private let dockChatBtn = NSButton()
     private let dockMicBtn = HoldMicButton()
@@ -660,6 +668,32 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         fxHostLayer.masksToBounds = false
         layer?.addSublayer(fxHostLayer)
 
+        // Edge-dwell progress guide bar (2.0s countdown along left/right screen border)
+        edgeGuideTrackLayer.backgroundColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.22).cgColor
+        edgeGuideTrackLayer.cornerRadius = 2.0
+        edgeGuideTrackLayer.isHidden = true
+        layer?.addSublayer(edgeGuideTrackLayer)
+
+        edgeGuideFillLayer.colors = [
+            NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.71, alpha: 0.95).cgColor,
+            NSColor(calibratedRed: 0.66, green: 0.33, blue: 0.97, alpha: 0.95).cgColor
+        ]
+        edgeGuideFillLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        edgeGuideFillLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        edgeGuideFillLayer.cornerRadius = 2.0
+        edgeGuideTrackLayer.addSublayer(edgeGuideFillLayer)
+
+        dwellChipLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
+        dwellChipLabel.textColor = NSColor.white
+        dwellChipLabel.alignment = .center
+        dwellChipLabel.wantsLayer = true
+        dwellChipLabel.layer?.backgroundColor = NSColor(calibratedRed: 0.12, green: 0.09, blue: 0.24, alpha: 0.88).cgColor
+        dwellChipLabel.layer?.borderColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.55).cgColor
+        dwellChipLabel.layer?.borderWidth = 1
+        dwellChipLabel.layer?.cornerRadius = 9
+        dwellChipLabel.isHidden = true
+        addSubview(dwellChipLabel)
+
         // 1. Top Mood / System Status Micro-Pill
         configurePillButton(moodPillBtn, fontSize: 10.5)
         moodPillBtn.target = self
@@ -748,6 +782,13 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     override func layout() {
         super.layout()
+        if let ml = mtkView.layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            ml.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            ml.frame = bounds
+            CATransaction.commit()
+        }
         mtkView.frame = bounds
         layoutOverlays()
     }
@@ -779,12 +820,49 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             moodPillBtn.frame = NSRect(x: ((w - pw) * 0.5).rounded(), y: (h - ph - 4).rounded(), width: pw.rounded(), height: ph)
         }
 
-        // Right-Shoulder Task Badge
+        // Right-Shoulder / Edge-Docked Task Badge
         if !taskBadgeBtn.isHidden {
             taskBadgeBtn.sizeToFit()
-            let tw = min(w * 0.78, taskBadgeBtn.frame.width + 14)
+            let maxW: CGFloat = (edgeDocked && edgePeekingHidden) ? (w * 0.50) : (w * 0.78)
+            let tw = min(maxW, taskBadgeBtn.frame.width + 14)
             let th: CGFloat = 20
-            taskBadgeBtn.frame = NSRect(x: (w - tw - 8).rounded(), y: (h * 0.72).rounded(), width: tw.rounded(), height: th)
+            var bx: CGFloat
+            var by: CGFloat = (h * 0.72).rounded()
+            if dockedEdgeSide == .right {
+                // Hug the exact visible right screen edge (never drift into screen center)
+                let visibleRight = edgePeekingHidden ? (w * 0.56) : w
+                bx = max(4, visibleRight - tw - 6)
+                by = (h * 0.78).rounded()
+            } else if dockedEdgeSide == .left {
+                // Hug the exact visible left screen edge
+                let visibleLeft = edgePeekingHidden ? (w * 0.44) : 0
+                bx = min(w - tw - 4, visibleLeft + 6)
+                by = (h * 0.78).rounded()
+            } else {
+                bx = (w - tw - 8).rounded()
+            }
+            taskBadgeBtn.frame = NSRect(x: bx.rounded(), y: by, width: tw.rounded(), height: th)
+        }
+
+        // Edge-dwell 2.0s vertical guide bar & countdown pill
+        if edgeDwellSide != .none {
+            let barH = (h * 0.54).rounded()
+            let barY = ((h - barH) * 0.5).rounded()
+            let barX: CGFloat = (edgeDwellSide == .right) ? (w - 5) : 1
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            edgeGuideTrackLayer.frame = CGRect(x: barX, y: barY, width: 4, height: barH)
+            let fillH = max(4, (barH * min(1, max(0, edgeDwellProgress))).rounded())
+            edgeGuideFillLayer.frame = CGRect(x: 0, y: 0, width: 4, height: fillH)
+            CATransaction.commit()
+
+            if !dwellChipLabel.isHidden {
+                dwellChipLabel.sizeToFit()
+                let dw = min(w - 14, dwellChipLabel.frame.width + 14)
+                let dh: CGFloat = 20
+                let dx: CGFloat = (edgeDwellSide == .right) ? max(4, w - dw - 10) : min(w - dw - 4, 10)
+                dwellChipLabel.frame = NSRect(x: dx.rounded(), y: (h - dh - 10).rounded(), width: dw.rounded(), height: dh)
+            }
         }
 
         // Brief Flash Chip
@@ -1319,6 +1397,117 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         updateMoodPill()
     }
 
+    // MARK: - Plan 4 Edge-Docking (2s Dwell UI, Pendulum Swing, Carousel Pause)
+
+    enum EdgeHangSwingStyle {
+        case dock
+        case resnap
+        case peek
+    }
+
+    func setEdgeDwell(edge: DockedEdge, progress: CGFloat, remainingSec: TimeInterval, readyToRelease: Bool) {
+        edgeDwellSide = edge
+        edgeDwellProgress = progress
+        if edge == .none {
+            edgeGuideTrackLayer.isHidden = true
+            dwellChipLabel.isHidden = true
+            return
+        }
+        edgeGuideTrackLayer.isHidden = false
+        dwellChipLabel.isHidden = false
+        if readyToRelease {
+            dwellChipLabel.stringValue = " 松手挂边 ✨ "
+        } else {
+            dwellChipLabel.stringValue = String(format: " 挂边 %.1fs ", max(0.0, remainingSec))
+        }
+        layoutOverlays()
+    }
+
+    func setEdgeDocked(_ docked: Bool, edge: DockedEdge, peekingHidden: Bool) {
+        let wasDocked = edgeDocked
+        edgeDocked = docked
+        dockedEdgeSide = docked ? edge : .none
+        edgePeekingHidden = docked && peekingHidden
+
+        updateShadowAndPillVisibility()
+        updateTaskBadge()
+        layoutOverlays()
+
+        if docked && !wasDocked {
+            // Stop idle carousel & autonomous thoughts while docked at screen edge
+            clearTimers()
+            autonomousThoughtTimer?.invalidate()
+            autonomousThoughtTimer = nil
+            taskEventActive = false
+            previewActive = false
+            if manifest != nil && !isSwitchingPack && !isShowcase {
+                let calmClip = resolveBestClip(["idle"], fallbackState: "idle", preferNonIdle: false)
+                if !calmClip.isEmpty {
+                    playClip(calmClip, loop: true, immediate: false, forceReplay: false, onFinished: nil)
+                }
+            }
+        } else if !docked && wasDocked {
+            // Reset any residual pendulum transform/anchor and resume normal idle/work motion
+            if let ml = mtkView.layer {
+                ml.removeAnimation(forKey: "edgeHangSwing")
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                ml.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+                ml.frame = bounds
+                CATransaction.commit()
+            }
+            if autonomousLifeEnabled {
+                scheduleAutonomousThought(isInitial: false)
+            }
+            if manifest != nil && !isSwitchingPack && !isShowcase {
+                resumeCurrentState(immediate: false)
+            }
+        }
+    }
+
+    /// Plays Plan 4 ("挂边摇摆吊坠") damped physical pendulum swing around the screen-edge anchor
+    /// on `mtkView.layer` only, keeping status badges upright and crisp at the bezel.
+    func playEdgeHangSwing(edge: DockedEdge, style: EdgeHangSwingStyle) {
+        guard edge != .none, let targetLayer = mtkView.layer else { return }
+        targetLayer.removeAnimation(forKey: "edgeHangSwing")
+
+        let oldBounds = targetLayer.bounds
+        let newAnchor = (edge == .right) ? CGPoint(x: 0.90, y: 0.75) : CGPoint(x: 0.10, y: 0.75)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        targetLayer.anchorPoint = newAnchor
+        targetLayer.position = CGPoint(
+            x: oldBounds.width * newAnchor.x,
+            y: oldBounds.height * newAnchor.y
+        )
+        CATransaction.commit()
+
+        // CSS positive rotate is clockwise; AppKit Y-up Z-rotation clockwise is negative radians.
+        let sign: Double = (edge == .right) ? -1.0 : 1.0
+        let deg2rad = Double.pi / 180.0
+        let anim = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+
+        switch style {
+        case .dock:
+            anim.values = [0.0, 15.0, -9.0, 4.5, -2.0, 0.0].map { $0 * sign * deg2rad }
+            anim.keyTimes = [0.0, 0.24, 0.48, 0.68, 0.84, 1.0]
+            anim.duration = 0.95
+        case .resnap:
+            anim.values = [0.0, 8.5, -4.0, 1.8, 0.0].map { $0 * sign * deg2rad }
+            anim.keyTimes = [0.0, 0.30, 0.58, 0.82, 1.0]
+            anim.duration = 0.62
+        case .peek:
+            anim.values = [0.0, -5.5, 2.2, 0.0].map { $0 * sign * deg2rad }
+            anim.keyTimes = [0.0, 0.36, 0.72, 1.0]
+            anim.duration = 0.38
+        }
+
+        let ease = CAMediaTimingFunction(name: .easeInEaseOut)
+        anim.timingFunctions = Array(repeating: ease, count: max(1, (anim.values?.count ?? 2) - 1))
+        anim.isRemovedOnCompletion = true
+        targetLayer.add(anim, forKey: "edgeHangSwing")
+    }
+
     func setTasksState(active: [ActiveSessionInfo], pendingApprovals: Int = 0, completed: [CompletedTaskInfo]) {
         let prevActiveCount = activeTasks.count
         var newlyCompleted: [CompletedTaskInfo] = []
@@ -1336,6 +1525,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         pendingApprovalCount = max(0, pendingApprovals)
         completedTasks = completed
         updateTaskBadge()
+
+        // While docked at edge, keep status badge live-updated but do NOT rotate/switch character clips.
+        if edgeDocked {
+            return
+        }
 
         let hasSuccess = newlyCompleted.contains { $0.status != "error" }
         if hasSuccess {
@@ -1507,12 +1701,14 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private func updateTaskBadge() {
         taskDoneFadeTimer?.invalidate()
         taskDoneFadeTimer = nil
+        taskBadgeBtn.alphaValue = 1.0
 
         let runningTasks = activeTasks.filter { $0.status != "approval" }
         let approvalTasks = activeTasks.filter { $0.status == "approval" }
         let runningCount = runningTasks.count
         let approvalCount = max(approvalTasks.count, pendingApprovalCount)
         let doneCount = completedTasks.count
+        let compactEdge = edgeDocked && edgePeekingHidden
 
         if runningCount == 0 && approvalCount == 0 && doneCount == 0 {
             if currentState == .thinking {
@@ -1528,23 +1724,46 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             return
         }
 
-        // Strict display order: 进行中 (⚡) -> 审批中 (🛡️) -> 已完成 (✓)
+        // Strict display order: 进行中 (⚡) · 审批中 (🛡️) · 已完成 (✓)
+        // Retention policy:
+        // - 进行中 & 审批中: persistent until resolved (never fade out)
+        // - 已完成 (standalone): display 15s then smoothly fade out (0.5s) and auto-ack; click to dismiss early
+        // - 已完成 (alongside active/approval): rolling 60s window enforced by daemon
         if runningCount == 0 && approvalCount == 0 {
-            let txt = doneCount > 1 ? "✓ \(doneCount)项完成" : "✓ 全部完成"
+            let txt: String
+            if compactEdge {
+                txt = "✓\(doneCount)"
+            } else {
+                txt = doneCount > 1 ? "✓ \(doneCount)项完成" : "✓ 全部完成"
+            }
             setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
             taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.38, blue: 0.28, alpha: 0.88).cgColor
             taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.58).cgColor
-            taskDoneFadeTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: false) { [weak self] _ in
+            taskDoneFadeTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: false) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self = self,
                           self.activeTasks.isEmpty,
                           self.pendingApprovalCount == 0 else { return }
-                    self.taskBadgeBtn.isHidden = true
-                    self.onAckTasksRequested?()
+                    NSAnimationContext.runAnimationGroup({ ctx in
+                        ctx.duration = 0.5
+                        self.taskBadgeBtn.animator().alphaValue = 0.0
+                    }, completionHandler: { [weak self] in
+                        Task { @MainActor [weak self] in
+                            guard let self = self,
+                                  self.activeTasks.isEmpty,
+                                  self.pendingApprovalCount == 0 else {
+                                self?.taskBadgeBtn.alphaValue = 1.0
+                                return
+                            }
+                            self.taskBadgeBtn.isHidden = true
+                            self.taskBadgeBtn.alphaValue = 1.0
+                            self.onAckTasksRequested?()
+                        }
+                    })
                 }
             }
         } else if runningCount == 0 && doneCount == 0 {
-            let txt = "🛡️ \(approvalCount)项待审批"
+            let txt = compactEdge ? "🛡️\(approvalCount)" : "🛡️ \(approvalCount)项待审批"
             setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
             taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.57, green: 0.25, blue: 0.05, alpha: 0.92).cgColor
             taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.75).cgColor
@@ -1899,6 +2118,16 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func resumeCurrentState(immediate: Bool) {
         guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive else { return }
+        if edgeDocked {
+            clearTimers()
+            workPhase = ""
+            flipX = false
+            let calmClip = resolveBestClip(["idle"], fallbackState: "idle", preferNonIdle: false)
+            if !calmClip.isEmpty {
+                playClip(calmClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
+            }
+            return
+        }
         if currentBehavior == .patrol {
             let walkClip = resolveBestClip([], fallbackState: "walk", preferNonIdle: true)
             if !walkClip.isEmpty { playClip(walkClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil) }
@@ -1926,7 +2155,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private func playIdleFromConfig(immediate: Bool, preferredFirst: String = "") {
         clearTimers()
         workPhase = ""
-        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, currentState == .idle, currentBehavior == .none else { return }
+        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !edgeDocked, currentState == .idle, currentBehavior == .none else { return }
 
         let pref = effectiveIdleMotion()
         let expectedPack = packId
@@ -1996,7 +2225,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func playWorkPhaseLoop(_ phase: String, immediate: Bool) {
         clearTimers()
-        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, currentBehavior != .patrol else { return }
+        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !edgeDocked, currentBehavior != .patrol else { return }
         let list = phaseClips(phase)
         guard !list.isEmpty else { return }
         if workPhase != phase {

@@ -96,7 +96,7 @@ func New(deps Dependencies) *Server {
 }
 
 func (s *Server) sessionReconcileLoop() {
-	ticker := time.NewTicker(4 * time.Second)
+	ticker := time.NewTicker(2500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
@@ -113,17 +113,36 @@ func (s *Server) reconcileSessionsOnce() {
 		return
 	}
 	lsMap := map[string]state.LSConvState{}
+	now := time.Now()
 	if s.deps.Dispatcher != nil && s.deps.Dispatcher.LSConnected() {
 		ctx, cancel := context.WithTimeout(s.closeCtx, 2*time.Second)
 		convs, err := s.deps.Dispatcher.ListConversations(ctx, 30)
 		cancel()
 		if err == nil {
 			for _, c := range convs {
-				lsMap[c.ID] = state.LSConvState{
+				st := state.LSConvState{
 					RunState: c.RunState,
 					Title:    c.Title,
 					Summary:  c.Summary,
 				}
+				tail := agy.InspectConversationTranscript(c.ID)
+				if tail.Found {
+					st.TranscriptTerminal = tail.IsTerminal
+					st.TranscriptCanceled = tail.IsCanceled
+					// Antigravity LS reports RUN_STATE_IDLE while a conversation is blocked
+					// on a user approval/question dialog, whereas transcript.jsonl ends on
+					// a PLANNER_RESPONSE with pending tool_calls and no result step yet.
+					if c.RunState == "RUN_STATE_IDLE" && tail.HasPendingToolCall && now.Sub(tail.ModTime) <= 12*time.Hour {
+						st.PendingApproval = true
+						st.ApprovalTool = tail.ToolName
+						st.ApprovalSummary = tail.ToolSummary
+					} else if c.RunState == "RUN_STATE_RUNNING" && tail.HasPendingToolCall && tail.ExplicitApprovalTool && now.Sub(tail.ModTime) >= 2*time.Second {
+						st.PendingApproval = true
+						st.ApprovalTool = tail.ToolName
+						st.ApprovalSummary = tail.ToolSummary
+					}
+				}
+				lsMap[c.ID] = st
 			}
 		}
 	}
@@ -133,7 +152,11 @@ func (s *Server) reconcileSessionsOnce() {
 			return s.deps.Companion.IsOwnHook(id, "", "")
 		}
 	}
-	s.deps.Machine.ReconcileSessions(lsMap, isOwn)
+	isOrphanTerminal := func(convID string) bool {
+		tail := agy.InspectConversationTranscript(convID)
+		return tail.Found && tail.IsTerminal && !tail.HasPendingToolCall
+	}
+	s.deps.Machine.ReconcileSessionsWithOrphanCheck(lsMap, isOwn, isOrphanTerminal)
 }
 
 // Close cancels any in-flight voice/synthesis and background watcher goroutines cleanly during shutdown.
@@ -2222,6 +2245,7 @@ func (s *Server) handleLSConnect(w http.ResponseWriter, r *http.Request) {
 	)
 	if changed {
 		log.Printf("LS context synced via /api/ls/connect: %s", s.deps.Dispatcher.LSContextSummary())
+		go s.reconcileSessionsOnce()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
@@ -2239,6 +2263,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		r.Header.Get("X-AGY-Project-Id"),
 	) {
 		log.Printf("LS context updated from hook %s: %s", event, s.deps.Dispatcher.LSContextSummary())
+		go s.reconcileSessionsOnce()
 	}
 
 	var payload model.HookPayload
@@ -2266,11 +2291,13 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	switch event {
 	case "SessionStart":
+		s.deps.Machine.ClearRecentlyCompleted(payload.ConversationID)
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
 		s.deps.Machine.SetStateFromHook(model.StateThinking, p.PickLineForUser("session_start", cfg.UserNickname), p.EmotionForState(model.StateThinking), 5000, "status", 0)
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	case "PreInvocation":
+		s.deps.Machine.ClearRecentlyCompleted(payload.ConversationID)
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
 		bubble := ""
 		if payload.InvocationNum == 0 {
@@ -2357,6 +2384,10 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		}
 
 	case "PostToolUse":
+		if s.deps.Machine.WasRecentlyCompleted(payload.ConversationID, 3*time.Second) {
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
 		toolName := ""
 		if payload.ToolCall != nil {
 			toolName = payload.ToolCall.Name
@@ -2371,6 +2402,10 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	case "PostInvocation":
+		if s.deps.Machine.WasRecentlyCompleted(payload.ConversationID, 3*time.Second) {
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
 		snap := s.deps.Machine.Snapshot()
 		if snap.State != model.StateError && snap.State != model.StateApproval {
