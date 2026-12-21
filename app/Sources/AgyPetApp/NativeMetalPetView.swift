@@ -448,6 +448,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var mouseDownScreenPoint: NSPoint = .zero
     private var windowOriginAtMouseDown: NSPoint = .zero
     private var didMoveBeyondDragThreshold: Bool = false
+    private var ignoreDragUntilMouseUp: Bool = false
     private var singleClickTimer: Timer?
     private var lastMouseDownAt: TimeInterval = 0
 
@@ -949,7 +950,17 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         super.scrollWheel(with: event)
     }
 
+    func cancelActiveDrag() {
+        ignoreDragUntilMouseUp = true
+        didMoveBeyondDragThreshold = false
+        isDragging = false
+        singleClickTimer?.invalidate()
+        singleClickTimer = nil
+        updateShadowAndPillVisibility()
+    }
+
     override func mouseDown(with event: NSEvent) {
+        ignoreDragUntilMouseUp = false
         let loc = convert(event.locationInWindow, from: nil)
         // Let native buttons handle their own clicks cleanly
         if (!hoverDock.isHidden && hoverDock.frame.contains(loc)) ||
@@ -964,6 +975,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        if ignoreDragUntilMouseUp { return }
         let cur = NSEvent.mouseLocation
         let dx = cur.x - mouseDownScreenPoint.x
         let dy = cur.y - mouseDownScreenPoint.y
@@ -984,6 +996,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if ignoreDragUntilMouseUp {
+            ignoreDragUntilMouseUp = false
+            return
+        }
         if didMoveBeyondDragThreshold {
             didMoveBeyondDragThreshold = false
             isDragging = false
@@ -1415,11 +1431,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
         edgeGuideTrackLayer.isHidden = false
         dwellChipLabel.isHidden = false
-        if readyToRelease {
-            dwellChipLabel.stringValue = " 松手挂边 ✨ "
-        } else {
-            dwellChipLabel.stringValue = String(format: " 挂边 %.1fs ", max(0.0, remainingSec))
-        }
+        dwellChipLabel.stringValue = String(format: " 按住贴边 %.1fs ", max(0.0, remainingSec))
         layoutOverlays()
     }
 

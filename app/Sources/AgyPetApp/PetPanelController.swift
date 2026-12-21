@@ -420,26 +420,29 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             evalJS("window.agyPet && window.agyPet.setDragVelocity(0)")
         }
 
-        if handleEdgeDwellOnRelease() {
-            savePosition()
-            onFrameChanged?(panel.frame)
-            return
-        }
-
+        // Releasing before holding at the edge for 2.0s never enters edge-dock mode:
+        // cancel the dwell guide and place the full character cleanly flush inside screen bounds.
         cancelPendingEdgeDwell()
 
-        // Gravity drop if released above the bottom edge!
         let frame = panel.frame
         if let screen = screenContaining(frame: frame) ?? NSScreen.main {
             let vf = screen.visibleFrame
-            if patrolEnabled && frame.minY > vf.minY + 10.0 {
+            let clampedX = min(max(frame.origin.x, vf.minX), vf.maxX - frame.width)
+            let clampedY = min(max(frame.origin.y, vf.minY), vf.maxY - frame.height)
+            if abs(clampedX - frame.origin.x) > 0.5 || abs(clampedY - frame.origin.y) > 0.5 {
+                panel.setFrameOrigin(NSPoint(x: clampedX, y: clampedY))
+            }
+
+            // Gravity drop if released above the bottom edge when patrol/physics is enabled
+            let updatedFrame = panel.frame
+            if patrolEnabled && updatedFrame.minY > vf.minY + 10.0 {
                 let throwVx = max(-900, min(900, smoothedDragVx * 0.45))
                 let throwVy = max(-400, min(420, smoothedDragVy * 0.25))
                 startGravityDrop(vx: throwVx, vy: throwVy)
                 return
             }
-            if abs(frame.minY - vf.minY) <= 10.0 && frame.minY != vf.minY {
-                panel.setFrameOrigin(NSPoint(x: frame.origin.x, y: vf.minY))
+            if abs(updatedFrame.minY - vf.minY) <= 10.0 && updatedFrame.minY != vf.minY {
+                panel.setFrameOrigin(NSPoint(x: updatedFrame.origin.x, y: vf.minY))
             }
         }
 
@@ -1342,12 +1345,24 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         let remaining = max(0.0, edgeDwellDuration - elapsed)
 
         if isUsingMetal {
-            metalView.setEdgeDwell(edge: pendingDockEdge, progress: CGFloat(progress), remainingSec: remaining, readyToRelease: isDragging && progress >= 1.0)
+            metalView.setEdgeDwell(edge: pendingDockEdge, progress: CGFloat(progress), remainingSec: remaining, readyToRelease: false)
         }
 
-        if !isDragging && elapsed >= edgeDwellDuration {
-            let edge = pendingDockEdge
+        if !isDragging {
             cancelPendingEdgeDwell()
+            return
+        }
+
+        if elapsed >= edgeDwellDuration {
+            let edge = pendingDockEdge
+            isDragging = false
+            cancelPendingEdgeDwell()
+            if isUsingMetal {
+                metalView.cancelActiveDrag()
+            } else {
+                evalJS("window.agyPet && window.agyPet.setDragging(false)")
+                evalJS("window.agyPet && window.agyPet.setDragVelocity(0)")
+            }
             commitEdgeDock(edge: edge)
         }
     }
@@ -1359,49 +1374,6 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.setEdgeDwell(edge: .none, progress: 0, remainingSec: 0, readyToRelease: false)
         }
-    }
-
-    private func handleEdgeDwellOnRelease() -> Bool {
-        let frame = panel.frame
-        guard let screen = screenContaining(frame: frame) ?? NSScreen.main else { return false }
-        let vf = screen.visibleFrame
-        let edge = detectNearEdge(for: frame, hysteresis: pendingDockEdge != .none ? 10.0 : 0.0)
-        guard edge != .none else {
-            dockedEdge = .none
-            isPeekingHidden = false
-            if isUsingMetal {
-                metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
-            } else {
-                evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
-                evalJS("window.agyPet && window.agyPet.setPeeking(false)")
-            }
-            return false
-        }
-
-        // Rest cleanly against the screen edge during the 2.0s dwell countdown
-        let restX = (edge == .left) ? vf.minX : (vf.maxX - frame.width)
-        let restY = min(max(frame.origin.y, vf.minY), vf.maxY - frame.height)
-        panel.setFrameOrigin(NSPoint(x: restX, y: restY))
-        setBehavior(.none, facing: edge == .left ? 1 : -1)
-
-        if pendingDockEdge == edge {
-            let elapsed = ProcessInfo.processInfo.systemUptime - edgeDwellStartAt
-            if elapsed >= edgeDwellDuration {
-                cancelPendingEdgeDwell()
-                commitEdgeDock(edge: edge)
-                return true
-            }
-            // Continue remaining dwell countdown until full 2.0s
-            if edgeDwellTimer == nil {
-                startEdgeDwellProgressTimer()
-            }
-            return true
-        }
-
-        pendingDockEdge = edge
-        edgeDwellStartAt = ProcessInfo.processInfo.systemUptime
-        startEdgeDwellProgressTimer()
-        return true
     }
 
     private func commitEdgeDock(edge: DockedEdge) {
@@ -1470,7 +1442,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     private func hideToEdge() {
-        guard dockedEdge != .none, !isHovering, !isBusyKeepingVisible else { return }
+        guard dockedEdge != .none, !isPeekingHidden, !isHovering, !isBusyKeepingVisible else { return }
         guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
         let vf = screen.visibleFrame
         let frame = panel.frame
