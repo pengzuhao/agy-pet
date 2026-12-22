@@ -185,7 +185,11 @@ public partial class App : Application
             return;
         }
 
-        var args = new List<string>();
+        var args = new List<string>
+        {
+            "--parent-pid",
+            Environment.ProcessId.ToString()
+        };
         if (!string.IsNullOrEmpty(repoRoot) && Directory.Exists(repoRoot))
         {
             args.Add("--repo-root");
@@ -236,14 +240,27 @@ public partial class App : Application
     {
         var proc = _managedDaemonProcess;
         _managedDaemonProcess = null;
+
+        // Best-effort graceful HTTP shutdown so agy-petd cleanly tears down voice-engine process tree.
+        try
+        {
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMilliseconds(1500) };
+            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, "http://127.0.0.1:17388/api/shutdown");
+            http.Send(req);
+        }
+        catch
+        {
+            // Daemon may already be stopped.
+        }
+
         if (proc == null) return;
 
         try
         {
-            if (!proc.HasExited)
+            if (!proc.HasExited && !proc.WaitForExit(1800))
             {
                 proc.Kill(entireProcessTree: true);
-                proc.WaitForExit(2000);
+                proc.WaitForExit(1500);
             }
         }
         catch

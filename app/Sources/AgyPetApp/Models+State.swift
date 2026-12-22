@@ -407,9 +407,32 @@ struct ShowcaseResponse: Codable {
 struct HealthResponse: Codable {
     let ok: Bool
     let version: String?
+    let pid: Int?
+    let parentPid: Int?
+    let exePath: String?
     let lsConnected: Bool?
     let ttsStatus: String?
     let runtimeMode: String?
+
+    init(
+        ok: Bool,
+        version: String? = nil,
+        pid: Int? = nil,
+        parentPid: Int? = nil,
+        exePath: String? = nil,
+        lsConnected: Bool? = nil,
+        ttsStatus: String? = nil,
+        runtimeMode: String? = nil
+    ) {
+        self.ok = ok
+        self.version = version
+        self.pid = pid
+        self.parentPid = parentPid
+        self.exePath = exePath
+        self.lsConnected = lsConnected
+        self.ttsStatus = ttsStatus
+        self.runtimeMode = runtimeMode
+    }
 }
 
 struct VoiceInputResponse: Codable {

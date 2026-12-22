@@ -338,12 +338,8 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	if cmd != nil && cmd.Process != nil && exitCh != nil {
 		select {
 		case <-exitCh:
-		case <-time.After(2 * time.Second):
-			_ = cmd.Process.Kill()
-			select {
-			case <-exitCh:
-			case <-time.After(500 * time.Millisecond):
-			}
+		case <-time.After(1500 * time.Millisecond):
+			terminateSubprocessGroup(cmd, exitCh)
 		}
 	}
 }
@@ -422,6 +418,7 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 		}
 		cmd := exec.Command(pyBin, args...)
 		cmd.Dir = voiceEngineDir
+		configureSubprocessGroup(cmd)
 		if useManaged && m.runtime != nil {
 			env := append([]string(nil), os.Environ()...)
 			env = setEnv(env, "AGY_PET_MODELS_DIR", m.runtime.ModelsDir())

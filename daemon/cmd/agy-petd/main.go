@@ -38,10 +38,13 @@ func main() {
 	ttsAddr := flag.String("tts-addr", "http://127.0.0.1:17389", "Local voice-engine HTTP address")
 	agyBin := flag.String("agy-bin", "agy", "Path to agy CLI binary")
 	modeFlag := flag.String("mode", strings.TrimSpace(os.Getenv("AGY_PET_MODE")), "Runtime mode override: super (full) or minimal (no voice/voice-engine)")
+	parentPID := flag.Int("parent-pid", 0, "Optional parent GUI process PID; daemon auto-exits gracefully if parent dies")
 	mcpMode := flag.Bool("mcp", false, "Run as MCP stdio JSON-RPC 2.0 server")
 	dataDir := flag.String("data-dir", "", "Persistent data directory for MCP mode")
 	daemonURL := flag.String("daemon-url", mcp.DefaultDaemonURL, "Local agy-petd HTTP URL for MCP mode")
 	flag.Parse()
+
+	ensureStandardPATH()
 
 	if *mcpMode {
 		log.SetOutput(os.Stderr)
@@ -134,6 +137,14 @@ func main() {
 
 	quotaFetcher := agy.NewQuotaFetcher(*agyBin)
 
+	shutdownCh := make(chan struct{}, 1)
+	requestShutdown := func() {
+		select {
+		case shutdownCh <- struct{}{}:
+		default:
+		}
+	}
+
 	srv := server.New(server.Dependencies{
 		ConfigStore:  cfgStore,
 		Hub:          hub,
@@ -146,6 +157,8 @@ func main() {
 		Dispatcher:   dispatcher,
 		Companion:    companion,
 		Quota:        quotaFetcher,
+		ParentPID:    *parentPID,
+		OnShutdown:   requestShutdown,
 	})
 	defer srv.Close()
 
@@ -176,9 +189,27 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 
+	// Parent-PID watchdog: if launched by AgyPet.app / AgyPet.exe and the GUI crashes
+	// or is force-quit, auto-exit gracefully within 1.5s so zero orphan processes remain.
+	if *parentPID > 0 {
+		go func(ppid int) {
+			ticker := time.NewTicker(1500 * time.Millisecond)
+			defer ticker.Stop()
+			for range ticker.C {
+				if !isParentProcessAlive(ppid) {
+					log.Printf("parent GUI process %d exited; initiating clean daemon shutdown...", ppid)
+					requestShutdown()
+					return
+				}
+			}
+		}(*parentPID)
+	}
+
 	select {
 	case sig := <-sigCh:
 		log.Printf("received signal %s, shutting down...", sig)
+	case <-shutdownCh:
+		log.Printf("shutdown requested (API or parent exit), shutting down cleanly...")
 	case err := <-errCh:
 		log.Fatalf("http server error: %v", err)
 	}
@@ -186,6 +217,46 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+}
+
+// ensureStandardPATH enriches PATH when launched from macOS Finder/Spotlight/Applications
+// (where default GUI PATH is only /usr/bin:/bin:/usr/sbin:/sbin), so agy/claude/codex/uv resolve reliably.
+func ensureStandardPATH() {
+	home, _ := os.UserHomeDir()
+	extra := []string{
+		"/opt/homebrew/bin",
+		"/opt/homebrew/sbin",
+		"/usr/local/bin",
+	}
+	if home != "" {
+		extra = append(extra,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+		)
+	}
+	cur := os.Getenv("PATH")
+	parts := filepath.SplitList(cur)
+	seen := make(map[string]struct{}, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			seen[p] = struct{}{}
+		}
+	}
+	changed := false
+	for _, dir := range extra {
+		if _, ok := seen[dir]; ok {
+			continue
+		}
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			parts = append(parts, dir)
+			seen[dir] = struct{}{}
+			changed = true
+		}
+	}
+	if changed {
+		_ = os.Setenv("PATH", strings.Join(parts, string(os.PathListSeparator)))
+	}
 }
 
 func detectRepoRoot() string {

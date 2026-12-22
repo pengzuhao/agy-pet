@@ -158,6 +158,14 @@ extension AppDelegate {
             self.syncPanelVisibility()
         }
 
+        statusBarController.onToggleLaunchAtLogin = { [weak self] in
+            self?.toggleLaunchAtLogin()
+        }
+
+        statusBarController.onRestartDaemon = { [weak self] in
+            self?.restartManagedDaemon()
+        }
+
         statusBarController.onQuit = {
             NSApp.terminate(nil)
         }
