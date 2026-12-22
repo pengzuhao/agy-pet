@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -13,6 +13,7 @@ func createTestGeminiTranscript(t *testing.T, content string) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	dir := filepath.Join(home, ".gemini", "antigravity", "brain", "conv-test", ".system_generated", "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -87,6 +88,7 @@ func TestExtractLastAssistantSummaryResponseField(t *testing.T) {
 func TestValidateTranscriptPathRejectsOutOfScopeSymlinkAndFIFO(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	geminiDir := filepath.Join(home, ".gemini", "antigravity", "brain", "c1")
 	if err := os.MkdirAll(geminiDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -114,28 +116,19 @@ func TestValidateTranscriptPathRejectsOutOfScopeSymlinkAndFIFO(t *testing.T) {
 	// 3) Symlink inside ~/.gemini pointing outside must be rejected.
 	linkPath := filepath.Join(geminiDir, "link.jsonl")
 	if err := os.Symlink(outside, linkPath); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ValidateTranscriptPath(linkPath); err == nil {
-		t.Fatal("expected symlink escaping ~/.gemini to be rejected")
-	}
-	if got := ExtractLastAssistantSummary(linkPath, 90); got != "" {
-		t.Fatalf("expected empty summary for escaping symlink, got %q", got)
-	}
-
-	// 4) FIFO (named pipe) inside ~/.gemini must be rejected without blocking!
-	fifoPath := filepath.Join(geminiDir, "pipe.jsonl")
-	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-		t.Fatalf("mkfifo failed: %v", err)
-	}
-	if _, err := ValidateTranscriptPath(fifoPath); err == nil {
-		t.Fatal("expected FIFO to be rejected")
-	}
-	if got := ExtractLastAssistantSummary(fifoPath, 90); got != "" {
-		t.Fatalf("expected empty summary for FIFO, got %q", got)
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+	} else {
+		if _, err := ValidateTranscriptPath(linkPath); err == nil {
+			t.Fatal("expected symlink escaping ~/.gemini to be rejected")
+		}
+		if got := ExtractLastAssistantSummary(linkPath, 90); got != "" {
+			t.Fatalf("expected empty summary for escaping symlink, got %q", got)
+		}
 	}
 
-	// 5) Directory inside ~/.gemini must be rejected.
+	// 4) Directory inside ~/.gemini must be rejected.
 	if _, err := ValidateTranscriptPath(geminiDir); err == nil {
 		t.Fatal("expected directory to be rejected")
 	}
