@@ -7,12 +7,8 @@ private let kAgyPetReopenNotification = Notification.Name("com.agypet.app.reopen
 @MainActor
 extension AppDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Single-instance guard: prevent duplicate overlays/daemons when user double-clicks AgyPet.app.
-        let bundleID = Bundle.main.bundleIdentifier ?? "com.agypet.app"
-        let currentPID = ProcessInfo.processInfo.processIdentifier
-        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-            .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
-        if !existing.isEmpty {
+        // Atomic kernel-level single-instance lock (immune to LaunchServices / open -n races).
+        if !acquireSingleInstanceLock() {
             isDuplicateInstance = true
             DistributedNotificationCenter.default().postNotificationName(
                 kAgyPetReopenNotification,
@@ -93,6 +89,31 @@ extension AppDelegate {
         audioManager.bargeIn()
         // Synchronously tear down agy-petd + voice-engine process group so zero orphan processes remain.
         daemon.shutdownManagedDaemonSync()
+        releaseSingleInstanceLock()
+    }
+
+    private func acquireSingleInstanceLock() -> Bool {
+        guard let dir = DaemonClient.defaultAppSupportDirectory() else { return true }
+        let lockPath = dir.appendingPathComponent("app.lock").path
+        let fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return true }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            close(fd)
+            return false
+        }
+        let pidStr = "\(ProcessInfo.processInfo.processIdentifier)\n"
+        _ = ftruncate(fd, 0)
+        _ = pidStr.withCString { write(fd, $0, strlen($0)) }
+        instanceLockFD = fd
+        return true
+    }
+
+    private func releaseSingleInstanceLock() {
+        if instanceLockFD >= 0 {
+            _ = flock(instanceLockFD, LOCK_UN)
+            close(instanceLockFD)
+            instanceLockFD = -1
+        }
     }
 
     // MARK: - Launch at Login & In-App Restart

@@ -410,6 +410,7 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 			"--lazy",
 			"--tts-idle-unload-sec", fmt.Sprintf("%d", idleSec),
 			"--stt-idle-unload-sec", fmt.Sprintf("%d", sttIdleSec),
+			"--parent-pid", fmt.Sprintf("%d", os.Getpid()),
 		}
 		if u, err := url.Parse(m.baseURL); err == nil {
 			if p := u.Port(); p != "" {

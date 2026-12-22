@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -205,6 +206,20 @@ func main() {
 		}(*parentPID)
 	}
 
+	var cleanupOnce sync.Once
+	cleanupAll := func() {
+		cleanupOnce.Do(func() {
+			// Close SSE streams and server context FIRST so httpServer.Shutdown returns immediately
+			// instead of hanging 5s on open /api/events connections, and reap voice-engine/agy children promptly.
+			hub.Close()
+			srv.Close()
+			ttsMgr.Close()
+			companion.Close()
+			machine.Close()
+		})
+	}
+	defer cleanupAll()
+
 	select {
 	case sig := <-sigCh:
 		log.Printf("received signal %s, shutting down...", sig)
@@ -214,9 +229,11 @@ func main() {
 		log.Fatalf("http server error: %v", err)
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	cleanupAll()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+	_ = httpServer.Close()
 }
 
 // ensureStandardPATH enriches PATH when launched from macOS Finder/Spotlight/Applications
