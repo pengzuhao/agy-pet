@@ -79,6 +79,7 @@ extension AppDelegate {
         packSwitchFallbackTask?.cancel()
         packSwitchSpeechTask?.cancel()
         bubbleController.hidePanel()
+        petController.shutdownStageFX()
         petController.stopMouseTracking()
         stopLocalShowcase()
         hotkeyManager.unregister()
