@@ -1,127 +1,235 @@
 ﻿<#
 .SYNOPSIS
-  AGY-Pet Windows 一键安装脚本（支持 Windows 10 / 11 x64 & ARM64）
+  AGY-Pet Windows 一键安装脚本（原生 C# .NET 8 WPF + WebView2，零 Node.js / 零 Electron / 零运行环境预装）
 .PARAMETER Edition
-  full（默认全量版：含 voice-engine 及 Kokoro v1.1-zh 模型，默认以「超级模式」运行）
-  lite（非聊天版：仅包含展示、互动、切换、多 Agent 联动、气泡与监控；不下载 voice-engine/模型/声音素材，免装 uv/Python，默认以「极简模式」运行）
+  lite（默认：免装 Python/uv/Node.js，即装即用，支持展示、互动、切换角色、多 Agent 联动、气泡与审批）
+  full（全量模式：安装后自动触发本地语音引擎按需部署并以「超级模式」启动）
+.PARAMETER FromSource
+  从 GitHub 源码本地编译（仅需 Git + Go + .NET 8 SDK，无需 Node.js）
+.PARAMETER Version
+  指定 GitHub Release 版本（默认 latest，例如 v0.2.0）
+.PARAMETER InstallDir
+  自定义安装目录（预编译版默认 %LOCALAPPDATA%\AgyPet；源码编译默认 %USERPROFILE%\.agy-pet）
+.PARAMETER NoShortcut
+  跳过创建开始菜单与桌面快捷方式
+.PARAMETER NoLaunch
+  安装完成后不自动启动
 .EXAMPLE
-  # 全量安装（默认）
+  # 默认一键下载预编译原生客户端（零依赖，无需 Go / Node / Python / .NET）
   irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
 
-  # 非聊天极简版安装
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition lite
+  # 安装全量版（启用超级模式并自动拉起本地语音引擎配置）
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition full
+
+  # 从源码编译安装（Go + .NET 8 SDK）
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -FromSource
 #>
 
 param(
-  [ValidateSet("full", "lite")]
-  [string]$Edition = "full"
+  [ValidateSet("lite", "full")]
+  [string]$Edition = "lite",
+  [switch]$FromSource,
+  [string]$Version = "latest",
+  [string]$InstallDir = "",
+  [switch]$NoShortcut,
+  [switch]$NoLaunch
 )
 
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = if ($env:AGY_PET_REPO_URL) { $env:AGY_PET_REPO_URL } else { "https://github.com/pengzuhao/agy-pet.git" }
-$InstallDir = if ($env:AGY_PET_DIR) { $env:AGY_PET_DIR } else { Join-Path $env:USERPROFILE ".agy-pet" }
+$RepoOwner = if ($env:AGY_PET_REPO_OWNER) { $env:AGY_PET_REPO_OWNER } else { "pengzuhao" }
+$RepoName  = if ($env:AGY_PET_REPO_NAME)  { $env:AGY_PET_REPO_NAME }  else { "agy-pet" }
+$RepoUrl   = if ($env:AGY_PET_REPO_URL)   { $env:AGY_PET_REPO_URL }   else { "https://github.com/$RepoOwner/$RepoName.git" }
 
 function Write-Step($msg) { Write-Host "`n==> $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)   { Write-Host "  [OK] $msg" -ForegroundColor Green }
+function Write-Warn($msg) { Write-Host "  [WARN] $msg" -ForegroundColor Yellow }
 
-Write-Host "=============================================" -ForegroundColor Magenta
-Write-Host "  AGY-Pet Windows 跨平台 & 多 Agent 一键安装 ($Edition)" -ForegroundColor Magenta
-Write-Host "=============================================" -ForegroundColor Magenta
-
-# 1. Toolchain checks
-Write-Step "检查运行环境"
-foreach ($cmd in @("git", "go", "node", "npm")) {
-  if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
-    throw "未找到 $cmd，请先使用 winget 安装（例如：winget install Git.Git GoLang.Go OpenJS.NodeJS.LTS）"
+function New-AppShortcut($lnkPath, $targetExe, $workingDir, $args) {
+  try {
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($lnkPath)
+    $sc.TargetPath = $targetExe
+    $sc.WorkingDirectory = $workingDir
+    if ($args) { $sc.Arguments = $args }
+    $sc.Description = "AGY-Pet 桌面伴侣"
+    $sc.Save()
+    return $true
+  } catch {
+    return $false
   }
 }
-$UvCmd = Get-Command uv -ErrorAction SilentlyContinue
-$PyCmd = Get-Command python -ErrorAction SilentlyContinue
-if ($Edition -eq "full" -and -not $UvCmd -and -not $PyCmd) {
-  throw "全量版需要 uv 或 Python 3.12（winget install astral-sh.uv）；如不需要语音功能可加 -Edition lite 安装非聊天极简版"
-}
-Write-Ok "运行环境检查通过"
 
-# 2. Clone or update repository
-Write-Step "拉取/更新 AGY-Pet 仓库到 $InstallDir"
-if (Test-Path (Join-Path $InstallDir ".git")) {
-  Push-Location $InstallDir
-  git pull --ff-only
-  Pop-Location
-} else {
-  if ($Edition -eq "lite") {
-    Write-Host "  以非聊天极简模式稀疏克隆（跳过 voice-engine、模型与声音素材）..." -ForegroundColor Gray
-    git clone --depth 1 --filter=blob:none --no-checkout $RepoUrl $InstallDir
-    Push-Location $InstallDir
-    git sparse-checkout init --no-cone
-    git sparse-checkout set "/*" "!/voice-engine/"
-    git checkout
-    Pop-Location
-  } else {
-    git clone --depth 1 $RepoUrl $InstallDir
-  }
-}
-Write-Ok "源码已同步"
+function Create-Shortcuts($appExe, $workDir, $targetMode) {
+  if ($NoShortcut) { return }
+  Write-Step "创建开始菜单与桌面快捷方式"
+  $launchArgs = if ($targetMode) { "--mode $targetMode" } else { "" }
 
-# 3. Build Go daemon (agy-petd.exe)
-Write-Step "编译跨平台后台引擎 daemon/bin/agy-petd.exe"
-Push-Location (Join-Path $InstallDir "daemon")
-New-Item -ItemType Directory -Force -Path "bin" | Out-Null
-go build -o "bin\agy-petd.exe" .\cmd\agy-petd
-Pop-Location
-$DaemonBin = Join-Path $InstallDir "daemon\bin\agy-petd.exe"
-Write-Ok "已生成 $DaemonBin"
-
-# 4. Install Electron Windows client dependencies
-Write-Step "安装 Windows 桌宠客户端依赖（windows-app）"
-Push-Location (Join-Path $InstallDir "windows-app")
-npm install --no-audit --no-fund
-Pop-Location
-Write-Ok "windows-app 依赖安装完成"
-
-# 5. Setup local neural voice-engine (full edition only)
-if ($Edition -eq "full") {
-  Write-Step "初始化本地语音引擎并下载 Kokoro v1.1-zh int8 模型 (~147MB)"
-  $VoiceDir = Join-Path $InstallDir "voice-engine"
-  $VenvPy = Join-Path $VoiceDir ".venv\Scripts\python.exe"
-  $ModelsDir = Join-Path $VoiceDir "models"
-  $KokoroName = "kokoro-int8-multi-lang-v1_1"
-  $KokoroDir = Join-Path $ModelsDir $KokoroName
-
-  if (-not (Test-Path $VenvPy)) {
-    if ($UvCmd) {
-      & uv venv --python 3.12 (Join-Path $VoiceDir ".venv")
-      & uv pip install --python $VenvPy -r (Join-Path $VoiceDir "pyproject.toml")
-    } else {
-      & python -m venv (Join-Path $VoiceDir ".venv")
-      & $VenvPy -m pip install --quiet fastapi uvicorn numpy soundfile scipy sherpa-onnx
+  $startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
+  if (Test-Path $startMenuDir) {
+    $smLnk = Join-Path $startMenuDir "AGY-Pet.lnk"
+    if (New-AppShortcut $smLnk $appExe $workDir $launchArgs) {
+      Write-Ok "已创建开始菜单快捷方式：$smLnk"
     }
   }
 
-  New-Item -ItemType Directory -Force -Path $ModelsDir | Out-Null
-  if (-not (Test-Path (Join-Path $KokoroDir "model.int8.onnx"))) {
-    $Archive = Join-Path $ModelsDir "$KokoroName.tar.bz2"
-    $ModelUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/$KokoroName.tar.bz2"
-    Invoke-WebRequest -Uri $ModelUrl -OutFile $Archive -UseBasicParsing
-    & tar -xjf $Archive -C $ModelsDir
-    Remove-Item $Archive -Force -ErrorAction SilentlyContinue
+  $desktopDir = [Environment]::GetFolderPath("Desktop")
+  if ($desktopDir -and (Test-Path $desktopDir)) {
+    $dtLnk = Join-Path $desktopDir "AGY-Pet.lnk"
+    if (New-AppShortcut $dtLnk $appExe $workDir $launchArgs) {
+      Write-Ok "已创建桌面快捷方式：$dtLnk"
+    }
   }
-  Write-Ok "本地神经网络语音模型已就绪"
-} else {
-  Write-Ok "非聊天极简版：已跳过 voice-engine、语音模型与声音素材（零语音进程占用）"
 }
 
-# 6. Auto-detect installed AI Agents
-Write-Step "扫描本机已安装的 AI Agent（AGY / Claude / Codex / Cursor / WorkBuddy / DSH）"
-& $DaemonBin agents
+function Stop-RunningAgyPet {
+  foreach ($procName in @("AgyPet", "agy-petd")) {
+    Get-Process -Name $procName -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  }
+  Start-Sleep -Milliseconds 300
+}
 
-Write-Host "`n可随时一键接入已检测到的 AI Agent，例如：" -ForegroundColor Yellow
-Write-Host "  $DaemonBin install-agent --agent claude --agent cursor --agent codex --agent agy --agent workbuddy --agent dsh" -ForegroundColor White
-Write-Host "也可以在桌宠右键 ->「🤖 AI Agent 接入管理」里点按钮一键接入/卸载。" -ForegroundColor Gray
+Write-Host "======================================================" -ForegroundColor Magenta
+Write-Host "  AGY-Pet Windows 原生桌宠一键安装 ($Edition)" -ForegroundColor Magenta
+Write-Host "======================================================" -ForegroundColor Magenta
 
-# 7. Launch
-$TargetMode = if ($Edition -eq "lite") { "minimal" } else { "super" }
-Write-Step "启动 AGY-Pet 桌面伴侣（运行模式：$TargetMode）"
-& (Join-Path $InstallDir "scripts\start.ps1") -Mode $TargetMode
-Write-Ok "安装与启动完成！可在系统托盘右键或设置中心随时切换「超级模式 / 极简模式」。"
+$TargetMode = if ($Edition -eq "full") { "super" } else { "minimal" }
+$Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "win-arm64" } else { "win-x64" }
+
+if ($FromSource) {
+  # --- Source Build Path (Go + .NET 8 SDK; ZERO Node.js / ZERO Electron) ---
+  $SrcDir = if ($InstallDir) { $InstallDir } elseif ($env:AGY_PET_DIR) { $env:AGY_PET_DIR } else { Join-Path $env:USERPROFILE ".agy-pet" }
+
+  Write-Step "检查源码编译环境（Git + Go + .NET 8 SDK，无需 Node.js）"
+  foreach ($cmd in @("git", "go", "dotnet")) {
+    if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
+      throw "未找到 $cmd，请先安装（例如：winget install Git.Git GoLang.Go Microsoft.DotNet.SDK.8）"
+    }
+  }
+  Write-Ok "编译环境检查通过"
+
+  Write-Step "拉取/更新 AGY-Pet 源码到 $SrcDir"
+  if (Test-Path (Join-Path $SrcDir ".git")) {
+    Push-Location $SrcDir
+    git pull --ff-only
+    Pop-Location
+  } else {
+    git clone --depth 1 $RepoUrl $SrcDir
+  }
+  Write-Ok "源码已同步"
+
+  Stop-RunningAgyPet
+
+  Write-Step "构建原生 Windows 客户端与后台引擎"
+  & (Join-Path $SrcDir "scripts\build-windows.ps1") -Runtime $Arch -SkipZip
+
+  $BundleDir = Join-Path $SrcDir "dist\AgyPet-$Arch"
+  $AppExe = Join-Path $BundleDir "AgyPet.exe"
+  $DaemonExe = Join-Path $BundleDir "bin\agy-petd.exe"
+
+  Create-Shortcuts $AppExe $BundleDir $TargetMode
+
+  if (Test-Path $DaemonExe) {
+    Write-Step "扫描本机已安装的 AI Agent"
+    & $DaemonExe agents
+  }
+
+  if (-not $NoLaunch) {
+    Write-Step "启动 AGY-Pet（运行模式：$TargetMode）"
+    & (Join-Path $SrcDir "scripts\start.ps1") -Mode $TargetMode
+  }
+} else {
+  # --- Prebuilt Release Path (ZERO Node.js, ZERO Python, ZERO Go, ZERO .NET SDK required) ---
+  $TargetDir = if ($InstallDir) { $InstallDir } elseif ($env:AGY_PET_DIR) { $env:AGY_PET_DIR } else { Join-Path $env:LOCALAPPDATA "AgyPet" }
+
+  Write-Step "查询 GitHub Release 预编译安装包（$Version / $Arch）"
+  $ApiUrl = if ($Version -eq "latest") {
+    "https://api.github.com/repos/$RepoOwner/$RepoName/releases/latest"
+  } else {
+    $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+    "https://api.github.com/repos/$RepoOwner/$RepoName/releases/tags/$Tag"
+  }
+
+  $Headers = @{ "User-Agent" = "AGY-Pet-Installer"; "Accept" = "application/vnd.github+json" }
+  $Release = $null
+  try {
+    $Release = Invoke-RestMethod -Uri $ApiUrl -Headers $Headers -TimeoutSec 20
+  } catch {
+    throw "无法获取 GitHub Release 信息（$ApiUrl）：$($_.Exception.Message)。如需本地源码编译请追加 -FromSource 参数。"
+  }
+
+  $Asset = $Release.assets | Where-Object { $_.name -like "AgyPet-*-$Arch.zip" } | Select-Object -First 1
+  if (-not $Asset -and $Arch -ne "win-x64") {
+    $Asset = $Release.assets | Where-Object { $_.name -like "AgyPet-*-win-x64.zip" } | Select-Object -First 1
+  }
+  if (-not $Asset) {
+    throw "Release $($Release.tag_name) 中未找到 Windows 预编译包（AgyPet-*-win-x64.zip）。如需本地编译请运行：.\install.ps1 -FromSource"
+  }
+
+  $TempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-pet-install-" + [Guid]::NewGuid().ToString("N"))
+  $ZipFile = Join-Path $TempRoot $Asset.name
+  $ExtractDir = Join-Path $TempRoot "extract"
+  New-Item -ItemType Directory -Force -Path $TempRoot, $ExtractDir | Out-Null
+
+  try {
+    Write-Step "下载 $($Asset.name)（$([Math]::Round($Asset.size / 1MB, 1)) MB）"
+    Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $ZipFile -UseBasicParsing
+    Write-Ok "下载完成"
+
+    Write-Step "解压安装到 $TargetDir"
+    Expand-Archive -Path $ZipFile -DestinationPath $ExtractDir -Force
+
+    $InnerDir = Get-ChildItem -Path $ExtractDir -Directory | Where-Object { Test-Path (Join-Path $_.FullName "AgyPet.exe") } | Select-Object -First 1
+    $PayloadRoot = if ($InnerDir) { $InnerDir.FullName } else { $ExtractDir }
+    if (-not (Test-Path (Join-Path $PayloadRoot "AgyPet.exe"))) {
+      throw "压缩包结构异常：未找到 AgyPet.exe"
+    }
+
+    Stop-RunningAgyPet
+
+    if (Test-Path $TargetDir) {
+      Remove-Item -Recurse -Force $TargetDir
+    }
+    New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+    Copy-Item -Path (Join-Path $PayloadRoot "*") -Destination $TargetDir -Recurse -Force
+    Write-Ok "已安装到 $TargetDir"
+  } finally {
+    Remove-Item -Recurse -Force $TempRoot -ErrorAction SilentlyContinue
+  }
+
+  $AppExe = Join-Path $TargetDir "AgyPet.exe"
+  $DaemonExe = Join-Path $TargetDir "bin\agy-petd.exe"
+
+  Create-Shortcuts $AppExe $TargetDir $TargetMode
+
+  if (Test-Path $DaemonExe) {
+    Write-Step "扫描本机已安装的 AI Agent（AGY / Claude / Codex / Cursor / WorkBuddy / DSH）"
+    & $DaemonExe agents
+  }
+
+  if (-not $NoLaunch) {
+    Write-Step "启动 AGY-Pet 桌面伴侣（运行模式：$TargetMode）"
+    Start-Process -FilePath $AppExe -ArgumentList @("--mode", $TargetMode) -WorkingDirectory $TargetDir
+
+    if ($Edition -eq "full") {
+      Write-Step "已选择 full 全量版：正在等待后台引擎就绪并触发本地语音引擎部署"
+      for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 400
+        try {
+          $h = Invoke-RestMethod -Uri "http://127.0.0.1:17388/api/health" -TimeoutSec 2
+          if ($h.ok) {
+            try {
+              Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:17388/api/voice/setup" -ContentType "application/json" -Body "{}" -TimeoutSec 5 | Out-Null
+              Write-Ok "已触发本地语音引擎后台一键部署（可在托盘菜单查看进度）"
+            } catch {
+              Write-Warn "暂未触发自动语音部署，可在系统托盘右键 ->「语音引擎」随时一键安装"
+            }
+            break
+          }
+        } catch {}
+      }
+    }
+  }
+}
+
+Write-Host "`n[OK] 安装完成！双击桌面「AGY-Pet」图标或在系统托盘右键即可切换角色、接入 AI Agent 或切换「超级模式 / 极简模式」。" -ForegroundColor Green
