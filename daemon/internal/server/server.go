@@ -32,16 +32,17 @@ import (
 
 // Dependencies bundles all collaborators required by the HTTP server.
 type Dependencies struct {
-	ConfigStore *config.Store
-	Hub         *sse.Hub
-	Machine     *state.Machine
-	Approvals   *approval.Manager
-	AudioCache  *audio.Cache
-	PackLoader  *packs.Loader
-	TTS         *tts.Manager
-	Dispatcher  *agy.Dispatcher
-	Companion   *agy.CompanionBrain
-	Quota       *agy.QuotaFetcher
+	ConfigStore  *config.Store
+	Hub          *sse.Hub
+	Machine      *state.Machine
+	Approvals    *approval.Manager
+	AudioCache   *audio.Cache
+	PackLoader   *packs.Loader
+	TTS          *tts.Manager
+	VoiceRuntime *tts.RuntimeManager
+	Dispatcher   *agy.Dispatcher
+	Companion    *agy.CompanionBrain
+	Quota        *agy.QuotaFetcher
 }
 
 type dispatchedTask struct {
@@ -75,6 +76,13 @@ type Server struct {
 
 // New constructs the HTTP server and registers all routes.
 func New(deps Dependencies) *Server {
+	if deps.VoiceRuntime == nil {
+		if deps.TTS != nil && deps.TTS.RuntimeManager() != nil {
+			deps.VoiceRuntime = deps.TTS.RuntimeManager()
+		} else {
+			deps.VoiceRuntime = tts.NewRuntimeManager(tts.RuntimeManagerOptions{})
+		}
+	}
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	s := &Server{
 		deps:              deps,
@@ -188,6 +196,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /audio/", s.handleAudioAsset)
 
 	// 4.3 Voice, Interaction, Approval, Quota
+	s.mux.HandleFunc("GET /api/voice/runtime", s.handleVoiceRuntime)
+	s.mux.HandleFunc("POST /api/voice/setup", s.handleVoiceSetup)
+	s.mux.HandleFunc("POST /api/voice/uninstall", s.handleVoiceUninstall)
 	s.mux.HandleFunc("POST /api/voice/input", s.handleVoiceInput)
 	s.mux.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
 	s.mux.HandleFunc("POST /api/voice/warmup", s.handleVoiceWarmup)
