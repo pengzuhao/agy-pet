@@ -1,23 +1,32 @@
 #!/usr/bin/env bash
 # AGY-Pet One-Click Installer for macOS
 #
+# Default behavior: downloads the latest prebuilt standalone AgyPet.app.zip
+# (which bundles agy-petd + default flagship pack) from GitHub Releases first,
+# and falls back cleanly to a source build if no Release is published yet or
+# when --from-source is passed.
+#
 # Remote one-liner:
 #   curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --lite
 #
 # Local repo install:
 #   ./install.sh [options]
 
 set -euo pipefail
 
-REPO_URL="${AGY_PET_REPO_URL:-https://github.com/pengzuhao/agy-pet.git}"
+RELEASE_REPO="${AGY_PET_RELEASE_REPO:-pengzuhao/agy-pet}"
+RELEASE_VERSION="${AGY_PET_VERSION:-latest}"
+REPO_URL="${AGY_PET_REPO_URL:-https://github.com/${RELEASE_REPO}.git}"
 DEFAULT_INSTALL_DIR="${AGY_PET_HOME:-$HOME/.agy-pet}"
 BIN_DIR="${AGY_PET_BIN_DIR:-$HOME/.local/bin}"
 
 INSTALL_EDITION="full" # full | lite (no-chat minimal edition)
-VOICE_MODE="auto" # auto | mlx | lite | none | skip
-WITH_STT="auto"   # auto | yes | no
+VOICE_MODE="auto"      # auto | mlx | lite | none | skip
+WITH_STT="auto"        # auto | yes | no
 INSTALL_HOOKS=1
 START_AFTER=1
+FROM_SOURCE=0
 INSTALL_DIR=""
 
 usage() {
@@ -25,20 +34,23 @@ usage() {
 AGY-Pet 一键安装脚本 (macOS)
 
 用法:
-  # 默认全量安装（超级模式：含 voice-engine、本地语音模型、语音识别与全部音效）
+  # 默认安装（优先下载预编译独立版 AgyPet.app，无 Release 时自动回退源码编译）
   curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash
 
-  # 可选非聊天版（极简模式：仅保留展示、互动、切换、多 Agent 联动、气泡/额度/系统感知；不含 voice-engine、模型与声音素材，免装 uv/Python）
+  # 极简非聊天版（免装 Python/uv/语音模型，仅保留展示、互动、多 Agent 联动与系统感知）
   curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --lite
 
-  ./install.sh [选项]
+  # 强制从源码编译安装
+  ./install.sh --from-source [选项]
 
 选项:
   --edition <type>     安装版本:
                          full  全量版（默认）：含 voice-engine 与本地语音模型，默认以「超级模式」启动
                          lite  非聊天版：不下载 voice-engine / 模型 / 声音素材（免装 uv/Python），默认以「极简模式」启动
   --lite, --no-chat    等同于 --edition lite
-  --dir <path>         指定安装目录（远程安装默认 ~/.agy-pet；仓库内运行默认当前仓库）
+  --from-source        跳过预编译 GitHub Release，强制从源码编译构建
+  --version <tag>      指定要下载的 GitHub Release 版本（默认 latest，如 v0.2.0）
+  --dir <path>         指定源码安装目录（默认 ~/.agy-pet；仓库内运行默认当前仓库）
   --voice <mode>       全量版语音模型模式 (auto|mlx|lite|none|skip)
   --with-stt           下载本地 Qwen3-ASR-0.6B-8bit (~700MB) 高精度中英语音识别（Apple Silicon 全量版默认开启）
   --no-stt             跳过本地 Qwen3-ASR 模型下载
@@ -57,6 +69,14 @@ while [[ $# -gt 0 ]]; do
       ;;
     --lite|--no-chat)
       INSTALL_EDITION="lite"
+      ;;
+    --from-source)
+      FROM_SOURCE=1
+      ;;
+    --version)
+      shift
+      [[ $# -gt 0 ]] || { echo "[agy-pet] 错误: --version 需要版本标签 (如 v0.2.0)" >&2; exit 2; }
+      RELEASE_VERSION="$1"
       ;;
     --dir)
       shift
@@ -106,6 +126,12 @@ ARCH="$(uname -m)"
 if [[ "${INSTALL_EDITION}" != "full" && "${INSTALL_EDITION}" != "lite" ]]; then
   fail "无效的 --edition 参数: ${INSTALL_EDITION}（仅支持 full | lite）"
 fi
+
+case "${VOICE_MODE}" in
+  auto|mlx|lite|none|skip) ;;
+  *) fail "无效的 --voice 参数: ${VOICE_MODE}（支持 auto|mlx|lite|none|skip）" ;;
+esac
+
 if [[ "${INSTALL_EDITION}" == "lite" ]]; then
   VOICE_MODE="skip"
   WITH_STT="no"
@@ -114,13 +140,9 @@ else
   info "检测到 macOS (${ARCH}) · 安装版本: 全量版 (full，含 voice-engine 及本地模型)"
 fi
 
-# 2. Check / Install Prerequisites
-if ! xcode-select -p >/dev/null 2>&1; then
-  fail "未检测到 Xcode Command Line Tools（需要 Swift 编译器）。请先运行:\n  xcode-select --install\n安装完成后重新运行本脚本。"
-fi
-
-if ! command -v git >/dev/null 2>&1; then
-  fail "未检测到 git，请先安装 Xcode Command Line Tools 或 Homebrew git。"
+TARGET_RUNTIME_MODE="super"
+if [[ "${INSTALL_EDITION}" == "lite" ]]; then
+  TARGET_RUNTIME_MODE="minimal"
 fi
 
 BREW_BIN=""
@@ -132,6 +154,274 @@ elif [[ -x "/usr/local/bin/brew" ]]; then
   BREW_BIN="/usr/local/bin/brew"
 fi
 
+resolve_voice_settings() {
+  case "${VOICE_MODE}" in
+    auto)
+      if [[ "${ARCH}" == "arm64" ]]; then
+        RESOLVED_VOICE="mlx"
+      else
+        RESOLVED_VOICE="lite"
+      fi
+      ;;
+    *)
+      RESOLVED_VOICE="${VOICE_MODE}"
+      ;;
+  esac
+
+  if [[ "${WITH_STT}" == "auto" ]]; then
+    if [[ "${ARCH}" == "arm64" && "${RESOLVED_VOICE}" == "mlx" ]]; then
+      RESOLVED_STT="yes"
+    else
+      RESOLVED_STT="no"
+    fi
+  else
+    RESOLVED_STT="${WITH_STT}"
+  fi
+}
+
+ensure_uv() {
+  UV_BIN="$(command -v uv || true)"
+  if [[ -z "${UV_BIN}" && -x "${HOME}/.local/bin/uv" ]]; then
+    UV_BIN="${HOME}/.local/bin/uv"
+  fi
+  if [[ -z "${UV_BIN}" ]]; then
+    if [[ -n "${BREW_BIN}" ]]; then
+      info "未检测到 uv，正在通过 Homebrew 自动安装 uv..."
+      "${BREW_BIN}" install uv
+      UV_BIN="$(command -v uv || true)"
+    else
+      info "未检测到 uv，正在通过官方脚本安装 uv..."
+      curl -LsSf https://astral.sh/uv/install.sh | sh
+      UV_BIN="${HOME}/.local/bin/uv"
+    fi
+  fi
+}
+
+install_standalone_cli() {
+  local app_path="$1"
+  local daemon_bin="$2"
+  mkdir -p "${BIN_DIR}"
+  local cli_path="${BIN_DIR}/agy-pet"
+  local esc_app esc_bin
+  esc_app="$(printf '%q' "${app_path}")"
+  esc_bin="$(printf '%q' "${daemon_bin}")"
+  {
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nAPP_BUNDLE=%s\nDAEMON_BIN=%s\n' "${esc_app}" "${esc_bin}"
+    cat <<'EOF'
+CMD="${1:-start}"
+shift || true
+case "${CMD}" in
+  start)
+    open "${APP_BUNDLE}"
+    ;;
+  stop)
+    curl -fsS --max-time 2 -X POST "http://127.0.0.1:17389/shutdown" >/dev/null 2>&1 || true
+    osascript -e 'tell application "AgyPet" to quit' >/dev/null 2>&1 || true
+    pkill -x "AgyPetApp" 2>/dev/null || true
+    pkill -x "agy-petd" 2>/dev/null || true
+    ;;
+  restart)
+    "$0" stop || true
+    sleep 0.5
+    exec "$0" start "$@"
+    ;;
+  status)
+    curl -fsS --max-time 2 "http://127.0.0.1:17388/api/health" 2>/dev/null || echo '{"ok":false,"running":false}'
+    echo ""
+    ;;
+  hooks)
+    exec "${DAEMON_BIN}" install-agent --agent agy "$@"
+    ;;
+  mode)
+    MODE_ARG="${1:-}"
+    if [[ "${MODE_ARG}" != "minimal" && "${MODE_ARG}" != "super" ]]; then
+      echo "Usage: agy-pet mode {super|minimal}" >&2
+      exit 2
+    fi
+    curl -fsS -X POST "http://127.0.0.1:17388/api/config" -H 'Content-Type: application/json' -d "{\"runtimeMode\":\"${MODE_ARG}\"}"
+    echo ""
+    ;;
+  update)
+    exec bash -c 'curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- "$@"' -- "$@"
+    ;;
+  uninstall)
+    "$0" stop || true
+    rm -rf "${APP_BUNDLE}" "${HOME}/.local/bin/agy-pet"
+    echo "[agy-pet] Removed ${APP_BUNDLE} and ~/.local/bin/agy-pet"
+    ;;
+  *)
+    echo "Usage: agy-pet {start|stop|restart|status|mode|hooks|update|uninstall}" >&2
+    exit 2
+    ;;
+esac
+EOF
+  } >"${cli_path}"
+  chmod +x "${cli_path}"
+  info "已安装快捷命令: ${cli_path}"
+}
+
+try_prebuilt_install() {
+  if ! command -v curl >/dev/null 2>&1 || ! command -v ditto >/dev/null 2>&1; then
+    return 1
+  fi
+
+  local base_url
+  if [[ "${RELEASE_VERSION}" == "latest" ]]; then
+    base_url="https://github.com/${RELEASE_REPO}/releases/latest/download"
+  else
+    base_url="https://github.com/${RELEASE_REPO}/releases/download/${RELEASE_VERSION}"
+  fi
+
+  local tmp_dir
+  tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/agy-pet-release.XXXXXX")"
+  local app_zip="${tmp_dir}/AgyPet.app.zip"
+  local app_url="${base_url}/AgyPet.app.zip"
+
+  info "尝试下载预编译独立版 AgyPet.app (${app_url})..."
+  if ! curl -fsSL --connect-timeout 10 --max-time 180 -o "${app_zip}" "${app_url}" 2>/dev/null; then
+    rm -rf "${tmp_dir}"
+    return 1
+  fi
+
+  if [[ ! -s "${app_zip}" ]]; then
+    rm -rf "${tmp_dir}"
+    return 1
+  fi
+
+  local unpack_dir="${tmp_dir}/unpacked"
+  mkdir -p "${unpack_dir}"
+  if ! ditto -xk "${app_zip}" "${unpack_dir}" 2>/dev/null || [[ ! -d "${unpack_dir}/AgyPet.app" ]]; then
+    rm -rf "${tmp_dir}"
+    return 1
+  fi
+
+  local target_apps_dir="/Applications"
+  if [[ ! -w "${target_apps_dir}" ]]; then
+    target_apps_dir="${HOME}/Applications"
+    mkdir -p "${target_apps_dir}"
+  fi
+
+  local installed_app="${target_apps_dir}/AgyPet.app"
+  osascript -e 'tell application "AgyPet" to quit' >/dev/null 2>&1 || true
+  rm -rf "${installed_app}"
+  ditto "${unpack_dir}/AgyPet.app" "${installed_app}"
+  xattr -dr com.apple.quarantine "${installed_app}" 2>/dev/null || true
+
+  # Ensure agy-petd binary is available (prefer embedded helper; fall back to release binary)
+  local daemon_bin="${installed_app}/Contents/Helpers/agy-petd"
+  if [[ ! -x "${daemon_bin}" ]]; then
+    local arch_tag="arm64"
+    [[ "${ARCH}" == "x86_64" ]] && arch_tag="amd64"
+    mkdir -p "${installed_app}/Contents/Helpers"
+    local d_asset
+    for d_asset in "agy-petd-darwin-${arch_tag}" "agy-petd-darwin-universal"; do
+      if curl -fsSL --connect-timeout 10 --max-time 120 -o "${daemon_bin}" "${base_url}/${d_asset}" 2>/dev/null && [[ -s "${daemon_bin}" ]]; then
+        chmod 0755 "${daemon_bin}"
+        break
+      fi
+    done
+  fi
+
+  rm -rf "${tmp_dir}"
+
+  if [[ ! -x "${daemon_bin}" ]]; then
+    warn "预编译包缺少可执行 agy-petd，回退到源码编译安装..."
+    return 1
+  fi
+
+  info "已安装独立应用: ${installed_app}"
+
+  # Optional: initialize voice-engine for full edition if user didn't pass --lite / --voice skip
+  resolve_voice_settings
+  if [[ "${INSTALL_EDITION}" == "full" && "${RESOLVED_VOICE}" != "skip" ]]; then
+    local voice_repo="${INSTALL_DIR:-${DEFAULT_INSTALL_DIR}}"
+    if [[ ! -x "${voice_repo}/voice-engine/setup.sh" ]]; then
+      if command -v git >/dev/null 2>&1; then
+        info "正在同步 voice-engine 模块到 ${voice_repo}（用于全量本地离线语音）..."
+        mkdir -p "$(dirname "${voice_repo}")"
+        if [[ -d "${voice_repo}/.git" ]]; then
+          git -C "${voice_repo}" pull --ff-only >/dev/null 2>&1 || true
+        else
+          git clone --depth 1 --filter=blob:none --no-checkout "${REPO_URL}" "${voice_repo}" >/dev/null 2>&1 || true
+          if [[ -d "${voice_repo}/.git" ]]; then
+            git -C "${voice_repo}" sparse-checkout init --no-cone
+            git -C "${voice_repo}" sparse-checkout set '/voice-engine/'
+            git -C "${voice_repo}" checkout >/dev/null 2>&1 || true
+          fi
+        fi
+      fi
+    fi
+    if [[ -x "${voice_repo}/voice-engine/setup.sh" ]]; then
+      ensure_uv
+      local setup_args=()
+      case "${RESOLVED_VOICE}" in
+        mlx)  setup_args+=(--with-mlx) ;;
+        lite) ;;
+        none) setup_args+=(--no-model) ;;
+      esac
+      if [[ "${RESOLVED_STT}" == "yes" ]]; then
+        setup_args+=(--with-stt)
+      fi
+      info "初始化本地离线语音引擎 (mode=${RESOLVED_VOICE}, stt=${RESOLVED_STT})..."
+      UV_BIN="${UV_BIN}" "${voice_repo}/voice-engine/setup.sh" "${setup_args[@]}"
+    else
+      warn "未找到 voice-engine/setup.sh，已跳过离线语音模型下载（可随时运行 --from-source 或手动配置）。"
+    fi
+  fi
+
+  install_standalone_cli "${installed_app}" "${daemon_bin}"
+
+  if [[ "${INSTALL_HOOKS}" -eq 1 ]]; then
+    info "安全挂载 Antigravity Hooks..."
+    "${daemon_bin}" install-agent --agent agy >/dev/null 2>&1 || warn "自动挂载 Hooks 跳过，可在设置中心 → AI Agent 接入一键配置"
+  fi
+
+  if [[ "${START_AFTER}" -eq 1 ]]; then
+    info "启动 AGY-Pet 桌面伴侣（独立版，运行模式: ${TARGET_RUNTIME_MODE}）..."
+    open "${installed_app}"
+    if [[ "${TARGET_RUNTIME_MODE}" == "minimal" ]]; then
+      for _ in $(seq 1 20); do
+        if curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1; then
+          curl -fsS --max-time 2 -X POST -H 'Content-Type: application/json' \
+            -d '{"runtimeMode":"minimal"}' "http://127.0.0.1:17388/api/config" >/dev/null 2>&1 || true
+          break
+        fi
+        sleep 0.25
+      done
+    fi
+  fi
+
+  echo ""
+  info "🎉 AGY-Pet 预编译独立版安装完成！"
+  echo "  安装版本 : ${INSTALL_EDITION}（运行模式: ${TARGET_RUNTIME_MODE}）"
+  echo "  应用位置 : ${installed_app}"
+  echo "  快捷命令 : ${BIN_DIR}/agy-pet {start|stop|restart|status|mode|hooks|update|uninstall}"
+  if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
+    echo "  提示     : 如需全局直接使用 agy-pet 命令，请把 ${BIN_DIR} 加入 PATH:"
+    echo "             export PATH=\"${BIN_DIR}:\$PATH\""
+  fi
+  return 0
+}
+
+# 2. Try Prebuilt GitHub Release First (unless --from-source is specified)
+if [[ "${FROM_SOURCE}" -eq 0 ]]; then
+  if try_prebuilt_install; then
+    exit 0
+  fi
+  warn "未找到可用预编译 Release（或下载失败），自动回退到源码编译安装..."
+else
+  info "已指定 --from-source，跳过预编译下载，直接从源码编译安装..."
+fi
+
+# 3. Source Build Prerequisites
+if ! xcode-select -p >/dev/null 2>&1; then
+  fail "未检测到 Xcode Command Line Tools（需要 Swift 编译器）。请先运行:\n  xcode-select --install\n安装完成后重新运行本脚本。"
+fi
+
+if ! command -v git >/dev/null 2>&1; then
+  fail "未检测到 git，请先安装 Xcode Command Line Tools 或 Homebrew git。"
+fi
+
 if ! command -v go >/dev/null 2>&1; then
   if [[ -n "${BREW_BIN}" ]]; then
     info "未检测到 Go，正在通过 Homebrew 自动安装 go..."
@@ -141,23 +431,12 @@ if ! command -v go >/dev/null 2>&1; then
   fi
 fi
 
-UV_BIN="$(command -v uv || true)"
-if [[ -z "${UV_BIN}" && -x "${HOME}/.local/bin/uv" ]]; then
-  UV_BIN="${HOME}/.local/bin/uv"
-fi
-if [[ "${INSTALL_EDITION}" == "full" && "${VOICE_MODE}" != "skip" && -z "${UV_BIN}" ]]; then
-  if [[ -n "${BREW_BIN}" ]]; then
-    info "未检测到 uv，正在通过 Homebrew 自动安装 uv..."
-    "${BREW_BIN}" install uv
-    UV_BIN="$(command -v uv || true)"
-  else
-    info "未检测到 uv，正在通过官方脚本安装 uv..."
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-    UV_BIN="${HOME}/.local/bin/uv"
-  fi
+resolve_voice_settings
+if [[ "${INSTALL_EDITION}" == "full" && "${RESOLVED_VOICE}" != "skip" ]]; then
+  ensure_uv
 fi
 
-# 3. Resolve Target Repository Directory
+# 4. Resolve Target Repository Directory
 SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -196,33 +475,7 @@ else
   fi
 fi
 
-# 4. Initialize Local Voice Engine
-case "${VOICE_MODE}" in
-  auto)
-    if [[ "${ARCH}" == "arm64" ]]; then
-      RESOLVED_VOICE="mlx"
-    else
-      RESOLVED_VOICE="lite"
-    fi
-    ;;
-  mlx|lite|none|skip)
-    RESOLVED_VOICE="${VOICE_MODE}"
-    ;;
-  *)
-    fail "无效的 --voice 参数: ${VOICE_MODE}（支持 auto|mlx|lite|none|skip）"
-    ;;
-esac
-
-if [[ "${WITH_STT}" == "auto" ]]; then
-  if [[ "${ARCH}" == "arm64" && "${RESOLVED_VOICE}" == "mlx" ]]; then
-    RESOLVED_STT="yes"
-  else
-    RESOLVED_STT="no"
-  fi
-else
-  RESOLVED_STT="${WITH_STT}"
-fi
-
+# 5. Initialize Local Voice Engine (if enabled)
 if [[ "${RESOLVED_VOICE}" != "skip" ]]; then
   SETUP_ARGS=()
   case "${RESOLVED_VOICE}" in
@@ -239,14 +492,14 @@ else
   info "跳过 voice-engine 初始化 (--voice skip)"
 fi
 
-# 5. Build Go Daemon & Native macOS App
+# 6. Build Go Daemon & Native macOS App
 info "编译 Go 守护进程 (daemon/bin/agy-petd)..."
 (cd "${REPO_ROOT}/daemon" && go build -o bin/agy-petd ./cmd/agy-petd)
 
 info "编译并打包原生 macOS 客户端 (app/dist/AgyPet.app)..."
 (cd "${REPO_ROOT}/app" && ./bundle.sh)
 
-# 6. Install Convenience CLI (`agy-pet`)
+# 7. Install Convenience CLI (`agy-pet`)
 mkdir -p "${BIN_DIR}"
 CLI_PATH="${BIN_DIR}/agy-pet"
 ESCAPED_REPO_ROOT="$(printf '%q' "${REPO_ROOT}")"
@@ -276,7 +529,7 @@ case "${CMD}" in
   update)
     "${REPO_ROOT}/scripts/stop.sh" || true
     git -C "${REPO_ROOT}" pull --ff-only
-    exec "${REPO_ROOT}/install.sh" --voice skip "$@"
+    exec "${REPO_ROOT}/install.sh" --from-source --voice skip "$@"
     ;;
   uninstall) exec "${REPO_ROOT}/scripts/uninstall.sh" "$@" ;;
   *)
@@ -289,7 +542,7 @@ EOF
 chmod +x "${CLI_PATH}"
 info "已安装快捷命令: ${CLI_PATH}"
 
-# 7. Install Antigravity Hooks & /pet-connect Skill (Safe Merge + Backup)
+# 8. Install Antigravity Hooks & /pet-connect Skill (Safe Merge + Backup)
 if [[ "${INSTALL_HOOKS}" -eq 1 ]]; then
   info "安全挂载 Antigravity Hooks (~/.gemini/config/hooks.json)..."
   "${REPO_ROOT}/scripts/install-hooks.sh"
@@ -300,11 +553,7 @@ if [[ "${INSTALL_HOOKS}" -eq 1 ]]; then
   fi
 fi
 
-# 8. Launch AGY-Pet
-TARGET_RUNTIME_MODE="super"
-if [[ "${INSTALL_EDITION}" == "lite" ]]; then
-  TARGET_RUNTIME_MODE="minimal"
-fi
+# 9. Launch AGY-Pet
 if [[ "${START_AFTER}" -eq 1 ]]; then
   info "启动 AGY-Pet 桌面伴侣（运行模式: ${TARGET_RUNTIME_MODE}）..."
   "${REPO_ROOT}/scripts/stop.sh" >/dev/null 2>&1 || true
@@ -312,7 +561,7 @@ if [[ "${START_AFTER}" -eq 1 ]]; then
 fi
 
 echo ""
-info "🎉 AGY-Pet 安装完成！"
+info "🎉 AGY-Pet 源码编译安装完成！"
 echo "  安装版本 : ${INSTALL_EDITION}（默认运行模式: ${TARGET_RUNTIME_MODE}）"
 echo "  安装目录 : ${REPO_ROOT}"
 echo "  快捷命令 : ${CLI_PATH} {start|stop|restart|status|mode|hooks|update|uninstall}"
@@ -320,4 +569,4 @@ if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
   echo "  提示     : 如需全局直接使用 agy-pet 命令，请把 ${BIN_DIR} 加入 PATH:"
   echo "             export PATH=\"${BIN_DIR}:\$PATH\""
 fi
-echo "  侧边栏直连: 如需语音直发 Antigravity 侧边栏会话，请在 Antigravity 左侧 AI 对话框发送 /pet-connect（注意底部终端面板拿不到侧边栏令牌）"
+echo "  侧边栏直连: Hooks/MCP 默认开箱即用；如需语音直发 Antigravity 侧边栏会话，请在左侧 AI 对话框发送 /pet-connect"
