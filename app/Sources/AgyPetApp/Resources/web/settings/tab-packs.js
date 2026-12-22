@@ -505,6 +505,9 @@
     packId: '',
     clip: '',
     paused: false,
+    hasFrame: false,
+    reqId: '',
+    blobUrl: '',
     video: null,
     canvas: null,
     gl: null,
@@ -513,14 +516,16 @@
     rafId: 0,
     cardEl: null
   };
+  let previewReqSeq = 0;
 
   function updateInlineCardButtonState() {
     const drawer = document.getElementById('pack-motion-drawer');
     if (!drawer) return;
     drawer.querySelectorAll('.motion-chip-btn').forEach((card) => {
       const c = card.getAttribute('data-clip');
-      const isThis = inlinePreview.packId === drawer.getAttribute('data-drawer-pack') && inlinePreview.clip === c && !!inlinePreview.video;
-      card.classList.toggle('is-video-active', isThis);
+      const isThis = inlinePreview.packId === drawer.getAttribute('data-drawer-pack') && inlinePreview.clip === c && (!!inlinePreview.video || !!inlinePreview.reqId);
+      // Only hide the static thumbnail AFTER the first decoded video frame has actually rendered (prevents blank white box)
+      card.classList.toggle('is-video-active', isThis && inlinePreview.hasFrame);
       const pbtn = card.querySelector('[data-play-toggle]');
       if (pbtn) {
         pbtn.classList.toggle('is-playing', isThis && !inlinePreview.paused);
@@ -541,8 +546,13 @@
         inlinePreview.video.pause();
         inlinePreview.video.removeAttribute('src');
         inlinePreview.video.load();
+        if (inlinePreview.video.parentElement) inlinePreview.video.remove();
       } catch {}
       inlinePreview.video = null;
+    }
+    if (inlinePreview.blobUrl) {
+      try { URL.revokeObjectURL(inlinePreview.blobUrl); } catch {}
+      inlinePreview.blobUrl = '';
     }
     if (inlinePreview.canvas && inlinePreview.canvas.parentElement) {
       inlinePreview.canvas.remove();
@@ -554,15 +564,32 @@
     inlinePreview.cardEl = null;
     inlinePreview.packId = '';
     inlinePreview.clip = '';
+    inlinePreview.reqId = '';
+    inlinePreview.hasFrame = false;
     inlinePreview.paused = false;
     updateInlineCardButtonState();
   }
 
+  function resolveInlineVideoRel(pack, clipId) {
+    return ((pack && pack.videos && pack.videos[clipId]) || `videos/${clipId}.mp4`).replace(/^\/+/, '');
+  }
+
   function resolveInlineVideoUrl(pack, clipId) {
     const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
-    const rel = (pack && pack.videos && pack.videos[clipId]) || `videos/${clipId}.mp4`;
+    const rel = resolveInlineVideoRel(pack, clipId);
     if (/^https?:\/\//i.test(rel)) return rel;
-    return `${base}/packs/${encodeURIComponent(pack.id)}/${rel.replace(/^\/+/, '')}`;
+    return `${base}/packs/${encodeURIComponent(pack.id)}/${rel}`;
+  }
+
+  function base64ToBlobUrl(b64, mimeType) {
+    const bin = atob(b64);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: mimeType || 'video/mp4' });
+    return URL.createObjectURL(blob);
   }
 
   function initStackedCanvasGL(canvas) {
@@ -587,21 +614,142 @@
       const sh = gl.createShader(type);
       gl.shaderSource(sh, src);
       gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
       return sh;
     };
+    const vs = comp(gl.VERTEX_SHADER, vsSrc);
+    const fs = comp(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) return null;
     const prog = gl.createProgram();
-    gl.attachShader(prog, comp(gl.VERTEX_SHADER, vsSrc));
-    gl.attachShader(prog, comp(gl.FRAGMENT_SHADER, fsSrc));
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
     gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      return null;
+    }
     const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.useProgram(prog);
+    const uTexLoc = gl.getUniformLocation(prog, 'uTex');
+    if (uTexLoc) gl.uniform1i(uTexLoc, 0);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     return { gl, prog, tex };
+  }
+
+  function mountInlineVideoPlayback(pack, clipId, cardEl, mediaEl, videoSrc, isBlob) {
+    const canvas = document.createElement('canvas');
+    canvas.className = 'motion-live-canvas';
+    canvas.width = 160;
+    canvas.height = 160;
+    mediaEl.appendChild(canvas);
+
+    const video = document.createElement('video');
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    if (!isBlob) {
+      video.crossOrigin = 'anonymous';
+    }
+    video.preload = 'auto';
+    // Keep video attached in DOM (1px invisible) so macOS WebKit never throttles off-DOM decoding
+    video.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1px;opacity:0.001;pointer-events:none;';
+    mediaEl.appendChild(video);
+
+    video.playbackRate = getEffectivePlaybackRate(pack, clipId);
+    video.src = videoSrc;
+
+    let glCtx = initStackedCanvasGL(canvas);
+    let ctx2d = glCtx ? null : canvas.getContext('2d');
+    let scratch2d = null;
+    let scratchCtx = null;
+
+    inlinePreview.video = video;
+    inlinePreview.canvas = canvas;
+    inlinePreview.gl = glCtx ? glCtx.gl : null;
+    inlinePreview.prog = glCtx ? glCtx.prog : null;
+    inlinePreview.tex = glCtx ? glCtx.tex : null;
+
+    const drawStacked2D = () => {
+      if (!ctx2d || video.videoWidth <= 0 || video.videoHeight <= 0) return false;
+      const cw = canvas.width;
+      const ch = canvas.height;
+      if (!scratch2d) {
+        scratch2d = document.createElement('canvas');
+        scratch2d.width = cw;
+        scratch2d.height = ch * 2;
+        scratchCtx = scratch2d.getContext('2d', { willReadFrequently: true });
+      }
+      if (!scratchCtx) return false;
+      scratchCtx.drawImage(video, 0, 0, cw, ch * 2);
+      const rgbImg = scratchCtx.getImageData(0, 0, cw, ch);
+      const alphaImg = scratchCtx.getImageData(0, ch, cw, ch);
+      const rd = rgbImg.data;
+      const ad = alphaImg.data;
+      for (let i = 0; i < rd.length; i += 4) {
+        rd[i + 3] = ad[i];
+      }
+      ctx2d.clearRect(0, 0, cw, ch);
+      ctx2d.putImageData(rgbImg, 0, 0);
+      return true;
+    };
+
+    const drawLoop = () => {
+      if (inlinePreview.video !== video) return;
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        let drew = false;
+        if (glCtx) {
+          try {
+            const { gl, prog, tex } = glCtx;
+            gl.viewport(0, 0, canvas.width, canvas.height);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+            gl.useProgram(prog);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+            drew = true;
+          } catch {
+            // Fall back to 2D canvas if WebGL upload fails
+            glCtx = null;
+            ctx2d = canvas.getContext('2d');
+          }
+        }
+        if (!drew && ctx2d) {
+          try {
+            drew = drawStacked2D();
+          } catch {}
+        }
+        if (drew && !inlinePreview.hasFrame) {
+          inlinePreview.hasFrame = true;
+          updateInlineCardButtonState();
+        }
+      }
+      inlinePreview.rafId = requestAnimationFrame(drawLoop);
+    };
+
+    video.onloadedmetadata = () => {
+      if (inlinePreview.video !== video) return;
+      video.playbackRate = getEffectivePlaybackRate(pack, clipId);
+    };
+    video.onerror = () => {
+      if (inlinePreview.video !== video) return;
+      stopInlineVideoPreview();
+      if (typeof showToast === 'function') showToast('该动作视频预览加载失败', true);
+    };
+    video.play().catch(() => {});
+    inlinePreview.rafId = requestAnimationFrame(drawLoop);
+    updateInlineCardButtonState();
   }
 
   function startInlineVideoPreview(pack, clipId, cardEl) {
@@ -622,61 +770,49 @@
 
     stopInlineVideoPreview();
 
-    const canvas = document.createElement('canvas');
-    canvas.className = 'motion-live-canvas';
-    canvas.width = 160;
-    canvas.height = 160;
-    mediaEl.appendChild(canvas);
-
-    const video = document.createElement('video');
-    video.muted = true;
-    video.loop = true;
-    video.playsInline = true;
-    video.crossOrigin = 'anonymous';
-    video.preload = 'auto';
-    video.playbackRate = getEffectivePlaybackRate(pack, clipId);
-    video.src = resolveInlineVideoUrl(pack, clipId);
-
-    const glCtx = initStackedCanvasGL(canvas);
-    const ctx2d = glCtx ? null : canvas.getContext('2d');
-
     inlinePreview.packId = pack.id;
     inlinePreview.clip = clipId;
     inlinePreview.paused = false;
-    inlinePreview.video = video;
-    inlinePreview.canvas = canvas;
-    inlinePreview.gl = glCtx ? glCtx.gl : null;
-    inlinePreview.prog = glCtx ? glCtx.prog : null;
-    inlinePreview.tex = glCtx ? glCtx.tex : null;
+    inlinePreview.hasFrame = false;
     inlinePreview.cardEl = cardEl;
 
-    const drawLoop = () => {
-      if (inlinePreview.video !== video) return;
-      if (video.readyState >= 2) {
-        if (glCtx) {
-          const { gl, prog, tex } = glCtx;
-          gl.viewport(0, 0, canvas.width, canvas.height);
-          gl.clearColor(0, 0, 0, 0);
-          gl.clear(gl.COLOR_BUFFER_BIT);
-          gl.bindTexture(gl.TEXTURE_2D, tex);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-          gl.useProgram(prog);
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        } else if (ctx2d && video.videoWidth > 0 && video.videoHeight > 0) {
-          ctx2d.clearRect(0, 0, canvas.width, canvas.height);
-          ctx2d.drawImage(video, 0, 0, video.videoWidth, video.videoHeight * 0.5, 0, 0, canvas.width, canvas.height);
-        }
-      }
-      inlinePreview.rafId = requestAnimationFrame(drawLoop);
-    };
+    // On macOS WKWebView (file:// origin), load MP4 bytes via native Swift bridge -> same-origin Blob URL
+    // so WebKit/AVFoundation never fails with Origin: null CORS or tainted WebGL texture.
+    if (bridge && !window.__AGY_PET_PLATFORM__) {
+      const reqId = `pv-${++previewReqSeq}`;
+      inlinePreview.reqId = reqId;
+      updateInlineCardButtonState();
+      postNative({
+        type: 'loadPreviewVideo',
+        reqId,
+        packId: pack.id,
+        rel: resolveInlineVideoRel(pack, clipId)
+      });
+      return;
+    }
 
-    video.onloadedmetadata = () => {
-      if (inlinePreview.video !== video) return;
-      video.playbackRate = getEffectivePlaybackRate(pack, clipId);
-    };
-    video.play().catch(() => {});
-    inlinePreview.rafId = requestAnimationFrame(drawLoop);
-    updateInlineCardButtonState();
+    mountInlineVideoPlayback(pack, clipId, cardEl, mediaEl, resolveInlineVideoUrl(pack, clipId), false);
+  }
+
+  function onPreviewVideoData(reqId, b64, errMsg) {
+    if (!reqId || inlinePreview.reqId !== reqId) return;
+    const cardEl = inlinePreview.cardEl;
+    const pack = (state.packs || []).find((p) => p.id === inlinePreview.packId);
+    const clipId = inlinePreview.clip;
+    const mediaEl = cardEl && cardEl.querySelector('.motion-thumb-media');
+    if (!cardEl || !pack || !mediaEl || !b64) {
+      stopInlineVideoPreview();
+      if (typeof showToast === 'function') showToast(errMsg || '动作视频加载失败', true);
+      return;
+    }
+    try {
+      const blobUrl = base64ToBlobUrl(b64, 'video/mp4');
+      inlinePreview.blobUrl = blobUrl;
+      mountInlineVideoPlayback(pack, clipId, cardEl, mediaEl, blobUrl, true);
+    } catch {
+      stopInlineVideoPreview();
+      if (typeof showToast === 'function') showToast('动作视频解码失败', true);
+    }
   }
 
   function toggleInlineVideoPreview(pack, clipId, cardEl) {
@@ -1270,6 +1406,7 @@
     },
     renderMotionPreview,
     stopInlineVideoPreview,
+    onPreviewVideoData,
     fetchPackCatalog,
     applyPackCatalogPayload,
     onPackInstallDone,
