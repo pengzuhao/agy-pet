@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +53,7 @@ type Options struct {
 	BaseURL      string // default http://127.0.0.1:17389
 	RepoRoot     string
 	CfgStore     *config.Store
+	Runtime      *RuntimeManager
 	HTTPClient   *http.Client
 	StartTimeout time.Duration // default 15s
 	DisableSpawn bool          // true when external server is already managed or in unit tests
@@ -66,6 +66,7 @@ type Manager struct {
 	baseURL      string
 	repoRoot     string
 	cfgStore     *config.Store
+	runtime      *RuntimeManager
 	httpClient   *http.Client
 	startTimeout time.Duration
 	disableSpawn bool
@@ -92,15 +93,25 @@ func NewManager(opts Options) *Manager {
 	if startTimeout <= 0 {
 		startTimeout = 35 * time.Second
 	}
+	rt := opts.Runtime
+	if rt == nil {
+		rt = NewRuntimeManager(RuntimeManagerOptions{RepoRoot: opts.RepoRoot})
+	}
 	return &Manager{
 		baseURL:      baseURL,
 		repoRoot:     opts.RepoRoot,
 		cfgStore:     opts.CfgStore,
+		runtime:      rt,
 		httpClient:   client,
 		startTimeout: startTimeout,
 		disableSpawn: opts.DisableSpawn,
 		status:       StatusSleeping,
 	}
+}
+
+// RuntimeManager returns the associated managed voice runtime manager.
+func (m *Manager) RuntimeManager() *RuntimeManager {
+	return m.runtime
 }
 
 // Status returns "sleeping", "starting", or "ready".
@@ -366,20 +377,25 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 		return ErrUnavailable
 	}
 	if m.status != StatusStarting {
-		pyBin := filepath.Join(m.repoRoot, "voice-engine", ".venv", "bin", "python")
-		if runtime.GOOS == "windows" {
-			pyBin = filepath.Join(m.repoRoot, "voice-engine", ".venv", "Scripts", "python.exe")
+		voiceEngineDir := ""
+		if m.runtime != nil {
+			voiceEngineDir = m.runtime.ResolveVoiceEngineSourceDir()
 		}
-		serverPy := filepath.Join(m.repoRoot, "voice-engine", "server.py")
-		if _, err := os.Stat(pyBin); err != nil {
-			m.status = StatusSleeping
-			m.mu.Unlock()
-			return fmt.Errorf("%w: python venv not found at %s", ErrUnavailable, pyBin)
+		if voiceEngineDir == "" && m.repoRoot != "" {
+			voiceEngineDir = filepath.Join(m.repoRoot, "voice-engine")
 		}
-		if _, err := os.Stat(serverPy); err != nil {
+		serverPy := filepath.Join(voiceEngineDir, "server.py")
+		if voiceEngineDir == "" || !fileExistsRegular(serverPy) {
 			m.status = StatusSleeping
 			m.mu.Unlock()
 			return fmt.Errorf("%w: server.py not found at %s", ErrUnavailable, serverPy)
+		}
+
+		pyBin, useManaged := m.runtime.ResolvePythonForEngine(voiceEngineDir)
+		if pyBin == "" {
+			m.status = StatusSleeping
+			m.mu.Unlock()
+			return fmt.Errorf("%w: python venv not found (managed or dev under %s)", ErrUnavailable, voiceEngineDir)
 		}
 
 		idleSec := 180
@@ -405,7 +421,13 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 			}
 		}
 		cmd := exec.Command(pyBin, args...)
-		cmd.Dir = filepath.Join(m.repoRoot, "voice-engine")
+		cmd.Dir = voiceEngineDir
+		if useManaged && m.runtime != nil {
+			env := append([]string(nil), os.Environ()...)
+			env = setEnv(env, "AGY_PET_MODELS_DIR", m.runtime.ModelsDir())
+			env = setEnv(env, "AGY_PET_VOICE_DATA_DIR", m.runtime.VoiceDataDir())
+			cmd.Env = env
+		}
 		if err := cmd.Start(); err != nil {
 			m.status = StatusSleeping
 			m.mu.Unlock()

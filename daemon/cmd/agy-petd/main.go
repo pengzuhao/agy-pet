@@ -116,10 +116,14 @@ func main() {
 			_, _ = cfgStore.Update(model.ConfigPatch{PackID: &validPack})
 		}
 	}
+	voiceRuntime := tts.NewRuntimeManager(tts.RuntimeManagerOptions{
+		RepoRoot: *repoRoot,
+	})
 	ttsMgr := tts.NewManager(tts.Options{
 		BaseURL:  *ttsAddr,
 		RepoRoot: *repoRoot,
 		CfgStore: cfgStore,
+		Runtime:  voiceRuntime,
 	})
 	defer ttsMgr.Close()
 
@@ -131,16 +135,17 @@ func main() {
 	quotaFetcher := agy.NewQuotaFetcher(*agyBin)
 
 	srv := server.New(server.Dependencies{
-		ConfigStore: cfgStore,
-		Hub:         hub,
-		Machine:     machine,
-		Approvals:   approvalMgr,
-		AudioCache:  audioCache,
-		PackLoader:  packLoader,
-		TTS:         ttsMgr,
-		Dispatcher:  dispatcher,
-		Companion:   companion,
-		Quota:       quotaFetcher,
+		ConfigStore:  cfgStore,
+		Hub:          hub,
+		Machine:      machine,
+		Approvals:    approvalMgr,
+		AudioCache:   audioCache,
+		PackLoader:   packLoader,
+		TTS:          ttsMgr,
+		VoiceRuntime: voiceRuntime,
+		Dispatcher:   dispatcher,
+		Companion:    companion,
+		Quota:        quotaFetcher,
 	})
 	defer srv.Close()
 
