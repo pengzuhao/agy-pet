@@ -96,6 +96,7 @@ type testHarness struct {
 func newTestHarness(t *testing.T, compBackend agy.CompanionBackend) *testHarness {
 	t.Helper()
 	t.Setenv("AGY_PET_TTS_CACHE_DIR", t.TempDir())
+	t.Setenv("AGY_PET_DATA_DIR", t.TempDir())
 	repoRoot := t.TempDir()
 
 	// Create sample packs and v2 semantic cue WAVs
