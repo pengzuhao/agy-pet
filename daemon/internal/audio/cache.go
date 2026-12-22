@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -59,16 +60,60 @@ func DefaultDiskCacheDir() string {
 	return filepath.Join(home, ".cache", "agy-pet", "tts")
 }
 
+func resolveDefaultCuesDir(repoRoot string) string {
+	repoCues := ""
+	if repoRoot != "" {
+		repoCues = filepath.Join(repoRoot, "voice-engine", "cues")
+		if info, err := os.Stat(repoCues); err == nil && info.IsDir() {
+			return repoCues
+		}
+	}
+	if voiceData := strings.TrimSpace(os.Getenv("AGY_PET_VOICE_DATA_DIR")); voiceData != "" {
+		cand := filepath.Join(voiceData, "cues")
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			return cand
+		}
+	}
+	if dataDir := defaultManagedDataDir(); dataDir != "" {
+		cand := filepath.Join(dataDir, "voice-data", "cues")
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			return cand
+		}
+	}
+	return repoCues
+}
+
+func defaultManagedDataDir() string {
+	if env := strings.TrimSpace(os.Getenv("AGY_PET_DATA_DIR")); env != "" {
+		return filepath.Clean(env)
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, "Library", "Application Support", "AgyPet")
+		}
+	case "windows":
+		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
+			return filepath.Join(local, "AgyPet", "data")
+		}
+	default:
+		if xdg := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdg != "" {
+			return filepath.Join(xdg, "agy-pet")
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, ".local", "share", "agy-pet")
+		}
+	}
+	return ""
+}
+
 // NewCache creates an audio cache holding up to maxSize L0 in-memory WAV blobs
 // backed by the L1 persistent disk LRU cache (up to 200MB).
 func NewCache(maxSize int, repoRoot string) *Cache {
 	if maxSize <= 0 {
 		maxSize = 64
 	}
-	cuesDir := ""
-	if repoRoot != "" {
-		cuesDir = filepath.Join(repoRoot, "voice-engine", "cues")
-	}
+	cuesDir := resolveDefaultCuesDir(repoRoot)
 	return &Cache{
 		maxSize:        maxSize,
 		items:          make(map[string][]byte, maxSize),

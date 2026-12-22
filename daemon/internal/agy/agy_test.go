@@ -532,7 +532,7 @@ func TestCompanionChatWithContextInjectsPackTimeAndSystemSnapshot(t *testing.T) 
 	if err != nil {
 		t.Fatalf("ChatWithContext failed: %v", err)
 	}
-	for _, want := range []string{"大肥鱼", "抱着巨无霸电饭煲", "凌晨 02:30", "CPU 94%", "严重过热", "7 种声线", "Gemini Hydrogen"} {
+	for _, want := range []string{"大肥鱼", "抱着巨无霸电饭煲", "凌晨 02:30", "CPU 94%", "严重过热", "7 种声线", "Gemini Helium"} {
 		if !strings.Contains(cap.lastPrompt, want) {
 			t.Errorf("ChatWithContext prompt missing %q:\n%s", want, cap.lastPrompt)
 		}
@@ -550,8 +550,8 @@ func TestBuildCompanionAGYArgsOmitsInvalidEffortNone(t *testing.T) {
 			t.Fatalf("buildCompanionAGYArgs(%q) missing --model flag: %v", modelID, args)
 		}
 	}
-	if companionModelCandidates[0] != "gemini-4-hydrogen-low" {
-		t.Fatalf("expected primary model gemini-4-hydrogen-low, got %q", companionModelCandidates[0])
+	if companionModelCandidates[0] != "gemini-helium-low" {
+		t.Fatalf("expected primary model gemini-helium-low, got %q", companionModelCandidates[0])
 	}
 }
 
