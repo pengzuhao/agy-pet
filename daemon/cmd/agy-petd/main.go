@@ -34,6 +34,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:17388", "HTTP listen address")
 	configPath := flag.String("config", config.DefaultPath(), "Path to config.json")
 	repoRoot := flag.String("repo-root", detectRepoRoot(), "Path to agy-pet repository root (for packs/ and voice-engine/)")
+	packsDir := flag.String("packs-dir", "", "Optional explicit packs directory (auto-discovers bundle ../Resources/packs and user ~/.config/agy-pet/packs)")
 	ttsAddr := flag.String("tts-addr", "http://127.0.0.1:17389", "Local voice-engine HTTP address")
 	agyBin := flag.String("agy-bin", "agy", "Path to agy CLI binary")
 	modeFlag := flag.String("mode", strings.TrimSpace(os.Getenv("AGY_PET_MODE")), "Runtime mode override: super (full) or minimal (no voice/voice-engine)")
@@ -50,11 +51,16 @@ func main() {
 				explicitConfig = *configPath
 			}
 		})
+		mcpCfgDir := filepath.Dir(*configPath)
+		if strings.TrimSpace(*dataDir) != "" && explicitConfig == "" {
+			mcpCfgDir = strings.TrimSpace(*dataDir)
+		}
 		mcpSrv, err := mcp.New(mcp.Options{
 			RepoRoot:   *repoRoot,
 			DataDir:    *dataDir,
 			ConfigPath: explicitConfig,
 			DaemonURL:  *daemonURL,
+			PackLoader: packs.NewRuntimeLoader(*repoRoot, *packsDir, filepath.Join(mcpCfgDir, "packs")),
 		})
 		if err != nil {
 			log.Fatalf("init mcp server: %v", err)
@@ -103,7 +109,7 @@ func main() {
 
 	approvalMgr := approval.NewManager()
 	audioCache := audio.NewCache(64, *repoRoot)
-	packLoader := packs.NewLoader(*repoRoot)
+	packLoader := packs.NewRuntimeLoader(*repoRoot, *packsDir, filepath.Join(cfgDir, "packs"))
 	if curPack := cfgStore.Get().PackID; curPack != "" {
 		if validPack := packLoader.ResolveValidPackID(curPack); validPack != curPack {
 			log.Printf("persisted packId %q not found on disk; falling back to %q", curPack, validPack)
@@ -178,6 +184,8 @@ func main() {
 }
 
 func detectRepoRoot() string {
+	// Prefer bundled ../Resources when running standalone inside AgyPet.app/Contents/Helpers/agy-petd
+	// if no git repo is found along the working directory or executable hierarchy.
 	candidates := []string{}
 	if cwd, err := os.Getwd(); err == nil {
 		candidates = append(candidates, cwd)
@@ -200,6 +208,9 @@ func detectRepoRoot() string {
 			}
 			dir = parent
 		}
+	}
+	if bundledPacks := packs.DiscoverBundledPacksDir(""); bundledPacks != "" {
+		return filepath.Dir(bundledPacks)
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		return cwd

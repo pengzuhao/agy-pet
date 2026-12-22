@@ -1,0 +1,448 @@
+package server
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"log"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
+	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
+	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
+)
+
+func (s *Server) enqueueSentence(ctx context.Context, gen uint64, ch chan<- string, sentence string, emotion model.Emotion) {
+	if ctx.Err() != nil || s.voiceGen.Load() != gen || strings.TrimSpace(sentence) == "" {
+		return
+	}
+	snap := s.deps.Machine.Snapshot()
+	if snap.State != model.StateSpeaking {
+		s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
+	}
+	select {
+	case ch <- sentence:
+	case <-ctx.Done():
+	}
+}
+
+func (s *Server) consumeSpeechQueue(ctx context.Context, gen uint64, sentences <-chan string, voiceID string, emotion model.Emotion, showcaseFlag *atomic.Bool) {
+	s.consumeSpeechQueueWithFinalState(ctx, gen, sentences, voiceID, emotion, showcaseFlag, "", 0)
+}
+
+func (s *Server) consumeSpeechQueueWithFinalState(
+	ctx context.Context,
+	gen uint64,
+	sentences <-chan string,
+	voiceID string,
+	emotion model.Emotion,
+	showcaseFlag *atomic.Bool,
+	finalState model.PetState,
+	finalFallback time.Duration,
+) {
+	first := true
+	emittedAudio := false
+	voiceID = voices.ResolveVoiceID(voiceID)
+	speed := voiceSpeed(voiceID)
+	var audioDoneAt time.Time
+	recordHold := func(d time.Duration) {
+		if d <= 0 {
+			return
+		}
+		now := time.Now()
+		if audioDoneAt.Before(now) {
+			audioDoneAt = now
+		}
+		audioDoneAt = audioDoneAt.Add(d)
+	}
+
+	type synthResult struct {
+		sentence string
+		id       string
+		wavDur   time.Duration
+		ok       bool
+	}
+	// Parallel TTS prefetch pipeline: synthesizes sentence N+1 in MLX while sentence N is already playing!
+	prefetchCh := make(chan chan synthResult, 4)
+	go func() {
+		defer close(prefetchCh)
+		for sentence := range sentences {
+			if ctx.Err() != nil || s.voiceGen.Load() != gen {
+				return
+			}
+			resCh := make(chan synthResult, 1)
+			select {
+			case prefetchCh <- resCh:
+			case <-ctx.Done():
+				return
+			}
+			sentCopy := sentence
+			cfgSnap := s.deps.ConfigStore.Get()
+			if !cfgSnap.TTSEnabled {
+				resCh <- synthResult{sentence: sentCopy, ok: false}
+				continue
+			}
+			id, wavDur, ok := s.synthesizeCached(ctx, sentCopy, voiceID, emotion, speed)
+			resCh <- synthResult{sentence: sentCopy, id: id, wavDur: wavDur, ok: ok}
+		}
+	}()
+
+	for resCh := range prefetchCh {
+		var sr synthResult
+		select {
+		case sr = <-resCh:
+		case <-ctx.Done():
+			return
+		}
+		if ctx.Err() != nil || s.voiceGen.Load() != gen {
+			return
+		}
+		sentence := sr.sentence
+		cfg := s.deps.ConfigStore.Get()
+		if cfg.TTSEnabled && sr.ok {
+			if sr.wavDur > 0 {
+				recordHold(sr.wavDur + 200*time.Millisecond)
+			}
+			// Tag bubble as speech_sync so audio-capable clients synchronize text display with actual audio playback.
+			s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+			s.broadcastAudioPlay(model.AudioPlayEvent{
+				ID:        sr.id,
+				URL:       "/audio/" + sr.id + ".wav",
+				Cue:       "",
+				Text:      sentence,
+				Emotion:   emotion,
+				Interrupt: first,
+			})
+			emittedAudio = true
+			first = false
+			continue
+		}
+		// Silent mode (TTS disabled) or TTS unavailable fallback: show normal text bubble directly.
+		s.deps.Machine.ShowBubble(sentence, emotion, 7500, "chat")
+		if cfg.TTSEnabled && first {
+			if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
+				recordHold(cueDur + 150*time.Millisecond)
+			}
+			s.emitCueForVoice(model.CuePet, voiceID, "", emotion, true)
+			emittedAudio = true
+			first = false
+		}
+	}
+
+	if showcaseFlag != nil && showcaseFlag.Load() {
+		if wait := time.Until(audioDoneAt); wait > 0 {
+			if wait > 5*time.Second {
+				wait = 5 * time.Second
+			}
+			select {
+			case <-time.After(wait):
+			case <-ctx.Done():
+				return
+			}
+		}
+		if ctx.Err() == nil && s.voiceGen.Load() == gen {
+			s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
+			s.emitVoiceTurnDone(gen, emittedAudio, "showcase")
+		}
+		return
+	}
+
+	// Return cleanly from speaking to finalState (if set) or idle/working after playback finishes.
+	if ctx.Err() == nil && s.voiceGen.Load() == gen {
+		snap := s.deps.Machine.Snapshot()
+		if snap.State == model.StateSpeaking {
+			if finalState != "" {
+				s.deps.Machine.SetState(finalState, "", emotion, 0, "", finalFallback)
+			} else if len(snap.ActiveSessions) > 0 {
+				s.deps.Machine.SetState(model.StateWorking, "", model.EmotionNeutral, 0, "", 0)
+			} else {
+				s.deps.Machine.SetState(model.StateIdle, "", model.EmotionNeutral, 0, "", 0)
+			}
+		}
+		s.emitVoiceTurnDone(gen, emittedAudio, "chat")
+	}
+}
+
+func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID string, emotion model.Emotion, fallbackCue model.Cue, interrupt bool) bool {
+	if ctx.Err() != nil || s.voiceGen.Load() != gen {
+		return false
+	}
+	cfg := s.deps.ConfigStore.Get()
+	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
+		return false
+	}
+	voiceID = voices.ResolveVoiceID(voiceID)
+	speed := voiceSpeed(voiceID)
+	if id, _, ok := s.synthesizeCached(ctx, text, voiceID, emotion, speed); ok {
+		if ctx.Err() != nil || s.voiceGen.Load() != gen {
+			return false
+		}
+		s.broadcastAudioPlay(model.AudioPlayEvent{
+			ID:        id,
+			URL:       "/audio/" + id + ".wav",
+			Cue:       "",
+			Text:      text,
+			Emotion:   emotion,
+			Interrupt: interrupt,
+		})
+		return true
+	}
+	if ctx.Err() != nil || s.voiceGen.Load() != gen {
+		return false
+	}
+	if fallbackCue != "" {
+		s.emitCueForVoice(fallbackCue, voiceID, "", emotion, interrupt)
+		return true
+	}
+	return false
+}
+
+func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {
+	voiceID = voices.ResolveVoiceID(voiceID)
+	cacheVer := "v2"
+	if voiceID == "hanpi_doubao" {
+		cacheVer = "v6-shinchan-locked"
+	}
+	cacheKey := fmt.Sprintf("%s|%s|%s|%s", voiceID, emotion, text, cacheVer)
+	if id, ok := s.deps.AudioCache.GetTTS(cacheKey); ok {
+		var dur time.Duration
+		if wav, exists := s.deps.AudioCache.Get(id); exists {
+			dur = wavPlaybackDuration(wav)
+		}
+		return id, dur, true
+	}
+	wav, err := s.deps.TTS.Synthesize(ctx, tts.SynthesizeRequest{
+		Text:    text,
+		VoiceID: voiceID,
+		Emotion: string(emotion),
+		Speed:   speed,
+	})
+	if err != nil || len(wav) == 0 {
+		return "", 0, false
+	}
+	id := s.deps.AudioCache.PutTTS(cacheKey, wav)
+	return id, wavPlaybackDuration(wav), true
+}
+
+func (s *Server) runVoiceShowcase(ctx context.Context, gen uint64, cfg model.Config, p personas.Persona) {
+	if ctx.Err() != nil || s.voiceGen.Load() != gen {
+		return
+	}
+	intro := p.PickLineForUser("showcase_start", cfg.UserNickname)
+	emotion := p.EmotionForState(model.StateHappy)
+	s.deps.Machine.SetState(model.StateSpeaking, intro, emotion, 5000, "chat", 0)
+
+	var audioHold time.Duration
+	if cfg.TTSEnabled && s.deps.TTS.Status() == tts.StatusReady {
+		ttsCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		id, wavDur, ok := s.synthesizeCached(ttsCtx, intro, cfg.VoiceID, emotion, voiceSpeed(cfg.VoiceID))
+		cancel()
+		if ok && ctx.Err() == nil && s.voiceGen.Load() == gen {
+			s.broadcastAudioPlay(model.AudioPlayEvent{
+				ID:        id,
+				URL:       "/audio/" + id + ".wav",
+				Cue:       "",
+				Text:      intro,
+				Emotion:   emotion,
+				Interrupt: true,
+			})
+			if wavDur > 0 {
+				audioHold = wavDur + 250*time.Millisecond
+			}
+		}
+	}
+
+	if cfg.TTSEnabled && audioHold == 0 && ctx.Err() == nil && s.voiceGen.Load() == gen {
+		if cueDur := s.cuePlaybackDuration(model.CueHappy, cfg.VoiceID); cueDur > 0 {
+			audioHold = cueDur + 150*time.Millisecond
+		}
+		s.emitCueForVoice(model.CueHappy, cfg.VoiceID, "", emotion, true)
+	}
+
+	if audioHold > 0 {
+		if audioHold > 4500*time.Millisecond {
+			audioHold = 4500 * time.Millisecond
+		}
+		select {
+		case <-time.After(audioHold):
+		case <-ctx.Done():
+			return
+		}
+	}
+
+	if ctx.Err() != nil || s.voiceGen.Load() != gen {
+		return
+	}
+	s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
+	s.emitVoiceTurnDone(gen, audioHold > 0, "showcase")
+}
+
+func (s *Server) cuePlaybackDuration(cue model.Cue, voiceID string) time.Duration {
+	audioURL := s.deps.AudioCache.CueURLForVoice(string(cue), voiceID)
+	if audioURL == "" {
+		return 0
+	}
+	id := strings.TrimPrefix(audioURL, "/audio/")
+	wav, ok := s.deps.AudioCache.Get(id)
+	if !ok {
+		return 0
+	}
+	return wavPlaybackDuration(wav)
+}
+
+func wavPlaybackDuration(wav []byte) time.Duration {
+	if len(wav) < 44 || string(wav[0:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
+		return 0
+	}
+	var byteRate uint32
+	var dataSize uint32
+	pos := 12
+	for pos+8 <= len(wav) {
+		chunkID := string(wav[pos : pos+4])
+		chunkSize := binary.LittleEndian.Uint32(wav[pos+4 : pos+8])
+		dataStart := pos + 8
+		if chunkID == "fmt " && chunkSize >= 16 && dataStart+12 <= len(wav) {
+			byteRate = binary.LittleEndian.Uint32(wav[dataStart+8 : dataStart+12])
+		} else if chunkID == "data" {
+			dataSize = chunkSize
+		}
+		step := int(chunkSize)
+		if step%2 == 1 {
+			step++
+		}
+		pos = dataStart + step
+	}
+	if byteRate == 0 || dataSize == 0 {
+		return 0
+	}
+	dur := time.Duration(float64(dataSize) / float64(byteRate) * float64(time.Second))
+	if dur > 6*time.Second {
+		return 6 * time.Second
+	}
+	return dur
+}
+
+func voiceSpeed(voiceID string) float64 {
+	if preset, ok := voices.Get(voiceID); ok && preset.Speed > 0 {
+		return preset.Speed
+	}
+	return 1.0
+}
+
+func (s *Server) beginVoiceTurn() (context.Context, uint64) {
+	s.voiceMu.Lock()
+	hadActive := s.voiceCancel != nil
+	if s.voiceCancel != nil {
+		s.voiceCancel()
+	}
+	gen := s.voiceGen.Add(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.voiceCancel = cancel
+	s.voiceMu.Unlock()
+
+	if hadActive && s.deps.TTS != nil {
+		cancelCtx, c := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		s.deps.TTS.Cancel(cancelCtx)
+		c()
+	}
+	return ctx, gen
+}
+
+func (s *Server) cancelVoiceTurn() {
+	s.voiceMu.Lock()
+	hadActive := s.voiceCancel != nil
+	if s.voiceCancel != nil {
+		s.voiceCancel()
+		s.voiceCancel = nil
+	}
+	s.voiceGen.Add(1)
+	s.voiceMu.Unlock()
+
+	if hadActive && s.deps.TTS != nil {
+		cancelCtx, c := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		s.deps.TTS.Cancel(cancelCtx)
+		c()
+	}
+}
+
+func (s *Server) isReportSpeaking() bool {
+	rg := s.reportGen.Load()
+	return rg != 0 && s.voiceGen.Load() == rg
+}
+
+func (s *Server) speakTaskReport(
+	agentName string,
+	isErr, wasDispatched bool,
+	rawForSummary, taskPrompt, fallbackReportText string,
+	emotion model.Emotion,
+	finalState model.PetState,
+	finalFallback time.Duration,
+) {
+	// Active voice reporting: preempt any stale speech turn so reports never pile up or block,
+	// protect against casual click barge-in while summarizing & speaking, and transition to
+	// StateSpeaking right before TTS playback for accurate lipsync animation.
+	turnCtx, turnGen := s.beginVoiceTurn()
+	s.reportGen.Store(turnGen)
+	defer func() {
+		s.reportGen.CompareAndSwap(turnGen, 0)
+	}()
+
+	cfg := s.deps.ConfigStore.Get()
+	p := personas.MustGet(cfg.PersonaID)
+	reportText := fallbackReportText
+
+	if s.deps.Companion != nil && strings.TrimSpace(rawForSummary) != "" {
+		packSelfName := ""
+		if s.deps.PackLoader != nil {
+			if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok {
+				packSelfName = pk.SelfName
+			}
+		}
+		sumCtx, sumCancel := context.WithTimeout(turnCtx, 15*time.Second)
+		summarized, err := s.deps.Companion.SummarizeTaskReport(sumCtx, agy.TaskReportSummaryRequest{
+			PackSelfName:  packSelfName,
+			PersonaName:   p.Name,
+			PersonaTraits: p.CoreTraits,
+			UserNickname:  cfg.UserNickname,
+			AgentName:     agentName,
+			UserPrompt:    taskPrompt,
+			RawOutput:     rawForSummary,
+			IsError:       isErr,
+			WasDispatched: wasDispatched,
+		})
+		sumCancel()
+		if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
+			return
+		}
+		if err == nil && strings.TrimSpace(summarized) != "" {
+			reportText = summarized
+		} else if err != nil {
+			log.Printf("task report summarization failed (falling back): %v", err)
+		}
+	}
+
+	if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
+		return
+	}
+
+	ttsCtx, cancel := context.WithTimeout(turnCtx, 45*time.Second)
+	defer cancel()
+
+	s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
+
+	clauses := agy.SplitSpeechClauses(reportText, 40)
+	if len(clauses) == 0 {
+		clauses = []string{reportText}
+	}
+	sentCh := make(chan string, len(clauses))
+	for _, c := range clauses {
+		sentCh <- c
+	}
+	close(sentCh)
+
+	s.consumeSpeechQueueWithFinalState(ttsCtx, turnGen, sentCh, cfg.VoiceID, emotion, nil, finalState, finalFallback)
+}
