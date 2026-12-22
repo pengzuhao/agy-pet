@@ -198,14 +198,61 @@ final class DaemonClient: @unchecked Sendable {
         req.timeoutInterval = 2.0
         _ = try? await session.data(for: req)
 
-        // Wait up to 2.5s for the previous daemon to release port 17388.
-        for _ in 0..<15 {
-            try? await Task.sleep(nanoseconds: 160_000_000)
+        // Wait up to 1.8s for graceful shutdown to release port 17388.
+        for _ in 0..<12 {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if await checkHealth() == nil {
+                terminateManagedProcessIfNeeded()
+                return
+            }
+        }
+
+        // Fallback for legacy/hung agy-petd lacking POST /api/shutdown:
+        // safely terminate ONLY a verified `agy-petd` listening on our port.
+        terminateStaleAgyPetdOnPort()
+        for _ in 0..<10 {
+            try? await Task.sleep(nanoseconds: 150_000_000)
             if await checkHealth() == nil {
                 break
             }
         }
         terminateManagedProcessIfNeeded()
+    }
+
+    private func terminateStaleAgyPetdOnPort() {
+        let port = baseURL.port ?? 17388
+        let lsof = Process()
+        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        lsof.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
+        let pipe = Pipe()
+        lsof.standardOutput = pipe
+        lsof.standardError = FileHandle.nullDevice
+        guard (try? lsof.run()) != nil else { return }
+        lsof.waitUntilExit()
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        let pids = out.split(whereSeparator: \.isNewline).compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+        for pid in pids where pid > 1 {
+            // Verify command name is literally agy-petd before signaling.
+            let ps = Process()
+            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+            ps.arguments = ["-p", "\(pid)", "-o", "comm="]
+            let psPipe = Pipe()
+            ps.standardOutput = psPipe
+            ps.standardError = FileHandle.nullDevice
+            guard (try? ps.run()) != nil else { continue }
+            ps.waitUntilExit()
+            let comm = (String(data: psPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard comm.hasSuffix("agy-petd") else { continue }
+            _ = kill(pid, SIGTERM)
+            let deadline = Date().addingTimeInterval(1.0)
+            while kill(pid, 0) == 0 && Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.08)
+            }
+            if kill(pid, 0) == 0 {
+                _ = kill(pid, SIGKILL)
+            }
+        }
     }
 
     private func sendShutdownRequestSync(timeoutSec: TimeInterval) {

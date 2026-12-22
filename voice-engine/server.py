@@ -2070,6 +2070,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_STT_IDLE_UNLOAD_SEC,
         help="Unload STT model after N seconds of inactivity (default: 60)",
     )
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=0,
+        help="Optional parent agy-petd PID; auto-exits immediately if parent dies",
+    )
     return parser.parse_args(argv)
 
 
@@ -2102,6 +2108,37 @@ def main(argv: list[str] | None = None) -> int:
     )
     server = uvicorn.Server(config)
     server_holder["server"] = server
+
+    # Parent-PID watchdog: even if agy-petd is hard-killed (SIGKILL), voice-engine exits within 1s
+    # so Python/Metal GPU never remains as an orphan process.
+    parent_pid = int(getattr(args, "parent_pid", 0) or 0)
+    if parent_pid > 1:
+        def _watch_parent() -> None:
+            while not server.should_exit:
+                time.sleep(1.0)
+                parent_dead = False
+                if os.name != "nt":
+                    if os.getppid() == 1:
+                        parent_dead = True
+                    else:
+                        try:
+                            os.kill(parent_pid, 0)
+                        except ProcessLookupError:
+                            parent_dead = True
+                        except PermissionError:
+                            pass
+                else:
+                    try:
+                        os.kill(parent_pid, 0)
+                    except OSError:
+                        parent_dead = True
+                if parent_dead:
+                    logger.info("Parent agy-petd (pid=%d) exited; terminating voice-engine cleanly.", parent_pid)
+                    server.should_exit = True
+                    time.sleep(2.0)
+                    os._exit(0)
+
+        threading.Thread(target=_watch_parent, name="parent-pid-watchdog", daemon=True).start()
 
     metal_active_mb, metal_peak_mb, metal_cache_mb = _get_metal_memory_mb(
         mlx_active=(engine.active_backend is not None and engine.active_backend.name == "mlx")
