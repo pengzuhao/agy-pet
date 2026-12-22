@@ -790,3 +790,138 @@ func (s *Server) handleVoiceSpeak(w http.ResponseWriter, r *http.Request) {
 		"degraded": true,
 	})
 }
+
+type voiceSetupRequest struct {
+	DownloadModels *bool  `json:"downloadModels,omitempty"`
+	Mirror         string `json:"mirror,omitempty"`
+	AutoStart      *bool  `json:"autoStart,omitempty"`
+	Force          bool   `json:"force,omitempty"`
+}
+
+type voiceUninstallRequest struct {
+	RemoveModels bool `json:"removeModels,omitempty"`
+}
+
+func (s *Server) handleVoiceRuntime(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VoiceRuntime == nil {
+		writeError(w, http.StatusServiceUnavailable, "voice runtime manager unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.deps.VoiceRuntime.Status())
+}
+
+func (s *Server) handleVoiceSetup(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VoiceRuntime == nil {
+		writeError(w, http.StatusServiceUnavailable, "voice runtime manager unavailable")
+		return
+	}
+	var req voiceSetupRequest
+	if r.Body != nil {
+		if err := decodeJSON(r.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+	}
+	downloadModels := true
+	if req.DownloadModels != nil {
+		downloadModels = *req.DownloadModels
+	}
+	autoStart := true
+	if req.AutoStart != nil {
+		autoStart = *req.AutoStart
+	}
+	mirror := strings.TrimSpace(req.Mirror)
+	if mirror == "" {
+		mirror = "auto"
+	}
+
+	opts := tts.SetupOptions{
+		DownloadModels: downloadModels,
+		Mirror:         mirror,
+		Force:          req.Force,
+	}
+	status, doneCh, err := s.deps.VoiceRuntime.StartSetup(s.closeCtx, opts, func(st tts.VoiceRuntimeStatus) {
+		s.broadcastEvent("voice_setup_progress", st)
+	})
+	if err != nil {
+		if errors.Is(err, tts.ErrSetupInProgress) {
+			writeJSON(w, http.StatusAccepted, status)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	s.broadcastEvent("voice_setup_progress", status)
+
+	go func() {
+		setupErr := <-doneCh
+		if setupErr != nil || !autoStart || s.closeCtx.Err() != nil {
+			return
+		}
+		if s.deps.ConfigStore != nil {
+			cur := s.deps.ConfigStore.Get()
+			if cur.RuntimeMode != model.RuntimeModeSuper {
+				superMode := model.RuntimeModeSuper
+				if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{RuntimeMode: &superMode}); uErr == nil && s.deps.Machine != nil {
+					s.deps.Machine.BroadcastConfig(updated)
+				}
+			}
+		}
+		if s.deps.TTS != nil {
+			ttsEnabled := true
+			if s.deps.ConfigStore != nil {
+				ttsEnabled = s.deps.ConfigStore.Get().TTSEnabled
+			}
+			if ttsEnabled {
+				wCtx, cancel := context.WithTimeout(s.closeCtx, 35*time.Second)
+				defer cancel()
+				_ = s.deps.TTS.Warmup(wCtx)
+			}
+		}
+	}()
+
+	writeJSON(w, http.StatusAccepted, status)
+}
+
+func (s *Server) handleVoiceUninstall(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VoiceRuntime == nil {
+		writeError(w, http.StatusServiceUnavailable, "voice runtime manager unavailable")
+		return
+	}
+	var req voiceUninstallRequest
+	if r.Body != nil {
+		if err := decodeJSON(r.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+	}
+
+	s.cancelVoiceTurn()
+	s.broadcastAudioStop("voice_uninstall")
+	if s.deps.TTS != nil {
+		s.deps.TTS.Shutdown(r.Context())
+	}
+
+	if err := s.deps.VoiceRuntime.Uninstall(r.Context(), tts.UninstallOptions{
+		RemoveModels: req.RemoveModels,
+	}); err != nil {
+		if errors.Is(err, tts.ErrSetupInProgress) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if s.deps.ConfigStore != nil {
+		minimalMode := model.RuntimeModeMinimal
+		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{RuntimeMode: &minimalMode}); uErr == nil && s.deps.Machine != nil {
+			s.deps.Machine.BroadcastConfig(updated)
+		}
+	}
+
+	status := s.deps.VoiceRuntime.Status()
+	s.broadcastEvent("voice_setup_progress", status)
+	writeJSON(w, http.StatusOK, status)
+}

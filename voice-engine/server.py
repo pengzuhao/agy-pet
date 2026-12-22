@@ -67,7 +67,31 @@ DEFAULT_TTS_IDLE_UNLOAD_SEC = 180
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_VOICES_FILE = BASE_DIR / "voices.json"
-DEFAULT_MODELS_DIR = BASE_DIR / "models"
+
+
+def _resolve_models_dir() -> Path:
+    env_dir = os.environ.get("AGY_PET_MODELS_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return BASE_DIR / "models"
+
+
+def _resolve_voice_data_dir() -> Path | None:
+    env_dir = os.environ.get("AGY_PET_VOICE_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return None
+
+
+def _resolve_cues_dir() -> Path:
+    data_dir = _resolve_voice_data_dir()
+    if data_dir is not None and (data_dir / "cues").is_dir():
+        return data_dir / "cues"
+    return BASE_DIR / "cues"
+
+
+DEFAULT_MODELS_DIR = _resolve_models_dir()
+DEFAULT_CUES_DIR = _resolve_cues_dir()
 OUTPUT_SAMPLE_RATE = 24000
 
 # Process-wide lock serializing MLX Metal GPU execution across TTS and STT
@@ -823,8 +847,11 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         return has_cfg and has_weights
 
     def _has_voice_refs(self) -> bool:
-        refs_dir = BASE_DIR / "refs"
-        return refs_dir.is_dir() and any(refs_dir.glob("*.wav"))
+        candidates = [BASE_DIR / "refs"]
+        data_dir = _resolve_voice_data_dir()
+        if data_dir is not None:
+            candidates.insert(0, data_dir / "refs")
+        return any(d.is_dir() and any(d.glob("*.wav")) for d in candidates)
 
     def _resolve_model_path(self) -> str | None:
         env_model = os.environ.get("AGY_PET_MLX_MODEL", "").strip()
@@ -934,13 +961,21 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         ref_text = str(voice_cfg.get("refText") or mlx_cfg.get("refText") or "").strip()
         ref_path: Path | None = None
         if ref_rel:
-            candidate = Path(ref_rel) if os.path.isabs(ref_rel) else (BASE_DIR / ref_rel)
+            data_dir = _resolve_voice_data_dir()
+            if os.path.isabs(ref_rel):
+                candidate = Path(ref_rel)
+            elif data_dir is not None and (data_dir / ref_rel).is_file():
+                candidate = data_dir / ref_rel
+            else:
+                candidate = BASE_DIR / ref_rel
             try:
                 resolved = candidate.resolve()
                 allowed_roots = [
                     (BASE_DIR / "refs").resolve(),
                     _custom_voices_dir(),
                 ]
+                if data_dir is not None:
+                    allowed_roots.append((data_dir / "refs").resolve())
                 if any(
                     resolved == root or root in resolved.parents
                     for root in allowed_roots
@@ -1267,6 +1302,8 @@ class VoiceEngine:
     ) -> None:
         self.voices_file = voices_file
         self.models_dir = models_dir
+        self.voice_data_dir = _resolve_voice_data_dir()
+        self.cues_dir = _resolve_cues_dir()
         self.requested_backend = requested_backend
         self.num_threads = num_threads
         self.lazy = bool(lazy)
@@ -2001,8 +2038,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--model-dir",
         type=Path,
-        default=DEFAULT_MODELS_DIR,
-        help="Directory containing local neural TTS models",
+        default=_resolve_models_dir(),
+        help="Directory containing local neural TTS models (defaults to AGY_PET_MODELS_DIR or ./models)",
     )
     parser.add_argument(
         "--voices-file",

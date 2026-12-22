@@ -90,6 +90,7 @@ func TestSynthesizeAndIdleShutdown(t *testing.T) {
 }
 
 func TestDegradesGracefullyWhenUnavailable(t *testing.T) {
+	t.Setenv("AGY_PET_DATA_DIR", t.TempDir())
 	mgr := NewManager(Options{
 		BaseURL:      "http://127.0.0.1:1",
 		RepoRoot:     t.TempDir(),
@@ -107,6 +108,7 @@ func TestDegradesGracefullyWhenUnavailable(t *testing.T) {
 }
 
 func TestShutdownConcurrentWithReaperNoRace(t *testing.T) {
+	t.Setenv("AGY_PET_DATA_DIR", t.TempDir())
 	repoRoot := t.TempDir()
 	venvBin := filepath.Join(repoRoot, "voice-engine", ".venv", "bin")
 	if err := os.MkdirAll(venvBin, 0o755); err != nil {
