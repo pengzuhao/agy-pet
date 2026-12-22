@@ -1,10 +1,21 @@
 (function() {
   const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPet;
+  const isWindowsPlatform = window.__AGY_PET_PLATFORM__ === 'windows';
+  const initialDaemonUrl = (typeof window.__AGY_PET_DAEMON_URL__ === 'string' && window.__AGY_PET_DAEMON_URL__.trim())
+    ? window.__AGY_PET_DAEMON_URL__.trim().replace(/\/+$/, '')
+    : 'http://127.0.0.1:17388';
 
   function postNative(payload) {
     if (bridge) {
       try { bridge.postMessage(payload); } catch (e) {}
     }
+  }
+
+  function getDaemonBaseUrl() {
+    const injected = (typeof window.__AGY_PET_DAEMON_URL__ === 'string' && window.__AGY_PET_DAEMON_URL__.trim())
+      ? window.__AGY_PET_DAEMON_URL__.trim()
+      : '';
+    return (injected || state.baseUrl || initialDaemonUrl || 'http://127.0.0.1:17388').replace(/\/+$/, '');
   }
 
   const state = {
@@ -48,7 +59,8 @@
     showcaseActive: false,
     health: null,
     metrics: null,
-    baseUrl: 'http://127.0.0.1:17388'
+    voiceRuntime: null,
+    baseUrl: initialDaemonUrl
   };
 
   const emotionSamples = {
@@ -98,6 +110,8 @@
     if (!clean) return;
     if (bridge) {
       postNative({ type: 'openExternalURL', url: clean });
+    } else if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+      try { window.chrome.webview.postMessage({ type: 'openExternal', url: clean }); } catch (e) {}
     } else {
       try { window.open(clean, '_blank', 'noopener,noreferrer'); } catch (e) {}
     }
@@ -135,6 +149,9 @@
     if (mainScroller) mainScroller.scrollTop = 0;
     if (tab !== 'packs' && modules.packs && modules.packs.stopInlineVideoPreview) {
       modules.packs.stopInlineVideoPreview();
+    }
+    if (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error')) {
+      fetchVoiceRuntime();
     }
     if (tab === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
       modules.packs.fetchPackCatalog();
@@ -175,8 +192,175 @@
     if (modules.system && modules.system.syncSwitches) modules.system.syncSwitches();
   }
 
+  // Cross-Platform Managed Voice Runtime API (macOS WKWebView bridge + Windows WebView2 HTTP/SSE)
+  let voiceEventSource = null;
+  let voicePollTimer = null;
+
+  function stopVoicePollFallback() {
+    if (voicePollTimer) {
+      clearInterval(voicePollTimer);
+      voicePollTimer = null;
+    }
+  }
+
+  function startVoicePollFallback() {
+    if (bridge || voicePollTimer) return;
+    voicePollTimer = setInterval(() => {
+      if (!state.voiceRuntime || state.voiceRuntime.state !== 'installing') {
+        stopVoicePollFallback();
+        return;
+      }
+      fetchVoiceRuntime();
+    }, 1800);
+  }
+
+  function ensureVoiceRuntimeSSE() {
+    if (bridge || voiceEventSource || typeof EventSource === 'undefined') return;
+    const url = `${getDaemonBaseUrl()}/api/events`;
+    try {
+      const es = new EventSource(url);
+      voiceEventSource = es;
+      es.addEventListener('voice_setup_progress', (ev) => {
+        if (!ev || !ev.data) return;
+        try {
+          const parsed = JSON.parse(ev.data);
+          applyVoiceRuntimeStatus(parsed);
+        } catch (e) {}
+      });
+      es.onerror = () => {
+        // Keep EventSource auto-reconnecting; if installing, fallback polling keeps progress moving.
+        if (state.voiceRuntime && state.voiceRuntime.state === 'installing') {
+          startVoicePollFallback();
+        }
+      };
+    } catch (e) {
+      voiceEventSource = null;
+    }
+  }
+
+  window.addEventListener('beforeunload', () => {
+    stopVoicePollFallback();
+    if (voiceEventSource) {
+      try { voiceEventSource.close(); } catch (e) {}
+      voiceEventSource = null;
+    }
+  });
+
+  function applyVoiceRuntimeStatus(status) {
+    if (!status || typeof status !== 'object') return;
+    state.voiceRuntime = Object.assign({
+      installed: false,
+      ready: false,
+      state: 'idle',
+      step: '',
+      progress: 0,
+      message: '',
+      error: '',
+      platformBackend: isWindowsPlatform ? 'onnx' : 'mlx',
+      dataDir: '',
+      venvPath: '',
+      modelsDir: '',
+      diskUsageMB: 0,
+      usingDevVenv: false
+    }, status);
+    if (state.voiceRuntime.state === 'installing') {
+      if (!bridge) ensureVoiceRuntimeSSE();
+    } else {
+      stopVoicePollFallback();
+    }
+    if (modules.general && modules.general.renderVoiceRuntimeStatus) {
+      modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
+    }
+  }
+
+  window.__applyVoiceRuntimeStatus = applyVoiceRuntimeStatus;
+
+  async function fetchVoiceRuntime() {
+    if (bridge) {
+      postNative({ type: 'fetchVoiceRuntime' });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/runtime`, { method: 'GET' });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      applyVoiceRuntimeStatus(data);
+    } catch (err) {
+      applyVoiceRuntimeStatus({
+        installed: false,
+        ready: false,
+        state: 'error',
+        progress: 0,
+        error: err && err.message ? err.message : '无法连接本地 agy-petd',
+        platformBackend: isWindowsPlatform ? 'onnx' : 'mlx'
+      });
+    }
+  }
+
+  async function startVoiceSetup(options) {
+    const opts = options || {};
+    const downloadModels = typeof opts.downloadModels === 'boolean' ? opts.downloadModels : true;
+    const mirror = (typeof opts.mirror === 'string' && opts.mirror.trim()) ? opts.mirror.trim() : 'auto';
+    if (bridge) {
+      postNative({ type: 'startVoiceSetup', downloadModels, mirror });
+      return;
+    }
+    ensureVoiceRuntimeSSE();
+    startVoicePollFallback();
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ downloadModels, mirror })
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok && (!data || !data.state)) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      if (data) applyVoiceRuntimeStatus(data);
+    } catch (err) {
+      stopVoicePollFallback();
+      applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
+        state: 'error',
+        error: err && err.message ? err.message : '启动语音运行时安装失败'
+      }));
+    }
+  }
+
+  async function uninstallVoiceRuntime(options) {
+    const opts = options || {};
+    const removeModels = typeof opts.removeModels === 'boolean' ? opts.removeModels : true;
+    if (bridge) {
+      postNative({ type: 'uninstallVoiceRuntime', removeModels });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/uninstall`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ removeModels })
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok && (!data || !data.state)) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      if (data) applyVoiceRuntimeStatus(data);
+    } catch (err) {
+      applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
+        state: 'error',
+        error: err && err.message ? err.message : '清理语音运行时失败'
+      }));
+    }
+  }
+
   function renderAll() {
     if (modules.general && modules.general.syncScaleUI) modules.general.syncScaleUI();
+    if (modules.general && modules.general.renderVoiceRuntimeStatus) modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
     if (modules.persona && modules.persona.renderPersonas) modules.persona.renderPersonas();
     if (modules.persona && modules.persona.renderVoices) modules.persona.renderVoices();
     if (modules.packs && modules.packs.renderPacks) modules.packs.renderPacks();
@@ -195,7 +379,13 @@
 
   window.__agySettings = {
     bridge,
+    isWindowsPlatform,
     postNative,
+    getDaemonBaseUrl,
+    fetchVoiceRuntime,
+    startVoiceSetup,
+    uninstallVoiceRuntime,
+    applyVoiceRuntimeStatus,
     state,
     emotionSamples,
     escapeHtml,
@@ -292,6 +482,9 @@
     },
     onPackInstallDone(payload) {
       if (modules.packs && modules.packs.onPackInstallDone) modules.packs.onPackInstallDone(payload);
+    },
+    applyVoiceRuntimeStatus(status) {
+      applyVoiceRuntimeStatus(status);
     }
   };
 
@@ -305,7 +498,13 @@
   }
 
   function sendReady() {
-    postNative({ type: 'ready' });
+    if (bridge) {
+      postNative({ type: 'ready' });
+      fetchVoiceRuntime();
+    } else {
+      ensureVoiceRuntimeSSE();
+      fetchVoiceRuntime();
+    }
   }
   if (document.readyState === 'complete') {
     sendReady();

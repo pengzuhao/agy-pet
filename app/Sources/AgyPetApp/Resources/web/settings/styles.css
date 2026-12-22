@@ -1653,3 +1653,243 @@
     color: var(--green);
     font-weight: 500;
   }
+
+  /* Managed Python Voice Runtime Card */
+  .voice-rt-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+  }
+
+  .voice-rt-badge.is-ready {
+    background: var(--success-soft);
+    color: var(--success);
+    border-color: transparent;
+  }
+
+  .voice-rt-badge.is-installing {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent-border);
+  }
+
+  .voice-rt-badge.is-error {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border-color: transparent;
+  }
+
+  .voice-rt-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .voice-rt-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .voice-rt-refresh-btn {
+    padding: 4px 10px;
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+
+  .voice-rt-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .voice-rt-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2.5px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+
+  .voice-rt-chip.is-accent {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+
+  .voice-rt-progress-wrap {
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--divider);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .voice-rt-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+
+  .voice-rt-step-label {
+    font-weight: 600;
+    color: var(--text-main);
+  }
+
+  .voice-rt-pct {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .voice-rt-progress-track {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-pill);
+    overflow: hidden;
+  }
+
+  .voice-rt-progress-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 0.24s ease;
+  }
+
+  .voice-rt-progress-msg {
+    font-size: 11px;
+    color: var(--text-muted);
+    line-height: 1.4;
+    word-break: break-word;
+  }
+
+  .voice-rt-error-box {
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 11.5px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  .voice-rt-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--divider);
+  }
+
+  .voice-rt-install-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .voice-rt-mirror-select {
+    min-width: 132px;
+    max-width: 168px;
+    font-size: 12px;
+    padding: 4.5px 8px;
+  }
+
+  .voice-rt-checkbox {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    margin-right: auto;
+  }
+
+  .voice-rt-checkbox input[type="checkbox"] {
+    accent-color: var(--accent);
+    margin: 0;
+  }
+
+  .voice-rt-installed-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .voice-rt-danger-btn {
+    color: var(--danger);
+    border-color: var(--border-strong);
+  }
+
+  .voice-rt-danger-btn:hover {
+    background: var(--danger-soft);
+    border-color: var(--danger);
+  }
+
+  .voice-rt-dev-note {
+    font-size: 11.5px;
+    color: var(--text-muted);
+  }
+
+  .voice-rt-confirm-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    background: var(--danger-soft);
+    border: 1px solid rgba(215, 0, 21, 0.22);
+  }
+
+  .voice-rt-confirm-text {
+    font-size: 11.5px;
+    color: var(--danger);
+    font-weight: 500;
+    flex: 1;
+    min-width: 200px;
+  }
+
+  .voice-rt-confirm-btns {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .voice-rt-confirm-danger-btn {
+    background: var(--danger);
+    color: #FFFFFF;
+  }
+
+  .voice-rt-confirm-danger-btn:hover {
+    opacity: 0.9;
+    background: var(--danger);
+  }

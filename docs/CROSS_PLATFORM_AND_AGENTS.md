@@ -1,6 +1,6 @@
 # AGY-Pet 跨平台（macOS & Windows）与多 AI Agent 统一接入指南
 
-AGY-Pet 现已全面升级为 **跨平台（macOS + Windows）** 与 **跨 AI Agent** 统一桌面伴侣框架：一套 Go 核心守护进程（`agy-petd`）同时服务 macOS 原生 Swift Metal 浮层与 Windows Electron GPU 浮层，并通过原生跨平台子命令 `agy-petd hook` + stdio MCP Server（`agy-petd --mcp`）+ HTTP Webhook，无缝兼容主流 AI 编程与办公 Agent。
+AGY-Pet 现已全面升级为 **跨平台（macOS + Windows）** 与 **跨 AI Agent** 统一桌面伴侣框架：一套 Go 核心守护进程（`agy-petd`）同时服务 **macOS 原生 Swift Metal 浮层** 与 **Windows C# .NET 8 WPF + WebView2 原生桌面壳（零 Node.js、零额外运行库）**，配合 **托管 Python (`uv`) 隔离语音运行时**，并通过原生跨平台子命令 `agy-petd hook` + stdio MCP Server（`agy-petd --mcp`）+ HTTP Webhook，无缝兼容主流 AI 编程与办公 Agent。
 
 ---
 
@@ -8,14 +8,34 @@ AGY-Pet 现已全面升级为 **跨平台（macOS + Windows）** 与 **跨 AI Ag
 
 | 能力维度 | macOS (`app/`) | Windows 10/11 (`windows-app/`) |
 |---|---|---|
-| **透明悬浮窗渲染** | 原生 Swift `AVPlayer` + Metal NV12 硬件管线（0 WebKit） | Electron 无边框透明置顶窗 + GPU WebGL2 Stacked-Alpha（`512×1024`） |
-| **防录屏隐身** | 原生 `NSWindow.sharingType = .none` | 原生 `BrowserWindow.setContentProtection(true)`（`WDA_EXCLUDEFROMCAPTURE`） |
-| **气泡与审批卡** | 纯原生 AppKit 磨砂玻璃浮层（极简文本 + `×`） | 无边框透明独立浮层（极简文本 + `×` / 审批放行 / 额度倒计时） |
-| **设置中心 UI** | 共用 `settings.html`（含素材/音色/性格导入 + AI Agent 接入页） | 共用同一份 `settings.html`（Electron IPC 桥接原生文件对话框，零重复维护） |
-| **本地离线语音 TTS** | MLX Qwen3-TTS + Kokoro（全量版） / 无语音进程（极简版） | Kokoro v1.1-zh（全量版） / 无语音进程（极简版） |
-| **后台守护进程** | Go 单文件 `daemon/bin/agy-petd`（`127.0.0.1:17388`） | Go 单文件 `daemon/bin/agy-petd.exe`（`x64` & `arm64`） |
-| **配置与资产路径** | `~/.config/agy-pet/` | `%APPDATA%\agy-pet\` |
-| **一键安装方式** | `curl -fsSL .../install.sh \| bash` | `irm .../install.ps1 \| iex` |
+| **桌面端架构** | 原生 Swift 6 + AppKit（`AgyPet.app`） | **C# .NET 8 WPF + WebView2 原生桌面壳（零 Node.js、零额外运行库）** |
+| **透明悬浮窗渲染** | 原生 Swift `AVPlayer` + Metal NV12 硬件管线（0 WebKit） | WPF 透明无边框置顶窗 + WebView2（`https://agypet.local/` 虚拟域名映射，24fps Stacked-Alpha） |
+| **防录屏隐身** | 原生 `NSWindow.sharingType = .none` | 原生 Win32 `WDA_EXCLUDEFROMCAPTURE` |
+| **气泡与审批卡** | 纯原生 AppKit 磨砂玻璃浮层（极简文本 + `×`） | **纯原生 WPF** 高 DPI 独立浮层（极简文本 + `×` / 审批放行 / 状态胶囊，零额外 WebView） |
+| **设置中心 UI** | 共用 `settings.html`（WKWebView 原生桥接） | 共用同一份 `settings.html`（WebView2 虚拟域名直连 `127.0.0.1:17388`，零 CORS、零重复维护） |
+| **托管语音运行时** | `uv` 隔离 Python 3.12 · 自动启用 **Apple MLX**（Apple Silicon）或 **ONNX**（Intel）；设置页一键安装/清理 | `uv` 隔离 Python 3.12 · 自动启用 **ONNX (`sherpa-onnx`)**；设置页一键安装/清理 |
+| **后台守护进程** | Go 单文件 `AgyPet.app/Contents/Helpers/agy-petd`（`127.0.0.1:17388`） | Go 单文件 `bin\agy-petd.exe`（`x64`） |
+| **配置与托管数据路径** | 配置：`~/.config/agy-pet/` · 托管语音：`~/Library/Application Support/AgyPet/` | 配置：`%APPDATA%\agy-pet\` · 托管语音：`%LOCALAPPDATA%\AgyPet\data\` |
+| **一键安装方式** | `.dmg` 拖入 `/Applications` 或 `curl -fsSL .../install.sh \| bash` | `AgyPet-*-win-x64.zip` 解压即用 或 `irm .../install.ps1 \| iex` |
+
+---
+
+## 1.5 托管 Python (`uv`) 隔离语音运行时（零系统污染）
+
+为了避免污染用户的系统 Python 或全局环境变量，AGY-Pet 将本地离线语音引擎升级为 **按需托管的隔离 Python 3.12 运行时**：
+
+- **完全隔离、不碰系统 Python**：`agy-petd` 自动在独立应用数据目录（macOS：`~/Library/Application Support/AgyPet/`；Windows：`%LOCALAPPDATA%\AgyPet\data\`）内维护 `runtime/uv`、`runtime/python`（Python 3.12）、`runtime/venv` 与 `models/`，全程不修改系统 Python 或全局 `PATH`。
+- **平台依赖自动分组**：
+  - **macOS Apple Silicon (`darwin/arm64`)**：自动附带 `--extra mlx`，启用 **Apple MLX** 加速（Qwen3-TTS / Qwen3-ASR + ONNX 兜底）。
+  - **Windows / Intel macOS**：自动仅安装跨平台 **ONNX (`sherpa-onnx`)** 依赖组，跳过 macOS 专属 MLX 包，杜绝跨平台装包报错。
+- **设置页一键安装与一键清理**：
+  - 打开 **设置中心 → 通用与外观 → 本地语音运行时（托管 Python 3.12 · 零系统污染）** 卡片。
+  - 支持选择 **自动 / 国内镜像 (`hf-mirror`)**，点击 **「一键安装本地语音」** 即可通过 SSE (`voice_setup_progress`) 实时查看每一步安装进度与磁盘占用。
+  - 不再需要本地语音时，点击 **「清理语音运行时与模型」**（行内二次确认）即可彻底删除托管 `runtime/` 与 `models/` 并自动切回极简模式（若检测到开发仓库 `voice-engine/.venv`，自动进入开发模式且不误删开发目录）。
+- **核心本地接口 (`127.0.0.1:17388`)**：
+  - `GET /api/voice/runtime`：查询安装状态、平台后端 (`mlx` / `onnx`)、进度、磁盘占用与目录路径。
+  - `POST /api/voice/setup`：触发后台安装（支持 `{"downloadModels":true,"mirror":"auto|china"}`），通过 SSE `voice_setup_progress` 实时推送进度。
+  - `POST /api/voice/uninstall`：停止语音进程并安全清理托管目录（`{"removeModels":true}`）。
 
 ---
 
@@ -115,22 +135,29 @@ Windows PowerShell 下只需将 `./daemon/bin/agy-petd` 替换为 `.\daemon\bin\
 
 ---
 
-## 4. Windows 10 / 11 安装与运行指南
+## 4. Windows 10 / 11 安装与运行指南（原生 C# .NET 8 WPF）
 
-### 一键安装（PowerShell）
+Windows 桌面端采用 **C# .NET 8 WPF + WebView2 原生桌面壳（零 Node.js、零额外运行库）**，通过自包含发布直接打包为独立目录 / `.zip` 发行包。
+
+### 方式一：下载预编译包或一键安装（推荐，免装 Node.js / Python / .NET）
+
+从 [GitHub Releases](https://github.com/pengzuhao/agy-pet/releases) 下载 `AgyPet-v0.2.0-win-x64.zip` 解压后运行 `AgyPet.exe`，或在 PowerShell 中一键安装到 `%LOCALAPPDATA%\AgyPet`：
 
 ```powershell
-# 默认全量安装（超级模式：含 voice-engine 及 Kokoro 本地语音模型）
+# 默认安装（优先下载预编译 C# WPF 发行包，自动创建快捷方式；免 Node.js、免手动装 Python）
 irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
 
-# 可选非聊天极简版（不下载 voice-engine、模型与声音素材，免装 uv/Python，默认以极简模式启动）
+# 极简模式启动（如需语音，后续随时在「设置中心 → 通用与外观」一键安装托管 Python 语音运行时）
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition lite
+
+# 从源码构建安装（需本机已安装 Go 1.24+ 与 .NET 8 SDK，无需 Node.js）
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -FromSource
 ```
 
 ### 日常启停与运行模式切换
 
 ```powershell
-# 启动（可加 -Mode super 或 -Mode minimal 覆盖运行模式）
+# 启动原生 AgyPet.exe 与 agy-petd.exe（可加 -Mode super 或 -Mode minimal 覆盖运行模式）
 .\scripts\start.ps1
 .\scripts\start.ps1 -Mode minimal
 
@@ -138,19 +165,18 @@ irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
 .\scripts\stop.ps1
 ```
 
-也可随时在桌宠右键 / 托盘菜单的 **「⚡ 运行模式」** 或设置中心顶部卡片一键切换 **🚀 超级模式** 与 **🪶 极简模式**（切换极简模式时会自动关闭 `voice-engine` 释放内存，同时保留全部动画、互动与多 Agent 联动）。
+也可随时在桌宠右键 / 系统托盘菜单的 **「⚡ 运行模式」** 或设置中心顶部卡片一键切换 **🚀 超级模式** 与 **🪶 极简模式**（切换极简模式时会自动关闭 `voice-engine` 释放内存，同时保留全部动画、互动与多 Agent 联动）；本地语音运行时也可在设置中心卡片中随时一键安装或彻底清理。
 
-### Windows 本地打包为安装器（`.exe` NSIS / 绿色便携版）
+### Windows 本地源码构建与打包（自包含 `.zip`）
+
+需要 Go 1.24+ 与 .NET 8 SDK（无需 Node.js）：
 
 ```powershell
-cd daemon
-go build -o bin\agy-petd.exe .\cmd\agy-petd
-cd ..\windows-app
-npm install
-npm run dist:win
+# 一键编译 agy-petd.exe + dotnet publish (win-x64 self-contained) + 打包独立发行包
+.\scripts\build-windows.ps1 -Version 0.2.0
 ```
 
-打包产物位于 `windows-app\dist\`。
+打包产物位于 `dist\AgyPet-win-x64\` 与 `dist\AgyPet-v0.2.0-win-x64.zip`（内置 `AgyPet.exe`、`bin\agy-petd.exe`、共享 Web 资源、内置 `dafeiyu` 角色包与轻量 `voice-engine` 源码）。
 
 ---
 

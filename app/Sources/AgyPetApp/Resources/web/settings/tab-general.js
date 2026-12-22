@@ -186,6 +186,198 @@
   const btnTestShowcase = document.getElementById('btn-test-showcase');
   const btnPacksShowcase = document.getElementById('packs-showcase-btn');
 
+  // Managed Voice Runtime Card
+  const voiceRtBadge = document.getElementById('voice-rt-status-badge');
+  const voiceRtBackendChip = document.getElementById('voice-rt-backend-chip');
+  const voiceRtDiskChip = document.getElementById('voice-rt-disk-chip');
+  const voiceRtDevChip = document.getElementById('voice-rt-dev-chip');
+  const voiceRtProgressWrap = document.getElementById('voice-rt-progress-wrap');
+  const voiceRtStepLabel = document.getElementById('voice-rt-step-label');
+  const voiceRtPct = document.getElementById('voice-rt-pct');
+  const voiceRtProgressFill = document.getElementById('voice-rt-progress-fill');
+  const voiceRtProgressMsg = document.getElementById('voice-rt-progress-msg');
+  const voiceRtErrorBox = document.getElementById('voice-rt-error-box');
+  const voiceRtInstallControls = document.getElementById('voice-rt-install-controls');
+  const voiceRtInstalledControls = document.getElementById('voice-rt-installed-controls');
+  const voiceRtDevNote = document.getElementById('voice-rt-dev-note');
+  const voiceRtConfirmBar = document.getElementById('voice-rt-confirm-bar');
+  const voiceRtMirrorSel = document.getElementById('voice-rt-mirror');
+  const voiceRtDownloadModelsChk = document.getElementById('voice-rt-download-models');
+  const btnVoiceRtInstall = document.getElementById('btn-voice-rt-install');
+  const btnVoiceRtUninstall = document.getElementById('btn-voice-rt-uninstall');
+  const btnVoiceRtConfirmUninstall = document.getElementById('btn-voice-rt-confirm-uninstall');
+  const btnVoiceRtCancelUninstall = document.getElementById('btn-voice-rt-cancel-uninstall');
+  const btnVoiceRtRefresh = document.getElementById('btn-voice-rt-refresh');
+
+  let voiceUninstallConfirmOpen = false;
+  let voiceUninstallBusy = false;
+
+  const VOICE_STEP_LABELS = {
+    uv: '安装独立 uv 工具',
+    python: '安装隔离 Python 3.12',
+    venv: '同步隔离虚拟环境与依赖',
+    models: '下载本地离线语音模型',
+    verify: '校验本地语音运行时'
+  };
+
+  function renderVoiceRuntimeStatus(rawStatus) {
+    if (!voiceRtBadge) return;
+    const status = rawStatus || state.voiceRuntime;
+    const defaultBackend = core.isWindowsPlatform ? 'onnx' : 'mlx';
+
+    if (!status) {
+      voiceRtBadge.textContent = '检测中…';
+      voiceRtBadge.className = 'voice-rt-badge is-idle';
+      if (voiceRtBackendChip) voiceRtBackendChip.textContent = `后端：${defaultBackend === 'mlx' ? 'Apple MLX' : 'ONNX'}`;
+      if (voiceRtDiskChip) voiceRtDiskChip.textContent = '占用：-- MB';
+      return;
+    }
+
+    const st = String(status.state || 'idle').toLowerCase();
+    const installed = !!status.installed;
+    const ready = !!status.ready;
+    const usingDevVenv = !!status.usingDevVenv;
+    const pct = Math.max(0, Math.min(100, Math.round(Number(status.progress) || 0)));
+    const backendKey = String(status.platformBackend || defaultBackend).toLowerCase();
+    const backendLabel = backendKey === 'mlx' ? 'Apple MLX' : 'ONNX';
+    const diskMB = Math.max(0, Math.round(Number(status.diskUsageMB) || 0));
+
+    if (st === 'installing') {
+      voiceUninstallConfirmOpen = false;
+      voiceUninstallBusy = false;
+      voiceRtBadge.textContent = `安装中 ${pct}%`;
+      voiceRtBadge.className = 'voice-rt-badge is-installing';
+    } else if (st === 'ready' || (installed && ready && st !== 'error')) {
+      voiceUninstallBusy = false;
+      voiceRtBadge.textContent = '已就绪';
+      voiceRtBadge.className = 'voice-rt-badge is-ready';
+    } else if (st === 'error') {
+      voiceUninstallBusy = false;
+      voiceRtBadge.textContent = '安装失败';
+      voiceRtBadge.className = 'voice-rt-badge is-error';
+    } else {
+      voiceUninstallConfirmOpen = false;
+      voiceUninstallBusy = false;
+      voiceRtBadge.textContent = '未安装';
+      voiceRtBadge.className = 'voice-rt-badge is-idle';
+    }
+
+    if (voiceRtBackendChip) {
+      voiceRtBackendChip.textContent = `后端：${backendLabel}`;
+    }
+    if (voiceRtDiskChip) {
+      voiceRtDiskChip.textContent = `占用：${diskMB} MB`;
+    }
+    if (voiceRtDevChip) {
+      voiceRtDevChip.style.display = usingDevVenv ? '' : 'none';
+    }
+
+    // Progress bar during installation
+    const showProgress = st === 'installing';
+    if (voiceRtProgressWrap) {
+      voiceRtProgressWrap.style.display = showProgress ? '' : 'none';
+    }
+    if (showProgress) {
+      const stepKey = String(status.step || '').toLowerCase();
+      const stepText = VOICE_STEP_LABELS[stepKey] || (status.step ? `步骤：${status.step}` : '正在配置本地语音运行时');
+      if (voiceRtStepLabel) voiceRtStepLabel.textContent = stepText;
+      if (voiceRtPct) voiceRtPct.textContent = `${pct}%`;
+      if (voiceRtProgressFill) voiceRtProgressFill.style.width = `${pct}%`;
+      if (voiceRtProgressMsg) voiceRtProgressMsg.textContent = status.message || '请稍候，安装过程仅写入应用数据目录…';
+    }
+
+    // Error detail box
+    const errText = (st === 'error' && status.error) ? String(status.error) : '';
+    if (voiceRtErrorBox) {
+      voiceRtErrorBox.style.display = errText ? '' : 'none';
+      voiceRtErrorBox.textContent = errText ? `⚠️ ${errText}` : '';
+    }
+
+    // Action buttons visibility
+    const showInstall = (!installed || st === 'error' || st === 'installing') && !usingDevVenv;
+    const showUninstall = installed && !usingDevVenv && st !== 'installing';
+
+    if (voiceRtInstallControls) {
+      voiceRtInstallControls.style.display = showInstall ? '' : 'none';
+    }
+    if (voiceRtMirrorSel) voiceRtMirrorSel.disabled = (st === 'installing');
+    if (voiceRtDownloadModelsChk) voiceRtDownloadModelsChk.disabled = (st === 'installing');
+    if (btnVoiceRtInstall) {
+      btnVoiceRtInstall.disabled = (st === 'installing');
+      if (st === 'installing') {
+        btnVoiceRtInstall.textContent = `安装中 ${pct}%…`;
+      } else if (st === 'error') {
+        btnVoiceRtInstall.textContent = '重试安装本地语音';
+      } else {
+        btnVoiceRtInstall.textContent = '一键安装本地语音';
+      }
+    }
+
+    if (voiceRtInstalledControls) {
+      voiceRtInstalledControls.style.display = showUninstall ? '' : 'none';
+    }
+    if (btnVoiceRtUninstall) {
+      btnVoiceRtUninstall.disabled = voiceUninstallBusy;
+    }
+    if (voiceRtDevNote) {
+      voiceRtDevNote.style.display = usingDevVenv ? '' : 'none';
+    }
+    if (voiceRtConfirmBar) {
+      voiceRtConfirmBar.style.display = (showUninstall && voiceUninstallConfirmOpen) ? '' : 'none';
+    }
+    if (btnVoiceRtConfirmUninstall) {
+      btnVoiceRtConfirmUninstall.disabled = voiceUninstallBusy;
+      btnVoiceRtConfirmUninstall.textContent = voiceUninstallBusy ? '清理中…' : '确认清理';
+    }
+    if (btnVoiceRtRefresh) {
+      btnVoiceRtRefresh.disabled = (st === 'installing');
+    }
+  }
+
+  if (btnVoiceRtInstall) {
+    btnVoiceRtInstall.addEventListener('click', () => {
+      const mirror = voiceRtMirrorSel ? voiceRtMirrorSel.value : 'auto';
+      const downloadModels = voiceRtDownloadModelsChk ? !!voiceRtDownloadModelsChk.checked : true;
+      voiceUninstallConfirmOpen = false;
+      core.applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
+        state: 'installing',
+        step: 'uv',
+        progress: Math.max(5, Number((state.voiceRuntime && state.voiceRuntime.progress) || 0)),
+        message: '正在启动隔离 Python 3.12 环境安装…',
+        error: ''
+      }));
+      core.startVoiceSetup({ downloadModels, mirror });
+    });
+  }
+
+  if (btnVoiceRtUninstall) {
+    btnVoiceRtUninstall.addEventListener('click', () => {
+      voiceUninstallConfirmOpen = !voiceUninstallConfirmOpen;
+      renderVoiceRuntimeStatus(state.voiceRuntime);
+    });
+  }
+
+  if (btnVoiceRtCancelUninstall) {
+    btnVoiceRtCancelUninstall.addEventListener('click', () => {
+      voiceUninstallConfirmOpen = false;
+      renderVoiceRuntimeStatus(state.voiceRuntime);
+    });
+  }
+
+  if (btnVoiceRtConfirmUninstall) {
+    btnVoiceRtConfirmUninstall.addEventListener('click', () => {
+      voiceUninstallBusy = true;
+      renderVoiceRuntimeStatus(state.voiceRuntime);
+      core.uninstallVoiceRuntime({ removeModels: true });
+    });
+  }
+
+  if (btnVoiceRtRefresh) {
+    btnVoiceRtRefresh.addEventListener('click', () => {
+      core.fetchVoiceRuntime();
+    });
+  }
+
   function syncShowcaseButtons() {
     const active = !!state.showcaseActive;
     const label = active ? '⏹️ 停止表情动作演示' : '🎭 轮播演示全部表情动作';
@@ -252,6 +444,7 @@
     syncRuntimeModeUI,
     syncSwitches,
     syncShowcaseButtons,
-    renderBrandAndHotkeys
+    renderBrandAndHotkeys,
+    renderVoiceRuntimeStatus
   };
 })();
