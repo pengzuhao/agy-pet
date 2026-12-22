@@ -581,9 +581,14 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private static func detectLocalRepoRoot() -> URL? {
-        // Resolve <repo>/app/dist/AgyPet.app -> <repo>
-        var cur = Bundle.main.bundleURL
         let fm = FileManager.default
+        // 1. Standalone .app bundle: Contents/Resources/packs/dafeiyu/pack.json
+        if let resURL = Bundle.main.resourceURL,
+           fm.fileExists(atPath: resURL.appendingPathComponent("packs/dafeiyu/pack.json").path) {
+            return resURL
+        }
+        // 2. Dev checkout: <repo>/app/dist/AgyPet.app -> <repo>
+        var cur = Bundle.main.bundleURL
         for _ in 0..<6 {
             cur = cur.deletingLastPathComponent()
             let packsDir = cur.appendingPathComponent("packs")
@@ -592,6 +597,29 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
         }
         return nil
+    }
+
+    private func localPacksDirectories() -> [URL] {
+        var dirs: [URL] = []
+        let fm = FileManager.default
+        let userPacks = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/agy-pet/packs", isDirectory: true)
+            .standardizedFileURL
+        dirs.append(userPacks)
+        if let resURL = Bundle.main.resourceURL {
+            dirs.append(resURL.appendingPathComponent("packs", isDirectory: true).standardizedFileURL)
+        }
+        if let root = localRepoRoot {
+            let repoPacks = root.appendingPathComponent("packs", isDirectory: true).standardizedFileURL
+            if !dirs.contains(repoPacks) {
+                dirs.append(repoPacks)
+            }
+        }
+        return dirs
+    }
+
+    var hasLoadedManifest: Bool {
+        manifest != nil
     }
 
     // MARK: - Metal Setup
@@ -1180,23 +1208,34 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func validatedPackFileURL(packId: String, relativePath: String) -> URL? {
-        guard Self.isValidPackId(packId), Self.isSafeRelativePackPath(relativePath), let root = localRepoRoot else {
+        guard Self.isValidPackId(packId), Self.isSafeRelativePackPath(relativePath) else {
             return nil
         }
-        let packDir = root
-            .appendingPathComponent("packs", isDirectory: true)
-            .appendingPathComponent(packId, isDirectory: true)
-            .standardizedFileURL
-        let candidate = packDir.appendingPathComponent(relativePath).standardizedFileURL
-        let packDirPrefix = packDir.path.hasSuffix("/") ? packDir.path : packDir.path + "/"
-        guard candidate.path.hasPrefix(packDirPrefix) else { return nil }
-        if FileManager.default.fileExists(atPath: candidate.path) {
-            let resolvedDir = packDir.resolvingSymlinksInPath().path
-            let resolvedPrefix = resolvedDir.hasSuffix("/") ? resolvedDir : resolvedDir + "/"
-            let resolvedCandidate = candidate.resolvingSymlinksInPath().path
-            guard resolvedCandidate.hasPrefix(resolvedPrefix) else { return nil }
+        var candidateIDs = [packId]
+        if packId == "doujie" {
+            candidateIDs.append("doujie-heisi")
+        } else if packId == "doujie-heisi" {
+            candidateIDs.append("doujie")
         }
-        return candidate
+        let fm = FileManager.default
+        for packsRoot in localPacksDirectories() {
+            for cid in candidateIDs {
+                let packDir = packsRoot
+                    .appendingPathComponent(cid, isDirectory: true)
+                    .standardizedFileURL
+                let candidate = packDir.appendingPathComponent(relativePath).standardizedFileURL
+                let packDirPrefix = packDir.path.hasSuffix("/") ? packDir.path : packDir.path + "/"
+                guard candidate.path.hasPrefix(packDirPrefix) else { continue }
+                guard fm.fileExists(atPath: candidate.path) else { continue }
+                let resolvedDir = packDir.resolvingSymlinksInPath().path
+                let resolvedPrefix = resolvedDir.hasSuffix("/") ? resolvedDir : resolvedDir + "/"
+                let resolvedCandidate = candidate.resolvingSymlinksInPath().path
+                if resolvedCandidate.hasPrefix(resolvedPrefix) {
+                    return candidate
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: - Pack Loading & Lifecycle API
