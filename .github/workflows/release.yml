@@ -5,18 +5,39 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to package (without leading v, e.g. 0.2.0)'
+        required: false
+        default: '0.2.0'
 
 permissions:
   contents: write
 
 jobs:
   build-and-release:
-    name: Build macOS App, Daemon & Marketplace Plugin
+    name: Build macOS App, DMG, Daemon & Plugin
     runs-on: macos-15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VERSION="${TAG_NAME#v}"
+          else
+            VERSION="${{ github.event.inputs.version || '0.2.0' }}"
+            VERSION="${VERSION#v}"
+            TAG_NAME="v${VERSION}"
+          fi
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved TAG_NAME=${TAG_NAME} VERSION=${VERSION}"
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -25,7 +46,7 @@ jobs:
           cache: false
 
       - name: Run Go daemon unit tests
-        run: go -C daemon test -count=1 ./...
+        run: go -C daemon test -race -count=1 ./...
 
       - name: Build agy-petd binaries
         run: |
@@ -42,7 +63,7 @@ jobs:
             -output dist/agy-petd-darwin-universal
           chmod 0755 dist/agy-petd-darwin-arm64 dist/agy-petd-darwin-amd64 dist/agy-petd-darwin-universal
 
-          # Also publish Linux MCP daemon binaries for cross-platform Marketplace plugin users
+          # Also publish Linux MCP daemon binaries for cross-platform plugin users
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
             go -C daemon build -trimpath -ldflags="-s -w" -o ../dist/agy-petd-linux-amd64 ./cmd/agy-petd
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
@@ -53,29 +74,30 @@ jobs:
           cp dist/agy-petd-darwin-universal daemon/bin/agy-petd
           chmod 0755 daemon/bin/agy-petd
 
-      - name: Build and package AgyPet.app.zip
+      - name: Build standalone AgyPet.app, zip & DMG
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
         run: |
           set -euo pipefail
           ./app/bundle.sh
+          codesign --verify --deep --strict app/dist/AgyPet.app
+          test -x app/dist/AgyPet.app/Contents/Helpers/agy-petd
+          test -f app/dist/AgyPet.app/Contents/Resources/packs/dafeiyu/pack.json
+          test -f app/dist/AgyPet.app/Contents/Resources/packs/catalog.json
+
           ditto -c -k --sequesterRsrc --keepParent app/dist/AgyPet.app dist/AgyPet.app.zip
+          ./scripts/build-dmg.sh --version "${APP_VERSION}" --app app/dist/AgyPet.app --out-dir dist
+          test -f "dist/AgyPet-${TAG_NAME}-macos.dmg"
 
       - name: Validate and package desk-paw-plugin.zip
         run: |
           set -euo pipefail
-          chmod 0755 marketplace-plugin/scripts/*.sh
-          bash -n marketplace-plugin/scripts/mcp-server.sh
-          bash -n marketplace-plugin/scripts/hook-bridge.sh
-          python3 -m json.tool marketplace-plugin/plugin.json >/dev/null
-          python3 -m json.tool marketplace-plugin/hooks.json >/dev/null
-          python3 -m json.tool marketplace-plugin/mcp_config.json >/dev/null
-
-          (
-            cd marketplace-plugin
-            zip -r ../dist/desk-paw-plugin.zip . \
-              -x "*.DS_Store" "__MACOSX/*"
-          )
+          ./scripts/package-plugin.sh dist
 
       - name: Generate SHA256 checksums
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
         run: |
           set -euo pipefail
           (
@@ -87,6 +109,7 @@ jobs:
               agy-petd-linux-amd64 \
               agy-petd-linux-arm64 \
               AgyPet.app.zip \
+              "AgyPet-${TAG_NAME}-macos.dmg" \
               desk-paw-plugin.zip \
               > SHA256SUMS.txt
           )
@@ -104,7 +127,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
         run: |
           set -euo pipefail
           ASSETS=(
@@ -114,6 +137,7 @@ jobs:
             dist/agy-petd-linux-amd64
             dist/agy-petd-linux-arm64
             dist/AgyPet.app.zip
+            "dist/AgyPet-${TAG_NAME}-macos.dmg"
             dist/desk-paw-plugin.zip
             dist/SHA256SUMS.txt
           )

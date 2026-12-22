@@ -55,20 +55,32 @@ jobs:
           .\bin\agy-petd.exe agents
 
   macos-app:
-    name: macOS Native Swift App
+    name: macOS Native Swift App & Packaging Checks
     runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Validate shell scripts & pack catalog
+        run: |
+          set -euo pipefail
+          bash -n install.sh app/bundle.sh scripts/build-dmg.sh scripts/package-packs.sh scripts/package-plugin.sh
+          python3 -m json.tool packs/catalog.json >/dev/null
+          ./scripts/package-plugin.sh /tmp/ci-plugin-dist
+          rm -rf /tmp/ci-plugin-dist
+
       - name: Build & bundle AgyPet.app
         run: ./app/bundle.sh
 
-      - name: Verify code signature
-        run: codesign --verify --deep --strict app/dist/AgyPet.app
+      - name: Verify code signature & bundled resources
+        run: |
+          set -euo pipefail
+          codesign --verify --deep --strict app/dist/AgyPet.app
+          test -f app/dist/AgyPet.app/Contents/Resources/packs/dafeiyu/pack.json
+          test -f app/dist/AgyPet.app/Contents/Resources/packs/catalog.json
 
   windows-app:
-    name: Windows Electron Client Check
+    name: Windows Electron Client & Web UI JS Check
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -79,12 +91,40 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Syntax check Windows Electron client & shared Settings UI
+      - name: Syntax check Windows Electron client & shared Settings/Pet Web UI
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+
           node --check windows-app/main.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --check windows-app/preload-pet.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --check windows-app/preload-settings.js
-          python -c "import re, pathlib; s = re.findall(r'<script[^>]*>([\s\S]*?)</script>', pathlib.Path('app/Sources/AgyPetApp/Resources/web/settings.html').read_text()); pathlib.Path('check_settings.js').write_text('\n'.join(s))"
-          node --check check_settings.js
-          Remove-Item check_settings.js -Force
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Validate inline <script> blocks in settings.html (if any exist)
+          python -c "import re, pathlib; html = pathlib.Path('app/Sources/AgyPetApp/Resources/web/settings.html').read_text(encoding='utf-8'); blocks = [m.group(1) for m in re.finditer(r'<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>', html, re.I) if m.group(1).strip()]; pathlib.Path('check_settings.js').write_text('\n;\n'.join(blocks), encoding='utf-8')"
+          if ((Get-Item check_settings.js).Length -gt 0) {
+            node --check check_settings.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Remove-Item check_settings.js -Force -ErrorAction SilentlyContinue
+
+          # Validate modular Settings JS files
+          if (Test-Path "app/Sources/AgyPetApp/Resources/web/settings") {
+            Get-ChildItem -Path "app/Sources/AgyPetApp/Resources/web/settings" -Filter "*.js" | ForEach-Object {
+              Write-Host "Checking $($_.FullName)"
+              node --check $_.FullName
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }
+
+          # Validate modular Pet stage JS files
+          if (Test-Path "app/Sources/AgyPetApp/Resources/web/pet") {
+            Get-ChildItem -Path "app/Sources/AgyPetApp/Resources/web/pet" -Filter "*.js" | ForEach-Object {
+              Write-Host "Checking $($_.FullName)"
+              node --check $_.FullName
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          }

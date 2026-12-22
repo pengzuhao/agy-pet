@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$SCRIPT_DIR"
 
 # Prefer full Xcode toolchain when installed (avoids CLT PackageDescription ABI drift)
@@ -17,13 +18,16 @@ mkdir -p "$CLANG_MODULE_CACHE_PATH" "$SWIFTPM_MODULECACHE_OVERRIDE"
 APP_NAME="AgyPet"
 BUNDLE_ID="com.agypet.app"
 EXECUTABLE_NAME="AgyPetApp"
+APP_VERSION="${APP_VERSION:-0.2.0}"
+APP_VERSION="${APP_VERSION#v}"
+APP_BUILD="${APP_BUILD:-1}"
 DIST_DIR="$SCRIPT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "==> Building ${EXECUTABLE_NAME} (release)..."
+echo "==> Building ${EXECUTABLE_NAME} v${APP_VERSION} (release)..."
 swift build -c release --disable-sandbox
 
 BIN_DIR="$(swift build -c release --disable-sandbox --show-bin-path)"
@@ -56,12 +60,41 @@ if [[ -d "$SCRIPT_DIR/Sources/${EXECUTABLE_NAME}/Resources/web" ]]; then
   cp -R "$SCRIPT_DIR/Sources/${EXECUTABLE_NAME}/Resources/web" "$RESOURCES_DIR/"
 fi
 
-# Optionally embed agy-petd if already built in sibling daemon/bin/
-DAEMON_BIN="$SCRIPT_DIR/../daemon/bin/agy-petd"
+# Embed agy-petd into Contents/Helpers/agy-petd if already built in sibling daemon/bin/
+DAEMON_BIN="$REPO_ROOT/daemon/bin/agy-petd"
 if [[ -x "$DAEMON_BIN" ]]; then
   mkdir -p "$CONTENTS_DIR/Helpers"
   cp "$DAEMON_BIN" "$CONTENTS_DIR/Helpers/agy-petd"
   chmod +x "$CONTENTS_DIR/Helpers/agy-petd"
+  echo "==> Embedded agy-petd into Contents/Helpers/agy-petd"
+fi
+
+# Embed built-in default pack (dafeiyu) and pack catalog into Contents/Resources/packs/
+# so AgyPet.app works 100% standalone when dragged to /Applications with zero repo clone.
+PACKS_SRC_DIR="$REPO_ROOT/packs"
+PACKS_DST_DIR="$RESOURCES_DIR/packs"
+mkdir -p "$PACKS_DST_DIR"
+
+if [[ -d "$PACKS_SRC_DIR/dafeiyu" ]]; then
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a \
+      --exclude='.DS_Store' \
+      --exclude='._*' \
+      --exclude='video_raw/' \
+      --exclude='_originals/' \
+      "$PACKS_SRC_DIR/dafeiyu/" "$PACKS_DST_DIR/dafeiyu/"
+  else
+    cp -R "$PACKS_SRC_DIR/dafeiyu" "$PACKS_DST_DIR/dafeiyu"
+    find "$PACKS_DST_DIR/dafeiyu" -name '.DS_Store' -delete
+  fi
+  echo "==> Embedded built-in pack 'dafeiyu' into Contents/Resources/packs/dafeiyu"
+else
+  echo "Warning: built-in pack not found at $PACKS_SRC_DIR/dafeiyu" >&2
+fi
+
+if [[ -f "$PACKS_SRC_DIR/catalog.json" ]]; then
+  cp "$PACKS_SRC_DIR/catalog.json" "$PACKS_DST_DIR/catalog.json"
+  echo "==> Embedded packs/catalog.json into Contents/Resources/packs/catalog.json"
 fi
 
 cat > "$CONTENTS_DIR/Info.plist" <<EOF
@@ -84,9 +117,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>${APP_BUILD}</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>
@@ -109,4 +142,4 @@ EOF
 echo "==> Applying stable ad-hoc code signature (${BUNDLE_ID})..."
 codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
 
-echo "==> Done! App bundle created at: $APP_BUNDLE"
+echo "==> Done! App bundle created at: $APP_BUNDLE (v${APP_VERSION})"

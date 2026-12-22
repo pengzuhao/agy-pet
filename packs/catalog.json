@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "releaseTag": "packs-v1",
+  "packs": [
+    {
+      "id": "dafeiyu",
+      "name": "大肥鱼 · 干饭 DeepSeek",
+      "emoji": "🐋",
+      "tagline": "抱着巨无霸电饭煲的软萌蓝发小鲸尾干饭女仆，16 条 24fps 透明动作视频",
+      "motionCount": 16,
+      "defaultBuiltIn": true,
+      "sizeMB": 22,
+      "recommendedPersonaId": "genki_helper",
+      "recommendedVoiceId": "mochi_moe",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-dafeiyu.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "gemini-chan",
+      "name": "Gemini 娘 · 星穹猫娘",
+      "emoji": "✨",
+      "tagline": "星穹粉金异瞳猫娘，灵动抖耳猫尾与四角星晶，16 条 24fps 透明动作视频",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 27,
+      "recommendedPersonaId": "tsundere_cat",
+      "recommendedVoiceId": "neko_sweet",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-gemini-chan.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "doujie",
+      "name": "美女豆姐 · 御姐豆包",
+      "emoji": "🧣",
+      "tagline": "酒红围巾温柔御姐豆包，从容稳重拿铁陪伴，16 条 24fps 透明动作视频",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 13,
+      "recommendedPersonaId": "gentle_sister",
+      "recommendedVoiceId": "lazy_oneesan",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-doujie.tar.gz",
+      "aliases": [
+        "doujie-heisi"
+      ]
+    },
+    {
+      "id": "claude-ojou",
+      "name": "Claude 大小姐",
+      "emoji": "🌻",
+      "tagline": "铜橘长卷发维多利亚宫廷大小姐，手捧向日葵精装典籍，16 条 24fps 透明动作视频",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 21,
+      "recommendedPersonaId": "tsundere_cat",
+      "recommendedVoiceId": "ojou_tsun",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-claude-ojou.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "gpt-dragon",
+      "name": "GPT 大小姐 · 白龙女王",
+      "emoji": "🐉",
+      "tagline": "银发白龙女王，龙角龙翼与银白龙尾高冷护短，16 条 24fps 透明动作视频",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 21,
+      "recommendedPersonaId": "kuudere_senpai",
+      "recommendedVoiceId": "cool_queen",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-gpt-dragon.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "doubao-hanpi",
+      "name": "憨批豆包",
+      "emoji": "🤤",
+      "tagline": "红围巾单核慢半拍搞笑小呆瓜，17 条 24fps 透明动作视频",
+      "motionCount": 17,
+      "defaultBuiltIn": false,
+      "sizeMB": 15,
+      "recommendedPersonaId": "silly_goof",
+      "recommendedVoiceId": "hanpi_doubao",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-doubao-hanpi.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "gemini-violet",
+      "name": "Gemini 娘 · 紫罗兰星语",
+      "emoji": "🔮",
+      "tagline": "紫罗兰波浪长发配星芒贝雷帽与星坠纱裙，16 条 24fps 透明动作视频",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 23,
+      "recommendedPersonaId": "tsundere_cat",
+      "recommendedVoiceId": "neko_sweet",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-gemini-violet.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "qwen-chan",
+      "name": "千问娘 · 国风青花",
+      "emoji": "🪭",
+      "tagline": "青花白裙国风少女，金纹广袖披风执青白折扇，16 条 24fps 透明动作视频",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 20,
+      "recommendedPersonaId": "genki_helper",
+      "recommendedVoiceId": "genki_girl",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-qwen-chan.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "grok-chan",
+      "name": "Grok 娘 · 暗夜魅魔",
+      "emoji": "🦇",
+      "tagline": "金色高马尾哥特礼裙与小恶魔蝠翼，毒舌吐槽暗夜搭子，16 条 24fps 透明动作视频",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 19,
+      "recommendedPersonaId": "sarcastic_buddy",
+      "recommendedVoiceId": "lazy_oneesan",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-grok-chan.tar.gz",
+      "aliases": []
+    }
+  ]
+}
