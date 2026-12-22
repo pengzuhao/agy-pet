@@ -419,6 +419,52 @@ extension AppDelegate {
                 }
             }
         }
+
+        settingsController.onFetchVoiceRuntimeRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let status = await self.daemon.fetchVoiceRuntime() {
+                    self.settingsController.updateVoiceRuntimeStatus(status)
+                } else {
+                    self.settingsController.updateVoiceRuntimeStatus(VoiceRuntimeStatus(
+                        state: "error",
+                        error: "无法连接本地 agy-petd (127.0.0.1:17388) 或当前守护进程版本暂不支持托管语音运行时"
+                    ))
+                }
+            }
+        }
+
+        settingsController.onStartVoiceSetupRequested = { [weak self] downloadModels, mirror in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let status = await self.daemon.startVoiceSetup(downloadModels: downloadModels, mirror: mirror) {
+                    self.settingsController.updateVoiceRuntimeStatus(status)
+                } else {
+                    self.settingsController.updateVoiceRuntimeStatus(VoiceRuntimeStatus(
+                        state: "error",
+                        error: "启动语音运行时安装失败，请确认本地 agy-petd 正在运行"
+                    ))
+                }
+            }
+        }
+
+        settingsController.onUninstallVoiceRuntimeRequested = { [weak self] removeModels in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let status = await self.daemon.uninstallVoiceRuntime(removeModels: removeModels) {
+                    self.settingsController.updateVoiceRuntimeStatus(status)
+                    await self.syncAllFromDaemon()
+                } else {
+                    self.settingsController.updateVoiceRuntimeStatus(VoiceRuntimeStatus(
+                        state: "error",
+                        error: "清理语音运行时失败，请确认本地 agy-petd 正在运行"
+                    ))
+                }
+            }
+        }
     }
 
     // MARK: - Quota & Settings & Visibility

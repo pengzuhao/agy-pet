@@ -69,6 +69,26 @@ jobs:
           ./scripts/package-plugin.sh /tmp/ci-plugin-dist
           rm -rf /tmp/ci-plugin-dist
 
+      - name: Setup Node.js for Web UI JS Check
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Syntax check shared Settings & Pet Web UI JS
+        run: |
+          set -euo pipefail
+          # Validate inline <script> blocks in settings.html (if any exist)
+          python3 -c "import re, pathlib; html = pathlib.Path('app/Sources/AgyPetApp/Resources/web/settings.html').read_text(encoding='utf-8'); blocks = [m.group(1) for m in re.finditer(r'<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>', html, re.I) if m.group(1).strip()]; pathlib.Path('/tmp/check_settings.js').write_text('\n;\n'.join(blocks), encoding='utf-8')"
+          if [[ -s /tmp/check_settings.js ]]; then
+            node --check /tmp/check_settings.js
+          fi
+          rm -f /tmp/check_settings.js
+
+          for js in app/Sources/AgyPetApp/Resources/web/settings/*.js app/Sources/AgyPetApp/Resources/web/pet/*.js; do
+            echo "Checking $js"
+            node --check "$js"
+          done
+
       - name: Build & bundle AgyPet.app
         run: ./app/bundle.sh
 
@@ -78,53 +98,25 @@ jobs:
           codesign --verify --deep --strict app/dist/AgyPet.app
           test -f app/dist/AgyPet.app/Contents/Resources/packs/dafeiyu/pack.json
           test -f app/dist/AgyPet.app/Contents/Resources/packs/catalog.json
+          test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/pyproject.toml
+          test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/server.py
+          test ! -d app/dist/AgyPet.app/Contents/Resources/voice-engine/.venv
+          test ! -d app/dist/AgyPet.app/Contents/Resources/voice-engine/models
 
   windows-app:
-    name: Windows Electron Client & Web UI JS Check
+    name: Windows Native WPF App (.NET 8)
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
         with:
-          node-version: '22'
+          dotnet-version: '8.0.x'
 
-      - name: Syntax check Windows Electron client & shared Settings/Pet Web UI
+      - name: Build Windows C# WPF client (Release)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-
-          node --check windows-app/main.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --check windows-app/preload-pet.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --check windows-app/preload-settings.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          # Validate inline <script> blocks in settings.html (if any exist)
-          python -c "import re, pathlib; html = pathlib.Path('app/Sources/AgyPetApp/Resources/web/settings.html').read_text(encoding='utf-8'); blocks = [m.group(1) for m in re.finditer(r'<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>', html, re.I) if m.group(1).strip()]; pathlib.Path('check_settings.js').write_text('\n;\n'.join(blocks), encoding='utf-8')"
-          if ((Get-Item check_settings.js).Length -gt 0) {
-            node --check check_settings.js
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          Remove-Item check_settings.js -Force -ErrorAction SilentlyContinue
-
-          # Validate modular Settings JS files
-          if (Test-Path "app/Sources/AgyPetApp/Resources/web/settings") {
-            Get-ChildItem -Path "app/Sources/AgyPetApp/Resources/web/settings" -Filter "*.js" | ForEach-Object {
-              Write-Host "Checking $($_.FullName)"
-              node --check $_.FullName
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-          }
-
-          # Validate modular Pet stage JS files
-          if (Test-Path "app/Sources/AgyPetApp/Resources/web/pet") {
-            Get-ChildItem -Path "app/Sources/AgyPetApp/Resources/web/pet" -Filter "*.js" | ForEach-Object {
-              Write-Host "Checking $($_.FullName)"
-              node --check $_.FullName
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            }
-          }
+          dotnet build windows-app/AgyPet.Windows.csproj -c Release

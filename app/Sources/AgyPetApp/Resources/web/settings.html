@@ -85,6 +85,69 @@
           </div>
         </div>
 
+        <div class="group-heading">
+          <span>本地语音运行时（托管 Python 3.12 · 零系统污染）</span>
+          <span class="voice-rt-badge is-idle" id="voice-rt-status-badge">检测中…</span>
+        </div>
+        <div class="panel voice-rt-card" id="voice-runtime-card">
+          <div class="voice-rt-head">
+            <div style="min-width:0;">
+              <div class="sw-title">独立托管 Python 环境（uv）</div>
+              <div class="sw-sub" id="voice-rt-subtitle">独立存放于应用数据目录，不修改系统 Python 或全局 PATH，支持随时一键清理。</div>
+            </div>
+            <button type="button" class="secondary-btn voice-rt-refresh-btn" id="btn-voice-rt-refresh" title="刷新运行时状态">刷新</button>
+          </div>
+
+          <div class="voice-rt-meta-row" id="voice-rt-meta-row">
+            <span class="voice-rt-chip" id="voice-rt-backend-chip">后端：检测中…</span>
+            <span class="voice-rt-chip" id="voice-rt-disk-chip">占用：-- MB</span>
+            <span class="voice-rt-chip is-accent" id="voice-rt-dev-chip" style="display:none;">开发模式 (.venv)</span>
+          </div>
+
+          <div class="voice-rt-progress-wrap" id="voice-rt-progress-wrap" style="display:none;">
+            <div class="voice-rt-progress-head">
+              <span class="voice-rt-step-label" id="voice-rt-step-label">准备中…</span>
+              <span class="voice-rt-pct" id="voice-rt-pct">0%</span>
+            </div>
+            <div class="voice-rt-progress-track">
+              <div class="voice-rt-progress-fill" id="voice-rt-progress-fill" style="width:0%;"></div>
+            </div>
+            <div class="voice-rt-progress-msg" id="voice-rt-progress-msg"></div>
+          </div>
+
+          <div class="voice-rt-error-box" id="voice-rt-error-box" style="display:none;"></div>
+
+          <div class="voice-rt-actions" id="voice-rt-actions">
+            <div class="voice-rt-install-controls" id="voice-rt-install-controls">
+              <select id="voice-rt-mirror" class="select-input voice-rt-mirror-select" aria-label="镜像源">
+                <option value="auto">镜像源：自动</option>
+                <option value="china">镜像源：国内镜像</option>
+              </select>
+              <label class="voice-rt-checkbox">
+                <input type="checkbox" id="voice-rt-download-models" checked />
+                <span>同时下载默认模型</span>
+              </label>
+              <button type="button" class="primary-btn" id="btn-voice-rt-install">一键安装本地语音</button>
+            </div>
+
+            <div class="voice-rt-installed-controls" id="voice-rt-installed-controls" style="display:none;">
+              <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-voice-rt-uninstall">清理语音运行时与模型</button>
+            </div>
+
+            <div class="voice-rt-dev-note" id="voice-rt-dev-note" style="display:none;">
+              当前正在使用开发仓库 <code>voice-engine/.venv</code>，无需重复安装或清理。
+            </div>
+          </div>
+
+          <div class="voice-rt-confirm-bar" id="voice-rt-confirm-bar" style="display:none;">
+            <span class="voice-rt-confirm-text">确认删除托管 Python 运行时与已下载语音模型？清理后将自动切换为极简模式。</span>
+            <div class="voice-rt-confirm-btns">
+              <button type="button" class="secondary-btn" id="btn-voice-rt-cancel-uninstall">取消</button>
+              <button type="button" class="primary-btn voice-rt-confirm-danger-btn" id="btn-voice-rt-confirm-uninstall">确认清理</button>
+            </div>
+          </div>
+        </div>
+
         <div class="group-heading"><span>尺寸与缩放</span></div>
         <div class="panel">
           <div class="panel-head" style="margin-bottom:4px;">
