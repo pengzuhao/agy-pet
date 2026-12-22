@@ -1,0 +1,315 @@
+(function() {
+  const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPet;
+
+  function postNative(payload) {
+    if (bridge) {
+      try { bridge.postMessage(payload); } catch (e) {}
+    }
+  }
+
+  const state = {
+    config: {
+      packId: 'dafeiyu',
+      runtimeMode: 'super',
+      preferredAgent: 'auto',
+      scale: 1.0,
+      bubbleScale: 1.0,
+      bubbleScaleLinked: true,
+      personaId: 'genki_helper',
+      voiceId: 'mochi_moe',
+      userNickname: '',
+      chatterLevel: 'normal',
+      autoMatchPackPersona: true,
+      ttsEnabled: true,
+      sttBackend: 'qwen3_asr',
+      sttHotwords: ['Antigravity', 'AGY-Pet', '大肥鱼', 'DeepSeek', 'Grok', 'Grok 娘', 'Claude', 'Claude 大小姐', 'Gemini', 'Gemini 娘', 'GPT', 'GPT 大小姐', 'G姐', '千问娘', 'Qwen', 'Qwen3', '美女豆姐', '豆姐', '憨批豆包', '豆包', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'PR', 'API', 'CPU', 'RAM', 'MLX', 'Daemon', 'Cursor', 'Bug', 'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'],
+      sttSilenceTimeoutSec: 2.8,
+      sttFinalizeTimeoutSec: 1.2,
+      jealousyEnabled: true,
+      antiScreenshare: true,
+      approvalEnabled: false,
+      sceneBackground: false,
+      autonomousLife: true,
+      patrolEnabled: true,
+      systemMonitorEnabled: true,
+      monitorPerfEnabled: true,
+      monitorPowerEnabled: true,
+      monitorNetworkEnabled: true,
+      monitorWellnessEnabled: true,
+      monitorSceneEnabled: true,
+      monitorSoundEnabled: true
+    },
+    personas: [],
+    voices: [],
+    packs: [],
+    packCatalog: [],
+    hotkeys: [],
+    connected: false,
+    showcaseActive: false,
+    health: null,
+    metrics: null,
+    baseUrl: 'http://127.0.0.1:17388'
+  };
+
+  const emotionSamples = {
+    tsundere: '哼，才不是特意来陪你写代码的呢~',
+    happy: '耶！测试全部通过啦，主人超厉害的✨',
+    jealous: '喂！你刚刚是不是又偷偷切去用 Cursor 了💢',
+    shy: '呜…别、别突然摸头啦，笨蛋主人♥',
+    neutral: '主人，随时按住 Option 加空格就可以叫我哦~',
+    worried: '这条命令看起来风险有点高，主人确认要执行吗？',
+    sleepy: '哈欠…有点困了呢，主人写完这行也早点休息哦…'
+  };
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function sanitizePreviewUrl(raw, base) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    let candidate = '';
+    if (/^https?:\/\//i.test(trimmed)) {
+      candidate = trimmed;
+    } else if (trimmed.startsWith('/')) {
+      candidate = `${base}${trimmed}`;
+    } else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+      return '';
+    } else {
+      candidate = `${base}/${trimmed}`;
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      return parsed.href;
+    } catch {
+      return '';
+    }
+  }
+
+  function openExternalURL(url) {
+    const clean = String(url || '').trim();
+    if (!clean) return;
+    if (bridge) {
+      postNative({ type: 'openExternalURL', url: clean });
+    } else {
+      try { window.open(clean, '_blank', 'noopener,noreferrer'); } catch (e) {}
+    }
+  }
+
+  document.addEventListener('click', (ev) => {
+    const link = ev.target && ev.target.closest ? ev.target.closest('[data-external-url]') : null;
+    if (!link) return;
+    ev.preventDefault();
+    openExternalURL(link.getAttribute('data-external-url'));
+  });
+
+  // Tabs (5 consolidated native macOS tabs + full backwards compatibility for legacy tab aliases)
+  const TAB_ALIAS_MAP = {
+    size: 'general',
+    general: 'general',
+    packs: 'packs',
+    persona: 'voice',
+    voice: 'voice',
+    agents: 'agents',
+    sysmon: 'security',
+    privacy: 'security',
+    security: 'security'
+  };
+
+  let activeTabName = 'general';
+  const mainScroller = document.querySelector('.main');
+  const modules = {};
+
+  function activateTab(rawTab) {
+    const tab = TAB_ALIAS_MAP[rawTab] || 'general';
+    activeTabName = tab;
+    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
+    document.querySelectorAll('.section').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${tab}`));
+    if (mainScroller) mainScroller.scrollTop = 0;
+    if (tab !== 'packs' && modules.packs && modules.packs.stopInlineVideoPreview) {
+      modules.packs.stopInlineVideoPreview();
+    }
+    if (tab === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
+      modules.packs.fetchPackCatalog();
+    }
+    if (tab === 'security' && modules.system && modules.system.renderSystemMetrics) {
+      modules.system.renderSystemMetrics();
+    }
+    if (tab === 'agents' && modules.agents && modules.agents.loadAgents) {
+      modules.agents.loadAgents();
+    }
+  }
+
+  document.querySelectorAll('.nav-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.getAttribute('data-tab');
+      if (tab === activeTabName) return;
+      activateTab(tab);
+    });
+  });
+
+  function wireCollapsibleToggle(btnId, panelId, closedText, openText) {
+    const btn = document.getElementById(btnId);
+    const panel = document.getElementById(panelId);
+    if (!btn || !panel) return;
+    btn.addEventListener('click', () => {
+      const isOpen = panel.classList.toggle('open');
+      btn.classList.toggle('active', isOpen);
+      btn.textContent = isOpen ? openText : closedText;
+    });
+  }
+  wireCollapsibleToggle('btn-toggle-pack-import', 'pack-import-collapse', '+ 导入素材', '收起导入');
+  wireCollapsibleToggle('btn-toggle-persona-import', 'persona-import-collapse', '+ 导入性格', '收起导入');
+  wireCollapsibleToggle('btn-toggle-voice-import', 'voice-import-collapse', '+ 导入音色', '收起导入');
+
+  function syncAllSwitches() {
+    if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
+    if (modules.persona && modules.persona.syncSwitches) modules.persona.syncSwitches();
+    if (modules.system && modules.system.syncSwitches) modules.system.syncSwitches();
+  }
+
+  function renderAll() {
+    if (modules.general && modules.general.syncScaleUI) modules.general.syncScaleUI();
+    if (modules.persona && modules.persona.renderPersonas) modules.persona.renderPersonas();
+    if (modules.persona && modules.persona.renderVoices) modules.persona.renderVoices();
+    if (modules.packs && modules.packs.renderPacks) modules.packs.renderPacks();
+    syncAllSwitches();
+    if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
+    if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
+    if (modules.system && modules.system.renderSystemMetrics) modules.system.renderSystemMetrics();
+    if (modules.general && modules.general.renderBrandAndHotkeys) modules.general.renderBrandAndHotkeys();
+    if (activeTabName === 'agents' && modules.agents && modules.agents.loadAgents) {
+      modules.agents.loadAgents();
+    }
+    if (activeTabName === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
+      modules.packs.fetchPackCatalog();
+    }
+  }
+
+  window.__agySettings = {
+    bridge,
+    postNative,
+    state,
+    emotionSamples,
+    escapeHtml,
+    sanitizePreviewUrl,
+    openExternalURL,
+    wireCollapsibleToggle,
+    TAB_ALIAS_MAP,
+    modules,
+    getActiveTab() { return activeTabName; },
+    activateTab,
+    syncAllSwitches,
+    renderAll
+  };
+
+  window.agySettings = {
+    bootstrap(data) {
+      if (data.config) state.config = Object.assign({}, state.config, data.config);
+      if (Array.isArray(data.personas)) state.personas = data.personas;
+      if (Array.isArray(data.voices)) state.voices = data.voices;
+      if (Array.isArray(data.packs)) state.packs = data.packs;
+      if (Array.isArray(data.hotkeys)) state.hotkeys = data.hotkeys;
+      state.connected = !!data.connected;
+      if (typeof data.showcaseActive === 'boolean') state.showcaseActive = data.showcaseActive;
+      state.health = data.health || null;
+      if (data.metrics) state.metrics = data.metrics;
+      if (data.baseUrl) state.baseUrl = data.baseUrl;
+      renderAll();
+    },
+    updateSystemMetrics(metrics) {
+      state.metrics = metrics;
+      if (activeTabName === 'security' && modules.system && modules.system.renderSystemMetrics) {
+        modules.system.renderSystemMetrics();
+      }
+    },
+    setShowcaseActive(active) {
+      state.showcaseActive = !!active;
+      if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
+      if (modules.packs && modules.packs.renderMotionPreview) modules.packs.renderMotionPreview();
+    },
+    updateLSConnected(lsConnected) {
+      if (!state.health) state.health = {};
+      state.health.lsConnected = !!lsConnected;
+      if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
+      if (modules.agents && modules.agents.updateLSConnected) modules.agents.updateLSConnected(lsConnected);
+    },
+    selectTab(tabName) {
+      if (!tabName) return;
+      activateTab(tabName);
+      if (tabName === 'packs' && modules.packs && modules.packs.onSelectPacksTab) {
+        modules.packs.onSelectPacksTab();
+      } else if (tabName === 'persona') {
+        const el = document.getElementById('sec-persona-group');
+        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      } else if (tabName === 'voice') {
+        const el = document.getElementById('sec-voice-group');
+        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      } else if (tabName === 'sysmon') {
+        const el = document.getElementById('sec-sysmon-group');
+        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      } else if (tabName === 'privacy') {
+        const el = document.getElementById('sec-privacy-group');
+        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
+      }
+    },
+    updateConfig(cfg) {
+      state.config = Object.assign({}, state.config, cfg);
+      if (modules.general && modules.general.syncScaleUI) modules.general.syncScaleUI();
+      if (modules.persona && modules.persona.renderPersonas) modules.persona.renderPersonas();
+      if (modules.persona && modules.persona.renderVoices) modules.persona.renderVoices();
+      if (modules.packs && modules.packs.renderPacks) modules.packs.renderPacks();
+      syncAllSwitches();
+      if (modules.general && modules.general.renderBrandAndHotkeys) modules.general.renderBrandAndHotkeys();
+    },
+    onAuditionDone(payload) {
+      if (modules.persona && modules.persona.onAuditionDone) modules.persona.onAuditionDone(payload);
+    },
+    onImport3DProgress(payload) {
+      if (modules.packs && modules.packs.onImport3DProgress) modules.packs.onImport3DProgress(payload);
+    },
+    onImport3DDone(payload) {
+      if (modules.packs && modules.packs.onImport3DDone) modules.packs.onImport3DDone(payload);
+    },
+    onCustomImportResult(payload) {
+      if (modules.persona && modules.persona.onCustomImportResult) modules.persona.onCustomImportResult(payload);
+    },
+    onAgentsLoaded(data) {
+      if (modules.agents && modules.agents.applyAgentsPayload) modules.agents.applyAgentsPayload(data);
+    },
+    onAgentMutationDone(payload) {
+      if (modules.agents && modules.agents.onAgentMutationDone) modules.agents.onAgentMutationDone(payload);
+    },
+    onPackCatalogLoaded(data) {
+      if (modules.packs && modules.packs.applyPackCatalogPayload) modules.packs.applyPackCatalogPayload(data);
+    },
+    onPackInstallDone(payload) {
+      if (modules.packs && modules.packs.onPackInstallDone) modules.packs.onPackInstallDone(payload);
+    }
+  };
+
+  const sidebarEl = document.querySelector('.sidebar');
+  if (sidebarEl) {
+    sidebarEl.addEventListener('mousedown', (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target && ev.target.closest('button, input, select, textarea, a, label')) return;
+      postNative({ type: 'startWindowDrag' });
+    });
+  }
+
+  function sendReady() {
+    postNative({ type: 'ready' });
+  }
+  if (document.readyState === 'complete') {
+    sendReady();
+  } else {
+    document.addEventListener('DOMContentLoaded', sendReady, { once: true });
+  }
+})();

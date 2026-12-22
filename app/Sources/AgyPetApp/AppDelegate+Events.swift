@@ -1,0 +1,630 @@
+import Foundation
+import AppKit
+
+@MainActor
+extension AppDelegate {
+    func wirePetAndBubbleCallbacks() {
+        // Pet -> Bubble anchor & interactions
+        petController.onFrameChanged = { [weak self] frame in
+            guard let self = self else { return }
+            self.bubbleController.updateAnchor(petFrame: frame, bubbleOffsetY: self.petController.bubbleOffsetY)
+        }
+
+        petController.onScaleChangedByGesture = { [weak self] newScale in
+            guard let self = self else { return }
+            let clamped = ScalePreset.clamp(newScale)
+            self.config.scale = clamped
+            var patch: [String: Any] = ["scale": clamped]
+            if self.config.bubbleScaleLinked {
+                let bClamped = ScalePreset.clampBubble(clamped)
+                self.config.bubbleScale = bClamped
+                self.bubbleController.setBubbleScale(bClamped)
+                patch["bubbleScale"] = bClamped
+            }
+            self.statusBarController.currentConfig = self.config
+            self.settingsController.updateConfig(self.config)
+            let suffix = self.config.bubbleScaleLinked ? "（气泡等比例联动）" : ""
+            self.bubbleController.showToast("✦ 人物尺寸 \(Int((clamped * 100).rounded()))%\(suffix)", duration: 1.2)
+            self.debounceScalePatch(patch)
+        }
+
+        petController.onInteract = { [weak self] action, count in
+            guard let self = self else { return }
+            self.stopLocalShowcase()
+            Task {
+                await self.daemon.sendInteract(action: action, count: count)
+                if !self.daemonConnected {
+                    self.showOfflineInteractionFeedback(action: action, count: count)
+                }
+            }
+        }
+
+        petController.onVoicePress = { [weak self] mode in
+            self?.beginVoiceCapture(mode: mode)
+        }
+
+        petController.onVoiceRelease = { [weak self] mode in
+            self?.endVoiceCapture(mode: mode)
+        }
+
+        petController.onToggleChatModeRequested = { [weak self] in
+            self?.toggleChatMode()
+        }
+
+        petController.onQuickQuotaRequested = { [weak self] in
+            guard let self = self else { return }
+            self.quotaHoverOpenTimer?.invalidate()
+            self.quotaHoverOpenTimer = nil
+            if self.bubbleController.isShowingQuota && self.bubbleController.isQuotaPinned {
+                self.bubbleController.hidePanel()
+            } else {
+                self.triggerShowQuota(forceRefresh: true, pinned: true)
+            }
+        }
+
+        petController.onQuotaHoverChanged = { [weak self] hovering in
+            guard let self = self else { return }
+            self.bubbleController.setQuotaTriggerHovering(hovering)
+            self.quotaHoverOpenTimer?.invalidate()
+            self.quotaHoverOpenTimer = nil
+
+            if hovering && !self.bubbleController.isShowingQuota {
+                self.quotaHoverOpenTimer = Timer.scheduledTimer(withTimeInterval: 0.11, repeats: false) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self = self else { return }
+                        if self.petController.isHoveringQuotaButton && !self.bubbleController.isShowingQuota {
+                            self.triggerShowQuota(forceRefresh: false, pinned: false)
+                        }
+                    }
+                }
+            }
+        }
+
+        petController.onPetHoverChanged = { [weak self] hovering in
+            self?.bubbleController.setPetPanelHovering(hovering)
+        }
+
+        petController.onEdgeDockedChanged = { [weak self] docked in
+            self?.bubbleController.setEdgeDockedSpeechMuted(docked)
+        }
+        bubbleController.setEdgeDockedSpeechMuted(petController.dockedEdge != .none)
+
+        petController.onOpenSettingsRequested = { [weak self] in
+            self?.openSettingsWindow()
+        }
+
+        petController.onStopSpeechRequested = { [weak self] in
+            self?.stopAllSpeech(clearBubbles: false)
+        }
+
+        petController.onSystemMonitorRequested = { [weak self] in
+            self?.triggerShowSystemMonitor(forceRefresh: true)
+        }
+
+        petController.onOpenMoreMenuRequested = { [weak self] in
+            self?.petController.popMoreContextMenu()
+        }
+
+        petController.onAckTasksRequested = { [weak self] in
+            Task { await self?.daemon.ackCompletedTasks() }
+        }
+
+        petController.onAutonomousThought = { [weak self] icon, text, durationMs in
+            guard let self = self else { return }
+            guard !self.isChatModeActive,
+                  !self.audioManager.playbackState.isActive,
+                  !self.bubbleController.isShowingQuota,
+                  !self.bubbleController.isShowingSystem else { return }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let payload = BubblePayload(
+                text: "\(icon) \(trimmed)",
+                emotion: "neutral",
+                ttlMs: max(3600, min(6500, durationMs)),
+                kind: "thought"
+            )
+            self.bubbleController.pushBubble(payload, replaceStack: true)
+        }
+
+        petController.onPackTransitionEvent = { [weak self] phase, _, switchId in
+            self?.handlePackTransitionEvent(phase: phase, switchId: switchId)
+        }
+
+        petController.onContextMenuRequested = { [weak self] _ in
+            return self?.statusBarController.buildContextMenu()
+        }
+
+        // Bubble actions
+        bubbleController.onApprovalDecision = { [weak self] requestId, decision in
+            guard let self = self else { return }
+            Task {
+                if requestId.hasPrefix("preview-") {
+                    let msg = decision == "allow" ? "已允许（预览模式）✨" : (decision == "deny" ? "已拒绝（预览模式）🛡️" : "已交回 IDE 处理")
+                    self.petController.setState(decision == "allow" ? .happy : .idle)
+                    self.bubbleController.showBubble(BubblePayload(text: msg, emotion: decision == "allow" ? "happy" : "neutral", ttlMs: 2800))
+                    return
+                }
+                _ = await self.daemon.resolveApproval(requestId: requestId, decision: decision)
+            }
+        }
+
+        bubbleController.onQuotaRefreshRequested = { [weak self] in
+            self?.triggerShowQuota(forceRefresh: true, pinned: true)
+        }
+
+        bubbleController.onSystemRefreshRequested = { [weak self] in
+            self?.triggerShowSystemMonitor(forceRefresh: true)
+        }
+
+        bubbleController.shouldIgnoreQuotaOutsideClick = { [weak self] in
+            return self?.petController.isHoveringQuotaButton ?? false
+        }
+
+        bubbleController.onQuotaStateChanged = { [weak self] visible, pinned in
+            self?.petController.setQuotaButtonActive(visible && pinned)
+        }
+
+        bubbleController.onListeningCancelRequested = { [weak self] in
+            guard let self = self else { return }
+            if self.isChatModeActive {
+                self.exitChatMode(reason: "好哒，已退出连续聊天模式～ 想聊随时按 ⌥⌃Space 或点 💬 叫我哦✨")
+            } else {
+                self.cancelVoiceCapture()
+            }
+        }
+
+        bubbleController.onStopSpeechRequested = { [weak self] in
+            self?.stopAllSpeech(clearBubbles: false)
+        }
+    }
+
+    func wireMonitorCallbacks() {
+
+        // Foreground App Watcher
+        appWatcher.onJealousyTriggered = { [weak self] appName in
+            guard let self = self, !self.isShowcaseActive, !self.isQuietMeetingActive else { return }
+            self.petController.setState(.jealous, emotion: "jealous")
+            self.petController.triggerBurstEffect("jealous")
+            Task {
+                await self.daemon.sendInteract(action: "jealous", appName: appName, count: 1)
+                if !self.daemonConnected {
+                    self.bubbleController.showBubble(BubblePayload(
+                        text: "哼！跑去用 \(appName) 了是吧？我可是有在盯着你的哦💢",
+                        emotion: "jealous",
+                        ttlMs: 5500,
+                        kind: "jealous"
+                    ))
+                }
+            }
+        }
+
+        appWatcher.onAutoHideChanged = { [weak self] hidden in
+            guard let self = self else { return }
+            self.isAutoHidden = hidden
+            self.syncPanelVisibility()
+        }
+
+        appWatcher.onSceneChanged = { [weak self] scene, appName, isMeetingApp in
+            self?.systemMonitor.updateForegroundScene(scene: scene, appName: appName, isMeetingApp: isMeetingApp)
+        }
+
+        // System Monitor (Plan B 8 hardware & scene sensors + quiet meeting DND)
+        systemMonitor.isSelfRecordingChecker = { [weak self] in
+            guard let self = self else { return false }
+            return self.voiceRecognizer.isListening || self.activeVoiceMode != nil || self.chatModePhase == .listening
+        }
+
+        systemMonitor.onMeetingStateChanged = { [weak self] inMeeting in
+            guard let self = self else { return }
+            if inMeeting && self.config.systemMonitorEnabled && self.config.monitorSceneEnabled {
+                // Immediately enter quiet companion mode: silence audio & dismiss non-approval bubbles!
+                if self.audioManager.playbackState.isActive {
+                    self.audioManager.bargeIn()
+                    Task { await self.daemon.sendBargeIn() }
+                }
+                if !self.bubbleController.isShowingQuota && !self.bubbleController.isShowingSystem {
+                    self.bubbleController.clearBubbleStack()
+                }
+            }
+            if self.previewMoodResetTask == nil {
+                self.petController.setSystemState(self.systemMonitor.metrics, enabled: self.config.systemMonitorEnabled)
+            }
+            let snapMetrics = self.systemMonitor.metrics
+            Task { [weak self] in
+                await self?.daemon.sendSystemSnapshot(snapMetrics)
+            }
+        }
+
+        systemMonitor.onMetricsUpdated = { [weak self] metrics in
+            guard let self = self else { return }
+            if self.previewMoodResetTask == nil {
+                self.petController.setSystemState(metrics, enabled: self.config.systemMonitorEnabled)
+            }
+            self.bubbleController.updateSystemMonitorIfShowing(metrics, isRefreshing: false)
+            self.settingsController.updateSystemMetrics(metrics)
+        }
+
+        systemMonitor.onSystemEvent = { [weak self] trigger in
+            self?.handleSystemEventTrigger(trigger)
+        }
+    }
+
+    func wireDaemonCallbacks() {
+        // Daemon SSE Callbacks
+        daemon.onConnectionChanged = { [weak self] connected in
+            guard let self = self else { return }
+            self.daemonConnected = connected
+            if !connected {
+                self.isDaemonShowcaseActive = false
+                self.syncShowcaseUI()
+            }
+            self.statusBarController.updateIcon(state: self.petController.currentState, connected: connected)
+            if connected {
+                Task {
+                    await self.syncAllFromDaemon()
+                }
+            } else {
+                self.pushSettingsData()
+            }
+        }
+
+        daemon.onState = { [weak self] snapshot in
+            self?.applyDaemonSnapshot(snapshot)
+        }
+
+        daemon.onBubble = { [weak self] bubble in
+            guard let self = self else { return }
+            if !bubble.id.isEmpty {
+                self.lastDisplayedBubbleID = bubble.id
+            }
+            // Meeting quiet mode: never pop unsolicited disturbing bubbles while user is in a meeting,
+            // but always allow replies to an explicit user-initiated voice turn!
+            let inExplicitVoiceReply = self.activeVoiceMode != nil || self.isChatModeActive || Date() < self.userVoiceReplyGraceUntil
+            if self.isQuietMeetingActive && !inExplicitVoiceReply {
+                return
+            }
+            // When TTS is enabled, "speech_sync" bubbles are rendered right as AudioManager starts playing each clause.
+            if self.config.ttsEnabled && bubble.kind == "speech_sync" {
+                return
+            }
+            self.bubbleController.pushBubble(bubble)
+        }
+
+        daemon.onApprovalRequest = { [weak self] req in
+            guard let self = self else { return }
+            if self.isChatModeActive {
+                self.pauseChatModeForInterruption()
+            }
+            self.stopLocalShowcase()
+            self.isDaemonShowcaseActive = false
+            self.syncShowcaseUI()
+            self.lastDaemonState = .approval
+            self.petController.setState(.approval, emotion: "worried")
+            self.statusBarController.updateIcon(state: .approval, connected: self.daemonConnected)
+            self.bubbleController.showApproval(req)
+        }
+
+        daemon.onApprovalResolved = { [weak self] resolved in
+            guard let self = self else { return }
+            self.bubbleController.resolveApproval(requestId: resolved.requestId)
+            if self.chatModePhase == .paused && !self.isShowcaseActive {
+                self.chatIdleSince = Date()
+                self.scheduleChatModeResumeListening(delay: 0.65)
+            }
+        }
+
+        daemon.onAudioPlay = { [weak self] audio in
+            guard let self = self else { return }
+            // Meeting quiet mode: strict zero sound & zero unsolicited bubble during meetings,
+            // but always allow audio replies to an explicit user-initiated voice turn!
+            let inExplicitVoiceReply = self.activeVoiceMode != nil || self.isChatModeActive || Date() < self.userVoiceReplyGraceUntil
+            if self.isQuietMeetingActive && !inExplicitVoiceReply {
+                return
+            }
+            // Secondary Swift-side mute gate: never enqueue or play audio when TTS is disabled.
+            if !self.config.ttsEnabled {
+                if let text = audio.text, !text.isEmpty, audio.url.isEmpty {
+                    let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
+                    self.bubbleController.pushBubble(BubblePayload(
+                        id: "audio-\(audio.id)",
+                        text: text,
+                        emotion: audio.emotion ?? "neutral",
+                        ttlMs: dynamicTTL,
+                        kind: "speech"
+                    ))
+                }
+                return
+            }
+            if self.isChatModeActive && self.chatAwaitingDaemonTurn && !audio.url.isEmpty {
+                self.chatTurnHadAudio = true
+                if self.chatModePhase == .thinking {
+                    self.setChatModePhase(.speaking)
+                }
+            }
+            if audio.url.isEmpty, let text = audio.text, !text.isEmpty {
+                let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
+                self.bubbleController.pushBubble(BubblePayload(
+                    id: "audio-\(audio.id)",
+                    text: text,
+                    emotion: audio.emotion ?? "neutral",
+                    ttlMs: dynamicTTL,
+                    kind: "speech"
+                ))
+                return
+            }
+            self.audioManager.enqueue(audio)
+        }
+
+        daemon.onAudioStop = { [weak self] _ in
+            self?.audioManager.bargeIn()
+        }
+
+        daemon.onVoiceTurnDone = { [weak self] done in
+            guard let self = self else { return }
+            guard self.isChatModeActive && self.chatAwaitingDaemonTurn else { return }
+            self.chatDaemonTurnDone = true
+            if done.hasAudio {
+                self.chatTurnHadAudio = true
+            }
+            if done.route == "showcase" {
+                self.chatAwaitingDaemonTurn = false
+                self.chatModeTurnTimeoutTask?.cancel()
+                self.setChatModePhase(.paused)
+                return
+            }
+            self.maybeResumeChatListeningAfterTurn()
+        }
+
+        daemon.onQuota = { [weak self] quota in
+            self?.latestQuota = quota
+            self?.lastQuotaRefreshAt = Date()
+            self?.bubbleController.updateQuotaIfShowing(quota, isRefreshing: false)
+        }
+
+        daemon.onConfig = { [weak self] newCfg in
+            guard let self = self, newCfg != self.config else { return }
+            let packChanged = (newCfg.packId != self.config.packId)
+            let isInLocalEchoWindow = self.inFlightConfigPatches > 0 || Date().timeIntervalSince(self.lastLocalConfigPatchAt) < 0.8
+            if isInLocalEchoWindow {
+                // Drop local patch echoes, but still allow an external pack switch (e.g. MCP/API) to a distinct packId.
+                let isExternalDistinctPack = packChanged && newCfg.packId != self.lastReplacedPackId
+                if !isExternalDistinctPack {
+                    return
+                }
+            }
+            let shouldAnimate = packChanged && !self.config.packId.isEmpty
+            self.applyConfigLocally(newCfg, updatePack: packChanged, animatePackSwitch: shouldAnimate)
+        }
+
+        daemon.onMotionPlay = { [weak self] mp in
+            self?.petController.playMotionClip(mp.clip, label: mp.label)
+        }
+
+        daemon.onLSStatusChanged = { [weak self] lsConnected in
+            guard let self = self else { return }
+            if let cur = self.latestHealth {
+                self.latestHealth = HealthResponse(
+                    ok: cur.ok,
+                    version: cur.version,
+                    lsConnected: lsConnected,
+                    ttsStatus: cur.ttsStatus,
+                    runtimeMode: cur.runtimeMode
+                )
+            }
+            self.settingsController.updateLSConnected(lsConnected)
+        }
+    }
+
+    // MARK: - System Events & Offline Feedback
+
+    func handleSystemEventTrigger(_ trigger: SystemMonitor.SystemEventTrigger) {
+        guard config.systemMonitorEnabled, !isShowcaseActive else { return }
+        // Meeting quiet mode: report `meeting` state silently to daemon, never pop disturbing bubbles or sounds!
+        if trigger.inMeeting && trigger.eventType != "meeting" {
+            return
+        }
+        Task { [weak self] in
+            guard let self = self else { return }
+            if let resp = await self.daemon.sendSystemEvent(
+                eventType: trigger.eventType,
+                detail: trigger.detail,
+                severity: trigger.severity,
+                inMeeting: trigger.inMeeting,
+                topProcess: trigger.topProcess,
+                metrics: self.systemMonitor.metrics,
+                force: false
+            ) {
+                if resp.ok && resp.suppressed != true && !self.isQuietMeetingActive {
+                    if let effect = resp.effect, !effect.isEmpty {
+                        self.petController.triggerBurstEffect(effect)
+                    }
+                }
+                return
+            }
+            if !self.daemonConnected && !self.isQuietMeetingActive && trigger.eventType != "meeting" {
+                self.showOfflineSystemFeedback(
+                    eventType: trigger.eventType,
+                    detail: trigger.detail,
+                    inMeeting: trigger.inMeeting
+                )
+            }
+        }
+    }
+
+    func triggerTestSystemEvent(eventType: String, detail: String) {
+        if isManuallyHidden {
+            isManuallyHidden = false
+            statusBarController.isPetHidden = false
+            syncPanelVisibility()
+        }
+        stopLocalShowcase()
+
+        // Briefly apply matching visual mood so the user immediately sees the aura/badge/motion preview
+        let previewMood: String
+        let previewBadge: String?
+        let previewEffect: String
+        switch eventType {
+        case "overheat", "thermal_throttle", "cpu_high", "thermal_high":
+            previewMood = "overheat"; previewBadge = "overheat"; previewEffect = "overheat"
+        case "mem_stress", "swap_stress", "mem_high":
+            previewMood = "mem_stress"; previewBadge = "mem_stress"; previewEffect = "overheat"
+        case "low_battery", "battery_critical", "battery_low":
+            previewMood = "low_battery"; previewBadge = "low_battery"; previewEffect = "low_battery"
+        case "power_plugged", "battery_full":
+            previewMood = "charging"; previewBadge = nil; previewEffect = "charging"
+        case "offline", "network_offline":
+            previewMood = "offline"; previewBadge = "offline"; previewEffect = "offline"
+        case "headphones_connected", "headphone_connected", "music":
+            previewMood = "music"; previewBadge = "music"; previewEffect = "music"
+        case "meeting", "meeting_started":
+            previewMood = "meeting"; previewBadge = "meeting"; previewEffect = "sparkle"
+        case "wellness", "late_night", "sedentary_break":
+            previewMood = "wellness"; previewBadge = nil; previewEffect = "wellness"
+        default:
+            previewMood = "normal"; previewBadge = nil; previewEffect = "sparkle"
+        }
+
+        var previewMetrics = systemMonitor.metrics
+        previewMetrics.mood = previewMood
+        if let badge = previewBadge {
+            previewMetrics.badges = [badge]
+        }
+        if eventType == "headphones_connected" || eventType == "headphone_connected" {
+            previewMetrics.headphonesConnected = true
+        }
+        petController.setSystemState(previewMetrics, enabled: true)
+        petController.triggerBurstEffect(previewEffect)
+
+        previewMoodResetTask?.cancel()
+        previewMoodResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_500_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            self.previewMoodResetTask = nil
+            self.petController.setSystemState(self.systemMonitor.metrics, enabled: self.config.systemMonitorEnabled)
+        }
+
+        if eventType == "meeting" || eventType == "meeting_started" {
+            // In quiet meeting mode, only top pill `🤫 开会静音中` is shown — zero disturbing bubble or audio!
+            bubbleController.clearBubbleStack()
+            return
+        }
+
+        let sampleTopProc = (eventType == "overheat" || eventType == "cpu_high")
+            ? (systemMonitor.metrics.topProcesses.first?.name ?? "node")
+            : nil
+
+        Task { [weak self] in
+            guard let self = self else { return }
+            if let resp = await self.daemon.sendSystemEvent(
+                eventType: eventType,
+                detail: detail,
+                severity: "warn",
+                inMeeting: false,
+                topProcess: sampleTopProc,
+                metrics: self.systemMonitor.metrics,
+                force: true
+            ), resp.ok {
+                return
+            }
+            self.showOfflineSystemFeedback(eventType: eventType, detail: detail, inMeeting: false)
+        }
+    }
+
+    private func showOfflineSystemFeedback(eventType: String, detail: String, inMeeting: Bool) {
+        guard !inMeeting, eventType != "meeting", eventType != "meeting_started" else { return }
+        let msg: String
+        let state: PetState
+        let emotion: String
+        let category = SystemMonitor.category(forEvent: eventType)
+        let actions: [String] = (category == "perf")
+            ? ["top_procs", "snooze_1h", "dismiss"]
+            : ["snooze_1h", "dismiss"]
+
+        switch eventType {
+        case "overheat", "cpu_high":
+            msg = "好烫好烫！CPU 负载飙高啦（\(detail.isEmpty ? "高负载" : detail)），快看看是谁在吃资源！"
+            state = .error; emotion = "worried"
+        case "thermal_throttle", "thermal_high":
+            msg = "机身明显发烫触发降频啦（\(detail.isEmpty ? "过热降频" : detail)），让电脑歇口气吧🔥"
+            state = .error; emotion = "worried"
+        case "swap_stress", "mem_stress", "mem_high":
+            msg = "内存与 Swap 吃紧啦（\(detail.isEmpty ? "高内存压力" : detail)），要不要关掉几个后台大户？"
+            state = .error; emotion = "worried"
+        case "battery_critical":
+            msg = "紧急告警！电量跌破 10%（仅剩 \(detail.isEmpty ? "9%" : detail)），再不插电就要关机啦🪫"
+            state = .error; emotion = "worried"
+        case "low_battery", "battery_low":
+            msg = "电量只剩 \(detail.isEmpty ? "低电量" : detail) 啦，快给电脑插上电源吧！"
+            state = .error; emotion = "worried"
+        case "power_plugged":
+            msg = "⚡ 能量注入！插上电源满血复活啦~"
+            state = .happy; emotion = "happy"
+        case "power_unplugged":
+            msg = "拔掉电源切到电池供电咯（\(detail.isEmpty ? "电池模式" : detail)），记得留意电量哦~"
+            state = .idle; emotion = "neutral"
+        case "battery_full":
+            msg = "🔋 电量 100% 充满啦，随时可以带着电脑出发✨"
+            state = .happy; emotion = "happy"
+        case "offline", "network_offline":
+            msg = "呜哇！断网啦，快检查一下 Wi-Fi 或代理吧！"
+            state = .error; emotion = "worried"
+        case "network_restored", "network_online":
+            msg = "📶 网络恢复连接啦！我们继续冲鸭✨"
+            state = .happy; emotion = "happy"
+        case "headphones_connected", "headphone_connected":
+            msg = "🎧 检测到连上 \(detail.isEmpty ? "蓝牙耳机" : detail) 啦！我也同步戴上小耳机陪你听~"
+            state = .happy; emotion = "happy"
+        case "display_connected":
+            msg = "🖥️ 外接大屏接入成功（\(detail.isEmpty ? "多屏工作台" : detail)），视野瞬间开阔！"
+            state = .happy; emotion = "happy"
+        case "wake_greeting", "system_wake":
+            msg = "\(detail.isEmpty ? "欢迎回来" : detail)！新的一段编码时光开始咯✨"
+            state = .happy; emotion = "happy"
+        case "welcome_back":
+            msg = "你回来啦！等你好久咯，准备好继续大展身手了吗✨"
+            state = .happy; emotion = "happy"
+        case "wellness", "sedentary_break":
+            msg = "已经连着专注 \(detail.isEmpty ? "90 分钟" : detail) 啦，起身喝口水活动一下肩膀吧☕"
+            state = .idle; emotion = "shy"
+        case "late_night":
+            msg = "已经\(detail.isEmpty ? "凌晨一点多" : detail)啦…代码明天再写，快去睡觉养精神好不好🌙"
+            state = .sleeping; emotion = "sleepy"
+        default:
+            msg = "检测到电脑状态变化：\(detail.isEmpty ? eventType : detail)"
+            state = .idle; emotion = "neutral"
+        }
+        petController.setState(state, emotion: emotion)
+        bubbleController.showBubble(BubblePayload(
+            text: msg,
+            emotion: emotion,
+            ttlMs: 8500,
+            kind: "system",
+            systemEvent: eventType,
+            category: category,
+            actions: actions
+        ))
+    }
+
+
+    func showOfflineInteractionFeedback(action: String, count: Int) {
+        switch action {
+        case "poke":
+            petController.setState(.jealous, emotion: "tsundere")
+            bubbleController.showBubble(BubblePayload(
+                text: count >= 4 ? "呜哇别一直戳人家啦！再戳要生气了哦💢" : "喂！戳我干嘛，代码写完了吗~",
+                emotion: "tsundere",
+                ttlMs: 3600
+            ))
+        case "double_click":
+            triggerShowQuota()
+        default:
+            petController.setState(.happy, emotion: "shy")
+            bubbleController.showBubble(BubblePayload(
+                text: "摸摸头什么的……才、才没有很开心呢♥",
+                emotion: "shy",
+                ttlMs: 3600
+            ))
+        }
+    }
+
+}
