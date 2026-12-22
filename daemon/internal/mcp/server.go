@@ -37,6 +37,7 @@ const (
 	DefaultProtocolVersion = "2024-11-05"
 	DefaultDaemonURL       = "http://127.0.0.1:17388"
 	maxOfflinePreviewBytes = 350 * 1024
+	lsReconnectHintText    = "Antigravity LS is currently disconnected; Hooks/MCP work normally. To enable voice sidebar dispatch, run agy-petd connect-ls or /pet-connect inside an Antigravity chat."
 )
 
 // Options configures the MCP stdio server.
@@ -45,6 +46,7 @@ type Options struct {
 	DataDir    string
 	ConfigPath string
 	DaemonURL  string
+	PackLoader *packs.Loader
 	HTTPClient *http.Client
 	GOOS       string
 	RunScript  func(ctx context.Context, scriptPath string) (string, error)
@@ -114,6 +116,11 @@ func New(opts Options) (*Server, error) {
 		logger = log.New(os.Stderr, "[agy-pet-mcp] ", log.LstdFlags)
 	}
 
+	packLoader := opts.PackLoader
+	if packLoader == nil {
+		packLoader = packs.NewLoader(repoRoot)
+	}
+
 	s := &Server{
 		repoRoot:     repoRoot,
 		dataDir:      strings.TrimSpace(opts.DataDir),
@@ -122,7 +129,7 @@ func New(opts Options) (*Server, error) {
 		goos:         goos,
 		httpClient:   client,
 		cfgStore:     cfgStore,
-		packLoader:   packs.NewLoader(repoRoot),
+		packLoader:   packLoader,
 		runScript:    opts.RunScript,
 		logger:       logger,
 	}
@@ -649,6 +656,7 @@ type panelStatePayload struct {
 	DaemonURL                 string            `json:"daemonUrl"`
 	Platform                  string            `json:"platform"`
 	LSConnected               bool              `json:"lsConnected"`
+	LSReconnectHint           string            `json:"ls_reconnect_hint,omitempty"`
 	TTSStatus                 string            `json:"ttsStatus"`
 	State                     model.PetState    `json:"state"`
 	ShowcaseActive            bool              `json:"showcaseActive"`
@@ -756,18 +764,25 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 		ttsStatus = "offline"
 	}
 
+	lsConnected := online && health.LSConnected
+	lsReconnectHint := ""
+	if !lsConnected {
+		lsReconnectHint = lsReconnectHintText
+	}
+
 	payload := panelStatePayload{
-		DaemonOnline:   online,
-		DaemonURL:      s.daemonURL,
-		Platform:       s.goos,
-		LSConnected:    online && health.LSConnected,
-		TTSStatus:      ttsStatus,
-		State:          petState,
-		ShowcaseActive: showcaseActive,
-		Config:         cfg,
-		CurrentPack:    current,
-		IdleMotion:     resolveIdleMotion(cfg, cfg.PackID),
-		Packs:          summaries,
+		DaemonOnline:    online,
+		DaemonURL:       s.daemonURL,
+		Platform:        s.goos,
+		LSConnected:     lsConnected,
+		LSReconnectHint: lsReconnectHint,
+		TTSStatus:       ttsStatus,
+		State:           petState,
+		ShowcaseActive:  showcaseActive,
+		Config:          cfg,
+		CurrentPack:     current,
+		IdleMotion:      resolveIdleMotion(cfg, cfg.PackID),
+		Packs:           summaries,
 	}
 
 	if includeOfflinePreview && !online && current != nil {
@@ -873,19 +888,27 @@ func (s *Server) toolSwitchPack(ctx context.Context, rawArgs json.RawMessage) to
 }
 
 func (s *Server) applyPackSwitch(ctx context.Context, packID string) (bool, error) {
-	// Validate pack exists (check daemon packs if online, otherwise local packs).
+	// Validate pack exists (check daemon packs if online, otherwise local packs),
+	// resolving canonical aliases such as doujie <-> doujie-heisi cleanly.
 	avail := s.listAvailablePacks(ctx)
 	if len(avail) > 0 {
-		found := false
-		for _, p := range avail {
-			if p.ID == packID {
-				found = true
+		resolved := ""
+		candidates := packs.PackAliases(packID)
+		for _, cand := range candidates {
+			for _, p := range avail {
+				if p.ID == cand {
+					resolved = p.ID
+					break
+				}
+			}
+			if resolved != "" {
 				break
 			}
 		}
-		if !found {
+		if resolved == "" {
 			return false, fmt.Errorf("未找到角色 pack %q", packID)
 		}
+		packID = resolved
 	}
 	patch := model.ConfigPatch{PackID: &packID}
 	_, viaDaemon, err := s.updateConfig(ctx, patch)
