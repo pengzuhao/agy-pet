@@ -914,7 +914,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 let dx: CGFloat = (edgeDwellSide == .right)
                     ? max(4, visibleRightX - dw - 10)
                     : min(w - dw - 4, visibleLeftX + 10)
-                dwellChipLabel.frame = NSRect(x: dx.rounded(), y: (h - dh - 10).rounded(), width: dw.rounded(), height: dh)
+                // Stack cleanly below top mood/task pills so the 2.0s countdown never overlaps taskBadgeBtn
+                let dy = max(42, min((h - dh - 10).rounded(), (topStackCursorY - dh).rounded()))
+                dwellChipLabel.frame = NSRect(x: dx.rounded(), y: dy, width: dw.rounded(), height: dh)
+                topStackCursorY = dy - 4
             }
         }
 
