@@ -7,7 +7,7 @@
 Native Swift 6 Metal transparent overlay + local Go daemon (`127.0.0.1`) · Works out of the box with Antigravity, Claude Code, Codex, Cursor, WorkBuddy, DSH & MCP · Built-in flagship pack + 8 optional downloadable packs · Optional offline voice engine
 
 [![macOS First](https://img.shields.io/badge/macOS-13%2B%20(Primary)-000000?logo=apple&logoColor=white)](https://github.com/pengzuhao/agy-pet/releases)
-[![Windows Experimental](https://img.shields.io/badge/Windows-10%2F11%20(Experimental)-0078D6?logo=windows&logoColor=white)](./docs/CROSS_PLATFORM_AND_AGENTS.md)
+[![Windows Native WPF](https://img.shields.io/badge/Windows-10%2F11%20(.NET%208%20WPF)-0078D6?logo=windows&logoColor=white)](./docs/CROSS_PLATFORM_AND_AGENTS.md)
 [![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white)](./app/Package.swift)
 [![Go 1.24](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)](./daemon/go.mod)
 [![100% Local](https://img.shields.io/badge/Privacy-100%25%20Local%20Loopback-10B981)](./SECURITY.md)
@@ -61,19 +61,26 @@ curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh |
 ```
 
 <details>
-<summary>Windows 10/11 (Experimental) Quickstart</summary>
+<summary>Windows 10/11 (Native C# .NET 8 WPF + WebView2) Quickstart</summary>
 
-Requires Git, Go 1.24+, and Node.js 20+:
+**Zero Node.js · Zero Electron · Zero extra runtime required** (self-contained C# .NET 8 WPF + WebView2 desktop shell):
+
+1. Download **`AgyPet-v0.2.0-win-x64.zip`** from [GitHub Releases](https://github.com/pengzuhao/agy-pet/releases), extract and launch `AgyPet.exe`, **or** run the one-line PowerShell installer:
 
 ```powershell
-# Minimal edition (recommended for quick trial)
+# Default install (downloads prebuilt self-contained C# WPF bundle; no Node.js or Python needed)
+irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
+
+# Minimal / Lite edition (starts in minimal mode; install managed voice runtime anytime from Settings)
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -Edition lite
 
-# Full edition (with optional voice-engine via uv / Python 3.12)
-irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1 | iex
+# Build from source (requires Go 1.24+ and .NET 8 SDK — zero Node.js)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.ps1))) -FromSource
 ```
 
-See [docs/CROSS_PLATFORM_AND_AGENTS.md](./docs/CROSS_PLATFORM_AND_AGENTS.md) for Windows packaging and limitations.
+Need offline voice TTS/STT? Open **Settings Center → 通用与外观 → 本地语音运行时** and click **「一键安装本地语音」** to install an isolated `uv` + Python 3.12 runtime (auto-configured for ONNX on Windows, zero system Python pollution).
+
+See [docs/CROSS_PLATFORM_AND_AGENTS.md](./docs/CROSS_PLATFORM_AND_AGENTS.md) for Windows packaging and details.
 
 </details>
 
@@ -83,8 +90,8 @@ See [docs/CROSS_PLATFORM_AND_AGENTS.md](./docs/CROSS_PLATFORM_AND_AGENTS.md) for
 
 | Platform | Status | Client | Highlights |
 | --- | --- | --- | --- |
-| **macOS 13+ (Apple Silicon & Intel)** | **Primary (First-Class)** | Native Swift 6 (`AgyPet.app`) | Metal NV12 stacked-alpha 24fps video, dual `NSPanel` zero-obstruction overlay, full-screen IDE visibility, screen-share hiding (`sharingType = .none`), global voice hotkeys, native `.dmg` |
-| **Windows 10/11** | **Experimental** | Electron (`windows-app/`) | WebGL2 transparent overlay, shared Settings UI, Go daemon multi-agent hooks & MCP; voice hotkeys and native polish are still evolving |
+| **macOS 13+ (Apple Silicon & Intel)** | **Primary (First-Class)** | Native Swift 6 (`AgyPet.app`) | Metal NV12 stacked-alpha 24fps video, dual `NSPanel` zero-obstruction overlay, full-screen IDE visibility, screen-share hiding (`sharingType = .none`), global voice hotkeys, standalone `.dmg` |
+| **Windows 10/11 (x64)** | **Native WPF** | **C# .NET 8 WPF + WebView2 原生桌面壳（零 Node.js、零额外运行库）** (`windows-app/`) | Self-contained `.exe` bundle, transparent WebView2 stacked-alpha pet overlay (`https://agypet.local/`), pure native WPF bubbles/approvals/tray, shared Settings UI, Go daemon multi-agent hooks & MCP |
 
 ---
 
@@ -187,10 +194,14 @@ To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flag
 
 ## 🎙️ Optional Offline Voice Engine & Personas
 
-The local `voice-engine` is **100% optional** and **unloads automatically when idle (0 MB VRAM/RAM while sleeping)**. You can toggle between modes anytime from Settings, the menu bar, or CLI (`agy-pet mode minimal` / `agy-pet mode super`):
+The local `voice-engine` is **100% optional**, runs inside an **isolated managed Python (`uv`) runtime with zero system Python pollution**, and **unloads automatically when idle (0 MB VRAM/RAM while sleeping)**. You can toggle between modes anytime from Settings, the menu bar, or CLI (`agy-pet mode minimal` / `agy-pet mode super`):
 
 - **🪶 Minimal Mode (`--lite`)**: Zero Python/`uv`/voice models. Keeps transparent 24fps animations, petting/poking interactions, pinned/carousel motions, multi-agent status bubbles, opt-in approvals, and 21 system awareness triggers.
 - **🚀 Super Mode (Full)**: Adds 100% local offline TTS (`Apple Silicon MLX` ➔ `Kokoro v1.1-zh` ➔ `Sherpa VITS` ➔ `macOS say`), offline STT (`Qwen3-ASR` / `SenseVoice` / `SFSpeechRecognizer`), 7-emotion modulation, 8 instant WAV cues, and continuous voice chat (`⌥⌃Space`, `⌥Space`, `⌥⇧Space`, `Esc` barge-in).
+- **📦 托管 Python (`uv`) 隔离语音运行时（零系统污染）**:
+  - **不碰系统 Python / 全局 PATH**：由 `agy-petd` 在应用独立数据目录内托管安装 `uv`、Python 3.12、隔离虚拟环境与离线模型（macOS：`~/Library/Application Support/AgyPet/`；Windows：`%LOCALAPPDATA%\AgyPet\data\`）。
+  - **设置页一键安装 / 一键清理**：打开 **设置中心 → 通用与外观 → 本地语音运行时**，支持自动/国内镜像（`hf-mirror`）选择、实时进度条展示，以及一键彻底清理运行时与模型释放磁盘空间。
+  - **平台依赖自动分组**：macOS Apple Silicon (`darwin/arm64`) 自动启用 **Apple MLX** (`--extra mlx`) 加速；Windows 与 Intel macOS 自动启用跨平台 **ONNX (`sherpa-onnx`)** 后端。
 
 | Feature | Included Presets |
 | --- | --- |
@@ -227,13 +238,16 @@ All services bind strictly to `127.0.0.1` with zero external cloud dependencies:
 go -C daemon test -race -count=1 ./...
 go -C daemon build -o bin/agy-petd ./cmd/agy-petd
 
-# 2. Build standalone macOS AgyPet.app (embeds agy-petd + packs/dafeiyu + packs/catalog.json)
+# 2. Build standalone macOS AgyPet.app (embeds agy-petd + packs/dafeiyu + packs/catalog.json + lightweight voice-engine source)
 APP_VERSION=0.2.0 ./app/bundle.sh
 
 # 3. Create macOS .dmg installer (uses native hdiutil)
 ./scripts/build-dmg.sh --version 0.2.0
 
-# 4. Package plugin archive & optional character pack tarballs
+# 4. Build standalone Windows C# .NET 8 WPF bundle (on Windows with Go 1.24+ & .NET 8 SDK)
+# pwsh -File ./scripts/build-windows.ps1 -Version 0.2.0
+
+# 5. Package plugin archive & optional character pack tarballs
 ./scripts/package-plugin.sh
 ./scripts/package-packs.sh
 ```

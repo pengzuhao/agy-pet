@@ -428,3 +428,83 @@ struct VoiceTranscribeResponse: Codable {
     let emotion: String?
 }
 
+struct VoiceRuntimeStatus: Codable, Equatable, Sendable {
+    let installed: Bool
+    let ready: Bool
+    let state: String           // idle | installing | ready | error
+    let step: String
+    let progress: Int           // 0-100
+    let message: String
+    let error: String
+    let platformBackend: String // mlx | onnx
+    let dataDir: String
+    let venvPath: String
+    let modelsDir: String
+    let diskUsageMB: Double
+    let usingDevVenv: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case installed, ready, state, step, progress, message, error
+        case platformBackend, dataDir, venvPath, modelsDir, diskUsageMB, usingDevVenv
+    }
+
+    init(
+        installed: Bool = false,
+        ready: Bool = false,
+        state: String = "idle",
+        step: String = "",
+        progress: Int = 0,
+        message: String = "",
+        error: String = "",
+        platformBackend: String = "mlx",
+        dataDir: String = "",
+        venvPath: String = "",
+        modelsDir: String = "",
+        diskUsageMB: Double = 0,
+        usingDevVenv: Bool = false
+    ) {
+        self.installed = installed
+        self.ready = ready
+        self.state = state
+        self.step = step
+        self.progress = progress
+        self.message = message
+        self.error = error
+        self.platformBackend = platformBackend
+        self.dataDir = dataDir
+        self.venvPath = venvPath
+        self.modelsDir = modelsDir
+        self.diskUsageMB = diskUsageMB
+        self.usingDevVenv = usingDevVenv
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.installed = (try? c.decode(Bool.self, forKey: .installed)) ?? false
+        self.ready = (try? c.decode(Bool.self, forKey: .ready)) ?? false
+        self.state = (try? c.decode(String.self, forKey: .state)) ?? "idle"
+        self.step = (try? c.decode(String.self, forKey: .step)) ?? ""
+        if let p = try? c.decode(Int.self, forKey: .progress) {
+            self.progress = p
+        } else if let pd = try? c.decode(Double.self, forKey: .progress) {
+            self.progress = Int(pd.rounded())
+        } else {
+            self.progress = 0
+        }
+        self.message = (try? c.decode(String.self, forKey: .message)) ?? ""
+        self.error = (try? c.decode(String.self, forKey: .error)) ?? ""
+        self.platformBackend = (try? c.decode(String.self, forKey: .platformBackend)) ?? "mlx"
+        self.dataDir = (try? c.decode(String.self, forKey: .dataDir)) ?? ""
+        self.venvPath = (try? c.decode(String.self, forKey: .venvPath)) ?? ""
+        self.modelsDir = (try? c.decode(String.self, forKey: .modelsDir)) ?? ""
+        if let d = try? c.decode(Double.self, forKey: .diskUsageMB) {
+            self.diskUsageMB = d
+        } else if let i = try? c.decode(Int.self, forKey: .diskUsageMB) {
+            self.diskUsageMB = Double(i)
+        } else {
+            self.diskUsageMB = 0
+        }
+        self.usingDevVenv = (try? c.decode(Bool.self, forKey: .usingDevVenv)) ?? false
+    }
+}
+

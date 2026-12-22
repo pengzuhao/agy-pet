@@ -413,6 +413,16 @@ extension AppDelegate {
             }
             self.settingsController.updateLSConnected(lsConnected)
         }
+
+        daemon.onVoiceSetupProgress = { [weak self] status in
+            guard let self = self else { return }
+            self.settingsController.updateVoiceRuntimeStatus(status)
+            if status.state == "ready" && status.ready {
+                Task { @MainActor [weak self] in
+                    await self?.syncAllFromDaemon()
+                }
+            }
+        }
     }
 
     // MARK: - System Events & Offline Feedback

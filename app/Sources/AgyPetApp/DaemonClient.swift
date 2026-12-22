@@ -33,6 +33,7 @@ final class DaemonClient: @unchecked Sendable {
     var onConfig: ((AppConfig) -> Void)?
     var onMotionPlay: ((MotionPlayEvent) -> Void)?
     var onLSStatusChanged: ((Bool) -> Void)?
+    var onVoiceSetupProgress: ((VoiceRuntimeStatus) -> Void)?
 
     init(baseURLString: String = "http://127.0.0.1:17388") {
         self.baseURL = URL(string: baseURLString)!
@@ -370,6 +371,10 @@ final class DaemonClient: @unchecked Sendable {
             if let ls = try? decoder.decode(LSStatusPayload.self, from: jsonData) {
                 await MainActor.run { self.onLSStatusChanged?(ls.lsConnected) }
             }
+        case "voice_setup_progress":
+            if let status = try? decoder.decode(VoiceRuntimeStatus.self, from: jsonData) {
+                await MainActor.run { self.onVoiceSetupProgress?(status) }
+            }
         default:
             break
         }
@@ -669,6 +674,72 @@ final class DaemonClient: @unchecked Sendable {
 
     func sendVoiceWarmup() async {
         _ = await postJSON(path: "api/voice/warmup", body: [:], timeout: 4)
+    }
+
+    func fetchVoiceRuntime() async -> VoiceRuntimeStatus? {
+        return await getJSON(path: "api/voice/runtime", as: VoiceRuntimeStatus.self, timeout: 6)
+    }
+
+    @discardableResult
+    func startVoiceSetup(downloadModels: Bool = true, mirror: String = "auto") async -> VoiceRuntimeStatus? {
+        let body: [String: Any] = [
+            "downloadModels": downloadModels,
+            "mirror": mirror
+        ]
+        return await postVoiceRuntimeAction(path: "api/voice/setup", body: body, timeout: 15)
+    }
+
+    @discardableResult
+    func uninstallVoiceRuntime(removeModels: Bool = true) async -> VoiceRuntimeStatus? {
+        let body: [String: Any] = [
+            "removeModels": removeModels
+        ]
+        return await postVoiceRuntimeAction(path: "api/voice/uninstall", body: body, timeout: 30)
+    }
+
+    private func postVoiceRuntimeAction(path: String, body: [String: Any], timeout: TimeInterval) async -> VoiceRuntimeStatus? {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        var req = URLRequest(url: baseURL.appendingPathComponent(path))
+        req.httpMethod = "POST"
+        req.timeoutInterval = timeout
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let status = try? JSONBridge.decoder.decode(VoiceRuntimeStatus.self, from: data) {
+                if (200...299).contains(code) || !status.error.isEmpty || status.state == "installing" {
+                    return status
+                }
+                return VoiceRuntimeStatus(
+                    installed: status.installed,
+                    ready: status.ready,
+                    state: "error",
+                    step: status.step,
+                    progress: status.progress,
+                    message: status.message,
+                    error: "HTTP \(code)",
+                    platformBackend: status.platformBackend,
+                    dataDir: status.dataDir,
+                    venvPath: status.venvPath,
+                    modelsDir: status.modelsDir,
+                    diskUsageMB: status.diskUsageMB,
+                    usingDevVenv: status.usingDevVenv
+                )
+            }
+            if !(200...299).contains(code) {
+                let errObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                let errText = (errObj?["error"] as? String)
+                    ?? String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return VoiceRuntimeStatus(
+                    state: "error",
+                    error: (errText?.isEmpty == false ? errText! : "HTTP \(code)")
+                )
+            }
+            return nil
+        } catch {
+            return nil
+        }
     }
 
     func transcribeAudio(
