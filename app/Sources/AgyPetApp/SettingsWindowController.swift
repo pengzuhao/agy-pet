@@ -404,6 +404,13 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if !clip.isEmpty {
                 onPlayMotionRequested?(clip, label, packId)
             }
+        case "loadPreviewVideo":
+            let reqId = (dict["reqId"] as? String) ?? ""
+            let packId = (dict["packId"] as? String) ?? ""
+            let rel = (dict["rel"] as? String) ?? ""
+            if !reqId.isEmpty && !packId.isEmpty && !rel.isEmpty {
+                loadPreviewVideoForWeb(reqId: reqId, packId: packId, rel: rel)
+            }
         case "copyText":
             if let text = dict["text"] as? String, !text.isEmpty {
                 let pb = NSPasteboard.general
@@ -421,6 +428,88 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         default:
             break
         }
+    }
+
+    private func loadPreviewVideoForWeb(reqId: String, packId: String, rel: String) {
+        let baseURL = self.daemonBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        Task.detached(priority: .userInitiated) { [weak self] in
+            var data = Self.readLocalPackVideoData(packId: packId, rel: rel)
+            if data == nil {
+                data = await Self.fetchDaemonPackVideoData(baseURL: baseURL, packId: packId, rel: rel)
+            }
+            let b64 = data?.base64EncodedString() ?? ""
+            let errMsg = (data == nil || b64.isEmpty) ? "无法读取动作视频" : ""
+            await MainActor.run { [weak self] in
+                guard let self = self, let wv = self.webView, self.isWebLoaded else { return }
+                let js = "if (window.agySettings && window.agySettings.onPreviewVideoData) { window.agySettings.onPreviewVideoData(reqId, b64, errMsg); }"
+                wv.callAsyncJavaScript(
+                    js,
+                    arguments: ["reqId": reqId, "b64": b64, "errMsg": errMsg],
+                    in: nil,
+                    in: .page,
+                    completionHandler: nil
+                )
+            }
+        }
+    }
+
+    private nonisolated static func isSafePreviewSegment(_ s: String) -> Bool {
+        guard !s.isEmpty, !s.hasPrefix("/"), !s.hasPrefix("\\") else { return false }
+        for seg in s.split(separator: "/", omittingEmptySubsequences: false) {
+            if seg == ".." || seg == "." || seg.isEmpty { return false }
+        }
+        return true
+    }
+
+    private nonisolated static func readLocalPackVideoData(packId: String, rel: String) -> Data? {
+        guard isSafePreviewSegment(packId), isSafePreviewSegment(rel) else { return nil }
+        let fm = FileManager.default
+        var roots: [URL] = [
+            fm.homeDirectoryForCurrentUser.appendingPathComponent(".config/agy-pet/packs", isDirectory: true)
+        ]
+        if let resURL = Bundle.main.resourceURL {
+            roots.append(resURL.appendingPathComponent("packs", isDirectory: true))
+        }
+        var cur = Bundle.main.bundleURL
+        for _ in 0..<6 {
+            cur = cur.deletingLastPathComponent()
+            let candidate = cur.appendingPathComponent("packs", isDirectory: true)
+            if fm.fileExists(atPath: candidate.path) {
+                roots.append(candidate)
+                break
+            }
+        }
+        var packIDs = [packId]
+        if packId == "doujie" { packIDs.append("doujie-heisi") }
+        else if packId == "doujie-heisi" { packIDs.append("doujie") }
+
+        for root in roots {
+            for pid in packIDs {
+                let packDir = root.appendingPathComponent(pid, isDirectory: true).standardizedFileURL
+                let fileURL = packDir.appendingPathComponent(rel).standardizedFileURL
+                let prefix = packDir.path.hasSuffix("/") ? packDir.path : packDir.path + "/"
+                guard fileURL.path.hasPrefix(prefix), fm.fileExists(atPath: fileURL.path) else { continue }
+                if let bytes = try? Data(contentsOf: fileURL), !bytes.isEmpty {
+                    return bytes
+                }
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func fetchDaemonPackVideoData(baseURL: String, packId: String, rel: String) async -> Data? {
+        guard let encodedPack = packId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "\(baseURL)/packs/\(encodedPack)/\(rel)") else {
+            return nil
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5.0)
+        req.httpMethod = "GET"
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              !data.isEmpty else {
+            return nil
+        }
+        return data
     }
 
     private func present3DModelOpenPanel(options: [String: Any]) {

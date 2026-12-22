@@ -483,6 +483,9 @@
     onPackInstallDone(payload) {
       if (modules.packs && modules.packs.onPackInstallDone) modules.packs.onPackInstallDone(payload);
     },
+    onPreviewVideoData(reqId, b64, errMsg) {
+      if (modules.packs && modules.packs.onPreviewVideoData) modules.packs.onPreviewVideoData(reqId, b64, errMsg);
+    },
     applyVoiceRuntimeStatus(status) {
       applyVoiceRuntimeStatus(status);
     }
