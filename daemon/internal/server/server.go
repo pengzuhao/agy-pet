@@ -24,6 +24,7 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
+	"github.com/pengzuhao/agy-pet/daemon/internal/control"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/packs"
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
@@ -42,9 +43,14 @@ type Dependencies struct {
 	AudioCache  *audio.Cache
 	PackLoader  *packs.Loader
 	TTS         *tts.Manager
-	Dispatcher  *agy.Dispatcher
-	Companion   *agy.CompanionBrain
-	Quota       *agy.QuotaFetcher
+	Dispatcher     *agy.Dispatcher
+	Companion      *agy.CompanionBrain
+	Quota          *agy.QuotaFetcher
+	ControlExec    control.Executor
+	DesktopExec    control.DesktopExecutor
+	ControlAudit   *control.AuditLog
+	ControlLimiter *control.RateLimiter
+	Contacts       *control.ContactStore
 }
 
 type dispatchedTask struct {
@@ -78,6 +84,21 @@ type Server struct {
 
 // New constructs the HTTP server and registers all routes.
 func New(deps Dependencies) *Server {
+	if deps.ControlExec == nil {
+		deps.ControlExec = control.NewExecutor()
+	}
+	if deps.DesktopExec == nil {
+		deps.DesktopExec = control.NewDesktopExecutor()
+	}
+	if deps.ControlAudit == nil {
+		deps.ControlAudit = control.NewAuditLog("")
+	}
+	if deps.ControlLimiter == nil {
+		deps.ControlLimiter = control.NewRateLimiter(nil)
+	}
+	if deps.Contacts == nil {
+		deps.Contacts, _ = control.NewContactStore("")
+	}
 	closeCtx, closeCancel := context.WithCancel(context.Background())
 	s := &Server{
 		deps:              deps,
@@ -295,6 +316,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/agents/{agent}/event", s.handleAgentWebhookEvent)
 	s.mux.HandleFunc("POST /api/hooks/{event}", s.handleHook)
 	s.mux.HandleFunc("POST /api/ls/connect", s.handleLSConnect)
+
+	// 4.5 macOS Computer Control, Safety Policies, Audit & Permissions
+	s.mux.HandleFunc("GET /api/control/status", s.handleControlStatus)
+	s.mux.HandleFunc("GET /api/control/history", s.handleControlHistory)
+	s.mux.HandleFunc("POST /api/control/execute", s.handleControlExecute)
+	s.mux.HandleFunc("POST /api/control/desktop/execute", s.handleControlDesktopExecute)
+	s.mux.HandleFunc("POST /api/control/permissions/check", s.handleControlPermissionsCheck)
+	s.mux.HandleFunc("GET /api/control/contacts", s.handleControlContactsList)
+	s.mux.HandleFunc("POST /api/control/contacts", s.handleControlContactsUpsert)
+	s.mux.HandleFunc("POST /api/control/contacts/import", s.handleControlContactsImport)
+	s.mux.HandleFunc("POST /api/control/contacts/resolve", s.handleControlContactsResolve)
+	s.mux.HandleFunc("DELETE /api/control/contacts/{id}", s.handleControlContactsDelete)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -1022,12 +1055,49 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// mode == "auto": fast-path explicit expression/motion showcase requests, otherwise consult companion brain.
+	// mode == "auto": fast-path explicit expression/motion showcase or unambiguous macOS control commands.
 	if agy.IsShowcaseIntent(text) {
 		go s.runVoiceShowcase(turnCtx, turnGen, cfg, p)
 		writeJSON(w, http.StatusOK, voiceInputResponse{
 			OK:    true,
 			Route: "showcase",
+		})
+		return
+	}
+	if localAction, ok := control.ParseLocalIntent(text); ok {
+		localAction.Source = "voice"
+		res := s.submitControlAction(localAction, true)
+		speakText := res.Message
+		if res.Denied {
+			speakText = res.Error
+		} else if !res.OK {
+			speakText = res.Error
+		} else if res.RequiresConfirmation {
+			if rr := res.RecipientResolution; rr != nil && rr.Ambiguous {
+				speakText = "检测到多个相近联系人，未自动替换，我先弹确认卡给你核对一下哦~"
+			} else if rr != nil && rr.Corrected {
+				speakText = fmt.Sprintf("已把联系人从「%s」纠正为「%s」，我先弹确认卡给你核对一下哦~", rr.Input, rr.Canonical)
+			} else {
+				speakText = "涉及安全操作，我先弹确认卡给你核对一下哦~"
+			}
+		}
+		if speakText != "" {
+			em := p.EmotionForState(model.StateHappy)
+			if res.Denied || !res.OK {
+				em = model.EmotionWorried
+			}
+			go func(line string, emo model.Emotion) {
+				hasAudio := s.speakSingle(turnCtx, turnGen, line, cfg.VoiceID, emo, "", false)
+				if turnCtx.Err() == nil {
+					s.emitVoiceTurnDone(turnGen, hasAudio, "control")
+				}
+			}(speakText, em)
+		} else {
+			s.emitVoiceTurnDone(turnGen, false, "control")
+		}
+		writeJSON(w, http.StatusOK, voiceInputResponse{
+			OK:    res.OK,
+			Route: "control",
 		})
 		return
 	}
@@ -1109,6 +1179,9 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 						s.deps.Machine.ShowBubble("⚠️ 新开 Antigravity 会话失败："+dErr.Error(), model.EmotionWorried, 8000, "error")
 					}
 					reportRoute("chat", "")
+				case "control":
+					reportRoute("control", "")
+					go s.parseAndRunControlJSON(dispatchPrompt, "voice", true)
 				case "showcase":
 					showcaseRequested.Store(true)
 					reportRoute("showcase", "")
@@ -1196,7 +1269,7 @@ func (s *Server) enqueueSentence(ctx context.Context, gen uint64, ch chan<- stri
 		return
 	}
 	snap := s.deps.Machine.Snapshot()
-	if snap.State != model.StateSpeaking {
+	if snap.State != model.StateSpeaking && snap.State != model.StateApproval {
 		s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
 	}
 	select {
@@ -2209,6 +2282,7 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 	}
 	_, err := s.deps.Approvals.Resolve(requestID, req.Decision)
 	if err != nil {
+		log.Printf("approval decision failed: req=%s decision=%q err=%v", requestID, req.Decision, err)
 		if errors.Is(err, approval.ErrInvalidDecision) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -2216,6 +2290,7 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
+	log.Printf("approval decision resolved: req=%s decision=%s", requestID, strings.ToLower(strings.TrimSpace(req.Decision)))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"requestId": requestID,
@@ -2386,12 +2461,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 		decision, timedOut := s.deps.Approvals.Wait(r.Context(), req.RequestID, time.Duration(timeoutSec)*time.Second)
 
+		s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
+		s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
 		s.deps.Hub.Broadcast("approval_resolved", model.ApprovalResolved{
 			RequestID: req.RequestID,
 			Decision:  decision,
 		})
-		s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
-		s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
 
 		switch decision {
 		case "allow":

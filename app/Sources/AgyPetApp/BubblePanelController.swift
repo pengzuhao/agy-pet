@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import QuartzCore
+import OSLog
 
 // MARK: - Native AppKit Bubble Panel Controller (Zero WebKit)
 
@@ -59,6 +60,9 @@ final class BubblePanelController: NSObject {
     private var activeApproval: ApprovalRequest?
     private var approvalDeadline: Date?
     private var approvalTotalSec: TimeInterval = 30.0
+    private var approvalPresentedAt: Date?
+    private let allowClickGuardSec: TimeInterval = 0.5
+    private let approvalLog = Logger(subsystem: "com.agypet.app", category: "approval")
 
     nonisolated(unsafe) private var dismissTimer: Timer?
     nonisolated(unsafe) private var quotaHoverHideTimer: Timer?
@@ -677,20 +681,38 @@ final class BubblePanelController: NSObject {
     // MARK: - Mode 4: High-Risk Approval Confirmation Card
 
     func showApproval(_ request: ApprovalRequest) {
+        if activeApproval?.requestId == request.requestId,
+           !isListening,
+           isVisible,
+           case .approval = activeContent {
+            approvalLog.debug("approval already visible, skipping duplicate render: req=\(request.requestId, privacy: .public)")
+            return
+        }
+        let isNewRequest = (activeApproval?.requestId != request.requestId)
         activeApproval = request
-        approvalTotalSec = TimeInterval(max(5, request.timeoutSec))
-        approvalDeadline = Date().addingTimeInterval(approvalTotalSec)
+        if isNewRequest || approvalDeadline == nil {
+            approvalTotalSec = TimeInterval(max(5, request.timeoutSec))
+            approvalDeadline = Date().addingTimeInterval(approvalTotalSec)
+        }
         clearQuotaState()
         stopModeTimers()
         dismissTimer?.invalidate()
         dismissTimer = nil
-        guard !isListening else { return }
+        guard !isListening else {
+            approvalLog.notice("approval deferred while listening: req=\(request.requestId, privacy: .public) tool=\(request.toolName, privacy: .public)")
+            return
+        }
 
         renderedBubbleIDs.removeAll()
         activeContent = .approval(request)
+        if isNewRequest || approvalPresentedAt == nil {
+            approvalPresentedAt = Date()
+        }
         renderApproval(request, animatePopIn: true)
         presentPanel()
         startApprovalCountdownTimer()
+        let f = panel.frame
+        approvalLog.notice("approval shown: req=\(request.requestId, privacy: .public) tool=\(request.toolName, privacy: .public) control=\(request.isComputerControl, privacy: .public) suppressed=\(self.isSuppressed, privacy: .public) frame=(\(Int(f.origin.x), privacy: .public),\(Int(f.origin.y), privacy: .public),\(Int(f.size.width), privacy: .public)x\(Int(f.size.height), privacy: .public))")
     }
 
     func resolveApproval(requestId: String) {
@@ -700,8 +722,12 @@ final class BubblePanelController: NSObject {
     }
 
     func clearApproval() {
+        if let prev = activeApproval {
+            approvalLog.notice("approval cleared: req=\(prev.requestId, privacy: .public) isListening=\(self.isListening, privacy: .public)")
+        }
         activeApproval = nil
         approvalDeadline = nil
+        approvalPresentedAt = nil
         approvalCountdownTimer?.invalidate()
         approvalCountdownTimer = nil
         if !isListening {
@@ -709,11 +735,26 @@ final class BubblePanelController: NSObject {
         }
     }
 
-    private func sendApprovalDecision(_ decision: String, requestId: String) {
+    func clearApprovalIfNotPreview() {
+        guard let active = activeApproval, !active.requestId.hasPrefix("preview-") else { return }
+        clearApproval()
+    }
+
+    private func sendApprovalDecision(_ decision: String, requestId: String, source: String) {
+        if decision == "allow", let shownAt = approvalPresentedAt {
+            let elapsed = Date().timeIntervalSince(shownAt)
+            if elapsed < allowClickGuardSec {
+                approvalLog.notice("approval allow ignored by misclick guard: req=\(requestId, privacy: .public) source=\(source, privacy: .public) elapsedMs=\(Int(elapsed * 1000), privacy: .public)")
+                return
+            }
+        }
+        let elapsedMs = approvalPresentedAt.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1
+        approvalLog.notice("approval decision triggered: req=\(requestId, privacy: .public) decision=\(decision, privacy: .public) source=\(source, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public)")
         approvalCountdownTimer?.invalidate()
         approvalCountdownTimer = nil
         activeApproval = nil
         approvalDeadline = nil
+        approvalPresentedAt = nil
         hidePanel()
         onApprovalDecision?(requestId, decision)
     }
@@ -731,13 +772,15 @@ final class BubblePanelController: NSObject {
         card.translatesAutoresizingMaskIntoConstraints = false
         card.widthAnchor.constraint(equalToConstant: cardWidth).isActive = true
 
-        // Header
-        let badge = BubbleBadgeView(text: "🛡️ 高风险审批 · \(req.toolName)", style: .worried, scale: s)
-        let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s))
-        closeBtn.toolTip = "交给 IDE"
+        let isControl = req.isComputerControl
         let reqID = req.requestId
+        let displayTool = isControl ? req.toolName.replacingOccurrences(of: "control_", with: "") : req.toolName
+        let badgeTitle = isControl ? "🛡️ 电脑控制确认 · \(displayTool)" : "🛡️ 高风险审批 · \(req.toolName)"
+        let badge = BubbleBadgeView(text: badgeTitle, style: .worried, scale: s)
+        let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s))
+        closeBtn.toolTip = isControl ? "取消执行" : "交给 IDE"
         closeBtn.onClick = { [weak self] in
-            self?.sendApprovalDecision("ask", requestId: reqID)
+            self?.sendApprovalDecision(isControl ? "deny" : "ask", requestId: reqID, source: "close_btn")
         }
 
         let headerRow = NSStackView(views: [badge, makeSpacer(), closeBtn])
@@ -813,7 +856,8 @@ final class BubblePanelController: NSObject {
 
         // Countdown meta row + track
         let remainSec = max(0, (approvalDeadline ?? Date().addingTimeInterval(approvalTotalSec)).timeIntervalSinceNow)
-        let cdHint = makeSingleLineLabel("超时将自动回退至 IDE 确认", font: NSFont.systemFont(ofSize: 11.0 * s, weight: .regular), color: BubblePalette.textSub)
+        let cdHintText = isControl ? "超时将自动取消执行" : "超时将自动回退至 IDE 确认"
+        let cdHint = makeSingleLineLabel(cdHintText, font: NSFont.systemFont(ofSize: 11.0 * s, weight: .regular), color: BubblePalette.textSub)
         let cdLabel = makeSingleLineLabel("\(Int(ceil(remainSec)))s", font: NSFont.monospacedDigitSystemFont(ofSize: 11.0 * s, weight: .semibold), color: BubblePalette.textSub)
         cdLabel.alignment = .right
         approvalCountdownLabel = cdLabel
@@ -831,20 +875,26 @@ final class BubblePanelController: NSObject {
         // Action buttons: Allow / Deny / IDE
         let allowBtn = BubbleActionButton(title: "✓ 允许 Allow", style: .allow, scale: s)
         allowBtn.onClick = { [weak self] in
-            self?.sendApprovalDecision("allow", requestId: reqID)
+            self?.sendApprovalDecision("allow", requestId: reqID, source: "allow_btn")
         }
 
         let denyBtn = BubbleActionButton(title: "✕ 拒绝 Deny", style: .deny, scale: s)
         denyBtn.onClick = { [weak self] in
-            self?.sendApprovalDecision("deny", requestId: reqID)
+            self?.sendApprovalDecision("deny", requestId: reqID, source: "deny_btn")
         }
 
-        let ideBtn = BubbleActionButton(title: "交给 IDE", style: .neutral, scale: s)
-        ideBtn.onClick = { [weak self] in
-            self?.sendApprovalDecision("ask", requestId: reqID)
+        let btnViews: [NSView]
+        if isControl {
+            btnViews = [allowBtn, denyBtn]
+        } else {
+            let ideBtn = BubbleActionButton(title: "交给 IDE", style: .neutral, scale: s)
+            ideBtn.onClick = { [weak self] in
+                self?.sendApprovalDecision("ask", requestId: reqID, source: "ide_btn")
+            }
+            btnViews = [allowBtn, denyBtn, ideBtn]
         }
 
-        let btnRow = NSStackView(views: [allowBtn, denyBtn, ideBtn])
+        let btnRow = NSStackView(views: btnViews)
         btnRow.orientation = .horizontal
         btnRow.distribution = .fillEqually
         btnRow.spacing = 7.0
@@ -894,7 +944,7 @@ final class BubblePanelController: NSObject {
                 self.approvalCountdownLabel?.stringValue = "\(Int(ceil(remain)))s"
                 self.approvalProgressBar?.setProgress(ratio, colors: [BubblePalette.accentPink, BubblePalette.amber, BubblePalette.accentLav], animated: true)
                 if remain <= 0 {
-                    self.sendApprovalDecision("ask", requestId: req.requestId)
+                    self.sendApprovalDecision(req.isComputerControl ? "deny" : "ask", requestId: req.requestId, source: "timeout")
                 }
             }
         }
@@ -2570,6 +2620,12 @@ private final class BubbleActionButton: NSView {
     private var isPressed = false { didSet { updateAppearance() } }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0.01 else { return nil }
+        let local = convert(point, from: superview)
+        return bounds.contains(local) ? self : nil
+    }
 
     init(title: String, style: Style, scale s: CGFloat) {
         self.style = style

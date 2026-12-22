@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
+	"github.com/pengzuhao/agy-pet/daemon/internal/control"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/packs"
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
@@ -57,10 +58,11 @@ type Server struct {
 	repoRoot     string
 	dataDir      string
 	daemonURL    string
-	daemonOrigin string
-	goos         string
-	httpClient   *http.Client
-	cfgStore     *config.Store
+	daemonOrigin      string
+	goos              string
+	httpClient        *http.Client
+	desktopHTTPClient *http.Client
+	cfgStore          *config.Store
 	packLoader   *packs.Loader
 	runScript    func(ctx context.Context, scriptPath string) (string, error)
 	logger       *log.Logger
@@ -100,8 +102,10 @@ func New(opts Options) (*Server, error) {
 	}
 
 	client := opts.HTTPClient
+	desktopClient := opts.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 4 * time.Second}
+		desktopClient = &http.Client{Timeout: 65 * time.Second}
 	}
 
 	goos := strings.TrimSpace(opts.GOOS)
@@ -118,10 +122,11 @@ func New(opts Options) (*Server, error) {
 		repoRoot:     repoRoot,
 		dataDir:      strings.TrimSpace(opts.DataDir),
 		daemonURL:    daemonURL,
-		daemonOrigin: daemonOrigin,
-		goos:         goos,
-		httpClient:   client,
-		cfgStore:     cfgStore,
+		daemonOrigin:      daemonOrigin,
+		goos:              goos,
+		httpClient:        client,
+		desktopHTTPClient: desktopClient,
+		cfgStore:          cfgStore,
 		packLoader:   packs.NewLoader(repoRoot),
 		runScript:    opts.RunScript,
 		logger:       logger,
@@ -264,7 +269,7 @@ func (s *Server) dispatch(ctx context.Context, method string, params json.RawMes
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": s.toolDefinitions()}, nil
+		return map[string]any{"tools": s.toolDefinitions(ctx)}, nil
 	case "tools/call":
 		return s.handleToolsCall(ctx, params)
 	case "resources/list":
@@ -349,13 +354,13 @@ func (s *Server) handleResourcesRead(params json.RawMessage) (any, *rpcError) {
 
 // --- Tool Definitions ---
 
-func (s *Server) toolDefinitions() []map[string]any {
+func (s *Server) toolDefinitions(ctx context.Context) []map[string]any {
 	appOnlyMeta := map[string]any{
 		"ui": map[string]any{
 			"visibility": []string{"app"},
 		},
 	}
-	return []map[string]any{
+	tools := []map[string]any{
 		{
 			"name":        "pet_open_panel",
 			"title":       "AGY-Pet",
@@ -548,6 +553,115 @@ func (s *Server) toolDefinitions() []map[string]any {
 			"_meta": appOnlyMeta,
 		},
 	}
+	if s.isPeekabooEnabled(ctx) {
+		tools = append(tools, desktopToolDefinitions()...)
+	}
+	return tools
+}
+
+func desktopToolDefinitions() []map[string]any {
+	return []map[string]any{
+		{
+			"name":        "desktop_list",
+			"title":       "List macOS Desktop Targets (Peekaboo)",
+			"description": "Read-only Peekaboo enumeration of running macOS apps, windows, screens, or an app's menus. Governed by AGY-Pet safety policies.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scope": map[string]any{
+						"type":        "string",
+						"enum":        []string{"apps", "windows", "screens", "menus"},
+						"description": "What to enumerate (default: apps). Both windows and menus require app.",
+					},
+					"app": map[string]any{
+						"type":        "string",
+						"description": "Target macOS app name (required when scope=windows or scope=menus).",
+					},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "desktop_see",
+			"title":       "Inspect macOS UI Tree (Peekaboo)",
+			"description": "Read-only Peekaboo accessibility tree & element map inspection (returns snapshot_id like ps1_... and element IDs like elem_7 for desktop_click/desktop_type/desktop_hotkey). Uses fast AX tree mode (--tree --no-screenshot) by default. Sensitive credential apps are hard-blocked.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"app": map[string]any{
+						"type":        "string",
+						"description": "Optional macOS application name or bundle ID to inspect.",
+					},
+					"annotate": map[string]any{
+						"type":        "boolean",
+						"description": "Use screenshot+annotation capture mode instead of fast AX --tree --no-screenshot mode (default: false).",
+					},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "desktop_click",
+			"title":       "Click macOS UI Element (Peekaboo)",
+			"description": "Click a macOS UI element via Peekaboo by elementId (from desktop_see), fuzzy query, or x,y coordinates. Requires AGY-Pet user confirmation card by default.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"app":        map[string]any{"type": "string", "description": "Optional target macOS app name."},
+					"elementId":  map[string]any{"type": "string", "description": "Element ID from desktop_see (e.g. elem_7)."},
+					"query":      map[string]any{"type": "string", "description": "Fuzzy element label/text to click."},
+					"coords":     map[string]any{"type": "string", "description": "Window-relative coordinates formatted as \"x,y\"; requires snapshotId from a fresh desktop_see for background clicks."},
+					"snapshotId": map[string]any{"type": "string", "description": "Optional snapshot ID from desktop_see (e.g. ps1_...)."},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "desktop_type",
+			"title":       "Type Text into macOS App (Peekaboo)",
+			"description": "Type text into the focused or targeted macOS input field via Peekaboo. Requires AGY-Pet confirmation card by default; text is redacted in audit logs.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"app":        map[string]any{"type": "string", "description": "Optional target macOS app name."},
+					"snapshotId": map[string]any{"type": "string", "description": "Optional snapshot ID from desktop_see (e.g. ps1_...) for targeted background typing."},
+					"text":       map[string]any{"type": "string", "description": "Text to type."},
+					"clear":      map[string]any{"type": "boolean", "description": "Clear existing field content before typing."},
+				},
+				"required":             []string{"text"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "desktop_hotkey",
+			"title":       "Send macOS Hotkey (Peekaboo)",
+			"description": "Send a keyboard shortcut combo (e.g. \"cmd,shift,t\", \"cmd+c\", or \"return\") via Peekaboo. Requires AGY-Pet confirmation card by default.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"app":        map[string]any{"type": "string", "description": "Optional target macOS app name."},
+					"snapshotId": map[string]any{"type": "string", "description": "Optional snapshot ID from desktop_see (e.g. ps1_...) for background dispatch; otherwise sends to foreground."},
+					"keys":       map[string]any{"type": "string", "description": "Keys separated by ',' or '+', e.g. \"cmd,shift,t\", \"cmd+c\", or \"return\"."},
+				},
+				"required":             []string{"keys"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			"name":        "desktop_menu",
+			"title":       "Click macOS Menu Item (Peekaboo)",
+			"description": "Click a macOS application menu bar item by label or path (e.g. \"File > New Tab\") via Peekaboo. Requires AGY-Pet confirmation card by default.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"app":      map[string]any{"type": "string", "description": "Target macOS app name."},
+					"menuPath": map[string]any{"type": "string", "description": "Menu item name or \"Menu > Submenu > Item\" path."},
+				},
+				"required":             []string{"app", "menuPath"},
+				"additionalProperties": false,
+			},
+		},
+	}
 }
 
 // --- Tool Call Handling ---
@@ -615,6 +729,8 @@ func (s *Server) handleToolsCall(ctx context.Context, rawParams json.RawMessage)
 		return s.toolAppState(ctx), nil
 	case "pet_app_update_config":
 		return s.toolAppUpdateConfig(ctx, args), nil
+	case "desktop_list", "desktop_see", "desktop_click", "desktop_type", "desktop_hotkey", "desktop_menu":
+		return s.toolDesktopControl(ctx, p.Name, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("Unknown tool: %s", p.Name)}
 	}
@@ -1132,6 +1248,71 @@ func (s *Server) toolAppUpdateConfig(ctx context.Context, rawArgs json.RawMessag
 		msg = "配置已写入本地 config.json（启动桌面宠后生效）"
 	}
 	return okResult(msg, payload)
+}
+
+func (s *Server) isPeekabooEnabled(ctx context.Context) bool {
+	if s.goos != "darwin" {
+		return false
+	}
+	var cfg model.Config
+	qCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	defer cancel()
+	status, err := s.getJSON(qCtx, "/api/config", &cfg)
+	if err != nil || status != http.StatusOK {
+		cfg = s.cfgStore.Get()
+	}
+	return cfg.ControlEnabled && cfg.ControlPeekabooEnabled
+}
+
+func (s *Server) toolDesktopControl(ctx context.Context, action string, rawArgs json.RawMessage) toolResult {
+	var req control.DesktopRequest
+	if err := json.Unmarshal(rawArgs, &req); err != nil {
+		return errResult("参数解析失败: "+err.Error(), nil)
+	}
+	req.Action = action
+	req.Source = "mcp"
+
+	bodyBytes, err := json.Marshal(req)
+	if err != nil {
+		return errResult("序列化请求失败: "+err.Error(), nil)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.daemonURL+"/api/control/desktop/execute", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return errResult("构造请求失败: "+err.Error(), nil)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.desktopHTTPClient.Do(httpReq)
+	if err != nil {
+		return errResult("无法连接到本地 AGY-Pet 守护进程（请先启动 AGY-Pet，桌面控制必须经由守护进程策略与确认卡执行）: "+err.Error(), nil)
+	}
+	defer resp.Body.Close()
+
+	var execRes control.DesktopExecutionResult
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&execRes); err != nil {
+		return errResult(fmt.Sprintf("守护进程返回异常响应 (HTTP %d): %v", resp.StatusCode, err), nil)
+	}
+	if !execRes.OK {
+		msg := execRes.Error
+		if msg == "" {
+			msg = fmt.Sprintf("桌面控制执行失败 (HTTP %d)", resp.StatusCode)
+		}
+		if execRes.PermissionHint != "" {
+			msg += "\n" + execRes.PermissionHint
+		}
+		return errResult(msg, execRes)
+	}
+	outText := execRes.Message
+	if execRes.Output != "" {
+		if outText != "" {
+			outText += "\n"
+		}
+		outText += execRes.Output
+		if execRes.Truncated {
+			outText += "\n...[output truncated]"
+		}
+	}
+	return okResult(outText, execRes)
 }
 
 // --- Daemon HTTP Client & Offline Fallback Helpers ---

@@ -1587,7 +1587,7 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Native macOS Sidebar (5 Consolidated Sections, Monochrome SF-Style SVG Icons) -->
+    <!-- Native macOS Sidebar (6 Consolidated Sections, Monochrome SF-Style SVG Icons) -->
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-orb" id="brand-orb">✦</div>
@@ -1615,6 +1615,11 @@
       <button class="nav-btn" data-tab="agents">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h.01M15 9h.01M9 15h6"/></svg>
         <span>Agent 接入</span>
+      </button>
+
+      <button class="nav-btn" data-tab="control">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        <span>电脑控制</span>
       </button>
 
       <button class="nav-btn" data-tab="security">
@@ -2099,7 +2104,243 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
         </details>
       </section>
 
-      <!-- 5. System Awareness & Security Tab (Unified from Sysmon + Privacy) -->
+      <!-- 5. macOS Computer Control Tab (Opt-in Safe by Default) -->
+      <section class="section" id="tab-control">
+        <div class="sec-header">
+          <div>
+            <h1 class="sec-title">电脑控制</h1>
+            <p class="sec-desc">默认关闭、按需启用：受控执行 macOS 轻量操作与可选 Peekaboo 桌面原语，高风险操作先弹原生确认卡。</p>
+          </div>
+          <div class="sec-actions">
+            <button type="button" class="secondary-btn" id="btn-check-control-perms">检测系统权限</button>
+          </div>
+        </div>
+
+        <div class="panel" id="ctl-unsupported-banner" style="display:none;">
+          <div class="sw-title">macOS 13+ 专属能力（Windows 支持规划中）</div>
+          <div class="sw-sub" style="margin-top:6px;line-height:1.6;">
+            当前运行在非 macOS 平台。本页提供的应用启停、浏览器标签控制、社交软件发消息、微信联系人纠错与 Peekaboo 桌面代理依赖 macOS 辅助功能 / 自动化接口，当前已自动安全停用，不影响桌宠展示、语音与多 Agent 联动。
+          </div>
+        </div>
+
+        <div id="ctl-macos-body">
+          <div class="group-heading" id="sec-control-group">
+            <span>总开关与系统权限</span>
+            <span class="value-pill" id="ctl-master-pill">默认关闭</span>
+          </div>
+          <div class="panel panel-flush">
+            <div class="switch-row">
+              <div>
+                <div class="sw-title">启用 macOS 电脑控制</div>
+                <div class="sw-sub">开启后支持通过语音或本地 API 打开/关闭应用、关浏览器标签页、搜索网页、发消息，并允许按需启用 Peekaboo 桌面代理</div>
+              </div>
+              <label class="toggle">
+                <input type="checkbox" id="sw-control-enabled" />
+                <span class="toggle-track"></span>
+              </label>
+            </div>
+
+            <div class="switch-row" style="flex-wrap:wrap;gap:8px;">
+              <div>
+                <div class="sw-title">系统隐私授权快捷入口</div>
+                <div class="sw-sub">首次使用关标签页/发消息或 Peekaboo 时按提示授权；重签 AgyPet.app 后需在辅助功能中重新勾选</div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="secondary-btn" data-open-privacy="accessibility" style="padding:4px 10px;font-size:11.5px;">辅助功能</button>
+                <button type="button" class="secondary-btn" data-open-privacy="automation" style="padding:4px 10px;font-size:11.5px;">自动化</button>
+                <button type="button" class="secondary-btn" data-open-privacy="screen_recording" style="padding:4px 10px;font-size:11.5px;">屏幕录制</button>
+              </div>
+            </div>
+
+            <div id="ctl-perms-result" style="display:none;padding:10px 14px;font-size:12px;line-height:1.5;border-top:1px solid var(--border-subtle,rgba(128,128,128,0.16));"></div>
+          </div>
+
+          <div class="panel" id="ctl-disabled-hint" style="display:none;font-size:12.5px;opacity:0.82;line-height:1.6;">
+            🔒 电脑控制当前处于关闭状态，所有控制指令与 Peekaboo 桌面代理均会被守护进程拦截。开启上方总开关后即可配置细粒度策略、微信联系人纠错与实验性能力。
+          </div>
+
+          <div id="ctl-sub-body">
+            <div class="group-heading"><span>常用动作策略</span></div>
+            <div class="panel panel-flush">
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">打开应用策略</div>
+                  <div class="sw-sub">调用 macOS open -a 启动目标应用（无需额外系统权限）</div>
+                </div>
+                <select id="sel-ctl-open-app" class="select-input">
+                  <option value="allow">直接执行</option>
+                  <option value="confirm">先弹确认卡</option>
+                  <option value="deny">禁止</option>
+                </select>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">关闭应用策略</div>
+                  <div class="sw-sub">系统核心与桌宠进程始终受硬保护，不可关闭</div>
+                </div>
+                <select id="sel-ctl-close-app" class="select-input">
+                  <option value="confirm">先弹确认卡（推荐）</option>
+                  <option value="allow">直接执行</option>
+                  <option value="deny">禁止</option>
+                </select>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">关闭浏览器标签页策略</div>
+                  <div class="sw-sub">支持 Chrome / Safari / Edge / Brave / Arc 当前标签页或按标题/URL 关键词关闭（Firefox 仅支持当前标签页）</div>
+                </div>
+                <select id="sel-ctl-close-tab" class="select-input">
+                  <option value="confirm">先弹确认卡（推荐）</option>
+                  <option value="allow">直接执行</option>
+                  <option value="deny">禁止</option>
+                </select>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">打开网页 / 网页搜索策略</div>
+                  <div class="sw-sub">仅允许 http:// 与 https://，自动拦截 file:/javascript: 等危险协议</div>
+                </div>
+                <select id="sel-ctl-browse" class="select-input">
+                  <option value="allow">直接执行</option>
+                  <option value="confirm">先弹确认卡</option>
+                  <option value="deny">禁止</option>
+                </select>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">社交软件发消息策略</div>
+                  <div class="sw-sub">支持微信 / 飞书 / 钉钉 / 企业微信 / QQ / Slack / Telegram / 信息</div>
+                </div>
+                <select id="sel-ctl-send-msg" class="select-input">
+                  <option value="confirm">先弹确认卡（推荐）</option>
+                  <option value="allow">直接执行</option>
+                  <option value="deny">禁止</option>
+                </select>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">发消息确认后自动按回车发送</div>
+                  <div class="sw-sub">默认关闭：仅将内容填入输入框作为草稿，由你核对后手动回车；开启后确认即自动发出</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-control-msg-autosend" />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+            </div>
+
+            <details class="native-disclosure" id="ctl-contacts-details">
+              <summary>本地微信联系人名单（同音字 / 拼音自动纠错<span id="wc-count-label"></span>）</summary>
+              <div style="font-size:11.5px;opacity:0.78;line-height:1.5;margin-bottom:8px;">
+                仅保存在本机 <code>~/.config/agy-pet/wechat_contacts.json</code>（0600 权限、零上传）。发送微信消息前自动按本地名单核对备注名片段、同音字、多音姓氏与模糊拼音；多个相近联系人冲突时不盲改，仅弹提醒核对。
+              </div>
+
+              <div style="display:grid;grid-template-columns:1.2fr 1.2fr 0.8fr auto auto;gap:6px;align-items:center;margin-bottom:6px;">
+                <input type="text" id="inp-wc-name" class="select-input" placeholder="微信备注/昵称（如 中工-王卓阳）" />
+                <input type="text" id="inp-wc-aliases" class="select-input" placeholder="别名/拼音（可选，逗号分隔）" />
+                <input type="text" id="inp-wc-note" class="select-input" placeholder="说明（可选）" />
+                <button type="button" class="secondary-btn" id="btn-wc-save" style="padding:5px 10px;font-size:12px;white-space:nowrap;">添加</button>
+                <button type="button" class="secondary-btn" id="btn-wc-cancel" style="display:none;padding:5px 8px;font-size:12px;white-space:nowrap;">取消</button>
+              </div>
+
+              <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+                <input type="text" id="inp-wc-test" class="select-input" placeholder="输入语音识别词测试纠错（如 王卓扬 / wangzhuoyang）" style="flex:1;" />
+                <button type="button" class="secondary-btn" id="btn-wc-test" style="padding:5px 10px;font-size:12px;white-space:nowrap;">测试纠错</button>
+                <button type="button" class="secondary-btn" id="btn-wc-toggle-import" style="padding:5px 10px;font-size:12px;white-space:nowrap;">批量导入</button>
+              </div>
+
+              <div id="wc-import-box" style="display:none;margin-bottom:8px;">
+                <textarea id="txt-wc-import" class="select-input" rows="4" style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;resize:vertical;padding:6px 8px;" placeholder="每行一条：&#10;中工-王卓阳 | 卓阳, 王总 | 研发&#10;文件传输助手&#10;Alice Chen | 爱丽丝 | 产品"></textarea>
+                <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:6px;">
+                  <button type="button" class="secondary-btn" id="btn-wc-do-import" style="padding:4px 12px;font-size:12px;">确认导入</button>
+                </div>
+              </div>
+
+              <div id="wc-status" style="display:none;font-size:11.5px;margin-bottom:6px;padding:4px 8px;border-radius:6px;background:rgba(128,128,128,0.08);"></div>
+              <div id="wc-contact-list" style="font-size:12px;max-height:220px;overflow-y:auto;line-height:1.5;">展开后加载本地联系人名单…</div>
+            </details>
+
+            <details class="native-disclosure" id="ctl-advanced-rules-details">
+              <summary>高级安全规则（频率上限与黑白名单）</summary>
+              <div class="panel panel-flush" style="margin-top:8px;">
+                <div class="switch-row">
+                  <div>
+                    <div class="sw-title">发消息频率上限（条 / 分钟）</div>
+                    <div class="sw-sub">防止语音误识别或循环触发连续发消息</div>
+                  </div>
+                  <input type="number" id="inp-ctl-rate-limit" min="1" max="30" value="6" class="select-input" style="width:78px;text-align:center;" />
+                </div>
+
+                <div class="switch-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+                  <div class="sw-title">应用允许名单（可选，逗号分隔，留空表示不限制）</div>
+                  <input type="text" id="inp-ctl-app-allowlist" placeholder="例：Safari, Google Chrome, WeChat, Feishu" class="select-input" style="width:100%;" />
+                </div>
+
+                <div class="switch-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+                  <div class="sw-title">应用禁止名单（逗号分隔，优先级高于允许名单）</div>
+                  <input type="text" id="inp-ctl-app-denylist" placeholder="例：Terminal, System Settings" class="select-input" style="width:100%;" />
+                </div>
+
+                <div class="switch-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+                  <div class="sw-title">域名禁止名单（逗号分隔，自动拦截对应域名及子域名）</div>
+                  <input type="text" id="inp-ctl-domain-denylist" placeholder="例：example.com, internal.corp" class="select-input" style="width:100%;" />
+                </div>
+              </div>
+            </details>
+
+            <details class="native-disclosure" id="ctl-peekaboo-details">
+              <summary>Peekaboo 通用桌面控制（实验性 MCP 代理<span id="ctl-peekaboo-badge"> · 默认关闭</span>）</summary>
+              <div class="panel panel-flush" style="margin-top:8px;">
+                <div class="switch-row">
+                  <div>
+                    <div class="sw-title">启用 Peekaboo 通用桌面控制</div>
+                    <div class="sw-sub">开启后才在 AGY-Pet MCP 中暴露 6 个桌面原语（desktop_list/see/click/type/hotkey/menu）；代码级硬拦截 1Password/钥匙串/系统认证弹窗与自身确认卡</div>
+                  </div>
+                  <label class="toggle">
+                    <input type="checkbox" id="sw-control-peekaboo" />
+                    <span class="toggle-track"></span>
+                  </label>
+                </div>
+
+                <div class="switch-row">
+                  <div>
+                    <div class="sw-title">通用桌面交互策略（点击 / 输入 / 快捷键 / 菜单）</div>
+                    <div class="sw-sub">读屏与 AX 树观测默认放行，写操作强烈建议保持「先弹确认卡」</div>
+                  </div>
+                  <select id="sel-ctl-desktop-act" class="select-input">
+                    <option value="confirm">先弹确认卡（推荐）</option>
+                    <option value="allow">直接执行</option>
+                    <option value="deny">禁止</option>
+                  </select>
+                </div>
+
+                <div class="switch-row" style="flex-wrap:wrap;gap:8px;">
+                  <div style="min-width:0;flex:1;">
+                    <div class="sw-title">按需安装 Peekaboo CLI（主安装脚本不默认捆绑）</div>
+                    <div class="sw-sub" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">brew install openclaw/tap/peekaboo</div>
+                  </div>
+                  <button type="button" class="secondary-btn" id="btn-copy-peekaboo-cmd" style="padding:4px 10px;font-size:11.5px;white-space:nowrap;">复制安装命令</button>
+                </div>
+              </div>
+            </details>
+
+            <details class="native-disclosure" id="ctl-audit-details">
+              <summary>最近电脑控制审计记录（消息正文与输入文本自动脱敏）</summary>
+              <div style="display:flex;justify-content:flex-end;margin:6px 0 8px;">
+                <button type="button" class="secondary-btn" id="btn-refresh-control-history" style="padding:3px 10px;font-size:11.5px;">刷新记录</button>
+              </div>
+              <div id="ctl-audit-list" style="font-size:12px;opacity:0.86;line-height:1.55;">展开后点击刷新查看最近记录…</div>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. System Awareness & Security Tab (Unified from Sysmon + Privacy) -->
       <section class="section" id="tab-security">
         <div class="sec-header">
           <div>
@@ -2347,8 +2588,17 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
       monitorNetworkEnabled: true,
       monitorWellnessEnabled: true,
       monitorSceneEnabled: true,
-      monitorSoundEnabled: true
+      monitorSoundEnabled: true,
+      controlEnabled: false,
+      controlPeekabooEnabled: false,
+      controlPolicies: { open_app: 'allow', close_app: 'confirm', close_tab: 'confirm', open_url: 'allow', web_search: 'allow', send_message: 'confirm', desktop_read: 'allow', desktop_act: 'confirm' },
+      controlAppAllowlist: [],
+      controlAppDenylist: [],
+      controlDomainDenylist: [],
+      controlMsgAutoSend: false,
+      controlMsgRateLimitPerMin: 6
     },
+    platform: '',
     personas: [],
     voices: [],
     packs: [],
@@ -2410,13 +2660,29 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
     persona: 'voice',
     voice: 'voice',
     agents: 'agents',
+    control: 'control',
     sysmon: 'security',
     privacy: 'security',
     security: 'security'
   };
 
   let activeTabName = 'general';
+  let controlTabLoaded = false;
   const mainScroller = document.querySelector('.main');
+  function isMacOSPlatform() {
+    if (state.platform) return state.platform === 'darwin';
+    const plat = (navigator.platform || navigator.userAgent || '').toLowerCase();
+    return plat.includes('mac');
+  }
+  function syncControlPlatformView() {
+    const supported = isMacOSPlatform();
+    const banner = document.getElementById('ctl-unsupported-banner');
+    const body = document.getElementById('ctl-macos-body');
+    const permBtn = document.getElementById('btn-check-control-perms');
+    if (banner) banner.style.display = supported ? 'none' : 'block';
+    if (body) body.style.display = supported ? 'block' : 'none';
+    if (permBtn) permBtn.style.display = supported ? '' : 'none';
+  }
   function activateTab(rawTab) {
     const tab = TAB_ALIAS_MAP[rawTab] || 'general';
     activeTabName = tab;
@@ -2426,6 +2692,14 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
     if (tab !== 'packs') stopInlineVideoPreview();
     if (tab === 'security') renderSystemMetrics();
     if (tab === 'agents') loadAgents();
+    if (tab === 'control') {
+      syncControlPlatformView();
+      if (isMacOSPlatform() && !controlTabLoaded) {
+        controlTabLoaded = true;
+        postNative({ type: 'checkControlPermissions' });
+        postNative({ type: 'loadWeChatContacts' });
+      }
+    }
   }
 
   document.querySelectorAll('.nav-btn').forEach((btn) => {
@@ -4037,6 +4311,39 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
   const swSysWellness = document.getElementById('sw-sys-wellness');
   const swSysScene = document.getElementById('sw-sys-scene');
   const swSysSound = document.getElementById('sw-sys-sound');
+  const swControlEnabled = document.getElementById('sw-control-enabled');
+  const swControlPeekaboo = document.getElementById('sw-control-peekaboo');
+  const selCtlOpenApp = document.getElementById('sel-ctl-open-app');
+  const selCtlCloseApp = document.getElementById('sel-ctl-close-app');
+  const selCtlCloseTab = document.getElementById('sel-ctl-close-tab');
+  const selCtlBrowse = document.getElementById('sel-ctl-browse');
+  const selCtlSendMsg = document.getElementById('sel-ctl-send-msg');
+  const selCtlDesktopAct = document.getElementById('sel-ctl-desktop-act');
+  const swControlMsgAutoSend = document.getElementById('sw-control-msg-autosend');
+  const inpCtlRateLimit = document.getElementById('inp-ctl-rate-limit');
+  const inpCtlAppAllow = document.getElementById('inp-ctl-app-allowlist');
+  const inpCtlAppDeny = document.getElementById('inp-ctl-app-denylist');
+  const inpCtlDomainDeny = document.getElementById('inp-ctl-domain-denylist');
+  const btnCheckControlPerms = document.getElementById('btn-check-control-perms');
+  const ctlPermsResult = document.getElementById('ctl-perms-result');
+  const ctlContactsDetails = document.getElementById('ctl-contacts-details');
+  const wcCountLabel = document.getElementById('wc-count-label');
+  const inpWcName = document.getElementById('inp-wc-name');
+  const inpWcAliases = document.getElementById('inp-wc-aliases');
+  const inpWcNote = document.getElementById('inp-wc-note');
+  const btnWcSave = document.getElementById('btn-wc-save');
+  const btnWcCancel = document.getElementById('btn-wc-cancel');
+  const inpWcTest = document.getElementById('inp-wc-test');
+  const btnWcTest = document.getElementById('btn-wc-test');
+  const btnWcToggleImport = document.getElementById('btn-wc-toggle-import');
+  const wcImportBox = document.getElementById('wc-import-box');
+  const txtWcImport = document.getElementById('txt-wc-import');
+  const btnWcDoImport = document.getElementById('btn-wc-do-import');
+  const wcStatus = document.getElementById('wc-status');
+  const wcContactList = document.getElementById('wc-contact-list');
+  const ctlAuditDetails = document.getElementById('ctl-audit-details');
+  const btnRefreshControlHistory = document.getElementById('btn-refresh-control-history');
+  const ctlAuditList = document.getElementById('ctl-audit-list');
   const selTaskReport = document.getElementById('sel-task-report');
   const selPreferredAgent = document.getElementById('sel-preferred-agent');
   const selSTTBackend = document.getElementById('sel-stt-backend');
@@ -4104,6 +4411,29 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
     if (swSysWellness) swSysWellness.checked = state.config.monitorWellnessEnabled !== false;
     if (swSysScene) swSysScene.checked = state.config.monitorSceneEnabled !== false;
     if (swSysSound) swSysSound.checked = state.config.monitorSoundEnabled !== false;
+    if (swControlEnabled) swControlEnabled.checked = state.config.controlEnabled === true;
+    if (swControlPeekaboo) swControlPeekaboo.checked = state.config.controlPeekabooEnabled === true;
+    syncControlVisibility();
+    const cp = state.config.controlPolicies || {};
+    if (selCtlOpenApp) selCtlOpenApp.value = cp.open_app || 'allow';
+    if (selCtlCloseApp) selCtlCloseApp.value = cp.close_app || 'confirm';
+    if (selCtlCloseTab) selCtlCloseTab.value = cp.close_tab || 'confirm';
+    if (selCtlBrowse) selCtlBrowse.value = cp.open_url || 'allow';
+    if (selCtlSendMsg) selCtlSendMsg.value = cp.send_message || 'confirm';
+    if (selCtlDesktopAct) selCtlDesktopAct.value = cp.desktop_act || 'confirm';
+    if (swControlMsgAutoSend) swControlMsgAutoSend.checked = state.config.controlMsgAutoSend === true;
+    if (inpCtlRateLimit && document.activeElement !== inpCtlRateLimit) {
+      inpCtlRateLimit.value = String(state.config.controlMsgRateLimitPerMin || 6);
+    }
+    if (inpCtlAppAllow && document.activeElement !== inpCtlAppAllow) {
+      inpCtlAppAllow.value = (state.config.controlAppAllowlist || []).join(', ');
+    }
+    if (inpCtlAppDeny && document.activeElement !== inpCtlAppDeny) {
+      inpCtlAppDeny.value = (state.config.controlAppDenylist || []).join(', ');
+    }
+    if (inpCtlDomainDeny && document.activeElement !== inpCtlDomainDeny) {
+      inpCtlDomainDeny.value = (state.config.controlDomainDenylist || []).join(', ');
+    }
   }
 
   if (swSceneBg) swSceneBg.onchange = () => postNative({ type: 'updateConfig', patch: { sceneBackground: swSceneBg.checked } });
@@ -4181,6 +4511,211 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
   if (swSysWellness) swSysWellness.onchange = () => postNative({ type: 'updateConfig', patch: { monitorWellnessEnabled: swSysWellness.checked } });
   if (swSysScene) swSysScene.onchange = () => postNative({ type: 'updateConfig', patch: { monitorSceneEnabled: swSysScene.checked } });
   if (swSysSound) swSysSound.onchange = () => postNative({ type: 'updateConfig', patch: { monitorSoundEnabled: swSysSound.checked } });
+
+  function syncControlVisibility() {
+    const enabled = state.config.controlEnabled === true;
+    const peekOn = state.config.controlPeekabooEnabled === true;
+    const subBody = document.getElementById('ctl-sub-body');
+    const disabledHint = document.getElementById('ctl-disabled-hint');
+    const masterPill = document.getElementById('ctl-master-pill');
+    const peekBadge = document.getElementById('ctl-peekaboo-badge');
+    if (subBody) subBody.style.display = enabled ? 'block' : 'none';
+    if (disabledHint) disabledHint.style.display = enabled ? 'none' : 'block';
+    if (masterPill) masterPill.textContent = enabled ? '已开启 · 受控运行' : '默认关闭';
+    if (peekBadge) peekBadge.textContent = peekOn ? ' · 已开启' : ' · 默认关闭';
+  }
+  function splitCSVList(raw) {
+    return String(raw || '').split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean).slice(0, 64);
+  }
+  function patchControlPolicy(updates) {
+    const next = Object.assign({ open_app: 'allow', close_app: 'confirm', close_tab: 'confirm', open_url: 'allow', web_search: 'allow', send_message: 'confirm', desktop_read: 'allow', desktop_act: 'confirm' }, state.config.controlPolicies || {}, updates);
+    state.config.controlPolicies = next;
+    postNative({ type: 'updateConfig', patch: { controlPolicies: next } });
+  }
+  if (swControlEnabled) swControlEnabled.onchange = () => {
+    state.config.controlEnabled = swControlEnabled.checked;
+    syncControlVisibility();
+    postNative({ type: 'updateConfig', patch: { controlEnabled: swControlEnabled.checked } });
+  };
+  if (swControlPeekaboo) swControlPeekaboo.onchange = () => {
+    state.config.controlPeekabooEnabled = swControlPeekaboo.checked;
+    syncControlVisibility();
+    postNative({ type: 'updateConfig', patch: { controlPeekabooEnabled: swControlPeekaboo.checked } });
+  };
+  document.querySelectorAll('[data-open-privacy]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      postNative({ type: 'openPrivacySettings', pane: btn.getAttribute('data-open-privacy') || '' });
+    });
+  });
+  const btnCopyPeekabooCmd = document.getElementById('btn-copy-peekaboo-cmd');
+  if (btnCopyPeekabooCmd) {
+    btnCopyPeekabooCmd.onclick = () => {
+      const cmd = 'brew install openclaw/tap/peekaboo';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(cmd).then(() => {
+          btnCopyPeekabooCmd.textContent = '✓ 已复制';
+          setTimeout(() => { btnCopyPeekabooCmd.textContent = '复制安装命令'; }, 1800);
+        }).catch(() => {});
+      }
+    };
+  }
+  if (selCtlOpenApp) selCtlOpenApp.onchange = () => patchControlPolicy({ open_app: selCtlOpenApp.value });
+  if (selCtlCloseApp) selCtlCloseApp.onchange = () => patchControlPolicy({ close_app: selCtlCloseApp.value });
+  if (selCtlCloseTab) selCtlCloseTab.onchange = () => patchControlPolicy({ close_tab: selCtlCloseTab.value });
+  if (selCtlBrowse) selCtlBrowse.onchange = () => patchControlPolicy({ open_url: selCtlBrowse.value, web_search: selCtlBrowse.value });
+  if (selCtlSendMsg) selCtlSendMsg.onchange = () => patchControlPolicy({ send_message: selCtlSendMsg.value });
+  if (selCtlDesktopAct) selCtlDesktopAct.onchange = () => patchControlPolicy({ desktop_act: selCtlDesktopAct.value });
+  if (swControlMsgAutoSend) swControlMsgAutoSend.onchange = () => postNative({ type: 'updateConfig', patch: { controlMsgAutoSend: swControlMsgAutoSend.checked } });
+  if (inpCtlRateLimit) inpCtlRateLimit.onchange = () => {
+    const v = Math.max(1, Math.min(30, parseInt(inpCtlRateLimit.value, 10) || 6));
+    inpCtlRateLimit.value = String(v);
+    state.config.controlMsgRateLimitPerMin = v;
+    postNative({ type: 'updateConfig', patch: { controlMsgRateLimitPerMin: v } });
+  };
+  if (inpCtlAppAllow) inpCtlAppAllow.onchange = () => {
+    const list = splitCSVList(inpCtlAppAllow.value);
+    state.config.controlAppAllowlist = list;
+    postNative({ type: 'updateConfig', patch: { controlAppAllowlist: list } });
+  };
+  if (inpCtlAppDeny) inpCtlAppDeny.onchange = () => {
+    const list = splitCSVList(inpCtlAppDeny.value);
+    state.config.controlAppDenylist = list;
+    postNative({ type: 'updateConfig', patch: { controlAppDenylist: list } });
+  };
+  if (inpCtlDomainDeny) inpCtlDomainDeny.onchange = () => {
+    const list = splitCSVList(inpCtlDomainDeny.value);
+    state.config.controlDomainDenylist = list;
+    postNative({ type: 'updateConfig', patch: { controlDomainDenylist: list } });
+  };
+  if (btnCheckControlPerms) {
+    btnCheckControlPerms.onclick = () => {
+      if (ctlPermsResult) {
+        ctlPermsResult.style.display = 'block';
+        ctlPermsResult.textContent = '正在检测 macOS 权限状态…';
+      }
+      postNative({ type: 'checkControlPermissions' });
+    };
+  }
+  let wcContacts = [];
+  let wcEditingId = '';
+
+  function setWcStatus(text, isErr) {
+    if (!wcStatus) return;
+    if (!text) {
+      wcStatus.style.display = 'none';
+      wcStatus.textContent = '';
+      return;
+    }
+    wcStatus.style.display = 'block';
+    wcStatus.style.color = isErr ? '#d94848' : 'inherit';
+    wcStatus.textContent = text;
+  }
+
+  function resetWcForm() {
+    wcEditingId = '';
+    if (inpWcName) inpWcName.value = '';
+    if (inpWcAliases) inpWcAliases.value = '';
+    if (inpWcNote) inpWcNote.value = '';
+    if (btnWcSave) btnWcSave.textContent = '添加';
+    if (btnWcCancel) btnWcCancel.style.display = 'none';
+  }
+
+  function renderWcContacts(list) {
+    wcContacts = Array.isArray(list) ? list : [];
+    if (wcCountLabel) wcCountLabel.textContent = ` · ${wcContacts.length} 人`;
+    if (!wcContactList) return;
+    if (!wcContacts.length) {
+      wcContactList.innerHTML = '<div style="opacity:0.68;padding:4px 0;">暂未添加微信联系人；添加后发送微信消息时将自动核对同音字与拼音。</div>';
+      return;
+    }
+    wcContactList.innerHTML = wcContacts.map((c) => {
+      const aliases = Array.isArray(c.aliases) && c.aliases.length
+        ? `<span style="opacity:0.72;margin-left:6px;">[${escapeHtml(c.aliases.join(', '))}]</span>`
+        : '';
+      const note = c.note
+        ? `<span style="opacity:0.62;margin-left:6px;">· ${escapeHtml(c.note)}</span>`
+        : '';
+      return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid rgba(128,128,128,0.12);">`
+        + `<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${escapeHtml(c.name)}</strong>${aliases}${note}</div>`
+        + `<div style="display:flex;gap:4px;flex-shrink:0;">`
+        + `<button type="button" class="secondary-btn" data-wc-edit="${escapeHtml(c.id)}" style="padding:2px 8px;font-size:11px;">编辑</button>`
+        + `<button type="button" class="secondary-btn" data-wc-del="${escapeHtml(c.id)}" style="padding:2px 8px;font-size:11px;">删除</button>`
+        + `</div></div>`;
+    }).join('');
+    wcContactList.querySelectorAll('[data-wc-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-wc-edit');
+        const c = wcContacts.find((x) => x.id === id);
+        if (!c) return;
+        wcEditingId = c.id;
+        if (inpWcName) inpWcName.value = c.name || '';
+        if (inpWcAliases) inpWcAliases.value = (c.aliases || []).join(', ');
+        if (inpWcNote) inpWcNote.value = c.note || '';
+        if (btnWcSave) btnWcSave.textContent = '更新';
+        if (btnWcCancel) btnWcCancel.style.display = 'inline-block';
+      });
+    });
+    wcContactList.querySelectorAll('[data-wc-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-wc-del');
+        if (!id) return;
+        postNative({ type: 'deleteWeChatContact', id });
+      });
+    });
+  }
+
+  if (ctlContactsDetails) {
+    ctlContactsDetails.addEventListener('toggle', () => {
+      if (ctlContactsDetails.open) postNative({ type: 'loadWeChatContacts' });
+    });
+  }
+  if (btnWcSave) {
+    btnWcSave.onclick = () => {
+      const name = (inpWcName && inpWcName.value || '').trim();
+      if (!name) {
+        setWcStatus('⚠️ 请填写微信备注或昵称', true);
+        return;
+      }
+      const aliases = splitCSVList(inpWcAliases && inpWcAliases.value || '');
+      const note = (inpWcNote && inpWcNote.value || '').trim();
+      postNative({ type: 'saveWeChatContact', id: wcEditingId, name, aliases, note });
+    };
+  }
+  if (btnWcCancel) btnWcCancel.onclick = () => resetWcForm();
+  if (btnWcToggleImport && wcImportBox) {
+    btnWcToggleImport.onclick = () => {
+      wcImportBox.style.display = wcImportBox.style.display === 'none' ? 'block' : 'none';
+    };
+  }
+  if (btnWcDoImport) {
+    btnWcDoImport.onclick = () => {
+      const text = (txtWcImport && txtWcImport.value || '').trim();
+      if (!text) {
+        setWcStatus('⚠️ 请先粘贴联系人内容', true);
+        return;
+      }
+      postNative({ type: 'importWeChatContacts', text });
+    };
+  }
+  if (btnWcTest) {
+    btnWcTest.onclick = () => {
+      const recipient = (inpWcTest && inpWcTest.value || '').trim();
+      if (!recipient) {
+        setWcStatus('⚠️ 请输入要测试的人名或拼音', true);
+        return;
+      }
+      setWcStatus('正在核对…', false);
+      postNative({ type: 'resolveWeChatContact', recipient });
+    };
+  }
+  if (ctlAuditDetails) {
+    ctlAuditDetails.addEventListener('toggle', () => {
+      if (ctlAuditDetails.open) postNative({ type: 'loadControlHistory' });
+    });
+  }
+  if (btnRefreshControlHistory) {
+    btnRefreshControlHistory.onclick = () => postNative({ type: 'loadControlHistory' });
+  }
 
   document.querySelectorAll('[data-sys-test]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -4512,6 +5047,8 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
   window.agySettings = {
     bootstrap(data) {
       if (data.config) state.config = Object.assign({}, state.config, data.config);
+      if (data.platform) state.platform = String(data.platform);
+      syncControlPlatformView();
       if (Array.isArray(data.personas)) state.personas = data.personas;
       if (Array.isArray(data.voices)) state.voices = data.voices;
       if (Array.isArray(data.packs)) state.packs = data.packs;
@@ -4613,6 +5150,93 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
     },
     onAgentMutationDone({ agentId, ok, message }) {
       setAgentStatus((ok ? `✓ ${agentId}：` : `⚠️ ${agentId} 操作失败：`) + (message || ''), ok ? 'ok' : 'err');
+    },
+    onControlPermissionsChecked(data) {
+      if (!ctlPermsResult) return;
+      ctlPermsResult.style.display = 'block';
+      if (!data || !data.ok || !data.report) {
+        ctlPermsResult.textContent = '⚠️ 权限检测失败：' + escapeHtml((data && data.error) || 'Daemon 未响应');
+        return;
+      }
+      const rep = data.report;
+      if (rep.platform) {
+        state.platform = rep.platform;
+        syncControlPlatformView();
+      }
+      if (rep.supported === false) {
+        const banner = document.getElementById('ctl-unsupported-banner');
+        const body = document.getElementById('ctl-macos-body');
+        if (banner) banner.style.display = 'block';
+        if (body) body.style.display = 'none';
+        return;
+      }
+      const badge = { granted: '✅ 已就绪', denied: '❌ 未授权', unknown: 'ℹ️ 按需授权', unsupported: '⚠️ 不支持' };
+      const rows = (rep.items || []).map((it) => {
+        const hint = it.hint ? `<div style="opacity:0.74;font-size:11.5px;margin-top:2px;">${escapeHtml(it.hint)}</div>` : '';
+        return `<div style="margin-top:6px;"><strong>${escapeHtml(badge[it.status] || it.status)}</strong> · ${escapeHtml(it.label)}${hint}</div>`;
+      }).join('');
+      ctlPermsResult.innerHTML = `<div style="font-weight:600;margin-bottom:2px;">${escapeHtml(rep.summaryText || '检测完成')}</div>${rows}`;
+    },
+    onControlHistoryLoaded(data) {
+      if (!ctlAuditList) return;
+      if (!data || !data.ok) {
+        ctlAuditList.textContent = '⚠️ 加载失败：' + ((data && data.error) || 'Daemon 未响应');
+        return;
+      }
+      const entries = data.entries || [];
+      if (!entries.length) {
+        ctlAuditList.textContent = '暂无电脑控制执行记录。';
+        return;
+      }
+      ctlAuditList.innerHTML = entries.slice(0, 20).map((e) => {
+        const ts = e.timestamp ? new Date(e.timestamp).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+        const icon = e.ok ? '✓' : (e.decision === 'blocked' ? '🛡' : (e.decision === 'denied' || e.decision === 'timeout' ? '✕' : '!'));
+        const extra = e.detail ? ` · ${escapeHtml(e.detail)}` : '';
+        const err = e.error ? ` <span style="opacity:0.78;">(${escapeHtml(e.error)})</span>` : '';
+        return `<div style="padding:4px 0;border-bottom:1px solid rgba(128,128,128,0.12);">${icon} <code>${escapeHtml(ts)}</code> <strong>${escapeHtml(e.action)}</strong> → ${escapeHtml(e.target)} [${escapeHtml(e.decision)}]${extra}${err}</div>`;
+      }).join('');
+    },
+    onWeChatContactsLoaded(data) {
+      if (!data || !data.ok) {
+        setWcStatus('⚠️ 加载联系人失败：' + ((data && data.error) || 'Daemon 未响应'), true);
+        return;
+      }
+      renderWcContacts(data.contacts || []);
+    },
+    onWeChatContactMutationDone(data) {
+      if (!data || !data.ok) {
+        setWcStatus('⚠️ 操作失败：' + ((data && data.error) || 'Daemon 未响应'), true);
+        return;
+      }
+      renderWcContacts(data.contacts || []);
+      if (typeof data.added === 'number' || typeof data.updated === 'number') {
+        setWcStatus(`✅ 导入完成：新增 ${data.added || 0} 条，更新 ${data.updated || 0} 条`, false);
+        if (txtWcImport) txtWcImport.value = '';
+        if (wcImportBox) wcImportBox.style.display = 'none';
+      } else if (data.deletedId) {
+        if (wcEditingId === data.deletedId) resetWcForm();
+        setWcStatus('✅ 已删除联系人', false);
+      } else if (data.contact) {
+        resetWcForm();
+        setWcStatus(`✅ 已${data.created ? '添加' : '更新'}「${data.contact.name}」`, false);
+      }
+    },
+    onWeChatContactResolved(data) {
+      if (!data || !data.ok || !data.resolution) {
+        setWcStatus('⚠️ 纠错测试失败：' + ((data && data.error) || 'Daemon 未响应'), true);
+        return;
+      }
+      const r = data.resolution;
+      if (r.ambiguous) {
+        setWcStatus(`⚠️ ${r.reason || '匹配到多个相近联系人，未自动替换'}`, true);
+      } else if (r.corrected) {
+        const pct = Math.round((r.confidence || 0) * 100);
+        setWcStatus(`✅ ${r.reason}（置信度 ${pct}%）`, false);
+      } else if (r.matched) {
+        setWcStatus(`✅ 精确匹配「${r.canonical}」，无需纠错`, false);
+      } else {
+        setWcStatus(`ℹ️ 未在本地名单命中「${r.input}」，发送时将保持原名`, false);
+      }
     }
   };
 

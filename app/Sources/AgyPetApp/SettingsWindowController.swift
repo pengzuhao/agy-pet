@@ -54,6 +54,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onRefreshCatalogRequested: (() -> Void)?
     var onLoadAgentsRequested: (() -> Void)?
     var onAgentMutationRequested: ((_ agentId: String, _ action: String) -> Void)?
+    var onLoadControlHistoryRequested: (() -> Void)?
+    var onCheckControlPermissionsRequested: (() -> Void)?
+    var onLoadWeChatContactsRequested: (() -> Void)?
+    var onSaveWeChatContactRequested: ((_ id: String, _ name: String, _ aliases: [String], _ note: String) -> Void)?
+    var onImportWeChatContactsRequested: ((_ text: String) -> Void)?
+    var onDeleteWeChatContactRequested: ((_ id: String) -> Void)?
+    var onResolveWeChatContactRequested: ((_ recipient: String) -> Void)?
+    var onOpenPrivacySettingsRequested: ((_ pane: String) -> Void)?
 
     func show(tab: String? = nil) {
         if let tab = tab, !tab.isEmpty {
@@ -155,6 +163,26 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         if let json = JSONBridge.dictToJSONString(["agentId": agentId, "ok": ok, "message": message]) {
             evalJS("window.agySettings && window.agySettings.onAgentMutationDone && window.agySettings.onAgentMutationDone(\(json))")
         }
+    }
+
+    func notifyControlHistoryLoaded(rawJSON: String) {
+        evalJS("window.agySettings && window.agySettings.onControlHistoryLoaded && window.agySettings.onControlHistoryLoaded(\(rawJSON))")
+    }
+
+    func notifyControlPermissionsChecked(rawJSON: String) {
+        evalJS("window.agySettings && window.agySettings.onControlPermissionsChecked && window.agySettings.onControlPermissionsChecked(\(rawJSON))")
+    }
+
+    func notifyWeChatContactsLoaded(rawJSON: String) {
+        evalJS("window.agySettings && window.agySettings.onWeChatContactsLoaded && window.agySettings.onWeChatContactsLoaded(\(rawJSON))")
+    }
+
+    func notifyWeChatContactMutationDone(rawJSON: String) {
+        evalJS("window.agySettings && window.agySettings.onWeChatContactMutationDone && window.agySettings.onWeChatContactMutationDone(\(rawJSON))")
+    }
+
+    func notifyWeChatContactResolved(rawJSON: String) {
+        evalJS("window.agySettings && window.agySettings.onWeChatContactResolved && window.agySettings.onWeChatContactResolved(\(rawJSON))")
     }
 
     func updateShowcaseActive(_ active: Bool) {
@@ -316,6 +344,32 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if !agentId.isEmpty {
                 onAgentMutationRequested?(agentId, action)
             }
+        case "loadControlHistory":
+            onLoadControlHistoryRequested?()
+        case "checkControlPermissions":
+            onCheckControlPermissionsRequested?()
+        case "loadWeChatContacts":
+            onLoadWeChatContactsRequested?()
+        case "saveWeChatContact":
+            let id = (dict["id"] as? String) ?? ""
+            let cname = (dict["name"] as? String) ?? ""
+            let aliases = (dict["aliases"] as? [String]) ?? []
+            let note = (dict["note"] as? String) ?? ""
+            onSaveWeChatContactRequested?(id, cname, aliases, note)
+        case "importWeChatContacts":
+            let text = (dict["text"] as? String) ?? ""
+            onImportWeChatContactsRequested?(text)
+        case "deleteWeChatContact":
+            let id = (dict["id"] as? String) ?? ""
+            if !id.isEmpty {
+                onDeleteWeChatContactRequested?(id)
+            }
+        case "resolveWeChatContact":
+            let recipient = (dict["recipient"] as? String) ?? ""
+            onResolveWeChatContactRequested?(recipient)
+        case "openPrivacySettings":
+            let pane = (dict["pane"] as? String) ?? ""
+            onOpenPrivacySettingsRequested?(pane)
         case "pack3DImported":
             let packId = dict["packId"] as? String
             onPack3DImportedFromWeb?(packId)

@@ -144,6 +144,21 @@
   - `X-AGY-Project-Id`（来自 `ANTIGRAVITY_PROJECT_ID`）
 - Body 为 AGY Hook 原始 stdin JSON；Response 为严格合法的 AGY Hook stdout JSON（如 `{}` 或 `{"decision":"allow|deny|ask"}`）。
 
+### 4.5 受控 macOS 电脑控制、本地微信联系人与 Peekaboo 代理（默认关闭）
+- **Config 新增字段**（均默认安全关闭）：
+  - `controlEnabled`（默认 `false`）、`controlPeekabooEnabled`（默认 `false`）、`controlMsgAutoSend`（默认 `false`）、`controlMsgRateLimitPerMin`（默认 `6`，范围 `1..30`）
+  - `controlPolicies`：`open_app` / `close_app` / `close_tab` / `open_url` / `web_search` / `send_message` / `desktop_read` / `desktop_act`（取值 `allow` | `confirm` | `deny`）
+  - `controlAppAllowlist` / `controlAppDenylist` / `controlDomainDenylist`
+- **控制与审计接口**：
+  - `GET /api/control/status` → 返回控制总开关、Peekaboo 开关、策略映射、支持的应用列表、审计条数与联系人计数
+  - `POST /api/control/execute` → 执行或挂起确认卡（`open_app` / `close_app` / `close_tab` / `open_url` / `web_search` / `send_message`），需确认时返回 `202 Accepted` + `approvalRequestId`
+  - `POST /api/control/desktop/execute` → 同步代理 Peekaboo 原语（`desktop_list` / `desktop_see` / `desktop_click` / `desktop_type` / `desktop_hotkey` / `desktop_menu`），写操作挂起等待悬浮确认卡
+  - `POST /api/control/permissions/check` → 检测平台支持度及辅助功能 / 自动化 / Peekaboo 权限状态
+  - `GET /api/control/history` → 返回最近 50 条已脱敏控制审计记录（持久化至 `~/.config/agy-pet/control_audit.jsonl`）
+- **本地微信联系人接口**（持久化至 `~/.config/agy-pet/wechat_contacts.json`，`0600` 权限）：
+  - `GET /api/control/contacts` / `POST /api/control/contacts` / `POST /api/control/contacts/import` / `DELETE /api/control/contacts/{id}`
+  - `POST /api/control/contacts/resolve` → 预览同音字/多音字/模糊拼音/歧义核对结果
+
 ---
 
 ## 5. 本地 TTS 引擎接口契约 (`http://127.0.0.1:17389`)

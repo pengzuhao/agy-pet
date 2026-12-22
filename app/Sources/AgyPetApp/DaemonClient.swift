@@ -675,6 +675,47 @@ final class DaemonClient: @unchecked Sendable {
         return await getRaw(path: "api/agents", timeout: 6)
     }
 
+    func fetchControlHistoryRaw() async -> Data? {
+        return await getRaw(path: "api/control/history", timeout: 6)
+    }
+
+    func checkControlPermissionsRaw() async -> Data? {
+        return await postJSON(path: "api/control/permissions/check", body: [:], timeout: 8)
+    }
+
+    func fetchWeChatContactsRaw() async -> Data? {
+        return await getRaw(path: "api/control/contacts", timeout: 6)
+    }
+
+    func saveWeChatContactRaw(id: String, name: String, aliases: [String], note: String) async -> Data? {
+        var body: [String: Any] = ["name": name, "aliases": aliases, "note": note]
+        if !id.isEmpty {
+            body["id"] = id
+        }
+        return await postJSON(path: "api/control/contacts", body: body, timeout: 6)
+    }
+
+    func importWeChatContactsRaw(text: String) async -> Data? {
+        return await postJSON(path: "api/control/contacts/import", body: ["text": text], timeout: 8)
+    }
+
+    func deleteWeChatContactRaw(id: String) async -> Data? {
+        let safeId = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/control/contacts/\(safeId)"))
+        req.httpMethod = "DELETE"
+        req.timeoutInterval = 6
+        do {
+            let (data, _) = try await session.data(for: req)
+            return data
+        } catch {
+            return nil
+        }
+    }
+
+    func resolveWeChatContactRaw(recipient: String) async -> Data? {
+        return await postJSON(path: "api/control/contacts/resolve", body: ["recipient": recipient], timeout: 6)
+    }
+
     func mutateAgentRaw(agentId: String, action: String) async -> (ok: Bool, statusCode: Int, data: Data?) {
         let safeAgent = agentId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? agentId
         let safeAction = (action == "uninstall") ? "uninstall" : "install"

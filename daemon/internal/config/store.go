@@ -362,6 +362,63 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.HighRiskPatterns != nil {
 		cfg.HighRiskPatterns = append([]string{}, (*p.HighRiskPatterns)...)
 	}
+	if p.ControlEnabled != nil {
+		cfg.ControlEnabled = *p.ControlEnabled
+	}
+	if p.ControlPeekabooEnabled != nil {
+		cfg.ControlPeekabooEnabled = *p.ControlPeekabooEnabled
+	}
+	if p.ControlPolicies != nil {
+		if cfg.ControlPolicies == nil {
+			cfg.ControlPolicies = model.DefaultControlPolicies()
+		}
+		for k, v := range *p.ControlPolicies {
+			key := strings.ToLower(strings.TrimSpace(k))
+			val := strings.ToLower(strings.TrimSpace(v))
+			switch key {
+			case "open_app", "close_app", "close_tab", "open_url", "web_search", "send_message", "desktop_read", "desktop_act":
+				if val == "allow" || val == "confirm" || val == "deny" {
+					cfg.ControlPolicies[key] = val
+				}
+			}
+		}
+	}
+	if p.ControlAppAllowlist != nil {
+		cfg.ControlAppAllowlist = cleanStringList(*p.ControlAppAllowlist, 64)
+	}
+	if p.ControlAppDenylist != nil {
+		cfg.ControlAppDenylist = cleanStringList(*p.ControlAppDenylist, 64)
+	}
+	if p.ControlDomainDenylist != nil {
+		cfg.ControlDomainDenylist = cleanStringList(*p.ControlDomainDenylist, 64)
+	}
+	if p.ControlMsgAutoSend != nil {
+		cfg.ControlMsgAutoSend = *p.ControlMsgAutoSend
+	}
+	if p.ControlMsgRateLimitPerMin != nil {
+		cfg.ControlMsgRateLimitPerMin = *p.ControlMsgRateLimitPerMin
+	}
+}
+
+func cleanStringList(in []string, maxItems int) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		key := strings.ToLower(s)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, s)
+		if maxItems > 0 && len(out) >= maxItems {
+			break
+		}
+	}
+	return out
 }
 
 func sanitizeLoadedConfig(cfg *model.Config) bool {
@@ -529,6 +586,37 @@ func validateAndNormalize(cfg *model.Config) error {
 	if cfg.HighRiskPatterns == nil {
 		cfg.HighRiskPatterns = []string{}
 	}
+	defaultsPol := model.DefaultControlPolicies()
+	if cfg.ControlPolicies == nil {
+		cfg.ControlPolicies = defaultsPol
+	} else {
+		normPol := make(map[string]string, len(defaultsPol))
+		for k, defVal := range defaultsPol {
+			val := strings.ToLower(strings.TrimSpace(cfg.ControlPolicies[k]))
+			switch val {
+			case "allow", "confirm", "deny":
+				normPol[k] = val
+			default:
+				normPol[k] = defVal
+			}
+		}
+		cfg.ControlPolicies = normPol
+	}
+	if cfg.ControlAppAllowlist == nil {
+		cfg.ControlAppAllowlist = []string{}
+	}
+	if cfg.ControlAppDenylist == nil {
+		cfg.ControlAppDenylist = []string{}
+	}
+	if cfg.ControlDomainDenylist == nil {
+		cfg.ControlDomainDenylist = []string{}
+	}
+	if cfg.ControlMsgRateLimitPerMin <= 0 {
+		cfg.ControlMsgRateLimitPerMin = model.DefaultConfig().ControlMsgRateLimitPerMin
+	}
+	if cfg.ControlMsgRateLimitPerMin > 30 {
+		cfg.ControlMsgRateLimitPerMin = 30
+	}
 	cfg.TopPillMode = strings.ToLower(strings.TrimSpace(cfg.TopPillMode))
 	switch cfg.TopPillMode {
 	case "abnormal", "hover", "hidden":
@@ -664,6 +752,18 @@ func cloneConfig(c model.Config) model.Config {
 	c.HideOnFullscreenApps = append([]string{}, c.HideOnFullscreenApps...)
 	c.HighRiskTools = append([]string{}, c.HighRiskTools...)
 	c.HighRiskPatterns = append([]string{}, c.HighRiskPatterns...)
+	c.ControlAppAllowlist = append([]string{}, c.ControlAppAllowlist...)
+	c.ControlAppDenylist = append([]string{}, c.ControlAppDenylist...)
+	c.ControlDomainDenylist = append([]string{}, c.ControlDomainDenylist...)
+	if len(c.ControlPolicies) > 0 {
+		cp := make(map[string]string, len(c.ControlPolicies))
+		for k, v := range c.ControlPolicies {
+			cp[k] = v
+		}
+		c.ControlPolicies = cp
+	} else {
+		c.ControlPolicies = model.DefaultControlPolicies()
+	}
 	if len(c.PackIdleMotions) > 0 {
 		cloned := make(map[string]model.PackIdleMotionConfig, len(c.PackIdleMotions))
 		for k, v := range c.PackIdleMotions {

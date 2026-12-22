@@ -118,12 +118,12 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			s.emitCueForVoice(model.CueAlert, cfg.VoiceID, "", model.EmotionWorried, true)
 
 			decision, timedOut := s.deps.Approvals.Wait(r.Context(), reqObj.RequestID, time.Duration(timeoutSec)*time.Second)
+			s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
+			s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
 			s.deps.Hub.Broadcast("approval_resolved", model.ApprovalResolved{
 				RequestID: reqObj.RequestID,
 				Decision:  decision,
 			})
-			s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
-			s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
 			if decision == "allow" {
 				s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
 			} else if decision == "deny" {

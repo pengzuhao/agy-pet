@@ -538,3 +538,107 @@ func TestServeStdioPipeline(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopMCPToolsGatedByOptInAndProxyToDaemon(t *testing.T) {
+	repo := createTestRepo(t)
+	peekabooEnabled := false
+	var lastPayload map[string]any
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
+		cfg := model.DefaultConfig()
+		cfg.ControlEnabled = peekabooEnabled
+		cfg.ControlPeekabooEnabled = peekabooEnabled
+		_ = json.NewEncoder(w).Encode(cfg)
+	})
+	mux.HandleFunc("/api/control/desktop/execute", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&lastPayload)
+		if !peekabooEnabled {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":     false,
+				"denied": true,
+				"error":  "Peekaboo 通用桌面控制未开启",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":       true,
+			"action":   lastPayload["action"],
+			"decision": "allow",
+			"message":  "读取界面成功",
+			"output":   `{"elements":[{"id":"B1"}]}`,
+		})
+	})
+
+	srv, err := New(Options{
+		RepoRoot:   repo,
+		DataDir:    t.TempDir(),
+		DaemonURL:  "http://127.0.0.1:17388",
+		HTTPClient: inMemClient(mux),
+		GOOS:       "darwin",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	// 1. By default (controlPeekabooEnabled=false), tools/list MUST NOT expose desktop_* tools.
+	listOff := decodeRPC(t, srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)))
+	toolsOff := listOff["result"].(map[string]any)["tools"].([]any)
+	for _, rawTool := range toolsOff {
+		name := rawTool.(map[string]any)["name"].(string)
+		if strings.HasPrefix(name, "desktop_") {
+			t.Fatalf("desktop tool %q should be hidden when controlPeekabooEnabled=false", name)
+		}
+	}
+
+	// Direct call while disabled returns isError=true from daemon policy gate.
+	blockedCall := decodeRPC(t, srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_see","arguments":{"app":"Safari"}}}`)))
+	if blockedCall["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected error calling desktop_see while disabled, got %v", blockedCall)
+	}
+
+	// 2. When enabled, tools/list exposes all 6 desktop_* tools and proxies calls cleanly.
+	peekabooEnabled = true
+	listOn := decodeRPC(t, srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)))
+	toolsOn := listOn["result"].(map[string]any)["tools"].([]any)
+	desktopCount := 0
+	desktopByName := map[string]map[string]any{}
+	for _, rawTool := range toolsOn {
+		tm := rawTool.(map[string]any)
+		name := tm["name"].(string)
+		if strings.HasPrefix(name, "desktop_") {
+			desktopCount++
+			desktopByName[name] = tm
+		}
+	}
+	if desktopCount != 6 {
+		t.Fatalf("expected 6 desktop_* tools when enabled, got %d", desktopCount)
+	}
+	// Verify schema alignment for snapshotId across click/type/hotkey and updated v4 docs.
+	for _, name := range []string{"desktop_click", "desktop_type", "desktop_hotkey"} {
+		props := desktopByName[name]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+		if _, ok := props["snapshotId"]; !ok {
+			t.Fatalf("%s schema missing snapshotId property", name)
+		}
+	}
+	listDesc := desktopByName["desktop_list"]["inputSchema"].(map[string]any)["properties"].(map[string]any)["app"].(map[string]any)["description"].(string)
+	if !strings.Contains(listDesc, "windows") || !strings.Contains(listDesc, "menus") {
+		t.Fatalf("desktop_list app description should require app for windows and menus, got %q", listDesc)
+	}
+	seeDesc := desktopByName["desktop_see"]["description"].(string)
+	if !strings.Contains(seeDesc, "elem_7") || !strings.Contains(seeDesc, "--tree --no-screenshot") {
+		t.Fatalf("desktop_see description should match Peekaboo v4 defaults/IDs, got %q", seeDesc)
+	}
+
+	okCall := decodeRPC(t, srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desktop_see","arguments":{"app":"Safari"}}}`)))
+	okRes := okCall["result"].(map[string]any)
+	if okRes["isError"] == true {
+		t.Fatalf("expected desktop_see ok, got %v", okRes)
+	}
+	txt := okRes["content"].([]any)[0].(map[string]any)["text"].(string)
+	if !strings.Contains(txt, "B1") || lastPayload["action"] != "desktop_see" || lastPayload["app"] != "Safari" {
+		t.Fatalf("unexpected desktop_see proxy output: txt=%q payload=%+v", txt, lastPayload)
+	}
+}

@@ -16,6 +16,7 @@ BIN_DIR="${AGY_PET_BIN_DIR:-$HOME/.local/bin}"
 INSTALL_EDITION="full" # full | lite (no-chat minimal edition)
 VOICE_MODE="auto" # auto | mlx | lite | none | skip
 WITH_STT="auto"   # auto | yes | no
+WITH_PEEKABOO=0   # 0 | 1 (opt-in experimental macOS Peekaboo desktop control CLI)
 INSTALL_HOOKS=1
 START_AFTER=1
 INSTALL_DIR=""
@@ -42,6 +43,7 @@ AGY-Pet 一键安装脚本 (macOS)
   --voice <mode>       全量版语音模型模式 (auto|mlx|lite|none|skip)
   --with-stt           下载本地 Qwen3-ASR-0.6B-8bit (~700MB) 高精度中英语音识别（Apple Silicon 全量版默认开启）
   --no-stt             跳过本地 Qwen3-ASR 模型下载
+  --with-peekaboo      可选：通过 Homebrew 安装 Peekaboo CLI（实验性通用桌面控制依赖，默认不安装）
   --no-hooks           不自动写入 ~/.gemini/config/hooks.json
   --no-start           安装完成后不自动启动桌宠
   -h, --help           显示帮助
@@ -73,6 +75,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-stt)
       WITH_STT="no"
+      ;;
+    --with-peekaboo)
+      WITH_PEEKABOO=1
       ;;
     --no-hooks)
       INSTALL_HOOKS=0
@@ -237,6 +242,17 @@ if [[ "${RESOLVED_VOICE}" != "skip" ]]; then
   UV_BIN="${UV_BIN}" "${REPO_ROOT}/voice-engine/setup.sh" "${SETUP_ARGS[@]}"
 else
   info "跳过 voice-engine 初始化 (--voice skip)"
+fi
+
+if [[ "${WITH_PEEKABOO}" -eq 1 ]]; then
+  if command -v peekaboo >/dev/null 2>&1; then
+    info "已检测到 Peekaboo CLI: $(command -v peekaboo)"
+  elif [[ -n "${BREW_BIN}" ]]; then
+    info "按需安装实验性 Peekaboo CLI (openclaw/tap/peekaboo)..."
+    "${BREW_BIN}" install openclaw/tap/peekaboo || warn "Peekaboo 安装未完成，稍后可手动运行: brew install openclaw/tap/peekaboo"
+  else
+    warn "未检测到 Homebrew，跳过 --with-peekaboo；稍后请先安装 Homebrew 再运行: brew install openclaw/tap/peekaboo"
+  fi
 fi
 
 # 5. Build Go Daemon & Native macOS App

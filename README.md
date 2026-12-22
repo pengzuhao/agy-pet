@@ -391,6 +391,20 @@ agy-pet uninstall      # 完整卸载
 | **作息关怀 (`wellness`)** | 休眠唤醒问候、久别归来迎接、90 分钟久坐提醒、凌晨熬夜催睡 | 按时段问候，冷却防刷屏 |
 | **前台场景 (`scene`)** | 写代码专注、听歌（Apple Music/Spotify/网易云）、看视频、**开会防社死** | 通过 `CoreAudio` / `CoreMediaIO` 监测麦/摄占用与会议软件，自动进入**零弹窗、零出声**安静模式 |
 
+### 可选 macOS 电脑控制与安全护栏（默认关闭 · 按需启用）
+
+面向希望让桌宠进一步帮手的用户，AGY-Pet 提供**默认关闭、按需开启（Opt-in）**的受控 macOS 操作层（**设置中心 → 「电脑控制」**），非 macOS 平台会自动隐藏：
+
+| 能力 | 默认策略 | 所需系统权限 | 平台支持 |
+|---|---|---|---|
+| **打开应用 / 打开网页 / 网页搜索** | 开启总开关后直接执行 | 无需额外授权 | macOS 13+ |
+| **关闭应用 / 关闭浏览器标签页** | 先弹原生确认卡 | 自动化（首次弹窗） | macOS 13+ |
+| **微信/飞书/钉钉/Slack 等发消息 + 微信本地通讯录同音纠错** | 先弹确认卡（默认仅填草稿，手动勾选后才自动回车） | 自动化 + 辅助功能 | macOS 13+ |
+| **Peekaboo 通用桌面控制（MCP 6 原语）** | 默认关闭（严格 Opt-in，未开启时 MCP 隐藏） | 辅助功能 + 屏幕录制 + `brew install openclaw/tap/peekaboo` | macOS 13+ |
+
+- **3 条硬安全护栏**：① 密码管理器（1Password / 钥匙串 / Bitwarden 等）、系统认证弹窗与 AGY-Pet 自身确认卡**代码级硬拦截**（读/写均禁）；② 微信联系人名单仅存本机 `~/.config/agy-pet/wechat_contacts.json`（`0600` 权限、零上传），多候选冲突时只提醒不盲改；③ 审计日志对消息正文与输入文本自动脱敏。
+- 完整能力矩阵、系统权限排障与 Peekaboo 配置详见 **[macOS 电脑控制与安全护栏指南](./docs/COMPUTER_CONTROL.md)**。
+
 ---
 
 ## 🏗️ 系统架构与扩展文档
@@ -405,6 +419,7 @@ agy-pet uninstall      # 完整卸载
 
 - 📐 **[DESIGN.md](./DESIGN.md)**：HTTP / SSE 接口契约、状态机流转与 Hook 协议。
 - 🌐 **[跨平台与多 AI Agent 接入指南](./docs/CROSS_PLATFORM_AND_AGENTS.md)**：Windows 打包（NSIS / 便携版）、7 类 Agent 配置路径与通用 Webhook 协议。
+- 🖥️ **[macOS 电脑控制与安全护栏指南](./docs/COMPUTER_CONTROL.md)**：分层开关策略、浏览器/聊天软件矩阵、微信本地同音字/模糊拼音纠错与 Peekaboo MCP 代理。
 - 🎬 **[素材生成与导入指南](./docs/ASSET_GENERATION.md)**：24fps 透明视频制作、`pack.json` 规范及 `.zip` / 文件夹 / `.mp4` / 3D 模型一键导入。
 - 🎙️ **[音频合成与自定义音色指南](./docs/VOICE_SYNTHESIS.md)**：本地语音克隆与 4–10 秒干声 WAV 自定义音色导入。
 - 🎭 **[性格与脾气定制指南](./docs/PERSONA_GUIDE.md)**：4 层动态人设与自定义性格 JSON 导入。
@@ -439,6 +454,7 @@ agy-pet/
 git clone https://github.com/pengzuhao/agy-pet.git && cd agy-pet
 ./install.sh              # 全量安装
 ./install.sh --lite       # 非聊天极简版
+./install.sh --with-peekaboo  # 可选：额外通过 Homebrew 安装实验性 Peekaboo CLI（默认不安装）
 ./install.sh --dir ~/Applications/agy-pet --no-hooks --no-start
 ```
 

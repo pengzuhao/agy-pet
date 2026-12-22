@@ -247,10 +247,18 @@ type Config struct {
 	MotionSpeed            string   `json:"motionSpeed"`              // calm | lively | fast
 	PreferredAgent         string   `json:"preferredAgent,omitempty"` // auto | agy | claude | codex | cursor | workbuddy | dsh | generic
 	HideOnFullscreenApps   []string `json:"hideOnFullscreenApps"`
-	ApprovalEnabled        bool     `json:"approvalEnabled"`
-	ApprovalTimeoutSec     int      `json:"approvalTimeoutSec"`
-	HighRiskTools          []string `json:"highRiskTools"`
-	HighRiskPatterns       []string `json:"highRiskPatterns"`
+	ApprovalEnabled           bool              `json:"approvalEnabled"`
+	ApprovalTimeoutSec        int               `json:"approvalTimeoutSec"`
+	HighRiskTools             []string          `json:"highRiskTools"`
+	HighRiskPatterns          []string          `json:"highRiskPatterns"`
+	ControlEnabled            bool              `json:"controlEnabled"`
+	ControlPeekabooEnabled    bool              `json:"controlPeekabooEnabled"`
+	ControlPolicies           map[string]string `json:"controlPolicies"`
+	ControlAppAllowlist       []string          `json:"controlAppAllowlist"`
+	ControlAppDenylist        []string          `json:"controlAppDenylist"`
+	ControlDomainDenylist     []string          `json:"controlDomainDenylist"`
+	ControlMsgAutoSend        bool              `json:"controlMsgAutoSend"`
+	ControlMsgRateLimitPerMin int               `json:"controlMsgRateLimitPerMin"`
 }
 
 // ConfigPatch represents a partial merge update for POST /api/config.
@@ -295,10 +303,32 @@ type ConfigPatch struct {
 	MotionSpeed            *string   `json:"motionSpeed,omitempty"`
 	PreferredAgent         *string   `json:"preferredAgent,omitempty"`
 	HideOnFullscreenApps   *[]string `json:"hideOnFullscreenApps,omitempty"`
-	ApprovalEnabled        *bool     `json:"approvalEnabled,omitempty"`
-	ApprovalTimeoutSec     *int      `json:"approvalTimeoutSec,omitempty"`
-	HighRiskTools          *[]string `json:"highRiskTools,omitempty"`
-	HighRiskPatterns       *[]string `json:"highRiskPatterns,omitempty"`
+	ApprovalEnabled           *bool              `json:"approvalEnabled,omitempty"`
+	ApprovalTimeoutSec        *int               `json:"approvalTimeoutSec,omitempty"`
+	HighRiskTools             *[]string          `json:"highRiskTools,omitempty"`
+	HighRiskPatterns          *[]string          `json:"highRiskPatterns,omitempty"`
+	ControlEnabled            *bool              `json:"controlEnabled,omitempty"`
+	ControlPeekabooEnabled    *bool              `json:"controlPeekabooEnabled,omitempty"`
+	ControlPolicies           *map[string]string `json:"controlPolicies,omitempty"`
+	ControlAppAllowlist       *[]string          `json:"controlAppAllowlist,omitempty"`
+	ControlAppDenylist        *[]string          `json:"controlAppDenylist,omitempty"`
+	ControlDomainDenylist     *[]string          `json:"controlDomainDenylist,omitempty"`
+	ControlMsgAutoSend        *bool              `json:"controlMsgAutoSend,omitempty"`
+	ControlMsgRateLimitPerMin *int               `json:"controlMsgRateLimitPerMin,omitempty"`
+}
+
+// DefaultControlPolicies returns safe default confirmation policies per computer control action.
+func DefaultControlPolicies() map[string]string {
+	return map[string]string{
+		"open_app":     "allow",
+		"close_app":    "confirm",
+		"close_tab":    "confirm",
+		"open_url":     "allow",
+		"web_search":   "allow",
+		"send_message": "confirm",
+		"desktop_read": "allow",
+		"desktop_act":  "confirm",
+	}
 }
 
 // DefaultConfig returns the default configuration from DESIGN.md 4.2.
@@ -358,6 +388,14 @@ func DefaultConfig() Config {
 			"mkfs",
 			"dd if=",
 		},
+		ControlEnabled:            false,
+		ControlPeekabooEnabled:    false,
+		ControlPolicies:           DefaultControlPolicies(),
+		ControlAppAllowlist:       []string{},
+		ControlAppDenylist:        []string{},
+		ControlDomainDenylist:     []string{},
+		ControlMsgAutoSend:        false,
+		ControlMsgRateLimitPerMin: 6,
 	}
 }
 

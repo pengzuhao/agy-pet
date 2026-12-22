@@ -459,6 +459,25 @@ struct AppConfig: Codable, Equatable {
     var approvalTimeoutSec: Int
     var highRiskTools: [String]
     var highRiskPatterns: [String]
+    var controlEnabled: Bool
+    var controlPeekabooEnabled: Bool
+    var controlPolicies: [String: String]
+    var controlAppAllowlist: [String]
+    var controlAppDenylist: [String]
+    var controlDomainDenylist: [String]
+    var controlMsgAutoSend: Bool
+    var controlMsgRateLimitPerMin: Int
+
+    static let defaultControlPolicies: [String: String] = [
+        "open_app": "allow",
+        "close_app": "confirm",
+        "close_tab": "confirm",
+        "open_url": "allow",
+        "web_search": "allow",
+        "send_message": "confirm",
+        "desktop_read": "allow",
+        "desktop_act": "confirm"
+    ]
 
     static func normalizeRuntimeMode(_ raw: String?) -> String {
         switch (raw ?? "super").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -804,7 +823,15 @@ struct AppConfig: Codable, Equatable {
             "drop table",
             "mkfs",
             "dd if="
-        ]
+        ],
+        controlEnabled: false,
+        controlPeekabooEnabled: false,
+        controlPolicies: AppConfig.defaultControlPolicies,
+        controlAppAllowlist: [],
+        controlAppDenylist: [],
+        controlDomainDenylist: [],
+        controlMsgAutoSend: false,
+        controlMsgRateLimitPerMin: 6
     )
 
     init(
@@ -851,7 +878,15 @@ struct AppConfig: Codable, Equatable {
         approvalEnabled: Bool = false,
         approvalTimeoutSec: Int,
         highRiskTools: [String],
-        highRiskPatterns: [String]
+        highRiskPatterns: [String],
+        controlEnabled: Bool = false,
+        controlPeekabooEnabled: Bool = false,
+        controlPolicies: [String: String] = AppConfig.defaultControlPolicies,
+        controlAppAllowlist: [String] = [],
+        controlAppDenylist: [String] = [],
+        controlDomainDenylist: [String] = [],
+        controlMsgAutoSend: Bool = false,
+        controlMsgRateLimitPerMin: Int = 6
     ) {
         self.packId = packId
         self.runtimeMode = Self.normalizeRuntimeMode(runtimeMode)
@@ -897,6 +932,14 @@ struct AppConfig: Codable, Equatable {
         self.approvalTimeoutSec = approvalTimeoutSec
         self.highRiskTools = highRiskTools
         self.highRiskPatterns = highRiskPatterns
+        self.controlEnabled = controlEnabled
+        self.controlPeekabooEnabled = controlPeekabooEnabled
+        self.controlPolicies = controlPolicies
+        self.controlAppAllowlist = controlAppAllowlist
+        self.controlAppDenylist = controlAppDenylist
+        self.controlDomainDenylist = controlDomainDenylist
+        self.controlMsgAutoSend = controlMsgAutoSend
+        self.controlMsgRateLimitPerMin = max(1, min(30, controlMsgRateLimitPerMin))
     }
 
     init(from decoder: Decoder) throws {
@@ -949,6 +992,15 @@ struct AppConfig: Codable, Equatable {
         self.approvalTimeoutSec = (try? c.decode(Int.self, forKey: .approvalTimeoutSec)) ?? d.approvalTimeoutSec
         self.highRiskTools = (try? c.decode([String].self, forKey: .highRiskTools)) ?? d.highRiskTools
         self.highRiskPatterns = (try? c.decode([String].self, forKey: .highRiskPatterns)) ?? d.highRiskPatterns
+        self.controlEnabled = (try? c.decode(Bool.self, forKey: .controlEnabled)) ?? d.controlEnabled
+        self.controlPeekabooEnabled = (try? c.decode(Bool.self, forKey: .controlPeekabooEnabled)) ?? d.controlPeekabooEnabled
+        self.controlPolicies = (try? c.decode([String: String].self, forKey: .controlPolicies)) ?? d.controlPolicies
+        self.controlAppAllowlist = (try? c.decode([String].self, forKey: .controlAppAllowlist)) ?? d.controlAppAllowlist
+        self.controlAppDenylist = (try? c.decode([String].self, forKey: .controlAppDenylist)) ?? d.controlAppDenylist
+        self.controlDomainDenylist = (try? c.decode([String].self, forKey: .controlDomainDenylist)) ?? d.controlDomainDenylist
+        self.controlMsgAutoSend = (try? c.decode(Bool.self, forKey: .controlMsgAutoSend)) ?? d.controlMsgAutoSend
+        let rawRate = (try? c.decode(Int.self, forKey: .controlMsgRateLimitPerMin)) ?? d.controlMsgRateLimitPerMin
+        self.controlMsgRateLimitPerMin = max(1, min(30, rawRate > 0 ? rawRate : d.controlMsgRateLimitPerMin))
     }
 
     func idleMotion(for packId: String) -> PackIdleMotionConfig {
@@ -1175,14 +1227,31 @@ struct SystemEventResponse: Codable {
 
 struct ApprovalRequest: Codable, Equatable {
     let requestId: String
+    let agentId: String?
+    let agentName: String?
     let toolName: String
     let summary: String
     let command: String
     let timeoutSec: Int
     let conversationId: String?
 
-    init(requestId: String, toolName: String, summary: String, command: String, timeoutSec: Int = 30, conversationId: String? = nil) {
+    var isComputerControl: Bool {
+        return agentId == "mac_control" || toolName.hasPrefix("control_")
+    }
+
+    init(
+        requestId: String,
+        toolName: String,
+        summary: String,
+        command: String,
+        timeoutSec: Int = 30,
+        conversationId: String? = nil,
+        agentId: String? = nil,
+        agentName: String? = nil
+    ) {
         self.requestId = requestId
+        self.agentId = agentId
+        self.agentName = agentName
         self.toolName = toolName
         self.summary = summary
         self.command = command
@@ -1193,6 +1262,8 @@ struct ApprovalRequest: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.requestId = (try? c.decode(String.self, forKey: .requestId)) ?? UUID().uuidString
+        self.agentId = try? c.decode(String.self, forKey: .agentId)
+        self.agentName = try? c.decode(String.self, forKey: .agentName)
         self.toolName = (try? c.decode(String.self, forKey: .toolName)) ?? "run_command"
         self.summary = (try? c.decode(String.self, forKey: .summary)) ?? "高风险命令请求"
         self.command = (try? c.decode(String.self, forKey: .command)) ?? ""

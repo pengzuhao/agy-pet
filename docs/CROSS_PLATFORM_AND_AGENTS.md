@@ -15,6 +15,7 @@ AGY-Pet 现已全面升级为 **跨平台（macOS + Windows）** 与 **跨 AI Ag
 | **本地离线语音 TTS** | MLX Qwen3-TTS + Kokoro（全量版） / 无语音进程（极简版） | Kokoro v1.1-zh（全量版） / 无语音进程（极简版） |
 | **后台守护进程** | Go 单文件 `daemon/bin/agy-petd`（`127.0.0.1:17388`） | Go 单文件 `daemon/bin/agy-petd.exe`（`x64` & `arm64`） |
 | **配置与资产路径** | `~/.config/agy-pet/` | `%APPDATA%\agy-pet\` |
+| **受控电脑控制 & Peekaboo** | ✅ 可选（默认关闭，详见 [COMPUTER_CONTROL.md](./COMPUTER_CONTROL.md)） | ⏳ 规划中（设置页自动隐藏控制项，零报错） |
 | **一键安装方式** | `curl -fsSL .../install.sh \| bash` | `irm .../install.ps1 \| iex` |
 
 ---
@@ -184,3 +185,8 @@ echo '{"tool_name":"Bash","summary":"kubectl get pods"}' | agy-petd hook --agent
 - **Claude Code**：`{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow|deny|ask"}}`
 - **Cursor**：`{"permission":"allow|deny|ask"}`
 - **Antigravity**：`{"decision":"allow|deny|ask"}`
+
+### 3) 内置 MCP 工具清单（`agy-petd --mcp`）
+
+- **基础桌宠工具（默认暴露，跨平台，共 9 个）**：`pet_open_panel`、`pet_status`、`pet_switch_pack`、`pet_set_idle_motion`、`pet_play_motion`、`pet_toggle_showcase`、`pet_launch_desktop`、`pet_app_state`、`pet_app_update_config`。
+- **受控桌面控制工具（仅 macOS 且同时开启 `controlEnabled` + `controlPeekabooEnabled` 后动态暴露，共 6 个）**：`desktop_list`、`desktop_see`、`desktop_click`、`desktop_type`、`desktop_hotkey`、`desktop_menu`。详细安全边界与安装步骤见 [macOS 电脑控制与安全护栏指南](./COMPUTER_CONTROL.md)。

@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import OSLog
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -14,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let bubbleController = BubblePanelController()
     private let settingsController = SettingsWindowController()
     private let statusBarController = StatusBarController()
+    private let approvalLog = Logger(subsystem: "com.agypet.app", category: "approval")
 
     private var config: AppConfig = .default
     private var personas: [PersonaPreset] = PersonaPreset.defaults
@@ -71,6 +73,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var chatAwaitingDaemonTurn: Bool = false
     private var chatDaemonTurnDone: Bool = false
     private var chatTurnHadAudio: Bool = false
+    private var pendingControlApprovalIDs: Set<String> = []
+    private var resolvedApprovalIDs: Set<String> = []
+    private var resolvedApprovalOrder: [String] = []
+
+    private func markApprovalResolved(_ requestId: String) {
+        guard !requestId.isEmpty, resolvedApprovalIDs.insert(requestId).inserted else { return }
+        resolvedApprovalOrder.append(requestId)
+        if resolvedApprovalOrder.count > 64 {
+            let dropped = resolvedApprovalOrder.removeFirst()
+            resolvedApprovalIDs.remove(dropped)
+        }
+    }
 
     private var activePack: PackInfo? {
         packs.first(where: { $0.id == config.packId })
@@ -285,7 +299,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.bubbleController.showBubble(BubblePayload(text: msg, emotion: decision == "allow" ? "happy" : "neutral", ttlMs: 2800))
                     return
                 }
-                _ = await self.daemon.resolveApproval(requestId: requestId, decision: decision)
+                self.markApprovalResolved(requestId)
+                let ok = await self.daemon.resolveApproval(requestId: requestId, decision: decision)
+                self.approvalLog.notice("approval decision submitted: req=\(requestId, privacy: .public) decision=\(decision, privacy: .public) ok=\(ok, privacy: .public)")
+                if !ok {
+                    self.pendingControlApprovalIDs.remove(requestId)
+                    self.petController.setState(.idle)
+                    self.bubbleController.showBubble(BubblePayload(
+                        text: "⚠️ 确认指令提交失败，请检查本地 agy-petd 连接或确认卡是否已超时",
+                        emotion: "worried",
+                        ttlMs: 5000,
+                        kind: "error"
+                    ))
+                }
             }
         }
 
@@ -882,6 +908,114 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        settingsController.onLoadControlHistoryRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let data = await self.daemon.fetchControlHistoryRaw(),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyControlHistoryLoaded(rawJSON: raw)
+                } else {
+                    self.settingsController.notifyControlHistoryLoaded(rawJSON: #"{"ok":false,"error":"无法连接本地 agy-petd"}"#)
+                }
+            }
+        }
+
+        settingsController.onCheckControlPermissionsRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let data = await self.daemon.checkControlPermissionsRaw(),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyControlPermissionsChecked(rawJSON: raw)
+                } else {
+                    self.settingsController.notifyControlPermissionsChecked(rawJSON: #"{"ok":false,"error":"无法连接本地 agy-petd"}"#)
+                }
+            }
+        }
+
+        settingsController.onLoadWeChatContactsRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let data = await self.daemon.fetchWeChatContactsRaw(),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyWeChatContactsLoaded(rawJSON: raw)
+                } else {
+                    self.settingsController.notifyWeChatContactsLoaded(rawJSON: #"{"ok":false,"error":"无法连接本地 agy-petd"}"#)
+                }
+            }
+        }
+
+        settingsController.onSaveWeChatContactRequested = { [weak self] id, name, aliases, note in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let data = await self.daemon.saveWeChatContactRaw(id: id, name: name, aliases: aliases, note: note),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyWeChatContactMutationDone(rawJSON: raw)
+                } else {
+                    self.settingsController.notifyWeChatContactMutationDone(rawJSON: #"{"ok":false,"error":"无法连接本地 agy-petd"}"#)
+                }
+            }
+        }
+
+        settingsController.onImportWeChatContactsRequested = { [weak self] text in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let data = await self.daemon.importWeChatContactsRaw(text: text),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyWeChatContactMutationDone(rawJSON: raw)
+                } else {
+                    self.settingsController.notifyWeChatContactMutationDone(rawJSON: #"{"ok":false,"error":"无法连接本地 agy-petd"}"#)
+                }
+            }
+        }
+
+        settingsController.onDeleteWeChatContactRequested = { [weak self] id in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let data = await self.daemon.deleteWeChatContactRaw(id: id),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyWeChatContactMutationDone(rawJSON: raw)
+                } else {
+                    self.settingsController.notifyWeChatContactMutationDone(rawJSON: #"{"ok":false,"error":"无法连接本地 agy-petd"}"#)
+                }
+            }
+        }
+
+        settingsController.onResolveWeChatContactRequested = { [weak self] recipient in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let data = await self.daemon.resolveWeChatContactRaw(recipient: recipient),
+                   let raw = String(data: data, encoding: .utf8) {
+                    self.settingsController.notifyWeChatContactResolved(rawJSON: raw)
+                } else {
+                    self.settingsController.notifyWeChatContactResolved(rawJSON: #"{"ok":false,"error":"无法连接本地 agy-petd"}"#)
+                }
+            }
+        }
+
+        settingsController.onOpenPrivacySettingsRequested = { pane in
+            let urlStr: String
+            switch pane {
+            case "accessibility":
+                urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            case "automation":
+                urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
+            case "screen_recording":
+                urlStr = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            default:
+                urlStr = "x-apple.systempreferences:com.apple.preference.security"
+            }
+            if let url = URL(string: urlStr) {
+                NSWorkspace.shared.open(url)
+            }
+        }
+
         settingsController.onAgentMutationRequested = { [weak self] agentId, action in
             guard let self = self else { return }
             Task { @MainActor [weak self] in
@@ -954,25 +1088,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         daemon.onApprovalRequest = { [weak self] req in
-            guard let self = self else { return }
-            if self.isChatModeActive {
-                self.pauseChatModeForInterruption()
-            }
-            self.stopLocalShowcase()
-            self.isDaemonShowcaseActive = false
-            self.syncShowcaseUI()
-            self.lastDaemonState = .approval
-            self.petController.setState(.approval, emotion: "worried")
-            self.statusBarController.updateIcon(state: .approval, connected: self.daemonConnected)
-            self.bubbleController.showApproval(req)
+            self?.presentApprovalRequest(req, via: "sse_approval_request")
         }
 
         daemon.onApprovalResolved = { [weak self] resolved in
             guard let self = self else { return }
+            self.markApprovalResolved(resolved.requestId)
+            let wasControlApproval = self.pendingControlApprovalIDs.remove(resolved.requestId) != nil
+            self.approvalLog.notice("approval resolved event: req=\(resolved.requestId, privacy: .public) decision=\(resolved.decision, privacy: .public) control=\(wasControlApproval, privacy: .public)")
             self.bubbleController.resolveApproval(requestId: resolved.requestId)
             if self.chatModePhase == .paused && !self.isShowcaseActive {
                 self.chatIdleSince = Date()
-                self.scheduleChatModeResumeListening(delay: 0.65)
+                // Give confirmed computer control actions time to surface progress/result/error bubbles
+                // before resuming chat-mode listening (which otherwise hides incoming bubbles).
+                let resumeDelay: TimeInterval = (wasControlApproval && resolved.decision == "allow") ? 4.5 : 0.65
+                self.scheduleChatModeResumeListening(delay: resumeDelay)
             }
         }
 
@@ -1168,12 +1298,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if let approval = snapshot.approval {
-            bubbleController.showApproval(approval)
-        } else if let bubble = snapshot.bubble, !bubble.text.isEmpty, !isQuietMeetingActive {
-            if bubble.id.isEmpty || bubble.id != lastDisplayedBubbleID {
-                lastDisplayedBubbleID = bubble.id
-                if !(config.ttsEnabled && bubble.kind == "speech_sync") {
-                    bubbleController.pushBubble(bubble)
+            presentApprovalRequest(approval, via: "sse_state_snapshot")
+        } else {
+            bubbleController.clearApprovalIfNotPreview()
+            if let bubble = snapshot.bubble, !bubble.text.isEmpty, !isQuietMeetingActive {
+                if bubble.id.isEmpty || bubble.id != lastDisplayedBubbleID {
+                    lastDisplayedBubbleID = bubble.id
+                    if !(config.ttsEnabled && bubble.kind == "speech_sync") {
+                        bubbleController.pushBubble(bubble)
+                    }
                 }
             }
         }
@@ -1893,6 +2026,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func presentApprovalRequest(_ req: ApprovalRequest, via source: String) {
+        if resolvedApprovalIDs.contains(req.requestId) {
+            approvalLog.notice("approval skipped (already resolved): req=\(req.requestId, privacy: .public) via=\(source, privacy: .public)")
+            return
+        }
+        if req.isComputerControl {
+            pendingControlApprovalIDs.insert(req.requestId)
+        }
+        if isChatModeActive {
+            pauseChatModeForInterruption()
+        }
+        stopLocalShowcase()
+        isDaemonShowcaseActive = false
+        syncShowcaseUI()
+        lastDaemonState = .approval
+        petController.setState(.approval, emotion: "worried")
+        statusBarController.updateIcon(state: .approval, connected: daemonConnected)
+        approvalLog.notice("approval dispatch to UI: req=\(req.requestId, privacy: .public) tool=\(req.toolName, privacy: .public) via=\(source, privacy: .public) chatPhase=\(String(describing: self.chatModePhase), privacy: .public) hidden=\(self.isManuallyHidden || self.isAutoHidden, privacy: .public)")
+        bubbleController.showApproval(req)
+    }
+
     private func pauseChatModeForInterruption() {
         chatModeSilenceTimer?.invalidate()
         chatModeSilenceTimer = nil
@@ -1904,8 +2058,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         chatModeTurnTimeoutTask = nil
         chatAwaitingDaemonTurn = false
         chatDaemonTurnDone = false
-        if voiceRecognizer.isListening && activeVoiceMode == nil {
-            voiceRecognizer.cancel()
+        if activeVoiceMode == nil {
+            if voiceRecognizer.isListening {
+                voiceRecognizer.cancel()
+            }
             bubbleController.endListening()
         }
         systemMonitor.isSelfRecordingVoice = (activeVoiceMode != nil)

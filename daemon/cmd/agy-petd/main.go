@@ -16,6 +16,7 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
+	"github.com/pengzuhao/agy-pet/daemon/internal/control"
 	"github.com/pengzuhao/agy-pet/daemon/internal/mcp"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/packs"
@@ -123,18 +124,32 @@ func main() {
 	defer companion.Close()
 
 	quotaFetcher := agy.NewQuotaFetcher(*agyBin)
+	controlExec := control.NewExecutor()
+	desktopExec := control.NewDesktopExecutor()
+	controlAudit := control.NewAuditLog(filepath.Join(cfgDir, "control_audit.jsonl"))
+	controlLimiter := control.NewRateLimiter(nil)
+	contactStore, err := control.NewContactStore(filepath.Join(cfgDir, "wechat_contacts.json"))
+	if err != nil {
+		log.Printf("warn: init wechat contacts store: %v", err)
+		contactStore, _ = control.NewContactStore("")
+	}
 
 	srv := server.New(server.Dependencies{
-		ConfigStore: cfgStore,
-		Hub:         hub,
-		Machine:     machine,
-		Approvals:   approvalMgr,
-		AudioCache:  audioCache,
-		PackLoader:  packLoader,
-		TTS:         ttsMgr,
-		Dispatcher:  dispatcher,
-		Companion:   companion,
-		Quota:       quotaFetcher,
+		ConfigStore:    cfgStore,
+		Hub:            hub,
+		Machine:        machine,
+		Approvals:      approvalMgr,
+		AudioCache:     audioCache,
+		PackLoader:     packLoader,
+		TTS:            ttsMgr,
+		Dispatcher:     dispatcher,
+		Companion:      companion,
+		Quota:          quotaFetcher,
+		ControlExec:    controlExec,
+		DesktopExec:    desktopExec,
+		ControlAudit:   controlAudit,
+		ControlLimiter: controlLimiter,
+		Contacts:       contactStore,
 	})
 	defer srv.Close()
 

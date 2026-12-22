@@ -395,6 +395,7 @@ function pushSettingsBootstrap() {
         { shortcut: 'Alt + Space', label: '唤起语音 / 指令对话', registered: true, message: '已生效' },
         { shortcut: 'Alt + Shift + Space', label: '直发多 Agent 任务', registered: true, message: '已生效' }
       ],
+      platform: process.platform,
       baseUrl: DAEMON_URL
     }
   });
@@ -816,6 +817,62 @@ async function handleSettingsMessage(msg) {
       }
       break;
     }
+    case 'checkControlPermissions': {
+      if (settingsWin && !settingsWin.isDestroyed()) {
+        settingsWin.webContents.send('settings:eval', {
+          method: 'onControlPermissionsChecked',
+          arg: {
+            ok: true,
+            report: {
+              platform: process.platform,
+              supported: false,
+              summaryText: '电脑控制与 Peekaboo 代理当前仅支持 macOS 13+，Windows 支持规划中。',
+              items: []
+            }
+          }
+        });
+      }
+      break;
+    }
+    case 'loadControlHistory': {
+      if (settingsWin && !settingsWin.isDestroyed()) {
+        settingsWin.webContents.send('settings:eval', {
+          method: 'onControlHistoryLoaded',
+          arg: { ok: true, entries: [] }
+        });
+      }
+      break;
+    }
+    case 'loadWeChatContacts': {
+      if (settingsWin && !settingsWin.isDestroyed()) {
+        settingsWin.webContents.send('settings:eval', {
+          method: 'onWeChatContactsLoaded',
+          arg: { ok: false, error: '当前仅支持 macOS 13+' }
+        });
+      }
+      break;
+    }
+    case 'saveWeChatContact':
+    case 'importWeChatContacts':
+    case 'deleteWeChatContact': {
+      if (settingsWin && !settingsWin.isDestroyed()) {
+        settingsWin.webContents.send('settings:eval', {
+          method: 'onWeChatContactMutationDone',
+          arg: { ok: false, error: '当前仅支持 macOS 13+' }
+        });
+      }
+      break;
+    }
+    case 'resolveWeChatContact': {
+      if (settingsWin && !settingsWin.isDestroyed()) {
+        settingsWin.webContents.send('settings:eval', {
+          method: 'onWeChatContactResolved',
+          arg: { ok: false, error: '当前仅支持 macOS 13+' }
+        });
+      }
+      break;
+    }
+    case 'openPrivacySettings':
     default:
       break;
   }
