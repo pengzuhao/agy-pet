@@ -65,6 +65,15 @@ final class DaemonClient: @unchecked Sendable {
         sseSession.invalidateAndCancel()
     }
 
+    struct DaemonLaunchPlan: Sendable {
+        let executableURL: URL
+        let arguments: [String]
+        let workingDirectoryURL: URL?
+    }
+
+    /// Optional hook set by AppDelegate+Lifecycle to resolve standalone `.app` bundle launch parameters.
+    var launchPlanResolver: (() -> DaemonLaunchPlan?)?
+
     // MARK: - Daemon Auto-Launch
 
     func ensureDaemonRunning() async -> HealthResponse? {
@@ -72,9 +81,9 @@ final class DaemonClient: @unchecked Sendable {
             return health
         }
 
-        // Attempt to spawn agy-petd from common relative locations
+        // Attempt to spawn agy-petd from bundled Helpers or common relative locations
         if trySpawnDaemon() {
-            for _ in 0..<15 {
+            for _ in 0..<20 {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 if let health = await checkHealth(), health.ok {
                     return health
@@ -86,11 +95,30 @@ final class DaemonClient: @unchecked Sendable {
 
     private func trySpawnDaemon() -> Bool {
         let fm = FileManager.default
+
+        // 1. Prefer explicit standalone `.app` launch plan if provided by AppDelegate+Lifecycle
+        if let plan = launchPlanResolver?(),
+           fm.isExecutableFile(atPath: plan.executableURL.path) {
+            if launchDaemonProcess(
+                executableURL: plan.executableURL,
+                arguments: plan.arguments,
+                workingDirectoryURL: plan.workingDirectoryURL
+            ) {
+                return true
+            }
+        }
+
         var candidates: [URL] = []
 
         if let envBin = ProcessInfo.processInfo.environment["AGY_PETD_BIN"], !envBin.isEmpty {
             candidates.append(URL(fileURLWithPath: envBin))
         }
+
+        // Standalone .app bundle Contents/Helpers/agy-petd (e.g. /Applications/AgyPet.app)
+        let bundledHelper = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/agy-petd")
+            .standardizedFileURL
+        candidates.append(bundledHelper)
 
         // Relative to executable / .app bundle
         let execURL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
@@ -99,7 +127,7 @@ final class DaemonClient: @unchecked Sendable {
         candidates.append(execDir.appendingPathComponent("../Helpers/agy-petd").standardizedFileURL)
         candidates.append(execDir.appendingPathComponent("../Resources/agy-petd").standardizedFileURL)
 
-        // Walk up to 6 parent directories looking for daemon/bin/agy-petd
+        // Walk up to 6 parent directories looking for daemon/bin/agy-petd (dev checkout)
         var probeDir = execDir
         for _ in 0..<6 {
             candidates.append(probeDir.appendingPathComponent("daemon/bin/agy-petd"))
@@ -107,7 +135,7 @@ final class DaemonClient: @unchecked Sendable {
             probeDir = probeDir.deletingLastPathComponent()
         }
 
-        // Relative to CWD
+        // Relative to CWD and Homebrew/local paths
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
         candidates.append(cwd.appendingPathComponent("daemon/bin/agy-petd"))
         candidates.append(cwd.appendingPathComponent("../daemon/bin/agy-petd").standardizedFileURL)
@@ -120,24 +148,80 @@ final class DaemonClient: @unchecked Sendable {
             guard !seen.contains(path) else { continue }
             seen.insert(path)
             if fm.isExecutableFile(atPath: path) {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: path)
-                // Set working directory to repo root if path matches .../daemon/bin/agy-petd
-                let parentBin = url.deletingLastPathComponent()
-                if parentBin.lastPathComponent == "bin" && parentBin.deletingLastPathComponent().lastPathComponent == "daemon" {
-                    proc.currentDirectoryURL = parentBin.deletingLastPathComponent().deletingLastPathComponent()
-                }
-                proc.standardOutput = FileHandle.nullDevice
-                proc.standardError = FileHandle.nullDevice
-                do {
-                    try proc.run()
+                let (args, workDir) = Self.resolveLaunchOptions(for: URL(fileURLWithPath: path))
+                if launchDaemonProcess(
+                    executableURL: URL(fileURLWithPath: path),
+                    arguments: args,
+                    workingDirectoryURL: workDir
+                ) {
                     return true
-                } catch {
-                    continue
                 }
             }
         }
         return false
+    }
+
+    static func defaultAppSupportDirectory() -> URL? {
+        let fm = FileManager.default
+        guard let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = base.appendingPathComponent("AgyPet", isDirectory: true)
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    static func resolveLaunchOptions(for binaryURL: URL) -> (arguments: [String], workingDirectory: URL?) {
+        let fm = FileManager.default
+        let stdPath = binaryURL.standardizedFileURL.path
+        let parentBin = binaryURL.deletingLastPathComponent()
+
+        // Dev checkout: .../daemon/bin/agy-petd -> repo root as CWD
+        if parentBin.lastPathComponent == "bin" && parentBin.deletingLastPathComponent().lastPathComponent == "daemon" {
+            let repoRoot = parentBin.deletingLastPathComponent().deletingLastPathComponent()
+            return ([], repoRoot)
+        }
+
+        // Standalone .app bundle: Contents/Helpers/agy-petd (no git repo on disk)
+        let isBundledHelper = stdPath.contains(".app/Contents/Helpers/")
+            || (Bundle.main.bundleURL.pathExtension == "app" && stdPath.hasPrefix(Bundle.main.bundleURL.standardizedFileURL.path))
+        if isBundledHelper {
+            let workDir = defaultAppSupportDirectory() ?? Bundle.main.resourceURL
+            // Only pass verified agy-petd CLI flags (--repo-root); let agy-petd auto-discover
+            // Contents/Resources/packs + ~/.config/agy-pet/packs.
+            var args: [String] = []
+            if let resURL = Bundle.main.resourceURL {
+                let bundledPacks = resURL.appendingPathComponent("packs", isDirectory: true)
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: bundledPacks.path, isDirectory: &isDir), isDir.boolValue {
+                    args.append(contentsOf: ["--repo-root", resURL.path])
+                }
+            }
+            return (args, workDir)
+        }
+
+        return ([], defaultAppSupportDirectory())
+    }
+
+    private func launchDaemonProcess(executableURL: URL, arguments: [String], workingDirectoryURL: URL?) -> Bool {
+        let proc = Process()
+        proc.executableURL = executableURL
+        if !arguments.isEmpty {
+            proc.arguments = arguments
+        }
+        if let workDir = workingDirectoryURL {
+            proc.currentDirectoryURL = workDir
+        }
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - SSE Event Loop
@@ -347,6 +431,68 @@ final class DaemonClient: @unchecked Sendable {
             return list
         }
         return PackInfo.defaults
+    }
+
+    func fetchPackCatalogRaw() async -> Data? {
+        return await getRaw(path: "api/packs/catalog", timeout: 8)
+    }
+
+    func fetchPackCatalog() async -> [PackCatalogEntry] {
+        guard let data = await fetchPackCatalogRaw() else { return [] }
+        if let wrapped = try? JSONBridge.decoder.decode(PackCatalogResponse.self, from: data) {
+            return wrapped.packs
+        }
+        if let list = try? JSONBridge.decoder.decode([PackCatalogEntry].self, from: data) {
+            return list
+        }
+        return []
+    }
+
+    @discardableResult
+    func installPack(id: String) async -> PackInstallResponse {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return PackInstallResponse(ok: false, error: "角色包 ID 不能为空")
+        }
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: ["id": trimmed]) else {
+            return PackInstallResponse(ok: false, error: "请求编码失败")
+        }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/packs/install"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 120
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let decoded = try? JSONBridge.decoder.decode(PackInstallResponse.self, from: data) {
+                if (200...299).contains(statusCode) {
+                    if decoded.ok || decoded.packs != nil || decoded.pack != nil {
+                        return PackInstallResponse(
+                            ok: true,
+                            id: decoded.id ?? trimmed,
+                            pack: decoded.pack,
+                            packs: decoded.packs,
+                            message: decoded.message,
+                            error: nil
+                        )
+                    }
+                }
+                return decoded
+            }
+            if (200...299).contains(statusCode) {
+                return PackInstallResponse(ok: true, id: trimmed, message: "角色包安装成功")
+            }
+            let errText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return PackInstallResponse(
+                ok: false,
+                id: trimmed,
+                error: errText?.isEmpty == false ? errText : "HTTP \(statusCode)"
+            )
+        } catch {
+            return PackInstallResponse(ok: false, id: trimmed, error: error.localizedDescription)
+        }
     }
 
     @discardableResult
