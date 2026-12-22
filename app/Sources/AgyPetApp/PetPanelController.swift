@@ -124,6 +124,11 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private let posYKey = "agypet.pet.originY"
     private let dockKey = "agypet.pet.dockedEdge"
 
+    var hasLoadedPetMedia: Bool {
+        if !isUsingMetal { return true }
+        return metalView.hasLoadedManifest
+    }
+
     var onFrameChanged: ((NSRect) -> Void)?
     var onScaleChangedByGesture: ((Double) -> Void)?
     var onInteract: ((String, Int) -> Void)?

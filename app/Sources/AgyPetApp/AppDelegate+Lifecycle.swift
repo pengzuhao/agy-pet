@@ -244,6 +244,10 @@ extension AppDelegate {
         if let snapshot = state {
             applyDaemonSnapshot(snapshot)
         }
+        // Defense-in-depth: if initial pack load ran before daemon was reachable, reload pack now.
+        if !petController.hasLoadedPetMedia {
+            petController.setPack(packId: config.packId, archetype: activePack?.archetype, daemonBaseURL: daemon.baseURL.absoluteString)
+        }
         syncActivePackIdentity()
         pushSettingsData()
     }
