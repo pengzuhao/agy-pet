@@ -97,6 +97,27 @@ if [[ -f "$PACKS_SRC_DIR/catalog.json" ]]; then
   echo "==> Embedded packs/catalog.json into Contents/Resources/packs/catalog.json"
 fi
 
+# Embed lightweight voice-engine source into Contents/Resources/voice-engine/
+# Strictly excludes .venv, models, __pycache__, cues, refs, .pytest_cache so standalone
+# /Applications/AgyPet.app can bootstrap the managed uv Python runtime with zero repo clone.
+VOICE_SRC_DIR="$REPO_ROOT/voice-engine"
+VOICE_DST_DIR="$RESOURCES_DIR/voice-engine"
+if [[ -d "$VOICE_SRC_DIR" ]]; then
+  rm -rf "$VOICE_DST_DIR"
+  mkdir -p "$VOICE_DST_DIR"
+  shopt -s nullglob
+  for py_file in "$VOICE_SRC_DIR"/*.py; do
+    cp "$py_file" "$VOICE_DST_DIR/"
+  done
+  shopt -u nullglob
+  for meta_file in pyproject.toml uv.lock README.md voices.json; do
+    if [[ -f "$VOICE_SRC_DIR/$meta_file" ]]; then
+      cp "$VOICE_SRC_DIR/$meta_file" "$VOICE_DST_DIR/$meta_file"
+    fi
+  done
+  echo "==> Embedded lightweight voice-engine source into Contents/Resources/voice-engine"
+fi
+
 cat > "$CONTENTS_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

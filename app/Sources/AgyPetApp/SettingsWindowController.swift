@@ -32,6 +32,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var latestMetrics: SystemMetrics = .initial
     private var hotkeyStatuses: [HotkeyRegistrationStatus] = []
     private var daemonBaseURL: String = "http://127.0.0.1:17388"
+    private var latestVoiceRuntimeStatus: VoiceRuntimeStatus?
     private var pendingTab: String?
 
     var onConfigPatch: (([String: Any]) -> Void)?
@@ -56,6 +57,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onInstallPackRequested: ((_ packId: String) -> Void)?
     var onLoadAgentsRequested: (() -> Void)?
     var onAgentMutationRequested: ((_ agentId: String, _ action: String) -> Void)?
+    var onFetchVoiceRuntimeRequested: (() -> Void)?
+    var onStartVoiceSetupRequested: ((_ downloadModels: Bool, _ mirror: String) -> Void)?
+    var onUninstallVoiceRuntimeRequested: ((_ removeModels: Bool) -> Void)?
 
     func show(tab: String? = nil) {
         if let tab = tab, !tab.isEmpty {
@@ -195,6 +199,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
     }
 
+    func updateVoiceRuntimeStatus(_ status: VoiceRuntimeStatus) {
+        self.latestVoiceRuntimeStatus = status
+        guard isWebLoaded else { return }
+        if let json = JSONBridge.encodeToString(status) {
+            evalJS("window.__applyVoiceRuntimeStatus && window.__applyVoiceRuntimeStatus(\(json))")
+        }
+    }
+
     private func createWindow() {
         let rect = NSRect(x: 0, y: 0, width: 820, height: 680)
         let win = NSWindow(
@@ -291,6 +303,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         if let json = JSONBridge.dictToJSONString(payload) {
             evalJS("window.agySettings && window.agySettings.bootstrap(\(json))")
         }
+        if let voiceStatus = latestVoiceRuntimeStatus,
+           let vJson = JSONBridge.encodeToString(voiceStatus) {
+            evalJS("window.__applyVoiceRuntimeStatus && window.__applyVoiceRuntimeStatus(\(vJson))")
+        }
     }
 
     private func handleJSMessage(name: String, body: Any) {
@@ -336,6 +352,15 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if !agentId.isEmpty {
                 onAgentMutationRequested?(agentId, action)
             }
+        case "fetchVoiceRuntime":
+            onFetchVoiceRuntimeRequested?()
+        case "startVoiceSetup":
+            let downloadModels = (dict["downloadModels"] as? Bool) ?? true
+            let rawMirror = ((dict["mirror"] as? String) ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines)
+            onStartVoiceSetupRequested?(downloadModels, rawMirror.isEmpty ? "auto" : rawMirror)
+        case "uninstallVoiceRuntime":
+            let removeModels = (dict["removeModels"] as? Bool) ?? true
+            onUninstallVoiceRuntimeRequested?(removeModels)
         case "pack3DImported":
             let packId = dict["packId"] as? String
             onPack3DImportedFromWeb?(packId)
