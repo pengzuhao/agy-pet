@@ -519,7 +519,7 @@ func (l *Loader) finalizeImportedPackDir(tmpDirPtr *string, packID string, _ Imp
 		return model.PackManifest{}, err
 	}
 	m.ID = packID
-	if err := l.ValidatePackAssets(filepath.Base(tmpDir), m); err != nil {
+	if err := l.validatePackAssetsInDir(l.packsDir, filepath.Base(tmpDir), m); err != nil {
 		return model.PackManifest{}, fmt.Errorf("素材包资产校验失败：%w", err)
 	}
 

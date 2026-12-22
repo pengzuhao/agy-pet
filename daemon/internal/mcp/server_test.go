@@ -367,13 +367,17 @@ func TestToolsCallOnlineDaemon(t *testing.T) {
 		t.Fatalf("expected online daemon & lsConnected, got %v", sc)
 	}
 
-	// pet_status
+	// pet_status when LSConnected == true must omit ls_reconnect_hint
 	stRes := callTool("pet_status", map[string]any{})
 	if len(stRes["content"].([]any)) == 0 {
 		t.Fatalf("expected non-empty content")
 	}
-	if stRes["structuredContent"].(map[string]any)["config"].(map[string]any)["packId"] != "dafeiyu" {
+	stSC := stRes["structuredContent"].(map[string]any)
+	if stSC["config"].(map[string]any)["packId"] != "dafeiyu" {
 		t.Fatalf("unexpected packId in pet_status")
+	}
+	if _, hasHint := stSC["ls_reconnect_hint"]; hasHint {
+		t.Fatalf("expected ls_reconnect_hint omitted when lsConnected=true, got %v", stSC["ls_reconnect_hint"])
 	}
 
 	// pet_switch_pack
@@ -450,11 +454,14 @@ func TestOfflineFallbackAndLaunchDesktop(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// Offline pet_status reads local packs & config
+	// Offline pet_status reads local packs & config and includes ls_reconnect_hint
 	rawStatus := srvDarwin.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_status","arguments":{}}}`))
 	sc := decodeRPC(t, rawStatus)["result"].(map[string]any)["structuredContent"].(map[string]any)
 	if sc["daemonOnline"] != false {
 		t.Fatalf("expected daemonOnline=false")
+	}
+	if hint, _ := sc["ls_reconnect_hint"].(string); !strings.Contains(hint, "connect-ls") || !strings.Contains(hint, "/pet-connect") {
+		t.Fatalf("expected ls_reconnect_hint when lsConnected=false, got %q", hint)
 	}
 	if len(sc["packs"].([]any)) != 2 {
 		t.Fatalf("expected 2 local packs, got %d", len(sc["packs"].([]any)))
@@ -536,5 +543,55 @@ func TestServeStdioPipeline(t *testing.T) {
 		if resp["error"] != nil {
 			t.Fatalf("line %d returned error: %v", i, resp["error"])
 		}
+	}
+}
+
+func TestPetStatusOnlineLSDisconnectedIncludesReconnectHint(t *testing.T) {
+	repo := createTestRepo(t)
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	mockHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
+			_ = json.NewEncoder(w).Encode(model.HealthResponse{
+				OK:          true,
+				Version:     model.Version,
+				LSConnected: false,
+				TTSStatus:   "sleeping",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
+			_ = json.NewEncoder(w).Encode(model.StateSnapshot{
+				State:  model.StateIdle,
+				Config: model.DefaultConfig(),
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/packs":
+			_ = json.NewEncoder(w).Encode([]model.PackManifest{
+				{ID: "dafeiyu", Name: "大肥鱼", SelfName: "大肥鱼", Engine: "video"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	srv, err := New(Options{
+		RepoRoot:   repo,
+		DataDir:    t.TempDir(),
+		DaemonURL:  DefaultDaemonURL,
+		HTTPClient: inMemClient(mockHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	raw := srv.HandleRaw(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_status","arguments":{}}}`))
+	sc := decodeRPC(t, raw)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if sc["daemonOnline"] != true || sc["lsConnected"] != false {
+		t.Fatalf("expected daemonOnline=true lsConnected=false, got %+v", sc)
+	}
+	hint, ok := sc["ls_reconnect_hint"].(string)
+	if !ok || !strings.Contains(hint, "agy-petd connect-ls") || !strings.Contains(hint, "/pet-connect") {
+		t.Fatalf("expected actionable ls_reconnect_hint, got %q", hint)
 	}
 }
