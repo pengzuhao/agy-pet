@@ -1,12 +1,55 @@
 import Foundation
 import AppKit
+import ServiceManagement
+
+private let kAgyPetReopenNotification = Notification.Name("com.agypet.app.reopen")
 
 @MainActor
 extension AppDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single-instance guard: prevent duplicate overlays/daemons when user double-clicks AgyPet.app.
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.agypet.app"
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != currentPID && !$0.isTerminated }
+        if !existing.isEmpty {
+            isDuplicateInstance = true
+            DistributedNotificationCenter.default().postNotificationName(
+                kAgyPetReopenNotification,
+                object: nil,
+                userInfo: nil,
+                deliverImmediately: true
+            )
+            NSApp.terminate(nil)
+            return
+        }
+
         NSApp.setActivationPolicy(.accessory)
 
+        reopenObserver = DistributedNotificationCenter.default().addObserver(
+            forName: kAgyPetReopenNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let appSelf = self else { return }
+            Task { @MainActor in
+                appSelf.isManuallyHidden = false
+                appSelf.statusBarController.isPetHidden = false
+                appSelf.syncPanelVisibility()
+                appSelf.petController.panel.orderFrontRegardless()
+                appSelf.bubbleController.showToast("\(appSelf.activeSelfName)已经在这里陪你啦✨", duration: 2.6)
+            }
+        }
+
         daemon.launchPlanResolver = { Self.resolveStandaloneAppDaemonLaunchPlan() }
+        daemon.onDaemonRecovered = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.daemonConnected = true
+                await self.syncAllFromDaemon()
+            }
+        }
+        statusBarController.isLaunchAtLoginEnabled = Self.isLaunchAtLoginEnabled()
         wireControllers()
         applyConfigLocally(config, updatePack: true)
         petController.show()
@@ -21,6 +64,14 @@ extension AppDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let observer = reopenObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            reopenObserver = nil
+        }
+        // Duplicate instance exits immediately without touching the primary instance's daemon.
+        if isDuplicateInstance {
+            return
+        }
         quotaHoverOpenTimer?.invalidate()
         quotaHoverOpenTimer = nil
         chatModeSilenceTimer?.invalidate()
@@ -40,7 +91,54 @@ extension AppDelegate {
         previewMoodResetTask?.cancel()
         voiceRecognizer.cancel()
         audioManager.bargeIn()
-        daemon.stop()
+        // Synchronously tear down agy-petd + voice-engine process group so zero orphan processes remain.
+        daemon.shutdownManagedDaemonSync()
+    }
+
+    // MARK: - Launch at Login & In-App Restart
+
+    static func isLaunchAtLoginEnabled() -> Bool {
+        if #available(macOS 13.0, *) {
+            return SMAppService.mainApp.status == .enabled
+        }
+        return false
+    }
+
+    func toggleLaunchAtLogin() {
+        guard #available(macOS 13.0, *) else {
+            bubbleController.showToast("需要 macOS 13 或更高版本支持开机启动", duration: 3.0)
+            return
+        }
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+                statusBarController.isLaunchAtLoginEnabled = false
+                bubbleController.showToast("已关闭开机自动启动", duration: 2.4)
+            } else {
+                try SMAppService.mainApp.register()
+                statusBarController.isLaunchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+                bubbleController.showToast("已开启开机自动启动 ✨", duration: 2.6)
+            }
+        } catch {
+            statusBarController.isLaunchAtLoginEnabled = Self.isLaunchAtLoginEnabled()
+            bubbleController.showToast("开机启动设置失败：请确保 AgyPet.app 位于 /Applications", duration: 3.8)
+        }
+    }
+
+    func restartManagedDaemon() {
+        bubbleController.showToast("正在重启后台服务…", duration: 2.5)
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let health = await self.daemon.restartDaemon()
+            self.latestHealth = health
+            self.daemonConnected = (health?.ok == true)
+            if self.daemonConnected {
+                await self.syncAllFromDaemon()
+                self.bubbleController.showToast("后台服务已重启并重新连接 ✨", duration: 2.8)
+            } else {
+                self.bubbleController.showToast("后台服务重启失败，请查看 logs/daemon.log", duration: 4.2)
+            }
+        }
     }
 
 

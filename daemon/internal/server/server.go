@@ -43,6 +43,8 @@ type Dependencies struct {
 	Dispatcher   *agy.Dispatcher
 	Companion    *agy.CompanionBrain
 	Quota        *agy.QuotaFetcher
+	ParentPID    int
+	OnShutdown   func()
 }
 
 type dispatchedTask struct {
@@ -171,8 +173,9 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
-	// 4.1 Status & SSE
+	// 4.1 Status, Lifecycle & SSE
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("POST /api/shutdown", s.handleShutdown)
 	s.mux.HandleFunc("GET /api/state", s.handleState)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 
@@ -229,13 +232,37 @@ func (s *Server) registerRoutes() {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.ConfigStore.Get()
+	exePath, _ := os.Executable()
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
+		exePath = resolved
+	}
 	writeJSON(w, http.StatusOK, model.HealthResponse{
 		OK:          true,
 		Version:     model.Version,
+		PID:         os.Getpid(),
+		ParentPID:   s.deps.ParentPID,
+		ExePath:     exePath,
 		LSConnected: s.deps.Dispatcher.LSConnected(),
 		TTSStatus:   s.deps.TTS.Status(),
 		RuntimeMode: cfg.RuntimeMode,
 	})
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"shuttingDown": true,
+		"pid":          os.Getpid(),
+	})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	if s.deps.OnShutdown != nil {
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			s.deps.OnShutdown()
+		}()
+	}
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {

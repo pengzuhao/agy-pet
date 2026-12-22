@@ -10,6 +10,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var currentState: PetState = .idle
     var daemonConnected: Bool = false
     var isPetHidden: Bool = false
+    var isLaunchAtLoginEnabled: Bool = false
     var isShowcaseActive: Bool = false
     var isChatModeActive: Bool = false
     var isSpeechActive: Bool = false
@@ -48,6 +49,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onToggleAntiScreenshare: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onTogglePetVisible: (() -> Void)?
+    var onToggleLaunchAtLogin: (() -> Void)?
+    var onRestartDaemon: (() -> Void)?
     var onQuit: (() -> Void)?
 
     override init() {
@@ -282,6 +285,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             title: isPetHidden ? "显示桌宠" : "暂时隐藏桌宠",
             symbol: isPetHidden ? "eye" : "eye.slash",
             action: #selector(handleTogglePetVisible)
+        ))
+
+        menu.addItem(makeItem(
+            title: "开机自动启动",
+            symbol: "power",
+            action: #selector(handleToggleLaunchAtLogin),
+            state: isLaunchAtLoginEnabled ? .on : .off
+        ))
+
+        menu.addItem(makeItem(
+            title: "重启后台服务",
+            symbol: "arrow.clockwise",
+            action: #selector(handleRestartDaemon),
+            toolTip: "重新启动内置 agy-petd 与语音服务（无需命令行）"
         ))
 
         menu.addItem(.separator())
@@ -1022,6 +1039,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleTogglePetVisible() {
         onTogglePetVisible?()
+    }
+
+    @objc private func handleToggleLaunchAtLogin() {
+        onToggleLaunchAtLogin?()
+    }
+
+    @objc private func handleRestartDaemon() {
+        onRestartDaemon?()
     }
 
     @objc private func handleQuit() {

@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var latestQuota: QuotaData?
     var latestHealth: HealthResponse?
     var daemonConnected = false
+    var isDuplicateInstance = false
+    var reopenObserver: NSObjectProtocol?
 
     var lastDaemonState: PetState = .idle
     var lastDisplayedBubbleID: String?

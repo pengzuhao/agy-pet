@@ -406,6 +406,9 @@ extension AppDelegate {
                 self.latestHealth = HealthResponse(
                     ok: cur.ok,
                     version: cur.version,
+                    pid: cur.pid,
+                    parentPid: cur.parentPid,
+                    exePath: cur.exePath,
                     lsConnected: lsConnected,
                     ttsStatus: cur.ttsStatus,
                     runtimeMode: cur.runtimeMode

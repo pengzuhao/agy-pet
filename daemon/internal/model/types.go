@@ -532,6 +532,9 @@ type StateSnapshot struct {
 type HealthResponse struct {
 	OK          bool   `json:"ok"`
 	Version     string `json:"version"`
+	PID         int    `json:"pid,omitempty"`
+	ParentPID   int    `json:"parentPid,omitempty"`
+	ExePath     string `json:"exePath,omitempty"`
 	LSConnected bool   `json:"lsConnected"`
 	TTSStatus   string `json:"ttsStatus"` // sleeping | starting | ready
 	RuntimeMode string `json:"runtimeMode"`

@@ -7,6 +7,9 @@ final class DaemonClient: @unchecked Sendable {
     private let stateLock = NSLock()
     private var _sseTask: Task<Void, Never>?
     private var _isStopped = false
+    private var _isShuttingDown = false
+    private var _managedDaemonProcess: Process?
+    private var _daemonRestartTimestamps: [Date] = []
 
     private var isStopped: Bool {
         get {
@@ -21,7 +24,21 @@ final class DaemonClient: @unchecked Sendable {
         }
     }
 
+    private var isShuttingDown: Bool {
+        get {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return _isShuttingDown
+        }
+        set {
+            stateLock.lock()
+            _isShuttingDown = newValue
+            stateLock.unlock()
+        }
+    }
+
     var onConnectionChanged: ((Bool) -> Void)?
+    var onDaemonRecovered: (() -> Void)?
     var onState: ((DaemonStateSnapshot) -> Void)?
     var onBubble: ((BubblePayload) -> Void)?
     var onApprovalRequest: ((ApprovalRequest) -> Void)?
@@ -75,23 +92,164 @@ final class DaemonClient: @unchecked Sendable {
     /// Optional hook set by AppDelegate+Lifecycle to resolve standalone `.app` bundle launch parameters.
     var launchPlanResolver: (() -> DaemonLaunchPlan?)?
 
-    // MARK: - Daemon Auto-Launch
+    // MARK: - Daemon Auto-Launch, Ownership & Graceful Shutdown
 
     func ensureDaemonRunning() async -> HealthResponse? {
+        let myPID = Int(ProcessInfo.processInfo.processIdentifier)
+        let expectedExe = expectedDaemonExecutablePath()
+
         if let health = await checkHealth(), health.ok {
-            return health
+            let exeMatches: Bool = {
+                guard let expected = expectedExe, let actual = health.exePath, !actual.isEmpty else {
+                    return true
+                }
+                let stdExpected = URL(fileURLWithPath: expected).resolvingSymlinksInPath().path
+                let stdActual = URL(fileURLWithPath: actual).resolvingSymlinksInPath().path
+                return stdExpected == stdActual
+            }()
+            let ownedByUs = (health.parentPid == myPID)
+            // If an existing daemon is already owned by us with matching binary, keep it.
+            // If it is a stale/dev binary or unowned orphan (parentPid != myPID), replace it cleanly
+            // so the --parent-pid watchdog guarantees zero orphans on exit or crash.
+            if exeMatches && ownedByUs {
+                return health
+            }
+            await shutdownExistingDaemonAsync()
         }
 
         // Attempt to spawn agy-petd from bundled Helpers or common relative locations
         if trySpawnDaemon() {
-            for _ in 0..<20 {
+            for _ in 0..<32 {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 if let health = await checkHealth(), health.ok {
                     return health
                 }
+                if !isManagedDaemonRunning() {
+                    break
+                }
             }
         }
         return await checkHealth()
+    }
+
+    /// Cleanly restarts the managed agy-petd (and its voice-engine subprocess) from inside the App.
+    func restartDaemon() async -> HealthResponse? {
+        let oldSSE: Task<Void, Never>? = stateLock.withLock {
+            _isShuttingDown = true
+            let task = _sseTask
+            _sseTask = nil
+            return task
+        }
+        oldSSE?.cancel()
+
+        await shutdownExistingDaemonAsync()
+        terminateManagedProcessIfNeeded()
+
+        stateLock.withLock {
+            _isShuttingDown = false
+            _isStopped = false
+        }
+
+        let health = await ensureDaemonRunning()
+        startSSE()
+        return health
+    }
+
+    /// Synchronously stops agy-petd (and its child voice-engine process group) during App termination.
+    func shutdownManagedDaemonSync() {
+        stateLock.lock()
+        _isShuttingDown = true
+        _isStopped = true
+        let task = _sseTask
+        _sseTask = nil
+        stateLock.unlock()
+        task?.cancel()
+
+        // 1. Graceful HTTP shutdown so agy-petd stops voice-engine process group & flushes memory.
+        sendShutdownRequestSync(timeoutSec: 1.8)
+
+        // 2. Ensure any managed process handle has exited cleanly; escalate SIGTERM -> SIGKILL if stuck.
+        terminateManagedProcessIfNeeded()
+        stop()
+    }
+
+    private func expectedDaemonExecutablePath() -> String? {
+        if let plan = launchPlanResolver?() {
+            return plan.executableURL.standardizedFileURL.path
+        }
+        let bundled = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/agy-petd")
+            .standardizedFileURL
+        if FileManager.default.isExecutableFile(atPath: bundled.path) {
+            return bundled.path
+        }
+        return nil
+    }
+
+    private func isManagedDaemonRunning() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _managedDaemonProcess?.isRunning == true
+    }
+
+    private func shutdownExistingDaemonAsync() async {
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/shutdown"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 2.0
+        _ = try? await session.data(for: req)
+
+        // Wait up to 2.5s for the previous daemon to release port 17388.
+        for _ in 0..<15 {
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            if await checkHealth() == nil {
+                break
+            }
+        }
+        terminateManagedProcessIfNeeded()
+    }
+
+    private func sendShutdownRequestSync(timeoutSec: TimeInterval) {
+        let sem = DispatchSemaphore(value: 0)
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/shutdown"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = timeoutSec
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = timeoutSec
+        cfg.timeoutIntervalForResource = timeoutSec
+        let tmpSession = URLSession(configuration: cfg)
+        let dataTask = tmpSession.dataTask(with: req) { _, _, _ in
+            sem.signal()
+        }
+        dataTask.resume()
+        _ = sem.wait(timeout: .now() + timeoutSec)
+        tmpSession.invalidateAndCancel()
+    }
+
+    private func terminateManagedProcessIfNeeded() {
+        stateLock.lock()
+        let proc = _managedDaemonProcess
+        _managedDaemonProcess = nil
+        stateLock.unlock()
+
+        guard let proc = proc else { return }
+        // Wait briefly for POST /api/shutdown to finish cleanly.
+        let gracefulDeadline = Date().addingTimeInterval(2.0)
+        while proc.isRunning && Date() < gracefulDeadline {
+            Thread.sleep(forTimeInterval: 0.08)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            let termDeadline = Date().addingTimeInterval(0.8)
+            while proc.isRunning && Date() < termDeadline {
+                Thread.sleep(forTimeInterval: 0.08)
+            }
+        }
+        if proc.isRunning {
+            let pid = proc.processIdentifier
+            if pid > 0 {
+                _ = kill(pid, SIGKILL)
+            }
+        }
     }
 
     private func trySpawnDaemon() -> Bool {
@@ -206,19 +364,106 @@ final class DaemonClient: @unchecked Sendable {
         return ([], defaultAppSupportDirectory())
     }
 
+    private static func enrichedEnvironment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let extra = [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "\(home)/.local/bin",
+            "\(home)/.bun/bin",
+            "\(home)/.cargo/bin"
+        ]
+        var parts = (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+            .split(separator: ":")
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        var seen = Set(parts)
+        for dir in extra where !seen.contains(dir) {
+            if FileManager.default.fileExists(atPath: dir) {
+                parts.append(dir)
+                seen.insert(dir)
+            }
+        }
+        env["PATH"] = parts.joined(separator: ":")
+        return env
+    }
+
+    private static func openDaemonLogFileHandle() -> FileHandle? {
+        guard let supportDir = defaultAppSupportDirectory() else { return nil }
+        let logsDir = supportDir.appendingPathComponent("logs", isDirectory: true)
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: logsDir.path) {
+            try? fm.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        }
+        let logURL = logsDir.appendingPathComponent("daemon.log")
+        if let attrs = try? fm.attributesOfItem(atPath: logURL.path),
+           let size = attrs[.size] as? NSNumber,
+           size.int64Value > 5 * 1024 * 1024 {
+            try? Data().write(to: logURL)
+        }
+        if !fm.fileExists(atPath: logURL.path) {
+            fm.createFile(atPath: logURL.path, contents: nil)
+        }
+        guard let handle = try? FileHandle(forWritingTo: logURL) else { return nil }
+        handle.seekToEndOfFile()
+        return handle
+    }
+
+    private func recordRestartAllowed() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let cutoff = Date().addingTimeInterval(-60)
+        _daemonRestartTimestamps.removeAll { $0 < cutoff }
+        guard _daemonRestartTimestamps.count < 3 else { return false }
+        _daemonRestartTimestamps.append(Date())
+        return true
+    }
+
     private func launchDaemonProcess(executableURL: URL, arguments: [String], workingDirectoryURL: URL?) -> Bool {
         let proc = Process()
         proc.executableURL = executableURL
-        if !arguments.isEmpty {
-            proc.arguments = arguments
+        var finalArgs = arguments
+        if !finalArgs.contains("--parent-pid") {
+            finalArgs.append(contentsOf: ["--parent-pid", String(ProcessInfo.processInfo.processIdentifier)])
         }
+        proc.arguments = finalArgs
+        proc.environment = Self.enrichedEnvironment()
         if let workDir = workingDirectoryURL {
             proc.currentDirectoryURL = workDir
         }
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        if let logHandle = Self.openDaemonLogFileHandle() {
+            proc.standardOutput = logHandle
+            proc.standardError = logHandle
+        } else {
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+        }
+        proc.terminationHandler = { [weak self] exited in
+            guard let self = self else { return }
+            self.stateLock.lock()
+            if self._managedDaemonProcess === exited {
+                self._managedDaemonProcess = nil
+            }
+            let shuttingDown = self._isShuttingDown || self._isStopped
+            self.stateLock.unlock()
+            guard !shuttingDown, self.recordRestartAllowed() else { return }
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                guard let self = self, !self.isShuttingDown, !self.isStopped else { return }
+                if let health = await self.ensureDaemonRunning(), health.ok {
+                    await MainActor.run { [weak self] in
+                        self?.onDaemonRecovered?()
+                    }
+                }
+            }
+        }
         do {
             try proc.run()
+            stateLock.lock()
+            _managedDaemonProcess = proc
+            stateLock.unlock()
             return true
         } catch {
             return false
@@ -236,18 +481,31 @@ final class DaemonClient: @unchecked Sendable {
 
         let task = Task { [weak self] in
             var backoffSec: Double = 1.0
+            var consecutiveFailures = 0
             while let self = self, !self.isStopped, !Task.isCancelled {
                 do {
                     try await self.runSSEOnce(onConnected: {
                         backoffSec = 1.0
+                        consecutiveFailures = 0
                     })
                 } catch {
-                    // Connection dropped or refused; retry with backoff
+                    consecutiveFailures += 1
                 }
                 await MainActor.run { [weak self] in
                     self?.onConnectionChanged?(false)
                 }
-                if self.isStopped || Task.isCancelled { break }
+                if self.isStopped || self.isShuttingDown || Task.isCancelled { break }
+                // Auto-heal if daemon vanished mid-run
+                if consecutiveFailures >= 2 && self.recordRestartAllowed() {
+                    if let health = await self.ensureDaemonRunning(), health.ok {
+                        consecutiveFailures = 0
+                        backoffSec = 1.0
+                        await MainActor.run { [weak self] in
+                            self?.onDaemonRecovered?()
+                        }
+                        continue
+                    }
+                }
                 try? await Task.sleep(nanoseconds: UInt64(backoffSec * 1_000_000_000))
                 backoffSec = min(backoffSec * 1.6, 5.0)
             }
