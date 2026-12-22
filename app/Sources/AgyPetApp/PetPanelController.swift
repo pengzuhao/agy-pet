@@ -22,6 +22,7 @@ enum ShimejiBehavior: String {
 final class PetPanelController: NSObject, WKNavigationDelegate {
     let panel: OverlayPanel
     let metalView: NativeMetalPetView
+    let stageFXController = ScreenFXOverlayController()
     private(set) var webView: PetInteractiveWebView?
     private var isUsingMetal: Bool = true
     var needsAudioAmplitudeMetering: Bool { !isUsingMetal }
@@ -84,6 +85,27 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private nonisolated(unsafe) var patrolScheduleTimer: Timer?
     private nonisolated(unsafe) var landSettleTimer: Timer?
     private nonisolated(unsafe) var autoPeekReturnTimer: Timer?
+
+    // 60fps Full-Screen Stage FX & Trajectory Driver State
+    private nonisolated(unsafe) var trajectoryTimer: Timer?
+    private var trajectoryDelayWorkItem: DispatchWorkItem?
+    private var trajectorySeq: UInt64 = 0
+    private var isStageTrajectoryActive: Bool = false
+    private var stageTrajectoryMove: String = ""
+    private var stageTrajectoryStartAt: TimeInterval = 0
+    private var stageTrajectoryDuration: TimeInterval = 2.0
+    private var stageTrajectoryOrigin: NSPoint = .zero
+    private var stageTrajectoryTarget: NSPoint = .zero
+    private var stageTrajectoryAnchor: NSPoint = .zero
+    private var stageTrajectoryOpenDir: CGFloat = 1.0
+    private var stageTrajectoryVisibleFrame: NSRect = .zero
+    private var stageTrajectoryScreen: NSScreen?
+    private var stageTrajectoryColorHex: String?
+    private var stageTrajectoryEffectName: String = ""
+    private var stageTrajectoryLastX: CGFloat = 0
+    private var stageTrajectoryLastTick: TimeInterval = 0
+    private var stageTrajectoryFacing: Int = 1
+    private var stageTrajectoryPhaseFired: Set<Int> = []
 
     // Patrol & Dodge kinematics (smooth trapezoidal ease-in/ease-out)
     private var patrolTargetX: CGFloat = 0
@@ -166,6 +188,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         hidePeekTimer?.invalidate()
         edgeDwellTimer?.invalidate()
         physicsTimer?.invalidate()
+        trajectoryTimer?.invalidate()
         patrolScheduleTimer?.invalidate()
         landSettleTimer?.invalidate()
         autoPeekReturnTimer?.invalidate()
@@ -178,6 +201,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     func stopMouseTracking() {
+        cancelStageFXAndTrajectory(restoreOrigin: false)
+        stageFXController.shutdown()
         stopAllPhysicsAndTimers()
         metalView.shutdown()
         if let gm = globalMouseMonitor {
@@ -188,6 +213,11 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             NSEvent.removeMonitor(lm)
             localMouseMonitor = nil
         }
+    }
+
+    func shutdownStageFX() {
+        cancelStageFXAndTrajectory(restoreOrigin: false)
+        stageFXController.shutdown()
     }
 
     private func stopAllPhysicsAndTimers() {
@@ -288,6 +318,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.onPackTransitionEvent = { [weak self] phase, eventPackId, switchId in
             self?.onPackTransitionEvent?(phase, eventPackId, switchId)
         }
+        metalView.onStageFXTriggered = { [weak self] clipName, fxConfig in
+            self?.handleStageFXTriggered(clipName: clipName, config: fxConfig)
+        }
         metalView.onPackLoaded = { [weak self] _, engine, archetype, offsetY in
             guard let self = self else { return }
             self.isMetalLoaded = true
@@ -369,6 +402,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     private func handleDragBegan() {
+        cancelStageFXAndTrajectory(restoreOrigin: false)
         stopActivePhysics()
         patrolScheduleTimer?.invalidate()
         landSettleTimer?.invalidate()
@@ -565,6 +599,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             && !isPeekingHidden
             && !isShowcaseActive
             && !isChatModeActive
+            && !isStageTrajectoryActive
             && dockedEdge == .none
             && pendingDockEdge == .none
             && behavior == .none
@@ -638,6 +673,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     private func startWalkLoop(targetX: CGFloat, speed: CGFloat, willPeekEdge: DockedEdge) {
+        cancelStageFXAndTrajectory(restoreOrigin: false)
         stopActivePhysics()
         patrolScheduleTimer?.invalidate()
         landSettleTimer?.invalidate()
@@ -739,6 +775,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     // MARK: - Gravity Drop & Elastic Bounce Landing
 
     private func startGravityDrop(vx: CGFloat, vy: CGFloat) {
+        cancelStageFXAndTrajectory(restoreOrigin: false)
         stopActivePhysics()
         patrolScheduleTimer?.invalidate()
         landSettleTimer?.invalidate()
@@ -905,6 +942,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             }
             scheduleNextPatrol()
         } else {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
             pausePatrol()
             patrolScheduleTimer?.invalidate()
             if isUsingMetal { metalView.setRenderPaused(true) }
@@ -914,9 +952,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     func applyAntiScreenshare(_ enabled: Bool) {
         panel.applyAntiScreenshare(enabled)
+        stageFXController.applyAntiScreenshare(enabled)
     }
 
     func setScale(_ newScale: Double, notifyGesture: Bool = false, force: Bool = false) {
+        if isStageTrajectoryActive {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
+        }
         let clamped = ScalePreset.clamp(newScale)
         let oldFrame = panel.frame
         let scaleUnchanged = abs(clamped - self.scale) < 0.0001
@@ -964,6 +1006,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     func setPack(packId: String, archetype: String? = nil, daemonBaseURL: String = "http://127.0.0.1:17388") {
+        cancelStageFXAndTrajectory(restoreOrigin: true)
         self.packId = packId
         self.lastDaemonBaseURL = daemonBaseURL
         if let arch = archetype, !arch.isEmpty {
@@ -1002,6 +1045,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             }
         }
         pausePatrol()
+        cancelStageFXAndTrajectory(restoreOrigin: true)
         patrolScheduleTimer?.invalidate()
         patrolScheduleTimer = nil
 
@@ -1074,6 +1118,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             pausePatrol()
             patrolScheduleTimer?.invalidate()
         } else {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
             scheduleNextPatrol()
         }
         let keepVisible = isShowcaseActive || isChatModeActive || currentState == .approval
@@ -1096,6 +1141,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             pausePatrol()
             patrolScheduleTimer?.invalidate()
         } else {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
             scheduleNextPatrol()
         }
         let keepVisible = isShowcaseActive || isChatModeActive || currentState == .approval
@@ -1219,6 +1265,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setFxLevel(_ level: String) {
         let normalized = AppConfig.normalizeFxLevel(level)
         self.lastFxLevel = normalized
+        if normalized == "off" {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
+        }
         if isUsingMetal {
             metalView.setFxLevel(normalized)
         } else if let payload = JSONBridge.dictToJSONString(["fxLevel": normalized]) {
@@ -1418,6 +1467,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     private func commitEdgeDock(edge: DockedEdge) {
         guard edge != .none else { return }
+        cancelStageFXAndTrajectory(restoreOrigin: false)
         guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
         let vf = screen.visibleFrame
         let frame = panel.frame
@@ -1483,6 +1533,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     private func hideToEdge() {
         guard dockedEdge != .none, !isPeekingHidden, !isHovering, !isBusyKeepingVisible else { return }
+        cancelStageFXAndTrajectory(restoreOrigin: false)
         guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
         let vf = screen.visibleFrame
         let frame = panel.frame
@@ -1602,6 +1653,541 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         let center = NSPoint(x: frame.midX, y: frame.midY)
         return NSScreen.screens.first(where: { $0.frame.contains(center) })
             ?? NSScreen.screens.first(where: { $0.frame.intersects(frame) })
+    }
+
+    // MARK: - Full-Screen Stage FX & 60fps Trajectory Driver
+
+    private func clampOriginStrictlyInsideVisibleFrame(_ origin: NSPoint, size: NSSize, visibleFrame vf: NSRect) -> NSPoint {
+        let minX = vf.minX
+        let maxX = max(minX, vf.maxX - size.width)
+        let minY = vf.minY
+        let maxY = max(minY, vf.maxY - size.height)
+        return NSPoint(
+            x: min(max(origin.x, minX), maxX),
+            y: min(max(origin.y, minY), maxY)
+        )
+    }
+
+    func cancelStageFXAndTrajectory(restoreOrigin: Bool) {
+        trajectorySeq &+= 1
+        trajectoryDelayWorkItem?.cancel()
+        trajectoryDelayWorkItem = nil
+        trajectoryTimer?.invalidate()
+        trajectoryTimer = nil
+
+        let wasMoving = isStageTrajectoryActive
+        let savedOrigin = stageTrajectoryOrigin
+        let savedVF = stageTrajectoryVisibleFrame
+
+        isStageTrajectoryActive = false
+        stageTrajectoryMove = ""
+        stageTrajectoryPhaseFired.removeAll()
+        stageTrajectoryScreen = nil
+
+        stageFXController.cancelAll()
+
+        if panel.alphaValue < 0.999 {
+            panel.alphaValue = 1.0
+        }
+        metalView.setStageFlipXOverride(nil)
+        metalView.setStageAirborne(false)
+
+        if wasMoving {
+            if restoreOrigin && savedVF.width > 0 && savedVF.height > 0 {
+                let clamped = clampOriginStrictlyInsideVisibleFrame(savedOrigin, size: panel.frame.size, visibleFrame: savedVF)
+                panel.setFrameOrigin(clamped)
+            } else if let screen = screenContaining(frame: panel.frame) ?? NSScreen.main {
+                let clamped = clampOriginStrictlyInsideVisibleFrame(panel.frame.origin, size: panel.frame.size, visibleFrame: screen.visibleFrame)
+                panel.setFrameOrigin(clamped)
+            }
+            onFrameChanged?(panel.frame)
+            scheduleNextPatrol()
+        }
+    }
+
+    private func handleStageFXTriggered(clipName: String, config: NativeStageFXConfig) {
+        _ = clipName
+        guard isVisible, !isDragging, !isPeekingHidden, lastFxLevel != "off" else { return }
+        guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
+
+        let effectKey = (config.effect ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let moveKey = (config.move ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !effectKey.isEmpty || !moveKey.isEmpty else { return }
+
+        // Cancel any previous stage FX cleanly; if already mid-trajectory, snap cleanly back to origin before relaunching
+        if isStageTrajectoryActive {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
+        } else {
+            stageFXController.cancelAll()
+        }
+
+        // Strict edge-dock safety guard: skip window-moving trajectories while docked,
+        // while still allowing non-moving beams/bolts/fireflies when unlocked & visible.
+        let allowMove = !moveKey.isEmpty && dockedEdge == .none && pendingDockEdge == .none
+
+        let frame = panel.frame
+        let vf = screen.visibleFrame
+        let rightRoom = vf.maxX - frame.midX
+        let leftRoom = frame.midX - vf.minX
+        let openDir: CGFloat = (rightRoom >= leftRoom) ? 1.0 : -1.0
+
+        var computedAnchor: NSPoint? = nil
+        if allowMove {
+            computedAnchor = computeTrajectoryAnchor(move: moveKey, frame: frame, vf: vf, openDir: openDir)
+        }
+
+        // Start full-screen visual FX overlay (unless teleport_hop / hero_drop drives its own timed phase bursts)
+        let deferredByMove = allowMove && (
+            (moveKey == "teleport_hop" && effectKey == "wanda_teleport") ||
+            (moveKey == "hero_drop" && effectKey == "hero_slam")
+        )
+        if !effectKey.isEmpty && !deferredByMove {
+            stageFXController.playEffect(
+                config,
+                petFrame: frame,
+                petWindowNumber: panel.windowNumber,
+                screen: screen,
+                facing: openDir >= 0 ? 1 : -1,
+                anchorScreenPoint: computedAnchor
+            )
+        }
+
+        guard allowMove else { return }
+
+        let delaySec = max(0.0, min(2.0, Double(config.delayMs ?? 0) / 1000.0))
+        let durationSec = max(0.9, min(4.2, Double(config.durationMs ?? 2000) / 1000.0))
+
+        trajectorySeq &+= 1
+        let mySeq = trajectorySeq
+
+        let launchMove: @MainActor () -> Void = { [weak self] in
+            guard let self = self, self.trajectorySeq == mySeq else { return }
+            guard self.isVisible, !self.isDragging, self.dockedEdge == .none else { return }
+            self.startStageTrajectory(
+                move: moveKey,
+                effectName: effectKey,
+                duration: durationSec,
+                colorHex: config.color,
+                screen: screen,
+                openDir: openDir,
+                anchor: computedAnchor
+            )
+        }
+
+        if delaySec > 0.01 {
+            let work = DispatchWorkItem { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self = self, self.trajectorySeq == mySeq else { return }
+                    launchMove()
+                }
+            }
+            trajectoryDelayWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delaySec, execute: work)
+        } else {
+            launchMove()
+        }
+    }
+
+    private func computeTrajectoryAnchor(move: String, frame: NSRect, vf: NSRect, openDir: CGFloat) -> NSPoint? {
+        switch move {
+        case "web_swing":
+            let span = min(max(vf.width * 0.52, 420.0), vf.width * 0.62)
+            let rawAnchorX = frame.midX + openDir * (span * 0.50)
+            let clampedAnchorX = min(max(rawAnchorX, vf.minX + frame.width * 0.6), vf.maxX - frame.width * 0.6)
+            return NSPoint(x: clampedAnchorX, y: vf.maxY - 2.0)
+        case "grapple_zip":
+            let span = min(max(vf.width * 0.48, 380.0), vf.width * 0.60)
+            let rawAnchorX = frame.midX + openDir * span
+            let clampedAnchorX = min(max(rawAnchorX, vf.minX + 36.0), vf.maxX - 36.0)
+            return NSPoint(x: clampedAnchorX, y: vf.maxY - 4.0)
+        default:
+            return nil
+        }
+    }
+
+    private func startStageTrajectory(
+        move: String,
+        effectName: String,
+        duration: TimeInterval,
+        colorHex: String?,
+        screen: NSScreen,
+        openDir: CGFloat,
+        anchor: NSPoint?
+    ) {
+        pausePatrol()
+        stopActivePhysics()
+        patrolScheduleTimer?.invalidate()
+        patrolScheduleTimer = nil
+
+        let vf = screen.visibleFrame
+        let origin = clampOriginStrictlyInsideVisibleFrame(panel.frame.origin, size: panel.frame.size, visibleFrame: vf)
+        let size = panel.frame.size
+
+        isStageTrajectoryActive = true
+        stageTrajectoryMove = move
+        stageTrajectoryEffectName = effectName
+        stageTrajectoryColorHex = colorHex
+        stageTrajectoryStartAt = ProcessInfo.processInfo.systemUptime
+        stageTrajectoryLastTick = stageTrajectoryStartAt
+        stageTrajectoryDuration = duration
+        stageTrajectoryOrigin = origin
+        stageTrajectoryOpenDir = openDir
+        stageTrajectoryVisibleFrame = vf
+        stageTrajectoryScreen = screen
+        stageTrajectoryLastX = origin.x
+        stageTrajectoryFacing = openDir >= 0 ? 1 : -1
+        stageTrajectoryPhaseFired.removeAll()
+
+        // Precompute destination / anchor points clamped strictly inside screen.visibleFrame
+        switch move {
+        case "fly_loop":
+            let spanX = min(max(vf.width * 0.58, 440.0), vf.width * 0.70)
+            let liftY = min(max(vf.height * 0.48, 280.0), vf.height * 0.64)
+            stageTrajectoryTarget = clampOriginStrictlyInsideVisibleFrame(
+                NSPoint(x: origin.x + openDir * spanX, y: origin.y + liftY),
+                size: size,
+                visibleFrame: vf
+            )
+            metalView.setStageAirborne(true)
+            metalView.setStageFlipXOverride(openDir < 0)
+
+        case "web_swing":
+            let spanX = min(max(vf.width * 0.52, 400.0), vf.width * 0.60)
+            let liftY = min(max(vf.height * 0.34, 220.0), vf.height * 0.48)
+            stageTrajectoryTarget = clampOriginStrictlyInsideVisibleFrame(
+                NSPoint(x: origin.x + openDir * spanX, y: origin.y + liftY),
+                size: size,
+                visibleFrame: vf
+            )
+            stageTrajectoryAnchor = anchor ?? NSPoint(x: (origin.x + stageTrajectoryTarget.x + size.width) * 0.5, y: vf.maxY - 2.0)
+            metalView.setStageAirborne(true)
+            metalView.setStageFlipXOverride(openDir < 0)
+
+        case "teleport_hop":
+            let hopX = min(max(vf.width * 0.44, 340.0), vf.width * 0.56)
+            let hopY = min(140.0, max(50.0, vf.height * 0.14))
+            stageTrajectoryTarget = clampOriginStrictlyInsideVisibleFrame(
+                NSPoint(x: origin.x + openDir * hopX, y: origin.y + hopY),
+                size: size,
+                visibleFrame: vf
+            )
+
+        case "grapple_zip":
+            let spanX = min(max(vf.width * 0.46, 360.0), vf.width * 0.58)
+            let liftY = min(max(vf.height * 0.54, 300.0), vf.height * 0.68)
+            stageTrajectoryTarget = clampOriginStrictlyInsideVisibleFrame(
+                NSPoint(x: origin.x + openDir * spanX, y: origin.y + liftY),
+                size: size,
+                visibleFrame: vf
+            )
+            stageTrajectoryAnchor = anchor ?? NSPoint(x: stageTrajectoryTarget.x + size.width * 0.5, y: vf.maxY - 4.0)
+            metalView.setStageAirborne(true)
+            metalView.setStageFlipXOverride(openDir < 0)
+
+        case "hero_drop":
+            let liftY = min(max(vf.height * 0.36, 240.0), 380.0)
+            stageTrajectoryTarget = clampOriginStrictlyInsideVisibleFrame(
+                NSPoint(x: origin.x, y: origin.y + liftY),
+                size: size,
+                visibleFrame: vf
+            )
+            metalView.setStageAirborne(true)
+
+        default:
+            isStageTrajectoryActive = false
+            return
+        }
+
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.stepStageTrajectory()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        trajectoryTimer = timer
+        stepStageTrajectory()
+    }
+
+    private func stepStageTrajectory() {
+        guard isStageTrajectoryActive, !isDragging, isVisible, dockedEdge == .none else {
+            cancelStageFXAndTrajectory(restoreOrigin: false)
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = max(0.001, min(0.05, now - stageTrajectoryLastTick))
+        stageTrajectoryLastTick = now
+
+        let elapsed = now - stageTrajectoryStartAt
+        let t = max(0.0, min(1.0, elapsed / max(0.2, stageTrajectoryDuration)))
+        let vf = stageTrajectoryVisibleFrame
+        let size = panel.frame.size
+        let origin = stageTrajectoryOrigin
+        let target = stageTrajectoryTarget
+        let screen = stageTrajectoryScreen ?? screenContaining(frame: panel.frame) ?? NSScreen.main
+
+        var nextPos = origin
+
+        switch stageTrajectoryMove {
+        case "fly_loop":
+            // Sweeping supersonic figure-arc loop: fast diagonal launch -> high banking sweep -> graceful dive back to origin
+            let theta = CGFloat(t) * .pi
+            let dx = target.x - origin.x
+            let dy = target.y - origin.y
+            // Smooth forward-and-back horizontal sweep with slight figure-8 loop curve
+            let xCurve = pow(sin(theta), 0.88)
+            let yCurve = sin(theta) + 0.24 * sin(theta * 2.0)
+            nextPos = NSPoint(
+                x: origin.x + dx * xCurve,
+                y: origin.y + max(0.0, dy * yCurve)
+            )
+            // Mid-flight sonic boom burst near peak speed / turnaround
+            if t >= 0.44 && !stageTrajectoryPhaseFired.contains(1) {
+                stageTrajectoryPhaseFired.insert(1)
+                stageFXController.triggerSonicBoom(at: panel.frame, colorHex: stageTrajectoryColorHex)
+            }
+            if t >= 0.86 && !stageTrajectoryPhaseFired.contains(2) {
+                stageTrajectoryPhaseFired.insert(2)
+                stageFXController.finishLiveTrailEmission()
+            }
+
+        case "web_swing":
+            // Natural pendulum arc: quick launch -> sweeping forward swing -> sweeping return swing -> crisp drop landing
+            let dx = target.x - origin.x
+            let dy = target.y - origin.y
+            if t < 0.14 {
+                let p = CGFloat(t / 0.14)
+                let ease = p * p * (3.0 - 2.0 * p)
+                nextPos = NSPoint(x: origin.x + dx * 0.06 * ease, y: origin.y + 42.0 * ease)
+            } else if t < 0.56 {
+                // Forward pendulum sweep dipping low in the middle and rising high on the far end
+                let p = CGFloat((t - 0.14) / 0.42)
+                let ease = 0.5 - 0.5 * cos(p * .pi)
+                let dip = -sin(p * .pi) * min(90.0, dy * 0.35)
+                nextPos = NSPoint(
+                    x: origin.x + dx * (0.06 + 0.94 * ease),
+                    y: origin.y + 42.0 * (1.0 - ease) + dy * ease + max(0.0, dip + 48.0) - 48.0
+                )
+            } else if t < 0.90 {
+                // Return pendulum sweep back toward origin
+                let p = CGFloat((t - 0.56) / 0.34)
+                let ease = 0.5 - 0.5 * cos(p * .pi)
+                let dip = -sin(p * .pi) * min(75.0, dy * 0.28)
+                nextPos = NSPoint(
+                    x: target.x - dx * ease,
+                    y: origin.y + dy * (1.0 - ease) + 28.0 * ease + dip * 0.5
+                )
+            } else {
+                // Crisp release drop & soft settle onto origin
+                let p = CGFloat((t - 0.90) / 0.10)
+                let ease = 1.0 - pow(1.0 - p, 2.0)
+                let settleBounce = sin(p * .pi) * 8.0 * (1.0 - p)
+                nextPos = NSPoint(
+                    x: origin.x,
+                    y: origin.y + 28.0 * (1.0 - ease) + settleBounce
+                )
+                if !stageTrajectoryPhaseFired.contains(1) {
+                    stageTrajectoryPhaseFired.insert(1)
+                    stageFXController.finishLiveTrailEmission()
+                }
+            }
+
+        case "teleport_hop":
+            // Phase 1 (0..0.18): crimson departure vortex + rapid fade-out
+            // Phase 2 (0.18..0.36): instant jump + arrival vortex + materialize
+            // Phase 3 (0.36..0.76): ~0.6s hovering pose at open spot
+            // Phase 4 (0.76..1.00): quick return blink back to origin
+            if t < 0.18 {
+                if !stageTrajectoryPhaseFired.contains(1) {
+                    stageTrajectoryPhaseFired.insert(1)
+                    if let sc = screen {
+                        stageFXController.triggerTeleportBurst(
+                            at: panel.frame,
+                            screen: sc,
+                            petWindowNumber: panel.windowNumber,
+                            colorHex: stageTrajectoryColorHex,
+                            isArrival: false
+                        )
+                    }
+                }
+                let p = CGFloat(t / 0.18)
+                panel.alphaValue = max(0.0, 1.0 - p * p)
+                nextPos = NSPoint(x: origin.x, y: origin.y + p * 14.0)
+            } else if t < 0.36 {
+                let p = CGFloat((t - 0.18) / 0.18)
+                nextPos = target
+                if !stageTrajectoryPhaseFired.contains(2) {
+                    stageTrajectoryPhaseFired.insert(2)
+                    panel.setFrameOrigin(clampOriginStrictlyInsideVisibleFrame(target, size: size, visibleFrame: vf))
+                    if let sc = screen {
+                        stageFXController.triggerTeleportBurst(
+                            at: panel.frame,
+                            screen: sc,
+                            petWindowNumber: panel.windowNumber,
+                            colorHex: stageTrajectoryColorHex,
+                            isArrival: true
+                        )
+                    }
+                }
+                panel.alphaValue = min(1.0, p)
+                metalView.setStageAirborne(target.y > vf.minY + 12.0)
+            } else if t < 0.76 {
+                // ~0.6s levitating pause at arrival spot
+                let p = CGFloat((t - 0.36) / 0.40)
+                panel.alphaValue = 1.0
+                nextPos = NSPoint(x: target.x, y: target.y + sin(p * .pi * 2.0) * 6.0)
+            } else if t < 0.88 {
+                if !stageTrajectoryPhaseFired.contains(3) {
+                    stageTrajectoryPhaseFired.insert(3)
+                    if let sc = screen {
+                        stageFXController.triggerTeleportBurst(
+                            at: panel.frame,
+                            screen: sc,
+                            petWindowNumber: panel.windowNumber,
+                            colorHex: stageTrajectoryColorHex,
+                            isArrival: false
+                        )
+                    }
+                }
+                let p = CGFloat((t - 0.76) / 0.12)
+                panel.alphaValue = max(0.0, 1.0 - p)
+                nextPos = target
+            } else {
+                let p = CGFloat((t - 0.88) / 0.12)
+                nextPos = origin
+                if !stageTrajectoryPhaseFired.contains(4) {
+                    stageTrajectoryPhaseFired.insert(4)
+                    panel.setFrameOrigin(clampOriginStrictlyInsideVisibleFrame(origin, size: size, visibleFrame: vf))
+                    if let sc = screen {
+                        stageFXController.triggerTeleportBurst(
+                            at: panel.frame,
+                            screen: sc,
+                            petWindowNumber: panel.windowNumber,
+                            colorHex: stageTrajectoryColorHex,
+                            isArrival: true
+                        )
+                    }
+                }
+                panel.alphaValue = min(1.0, p)
+                metalView.setStageAirborne(false)
+            }
+
+        case "grapple_zip":
+            // 0..0.15: grapple fires up; 0.15..0.52: fast diagonal zip; 0.52..0.64: aerial apex;
+            // 0.64..0.90: athletic dive back to origin; 0.90..1.00: crisp superhero landing bounce
+            let dx = target.x - origin.x
+            let dy = target.y - origin.y
+            if t < 0.15 {
+                let p = CGFloat(t / 0.15)
+                nextPos = NSPoint(x: origin.x, y: origin.y + 12.0 * sin(p * .pi))
+            } else if t < 0.52 {
+                let p = CGFloat((t - 0.15) / 0.37)
+                let ease = p < 0.5 ? 4.0 * p * p * p : 1.0 - pow(-2.0 * p + 2.0, 3.0) / 2.0
+                nextPos = NSPoint(x: origin.x + dx * ease, y: origin.y + dy * ease)
+            } else if t < 0.64 {
+                let p = CGFloat((t - 0.52) / 0.12)
+                nextPos = NSPoint(x: target.x, y: target.y + sin(p * .pi) * 18.0)
+            } else if t < 0.90 {
+                let p = CGFloat((t - 0.64) / 0.26)
+                let easeX = p * p * (3.0 - 2.0 * p)
+                let easeY = pow(p, 1.8)
+                nextPos = NSPoint(x: target.x - dx * easeX, y: target.y - dy * easeY)
+            } else {
+                let p = CGFloat((t - 0.90) / 0.10)
+                if !stageTrajectoryPhaseFired.contains(1) {
+                    stageTrajectoryPhaseFired.insert(1)
+                    stageFXController.finishLiveTrailEmission()
+                    if let sc = screen {
+                        stageFXController.triggerGroundImpact(
+                            at: NSRect(origin: origin, size: size),
+                            screen: sc,
+                            petWindowNumber: panel.windowNumber,
+                            colorHex: stageTrajectoryColorHex ?? "#60A5FA"
+                        )
+                    }
+                }
+                let bounce = abs(sin(p * .pi)) * 12.0 * (1.0 - p)
+                nextPos = NSPoint(x: origin.x, y: origin.y + bounce)
+            }
+
+        case "hero_drop":
+            // 0..0.30: quick upward zip; 0.30..0.44: hang apex; 0.44..0.64: fast vertical slam; 0.64..1.00: damped ground bounce
+            let lift = target.y - origin.y
+            if t < 0.30 {
+                let p = CGFloat(t / 0.30)
+                let ease = 1.0 - pow(1.0 - p, 2.6)
+                nextPos = NSPoint(x: origin.x, y: origin.y + lift * ease)
+            } else if t < 0.44 {
+                let p = CGFloat((t - 0.30) / 0.14)
+                nextPos = NSPoint(x: origin.x, y: target.y + sin(p * .pi) * 10.0)
+            } else if t < 0.64 {
+                let p = CGFloat((t - 0.44) / 0.20)
+                let slam = pow(p, 2.4)
+                nextPos = NSPoint(x: origin.x, y: target.y - lift * slam)
+            } else {
+                let p = CGFloat((t - 0.64) / 0.36)
+                if !stageTrajectoryPhaseFired.contains(1) {
+                    stageTrajectoryPhaseFired.insert(1)
+                    if let sc = screen {
+                        stageFXController.triggerGroundImpact(
+                            at: NSRect(origin: origin, size: size),
+                            screen: sc,
+                            petWindowNumber: panel.windowNumber,
+                            colorHex: stageTrajectoryColorHex ?? "#F59E0B"
+                        )
+                    }
+                }
+                let dampedBounce = abs(sin(p * .pi * 2.0)) * CGFloat(exp(-Double(p) * 4.2)) * 20.0
+                nextPos = NSPoint(x: origin.x, y: origin.y + dampedBounce)
+            }
+
+        default:
+            break
+        }
+
+        let clamped = clampOriginStrictlyInsideVisibleFrame(nextPos, size: size, visibleFrame: vf)
+
+        // Auto-flip character facing along horizontal velocity (with deadzone to prevent jitter at turnarounds)
+        if stageTrajectoryMove == "fly_loop" || stageTrajectoryMove == "web_swing" || stageTrajectoryMove == "grapple_zip" {
+            let vx = (clamped.x - stageTrajectoryLastX) / CGFloat(dt)
+            if vx > 45.0 {
+                stageTrajectoryFacing = 1
+                metalView.setStageFlipXOverride(false)
+            } else if vx < -45.0 {
+                stageTrajectoryFacing = -1
+                metalView.setStageFlipXOverride(true)
+            }
+        }
+        stageTrajectoryLastX = clamped.x
+
+        panel.setFrameOrigin(clamped)
+        stageFXController.updateLivePetFrame(panel.frame, facing: stageTrajectoryFacing)
+        onFrameChanged?(panel.frame)
+
+        if t >= 1.0 {
+            finishStageTrajectoryCleanly()
+        }
+    }
+
+    private func finishStageTrajectoryCleanly() {
+        trajectoryTimer?.invalidate()
+        trajectoryTimer = nil
+        isStageTrajectoryActive = false
+
+        let vf = stageTrajectoryVisibleFrame
+        if vf.width > 0 && vf.height > 0 {
+            let finalOrigin = clampOriginStrictlyInsideVisibleFrame(stageTrajectoryOrigin, size: panel.frame.size, visibleFrame: vf)
+            panel.setFrameOrigin(finalOrigin)
+        }
+        panel.alphaValue = 1.0
+        metalView.setStageFlipXOverride(nil)
+        metalView.setStageAirborne(false)
+        stageTrajectoryMove = ""
+        stageTrajectoryPhaseFired.removeAll()
+        stageTrajectoryScreen = nil
+
+        onFrameChanged?(panel.frame)
+        scheduleNextPatrol()
     }
 
     // MARK: - JS Bridge
