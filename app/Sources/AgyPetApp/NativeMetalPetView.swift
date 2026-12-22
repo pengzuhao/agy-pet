@@ -19,6 +19,14 @@ struct NativeClipAlignConfig: Decodable {
     let clips: [String: [Double]]?
 }
 
+struct NativeStageFXConfig: Decodable, Sendable, Equatable {
+    let effect: String?
+    let move: String?
+    let delayMs: Int?
+    let durationMs: Int?
+    let color: String?
+}
+
 struct NativePackManifest: Decodable {
     let id: String?
     let name: String?
@@ -33,6 +41,7 @@ struct NativePackManifest: Decodable {
     let anchor: PackAnchor?
     let clipAlign: NativeClipAlignConfig?
     let clipSpeeds: [String: Double]?
+    let stageFx: [String: NativeStageFXConfig]?
 }
 
 // MARK: - Metal Uniforms (64 bytes, 16-byte aligned)
@@ -338,6 +347,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     var onPackLoaded: ((_ packId: String, _ engine: String, _ archetype: String, _ bubbleOffsetY: CGFloat) -> Void)?
     var onRequiresWebFallback: ((_ packId: String, _ baseURL: String) -> Void)?
     var onPackTransitionEvent: ((_ phase: String, _ packId: String, _ switchId: String) -> Void)?
+    var onStageFXTriggered: ((_ clipName: String, _ config: NativeStageFXConfig) -> Void)?
 
     // Metal Rendering Core
     private var metalDevice: MTLDevice?
@@ -372,6 +382,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var assetCache: [URL: AVURLAsset] = [:]
     private var clipAlignMap: [String: [Double]] = [:]
     private var clipSpeedsMap: [String: Double] = [:]
+    private var stageFxMap: [String: NativeStageFXConfig] = [:]
     private var clipSpeedOverridesPackId: String = ""
     private var clipSpeedOverridesMap: [String: Double] = [:]
     private var signatureClipsPackId: String = ""
@@ -382,6 +393,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var currentState: PetState = .idle
     private var currentBehavior: ShimejiBehavior = .none
     private var flipX: Bool = false
+    private var stageFlipXOverride: Bool? = nil
+    private var stageAirborneOverride: Bool = false
     private var isDragging: Bool = false
     private var isHovering: Bool = false
     private var isShowcase: Bool = false
@@ -1408,6 +1421,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         self.refFootY = Float(m.clipAlign?.refFootY ?? 0.935)
         self.clipAlignMap = m.clipAlign?.clips ?? [:]
         self.clipSpeedsMap = m.clipSpeeds ?? [:]
+        self.stageFxMap = m.stageFx ?? [:]
         if let thoughts = m.idleThoughts, !thoughts.isEmpty {
             self.packIdleThoughts = thoughts
         }
@@ -1423,6 +1437,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         self.workPhaseIdx = 0
         self.taskEventActive = false
         self.flipX = false
+        self.stageFlipXOverride = nil
+        self.stageAirborneOverride = false
         self.lastDrawnMix = -1
 
         let arch = (m.archetype ?? "moe").lowercased()
@@ -1491,6 +1507,16 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 resumeCurrentState(immediate: false)
             }
         }
+    }
+
+    func setStageFlipXOverride(_ flip: Bool?) {
+        stageFlipXOverride = flip
+    }
+
+    func setStageAirborne(_ airborne: Bool) {
+        guard stageAirborneOverride != airborne else { return }
+        stageAirborneOverride = airborne
+        updateShadowAndPillVisibility()
     }
 
     func setShowcase(_ active: Bool) {
@@ -1827,7 +1853,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func updateShadowAndPillVisibility() {
-        let airborne = isDragging || currentBehavior == .dragged || currentBehavior == .falling || currentBehavior == .peekLeft || currentBehavior == .peekRight
+        let airborne = stageAirborneOverride || isDragging || currentBehavior == .dragged || currentBehavior == .falling || currentBehavior == .peekLeft || currentBehavior == .peekRight
         shadowLayer.opacity = airborne ? 0.0 : 1.0
         updateMoodPill()
     }
@@ -2657,6 +2683,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             slot.player.rate = slot.playbackRate
         }
         currentClip = slot.clipName
+        if !isRenderPausedByVisibility, let fxCfg = stageFxMap[slot.clipName] {
+            onStageFXTriggered?(slot.clipName, fxCfg)
+        }
 
         // Tune MTKView frame rate gently: 20fps for calm idle, 24fps for lively clips & crossfades
         mtkView.preferredFramesPerSecond = (slot.clipName == "idle" || slot.clipName == "sleeping") ? 20 : 24
@@ -2843,12 +2872,14 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let easedT = rawT * rawT * (3.0 - 2.0 * rawT)
         let mixVal: Float = (activeSlot == 0) ? (fading ? easedT : 0.0) : (fading ? (1.0 - easedT) : 1.0)
 
+        let effectiveFlipX = stageFlipXOverride ?? flipX
+
         // Skip GPU submit completely when no new decoded video frame arrived and mix/flip unchanged
-        if !updatedA && !updatedB && mixVal == lastDrawnMix && flipX == lastDrawnFlip {
+        if !updatedA && !updatedB && mixVal == lastDrawnMix && effectiveFlipX == lastDrawnFlip {
             return
         }
         lastDrawnMix = mixVal
-        lastDrawnFlip = flipX
+        lastDrawnFlip = effectiveFlipX
 
         frameCounter &+= 1
         if frameCounter % 120 == 0, let cache = textureCache {
@@ -2869,7 +2900,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         var uniforms = MetalVideoUniforms(
             alignA: alignVector(for: slotA),
             alignB: alignVector(for: slotB),
-            params: SIMD4<Float>(mixVal, flipX ? 1.0 : 0.0, refFootY, 0.0),
+            params: SIMD4<Float>(mixVal, effectiveFlipX ? 1.0 : 0.0, refFootY, 0.0),
             colorMeta: SIMD4<Float>(
                 slotA.isFullRange ? 1.0 : 0.0,
                 slotA.isBT709 ? 1.0 : 0.0,
