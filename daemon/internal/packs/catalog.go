@@ -1,0 +1,544 @@
+package packs
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+)
+
+const (
+	// MaxInstallArchiveBytes caps online pack .tar.gz downloads at 100 MiB.
+	MaxInstallArchiveBytes int64 = 100 << 20
+	// MaxInstallUnpackedBytes caps unpacked pack size to guard against gzip/tar bombs.
+	MaxInstallUnpackedBytes int64 = 250 << 20
+	maxInstallFiles               = 500
+)
+
+var (
+	ErrCatalogPackNotFound    = errors.New("pack not found in catalog")
+	ErrCatalogMissingDownload = errors.New("catalog entry has no downloadUrl")
+	ErrCatalogInvalidURL      = errors.New("catalog downloadUrl must use http or https")
+	ErrInstallArchiveTooLarge = errors.New("pack archive exceeds 100MB limit")
+	ErrInstallChecksumFailed  = errors.New("pack archive sha256 checksum mismatch")
+	ErrInstallUnsafeArchive   = errors.New("unsafe path or entry in pack archive")
+)
+
+// CatalogEntry describes one character pack entry in packs/catalog.json.
+type CatalogEntry struct {
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name,omitempty"`
+	SelfName             string   `json:"selfName,omitempty"`
+	Emoji                string   `json:"emoji,omitempty"`
+	Tagline              string   `json:"tagline,omitempty"`
+	Description          string   `json:"description,omitempty"`
+	Category             string   `json:"category,omitempty"`
+	Archetype            string   `json:"archetype,omitempty"`
+	Engine               string   `json:"engine,omitempty"`
+	MotionCount          int      `json:"motionCount,omitempty"`
+	DefaultBuiltIn       bool     `json:"defaultBuiltIn,omitempty"`
+	SizeMB               float64  `json:"sizeMB,omitempty"`
+	SizeBytes            int64    `json:"sizeBytes,omitempty"`
+	RecommendedPersonaID string   `json:"recommendedPersonaId,omitempty"`
+	RecommendedVoiceID   string   `json:"recommendedVoiceId,omitempty"`
+	PreviewURL           string   `json:"previewUrl,omitempty"`
+	DownloadURL          string   `json:"downloadUrl,omitempty"`
+	SHA256               string   `json:"sha256,omitempty"`
+	Aliases              []string `json:"aliases,omitempty"`
+	Installed            bool     `json:"installed"`
+}
+
+// CatalogResponse is the JSON payload returned by GET /api/packs/catalog.
+type CatalogResponse struct {
+	Version    int            `json:"version,omitempty"`
+	ReleaseTag string         `json:"releaseTag,omitempty"`
+	Packs      []CatalogEntry `json:"packs"`
+}
+
+func (l *Loader) catalogCandidatePaths() []string {
+	var paths []string
+	seen := make(map[string]bool)
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if abs, err := filepath.Abs(clean); err == nil {
+			clean = abs
+		}
+		if seen[clean] {
+			return
+		}
+		seen[clean] = true
+		paths = append(paths, clean)
+	}
+
+	// 1. Configured pack searchDirs (highest priority first so user/explicit packsDir wins).
+	for i := len(l.searchDirs) - 1; i >= 0; i-- {
+		add(filepath.Join(l.searchDirs[i], "catalog.json"))
+	}
+	// 2. Executable-relative ../Resources/packs/catalog.json (standalone .app bundle).
+	if bundled := DiscoverBundledPacksDir(l.executablePath); bundled != "" {
+		add(filepath.Join(bundled, "catalog.json"))
+	}
+	// 3. Repo root packs/catalog.json.
+	if l.repoRoot != "" {
+		add(filepath.Join(l.repoRoot, "packs", "catalog.json"))
+	}
+	return paths
+}
+
+// LoadCatalog discovers packs/catalog.json, parses it, and annotates each entry with
+// Installed=true/false based on currently loaded packs (respecting canonical aliases).
+// When no catalog.json exists, it returns an empty list gracefully with nil error.
+func (l *Loader) LoadCatalog() (CatalogResponse, error) {
+	empty := CatalogResponse{Packs: []CatalogEntry{}}
+
+	var raw []byte
+	found := false
+	for _, path := range l.catalogCandidatePaths() {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return empty, fmt.Errorf("read catalog %s: %w", path, err)
+		}
+		raw = bytes.TrimSpace(data)
+		found = true
+		break
+	}
+	if !found || len(raw) == 0 {
+		return empty, nil
+	}
+
+	var resp CatalogResponse
+	if raw[0] == '[' {
+		var entries []CatalogEntry
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return empty, fmt.Errorf("parse catalog array: %w", err)
+		}
+		resp.Packs = entries
+	} else {
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return empty, fmt.Errorf("parse catalog json: %w", err)
+		}
+	}
+	if resp.Packs == nil {
+		resp.Packs = []CatalogEntry{}
+	}
+
+	loaded := l.List()
+	loadedSet := make(map[string]bool, len(loaded)*2)
+	for _, p := range loaded {
+		loadedSet[p.ID] = true
+		if alias, ok := CanonicalPackAlias(p.ID); ok {
+			loadedSet[alias] = true
+		}
+	}
+
+	for i := range resp.Packs {
+		entry := &resp.Packs[i]
+		entry.ID = strings.TrimSpace(entry.ID)
+		entry.Installed = isCatalogEntryInstalled(*entry, loadedSet)
+	}
+	return resp, nil
+}
+
+func isCatalogEntryInstalled(entry CatalogEntry, loadedSet map[string]bool) bool {
+	if loadedSet[entry.ID] {
+		return true
+	}
+	for _, cand := range PackAliases(entry.ID) {
+		if loadedSet[cand] {
+			return true
+		}
+	}
+	for _, alias := range entry.Aliases {
+		a := strings.TrimSpace(alias)
+		if a != "" && loadedSet[a] {
+			return true
+		}
+	}
+	return false
+}
+
+func findCatalogEntry(entries []CatalogEntry, requestedID string) (CatalogEntry, bool) {
+	req := strings.TrimSpace(requestedID)
+	if req == "" {
+		return CatalogEntry{}, false
+	}
+	reqCandidates := PackAliases(req)
+	for _, entry := range entries {
+		for _, cand := range reqCandidates {
+			if entry.ID == cand {
+				return entry, true
+			}
+			for _, alias := range entry.Aliases {
+				if strings.TrimSpace(alias) == cand {
+					return entry, true
+				}
+			}
+		}
+	}
+	return CatalogEntry{}, false
+}
+
+// InstallFromCatalog downloads the catalog-approved .tar.gz for packID (never trusting client URLs),
+// validates all archive paths and assets, extracts atomically into WritablePacksDir()/<id>,
+// invalidates cache, and returns the loaded PackManifest.
+func (l *Loader) InstallFromCatalog(ctx context.Context, packID string) (model.PackManifest, error) {
+	reqID := strings.TrimSpace(packID)
+	if !validPackDirIDRe.MatchString(reqID) || strings.HasPrefix(reqID, "_") || strings.HasPrefix(reqID, ".") {
+		return model.PackManifest{}, ErrInvalidPath
+	}
+
+	catalog, err := l.LoadCatalog()
+	if err != nil {
+		return model.PackManifest{}, err
+	}
+	entry, ok := findCatalogEntry(catalog.Packs, reqID)
+	if !ok {
+		return model.PackManifest{}, fmt.Errorf("%w: %s", ErrCatalogPackNotFound, reqID)
+	}
+
+	targetID := strings.TrimSpace(entry.ID)
+	if !validPackDirIDRe.MatchString(targetID) || strings.HasPrefix(targetID, "_") || strings.HasPrefix(targetID, ".") {
+		return model.PackManifest{}, ErrInvalidPath
+	}
+
+	rawURL := strings.TrimSpace(entry.DownloadURL)
+	if rawURL == "" {
+		return model.PackManifest{}, fmt.Errorf("%w: %s", ErrCatalogMissingDownload, targetID)
+	}
+	parsedURL, err := url.Parse(rawURL)
+	if err != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.Host == "" {
+		return model.PackManifest{}, ErrCatalogInvalidURL
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return model.PackManifest{}, fmt.Errorf("create download request: %w", err)
+	}
+	resp, err := l.getHTTPClient().Do(req)
+	if err != nil {
+		return model.PackManifest{}, fmt.Errorf("download pack archive: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return model.PackManifest{}, fmt.Errorf("download pack archive: HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > MaxInstallArchiveBytes {
+		return model.PackManifest{}, ErrInstallArchiveTooLarge
+	}
+
+	// Stream into a bounded temporary file so we enforce the 100 MiB compressed limit
+	// and verify optional SHA-256 before touching the packs directory.
+	tmpArchive, err := os.CreateTemp("", "agypet-download-*.tar.gz")
+	if err != nil {
+		return model.PackManifest{}, fmt.Errorf("create temp archive: %w", err)
+	}
+	tmpArchivePath := tmpArchive.Name()
+	defer os.Remove(tmpArchivePath)
+
+	hasher := sha256.New()
+	limited := io.LimitReader(resp.Body, MaxInstallArchiveBytes+1)
+	written, copyErr := io.Copy(io.MultiWriter(tmpArchive, hasher), limited)
+	closeErr := tmpArchive.Close()
+	if copyErr != nil {
+		return model.PackManifest{}, fmt.Errorf("read pack archive: %w", copyErr)
+	}
+	if closeErr != nil {
+		return model.PackManifest{}, fmt.Errorf("close temp archive: %w", closeErr)
+	}
+	if written > MaxInstallArchiveBytes {
+		return model.PackManifest{}, ErrInstallArchiveTooLarge
+	}
+	if wantSHA := strings.ToLower(strings.TrimSpace(entry.SHA256)); wantSHA != "" {
+		gotSHA := hex.EncodeToString(hasher.Sum(nil))
+		if gotSHA != wantSHA {
+			return model.PackManifest{}, fmt.Errorf("%w: got %s, want %s", ErrInstallChecksumFailed, gotSHA, wantSHA)
+		}
+	}
+
+	archiveFile, err := os.Open(tmpArchivePath)
+	if err != nil {
+		return model.PackManifest{}, fmt.Errorf("reopen temp archive: %w", err)
+	}
+	defer archiveFile.Close()
+
+	return l.installTarGzReader(archiveFile, targetID)
+}
+
+func (l *Loader) installTarGzReader(r io.Reader, targetID string) (model.PackManifest, error) {
+	if !validPackDirIDRe.MatchString(targetID) || strings.HasPrefix(targetID, "_") || strings.HasPrefix(targetID, ".") {
+		return model.PackManifest{}, ErrInvalidPath
+	}
+
+	installRoot := l.packsDir
+	if err := os.MkdirAll(installRoot, 0o755); err != nil {
+		return model.PackManifest{}, fmt.Errorf("mkdir install root: %w", err)
+	}
+
+	stageDir, err := os.MkdirTemp(installRoot, ".install-"+targetID+"-*")
+	if err != nil {
+		return model.PackManifest{}, fmt.Errorf("create staging dir: %w", err)
+	}
+	defer func() {
+		if stageDir != "" {
+			_ = os.RemoveAll(stageDir)
+		}
+	}()
+
+	if err := ExtractSafeTarGz(r, stageDir); err != nil {
+		return model.PackManifest{}, err
+	}
+
+	// Support both flat archive root (pack.json at root, standard for pack-<id>.tar.gz)
+	// and optional single top-level wrapper folder (<id>/pack.json).
+	packRoot := stageDir
+	if _, err := os.Stat(filepath.Join(packRoot, "pack.json")); errors.Is(err, os.ErrNotExist) {
+		unwrapped, ok := detectSinglePackSubdir(stageDir, targetID)
+		if !ok {
+			return model.PackManifest{}, ErrPackMissingManifest
+		}
+		packRoot = unwrapped
+	}
+
+	manifestPath := filepath.Join(packRoot, "pack.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return model.PackManifest{}, fmt.Errorf("read installed pack.json: %w", err)
+	}
+	var manifest model.PackManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return model.PackManifest{}, fmt.Errorf("parse installed pack.json: %w", err)
+	}
+	if strings.TrimSpace(manifest.ID) == "" {
+		manifest.ID = targetID
+		if err := writePackManifestFile(manifestPath, manifest); err != nil {
+			return model.PackManifest{}, err
+		}
+	}
+
+	// Validate all declared pack assets exist inside packRoot before committing.
+	validateBase := filepath.Dir(packRoot)
+	validateName := filepath.Base(packRoot)
+	if err := l.validatePackAssetsInDir(validateBase, validateName, manifest); err != nil {
+		return model.PackManifest{}, fmt.Errorf("validate installed pack assets: %w", err)
+	}
+
+	finalDir := filepath.Join(installRoot, targetID)
+	if rel, err := filepath.Rel(installRoot, finalDir); err != nil || rel != targetID {
+		return model.PackManifest{}, ErrInvalidPath
+	}
+
+	var backupDir string
+	if _, err := os.Stat(finalDir); err == nil {
+		backupDir = filepath.Join(installRoot, fmt.Sprintf(".backup-%s-%d", targetID, os.Getpid()))
+		_ = os.RemoveAll(backupDir)
+		if err := os.Rename(finalDir, backupDir); err != nil {
+			return model.PackManifest{}, fmt.Errorf("backup existing pack: %w", err)
+		}
+	}
+
+	if err := os.Rename(packRoot, finalDir); err != nil {
+		if backupDir != "" {
+			_ = os.Rename(backupDir, finalDir)
+		}
+		return model.PackManifest{}, fmt.Errorf("commit installed pack: %w", err)
+	}
+	if packRoot == stageDir {
+		stageDir = "" // moved atomically; skip deferred removal
+	}
+	if backupDir != "" {
+		_ = os.RemoveAll(backupDir)
+	}
+
+	l.InvalidateCache()
+	if loaded, ok := l.Get(targetID); ok {
+		return loaded, nil
+	}
+	if loaded, ok := l.Get(manifest.ID); ok {
+		return loaded, nil
+	}
+	fillPackDefaults(&manifest)
+	return manifest, nil
+}
+
+func detectSinglePackSubdir(stageDir, targetID string) (string, bool) {
+	if cand := filepath.Join(stageDir, targetID); fileExists(filepath.Join(cand, "pack.json")) {
+		return cand, true
+	}
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		return "", false
+	}
+	var subdirs []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") || name == "__MACOSX" {
+			continue
+		}
+		if e.IsDir() {
+			subdirs = append(subdirs, filepath.Join(stageDir, name))
+		} else {
+			return "", false
+		}
+	}
+	if len(subdirs) == 1 && fileExists(filepath.Join(subdirs[0], "pack.json")) {
+		return subdirs[0], true
+	}
+	return "", false
+}
+
+func fileExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
+}
+
+// ExtractSafeTarGz extracts a .tar.gz stream into destDir while strictly blocking:
+//   - ".." path traversal segments
+//   - absolute paths (leading "/" or Windows drive prefix) and backslashes / NUL bytes
+//   - symlinks (tar.TypeSymlink), hard links (tar.TypeLink), and device/FIFO nodes
+//   - archives exceeding MaxInstallArchiveBytes compressed or MaxInstallUnpackedBytes unpacked
+func ExtractSafeTarGz(r io.Reader, destDir string) error {
+	destAbs, err := filepath.Abs(destDir)
+	if err != nil {
+		return fmt.Errorf("resolve dest dir: %w", err)
+	}
+
+	gzr, err := gzip.NewReader(io.LimitReader(r, MaxInstallArchiveBytes+1))
+	if err != nil {
+		return fmt.Errorf("open gzip stream: %w", err)
+	}
+	defer gzr.Close()
+
+	tr := tar.NewReader(gzr)
+	var totalBytes int64
+	var fileCount int
+
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("read tar entry: %w", err)
+		}
+
+		switch hdr.Typeflag {
+		case tar.TypeSymlink, tar.TypeLink:
+			return fmt.Errorf("%w: symlinks and hardlinks are forbidden (%q)", ErrInstallUnsafeArchive, hdr.Name)
+		case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
+		case tar.TypeXHeader, tar.TypeXGlobalHeader:
+			continue
+		default:
+			return fmt.Errorf("%w: unsupported tar entry type %d (%q)", ErrInstallUnsafeArchive, hdr.Typeflag, hdr.Name)
+		}
+
+		cleanRel, skip, err := sanitizeTarEntryPath(hdr.Name)
+		if err != nil {
+			return err
+		}
+		if skip {
+			continue
+		}
+
+		dst := filepath.Clean(filepath.Join(destAbs, filepath.FromSlash(cleanRel)))
+		rel, err := filepath.Rel(destAbs, dst)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+			return fmt.Errorf("%w: path escapes target directory (%q)", ErrInstallUnsafeArchive, hdr.Name)
+		}
+
+		if hdr.Typeflag == tar.TypeDir {
+			if err := os.MkdirAll(dst, 0o755); err != nil {
+				return fmt.Errorf("mkdir %q: %w", cleanRel, err)
+			}
+			continue
+		}
+
+		fileCount++
+		if fileCount > maxInstallFiles {
+			return fmt.Errorf("%w: archive contains more than %d files", ErrInstallUnsafeArchive, maxInstallFiles)
+		}
+		if hdr.Size < 0 || hdr.Size > MaxInstallUnpackedBytes {
+			return ErrInstallArchiveTooLarge
+		}
+
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return fmt.Errorf("mkdir parent for %q: %w", cleanRel, err)
+		}
+		out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			return fmt.Errorf("create file %q: %w", cleanRel, err)
+		}
+		remaining := MaxInstallUnpackedBytes - totalBytes + 1
+		n, copyErr := io.Copy(out, io.LimitReader(tr, remaining))
+		closeErr := out.Close()
+		if copyErr != nil {
+			return fmt.Errorf("extract file %q: %w", cleanRel, copyErr)
+		}
+		if closeErr != nil {
+			return fmt.Errorf("close file %q: %w", cleanRel, closeErr)
+		}
+		totalBytes += n
+		if totalBytes > MaxInstallUnpackedBytes {
+			return ErrInstallArchiveTooLarge
+		}
+	}
+	return nil
+}
+
+func sanitizeTarEntryPath(raw string) (cleanRel string, skip bool, err error) {
+	if raw == "" {
+		return "", true, nil
+	}
+	if strings.ContainsRune(raw, 0) || strings.ContainsRune(raw, '\\') {
+		return "", false, fmt.Errorf("%w: invalid characters in %q", ErrInstallUnsafeArchive, raw)
+	}
+	if strings.HasPrefix(raw, "/") {
+		return "", false, fmt.Errorf("%w: absolute path %q", ErrInstallUnsafeArchive, raw)
+	}
+	// Reject Windows drive-letter style paths (e.g. C:/foo).
+	if len(raw) >= 2 && raw[1] == ':' && ((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) {
+		return "", false, fmt.Errorf("%w: drive-prefixed path %q", ErrInstallUnsafeArchive, raw)
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." {
+			return "", false, fmt.Errorf("%w: path traversal in %q", ErrInstallUnsafeArchive, raw)
+		}
+	}
+
+	trimmed := raw
+	for strings.HasPrefix(trimmed, "./") {
+		trimmed = strings.TrimPrefix(trimmed, "./")
+	}
+	trimmed = strings.TrimSuffix(trimmed, "/")
+	if trimmed == "" || trimmed == "." {
+		return "", true, nil
+	}
+	if trimmed == "__MACOSX" || strings.HasPrefix(trimmed, "__MACOSX/") || strings.Contains(trimmed, "/__MACOSX/") {
+		return "", true, nil
+	}
+	base := filepath.Base(trimmed)
+	if base == ".DS_Store" || strings.HasPrefix(base, "._") {
+		return "", true, nil
+	}
+	return trimmed, false, nil
+}

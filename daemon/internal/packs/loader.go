@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -22,22 +24,221 @@ var (
 	ErrNotFound    = errors.New("pack asset not found")
 )
 
-// Loader discovers packs under <repoRoot>/packs and resolves asset paths safely.
+var packAliases = map[string]string{
+	"doujie":       "doujie-heisi",
+	"doujie-heisi": "doujie",
+}
+
+// CanonicalPackAlias returns the alternate canonical alias for packID, if one exists.
+func CanonicalPackAlias(packID string) (string, bool) {
+	alias, ok := packAliases[strings.TrimSpace(packID)]
+	return alias, ok
+}
+
+// PackAliases returns packID followed by any canonical alias (deduplicated).
+func PackAliases(packID string) []string {
+	id := strings.TrimSpace(packID)
+	if id == "" {
+		return nil
+	}
+	if alias, ok := packAliases[id]; ok && alias != id {
+		return []string{id, alias}
+	}
+	return []string{id}
+}
+
+// DefaultUserPacksDir returns ~/.config/agy-pet/packs on macOS/Linux or %APPDATA%\agy-pet\packs on Windows.
+func DefaultUserPacksDir() string {
+	if runtime.GOOS == "windows" {
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			return filepath.Join(appData, "agy-pet", "packs")
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return filepath.Join(".", "packs")
+	}
+	return filepath.Join(home, ".config", "agy-pet", "packs")
+}
+
+// DiscoverBundledPacksDir inspects ../Resources/packs relative to exePath (or os.Executable()
+// when exePath is empty), returning the first existing directory path.
+func DiscoverBundledPacksDir(exePath string) string {
+	candidates := candidateExecutablePaths(exePath)
+	for _, exe := range candidates {
+		exeDir := filepath.Dir(exe)
+		bundled := filepath.Clean(filepath.Join(exeDir, "..", "Resources", "packs"))
+		if info, err := os.Stat(bundled); err == nil && info.IsDir() {
+			return bundled
+		}
+	}
+	return ""
+}
+
+func candidateExecutablePaths(exePath string) []string {
+	raw := strings.TrimSpace(exePath)
+	if raw == "" {
+		var err error
+		raw, err = os.Executable()
+		if err != nil || strings.TrimSpace(raw) == "" {
+			return nil
+		}
+	}
+	out := []string{raw}
+	if resolved, err := filepath.EvalSymlinks(raw); err == nil && resolved != "" && resolved != raw {
+		out = append(out, resolved)
+	}
+	return out
+}
+
+// LoaderOptions configures multi-directory pack discovery and online catalog installation.
+type LoaderOptions struct {
+	RepoRoot       string
+	ExtraPacksDir  string
+	UserPacksDir   string
+	ExecutablePath string // optional override for os.Executable() (useful in tests)
+	EnableLayered  bool   // when true, discover bundle ../Resources/packs + repo packs + user packs
+	HTTPClient     *http.Client
+}
+
+// Loader discovers packs across configured directories and resolves asset paths safely.
 type Loader struct {
-	packsDir string
+	packsDir       string   // writable directory for custom imports / online installs
+	searchDirs     []string // ordered lowest -> highest priority (later overrides earlier)
+	repoRoot       string
+	executablePath string
+
+	httpMu     sync.RWMutex
+	httpClient *http.Client
 
 	cacheMu     sync.RWMutex
 	cachedList  []model.PackManifest
 	cachedAt    time.Time
-	cachedMtime time.Time
+	cachedStamp string
 	cacheValid  bool
 }
 
-// NewLoader creates a Loader rooted at <repoRoot>/packs.
+// NewLoader creates a single-directory Loader rooted at <repoRoot>/packs.
+// Existing tests and callers relying on isolated temporary directories remain deterministic.
 func NewLoader(repoRoot string) *Loader {
+	packsDir := filepath.Join(repoRoot, "packs")
 	return &Loader{
-		packsDir: filepath.Join(repoRoot, "packs"),
+		packsDir:   packsDir,
+		searchDirs: []string{packsDir},
+		repoRoot:   repoRoot,
 	}
+}
+
+// NewRuntimeLoader creates a layered Loader for production runtime execution:
+// bundled (<exe>/../Resources/packs) < repo (<repoRoot>/packs) < explicit (--packs-dir) < user (~/.config/agy-pet/packs).
+// User packs extend and override bundled packs, and online/custom installs write into userPacksDir.
+func NewRuntimeLoader(repoRoot, extraPacksDir, userPacksDir string) *Loader {
+	return NewLoaderWithOptions(LoaderOptions{
+		RepoRoot:      repoRoot,
+		ExtraPacksDir: extraPacksDir,
+		UserPacksDir:  userPacksDir,
+		EnableLayered: true,
+	})
+}
+
+// NewLoaderWithOptions creates a Loader using explicit discovery options.
+func NewLoaderWithOptions(opts LoaderOptions) *Loader {
+	repoRoot := strings.TrimSpace(opts.RepoRoot)
+	userDir := strings.TrimSpace(opts.UserPacksDir)
+	extraDir := strings.TrimSpace(opts.ExtraPacksDir)
+
+	var searchDirs []string
+	seen := make(map[string]bool)
+	addDir := func(dir string) {
+		d := strings.TrimSpace(dir)
+		if d == "" {
+			return
+		}
+		clean := filepath.Clean(d)
+		if abs, err := filepath.Abs(clean); err == nil {
+			clean = abs
+		}
+		if seen[clean] {
+			return
+		}
+		seen[clean] = true
+		searchDirs = append(searchDirs, clean)
+	}
+
+	if opts.EnableLayered {
+		// Lowest priority: bundled packs inside AgyPet.app/Contents/Resources/packs
+		if bundled := DiscoverBundledPacksDir(opts.ExecutablePath); bundled != "" {
+			addDir(bundled)
+		}
+		// Next: repo packs directory (if present)
+		if repoRoot != "" {
+			addDir(filepath.Join(repoRoot, "packs"))
+		}
+		// Next: explicit --packs-dir override
+		if extraDir != "" {
+			addDir(extraDir)
+		}
+		// Highest priority: user packs (~/.config/agy-pet/packs) extend/override bundled packs
+		if userDir == "" {
+			userDir = DefaultUserPacksDir()
+		}
+		addDir(userDir)
+	} else {
+		if extraDir != "" {
+			addDir(extraDir)
+		} else if repoRoot != "" {
+			addDir(filepath.Join(repoRoot, "packs"))
+		}
+		if userDir != "" {
+			addDir(userDir)
+		}
+	}
+
+	writeDir := userDir
+	if writeDir == "" && len(searchDirs) > 0 {
+		writeDir = searchDirs[len(searchDirs)-1]
+	}
+	if writeDir == "" {
+		writeDir = filepath.Join(repoRoot, "packs")
+		addDir(writeDir)
+	}
+
+	return &Loader{
+		packsDir:       writeDir,
+		searchDirs:     searchDirs,
+		repoRoot:       repoRoot,
+		executablePath: strings.TrimSpace(opts.ExecutablePath),
+		httpClient:     opts.HTTPClient,
+	}
+}
+
+// SetHTTPClient overrides the HTTP client used by InstallFromCatalog (primarily for tests).
+func (l *Loader) SetHTTPClient(c *http.Client) {
+	l.httpMu.Lock()
+	l.httpClient = c
+	l.httpMu.Unlock()
+}
+
+func (l *Loader) getHTTPClient() *http.Client {
+	l.httpMu.RLock()
+	c := l.httpClient
+	l.httpMu.RUnlock()
+	if c != nil {
+		return c
+	}
+	return &http.Client{Timeout: 5 * time.Minute}
+}
+
+// SearchDirs returns a copy of the ordered pack search directories (lowest -> highest priority).
+func (l *Loader) SearchDirs() []string {
+	cp := make([]string, len(l.searchDirs))
+	copy(cp, l.searchDirs)
+	return cp
+}
+
+// WritablePacksDir returns the directory where user/downloaded/imported packs are stored.
+func (l *Loader) WritablePacksDir() string {
+	return l.packsDir
 }
 
 // InvalidateCache clears the cached pack list so subsequent List/Get calls rescan disk.
@@ -45,23 +246,34 @@ func (l *Loader) InvalidateCache() {
 	l.cacheMu.Lock()
 	l.cachedList = nil
 	l.cachedAt = time.Time{}
-	l.cachedMtime = time.Time{}
+	l.cachedStamp = ""
 	l.cacheValid = false
 	l.cacheMu.Unlock()
 }
 
-// List scans <packsDir>/*/pack.json and returns all valid manifests sorted by ID.
-// Results are cached in memory keyed on <packsDir> mtime with a short TTL (2s)
-// and explicitly invalidated on Import3D.
-func (l *Loader) List() []model.PackManifest {
-	dirInfo, statErr := os.Stat(l.packsDir)
-	if statErr != nil {
-		return []model.PackManifest{}
+func (l *Loader) dirsStamp() string {
+	var b strings.Builder
+	for _, dir := range l.searchDirs {
+		info, err := os.Stat(dir)
+		if err != nil {
+			b.WriteString(dir)
+			b.WriteString(":missing;")
+			continue
+		}
+		fmt.Fprintf(&b, "%s:%d;", dir, info.ModTime().UnixNano())
 	}
-	dirMtime := dirInfo.ModTime()
+	return b.String()
+}
+
+// List scans all configured pack directories (lowest -> highest priority so user packs
+// extend and override bundled packs) and returns all valid manifests sorted by ID.
+// Results are cached in memory keyed on directory mtimes with a short TTL (2s)
+// and explicitly invalidated on import/install/delete.
+func (l *Loader) List() []model.PackManifest {
+	stamp := l.dirsStamp()
 
 	l.cacheMu.RLock()
-	if l.cacheValid && l.cachedMtime.Equal(dirMtime) && time.Since(l.cachedAt) < packListCacheTTL {
+	if l.cacheValid && l.cachedStamp == stamp && time.Since(l.cachedAt) < packListCacheTTL {
 		cp := make([]model.PackManifest, len(l.cachedList))
 		copy(cp, l.cachedList)
 		l.cacheMu.RUnlock()
@@ -69,52 +281,70 @@ func (l *Loader) List() []model.PackManifest {
 	}
 	l.cacheMu.RUnlock()
 
-	entries, err := os.ReadDir(l.packsDir)
-	if err != nil {
-		return []model.PackManifest{}
-	}
-	out := make([]model.PackManifest, 0, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_") {
-			continue
-		}
-		packDir := filepath.Join(l.packsDir, entry.Name())
-		manifestPath := filepath.Join(packDir, "pack.json")
-		raw, err := os.ReadFile(manifestPath)
+	byID := make(map[string]model.PackManifest)
+	sourceLayer := make(map[string]int)
+
+	for layerIdx, dir := range l.searchDirs {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
-		var m model.PackManifest
-		if err := json.Unmarshal(raw, &m); err != nil {
-			continue
+		for _, entry := range entries {
+			if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_") {
+				continue
+			}
+			packDir := filepath.Join(dir, entry.Name())
+			manifestPath := filepath.Join(packDir, "pack.json")
+			raw, err := os.ReadFile(manifestPath)
+			if err != nil {
+				continue
+			}
+			var m model.PackManifest
+			if err := json.Unmarshal(raw, &m); err != nil {
+				continue
+			}
+			if m.ID == "" {
+				m.ID = entry.Name()
+			}
+			m.Model = strings.TrimSpace(m.Model)
+			m.ModelURL = strings.TrimSpace(m.ModelURL)
+			m.TextureSource = strings.TrimSpace(m.TextureSource)
+			m.CompanionProp = strings.TrimSpace(m.CompanionProp)
+			if m.ModelURL == "" && m.Model != "" {
+				m.ModelURL = m.Model
+			}
+			if m.Model == "" && m.ModelURL != "" {
+				m.Model = m.ModelURL
+			}
+			m.Engine = normalizeEngine(m.Engine, m.Model)
+			if m.Customization != nil && m.Customization.Accessories == nil {
+				m.Customization.Accessories = []string{}
+			}
+			if m.States == nil {
+				m.States = map[string]model.PackStateAsset{}
+			}
+			fillPackDefaults(&m)
+			if err := l.validatePackAssetsInDir(dir, entry.Name(), m); err != nil {
+				continue
+			}
+			if st, err := os.Stat(filepath.Join(packDir, "preview.png")); err == nil {
+				m.PreviewURL = fmt.Sprintf("/packs/%s/preview.png?v=%d", entry.Name(), st.ModTime().Unix())
+			}
+			// If a higher-priority layer installs a canonical alias (e.g. user installs "doujie"
+			// while bundle has "doujie-heisi"), supersede the lower-priority alias cleanly.
+			if alias, ok := CanonicalPackAlias(m.ID); ok {
+				if prevLayer, exists := sourceLayer[alias]; exists && prevLayer < layerIdx {
+					delete(byID, alias)
+					delete(sourceLayer, alias)
+				}
+			}
+			byID[m.ID] = m
+			sourceLayer[m.ID] = layerIdx
 		}
-		if m.ID == "" {
-			m.ID = entry.Name()
-		}
-		m.Model = strings.TrimSpace(m.Model)
-		m.ModelURL = strings.TrimSpace(m.ModelURL)
-		m.TextureSource = strings.TrimSpace(m.TextureSource)
-		m.CompanionProp = strings.TrimSpace(m.CompanionProp)
-		if m.ModelURL == "" && m.Model != "" {
-			m.ModelURL = m.Model
-		}
-		if m.Model == "" && m.ModelURL != "" {
-			m.Model = m.ModelURL
-		}
-		m.Engine = normalizeEngine(m.Engine, m.Model)
-		if m.Customization != nil && m.Customization.Accessories == nil {
-			m.Customization.Accessories = []string{}
-		}
-		if m.States == nil {
-			m.States = map[string]model.PackStateAsset{}
-		}
-		fillPackDefaults(&m)
-		if err := l.ValidatePackAssets(entry.Name(), m); err != nil {
-			continue
-		}
-		if st, err := os.Stat(filepath.Join(packDir, "preview.png")); err == nil {
-			m.PreviewURL = fmt.Sprintf("/packs/%s/preview.png?v=%d", entry.Name(), st.ModTime().Unix())
-		}
+	}
+
+	out := make([]model.PackManifest, 0, len(byID))
+	for _, m := range byID {
 		out = append(out, m)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -126,7 +356,7 @@ func (l *Loader) List() []model.PackManifest {
 	l.cacheMu.Lock()
 	l.cachedList = cp
 	l.cachedAt = time.Now()
-	l.cachedMtime = dirMtime
+	l.cachedStamp = stamp
 	l.cacheValid = true
 	l.cacheMu.Unlock()
 
@@ -152,15 +382,23 @@ func normalizeEngine(engine, modelRel string) string {
 	}
 }
 
-// Get returns the validated PackManifest for packID, if present on disk.
+// Get returns the validated PackManifest for packID (or its canonical alias, e.g. doujie <-> doujie-heisi), if present on disk.
 func (l *Loader) Get(packID string) (model.PackManifest, bool) {
 	packID = strings.TrimSpace(packID)
 	if packID == "" {
 		return model.PackManifest{}, false
 	}
-	for _, m := range l.List() {
+	list := l.List()
+	for _, m := range list {
 		if m.ID == packID {
 			return m, true
+		}
+	}
+	if alias, ok := CanonicalPackAlias(packID); ok {
+		for _, m := range list {
+			if m.ID == alias {
+				return m, true
+			}
 		}
 	}
 	return model.PackManifest{}, false
@@ -288,6 +526,11 @@ var knownPackDefaults = map[string]packIdentityDefault{
 
 func fillPackDefaults(m *model.PackManifest) {
 	def, known := knownPackDefaults[m.ID]
+	if !known {
+		if alias, ok := CanonicalPackAlias(m.ID); ok {
+			def, known = knownPackDefaults[alias]
+		}
+	}
 	if m.SelfName == "" {
 		if known && def.SelfName != "" {
 			m.SelfName = def.SelfName
@@ -372,13 +615,25 @@ func fillPackDefaults(m *model.PackManifest) {
 // ValidatePackAssets verifies that a pack's primary model (for vrm/live2d) and any declared
 // sprite frame/blink/state assets exist safely inside the pack directory without path traversal.
 func (l *Loader) ValidatePackAssets(packID string, m model.PackManifest) error {
+	return l.validatePackAssetsWithResolver(func(rel string) (string, error) {
+		return l.ResolveAsset(packID, rel)
+	}, m)
+}
+
+func (l *Loader) validatePackAssetsInDir(baseDir, dirName string, m model.PackManifest) error {
+	return l.validatePackAssetsWithResolver(func(rel string) (string, error) {
+		return resolveAssetInDir(baseDir, dirName, rel)
+	}, m)
+}
+
+func (l *Loader) validatePackAssetsWithResolver(resolve func(rel string) (string, error), m model.PackManifest) error {
 	engine := normalizeEngine(m.Engine, m.Model)
 	if engine == "video" {
 		if len(m.Videos) == 0 {
 			return errors.New("video pack requires at least one clip in videos map")
 		}
 		for clipID, rel := range m.Videos {
-			if _, err := l.ResolveAsset(packID, rel); err != nil {
+			if _, err := resolve(rel); err != nil {
 				return fmt.Errorf("video %q (%q): %w", clipID, rel, err)
 			}
 		}
@@ -396,7 +651,7 @@ func (l *Loader) ValidatePackAssets(packID string, m model.PackManifest) error {
 				return fmt.Errorf("model %q: unsupported 3D extension (expected .vrm, .glb, or .fbx)", modelRel)
 			}
 		}
-		if _, err := l.ResolveAsset(packID, modelRel); err != nil {
+		if _, err := resolve(modelRel); err != nil {
 			return fmt.Errorf("model %q: %w", modelRel, err)
 		}
 	} else if len(m.States) == 0 {
@@ -404,12 +659,12 @@ func (l *Loader) ValidatePackAssets(packID string, m model.PackManifest) error {
 	}
 
 	if comp := strings.TrimSpace(m.CompanionProp); comp != "" {
-		if _, err := l.ResolveAsset(packID, comp); err != nil {
+		if _, err := resolve(comp); err != nil {
 			return fmt.Errorf("companionProp %q: %w", comp, err)
 		}
 	}
 	if texSrc := strings.TrimSpace(m.TextureSource); texSrc != "" {
-		if _, err := l.ResolveAsset(packID, texSrc); err != nil {
+		if _, err := resolve(texSrc); err != nil {
 			return fmt.Errorf("textureSource %q: %w", texSrc, err)
 		}
 	}
@@ -424,16 +679,16 @@ func (l *Loader) ValidatePackAssets(packID string, m model.PackManifest) error {
 
 	for stateName, st := range m.States {
 		if st.File != "" {
-			if _, err := l.ResolveAsset(packID, st.File); err != nil {
+			if _, err := resolve(st.File); err != nil {
 				return fmt.Errorf("state %q file %q: %w", stateName, st.File, err)
 			}
 		} else if st.Asset != "" {
-			if _, err := l.ResolveAsset(packID, st.Asset); err != nil {
+			if _, err := resolve(st.Asset); err != nil {
 				return fmt.Errorf("state %q asset %q: %w", stateName, st.Asset, err)
 			}
 		}
 		if st.Blink != "" {
-			if _, err := l.ResolveAsset(packID, st.Blink); err != nil {
+			if _, err := resolve(st.Blink); err != nil {
 				return fmt.Errorf("state %q blink %q: %w", stateName, st.Blink, err)
 			}
 		}
@@ -441,7 +696,7 @@ func (l *Loader) ValidatePackAssets(packID string, m model.PackManifest) error {
 			if frame == "" {
 				return fmt.Errorf("state %q frame[%d] is empty", stateName, i)
 			}
-			if _, err := l.ResolveAsset(packID, frame); err != nil {
+			if _, err := resolve(frame); err != nil {
 				return fmt.Errorf("state %q frame[%d] %q: %w", stateName, i, frame, err)
 			}
 		}
@@ -449,8 +704,9 @@ func (l *Loader) ValidatePackAssets(packID string, m model.PackManifest) error {
 	return nil
 }
 
-// ResolveValidPackID returns current if a valid pack with that ID exists on disk,
-// otherwise falls back in priority order: "dafeiyu" -> "doujie-heisi" -> "claude-ojou" -> "gpt-dragon" -> "doubao-hanpi" -> "gemini-chan" -> "gemini-violet" -> "qwen-chan" -> "grok-chan" -> first available.
+// ResolveValidPackID returns current (or its canonical alias, e.g. doujie <-> doujie-heisi)
+// if a matching valid pack exists on disk, otherwise falls back in priority order:
+// "dafeiyu" -> "doujie" -> "doujie-heisi" -> "claude-ojou" -> "gpt-dragon" -> "doubao-hanpi" -> "gemini-chan" -> "gemini-violet" -> "qwen-chan" -> "grok-chan" -> first available.
 func (l *Loader) ResolveValidPackID(current string) string {
 	avail := l.List()
 	if len(avail) == 0 {
@@ -463,7 +719,10 @@ func (l *Loader) ResolveValidPackID(current string) string {
 		}
 		present[p.ID] = true
 	}
-	for _, preferred := range []string{"dafeiyu", "doujie-heisi", "claude-ojou", "gpt-dragon", "doubao-hanpi", "gemini-chan", "gemini-violet", "qwen-chan", "grok-chan"} {
+	if alias, ok := CanonicalPackAlias(current); ok && present[alias] {
+		return alias
+	}
+	for _, preferred := range []string{"dafeiyu", "doujie", "doujie-heisi", "claude-ojou", "gpt-dragon", "doubao-hanpi", "gemini-chan", "gemini-violet", "qwen-chan", "grok-chan"} {
 		if present[preferred] {
 			return preferred
 		}
@@ -472,24 +731,55 @@ func (l *Loader) ResolveValidPackID(current string) string {
 }
 
 // ResolveAsset validates packId and relPath against directory traversal and returns
-// the absolute filesystem path to the requested file.
+// the absolute filesystem path to the requested file across layered search directories
+// (highest priority first, supporting canonical aliases like doujie <-> doujie-heisi).
 func (l *Loader) ResolveAsset(packID, relPath string) (string, error) {
+	if err := validateAssetIdentifiers(packID, relPath); err != nil {
+		return "", err
+	}
+	candidates := PackAliases(packID)
+	var lastErr error = ErrNotFound
+	// Check highest priority directory first (user packs override bundled packs).
+	for i := len(l.searchDirs) - 1; i >= 0; i-- {
+		baseDir := l.searchDirs[i]
+		for _, candID := range candidates {
+			resolved, err := resolveAssetInDir(baseDir, candID, relPath)
+			if err == nil {
+				return resolved, nil
+			}
+			if errors.Is(err, ErrInvalidPath) {
+				return "", ErrInvalidPath
+			}
+			lastErr = err
+		}
+	}
+	return "", lastErr
+}
+
+func validateAssetIdentifiers(packID, relPath string) error {
 	if packID == "" || relPath == "" {
-		return "", ErrInvalidPath
+		return ErrInvalidPath
 	}
 	if strings.ContainsAny(packID, `/\`) || packID == "." || packID == ".." || strings.ContainsRune(packID, 0) {
-		return "", ErrInvalidPath
+		return ErrInvalidPath
 	}
 	if strings.ContainsRune(relPath, 0) || strings.ContainsRune(relPath, '\\') || strings.HasPrefix(relPath, "/") {
-		return "", ErrInvalidPath
+		return ErrInvalidPath
 	}
 	for _, seg := range strings.Split(relPath, "/") {
 		if seg == ".." {
-			return "", ErrInvalidPath
+			return ErrInvalidPath
 		}
 	}
+	return nil
+}
 
-	baseAbs, err := filepath.Abs(l.packsDir)
+func resolveAssetInDir(baseDir, packID, relPath string) (string, error) {
+	if err := validateAssetIdentifiers(packID, relPath); err != nil {
+		return "", err
+	}
+
+	baseAbs, err := filepath.Abs(baseDir)
 	if err != nil {
 		return "", ErrInvalidPath
 	}
