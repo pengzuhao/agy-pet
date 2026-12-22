@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  安全停止 AGY-Pet Windows 客户端与后台引擎（校验进程名，绝不误杀其他进程）
+  安全停止 AGY-Pet 原生 Windows 客户端（AgyPet.exe）与后台引擎（agy-petd.exe）
 #>
 
 $RootDir = Split-Path -Parent $PSScriptRoot
@@ -19,8 +19,14 @@ function Stop-TrackedProcess($pidFile, $expectedPattern) {
   Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
 }
 
-Stop-TrackedProcess (Join-Path $RuntimeDir "app.pid") "electron|agy-pet"
-Stop-TrackedProcess (Join-Path $RuntimeDir "daemon.pid") "agy-petd"
-Get-Process -Name "agy-petd" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Stop-TrackedProcess (Join-Path $RuntimeDir "app.pid") "^AgyPet$|^agy-pet$"
+Stop-TrackedProcess (Join-Path $RuntimeDir "daemon.pid") "^agy-petd$"
+
+foreach ($procName in @("AgyPet", "agy-petd")) {
+  Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {
+    Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+    Write-Host "  已停止 $($_.ProcessName) (PID $($_.Id))" -ForegroundColor Yellow
+  }
+}
 
 Write-Host "[OK] AGY-Pet 已停止。" -ForegroundColor Green
