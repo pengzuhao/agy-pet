@@ -52,6 +52,8 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onImportVoiceRequested: ((_ filePath: String, _ name: String, _ refText: String, _ speed: Double, _ archetype: String) -> Void)?
     var onImportPersonaRequested: ((_ filePath: String) -> Void)?
     var onRefreshCatalogRequested: (() -> Void)?
+    var onFetchPackCatalogRequested: (() -> Void)?
+    var onInstallPackRequested: ((_ packId: String) -> Void)?
     var onLoadAgentsRequested: (() -> Void)?
     var onAgentMutationRequested: ((_ agentId: String, _ action: String) -> Void)?
 
@@ -154,6 +156,16 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     func notifyAgentMutationResult(agentId: String, ok: Bool, message: String) {
         if let json = JSONBridge.dictToJSONString(["agentId": agentId, "ok": ok, "message": message]) {
             evalJS("window.agySettings && window.agySettings.onAgentMutationDone && window.agySettings.onAgentMutationDone(\(json))")
+        }
+    }
+
+    func notifyPackCatalogLoaded(rawJSON: String) {
+        evalJS("window.agySettings && window.agySettings.onPackCatalogLoaded && window.agySettings.onPackCatalogLoaded(\(rawJSON))")
+    }
+
+    func notifyPackInstallResult(packId: String, ok: Bool, message: String) {
+        if let json = JSONBridge.dictToJSONString(["packId": packId, "ok": ok, "message": message]) {
+            evalJS("window.agySettings && window.agySettings.onPackInstallDone && window.agySettings.onPackInstallDone(\(json))")
         }
     }
 
@@ -308,6 +320,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             presentPersonaOpenPanel()
         case "refreshCatalog":
             onRefreshCatalogRequested?()
+        case "fetchPackCatalog":
+            onFetchPackCatalogRequested?()
+        case "installPack":
+            let packId = ((dict["id"] as? String) ?? (dict["packId"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !packId.isEmpty {
+                onInstallPackRequested?(packId)
+            }
         case "loadAgents":
             onLoadAgentsRequested?()
         case "agentMutation":
