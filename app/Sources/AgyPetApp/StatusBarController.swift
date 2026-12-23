@@ -720,7 +720,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 symbol: "checkmark.circle",
                 action: #selector(handleSelectAllCarousel)
             ))
-            let dailyPool = (activePack?.dailyIdlePool ?? []).filter { id in catalog.contains(where: { $0.id == id }) }
+            let dailyPool = effectiveSignaturePool(for: activePack)
             if !dailyPool.isEmpty {
                 carouselMenu.addItem(makeItem(
                     title: "仅选招牌日常动作（推荐 \(dailyPool.count) 个）",
@@ -989,11 +989,23 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: allIds))
     }
 
+    private func effectiveSignaturePool(for pack: PackInfo?) -> [String] {
+        guard let pack = pack else { return [] }
+        let catalog = pack.motionCatalog ?? []
+        let catalogIds = Set(catalog.map { $0.id })
+        if let custom = currentConfig.signatureClipsOverride(for: pack.id) {
+            let valid = custom.filter { catalogIds.contains($0) }
+            if !valid.isEmpty { return valid }
+        }
+        let daily = (pack.dailyIdlePool ?? []).filter { catalogIds.contains($0) }
+        if !daily.isEmpty { return daily }
+        return catalog.filter { $0.category == "signature" }.map { $0.id }
+    }
+
     @objc private func handleSelectDailyPoolCarousel() {
         let packId = currentConfig.packId
         let activePack = packs.first(where: { $0.id == packId })
-        let catalogIds = Set((activePack?.motionCatalog ?? []).map { $0.id })
-        let pool = (activePack?.dailyIdlePool ?? []).filter { catalogIds.contains($0) }
+        let pool = effectiveSignaturePool(for: activePack)
         guard !pool.isEmpty else { return }
         let existing = currentConfig.idleMotion(for: packId)
         onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: pool))
