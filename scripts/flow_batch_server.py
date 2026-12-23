@@ -4,16 +4,18 @@
 Endpoints:
   GET  /status                         -> live counts of raw Flow MP4s per character
   GET  /queue?char=<id>                -> exact missing/sheet clips + prompts for <id> (or all)
-  GET  /anchor/<char>.jpg              -> green-screen anchor JPEG for uploading
+  GET  /anchor/<file>.jpg              -> green-screen anchor JPEG for uploading (per-clip optional "anchor" or default <char>.jpg)
   POST /save?char=<id>&clip=<clip>     -> saves raw MP4 bytes directly to packs/<id>/video_raw/<clip>.mp4
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import sys
+import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -22,13 +24,22 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "scripts" / "video_choreography_catalog.json"
 ANCHOR_DIR = ROOT / "packs" / "_flow_b64"
 SAFE_ID = re.compile(r"^[a-z0-9_-]+$")
+ALLOWED_ANCHOR_EXTS = {".jpg", ".jpeg", ".png"}
+ALLOWED_ORIGIN_HOSTS = {"labs.google", "flow.google.com", "127.0.0.1", "localhost"}
+DEFAULT_PORT = 18766
+ACTIVE_PORT = int(os.environ.get("FLOW_BRIDGE_PORT", str(DEFAULT_PORT)))
+
+
+class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
 
 
 def load_catalog() -> dict:
     return json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
 
 
-def compute_queue(filter_char: str | None = None) -> dict:
+def compute_queue(filter_char: str | None = None, port: int | None = None) -> dict:
+    active_port = port if port is not None else ACTIVE_PORT
     cat = load_catalog()
     out = {}
     for cid, cinfo in cat["characters"].items():
@@ -47,13 +58,17 @@ def compute_queue(filter_char: str | None = None) -> dict:
             if mid in existing_raw:
                 done.append(mid)
             else:
+                raw_anchor = str(clip.get("anchor") or "").strip()
+                anchor_file = Path(raw_anchor).name if raw_anchor else f"{cid}.jpg"
                 pending.append(
                     {
                         "char": cid,
                         "clip": mid,
                         "name": clip.get("name", mid),
+                        "priority": clip.get("priority", 1),
                         "prompt": clip.get("veoPrompt", ""),
-                        "anchorUrl": f"http://127.0.0.1:18766/anchor/{cid}.jpg",
+                        "anchor": anchor_file,
+                        "anchorUrl": f"http://127.0.0.1:{active_port}/anchor/{anchor_file}",
                     }
                 )
         out[cid] = {
@@ -67,15 +82,37 @@ def compute_queue(filter_char: str | None = None) -> dict:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _allowed_origin(self) -> str:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return ""
+        try:
+            u = urlparse(origin)
+        except Exception:
+            return ""
+        host = (u.hostname or "").lower()
+        if u.scheme in ("http", "https") and host in ALLOWED_ORIGIN_HOSTS:
+            return origin
+        return ""
+
     def _cors(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        allowed = self._allowed_origin()
+        if allowed:
+            self.send_header("Access-Control-Allow-Origin", allowed)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Private-Network", "true")
 
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write(f"[flow-bridge] {fmt % args}\n")
 
     def do_OPTIONS(self) -> None:
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and not self._allowed_origin():
+            self.send_response(403)
+            self.end_headers()
+            return
         self.send_response(204)
         self._cors()
         self.end_headers()
@@ -96,7 +133,8 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/queue":
             qs = parse_qs(parsed.query)
             ch = qs.get("char", [None])[0]
-            body = json.dumps(compute_queue(ch), ensure_ascii=False).encode("utf-8")
+            srv_port = getattr(getattr(self, "server", None), "server_port", None)
+            body = json.dumps(compute_queue(ch, port=srv_port or ACTIVE_PORT), ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self._cors()
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -106,8 +144,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if parsed.path.startswith("/anchor/"):
             fname = Path(parsed.path).name
-            fpath = ANCHOR_DIR / fname
-            if not fpath.is_file():
+            if Path(fname).suffix.lower() not in ALLOWED_ANCHOR_EXTS:
+                self.send_response(404)
+                self._cors()
+                self.end_headers()
+                return
+            anchor_root = ANCHOR_DIR.resolve()
+            fpath = (anchor_root / fname).resolve()
+            if not fpath.is_relative_to(anchor_root) or not fpath.is_file():
                 self.send_response(404)
                 self._cors()
                 self.end_headers()
@@ -115,7 +159,8 @@ class Handler(BaseHTTPRequestHandler):
             data = fpath.read_bytes()
             self.send_response(200)
             self._cors()
-            self.send_header("Content-Type", "image/jpeg" if fname.endswith(".jpg") else "image/png")
+            is_jpeg = fname.lower().endswith((".jpg", ".jpeg"))
+            self.send_header("Content-Type", "image/jpeg" if is_jpeg else "image/png")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -126,6 +171,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_POST(self) -> None:
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and not self._allowed_origin():
+            self.send_response(403)
+            self.end_headers()
+            self.wfile.write(b'{"ok":false,"error":"forbidden origin"}')
+            return
         parsed = urlparse(self.path)
         if parsed.path != "/save":
             self.send_response(404)
@@ -143,7 +194,21 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b'{"ok":false,"error":"invalid char or clip id"}')
             return
 
-        length = int(self.headers.get("Content-Length", "0"))
+        if cid not in load_catalog().get("characters", {}):
+            self.send_response(400)
+            self._cors()
+            self.end_headers()
+            self.wfile.write(b'{"ok":false,"error":"unknown character id"}')
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self.send_response(400)
+            self._cors()
+            self.end_headers()
+            self.wfile.write(b'{"ok":false,"error":"invalid content-length"}')
+            return
         if length <= 10_000 or length > 80_000_000:
             self.send_response(400)
             self._cors()
@@ -152,12 +217,26 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         data = self.rfile.read(length)
+        if len(data) != length or data[4:8] != b"ftyp":
+            self.send_response(400)
+            self._cors()
+            self.end_headers()
+            self.wfile.write(b'{"ok":false,"error":"truncated or invalid mp4 payload"}')
+            return
+
         dst_dir = ROOT / "packs" / cid / "video_raw"
         dst_dir.mkdir(parents=True, exist_ok=True)
         dst = dst_dir / f"{clip}.mp4"
-        tmp = dst_dir / f".{clip}.mp4.tmp"
-        tmp.write_bytes(data)
-        os.replace(tmp, dst)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=dst_dir, prefix=f".{clip}.", suffix=".tmp", delete=False) as tf:
+                tmp_path = Path(tf.name)
+                tf.write(data)
+            os.replace(tmp_path, dst)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
 
         resp = json.dumps({"ok": True, "path": str(dst), "bytes": len(data)}).encode("utf-8")
         self.send_response(200)
@@ -167,7 +246,20 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(resp)
 
 
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Local CORS helper bridge for Google Flow batch production.")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("FLOW_BRIDGE_PORT", str(DEFAULT_PORT))),
+        help=f"Port to listen on (default: FLOW_BRIDGE_PORT env var or {DEFAULT_PORT})",
+    )
+    return parser.parse_args(argv)
+
+
 if __name__ == "__main__":
-    srv = ThreadingHTTPServer(("127.0.0.1", 18766), Handler)
-    sys.stderr.write("[flow-bridge] listening on http://127.0.0.1:18766\n")
+    args = parse_args()
+    ACTIVE_PORT = args.port
+    srv = ReusableThreadingHTTPServer(("127.0.0.1", ACTIVE_PORT), Handler)
+    sys.stderr.write(f"[flow-bridge] listening on http://127.0.0.1:{ACTIVE_PORT}\n")
     srv.serve_forever()

@@ -68,6 +68,8 @@ public partial class PetWindow : Window
     public event Action? AckTasksRequested;
     public event Action? StopSpeechRequested;
 
+    private string? _lastTasksPayload;
+
     public PetWindow(DaemonClient daemon, string webDir)
     {
         _daemon = daemon;
@@ -193,14 +195,15 @@ public partial class PetWindow : Window
 
     public void UpdateTasks(List<ActiveSession>? active, int pendingApprovals, List<CompletedTask>? completed)
     {
-        if (!_webReady) return;
         var payload = JsonSerializer.Serialize(new
         {
             active = active ?? new List<ActiveSession>(),
             pendingApprovals,
             completed = completed ?? new List<CompletedTask>()
         }, DaemonJson.Options);
-        EvalJs($"window.agyPet && window.agyPet.setTasksState && window.agyPet.setTasksState({payload});");
+        _lastTasksPayload = payload;
+        if (!_webReady) return;
+        EvalJs($"window.agyWinVideoStage && window.agyWinVideoStage.setTasksState && window.agyWinVideoStage.setTasksState({payload}); window.agyPet && window.agyPet.setTasksState && window.agyPet.setTasksState({payload});");
     }
 
     private void PushPackAndConfigToWeb()
@@ -245,6 +248,10 @@ public partial class PetWindow : Window
                 case "winStageReady":
                     _webReady = true;
                     PushPackAndConfigToWeb();
+                    if (!string.IsNullOrEmpty(_lastTasksPayload))
+                    {
+                        EvalJs($"window.agyWinVideoStage && window.agyWinVideoStage.setTasksState && window.agyWinVideoStage.setTasksState({_lastTasksPayload}); window.agyPet && window.agyPet.setTasksState && window.agyPet.setTasksState({_lastTasksPayload});");
+                    }
                     break;
                 case "winDragStart":
                     BeginManualDrag();
@@ -741,6 +748,11 @@ public partial class PetWindow : Window
           let fadeStart = 0;
           let idleTimer = null;
           let idleBag = [];
+          let activeTaskCount = 0;
+          let workPhase = '';
+          let workPhaseIdx = 0;
+          let playToken = 0;
+          let pendingStateTransition = false;
           let rafRunning = false;
           let videoModeActive = false;
 
@@ -857,7 +869,55 @@ public partial class PetWindow : Window
             return Math.max(0.5, Math.min(2.5, (Number.isFinite(cVal) && cVal > 0 ? cVal : defVal) * speedMultiplier()));
           }
 
-          function playClip(clip) {
+          function customPhaseClips(configField) {
+            if (!currentPack) return [];
+            const videos = currentPack.videos || {};
+            const map = currentConfig && currentConfig[configField];
+            const list = map && Array.isArray(map[currentPack.id]) ? map[currentPack.id] : [];
+            const seen = new Set();
+            return list.filter((c) => {
+              if (!c || seen.has(c) || !videos[c]) return false;
+              seen.add(c);
+              return true;
+            });
+          }
+
+          function resolveWorkPhase(st) {
+            if (st === 'working') return activeTaskCount >= 2 ? 'busy' : 'working';
+            if (st === 'thinking') {
+              if (activeTaskCount >= 2) return 'busy';
+              if (customPhaseClips('packWorkMotions').length > 0) return 'working';
+              return 'thinking';
+            }
+            if (st === 'approval' || st === 'error') return st;
+            return '';
+          }
+
+          function getPhasePool(phase) {
+            if (!currentPack) return [];
+            if (phase === 'working') {
+              const custom = customPhaseClips('packWorkMotions');
+              if (custom.length > 0) return custom;
+            } else if (phase === 'busy') {
+              const custom = customPhaseClips('packBusyMotions');
+              if (custom.length > 0) return custom;
+            }
+            const videos = currentPack.videos || {};
+            const anims = currentPack.animations || {};
+            let raw = Array.isArray(anims[phase]) ? anims[phase] : [];
+            if (raw.length === 0 && phase === 'busy' && Array.isArray(anims.working)) raw = anims.working;
+            const seen = new Set();
+            const out = raw.filter((c) => {
+              if (!c || seen.has(c) || !videos[c]) return false;
+              seen.add(c);
+              return true;
+            });
+            if (out.length > 0) return out;
+            const fb = videos[phase] ? phase : (phase === 'busy' && videos.working ? 'working' : 'idle');
+            return videos[fb] ? [fb] : [];
+          }
+
+          function playClip(clip, opts = {}) {
             if (!currentPack || !ensureVideoLayer()) return;
             const videos = currentPack.videos || {};
             const target = videos[clip] ? clip : (videos.idle ? 'idle' : Object.keys(videos)[0]);
@@ -869,19 +929,51 @@ public partial class PetWindow : Window
               return;
             }
             if (fallbackImg) fallbackImg.style.display = 'none';
+            const loop = opts.loop !== false;
+            const forceReplay = !!opts.forceReplay;
+            const onEnded = typeof opts.onEnded === 'function' ? opts.onEnded : null;
+
+            const curSlot = slots[activeSlot];
+            if (!forceReplay && curSlot && curSlot.ready && curSlot.clip === target && curSlot.token === playToken) {
+              curSlot.video.loop = loop;
+              curSlot.onEnded = onEnded;
+              curSlot.endedFired = false;
+              if (curSlot.video.paused) curSlot.video.play().catch(() => {});
+              return;
+            }
+
+            playToken += 1;
+            const token = playToken;
             const rel = videos[target];
             const url = /^https?:\/\//i.test(rel) ? rel : `${baseUrl}/packs/${encodeURIComponent(currentPack.id)}/${rel.replace(/^\/+/, '')}`;
             const nextIdx = 1 - activeSlot;
             const slot = slots[nextIdx];
             slot.clip = target;
             slot.ready = false;
+            slot.token = token;
+            slot.endedFired = false;
+            slot.onEnded = onEnded;
             const rate = clipRate(target);
+            slot.video.loop = loop;
+            slot.video.onended = () => {
+              if (slot.token !== playToken || slot.endedFired) return;
+              slot.endedFired = true;
+              const cb = slot.onEnded;
+              slot.onEnded = null;
+              if (cb) cb();
+              else resumeFromCurrentState();
+            };
             slot.video.oncanplay = () => {
+              if (slot.token !== playToken || slot.ready) return;
               slot.ready = true;
               slot.video.playbackRate = rate;
               slot.video.play().catch(() => {});
               activeSlot = nextIdx;
               fadeStart = performance.now();
+              if (pendingStateTransition && slot.video.loop) {
+                slot.video.loop = false;
+                slot.onEnded = () => resumeFromCurrentState();
+              }
             };
             slot.video.src = url;
             slot.video.load();
@@ -892,7 +984,7 @@ public partial class PetWindow : Window
             const anims = currentPack.animations || {};
             const arr = anims[st];
             if (Array.isArray(arr) && arr.length > 0) {
-              return arr[Math.floor(Math.random() * arr.length)];
+              return arr[0];
             }
             const videos = currentPack.videos || {};
             if (videos[st]) return st;
@@ -910,9 +1002,15 @@ public partial class PetWindow : Window
             if (idleCfg.mode === 'carousel' && Array.isArray(idleCfg.clips) && idleCfg.clips.length > 0) {
               const f = idleCfg.clips.filter((c) => videos[c]);
               if (f.length > 0) pool = f;
-            } else if (Array.isArray(currentPack.dailyIdlePool) && currentPack.dailyIdlePool.length > 0) {
-              const f = currentPack.dailyIdlePool.filter((c) => videos[c]);
-              if (f.length > 0) pool = ['idle', ...f];
+            } else {
+              const customSigs = currentConfig.packSignatureClips && currentConfig.packSignatureClips[currentPack.id];
+              const sigSrc = (Array.isArray(customSigs) && customSigs.length > 0)
+                ? customSigs
+                : currentPack.dailyIdlePool;
+              if (Array.isArray(sigSrc) && sigSrc.length > 0) {
+                const f = sigSrc.filter((c) => videos[c]);
+                if (f.length > 0) pool = ['idle', ...f];
+              }
             }
             if (idleBag.length === 0) {
               idleBag = pool.slice();
@@ -924,16 +1022,101 @@ public partial class PetWindow : Window
             return idleBag.pop() || 'idle';
           }
 
-          function scheduleIdleRotation() {
+          function playWorkPhaseLoop(phase) {
             clearTimeout(idleTimer);
             idleTimer = null;
-            if (!videoModeActive || currentState !== 'idle') return;
-            idleTimer = setTimeout(() => {
-              if (videoModeActive && currentState === 'idle') {
-                playClip(pickNextIdleClip());
-                scheduleIdleRotation();
+            const list = getPhasePool(phase);
+            if (list.length === 0) {
+              playClip('idle', { loop: true });
+              return;
+            }
+            const curClip = (slots[activeSlot] && slots[activeSlot].clip) || '';
+            if (workPhase !== phase) {
+              workPhase = phase;
+              workPhaseIdx = (list.length > 1 && list[0] === curClip) ? 1 : 0;
+            }
+            if (list.length === 1) {
+              playClip(list[0], { loop: true });
+              return;
+            }
+            const idx = workPhaseIdx % list.length;
+            const clip = list[idx];
+            playClip(clip, {
+              loop: false,
+              forceReplay: true,
+              onEnded: () => {
+                if (!videoModeActive) return;
+                pendingStateTransition = false;
+                const activePhase = resolveWorkPhase(currentState);
+                if (!activePhase) {
+                  resumeFromCurrentState();
+                  return;
+                }
+                if (activePhase !== phase) {
+                  workPhase = activePhase;
+                  const nextList = getPhasePool(activePhase);
+                  workPhaseIdx = (nextList.length > 1 && nextList[0] === clip) ? 1 : 0;
+                  playWorkPhaseLoop(activePhase);
+                  return;
+                }
+                const latest = getPhasePool(phase);
+                if (latest.length === 0) {
+                  resumeFromCurrentState();
+                  return;
+                }
+                workPhaseIdx = (idx + 1) % latest.length;
+                playWorkPhaseLoop(phase);
               }
-            }, 8500);
+            });
+          }
+
+          function resumeFromCurrentState() {
+            pendingStateTransition = false;
+            clearTimeout(idleTimer);
+            idleTimer = null;
+            if (!videoModeActive || !currentPack) return;
+            if (currentState === 'idle') {
+              workPhase = '';
+              const idleCfg = (currentConfig.packIdleMotions && currentConfig.packIdleMotions[currentPack.id]) || { mode: 'default' };
+              const nextClip = pickNextIdleClip();
+              const isPinned = idleCfg.mode === 'pinned' || (idleCfg.mode === 'carousel' && Array.isArray(idleCfg.clips) && idleCfg.clips.length === 1);
+              if (isPinned) {
+                playClip(nextClip, { loop: true });
+              } else {
+                playClip(nextClip, {
+                  loop: false,
+                  forceReplay: true,
+                  onEnded: () => resumeFromCurrentState()
+                });
+              }
+              return;
+            }
+            const wp = resolveWorkPhase(currentState);
+            if (wp) {
+              playWorkPhaseLoop(wp);
+              return;
+            }
+            workPhase = '';
+            playClip(pickStateClip(currentState), { loop: true });
+          }
+
+          function requestSmoothTransition() {
+            if (!videoModeActive || !currentPack) return;
+            const active = slots[activeSlot];
+            const other = slots[1 - activeSlot];
+            const target = (other && other.token === playToken) ? other : active;
+            if (!target || !target.clip || target.video.ended || target.video.error) {
+              resumeFromCurrentState();
+              return;
+            }
+            pendingStateTransition = true;
+            clearTimeout(idleTimer);
+            idleTimer = null;
+            // Let the currently playing (or loading) clip finish its cycle before switching!
+            if (target.video.loop) {
+              target.video.loop = false;
+              target.onEnded = () => resumeFromCurrentState();
+            }
           }
 
           window.agyWinVideoStage = {
@@ -958,8 +1141,20 @@ public partial class PetWindow : Window
                   if (!rafRunning) { rafRunning = true; requestAnimationFrame(renderLoop); }
                   if (packChanged || !slots[activeSlot]?.ready) {
                     idleBag = [];
-                    playClip(currentState === 'idle' ? pickNextIdleClip() : pickStateClip(currentState));
-                    scheduleIdleRotation();
+                    workPhase = '';
+                    workPhaseIdx = 0;
+                    resumeFromCurrentState();
+                  } else {
+                    const curSlot = slots[activeSlot];
+                    if (curSlot && curSlot.video && curSlot.clip) {
+                      curSlot.video.playbackRate = clipRate(curSlot.clip);
+                    }
+                    if (currentState === 'idle') {
+                      idleBag = [];
+                      requestSmoothTransition();
+                    } else if (resolveWorkPhase(currentState)) {
+                      requestSmoothTransition();
+                    }
                   }
                 }
               } else {
@@ -976,16 +1171,29 @@ public partial class PetWindow : Window
               }
             },
             setState({ state }) {
-              currentState = state || 'idle';
-              if (!videoModeActive) return;
-              playClip(currentState === 'idle' ? pickNextIdleClip() : pickStateClip(currentState));
-              scheduleIdleRotation();
+              const next = state || 'idle';
+              const changed = next !== currentState;
+              currentState = next;
+              if (!videoModeActive || !changed) return;
+              requestSmoothTransition();
+            },
+            setTasksState(payload) {
+              const nextCount = Array.isArray(payload && payload.active) ? payload.active.length : 0;
+              const busyChanged = (activeTaskCount >= 2) !== (nextCount >= 2);
+              activeTaskCount = nextCount;
+              if (!videoModeActive || !busyChanged) return;
+              if (currentState === 'working' || currentState === 'thinking') {
+                requestSmoothTransition();
+              }
             },
             playMotionClip({ clip }) {
               if (!videoModeActive || !clip) return;
               clearTimeout(idleTimer);
-              playClip(clip);
-              scheduleIdleRotation();
+              playClip(clip, {
+                loop: false,
+                forceReplay: true,
+                onEnded: () => resumeFromCurrentState()
+              });
             },
             setEdgeDock({ edge, swingStyle }) {
               if (!canvas) return;

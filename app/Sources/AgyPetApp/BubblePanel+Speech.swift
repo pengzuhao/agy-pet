@@ -22,8 +22,16 @@ extension BubblePanelController {
         dismissTimer?.invalidate()
         dismissTimer = nil
 
+        let incomingCat = Self.visualCategory(forKind: bubble.kind)
         if replaceStack || bubble.kind == "showcase" {
             bubbleStack.removeAll()
+        } else if let existingLast = bubbleStack.last {
+            // Keep casual cute bubbles and structured task/system cards visually separate
+            let existingCat = Self.visualCategory(forKind: existingLast.kind)
+            if existingCat.isCasualCute != incomingCat.isCasualCute
+                || (existingCat == .taskReport) != (incomingCat == .taskReport) {
+                bubbleStack.removeAll()
+            }
         }
 
         let itemID = bubble.id.isEmpty ? UUID().uuidString : bubble.id
@@ -104,6 +112,259 @@ extension BubblePanelController {
             return
         }
 
+        let latestKind = bubbleStack.last?.kind ?? "status"
+        let visualCat = Self.visualCategory(forKind: latestKind)
+
+        if visualCat.isCasualCute {
+            renderCuteCasualStack(animateNewOnly: animateNewOnly)
+        } else if visualCat == .taskReport {
+            renderTaskReportStack(animateNewOnly: animateNewOnly)
+        } else {
+            renderSystemGlassStack(animateNewOnly: animateNewOnly)
+        }
+    }
+
+    private func cuteVariant(for item: StackedBubbleItem) -> CuteBubbleCardView.Variant {
+        let lowerKind = item.kind.lowercased()
+        let lowerEmotion = item.emotion.lowercased()
+        if lowerKind == "thought" {
+            return .thought
+        }
+        if lowerKind == "voice_echo" {
+            return .voiceEcho
+        }
+        if lowerKind == "jealous" || lowerEmotion == "jealous" || lowerEmotion == "tsundere" {
+            return .jealous
+        }
+        return .chat
+    }
+
+    private func cuteTextColor(for variant: CuteBubbleCardView.Variant) -> NSColor {
+        switch variant {
+        case .jealous: return BubblePalette.cuteTextJealous
+        case .voiceEcho: return BubblePalette.cuteTextEcho
+        case .thought, .chat: return BubblePalette.cuteTextMain
+        }
+    }
+
+    private func renderCuteCasualStack(animateNewOnly: Bool) {
+        let s = CGFloat(bubbleScale)
+        let prevIDs = renderedBubbleIDs
+        var nextIDs = Set<String>()
+
+        let stackView = NSStackView()
+        stackView.orientation = .vertical
+        stackView.alignment = .leading
+        stackView.spacing = (7.0 * s).rounded()
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+
+        let isMulti = bubbleStack.count > 1
+        let maxCardWidth = (264.0 * s).rounded()
+        let minCardWidth = (128.0 * s).rounded()
+        let padH = (13.0 * s).rounded()
+        let padV = (9.5 * s).rounded()
+        let closeSize = (18.0 * s).rounded()
+        let rowGap: CGFloat = 7.0
+        let font = NSFont.systemFont(ofSize: 13.0 * s, weight: .medium)
+
+        let cardWidth: CGFloat
+        if isMulti {
+            let maxSingle = bubbleStack.map { ceil(($0.text as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 160
+            let needed = maxSingle + padH * 2 + closeSize + rowGap + 8
+            cardWidth = min(maxCardWidth, max((180.0 * s).rounded(), needed))
+        } else {
+            let text = bubbleStack[0].text
+            let singleLineW = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+            let needed = singleLineW + padH * 2 + closeSize + rowGap + 8
+            cardWidth = min(maxCardWidth, max(minCardWidth, needed))
+        }
+
+        let textMaxWidth = max(56, cardWidth - padH * 2 - closeSize - rowGap)
+        var cards: [CuteBubbleCardView] = []
+
+        for (idx, item) in bubbleStack.enumerated() {
+            nextIDs.insert(item.id)
+            let isNew = !prevIDs.hasElement(item.id)
+            let isLast = (idx == bubbleStack.count - 1)
+            let variant = cuteVariant(for: item)
+            let maxRadius = (variant == .thought ? 22.0 : 20.0) * s
+
+            let card = CuteBubbleCardView(
+                variant: variant,
+                isOlder: !isLast && !item.isSpeaking && !item.isPaused,
+                isSpeaking: item.isSpeaking,
+                isPaused: item.isPaused,
+                maxCornerRadius: maxRadius.rounded()
+            )
+            card.translatesAutoresizingMaskIntoConstraints = false
+            card.widthAnchor.constraint(equalToConstant: cardWidth).isActive = true
+
+            let label = WrappingLabel(text: item.text, font: font, color: cuteTextColor(for: variant), maxWidth: textMaxWidth)
+            label.translatesAutoresizingMaskIntoConstraints = false
+
+            let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(10.5, 11.5 * s), lightTheme: true)
+            closeBtn.toolTip = "关闭并停止说话"
+            let targetID = item.id
+            closeBtn.onClick = { [weak self] in
+                self?.dismissBubble(id: targetID)
+            }
+
+            card.bodyView.addSubview(label)
+            card.bodyView.addSubview(closeBtn)
+
+            let cardPadV = (!isLast) ? (8.0 * s).rounded() : padV
+            let labelBottomFit = label.bottomAnchor.constraint(equalTo: card.bodyView.bottomAnchor, constant: -cardPadV)
+            labelBottomFit.priority = .defaultHigh
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: card.bodyView.leadingAnchor, constant: padH),
+                label.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: cardPadV),
+                label.bottomAnchor.constraint(lessThanOrEqualTo: card.bodyView.bottomAnchor, constant: -cardPadV),
+                labelBottomFit,
+                label.trailingAnchor.constraint(equalTo: closeBtn.leadingAnchor, constant: -rowGap),
+
+                closeBtn.trailingAnchor.constraint(equalTo: card.bodyView.trailingAnchor, constant: -(padH - 2)),
+                closeBtn.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: cardPadV),
+                closeBtn.bottomAnchor.constraint(lessThanOrEqualTo: card.bodyView.bottomAnchor, constant: -cardPadV)
+            ])
+
+            stackView.addArrangedSubview(card)
+            cards.append(card)
+
+            if animateNewOnly && isNew {
+                card.playPopIn()
+            }
+        }
+
+        let tailStyle: TailStyle
+        if let anchorCard = cards.last, let latestItem = bubbleStack.last {
+            if latestItem.kind.lowercased() == "thought" {
+                tailStyle = .cuteThought(fill: anchorCard.tailFillColor, border: anchorCard.tailBorderColor)
+            } else {
+                tailStyle = .cuteSpeech(fill: anchorCard.tailFillColor, border: anchorCard.tailBorderColor)
+            }
+        } else {
+            tailStyle = .glassTriangle
+        }
+
+        renderedBubbleIDs = nextIDs
+        rootView.setContentView(stackView, tailEnabled: true, tailAnchorCards: cards, tailStyle: tailStyle)
+        updateDesiredSizeFromLayout()
+    }
+
+    private func renderTaskReportStack(animateNewOnly: Bool) {
+        let s = CGFloat(bubbleScale)
+        let prevIDs = renderedBubbleIDs
+        var nextIDs = Set<String>()
+
+        let stackView = NSStackView()
+        stackView.orientation = .vertical
+        stackView.alignment = .leading
+        stackView.spacing = (7.0 * s).rounded()
+        stackView.translatesAutoresizingMaskIntoConstraints = false
+
+        let cardWidth = (330.0 * s).rounded()
+        let padH = (13.0 * s).rounded()
+        let padV = (10.5 * s).rounded()
+        let closeSize = (20.0 * s).rounded()
+        let barWidth: CGFloat = 3.5
+        let barInset: CGFloat = (9.0 * s).rounded()
+        let contentLeading = padH + barWidth + 7.0
+        let textMaxWidth = max(100, cardWidth - contentLeading - padH)
+        let font = NSFont.systemFont(ofSize: 13.0 * s, weight: .regular)
+
+        var cards: [GlassCardView] = []
+
+        for (idx, item) in bubbleStack.enumerated() {
+            nextIDs.insert(item.id)
+            let isNew = !prevIDs.hasElement(item.id)
+            let isLast = (idx == bubbleStack.count - 1)
+            let isError = (item.emotion.lowercased() == "worried" || item.text.contains("失败") || item.text.contains("报错"))
+
+            let cardStyle: GlassCardView.Style
+            if item.isSpeaking {
+                cardStyle = .speakingActive
+            } else if item.isPaused {
+                cardStyle = .speakingPaused
+            } else if !isLast {
+                cardStyle = .older
+            } else {
+                cardStyle = isError ? .reportError : .reportSuccess
+            }
+
+            let card = GlassCardView(style: cardStyle, cornerRadius: (14.0 * s).rounded())
+            card.translatesAutoresizingMaskIntoConstraints = false
+            card.widthAnchor.constraint(equalToConstant: cardWidth).isActive = true
+
+            // Left vertical status accent bar (signature visual cue for task report cards)
+            let accentBar = GradientFillView()
+            accentBar.wantsLayer = true
+            accentBar.layer?.cornerRadius = barWidth / 2.0
+            accentBar.layer?.masksToBounds = true
+            accentBar.setColors(
+                isError
+                    ? [BubblePalette.rose.cgColor, BubblePalette.amber.cgColor]
+                    : [BubblePalette.emeraldLight.cgColor, BubblePalette.accentLav.cgColor]
+            )
+            accentBar.translatesAutoresizingMaskIntoConstraints = false
+
+            let badge = BubbleBadgeView(
+                text: isError ? "⚠️ 任务异常" : "✅ 任务汇报",
+                style: isError ? .worried : .report,
+                scale: s
+            )
+            let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s))
+            closeBtn.toolTip = "关闭并停止播报"
+            let targetID = item.id
+            closeBtn.onClick = { [weak self] in
+                self?.dismissBubble(id: targetID)
+            }
+
+            let headerRow = NSStackView(views: [badge, makeSpacer(), closeBtn])
+            headerRow.orientation = .horizontal
+            headerRow.alignment = .centerY
+            headerRow.spacing = 8
+            headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+            let label = WrappingLabel(text: item.text, font: font, color: BubblePalette.textMain, maxWidth: textMaxWidth)
+            label.translatesAutoresizingMaskIntoConstraints = false
+
+            let contentStack = NSStackView(views: [headerRow, label])
+            contentStack.orientation = .vertical
+            contentStack.alignment = .leading
+            contentStack.spacing = (6.5 * s).rounded()
+            contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+            card.bodyView.addSubview(accentBar)
+            card.bodyView.addSubview(contentStack)
+
+            NSLayoutConstraint.activate([
+                accentBar.leadingAnchor.constraint(equalTo: card.bodyView.leadingAnchor, constant: padH),
+                accentBar.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: barInset),
+                accentBar.bottomAnchor.constraint(equalTo: card.bodyView.bottomAnchor, constant: -barInset),
+                accentBar.widthAnchor.constraint(equalToConstant: barWidth),
+
+                contentStack.leadingAnchor.constraint(equalTo: card.bodyView.leadingAnchor, constant: contentLeading),
+                contentStack.trailingAnchor.constraint(equalTo: card.bodyView.trailingAnchor, constant: -padH),
+                contentStack.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: padV),
+                contentStack.bottomAnchor.constraint(equalTo: card.bodyView.bottomAnchor, constant: -padV),
+
+                headerRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
+            ])
+
+            stackView.addArrangedSubview(card)
+            cards.append(card)
+
+            if animateNewOnly && isNew {
+                card.playPopIn()
+            }
+        }
+
+        renderedBubbleIDs = nextIDs
+        rootView.setContentView(stackView, tailEnabled: true, tailAnchorCards: cards, tailStyle: .glassTriangle)
+        updateDesiredSizeFromLayout()
+    }
+
+    private func renderSystemGlassStack(animateNewOnly: Bool) {
         let s = CGFloat(bubbleScale)
         let prevIDs = renderedBubbleIDs
         var nextIDs = Set<String>()
@@ -123,7 +384,6 @@ extension BubblePanelController {
         let rowGap: CGFloat = 8.0
         let font = NSFont.systemFont(ofSize: 13.5 * s, weight: .regular)
 
-        // Compute consistent width across stacked cards; compact width for short single cards
         let cardWidth: CGFloat
         if isMulti {
             cardWidth = maxCardWidth
@@ -153,11 +413,10 @@ extension BubblePanelController {
                 style = .normal
             }
 
-            let card = GlassCardView(style: style, cornerRadius: (17.0 * s).rounded())
+            let card = GlassCardView(style: style, cornerRadius: (16.0 * s).rounded())
             card.translatesAutoresizingMaskIntoConstraints = false
             card.widthAnchor.constraint(equalToConstant: cardWidth).isActive = true
 
-            // Minimal speech row: ONLY text + top-right × close button (user iron rule)
             let label = WrappingLabel(text: item.text, font: font, color: BubblePalette.textMain, maxWidth: textMaxWidth)
             label.translatesAutoresizingMaskIntoConstraints = false
 
@@ -195,7 +454,7 @@ extension BubblePanelController {
         }
 
         renderedBubbleIDs = nextIDs
-        rootView.setContentView(stackView, tailEnabled: true, tailAnchorCards: cards)
+        rootView.setContentView(stackView, tailEnabled: true, tailAnchorCards: cards, tailStyle: .glassTriangle)
         updateDesiredSizeFromLayout()
     }
 

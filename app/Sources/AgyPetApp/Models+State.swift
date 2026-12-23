@@ -209,6 +209,7 @@ struct AudioPlayEvent: Codable, Equatable {
     let cue: String?
     let text: String?
     let emotion: String?
+    let kind: String?
     let interrupt: Bool
 
     init(from decoder: Decoder) throws {
@@ -218,6 +219,7 @@ struct AudioPlayEvent: Codable, Equatable {
         self.cue = try? c.decode(String.self, forKey: .cue)
         self.text = try? c.decode(String.self, forKey: .text)
         self.emotion = try? c.decode(String.self, forKey: .emotion)
+        self.kind = try? c.decode(String.self, forKey: .kind)
         self.interrupt = (try? c.decode(Bool.self, forKey: .interrupt)) ?? false
     }
 }

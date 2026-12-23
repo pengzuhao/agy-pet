@@ -13,13 +13,14 @@ extension AppDelegate {
             guard let self = self else { return }
             if let text = event.text, !text.isEmpty {
                 let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
+                let resolvedKind = (event.kind == "report") ? "report" : "speech"
                 self.bubbleController.pushBubble(
                     BubblePayload(
                         id: "audio-\(event.id)",
                         text: text,
                         emotion: event.emotion ?? "neutral",
                         ttlMs: dynamicTTL,
-                        kind: "speech"
+                        kind: resolvedKind
                     ),
                     audioID: event.id
                 )

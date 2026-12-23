@@ -388,6 +388,8 @@ struct AppConfig: Codable, Equatable {
     var runtimeMode: String
     var preferredAgent: String
     var packIdleMotions: [String: PackIdleMotionConfig]
+    var packWorkMotions: [String: [String]]
+    var packBusyMotions: [String: [String]]
     var packClipSpeeds: [String: [String: Double]]
     var packSignatureClips: [String: [String]]
     var scale: Double
@@ -721,6 +723,8 @@ struct AppConfig: Codable, Equatable {
         runtimeMode: "super",
         preferredAgent: "auto",
         packIdleMotions: [:],
+        packWorkMotions: [:],
+        packBusyMotions: [:],
         packClipSpeeds: [:],
         packSignatureClips: [:],
         scale: 1.0,
@@ -781,6 +785,8 @@ struct AppConfig: Codable, Equatable {
         runtimeMode: String = "super",
         preferredAgent: String = "auto",
         packIdleMotions: [String: PackIdleMotionConfig] = [:],
+        packWorkMotions: [String: [String]] = [:],
+        packBusyMotions: [String: [String]] = [:],
         packClipSpeeds: [String: [String: Double]] = [:],
         packSignatureClips: [String: [String]] = [:],
         scale: Double,
@@ -826,6 +832,8 @@ struct AppConfig: Codable, Equatable {
         self.runtimeMode = Self.normalizeRuntimeMode(runtimeMode)
         self.preferredAgent = Self.normalizePreferredAgent(preferredAgent)
         self.packIdleMotions = packIdleMotions
+        self.packWorkMotions = packWorkMotions
+        self.packBusyMotions = packBusyMotions
         self.packClipSpeeds = packClipSpeeds
         self.packSignatureClips = packSignatureClips
         self.scale = scale
@@ -875,6 +883,8 @@ struct AppConfig: Codable, Equatable {
         self.runtimeMode = Self.normalizeRuntimeMode(try? c.decode(String.self, forKey: .runtimeMode))
         self.preferredAgent = Self.normalizePreferredAgent(try? c.decode(String.self, forKey: .preferredAgent))
         self.packIdleMotions = (try? c.decode([String: PackIdleMotionConfig].self, forKey: .packIdleMotions)) ?? [:]
+        self.packWorkMotions = (try? c.decode([String: [String]].self, forKey: .packWorkMotions)) ?? [:]
+        self.packBusyMotions = (try? c.decode([String: [String]].self, forKey: .packBusyMotions)) ?? [:]
         self.packClipSpeeds = (try? c.decode([String: [String: Double]].self, forKey: .packClipSpeeds)) ?? [:]
         self.packSignatureClips = (try? c.decode([String: [String]].self, forKey: .packSignatureClips)) ?? [:]
         self.scale = ScalePreset.clamp((try? c.decode(Double.self, forKey: .scale)) ?? d.scale)
@@ -922,6 +932,16 @@ struct AppConfig: Codable, Equatable {
 
     func idleMotion(for packId: String) -> PackIdleMotionConfig {
         return packIdleMotions[packId] ?? .default
+    }
+
+    func workMotionsOverride(for packId: String) -> [String]? {
+        guard let list = packWorkMotions[packId], !list.isEmpty else { return nil }
+        return list
+    }
+
+    func busyMotionsOverride(for packId: String) -> [String]? {
+        guard let list = packBusyMotions[packId], !list.isEmpty else { return nil }
+        return list
     }
 
     func clipSpeedOverrides(for packId: String) -> [String: Double] {

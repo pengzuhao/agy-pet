@@ -59,6 +59,7 @@ final class ScreenFXOverlayController {
     private var sessionSeq: UInt64 = 0
     private var activeScreenFrame: NSRect = .zero
     private var activeVisibleLocal: NSRect = .zero
+    private var activeBackingScale: CGFloat = 2.0
     private var activeEffectName: String = ""
     private var activeAccentColor: NSColor = NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
     private var isOverlayShown: Bool = false
@@ -97,6 +98,23 @@ final class ScreenFXOverlayController {
     private var shockLayers: [(outer: CAShapeLayer, core: CAShapeLayer)] = []
     private var shockStartAt: CFTimeInterval = 0
     private var shockDuration: Double = 1.5
+
+    // Iori Yagami Oniyaki live emitter state
+    private weak var oniyakiEmitter: CAEmitterLayer?
+
+    // Huawei HIMA 896-Line LiDAR live 60fps pure 30-degree forward cone state
+    private weak var lidarFanGradientLayer: CAGradientLayer?
+    private weak var lidarFanMaskLayer: CAShapeLayer?
+    private weak var lidarRangeArcsLayer: CAShapeLayer?
+    private weak var lidarInnerHairlineLayer: CAShapeLayer?
+    private weak var lidarBoundaryLayer: CAShapeLayer?
+    private weak var lidarEmitterCoreLayer: CALayer?
+    private var lidarOriginPoint: CGPoint = .zero
+    private var lidarRayLen: CGFloat = 550.0
+    private var lidarStartAt: CFTimeInterval = 0
+    private var lidarDuration: Double = 3.6
+    private var lidarSweepStartAngle: CGFloat = 2.8972 // 166° (forward-left upper pitch)
+    private var lidarSweepEndAngle: CGFloat = 3.5256   // 202° (forward-left lower pitch)
 
     // Cached procedural radial glow sprites for CAEmitterLayer
     private var softOrbSprite: CGImage?
@@ -149,6 +167,13 @@ final class ScreenFXOverlayController {
         chaosRibbonB = nil
         chaosMistLayer = nil
         shockLayers.removeAll()
+        oniyakiEmitter = nil
+        lidarFanGradientLayer = nil
+        lidarFanMaskLayer = nil
+        lidarRangeArcsLayer = nil
+        lidarInnerHairlineLayer = nil
+        lidarBoundaryLayer = nil
+        lidarEmitterCoreLayer = nil
 
         if let root = canvasView.layer {
             CATransaction.begin()
@@ -235,6 +260,23 @@ final class ScreenFXOverlayController {
             updateIronManContrail()
         case "spider_swing", "widow_grapple":
             updateTetherLine()
+        case "iori_oniyaki":
+            updateIoriOniyakiTrail()
+        case "hima_lidar_896":
+            let newOrigin = currentHimaLidarOrigin()
+            let newRayLen = max(livePetLocalFrame.width, livePetLocalFrame.height) * 2.5
+            lidarOriginPoint = newOrigin
+            lidarRayLen = newRayLen
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            lidarEmitterCoreLayer?.position = newOrigin
+            lidarFanGradientLayer?.frame = CGRect(
+                x: newOrigin.x - newRayLen,
+                y: newOrigin.y - newRayLen,
+                width: newRayLen * 2.0,
+                height: newRayLen * 2.0
+            )
+            CATransaction.commit()
         default:
             break
         }
@@ -304,12 +346,14 @@ final class ScreenFXOverlayController {
     func finishLiveTrailEmission() {
         trailEmitter?.birthRate = 0
         tetherSparkEmitter?.birthRate = 0
+        oniyakiEmitter?.birthRate = 0
     }
 
     // MARK: - Overlay Window Management
 
     private func prepareOverlayOnScreen(_ screen: NSScreen, petWindowNumber: Int, orderBelowPet: Bool) {
         activeScreenFrame = screen.frame
+        activeBackingScale = max(1.0, screen.backingScaleFactor)
         panel.applyAntiScreenshare(antiScreenshareEnabled)
         panel.setFrame(screen.frame, display: false)
         canvasView.frame = NSRect(origin: .zero, size: screen.frame.size)
@@ -396,6 +440,14 @@ final class ScreenFXOverlayController {
         case "hero_slam":
             let foot = CGPoint(x: livePetLocalFrame.midX, y: livePetLocalFrame.minY + livePetLocalFrame.height * 0.08)
             spawnHeroGroundShockwave(in: root, at: foot, accent: accent, span: max(220, livePetLocalFrame.width * 1.45))
+        case "iori_yami_barai":
+            playIoriYamiBarai(in: root, duration: duration, accent: accent)
+        case "iori_oniyaki":
+            playIoriOniyaki(in: root, duration: duration, accent: accent)
+        case "iori_yaotome":
+            playIoriYaotome(in: root, duration: duration, accent: accent)
+        case "hima_lidar_896":
+            playHimaLidar896(in: root, duration: duration, accent: accent)
         default:
             break
         }
@@ -1671,6 +1723,815 @@ final class ScreenFXOverlayController {
         }
     }
 
+    // MARK: - 11. Iori Yagami Yami Barai Ground Purple Flame Wave (`iori_yami_barai`)
+
+    private func playIoriYamiBarai(in root: CALayer, duration: Double, accent: NSColor) {
+        let pet = livePetLocalFrame
+        let dir = openDirection(from: pet)
+        let room = openHorizontalRoom(from: pet, dir: dir)
+        let travelDist = min(920.0, max(520.0, room * 0.90))
+
+        let startX = pet.midX + dir * pet.width * 0.22
+        let endX = min(max(startX + dir * travelDist, activeVisibleLocal.minX + 36), activeVisibleLocal.maxX - 36)
+        let groundY = max(activeVisibleLocal.minY + 14.0, pet.minY + pet.height * 0.06)
+
+        let deepViolet = NSColor(calibratedRed: 0.42, green: 0.11, blue: 0.85, alpha: 1.0)
+        let brightFuchsia = NSColor(calibratedRed: 0.85, green: 0.27, blue: 0.94, alpha: 1.0)
+        let whiteCore = NSColor(calibratedRed: 0.98, green: 0.92, blue: 1.0, alpha: 1.0)
+
+        let travelDur = min(1.05, max(0.65, duration * 0.52))
+        let totalDur = max(1.3, duration)
+
+        // 1. Ground scorch purple energy rail stretching behind the wave
+        let railPath = CGMutablePath()
+        railPath.move(to: CGPoint(x: startX, y: groundY))
+        railPath.addLine(to: CGPoint(x: endX, y: groundY))
+
+        let scorchGlow = CAShapeLayer()
+        scorchGlow.path = railPath
+        scorchGlow.fillColor = NSColor.clear.cgColor
+        scorchGlow.strokeColor = deepViolet.withAlphaComponent(0.75).cgColor
+        scorchGlow.lineWidth = 22.0
+        scorchGlow.lineCap = .round
+        scorchGlow.shadowColor = accent.cgColor
+        scorchGlow.shadowRadius = 20
+        scorchGlow.shadowOpacity = 1.0
+        scorchGlow.shadowOffset = .zero
+        scorchGlow.strokeEnd = 0
+        root.addSublayer(scorchGlow)
+
+        let scorchCore = CAShapeLayer()
+        scorchCore.path = railPath
+        scorchCore.fillColor = NSColor.clear.cgColor
+        scorchCore.strokeColor = whiteCore.withAlphaComponent(0.92).cgColor
+        scorchCore.lineWidth = 5.5
+        scorchCore.lineCap = .round
+        scorchCore.strokeEnd = 0
+        root.addSublayer(scorchCore)
+
+        for (idx, layer) in [scorchGlow, scorchCore].enumerated() {
+            let draw = CABasicAnimation(keyPath: "strokeEnd")
+            draw.fromValue = 0.0
+            draw.toValue = 1.0
+            draw.duration = travelDur
+            draw.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            draw.fillMode = .forwards
+            draw.isRemovedOnCompletion = false
+            layer.add(draw, forKey: "drawRail")
+
+            let clear = CABasicAnimation(keyPath: "strokeStart")
+            clear.fromValue = 0.0
+            clear.toValue = 1.0
+            clear.beginTime = CACurrentMediaTime() + travelDur * 0.35
+            clear.duration = max(0.45, totalDur - travelDur * 0.35)
+            clear.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            clear.fillMode = .forwards
+            clear.isRemovedOnCompletion = false
+            layer.add(clear, forKey: "clearRail")
+
+            addFadeEnvelope(to: layer, duration: totalDur, fadeIn: 0.06, fadeOut: 0.35, peakOpacity: idx == 0 ? 0.92 : 1.0)
+        }
+
+        // 2. Jagged leaping purple flame tongue ribbon surging along the ground
+        let flamePointsCount = 26
+        var outerPts: [CGPoint] = []
+        var corePts: [CGPoint] = []
+        for i in 0...flamePointsCount {
+            let frac = CGFloat(i) / CGFloat(flamePointsCount)
+            let x = startX + (endX - startX) * frac
+            let lick = abs(sin(frac * .pi * 7.5)) * 56.0 + abs(cos(frac * .pi * 13.0)) * 22.0
+            let env = sin(frac * .pi)
+            outerPts.append(CGPoint(x: x, y: groundY + lick * (0.35 + 0.65 * env)))
+            corePts.append(CGPoint(x: x, y: groundY + lick * (0.20 + 0.42 * env)))
+        }
+
+        let flameOuter = CAShapeLayer()
+        flameOuter.path = Self.makeSmoothPath(points: outerPts)
+        flameOuter.fillColor = NSColor.clear.cgColor
+        flameOuter.strokeColor = brightFuchsia.withAlphaComponent(0.92).cgColor
+        flameOuter.lineWidth = 14.0
+        flameOuter.lineCap = .round
+        flameOuter.lineJoin = .round
+        flameOuter.shadowColor = accent.cgColor
+        flameOuter.shadowRadius = 18
+        flameOuter.shadowOpacity = 1.0
+        flameOuter.shadowOffset = .zero
+        flameOuter.strokeEnd = 0
+        root.addSublayer(flameOuter)
+
+        let flameCore = CAShapeLayer()
+        flameCore.path = Self.makeSmoothPath(points: corePts)
+        flameCore.fillColor = NSColor.clear.cgColor
+        flameCore.strokeColor = whiteCore.withAlphaComponent(0.95).cgColor
+        flameCore.lineWidth = 4.5
+        flameCore.lineCap = .round
+        flameCore.lineJoin = .round
+        flameCore.strokeEnd = 0
+        root.addSublayer(flameCore)
+
+        for layer in [flameOuter, flameCore] {
+            let draw = CABasicAnimation(keyPath: "strokeEnd")
+            draw.fromValue = 0.0
+            draw.toValue = 1.0
+            draw.duration = travelDur
+            draw.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            draw.fillMode = .forwards
+            draw.isRemovedOnCompletion = false
+            layer.add(draw, forKey: "waveAdvance")
+
+            let trail = CABasicAnimation(keyPath: "strokeStart")
+            trail.fromValue = 0.0
+            trail.toValue = 1.0
+            trail.beginTime = CACurrentMediaTime() + travelDur * 0.28
+            trail.duration = max(0.45, totalDur - travelDur * 0.30)
+            trail.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            trail.fillMode = .forwards
+            trail.isRemovedOnCompletion = false
+            layer.add(trail, forKey: "waveTrail")
+
+            addFadeEnvelope(to: layer, duration: totalDur, fadeIn: 0.05, fadeOut: 0.30, peakOpacity: 1.0)
+        }
+
+        // 3. Surging crescent flame crest riding the front edge of the wave
+        let crest = CAShapeLayer()
+        let crestPath = CGMutablePath()
+        crestPath.move(to: CGPoint(x: -dir * 38, y: 0))
+        crestPath.addQuadCurve(to: CGPoint(x: dir * 24, y: 72), control: CGPoint(x: dir * 40, y: 24))
+        crestPath.addQuadCurve(to: CGPoint(x: -dir * 12, y: 98), control: CGPoint(x: dir * 14, y: 92))
+        crestPath.addQuadCurve(to: CGPoint(x: -dir * 46, y: 12), control: CGPoint(x: -dir * 14, y: 46))
+        crestPath.closeSubpath()
+        crest.path = crestPath
+        crest.position = CGPoint(x: startX, y: groundY)
+        crest.fillColor = accent.withAlphaComponent(0.92).cgColor
+        crest.strokeColor = whiteCore.withAlphaComponent(0.95).cgColor
+        crest.lineWidth = 3.5
+        crest.shadowColor = deepViolet.cgColor
+        crest.shadowRadius = 24
+        crest.shadowOpacity = 1.0
+        crest.shadowOffset = .zero
+        root.addSublayer(crest)
+
+        let crestMove = CABasicAnimation(keyPath: "position.x")
+        crestMove.fromValue = startX
+        crestMove.toValue = endX
+        crestMove.duration = travelDur
+        crestMove.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        crestMove.fillMode = .forwards
+        crestMove.isRemovedOnCompletion = false
+        crest.add(crestMove, forKey: "crestSweep")
+
+        let crestScale = CAKeyframeAnimation(keyPath: "transform.scale")
+        crestScale.values = [0.45, 1.18, 1.05, 1.32, 0.25]
+        crestScale.keyTimes = [0.0, 0.16, 0.72, 0.90, 1.0]
+        crestScale.duration = travelDur + 0.22
+        crestScale.fillMode = .forwards
+        crestScale.isRemovedOnCompletion = false
+        crest.add(crestScale, forKey: "crestScale")
+        addFadeEnvelope(to: crest, duration: travelDur + 0.24, fadeIn: 0.05, fadeOut: 0.22, peakOpacity: 1.0)
+
+        // 4. Sweeping purple ember emitter following the wave front
+        let emitter = CAEmitterLayer()
+        emitter.emitterPosition = CGPoint(x: startX, y: groundY + 18)
+        emitter.emitterSize = CGSize(width: 28, height: 22)
+        emitter.emitterShape = .rectangle
+        emitter.renderMode = .additive
+
+        let flamePuff = CAEmitterCell()
+        flamePuff.contents = getSoftOrbSprite()
+        flamePuff.birthRate = 95
+        flamePuff.lifetime = 0.58
+        flamePuff.lifetimeRange = 0.22
+        flamePuff.velocity = 155
+        flamePuff.velocityRange = 80
+        flamePuff.emissionLongitude = dir >= 0 ? (.pi * 0.68) : (.pi * 0.32)
+        flamePuff.emissionRange = .pi * 0.45
+        flamePuff.yAcceleration = 260
+        flamePuff.scale = 0.62
+        flamePuff.scaleRange = 0.32
+        flamePuff.scaleSpeed = -0.65
+        flamePuff.alphaSpeed = -1.65
+        flamePuff.color = accent.cgColor
+
+        let ember = CAEmitterCell()
+        ember.contents = getSharpSparkSprite()
+        ember.birthRate = 120
+        ember.lifetime = 0.72
+        ember.lifetimeRange = 0.28
+        ember.velocity = 240
+        ember.velocityRange = 130
+        ember.emissionLongitude = .pi * 0.5
+        ember.emissionRange = .pi * 0.65
+        ember.yAcceleration = 180
+        ember.scale = 0.28
+        ember.scaleRange = 0.15
+        ember.alphaSpeed = -1.35
+        ember.color = whiteCore.cgColor
+
+        emitter.emitterCells = [flamePuff, ember]
+        root.addSublayer(emitter)
+
+        let emitMove = CABasicAnimation(keyPath: "emitterPosition.x")
+        emitMove.fromValue = startX
+        emitMove.toValue = endX
+        emitMove.duration = travelDur
+        emitMove.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        emitMove.fillMode = .forwards
+        emitMove.isRemovedOnCompletion = false
+        emitter.add(emitMove, forKey: "emitterSweep")
+
+        // 5. Launch ignition ring at hand & purple burst at end of sweep
+        spawnHeroGroundShockwave(in: root, at: CGPoint(x: startX, y: groundY), accent: accent, span: max(180, pet.width * 1.15))
+
+        let mySeq = sessionSeq
+        DispatchQueue.main.asyncAfter(deadline: .now() + travelDur) { [weak self, weak emitter, weak root] in
+            guard let self = self, self.sessionSeq == mySeq else { return }
+            emitter?.birthRate = 0
+            if let root = root {
+                self.spawnHeroGroundShockwave(in: root, at: CGPoint(x: endX, y: groundY), accent: brightFuchsia, span: 260)
+            }
+        }
+    }
+
+    // MARK: - 12. Iori Yagami Oniyaki Rising Purple Flame Pillar (`iori_oniyaki`)
+
+    private func playIoriOniyaki(in root: CALayer, duration: Double, accent: NSColor) {
+        let pet = livePetLocalFrame
+        let foot = CGPoint(x: pet.midX, y: max(activeVisibleLocal.minY + 10.0, pet.minY + pet.height * 0.08))
+        let maxTopY = min(activeVisibleLocal.maxY - 24.0, foot.y + max(460.0, min(680.0, activeVisibleLocal.height * 0.62)))
+        let pillarHeight = max(280.0, maxTopY - foot.y)
+
+        let deepViolet = NSColor(calibratedRed: 0.43, green: 0.11, blue: 0.88, alpha: 1.0)
+        let brightFuchsia = NSColor(calibratedRed: 0.86, green: 0.29, blue: 0.96, alpha: 1.0)
+        let whiteCore = NSColor(calibratedRed: 0.98, green: 0.93, blue: 1.0, alpha: 1.0)
+
+        let riseDur = min(0.55, max(0.32, duration * 0.28))
+        let totalDur = max(1.4, duration)
+
+        // 1. Base eruption ground shockwave
+        spawnHeroGroundShockwave(in: root, at: foot, accent: accent, span: max(240, pet.width * 1.45))
+
+        // 2. Central incandescent vertical violet flame column
+        let columnRect = CGRect(x: foot.x - 42, y: foot.y, width: 84, height: pillarHeight)
+        let columnGrad = CAGradientLayer()
+        columnGrad.frame = columnRect
+        columnGrad.colors = [
+            whiteCore.withAlphaComponent(0.90).cgColor,
+            brightFuchsia.withAlphaComponent(0.82).cgColor,
+            deepViolet.withAlphaComponent(0.60).cgColor,
+            NSColor.clear.cgColor
+        ]
+        columnGrad.locations = [0.0, 0.25, 0.72, 1.0]
+        columnGrad.startPoint = CGPoint(x: 0.5, y: 0.0)
+        columnGrad.endPoint = CGPoint(x: 0.5, y: 1.0)
+        columnGrad.cornerRadius = 36
+        columnGrad.anchorPoint = CGPoint(x: 0.5, y: 0.0)
+        columnGrad.position = foot
+        columnGrad.shadowColor = accent.cgColor
+        columnGrad.shadowRadius = 26
+        columnGrad.shadowOpacity = 1.0
+        columnGrad.shadowOffset = .zero
+        root.addSublayer(columnGrad)
+
+        let colScaleY = CAKeyframeAnimation(keyPath: "transform.scale.y")
+        colScaleY.values = [0.05, 1.08, 0.98, 1.04, 0.15]
+        colScaleY.keyTimes = [0.0, NSNumber(value: riseDur / totalDur), 0.55, 0.75, 1.0]
+        colScaleY.duration = totalDur
+        colScaleY.fillMode = .forwards
+        colScaleY.isRemovedOnCompletion = false
+        columnGrad.add(colScaleY, forKey: "pillarScaleY")
+
+        let colScaleX = CAKeyframeAnimation(keyPath: "transform.scale.x")
+        colScaleX.values = [0.35, 1.15, 0.86, 1.02, 0.18]
+        colScaleX.keyTimes = [0.0, 0.22, 0.50, 0.72, 1.0]
+        colScaleX.duration = totalDur
+        colScaleX.fillMode = .forwards
+        colScaleX.isRemovedOnCompletion = false
+        columnGrad.add(colScaleX, forKey: "pillarScaleX")
+        addFadeEnvelope(to: columnGrad, duration: totalDur, fadeIn: 0.06, fadeOut: 0.42, peakOpacity: 0.88)
+
+        // 3. Dual counter-rotating rising spiral flame ribbons wrapping the uppercut pillar
+        let steps = 40
+        for helixIdx in 0..<2 {
+            let phaseOffset: CGFloat = helixIdx == 0 ? 0.0 : .pi
+            var pts: [CGPoint] = []
+            for i in 0...steps {
+                let frac = CGFloat(i) / CGFloat(steps)
+                let y = foot.y + pillarHeight * frac
+                let radius = (58.0 + 26.0 * sin(frac * .pi)) * (1.0 - frac * 0.25)
+                let angle = frac * .pi * 5.2 + phaseOffset
+                let x = foot.x + sin(angle) * radius
+                pts.append(CGPoint(x: x, y: y))
+            }
+            let spiralOuter = CAShapeLayer()
+            spiralOuter.path = Self.makeSmoothPath(points: pts)
+            spiralOuter.fillColor = NSColor.clear.cgColor
+            spiralOuter.strokeColor = (helixIdx == 0 ? accent : brightFuchsia).withAlphaComponent(0.95).cgColor
+            spiralOuter.lineWidth = helixIdx == 0 ? 15.0 : 11.0
+            spiralOuter.lineCap = .round
+            spiralOuter.shadowColor = deepViolet.cgColor
+            spiralOuter.shadowRadius = 18
+            spiralOuter.shadowOpacity = 1.0
+            spiralOuter.shadowOffset = .zero
+            spiralOuter.strokeEnd = 0
+            root.addSublayer(spiralOuter)
+
+            let spiralCore = CAShapeLayer()
+            spiralCore.path = spiralOuter.path
+            spiralCore.fillColor = NSColor.clear.cgColor
+            spiralCore.strokeColor = whiteCore.withAlphaComponent(0.95).cgColor
+            spiralCore.lineWidth = 4.0
+            spiralCore.lineCap = .round
+            spiralCore.strokeEnd = 0
+            root.addSublayer(spiralCore)
+
+            for layer in [spiralOuter, spiralCore] {
+                let shoot = CABasicAnimation(keyPath: "strokeEnd")
+                shoot.fromValue = 0.0
+                shoot.toValue = 1.0
+                shoot.duration = riseDur
+                shoot.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                shoot.fillMode = .forwards
+                shoot.isRemovedOnCompletion = false
+                layer.add(shoot, forKey: "spiralRise")
+
+                let evaporate = CABasicAnimation(keyPath: "strokeStart")
+                evaporate.fromValue = 0.0
+                evaporate.toValue = 1.0
+                evaporate.beginTime = CACurrentMediaTime() + totalDur * 0.38
+                evaporate.duration = totalDur * 0.58
+                evaporate.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                evaporate.fillMode = .forwards
+                evaporate.isRemovedOnCompletion = false
+                layer.add(evaporate, forKey: "spiralEvap")
+
+                addFadeEnvelope(to: layer, duration: totalDur, fadeIn: 0.05, fadeOut: 0.35, peakOpacity: 1.0)
+            }
+        }
+
+        // 4. Live upward swirling flame-ember emitter tracking the rising pet
+        let emitter = CAEmitterLayer()
+        emitter.emitterPosition = CGPoint(x: pet.midX, y: pet.midY)
+        emitter.emitterSize = CGSize(width: max(68, pet.width * 0.42), height: 24)
+        emitter.emitterShape = .rectangle
+        emitter.renderMode = .additive
+
+        let plume = CAEmitterCell()
+        plume.contents = getSoftOrbSprite()
+        plume.birthRate = 110
+        plume.lifetime = 0.65
+        plume.lifetimeRange = 0.24
+        plume.velocity = 175
+        plume.velocityRange = 95
+        plume.emissionLongitude = .pi * 0.5
+        plume.emissionRange = .pi * 0.42
+        plume.yAcceleration = 320
+        plume.scale = 0.65
+        plume.scaleRange = 0.30
+        plume.scaleSpeed = -0.68
+        plume.alphaSpeed = -1.55
+        plume.color = accent.cgColor
+
+        let spark = CAEmitterCell()
+        spark.contents = getSharpSparkSprite()
+        spark.birthRate = 135
+        spark.lifetime = 0.78
+        spark.lifetimeRange = 0.30
+        spark.velocity = 270
+        spark.velocityRange = 140
+        spark.emissionLongitude = .pi * 0.5
+        spark.emissionRange = .pi * 0.55
+        spark.yAcceleration = 220
+        spark.scale = 0.30
+        spark.scaleRange = 0.16
+        spark.alphaSpeed = -1.30
+        spark.color = whiteCore.cgColor
+
+        emitter.emitterCells = [plume, spark]
+        root.addSublayer(emitter)
+        oniyakiEmitter = emitter
+
+        let mySeq = sessionSeq
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.45, totalDur - 0.50)) { [weak self, weak emitter] in
+            guard let self = self, self.sessionSeq == mySeq else { return }
+            emitter?.birthRate = 0
+        }
+    }
+
+    private func updateIoriOniyakiTrail() {
+        guard let emitter = oniyakiEmitter else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        emitter.emitterPosition = CGPoint(x: livePetLocalFrame.midX, y: livePetLocalFrame.minY + livePetLocalFrame.height * 0.36)
+        CATransaction.commit()
+    }
+
+    // MARK: - 13. Iori Yagami Yaotome Full-Screen Slash & Purple Eruption (`iori_yaotome`)
+
+    private func playIoriYaotome(in root: CALayer, duration: Double, accent: NSColor) {
+        let pet = livePetLocalFrame
+        let dir = openDirection(from: pet)
+        let room = openHorizontalRoom(from: pet, dir: dir)
+        let targetCenter = CGPoint(
+            x: min(max(pet.midX + dir * min(290.0, max(160.0, room * 0.48)), activeVisibleLocal.minX + 160), activeVisibleLocal.maxX - 160),
+            y: min(max(pet.midY + 26.0, activeVisibleLocal.minY + 150), activeVisibleLocal.maxY - 170)
+        )
+
+        let deepViolet = NSColor(calibratedRed: 0.38, green: 0.08, blue: 0.82, alpha: 1.0)
+        let crimsonSlash = NSColor(calibratedRed: 0.94, green: 0.15, blue: 0.42, alpha: 1.0)
+        let whiteCore = NSColor(calibratedRed: 0.99, green: 0.94, blue: 1.0, alpha: 1.0)
+        let totalDur = max(1.9, duration)
+
+        // 1. Classic KOF Super-Move brief dramatic dark-violet stage dim backdrop
+        let dimBackdrop = CALayer()
+        dimBackdrop.frame = CGRect(origin: .zero, size: activeScreenFrame.size)
+        dimBackdrop.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.01, blue: 0.11, alpha: 0.42).cgColor
+        dimBackdrop.opacity = 0
+        root.addSublayer(dimBackdrop)
+        addFadeEnvelope(to: dimBackdrop, duration: totalDur, fadeIn: 0.10, fadeOut: 0.45, peakOpacity: 1.0)
+
+        // 2. Super-move activation starburst flash centered on Iori
+        let superOrigin = CGPoint(x: pet.midX, y: pet.midY)
+        let superGlow = makeRadialGlowLayer(
+            center: superOrigin,
+            radius: 170,
+            innerColor: whiteCore.withAlphaComponent(0.95),
+            midColor: accent.withAlphaComponent(0.65)
+        )
+        root.addSublayer(superGlow)
+        addFadeEnvelope(to: superGlow, duration: 0.42, fadeIn: 0.04, fadeOut: 0.28, peakOpacity: 1.0)
+        spawnSonicBoomRing(in: root, at: superOrigin, accent: accent, scaleMax: 3.4)
+
+        // 3. Five-beat ferocious triple-claw slash barrage across the target zone
+        struct SlashSpec {
+            let delay: Double
+            let angleDeg: CGFloat
+            let length: CGFloat
+            let offsetX: CGFloat
+            let offsetY: CGFloat
+            let color: NSColor
+        }
+        let slashes: [SlashSpec] = [
+            SlashSpec(delay: 0.24, angleDeg: -34 * dir, length: 340, offsetX: -28, offsetY: 36, color: accent),
+            SlashSpec(delay: 0.42, angleDeg: 38 * dir, length: 360, offsetX: 30, offsetY: -12, color: crimsonSlash),
+            SlashSpec(delay: 0.60, angleDeg: -14 * dir, length: 400, offsetX: -12, offsetY: 16, color: accent),
+            SlashSpec(delay: 0.78, angleDeg: 52 * dir, length: 380, offsetX: 18, offsetY: 22, color: crimsonSlash),
+            SlashSpec(delay: 0.96, angleDeg: -56 * dir, length: 440, offsetX: 0, offsetY: -6, color: accent),
+        ]
+
+        for s in slashes {
+            let rad = s.angleDeg * .pi / 180.0
+            let dx = cos(rad) * (s.length * 0.5)
+            let dy = sin(rad) * (s.length * 0.5)
+            let nx = -sin(rad)
+            let ny = cos(rad)
+            let center = CGPoint(x: targetCenter.x + s.offsetX, y: targetCenter.y + s.offsetY)
+
+            // 3 parallel curved razor claw marks per slash
+            for clawIdx in -1...1 {
+                let spacing = CGFloat(clawIdx) * 18.0
+                let clawScale: CGFloat = clawIdx == 0 ? 1.0 : 0.84
+                let p0 = CGPoint(x: center.x - dx * clawScale + nx * spacing, y: center.y - dy * clawScale + ny * spacing)
+                let p1 = CGPoint(x: center.x + dx * clawScale + nx * spacing, y: center.y + dy * clawScale + ny * spacing)
+                let ctrl = CGPoint(x: center.x + nx * (spacing + 26.0), y: center.y + ny * (spacing + 26.0))
+
+                let clawPath = CGMutablePath()
+                clawPath.move(to: p0)
+                clawPath.addQuadCurve(to: p1, control: ctrl)
+
+                let outerSlash = CAShapeLayer()
+                outerSlash.path = clawPath
+                outerSlash.fillColor = NSColor.clear.cgColor
+                outerSlash.strokeColor = s.color.withAlphaComponent(0.95).cgColor
+                outerSlash.lineWidth = clawIdx == 0 ? 11.0 : 7.5
+                outerSlash.lineCap = .round
+                outerSlash.shadowColor = s.color.cgColor
+                outerSlash.shadowRadius = 16
+                outerSlash.shadowOpacity = 1.0
+                outerSlash.shadowOffset = .zero
+                outerSlash.strokeEnd = 0
+                outerSlash.opacity = 0
+                root.addSublayer(outerSlash)
+
+                let innerSlash = CAShapeLayer()
+                innerSlash.path = clawPath
+                innerSlash.fillColor = NSColor.clear.cgColor
+                innerSlash.strokeColor = whiteCore.withAlphaComponent(0.98).cgColor
+                innerSlash.lineWidth = clawIdx == 0 ? 3.8 : 2.4
+                innerSlash.lineCap = .round
+                innerSlash.strokeEnd = 0
+                innerSlash.opacity = 0
+                root.addSublayer(innerSlash)
+
+                for layer in [outerSlash, innerSlash] {
+                    let cut = CABasicAnimation(keyPath: "strokeEnd")
+                    cut.fromValue = 0.0
+                    cut.toValue = 1.0
+                    cut.beginTime = CACurrentMediaTime() + s.delay
+                    cut.duration = 0.11
+                    cut.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    cut.fillMode = .forwards
+                    cut.isRemovedOnCompletion = false
+                    layer.add(cut, forKey: "clawCut")
+
+                    addDelayedFadeEnvelope(to: layer, delay: s.delay, duration: 0.52, fadeIn: 0.03, fadeOut: 0.30, peakOpacity: 1.0)
+                }
+            }
+        }
+
+        // 4. Climactic Yaotome Purple Flame Detonation Pillar + Shock Rings
+        let detonateDelay = min(1.16, totalDur * 0.56)
+        let mySeq = sessionSeq
+        DispatchQueue.main.asyncAfter(deadline: .now() + detonateDelay) { [weak self, weak root] in
+            guard let self = self, self.sessionSeq == mySeq, let root = root else { return }
+
+            // Expanding multi-ring purple detonation shockwaves
+            self.spawnSonicBoomRing(in: root, at: targetCenter, accent: accent, scaleMax: 4.5)
+            self.spawnSonicBoomRing(in: root, at: targetCenter, accent: crimsonSlash, scaleMax: 3.1)
+
+            // Blazing radial core flash
+            let coreFlash = self.makeRadialGlowLayer(
+                center: targetCenter,
+                radius: 230,
+                innerColor: whiteCore.withAlphaComponent(0.98),
+                midColor: accent.withAlphaComponent(0.75)
+            )
+            root.addSublayer(coreFlash)
+            self.addFadeEnvelope(to: coreFlash, duration: 0.72, fadeIn: 0.04, fadeOut: 0.52, peakOpacity: 1.0)
+
+            // Vertical eruption flame blast at impact center
+            let blastH = min(540.0, activeVisibleLocal.height * 0.58)
+            let blastBase = CGPoint(x: targetCenter.x, y: max(activeVisibleLocal.minY + 12, targetCenter.y - 120))
+            let blastCol = CAGradientLayer()
+            blastCol.frame = CGRect(x: blastBase.x - 66, y: blastBase.y, width: 132, height: blastH)
+            blastCol.colors = [
+                whiteCore.withAlphaComponent(0.92).cgColor,
+                accent.withAlphaComponent(0.86).cgColor,
+                deepViolet.withAlphaComponent(0.55).cgColor,
+                NSColor.clear.cgColor
+            ]
+            blastCol.locations = [0.0, 0.28, 0.72, 1.0]
+            blastCol.cornerRadius = 56
+            blastCol.anchorPoint = CGPoint(x: 0.5, y: 0.0)
+            blastCol.position = blastBase
+            blastCol.shadowColor = accent.cgColor
+            blastCol.shadowRadius = 28
+            blastCol.shadowOpacity = 1.0
+            blastCol.shadowOffset = .zero
+            root.addSublayer(blastCol)
+
+            let bScale = CAKeyframeAnimation(keyPath: "transform.scale.y")
+            bScale.values = [0.1, 1.15, 0.95, 0.2]
+            bScale.keyTimes = [0.0, 0.20, 0.55, 1.0]
+            bScale.duration = 0.76
+            bScale.fillMode = .forwards
+            bScale.isRemovedOnCompletion = false
+            blastCol.add(bScale, forKey: "blastRise")
+            self.addFadeEnvelope(to: blastCol, duration: 0.78, fadeIn: 0.04, fadeOut: 0.48, peakOpacity: 0.95)
+
+            // Explosive scatter of purple & white-hot embers
+            let burstEmitter = CAEmitterLayer()
+            burstEmitter.emitterPosition = targetCenter
+            burstEmitter.emitterSize = CGSize(width: 48, height: 48)
+            burstEmitter.emitterShape = .circle
+            burstEmitter.renderMode = .additive
+
+            let purpleOrb = CAEmitterCell()
+            purpleOrb.contents = self.getSoftOrbSprite()
+            purpleOrb.birthRate = 180
+            purpleOrb.lifetime = 0.85
+            purpleOrb.lifetimeRange = 0.30
+            purpleOrb.velocity = 320
+            purpleOrb.velocityRange = 180
+            purpleOrb.emissionRange = .pi * 2.0
+            purpleOrb.yAcceleration = 90
+            purpleOrb.scale = 0.60
+            purpleOrb.scaleRange = 0.28
+            purpleOrb.scaleSpeed = -0.60
+            purpleOrb.alphaSpeed = -1.25
+            purpleOrb.color = accent.cgColor
+
+            let hotSpark = CAEmitterCell()
+            hotSpark.contents = self.getSharpSparkSprite()
+            hotSpark.birthRate = 220
+            hotSpark.lifetime = 0.90
+            hotSpark.lifetimeRange = 0.35
+            hotSpark.velocity = 440
+            hotSpark.velocityRange = 220
+            hotSpark.emissionRange = .pi * 2.0
+            hotSpark.yAcceleration = -120
+            hotSpark.scale = 0.32
+            hotSpark.scaleRange = 0.16
+            hotSpark.alphaSpeed = -1.15
+            hotSpark.color = whiteCore.cgColor
+
+            burstEmitter.emitterCells = [purpleOrb, hotSpark]
+            root.addSublayer(burstEmitter)
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self, weak burstEmitter] in
+                guard let self = self, self.sessionSeq == mySeq else { return }
+                burstEmitter?.birthRate = 0
+            }
+        }
+    }
+
+    // MARK: - 14. Huawei HIMA 896-Line Pure 30° Forward Automotive Roof-LiDAR Cone (`hima_lidar_896`)
+
+    private func currentHimaLidarOrigin() -> CGPoint {
+        let pet = livePetLocalFrame
+        // Measured directly on Metal-aligned upgraded `m9_lidar_896.mp4` (`clipAlign=[1.0283, 0.4971, 0.9414]`, `refFootY=0.935`):
+        // Default car faces LEFT (`livePetFacing <= 0`) with glowing cyan roof watchtower LiDAR lens at (rx = 0.489, ry = 0.529).
+        // If horizontally flipped right (`livePetFacing > 0`), mirror rx to (1.0 - 0.489 = 0.511).
+        let rx: CGFloat = (livePetFacing > 0) ? (1.0 - 0.489) : 0.489
+        return CGPoint(
+            x: pet.minX + pet.width * rx,
+            y: pet.minY + pet.height * 0.529
+        )
+    }
+
+    private func playHimaLidar896(in root: CALayer, duration: Double, accent: NSColor) {
+        let lidarOrigin = currentHimaLidarOrigin()
+        let rayLen = max(livePetLocalFrame.width, livePetLocalFrame.height) * 2.5
+
+        lidarOriginPoint = lidarOrigin
+        lidarRayLen = rayLen
+        lidarStartAt = CACurrentMediaTime()
+        lidarDuration = max(2.0, duration)
+        let totalDur = lidarDuration
+
+        // Strictly FORWARD automotive LiDAR pitch sweep in front of the car's nose:
+        // - Default (car faces LEFT, nose = π / 180°): sweeps smoothly between 166° (2.8972 rad) and 202° (3.5256 rad).
+        // - Mirrored (car faces RIGHT, nose = 0°): exact horizontal mirror between -22° (-0.3840 rad) and +14° (+0.2443 rad).
+        if livePetFacing > 0 {
+            lidarSweepStartAngle = -22.0 * .pi / 180.0 // -0.3840 rad (-22°)
+            lidarSweepEndAngle = 14.0 * .pi / 180.0    // +0.2443 rad (+14°)
+        } else {
+            lidarSweepStartAngle = 166.0 * .pi / 180.0 // 2.8972 rad (166°)
+            lidarSweepEndAngle = 202.0 * .pi / 180.0   // 3.5256 rad (202°)
+        }
+
+        let electricCyan = accent
+        let iceWhite = NSColor(calibratedRed: 0.90, green: 0.99, blue: 1.0, alpha: 1.0)
+
+        // 1. Clean translucent electric-cyan 30° radial gradient wedge (GPU-masked, fades smoothly out to 2.5x pet length)
+        let fanGrad = CAGradientLayer()
+        fanGrad.type = .radial
+        fanGrad.frame = CGRect(
+            x: lidarOrigin.x - rayLen,
+            y: lidarOrigin.y - rayLen,
+            width: rayLen * 2.0,
+            height: rayLen * 2.0
+        )
+        fanGrad.startPoint = CGPoint(x: 0.5, y: 0.5)
+        fanGrad.endPoint = CGPoint(x: 1.0, y: 1.0)
+        fanGrad.colors = [
+            iceWhite.withAlphaComponent(0.36).cgColor,
+            electricCyan.withAlphaComponent(0.24).cgColor,
+            electricCyan.withAlphaComponent(0.09).cgColor,
+            NSColor.clear.cgColor
+        ]
+        fanGrad.locations = [0.0, 0.24, 0.72, 1.0]
+
+        let fanMask = CAShapeLayer()
+        fanMask.fillColor = NSColor.white.cgColor
+        fanMask.strokeColor = NSColor.clear.cgColor
+        fanGrad.mask = fanMask
+        root.addSublayer(fanGrad)
+        lidarFanGradientLayer = fanGrad
+        lidarFanMaskLayer = fanMask
+
+        // 2. Two subtle sweeping concentric range arcs strictly clipped inside the 30° cone
+        let rangeArcs = CAShapeLayer()
+        rangeArcs.fillColor = NSColor.clear.cgColor
+        rangeArcs.strokeColor = electricCyan.withAlphaComponent(0.52).cgColor
+        rangeArcs.lineWidth = 1.4
+        rangeArcs.lineDashPattern = [7, 6]
+        rangeArcs.shadowColor = electricCyan.cgColor
+        rangeArcs.shadowRadius = 6
+        rangeArcs.shadowOpacity = 0.80
+        rangeArcs.shadowOffset = .zero
+        root.addSublayer(rangeArcs)
+        lidarRangeArcsLayer = rangeArcs
+
+        // 3. One subtle sweeping inner hairline beam strictly inside the 30° cone (zero starburst spokes)
+        let innerHairline = CAShapeLayer()
+        innerHairline.fillColor = NSColor.clear.cgColor
+        innerHairline.strokeColor = electricCyan.withAlphaComponent(0.70).cgColor
+        innerHairline.lineWidth = 1.25
+        innerHairline.lineCap = .round
+        innerHairline.shadowColor = electricCyan.cgColor
+        innerHairline.shadowRadius = 6
+        innerHairline.shadowOpacity = 0.85
+        innerHairline.shadowOffset = .zero
+        root.addSublayer(innerHairline)
+        lidarInnerHairlineLayer = innerHairline
+
+        // 4. Two crisp razor-sharp outer boundary laser beams framing exact -15° and +15° edges of the 30° cone
+        let boundaryLayer = CAShapeLayer()
+        boundaryLayer.fillColor = NSColor.clear.cgColor
+        boundaryLayer.strokeColor = iceWhite.withAlphaComponent(0.94).cgColor
+        boundaryLayer.lineWidth = 2.4
+        boundaryLayer.lineCap = .round
+        boundaryLayer.shadowColor = electricCyan.cgColor
+        boundaryLayer.shadowRadius = 11
+        boundaryLayer.shadowOpacity = 1.0
+        boundaryLayer.shadowOffset = .zero
+        root.addSublayer(boundaryLayer)
+        lidarBoundaryLayer = boundaryLayer
+
+        // 5. Tiny r=14 glowing cyan optical lens point right on the roof LiDAR turret
+        let coreGlow = makeRadialGlowLayer(
+            center: lidarOrigin,
+            radius: 14,
+            innerColor: iceWhite.withAlphaComponent(0.98),
+            midColor: electricCyan.withAlphaComponent(0.75)
+        )
+        root.addSublayer(coreGlow)
+        lidarEmitterCoreLayer = coreGlow
+        addFadeEnvelope(to: coreGlow, duration: totalDur, fadeIn: 0.06, fadeOut: 0.26, peakOpacity: 1.0)
+        addScalePulse(to: coreGlow, from: 0.82, to: 1.18, duration: 0.20, repeatCount: Float(totalDur / 0.20))
+
+        // 6. Drive smooth 60fps forward pitch sweep (strictly bounded to `totalDur`, 0% idle CPU)
+        updateHimaLidarFrame()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.updateHimaLidarFrame()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        liveTimer = timer
+    }
+
+    private func updateHimaLidarFrame() {
+        let elapsed = CACurrentMediaTime() - lidarStartAt
+        guard elapsed <= lidarDuration + 0.04 else {
+            liveTimer?.invalidate()
+            liveTimer = nil
+            return
+        }
+
+        let t = max(0.0, min(1.0, elapsed / max(0.2, lidarDuration)))
+        let fadeIn = min(1.0, elapsed / 0.08)
+        let fadeOut = t > 0.85 ? max(0.0, 1.0 - (t - 0.85) / 0.15) : 1.0
+        let alpha = Float(fadeIn * fadeOut)
+
+        let origin = lidarOriginPoint
+        let rayLen = lidarRayLen
+
+        // Gentle smooth automotive forward pitch sweep (two full down-and-up road scan passes)
+        let phase = CGFloat(t) * .pi * 2.5
+        let sweepProgress = 0.5 - 0.5 * cos(phase)
+        let centerAngle = lidarSweepStartAngle + (lidarSweepEndAngle - lidarSweepStartAngle) * sweepProgress
+
+        // STRICT 30-degree forward cone (total = 30.0° = π/6, halfFan = 15.0° = π/12)
+        let halfFan: CGFloat = CGFloat.pi / 12.0
+        let leftEdgeAngle = centerAngle - halfFan
+        let rightEdgeAngle = centerAngle + halfFan
+
+        // 1. 30° pie-wedge mask in `lidarFanGradientLayer` local bounds (centered at `(rayLen, rayLen)`)
+        let maskCenter = CGPoint(x: rayLen, y: rayLen)
+        let maskPath = CGMutablePath()
+        maskPath.move(to: maskCenter)
+        maskPath.addArc(center: maskCenter, radius: rayLen, startAngle: leftEdgeAngle, endAngle: rightEdgeAngle, clockwise: false)
+        maskPath.closeSubpath()
+
+        // 2. Two subtle outward-gliding concentric range arcs strictly inside the 30° cone
+        let arcsPath = CGMutablePath()
+        let baseFrac = CGFloat((elapsed * 0.72).truncatingRemainder(dividingBy: 1.0))
+        for k in 0..<2 {
+            let f = (baseFrac + CGFloat(k) * 0.5).truncatingRemainder(dividingBy: 1.0)
+            let r = rayLen * (0.18 + f * 0.74)
+            arcsPath.move(to: CGPoint(x: origin.x + cos(leftEdgeAngle) * r, y: origin.y + sin(leftEdgeAngle) * r))
+            arcsPath.addArc(center: origin, radius: r, startAngle: leftEdgeAngle, endAngle: rightEdgeAngle, clockwise: false)
+        }
+
+        // 3. Single subtle inner hairline scan ray sweeping smoothly inside [-11° .. +11°] of the 30° cone
+        let innerOsc = sin(CGFloat(elapsed) * 7.5) * (halfFan * 0.74)
+        let innerAngle = centerAngle + innerOsc
+        let innerPath = CGMutablePath()
+        innerPath.move(to: origin)
+        innerPath.addLine(to: CGPoint(x: origin.x + cos(innerAngle) * (rayLen * 0.96), y: origin.y + sin(innerAngle) * (rayLen * 0.96)))
+
+        // 4. Two razor-sharp outer boundary laser beams framing exact -15° and +15° edges
+        let boundaryPath = CGMutablePath()
+        boundaryPath.move(to: origin)
+        boundaryPath.addLine(to: CGPoint(x: origin.x + cos(leftEdgeAngle) * rayLen, y: origin.y + sin(leftEdgeAngle) * rayLen))
+        boundaryPath.move(to: origin)
+        boundaryPath.addLine(to: CGPoint(x: origin.x + cos(rightEdgeAngle) * rayLen, y: origin.y + sin(rightEdgeAngle) * rayLen))
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        lidarFanMaskLayer?.path = maskPath
+        lidarRangeArcsLayer?.path = arcsPath
+        lidarInnerHairlineLayer?.path = innerPath
+        lidarBoundaryLayer?.path = boundaryPath
+
+        lidarFanGradientLayer?.opacity = alpha
+        lidarRangeArcsLayer?.opacity = alpha * 0.85
+        lidarInnerHairlineLayer?.opacity = alpha * 0.80
+        lidarBoundaryLayer?.opacity = alpha
+        CATransaction.commit()
+    }
+
     // MARK: - CoreAnimation & Geometry Helpers
 
     private func makeRadialGlowLayer(center: CGPoint, radius: CGFloat, innerColor: NSColor, midColor: NSColor) -> CAGradientLayer {
@@ -1941,6 +2802,10 @@ final class ScreenFXOverlayController {
             return NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 1.0) // #FBBF24
         case "hero_slam":
             return NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.04, alpha: 1.0) // #F59E0B
+        case "iori_yami_barai", "iori_oniyaki", "iori_yaotome":
+            return NSColor(calibratedRed: 0.66, green: 0.33, blue: 0.97, alpha: 1.0) // #A855F7
+        case "hima_lidar_896":
+            return NSColor(calibratedRed: 0.00, green: 0.90, blue: 1.00, alpha: 1.0) // #00E5FF
         default:
             return NSColor(calibratedRed: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
         }

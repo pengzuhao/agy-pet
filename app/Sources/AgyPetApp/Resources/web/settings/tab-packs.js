@@ -190,7 +190,8 @@
 
   let expandedMotionPackId = null; // null follows active pack on first render; '' means user explicitly closed drawer
   let lastPackGridSig = '';
-  const motionUiModes = {}; // per-pack transient edit mode: 'default' | 'pinned' | 'carousel'
+  const motionUiModes = {}; // per-pack transient edit mode for idle: 'default' | 'pinned' | 'carousel'
+  const motionSceneTabs = {}; // per-pack active scene tab: 'idle' | 'working' | 'busy'
 
   function getSortedPacks() {
     const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-violet', 'qwen-chan', 'grok-chan'];
@@ -200,6 +201,55 @@
       return idx >= 0 ? idx : order.length;
     };
     return [...state.packs].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+  }
+
+  function getDefaultPhasePool(pack, phase) {
+    const catalog = (pack && Array.isArray(pack.motionCatalog)) ? pack.motionCatalog : [];
+    const anims = (pack && pack.animations && typeof pack.animations === 'object') ? pack.animations : {};
+    let raw = Array.isArray(anims[phase]) ? anims[phase] : [];
+    if (raw.length === 0 && phase === 'busy' && Array.isArray(anims.working)) {
+      raw = anims.working;
+    }
+    const seen = new Set();
+    const out = [];
+    for (const id of raw) {
+      if (id && !seen.has(id) && catalog.some((m) => m.id === id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    if (out.length === 0 && catalog.some((m) => m.id === 'working')) {
+      out.push('working');
+    }
+    return out;
+  }
+
+  function getPackPhaseClips(pack, configField) {
+    const catalog = (pack && Array.isArray(pack.motionCatalog)) ? pack.motionCatalog : [];
+    const rawMap = (state.config && state.config[configField] && typeof state.config[configField] === 'object')
+      ? state.config[configField] : {};
+    const list = Array.isArray(rawMap[pack.id]) ? rawMap[pack.id] : [];
+    const seen = new Set();
+    return list.filter((id) => {
+      if (!id || seen.has(id) || !catalog.some((m) => m.id === id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }
+
+  function savePackPhaseClips(packId, configField, clips) {
+    const prevMap = (state.config && state.config[configField] && typeof state.config[configField] === 'object')
+      ? state.config[configField] : {};
+    const nextMap = Object.assign({}, prevMap);
+    const cleaned = Array.isArray(clips) ? clips.filter(Boolean) : [];
+    if (cleaned.length === 0) {
+      delete nextMap[packId];
+    } else {
+      nextMap[packId] = cleaned;
+    }
+    state.config[configField] = nextMap;
+    postNative({ type: 'updateConfig', patch: { [configField]: { [packId]: cleaned } } });
+    updatePackMotionUI();
   }
 
   function getPackMotionState(pack) {
@@ -214,6 +264,11 @@
       : [];
     const effectiveSavedMode = (savedMode === 'carousel' && savedClips.length === 0) ? 'default' : savedMode;
     const activeEditMode = motionUiModes[pack.id] || effectiveSavedMode;
+    const activeScene = motionSceneTabs[pack.id] || 'idle';
+    const workClips = getPackPhaseClips(pack, 'packWorkMotions');
+    const busyClips = getPackPhaseClips(pack, 'packBusyMotions');
+    const defaultWorkClips = getDefaultPhasePool(pack, 'working');
+    const defaultBusyClips = getDefaultPhasePool(pack, 'busy');
     let badgeText = '暂无动作库';
     let badgeClass = '';
     if (catalog.length > 0) {
@@ -227,8 +282,24 @@
       } else {
         badgeText = `✨ 智能默认 · ${catalog.length} 动作`;
       }
+      if (workClips.length > 0) badgeText += ` · ⚡${workClips.length}`;
+      if (busyClips.length > 0) badgeText += ` · 🔥${busyClips.length}`;
     }
-    return { catalog, allMap, saved, savedMode: effectiveSavedMode, savedClips, activeEditMode, badgeText, badgeClass };
+    return {
+      catalog,
+      allMap,
+      saved,
+      savedMode: effectiveSavedMode,
+      savedClips,
+      activeEditMode,
+      activeScene,
+      workClips,
+      busyClips,
+      defaultWorkClips,
+      defaultBusyClips,
+      badgeText,
+      badgeClass
+    };
   }
 
   function savePackMotionCfg(packId, nextEntry) {
@@ -935,22 +1006,46 @@
       anchorCard.insertAdjacentElement('afterend', drawer);
     }
 
-    const { catalog, saved, savedMode, savedClips, activeEditMode } = ms;
+    const {
+      catalog,
+      saved,
+      savedMode,
+      savedClips,
+      activeEditMode,
+      activeScene,
+      workClips,
+      busyClips,
+      defaultWorkClips,
+      defaultBusyClips
+    } = ms;
     const isCurrentActivePack = targetPack.id === state.config.packId;
     const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
     const dailyPool = getEffectiveSignaturePool(targetPack);
     const customSigsActive = hasCustomSignaturePool(targetPack.id);
 
-    const badge = savedMode === 'pinned'
-      ? `常驻：${catalog.find((m) => m.id === saved.pin)?.name || saved.pin}`
-      : (savedMode === 'carousel' ? `轮播 ${savedClips.length}/${catalog.length}` : '智能默认');
+    const idleBadge = savedMode === 'pinned'
+      ? `待机常驻：${catalog.find((m) => m.id === saved.pin)?.name || saved.pin}`
+      : (savedMode === 'carousel' ? `待机轮播 ${savedClips.length}/${catalog.length}` : '待机智能默认');
+    const badge = activeScene === 'working'
+      ? (workClips.length > 0 ? `任务执行轮播 ${workClips.length}/${catalog.length}` : `任务执行默认 ${defaultWorkClips.length} 动作`)
+      : (activeScene === 'busy'
+        ? (busyClips.length > 0 ? `繁忙轮播 ${busyClips.length}/${catalog.length}` : `繁忙默认 ${defaultBusyClips.length} 动作`)
+        : idleBadge);
 
     let subText = '';
-    if (activeEditMode === 'pinned') {
+    if (activeScene === 'working') {
+      subText = workClips.length > 0
+        ? `任务执行中（自选轮播）：已勾选 ${workClips.length}/${catalog.length} 个动作，单任务执行时按编号顺序轮播，每个动作完整播放完再切下一个`
+        : '任务执行中（默认）：单任务执行时使用角色默认动作，每个动作完整播放完再切下一个；点击下方任意卡片即可自选多个轮播动作';
+    } else if (activeScene === 'busy') {
+      subText = busyClips.length > 0
+        ? `繁忙中（自选轮播）：已勾选 ${busyClips.length}/${catalog.length} 个动作，同时运行 2 个及以上任务时按编号顺序轮播，每个动作完整播完再切下一个`
+        : '繁忙中（默认）：同时运行 2 个及以上任务时使用角色默认繁忙动作，每个动作完整播完再切下一个；点击下方任意卡片即可自选多个轮播动作';
+    } else if (activeEditMode === 'pinned') {
       subText = '常驻模式：点击下方任意 1 个动作缩略图，该角色待机时将一直循环该动作';
     } else if (activeEditMode === 'carousel') {
       subText = savedClips.length > 0
-        ? `多选轮播模式：已勾选 ${savedClips.length}/${catalog.length} 个动作，按编号顺序连续轮播`
+        ? `多选轮播模式：已勾选 ${savedClips.length}/${catalog.length} 个动作，每个动作播完后平滑切换下一个`
         : '多选轮播模式：点击下方动作缩略图逐个勾选 / 取消勾选，或用上方快捷按钮批量选择';
     } else {
       subText = '智能默认：待机自动穿插「招牌」动作；点卡片或 ▶ 可按当前倍速播放/暂停，点左上角「招牌」可自定义招牌列表';
@@ -979,7 +1074,8 @@
             <button type="button" class="secondary-btn" id="btn-motion-close" style="padding:5px 10px; font-size:11.5px;">收起</button>
           </div>
         </div>
-        <div id="motion-mode-bar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px;"></div>
+        <div id="motion-scene-bar" class="motion-scene-bar"></div>
+        <div id="motion-mode-bar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px;"></div>
         <div class="motion-thumb-grid" id="motion-preview-grid">
           ${catalog.map((m) => {
             const thumbSrc = sanitizePreviewUrl(`/packs/${encodeURIComponent(targetPack.id)}/thumbs/${encodeURIComponent(m.id)}.png`, base);
@@ -1030,7 +1126,7 @@
 
     const resetSigsBtn = drawer.querySelector('#btn-motion-reset-sigs');
     if (resetSigsBtn) {
-      resetSigsBtn.style.display = customSigsActive ? '' : 'none';
+      resetSigsBtn.style.display = (activeScene === 'idle' && customSigsActive) ? '' : 'none';
       resetSigsBtn.textContent = `↺ 恢复默认招牌 (${dailyPool.length})`;
       resetSigsBtn.onclick = () => resetSignaturePool(targetPack);
     }
@@ -1055,86 +1151,156 @@
       updatePackMotionUI();
     };
 
-    const modeBar = drawer.querySelector('#motion-mode-bar');
-    if (modeBar) {
-      modeBar.innerHTML = `
-        <button type="button" class="capsule-btn ${activeEditMode === 'default' ? 'active' : ''}" data-mmode="default" style="padding:4.5px 11px; font-size:11.5px;">✨ 智能默认</button>
-        <button type="button" class="capsule-btn ${activeEditMode === 'pinned' ? 'active' : ''}" data-mmode="pinned" style="padding:4.5px 11px; font-size:11.5px;">📌 常驻单个</button>
-        <button type="button" class="capsule-btn ${activeEditMode === 'carousel' ? 'active' : ''}" data-mmode="carousel" style="padding:4.5px 11px; font-size:11.5px;">🔁 自选轮播 (${savedClips.length}/${catalog.length})</button>
-        ${activeEditMode === 'carousel' ? `
-          <button type="button" class="secondary-btn" id="btn-mm-all" style="padding:4px 9px; font-size:11px;">全选 (${catalog.length})</button>
-          ${dailyPool.length ? `<button type="button" class="secondary-btn" id="btn-mm-daily" style="padding:4px 9px; font-size:11px;">招牌 (${dailyPool.length})</button>` : ''}
-          <button type="button" class="secondary-btn" id="btn-mm-invert" style="padding:4px 9px; font-size:11px;">反选</button>
-          <button type="button" class="secondary-btn" id="btn-mm-clear" style="padding:4px 9px; font-size:11px;">清空恢复默认</button>
-        ` : ''}
+    const sceneBar = drawer.querySelector('#motion-scene-bar');
+    if (sceneBar) {
+      const idleTag = savedMode === 'pinned' ? '常驻' : (savedMode === 'carousel' ? `轮播 ${savedClips.length}` : '默认');
+      const workTag = workClips.length > 0 ? `自选 ${workClips.length}` : '默认';
+      const busyTag = busyClips.length > 0 ? `自选 ${busyClips.length}` : '默认';
+      sceneBar.innerHTML = `
+        <button type="button" class="motion-scene-tab ${activeScene === 'idle' ? 'active' : ''}" data-mscene="idle">
+          <span>🌿 待机时</span>
+          <span class="motion-scene-count ${savedMode !== 'default' ? 'is-custom' : ''}">${escapeHtml(idleTag)}</span>
+        </button>
+        <button type="button" class="motion-scene-tab ${activeScene === 'working' ? 'active' : ''}" data-mscene="working">
+          <span>⚡ 任务执行中</span>
+          <span class="motion-scene-count ${workClips.length > 0 ? 'is-custom' : ''}">${escapeHtml(workTag)}</span>
+        </button>
+        <button type="button" class="motion-scene-tab ${activeScene === 'busy' ? 'active' : ''}" data-mscene="busy">
+          <span>🔥 繁忙中（多任务）</span>
+          <span class="motion-scene-count ${busyClips.length > 0 ? 'is-custom' : ''}">${escapeHtml(busyTag)}</span>
+        </button>
       `;
-
-      modeBar.querySelectorAll('[data-mmode]').forEach((b) => {
-        b.onclick = () => {
-          const m = b.getAttribute('data-mmode');
-          if (m === 'default') {
-            delete motionUiModes[targetPack.id];
-            savePackMotionCfg(targetPack.id, { mode: 'default' });
-          } else if (m === 'pinned') {
-            motionUiModes[targetPack.id] = 'pinned';
-            const pinId = (saved.pin && catalog.some((x) => x.id === saved.pin)) ? saved.pin : catalog[0].id;
-            savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: pinId, clips: savedClips });
-          } else if (m === 'carousel') {
-            motionUiModes[targetPack.id] = 'carousel';
-            if (savedClips.length > 0) {
-              savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: savedClips });
-            } else {
-              updatePackMotionUI();
-            }
-          }
+      sceneBar.querySelectorAll('[data-mscene]').forEach((sb) => {
+        sb.onclick = () => {
+          const nextScene = sb.getAttribute('data-mscene') || 'idle';
+          motionSceneTabs[targetPack.id] = nextScene;
+          updatePackMotionUI();
         };
       });
+    }
 
-      const allBtn = modeBar.querySelector('#btn-mm-all');
-      if (allBtn) allBtn.onclick = () => {
-        motionUiModes[targetPack.id] = 'carousel';
-        savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: catalog.map((m) => m.id) });
-      };
-      const dailyBtn = modeBar.querySelector('#btn-mm-daily');
-      if (dailyBtn) dailyBtn.onclick = () => {
-        motionUiModes[targetPack.id] = 'carousel';
-        savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: dailyPool });
-      };
-      const invertBtn = modeBar.querySelector('#btn-mm-invert');
-      if (invertBtn) invertBtn.onclick = () => {
-        motionUiModes[targetPack.id] = 'carousel';
-        const nextClips = catalog.map((m) => m.id).filter((id) => !savedClips.includes(id));
-        if (nextClips.length === 0) {
+    const modeBar = drawer.querySelector('#motion-mode-bar');
+    const isTaskScene = activeScene === 'working' || activeScene === 'busy';
+    const taskField = activeScene === 'busy' ? 'packBusyMotions' : 'packWorkMotions';
+    const taskClips = activeScene === 'busy' ? busyClips : workClips;
+    const taskDefaults = activeScene === 'busy' ? defaultBusyClips : defaultWorkClips;
+
+    if (modeBar) {
+      if (isTaskScene) {
+        const hasCustomTask = taskClips.length > 0;
+        modeBar.innerHTML = `
+          <button type="button" class="capsule-btn ${!hasCustomTask ? 'active' : ''}" id="btn-tm-default" style="padding:4.5px 11px; font-size:11.5px;">✨ 默认动作 (${taskDefaults.length})</button>
+          <span class="capsule-btn ${hasCustomTask ? 'active' : ''}" style="padding:4.5px 11px; font-size:11.5px; cursor:default;">🔁 自选轮播 (${taskClips.length}/${catalog.length})</span>
+          <button type="button" class="secondary-btn" id="btn-tm-all" style="padding:4px 9px; font-size:11px;">全选 (${catalog.length})</button>
+          ${taskDefaults.length ? `<button type="button" class="secondary-btn" id="btn-tm-preset" style="padding:4px 9px; font-size:11px;">载入默认 (${taskDefaults.length})</button>` : ''}
+          <button type="button" class="secondary-btn" id="btn-tm-invert" style="padding:4px 9px; font-size:11px;">反选</button>
+          ${hasCustomTask ? `<button type="button" class="secondary-btn" id="btn-tm-clear" style="padding:4px 9px; font-size:11px;">恢复默认</button>` : ''}
+        `;
+        const defBtn = modeBar.querySelector('#btn-tm-default');
+        if (defBtn) defBtn.onclick = () => savePackPhaseClips(targetPack.id, taskField, []);
+        const allBtn = modeBar.querySelector('#btn-tm-all');
+        if (allBtn) allBtn.onclick = () => savePackPhaseClips(targetPack.id, taskField, catalog.map((m) => m.id));
+        const presetBtn = modeBar.querySelector('#btn-tm-preset');
+        if (presetBtn) presetBtn.onclick = () => savePackPhaseClips(targetPack.id, taskField, taskDefaults.slice());
+        const invertBtn = modeBar.querySelector('#btn-tm-invert');
+        if (invertBtn) invertBtn.onclick = () => {
+          const baseSet = hasCustomTask ? taskClips : [];
+          const nextClips = catalog.map((m) => m.id).filter((id) => !baseSet.includes(id));
+          savePackPhaseClips(targetPack.id, taskField, nextClips);
+        };
+        const clearBtn = modeBar.querySelector('#btn-tm-clear');
+        if (clearBtn) clearBtn.onclick = () => savePackPhaseClips(targetPack.id, taskField, []);
+      } else {
+        modeBar.innerHTML = `
+          <button type="button" class="capsule-btn ${activeEditMode === 'default' ? 'active' : ''}" data-mmode="default" style="padding:4.5px 11px; font-size:11.5px;">✨ 智能默认</button>
+          <button type="button" class="capsule-btn ${activeEditMode === 'pinned' ? 'active' : ''}" data-mmode="pinned" style="padding:4.5px 11px; font-size:11.5px;">📌 常驻单个</button>
+          <button type="button" class="capsule-btn ${activeEditMode === 'carousel' ? 'active' : ''}" data-mmode="carousel" style="padding:4.5px 11px; font-size:11.5px;">🔁 自选轮播 (${savedClips.length}/${catalog.length})</button>
+          ${activeEditMode === 'carousel' ? `
+            <button type="button" class="secondary-btn" id="btn-mm-all" style="padding:4px 9px; font-size:11px;">全选 (${catalog.length})</button>
+            ${dailyPool.length ? `<button type="button" class="secondary-btn" id="btn-mm-daily" style="padding:4px 9px; font-size:11px;">招牌 (${dailyPool.length})</button>` : ''}
+            <button type="button" class="secondary-btn" id="btn-mm-invert" style="padding:4px 9px; font-size:11px;">反选</button>
+            <button type="button" class="secondary-btn" id="btn-mm-clear" style="padding:4px 9px; font-size:11px;">清空恢复默认</button>
+          ` : ''}
+        `;
+
+        modeBar.querySelectorAll('[data-mmode]').forEach((b) => {
+          b.onclick = () => {
+            const m = b.getAttribute('data-mmode');
+            if (m === 'default') {
+              delete motionUiModes[targetPack.id];
+              savePackMotionCfg(targetPack.id, { mode: 'default' });
+            } else if (m === 'pinned') {
+              motionUiModes[targetPack.id] = 'pinned';
+              const pinId = (saved.pin && catalog.some((x) => x.id === saved.pin)) ? saved.pin : catalog[0].id;
+              savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: pinId, clips: savedClips });
+            } else if (m === 'carousel') {
+              motionUiModes[targetPack.id] = 'carousel';
+              if (savedClips.length > 0) {
+                savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: savedClips });
+              } else {
+                updatePackMotionUI();
+              }
+            }
+          };
+        });
+
+        const allBtn = modeBar.querySelector('#btn-mm-all');
+        if (allBtn) allBtn.onclick = () => {
+          motionUiModes[targetPack.id] = 'carousel';
+          savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: catalog.map((m) => m.id) });
+        };
+        const dailyBtn = modeBar.querySelector('#btn-mm-daily');
+        if (dailyBtn) dailyBtn.onclick = () => {
+          motionUiModes[targetPack.id] = 'carousel';
+          savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: dailyPool });
+        };
+        const invertBtn = modeBar.querySelector('#btn-mm-invert');
+        if (invertBtn) invertBtn.onclick = () => {
+          motionUiModes[targetPack.id] = 'carousel';
+          const nextClips = catalog.map((m) => m.id).filter((id) => !savedClips.includes(id));
+          if (nextClips.length === 0) {
+            delete motionUiModes[targetPack.id];
+            savePackMotionCfg(targetPack.id, { mode: 'default' });
+          } else {
+            savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: nextClips });
+          }
+        };
+        const clearBtn = modeBar.querySelector('#btn-mm-clear');
+        if (clearBtn) clearBtn.onclick = () => {
           delete motionUiModes[targetPack.id];
           savePackMotionCfg(targetPack.id, { mode: 'default' });
-        } else {
-          savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: nextClips });
-        }
-      };
-      const clearBtn = modeBar.querySelector('#btn-mm-clear');
-      if (clearBtn) clearBtn.onclick = () => {
-        delete motionUiModes[targetPack.id];
-        savePackMotionCfg(targetPack.id, { mode: 'default' });
-      };
+        };
+      }
     }
 
     drawer.querySelectorAll('.motion-chip-btn').forEach((btn) => {
       const clip = btn.getAttribute('data-clip');
       const label = btn.getAttribute('data-label') || clip;
       const isSig = dailyPool.includes(clip);
-      const isPinned = savedMode === 'pinned' && saved.pin === clip;
-      const checkIdx = savedClips.indexOf(clip);
+      const isPinned = !isTaskScene && savedMode === 'pinned' && saved.pin === clip;
+      const activeList = isTaskScene ? taskClips : savedClips;
+      const checkIdx = activeList.indexOf(clip);
       const isChecked = checkIdx >= 0;
+      const isDefaultTaskClip = isTaskScene && taskClips.length === 0 && taskDefaults.includes(clip);
 
-      btn.classList.toggle('is-pinned', activeEditMode === 'pinned' && isPinned);
-      btn.classList.toggle('is-checked', activeEditMode === 'carousel' && isChecked);
-      btn.classList.toggle('active', (activeEditMode === 'pinned' && isPinned) || (activeEditMode === 'carousel' && isChecked));
-      btn.classList.toggle('is-sig', isSig && !(activeEditMode === 'pinned' && isPinned) && !(activeEditMode === 'carousel' && isChecked));
+      btn.classList.toggle('is-pinned', !isTaskScene && activeEditMode === 'pinned' && isPinned);
+      btn.classList.toggle('is-checked', (isTaskScene || activeEditMode === 'carousel') && isChecked);
+      btn.classList.toggle('active', (!isTaskScene && activeEditMode === 'pinned' && isPinned) || ((isTaskScene || activeEditMode === 'carousel') && isChecked));
+      btn.classList.toggle('is-sig', isTaskScene ? isDefaultTaskClip : (isSig && !(activeEditMode === 'pinned' && isPinned) && !(activeEditMode === 'carousel' && isChecked)));
       btn.classList.toggle('is-readonly', false);
 
       const badgeEl = btn.querySelector('[data-clip-badge]');
       if (badgeEl) {
-        if (activeEditMode === 'carousel') {
+        if (isTaskScene) {
+          badgeEl.className = 'motion-thumb-badge';
+          if (taskClips.length > 0) {
+            badgeEl.textContent = isChecked ? `✓ ${checkIdx + 1}` : '○';
+          } else {
+            badgeEl.textContent = isDefaultTaskClip ? '默认' : '○';
+          }
+          badgeEl.onclick = null;
+          badgeEl.title = '';
+        } else if (activeEditMode === 'carousel') {
           badgeEl.className = 'motion-thumb-badge';
           badgeEl.textContent = isChecked ? `✓ ${checkIdx + 1}` : '○';
           badgeEl.onclick = null;
@@ -1193,7 +1359,12 @@
 
       btn.onclick = (ev) => {
         if (ev.target && ev.target.closest('.motion-speed-bar, .motion-play-btn, .is-sig-toggle')) return;
-        if (activeEditMode === 'pinned') {
+        if (isTaskScene) {
+          const nextClips = isChecked
+            ? taskClips.filter((c) => c !== clip)
+            : taskClips.concat([clip]);
+          savePackPhaseClips(targetPack.id, taskField, nextClips);
+        } else if (activeEditMode === 'pinned') {
           savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: clip, clips: savedClips });
           startInlineVideoPreview(targetPack, clip, btn);
         } else if (activeEditMode === 'carousel') {

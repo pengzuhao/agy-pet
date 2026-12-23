@@ -34,6 +34,13 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var daemonBaseURL: String = "http://127.0.0.1:17388"
     private var latestVoiceRuntimeStatus: VoiceRuntimeStatus?
     private var pendingTab: String?
+    private var showInDock: Bool = true
+    private var launchAtLogin: Bool = false
+
+    var onSetShowInDockRequested: ((Bool) -> Void)?
+    var onToggleLaunchAtLoginRequested: ((Bool?) -> Void)?
+    var onRelaunchAppRequested: (() -> Void)?
+    var onQuitAppRequested: (() -> Void)?
 
     var onConfigPatch: (([String: Any]) -> Void)?
     var onLiveScalePreview: ((Double) -> Void)?
@@ -148,7 +155,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     }
 
     func notifyAgentsLoaded(rawJSON: String) {
-        evalJS("window.agySettings && window.agySettings.onAgentsLoaded && window.agySettings.onAgentsLoaded(\(rawJSON))")
+        guard isWebLoaded, let wv = webView else { return }
+        let js = "try { const d = JSON.parse(raw); if (window.agySettings && window.agySettings.onAgentsLoaded) { window.agySettings.onAgentsLoaded(d); } } catch {}"
+        wv.callAsyncJavaScript(js, arguments: ["raw": rawJSON], in: nil, in: .page, completionHandler: nil)
     }
 
     func notifyAgentsLoadError(_ message: String) {
@@ -164,7 +173,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     }
 
     func notifyPackCatalogLoaded(rawJSON: String) {
-        evalJS("window.agySettings && window.agySettings.onPackCatalogLoaded && window.agySettings.onPackCatalogLoaded(\(rawJSON))")
+        guard isWebLoaded, let wv = webView else { return }
+        let js = "try { const d = JSON.parse(raw); if (window.agySettings && window.agySettings.onPackCatalogLoaded) { window.agySettings.onPackCatalogLoaded(d); } } catch {}"
+        wv.callAsyncJavaScript(js, arguments: ["raw": rawJSON], in: nil, in: .page, completionHandler: nil)
     }
 
     func notifyPackInstallResult(packId: String, ok: Bool, message: String) {
@@ -196,6 +207,18 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         guard isWebLoaded, window?.isVisible == true else { return }
         if let json = JSONBridge.encodeToString(metrics) {
             evalJS("window.agySettings && window.agySettings.updateSystemMetrics(\(json))")
+        }
+    }
+
+    func updateAppPrefs(showInDock: Bool, launchAtLogin: Bool) {
+        self.showInDock = showInDock
+        self.launchAtLogin = launchAtLogin
+        guard isWebLoaded else { return }
+        if let json = JSONBridge.dictToJSONString([
+            "showInDock": showInDock,
+            "launchAtLogin": launchAtLogin
+        ]) {
+            evalJS("window.agySettings && window.agySettings.updateAppPrefs && window.agySettings.updateAppPrefs(\(json))")
         }
     }
 
@@ -298,7 +321,11 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             "health": healthObj,
             "metrics": metricsObj,
             "hotkeys": hotkeysObj,
-            "baseUrl": daemonBaseURL
+            "baseUrl": daemonBaseURL,
+            "appPrefs": [
+                "showInDock": showInDock,
+                "launchAtLogin": launchAtLogin
+            ]
         ]
         if let json = JSONBridge.dictToJSONString(payload) {
             evalJS("window.agySettings && window.agySettings.bootstrap(\(json))")
@@ -372,6 +399,15 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if let s = dict["bubbleScale"] as? Double {
                 onLiveBubbleScalePreview?(s)
             }
+        case "setShowInDock":
+            let visible = (dict["visible"] as? Bool) ?? true
+            onSetShowInDockRequested?(visible)
+        case "toggleLaunchAtLogin":
+            onToggleLaunchAtLoginRequested?(dict["enabled"] as? Bool)
+        case "relaunchApp":
+            onRelaunchAppRequested?()
+        case "quitApp":
+            onQuitAppRequested?()
         case "updateConfig":
             if let patch = dict["patch"] as? [String: Any] {
                 onConfigPatch?(patch)
@@ -431,6 +467,18 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     }
 
     private func loadPreviewVideoForWeb(reqId: String, packId: String, rel: String) {
+        guard Self.isSafePreviewSegment(packId), Self.isSafePreviewSegment(rel) else {
+            guard let wv = self.webView, self.isWebLoaded else { return }
+            let js = "if (window.agySettings && window.agySettings.onPreviewVideoData) { window.agySettings.onPreviewVideoData(reqId, b64, errMsg); }"
+            wv.callAsyncJavaScript(
+                js,
+                arguments: ["reqId": reqId, "b64": "", "errMsg": "非法的动作视频路径"],
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
+            return
+        }
         let baseURL = self.daemonBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         Task.detached(priority: .userInitiated) { [weak self] in
             var data = Self.readLocalPackVideoData(packId: packId, rel: rel)
@@ -498,8 +546,15 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     }
 
     private nonisolated static func fetchDaemonPackVideoData(baseURL: String, packId: String, rel: String) async -> Data? {
-        guard let encodedPack = packId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-              let url = URL(string: "\(baseURL)/packs/\(encodedPack)/\(rel)") else {
+        guard isSafePreviewSegment(packId), isSafePreviewSegment(rel) else { return nil }
+        guard let encodedPack = packId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return nil
+        }
+        let encodedRelSegs = rel.split(separator: "/").compactMap {
+            String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        }
+        guard !encodedRelSegs.isEmpty,
+              let url = URL(string: "\(baseURL)/packs/\(encodedPack)/\(encodedRelSegs.joined(separator: "/"))") else {
             return nil
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5.0)

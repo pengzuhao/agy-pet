@@ -26,12 +26,46 @@ final class BubblePanelController: NSObject {
         case systemMonitor(SystemMetrics, isRefreshing: Bool)
     }
 
+    enum BubbleVisualCategory: Equatable {
+        case casualThought
+        case casualChat
+        case taskReport
+        case systemCard
+
+        var isCasualCute: Bool {
+            self == .casualThought || self == .casualChat
+        }
+    }
+
+    static func visualCategory(forKind kind: String) -> BubbleVisualCategory {
+        switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "thought":
+            return .casualThought
+        case "chat", "speech", "speech_sync", "interact", "jealous", "voice_echo", "showcase":
+            return .casualChat
+        case "report":
+            return .taskReport
+        default:
+            return .systemCard
+        }
+    }
+
     enum TailSide: String {
         case bottom
         case top
         case left
         case right
+        case bottomLeft
+        case bottomRight
+        case topLeft
+        case topRight
         case none
+    }
+
+    enum TailStyle: Equatable {
+        case glassTriangle
+        case cuteSpeech(fill: NSColor, border: NSColor)
+        case cuteThought(fill: NSColor, border: NSColor)
     }
 
     let panel: OverlayPanel
@@ -73,6 +107,7 @@ final class BubblePanelController: NSObject {
     private var lastTailSide: TailSide = .bottom
     private var lastTailOffsetX: CGFloat = 140
     private var lastTailOffsetY: CGFloat = 24
+    private var lastDiagonalOnLeft: Bool? = nil
     var lastBubbleTTLMs: Int = 6500
     var playbackState: AudioPlaybackState = .idle
     var ttsEnabled: Bool = true
@@ -416,6 +451,16 @@ final class BubblePanelController: NSObject {
         }
     }
 
+    private func shouldUseDiagonalHeadPlacement() -> Bool {
+        guard case .bubbleStack = activeContent, let latest = bubbleStack.last else {
+            return false
+        }
+        guard Self.visualCategory(forKind: latest.kind).isCasualCute else {
+            return false
+        }
+        return bubblePosition != "top" && bubblePosition != "bottom"
+    }
+
     func reposition() {
         guard petFrame.width > 0 else { return }
 
@@ -431,67 +476,133 @@ final class BubblePanelController: NSObject {
         let width = max(120, min(maxWidth, desiredSize.width.rounded(.up)))
         let height = max(44, min(680, desiredSize.height.rounded(.up)))
 
-        let spaceLeft = petFrame.minX - sideGap - (vf.minX + margin)
-        let spaceRight = (vf.maxX - margin) - (petFrame.maxX + sideGap)
-
-        enum Placement { case top, bottom, left, right }
-        let placement: Placement
-        switch bubblePosition {
-        case "top":
-            placement = .top
-        case "bottom":
-            placement = .bottom
-        case "smart_side":
-            let preferLeft = (petFrame.midX >= vf.midX)
-            if preferLeft {
-                if spaceLeft >= width { placement = .left }
-                else if spaceRight >= width { placement = .right }
-                else { placement = (petFrame.midY <= vf.midY) ? .top : .bottom }
-            } else {
-                if spaceRight >= width { placement = .right }
-                else if spaceLeft >= width { placement = .left }
-                else { placement = (petFrame.midY <= vf.midY) ? .top : .bottom }
-            }
-        default: // smart_vertical: lower half of screen -> directly above; upper half -> directly below
-            placement = (petFrame.midY <= vf.midY) ? .top : .bottom
-        }
-
         var originX: CGFloat
         var originY: CGFloat
         var tailSide: TailSide
 
-        switch placement {
-        case .left:
-            originX = max(vf.minX + margin, petFrame.minX - sideGap - width)
-            let shoulderY = petFrame.minY + petFrame.height * 0.56
-            originY = min(max(shoulderY, vf.minY + margin), vf.maxY - height - margin)
-            tailSide = .right
-        case .right:
-            originX = min(vf.maxX - width - margin, petFrame.maxX + sideGap)
-            let shoulderY = petFrame.minY + petFrame.height * 0.56
-            originY = min(max(shoulderY, vf.minY + margin), vf.maxY - height - margin)
-            tailSide = .left
-        case .top:
-            originX = petFrame.midX - width / 2.0
-            originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
-            let aboveY = petFrame.maxY + topClearance
-            if aboveY + height <= vf.maxY - margin {
-                originY = aboveY
-                tailSide = .bottom
+        if shouldUseDiagonalHeadPlacement() {
+            // Cute thought & casual chat: anchor at 45° upper-left / upper-right of the pet's head,
+            // automatically flipping left/right based on screen edge proximity and pet horizontal position.
+            let inset = rootView.outerInset
+            let cardW = max(80, width - inset * 2)
+            let headSideOffset = petFrame.width * 0.25
+            let rightPanelX = (petFrame.midX + headSideOffset) - inset
+            let leftPanelX = (petFrame.midX - headSideOffset - cardW) - inset
+
+            let fitsRight = (rightPanelX + width <= vf.maxX - margin)
+            let fitsLeft = (leftPanelX >= vf.minX + margin)
+            let availLeft = (petFrame.midX - headSideOffset) - (vf.minX + margin)
+            let availRight = (vf.maxX - margin) - (petFrame.midX + headSideOffset)
+
+            // Hysteresis around screen horizontal center to avoid rapid left/right flipping while patrolling
+            let preferLeft: Bool
+            if let prevLeft = lastDiagonalOnLeft {
+                let hysteresis: CGFloat = 28.0
+                if prevLeft {
+                    preferLeft = petFrame.midX >= (vf.midX - hysteresis)
+                } else {
+                    preferLeft = petFrame.midX > (vf.midX + hysteresis)
+                }
             } else {
-                originY = max(vf.minY + margin, petFrame.minY - height - bottomClearance)
-                tailSide = .top
+                preferLeft = (petFrame.midX >= vf.midX)
             }
-        case .bottom:
-            originX = petFrame.midX - width / 2.0
-            originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
-            let belowY = petFrame.minY - height - bottomClearance
-            if belowY >= vf.minY + margin {
-                originY = belowY
-                tailSide = .top
+
+            let placeLeft: Bool
+            if preferLeft {
+                if fitsLeft { placeLeft = true }
+                else if fitsRight { placeLeft = false }
+                else { placeLeft = (availLeft >= availRight) }
             } else {
-                originY = min(vf.maxY - height - margin, petFrame.maxY + topClearance)
-                tailSide = .bottom
+                if fitsRight { placeLeft = false }
+                else if fitsLeft { placeLeft = true }
+                else { placeLeft = (availLeft > availRight) }
+            }
+            lastDiagonalOnLeft = placeLeft
+
+            let rawX = placeLeft ? leftPanelX : rightPanelX
+            originX = min(max(rawX, vf.minX + margin), vf.maxX - width - margin)
+
+            // 45° upper diagonal from head (~76% height of pet canvas)
+            let idealCardBottomY = petFrame.minY + petFrame.height * 0.76
+            let abovePanelY = idealCardBottomY - inset
+            if abovePanelY + height <= vf.maxY - margin {
+                originY = abovePanelY
+                tailSide = placeLeft ? .bottomRight : .bottomLeft
+            } else {
+                // Near top screen edge: smoothly lower within visible bounds and aim tail toward head
+                let clampedTopY = max(vf.minY + margin, vf.maxY - height - margin)
+                let headCenterY = petFrame.minY + petFrame.height * 0.72
+                let bubbleCenterY = clampedTopY + height * 0.5
+                if bubbleCenterY >= headCenterY + 6 {
+                    originY = clampedTopY
+                    tailSide = placeLeft ? .bottomRight : .bottomLeft
+                } else if bubbleCenterY <= headCenterY - 26 {
+                    originY = clampedTopY
+                    tailSide = placeLeft ? .topRight : .topLeft
+                } else {
+                    originY = clampedTopY
+                    tailSide = placeLeft ? .right : .left
+                }
+            }
+        } else {
+            let spaceLeft = petFrame.minX - sideGap - (vf.minX + margin)
+            let spaceRight = (vf.maxX - margin) - (petFrame.maxX + sideGap)
+
+            enum Placement { case top, bottom, left, right }
+            let placement: Placement
+            switch bubblePosition {
+            case "top":
+                placement = .top
+            case "bottom":
+                placement = .bottom
+            case "smart_side":
+                let preferLeft = (petFrame.midX >= vf.midX)
+                if preferLeft {
+                    if spaceLeft >= width { placement = .left }
+                    else if spaceRight >= width { placement = .right }
+                    else { placement = (petFrame.midY <= vf.midY) ? .top : .bottom }
+                } else {
+                    if spaceRight >= width { placement = .right }
+                    else if spaceLeft >= width { placement = .left }
+                    else { placement = (petFrame.midY <= vf.midY) ? .top : .bottom }
+                }
+            default: // smart_vertical: lower half of screen -> directly above; upper half -> directly below
+                placement = (petFrame.midY <= vf.midY) ? .top : .bottom
+            }
+
+            switch placement {
+            case .left:
+                originX = max(vf.minX + margin, petFrame.minX - sideGap - width)
+                let shoulderY = petFrame.minY + petFrame.height * 0.56
+                originY = min(max(shoulderY, vf.minY + margin), vf.maxY - height - margin)
+                tailSide = .right
+            case .right:
+                originX = min(vf.maxX - width - margin, petFrame.maxX + sideGap)
+                let shoulderY = petFrame.minY + petFrame.height * 0.56
+                originY = min(max(shoulderY, vf.minY + margin), vf.maxY - height - margin)
+                tailSide = .left
+            case .top:
+                originX = petFrame.midX - width / 2.0
+                originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
+                let aboveY = petFrame.maxY + topClearance
+                if aboveY + height <= vf.maxY - margin {
+                    originY = aboveY
+                    tailSide = .bottom
+                } else {
+                    originY = max(vf.minY + margin, petFrame.minY - height - bottomClearance)
+                    tailSide = .top
+                }
+            case .bottom:
+                originX = petFrame.midX - width / 2.0
+                originX = min(max(originX, vf.minX + margin), vf.maxX - width - margin)
+                let belowY = petFrame.minY - height - bottomClearance
+                if belowY >= vf.minY + margin {
+                    originY = belowY
+                    tailSide = .top
+                } else {
+                    originY = min(vf.maxY - height - margin, petFrame.maxY + topClearance)
+                    tailSide = .bottom
+                }
             }
         }
 
@@ -501,8 +612,8 @@ final class BubblePanelController: NSObject {
         }
 
         let tailOffsetX = min(max(petFrame.midX - newFrame.minX, 28), width - 28).rounded()
-        let faceY = petFrame.minY + petFrame.height * 0.76
-        let tailOffsetY = max(18, (faceY - (newFrame.minY + 8)).rounded())
+        let faceY = petFrame.minY + petFrame.height * 0.74
+        let tailOffsetY = max(18, (faceY - (newFrame.minY + rootView.outerInset)).rounded())
 
         lastTailSide = tailSide
         lastTailOffsetX = tailOffsetX
@@ -526,6 +637,33 @@ enum BubblePalette {
     static let speakingBorder = NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: 0.75)
     static let pausedBorder = NSColor(srgbRed: 0.992, green: 0.878, blue: 0.278, alpha: 0.62)
     static let approvalBorder = NSColor(srgbRed: 0.984, green: 0.749, blue: 0.141, alpha: 0.50)
+    static let reportSuccessBorder = NSColor(srgbRed: 0.204, green: 0.827, blue: 0.600, alpha: 0.52)
+    static let reportErrorBorder = NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 0.56)
+
+    // Cute Casual Bubble Palette (soft cloud / pastel comic bubbles — clearly distinct from dark glass task cards)
+    static let cuteThoughtTop = NSColor(srgbRed: 1.000, green: 0.992, blue: 0.996, alpha: 0.97)
+    static let cuteThoughtBottom = NSColor(srgbRed: 0.953, green: 0.922, blue: 1.000, alpha: 0.96)
+    static let cuteThoughtBorder = NSColor(srgbRed: 0.824, green: 0.706, blue: 0.980, alpha: 0.88)
+
+    static let cuteChatTop = NSColor(srgbRed: 1.000, green: 0.984, blue: 0.994, alpha: 0.97)
+    static let cuteChatBottom = NSColor(srgbRed: 0.988, green: 0.925, blue: 0.984, alpha: 0.96)
+    static let cuteChatBorder = NSColor(srgbRed: 0.933, green: 0.667, blue: 0.855, alpha: 0.86)
+
+    static let cuteJealousTop = NSColor(srgbRed: 1.000, green: 0.965, blue: 0.976, alpha: 0.97)
+    static let cuteJealousBottom = NSColor(srgbRed: 1.000, green: 0.898, blue: 0.937, alpha: 0.96)
+    static let cuteJealousBorder = NSColor(srgbRed: 0.976, green: 0.549, blue: 0.710, alpha: 0.90)
+
+    static let cuteVoiceEchoTop = NSColor(srgbRed: 0.965, green: 0.984, blue: 1.000, alpha: 0.97)
+    static let cuteVoiceEchoBottom = NSColor(srgbRed: 0.906, green: 0.953, blue: 1.000, alpha: 0.96)
+    static let cuteVoiceEchoBorder = NSColor(srgbRed: 0.580, green: 0.776, blue: 0.992, alpha: 0.86)
+
+    static let cuteSpeakingBorder = NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: 0.96)
+    static let cutePausedBorder = NSColor(srgbRed: 0.961, green: 0.620, blue: 0.043, alpha: 0.88)
+    static let cuteTextMain = NSColor(srgbRed: 0.227, green: 0.137, blue: 0.325, alpha: 1.00)
+    static let cuteTextJealous = NSColor(srgbRed: 0.310, green: 0.102, blue: 0.212, alpha: 1.00)
+    static let cuteTextEcho = NSColor(srgbRed: 0.122, green: 0.235, blue: 0.388, alpha: 1.00)
+    static let cuteShadowColor = NSColor(srgbRed: 0.322, green: 0.196, blue: 0.490, alpha: 1.00)
+    static let cuteSpeakingShadow = NSColor(srgbRed: 0.910, green: 0.329, blue: 0.624, alpha: 1.00)
 
     static let tailFill = NSColor(srgbRed: 0.145, green: 0.098, blue: 0.243, alpha: 0.92)
 
@@ -575,8 +713,9 @@ final class BubbleRootView: NSView {
     private let contentHolder = NSView()
     private let tailView = BubbleTailView()
     private var tailEnabled: Bool = false
-    private var tailAnchorCards: [GlassCardView] = []
-    private let outerInset: CGFloat = 14.0
+    private var tailAnchorCards: [NSView] = []
+    private var tailStyle: BubblePanelController.TailStyle = .glassTriangle
+    let outerInset: CGFloat = 18.0
 
     override var isFlipped: Bool { true }
 
@@ -603,10 +742,17 @@ final class BubbleRootView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func setContentView(_ view: NSView?, tailEnabled: Bool, tailAnchorCards: [GlassCardView] = []) {
+    func setContentView(
+        _ view: NSView?,
+        tailEnabled: Bool,
+        tailAnchorCards: [NSView] = [],
+        tailStyle: BubblePanelController.TailStyle = .glassTriangle
+    ) {
         contentHolder.subviews.forEach { $0.removeFromSuperview() }
         self.tailEnabled = tailEnabled
         self.tailAnchorCards = tailAnchorCards
+        self.tailStyle = tailStyle
+        tailView.tailStyle = tailStyle
         tailView.isHidden = !tailEnabled
 
         guard let view = view else { return }
@@ -625,7 +771,8 @@ final class BubbleRootView: NSView {
             tailView.isHidden = true
             return
         }
-        guard let targetCard = (side == .top) ? tailAnchorCards.first : tailAnchorCards.last else {
+        let isTopAnchor = (side == .top || side == .topLeft || side == .topRight)
+        guard let targetCard = isTopAnchor ? tailAnchorCards.first : tailAnchorCards.last else {
             tailView.isHidden = true
             return
         }
@@ -637,30 +784,111 @@ final class BubbleRootView: NSView {
         }
 
         tailView.isHidden = false
-        let baseLen: CGFloat = 14.0
-        let depth: CGFloat = 8.0
+        tailView.tailStyle = tailStyle
 
-        switch side {
-        case .bottom:
-            let cx = min(max(offsetX, cardRect.minX + 20), cardRect.maxX - 20)
-            tailView.direction = .down
-            tailView.frame = NSRect(x: (cx - baseLen / 2).rounded(), y: (cardRect.maxY - 1).rounded(), width: baseLen, height: depth)
-        case .top:
-            let cx = min(max(offsetX, cardRect.minX + 20), cardRect.maxX - 20)
-            tailView.direction = .up
-            tailView.frame = NSRect(x: (cx - baseLen / 2).rounded(), y: (cardRect.minY - depth + 1).rounded(), width: baseLen, height: depth)
-        case .left:
-            let cyFromBottom = min(max(offsetYFromBottom, 18), max(18, cardRect.height - 18))
-            let cy = cardRect.maxY - cyFromBottom
-            tailView.direction = .left
-            tailView.frame = NSRect(x: (cardRect.minX - depth + 1).rounded(), y: (cy - baseLen / 2).rounded(), width: depth, height: baseLen)
-        case .right:
-            let cyFromBottom = min(max(offsetYFromBottom, 18), max(18, cardRect.height - 18))
-            let cy = cardRect.maxY - cyFromBottom
-            tailView.direction = .right
-            tailView.frame = NSRect(x: (cardRect.maxX - 1).rounded(), y: (cy - baseLen / 2).rounded(), width: depth, height: baseLen)
-        case .none:
-            tailView.isHidden = true
+        switch tailStyle {
+        case .cuteThought:
+            let box: CGFloat = 22.0
+            switch side {
+            case .bottomLeft:
+                tailView.direction = .bottomLeft
+                tailView.frame = NSRect(x: (cardRect.minX - 6).rounded(), y: (cardRect.maxY - 6).rounded(), width: box, height: box)
+            case .bottomRight:
+                tailView.direction = .bottomRight
+                tailView.frame = NSRect(x: (cardRect.maxX - box + 6).rounded(), y: (cardRect.maxY - 6).rounded(), width: box, height: box)
+            case .topLeft:
+                tailView.direction = .topLeft
+                tailView.frame = NSRect(x: (cardRect.minX - 6).rounded(), y: (cardRect.minY - box + 6).rounded(), width: box, height: box)
+            case .topRight:
+                tailView.direction = .topRight
+                tailView.frame = NSRect(x: (cardRect.maxX - box + 6).rounded(), y: (cardRect.minY - box + 6).rounded(), width: box, height: box)
+            case .bottom:
+                let cx = min(max(offsetX, cardRect.minX + 22), cardRect.maxX - 22)
+                tailView.direction = .down
+                tailView.frame = NSRect(x: (cx - 10).rounded(), y: (cardRect.maxY - 2).rounded(), width: 20, height: 18)
+            case .top:
+                let cx = min(max(offsetX, cardRect.minX + 22), cardRect.maxX - 22)
+                tailView.direction = .up
+                tailView.frame = NSRect(x: (cx - 10).rounded(), y: (cardRect.minY - 16).rounded(), width: 20, height: 18)
+            case .left:
+                let cyFromBottom = min(max(offsetYFromBottom, 18), max(18, cardRect.height - 18))
+                let cy = cardRect.maxY - cyFromBottom
+                tailView.direction = .left
+                tailView.frame = NSRect(x: (cardRect.minX - 16).rounded(), y: (cy - 10).rounded(), width: 18, height: 20)
+            case .right:
+                let cyFromBottom = min(max(offsetYFromBottom, 18), max(18, cardRect.height - 18))
+                let cy = cardRect.maxY - cyFromBottom
+                tailView.direction = .right
+                tailView.frame = NSRect(x: (cardRect.maxX - 2).rounded(), y: (cy - 10).rounded(), width: 18, height: 20)
+            case .none:
+                tailView.isHidden = true
+            }
+
+        case .cuteSpeech:
+            switch side {
+            case .bottomLeft:
+                tailView.direction = .bottomLeft
+                let insetX = min(14.0, max(6.0, cardRect.width * 0.10))
+                tailView.frame = NSRect(x: (cardRect.minX + insetX).rounded(), y: (cardRect.maxY - 4).rounded(), width: 20, height: 15)
+            case .bottomRight:
+                tailView.direction = .bottomRight
+                let insetX = min(14.0, max(6.0, cardRect.width * 0.10))
+                tailView.frame = NSRect(x: (cardRect.maxX - insetX - 20).rounded(), y: (cardRect.maxY - 4).rounded(), width: 20, height: 15)
+            case .topLeft:
+                tailView.direction = .topLeft
+                let insetX = min(14.0, max(6.0, cardRect.width * 0.10))
+                tailView.frame = NSRect(x: (cardRect.minX + insetX).rounded(), y: (cardRect.minY - 11).rounded(), width: 20, height: 15)
+            case .topRight:
+                tailView.direction = .topRight
+                let insetX = min(14.0, max(6.0, cardRect.width * 0.10))
+                tailView.frame = NSRect(x: (cardRect.maxX - insetX - 20).rounded(), y: (cardRect.minY - 11).rounded(), width: 20, height: 15)
+            case .bottom:
+                let cx = min(max(offsetX, cardRect.minX + 24), cardRect.maxX - 24)
+                tailView.direction = .down
+                tailView.frame = NSRect(x: (cx - 10).rounded(), y: (cardRect.maxY - 4).rounded(), width: 20, height: 14)
+            case .top:
+                let cx = min(max(offsetX, cardRect.minX + 24), cardRect.maxX - 24)
+                tailView.direction = .up
+                tailView.frame = NSRect(x: (cx - 10).rounded(), y: (cardRect.minY - 10).rounded(), width: 20, height: 14)
+            case .left:
+                let cyFromBottom = min(max(offsetYFromBottom, 18), max(18, cardRect.height - 18))
+                let cy = cardRect.maxY - cyFromBottom
+                tailView.direction = .left
+                tailView.frame = NSRect(x: (cardRect.minX - 11).rounded(), y: (cy - 10).rounded(), width: 15, height: 20)
+            case .right:
+                let cyFromBottom = min(max(offsetYFromBottom, 18), max(18, cardRect.height - 18))
+                let cy = cardRect.maxY - cyFromBottom
+                tailView.direction = .right
+                tailView.frame = NSRect(x: (cardRect.maxX - 4).rounded(), y: (cy - 10).rounded(), width: 15, height: 20)
+            case .none:
+                tailView.isHidden = true
+            }
+
+        case .glassTriangle:
+            let baseLen: CGFloat = 14.0
+            let depth: CGFloat = 8.0
+            switch side {
+            case .bottom, .bottomLeft, .bottomRight:
+                let cx = min(max(offsetX, cardRect.minX + 20), cardRect.maxX - 20)
+                tailView.direction = .down
+                tailView.frame = NSRect(x: (cx - baseLen / 2).rounded(), y: (cardRect.maxY - 1).rounded(), width: baseLen, height: depth)
+            case .top, .topLeft, .topRight:
+                let cx = min(max(offsetX, cardRect.minX + 20), cardRect.maxX - 20)
+                tailView.direction = .up
+                tailView.frame = NSRect(x: (cx - baseLen / 2).rounded(), y: (cardRect.minY - depth + 1).rounded(), width: baseLen, height: depth)
+            case .left:
+                let cyFromBottom = min(max(offsetYFromBottom, 18), max(18, cardRect.height - 18))
+                let cy = cardRect.maxY - cyFromBottom
+                tailView.direction = .left
+                tailView.frame = NSRect(x: (cardRect.minX - depth + 1).rounded(), y: (cy - baseLen / 2).rounded(), width: depth, height: baseLen)
+            case .right:
+                let cyFromBottom = min(max(offsetYFromBottom, 18), max(18, cardRect.height - 18))
+                let cy = cardRect.maxY - cyFromBottom
+                tailView.direction = .right
+                tailView.frame = NSRect(x: (cardRect.maxX - 1).rounded(), y: (cy - baseLen / 2).rounded(), width: depth, height: baseLen)
+            case .none:
+                tailView.isHidden = true
+            }
         }
         tailView.needsDisplay = true
     }
@@ -692,11 +920,16 @@ final class BubbleRootView: NSView {
     }
 }
 
-// MARK: - Vector Crystal Speech Tail
+// MARK: - Vector Crystal / Cute Comic / Thought-Cloud Speech Tail
 
 final class BubbleTailView: NSView {
-    enum Direction { case down, up, left, right }
+    enum Direction {
+        case down, up, left, right
+        case bottomLeft, bottomRight, topLeft, topRight
+    }
+
     var direction: Direction = .down
+    var tailStyle: BubblePanelController.TailStyle = .glassTriangle
 
     override var isFlipped: Bool { true }
 
@@ -715,11 +948,22 @@ final class BubbleTailView: NSView {
         let h = bounds.height
         guard w > 2, h > 2 else { return }
 
+        switch tailStyle {
+        case .glassTriangle:
+            drawGlassTriangle(w: w, h: h)
+        case let .cuteSpeech(fill, border):
+            drawCuteSpeechTail(w: w, h: h, fill: fill, border: border)
+        case let .cuteThought(fill, border):
+            drawCuteThoughtDots(w: w, h: h, fill: fill, border: border)
+        }
+    }
+
+    private func drawGlassTriangle(w: CGFloat, h: CGFloat) {
         let fillPath = NSBezierPath()
         let strokePath = NSBezierPath()
 
         switch direction {
-        case .down:
+        case .down, .bottomLeft, .bottomRight:
             fillPath.move(to: NSPoint(x: 0, y: 0))
             fillPath.line(to: NSPoint(x: w, y: 0))
             fillPath.line(to: NSPoint(x: w / 2, y: h))
@@ -728,7 +972,7 @@ final class BubbleTailView: NSView {
             strokePath.move(to: NSPoint(x: 0.5, y: 0.5))
             strokePath.line(to: NSPoint(x: w / 2, y: h - 0.5))
             strokePath.line(to: NSPoint(x: w - 0.5, y: 0.5))
-        case .up:
+        case .up, .topLeft, .topRight:
             fillPath.move(to: NSPoint(x: 0, y: h))
             fillPath.line(to: NSPoint(x: w, y: h))
             fillPath.line(to: NSPoint(x: w / 2, y: 0))
@@ -764,6 +1008,388 @@ final class BubbleTailView: NSView {
         strokePath.lineWidth = 1.0
         strokePath.lineJoinStyle = .round
         strokePath.stroke()
+    }
+
+    private func drawCuteSpeechTail(w: CGFloat, h: CGFloat, fill: NSColor, border: NSColor) {
+        let fillPath = NSBezierPath()
+        let strokePath = NSBezierPath()
+
+        switch direction {
+        case .bottomLeft:
+            // Curved comic tail extending diagonally down-left toward the pet's head
+            let p0 = NSPoint(x: 5.5, y: 1.5)
+            let p1 = NSPoint(x: w - 1.5, y: 1.5)
+            let tip = NSPoint(x: 1.8, y: h - 1.5)
+            let s0 = NSPoint(x: 5.3, y: 3.6)
+            let s1 = NSPoint(x: w - 2.4, y: 3.6)
+
+            fillPath.move(to: p0)
+            fillPath.curve(to: tip, controlPoint1: NSPoint(x: 5.2, y: h * 0.54), controlPoint2: NSPoint(x: 3.2, y: h * 0.78))
+            fillPath.curve(to: p1, controlPoint1: NSPoint(x: w * 0.50, y: h * 0.88), controlPoint2: NSPoint(x: w * 0.80, y: h * 0.56))
+            fillPath.close()
+
+            strokePath.move(to: s0)
+            strokePath.curve(to: tip, controlPoint1: NSPoint(x: 5.0, y: h * 0.60), controlPoint2: NSPoint(x: 3.2, y: h * 0.80))
+            strokePath.curve(to: s1, controlPoint1: NSPoint(x: w * 0.50, y: h * 0.88), controlPoint2: NSPoint(x: w * 0.78, y: h * 0.60))
+
+        case .bottomRight:
+            // Mirrored curved comic tail extending diagonally down-right
+            let p0 = NSPoint(x: 1.5, y: 1.5)
+            let p1 = NSPoint(x: w - 5.5, y: 1.5)
+            let tip = NSPoint(x: w - 1.8, y: h - 1.5)
+            let s0 = NSPoint(x: 2.4, y: 3.6)
+            let s1 = NSPoint(x: w - 5.3, y: 3.6)
+
+            fillPath.move(to: p0)
+            fillPath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.20, y: h * 0.56), controlPoint2: NSPoint(x: w * 0.50, y: h * 0.88))
+            fillPath.curve(to: p1, controlPoint1: NSPoint(x: w - 3.2, y: h * 0.78), controlPoint2: NSPoint(x: w - 5.2, y: h * 0.54))
+            fillPath.close()
+
+            strokePath.move(to: s0)
+            strokePath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.22, y: h * 0.60), controlPoint2: NSPoint(x: w * 0.50, y: h * 0.88))
+            strokePath.curve(to: s1, controlPoint1: NSPoint(x: w - 3.2, y: h * 0.80), controlPoint2: NSPoint(x: w - 5.0, y: h * 0.60))
+
+        case .topLeft:
+            let p0 = NSPoint(x: 5.5, y: h - 1.5)
+            let p1 = NSPoint(x: w - 1.5, y: h - 1.5)
+            let tip = NSPoint(x: 1.8, y: 1.5)
+            let s0 = NSPoint(x: 5.3, y: h - 3.6)
+            let s1 = NSPoint(x: w - 2.4, y: h - 3.6)
+
+            fillPath.move(to: p0)
+            fillPath.curve(to: tip, controlPoint1: NSPoint(x: 5.2, y: h * 0.46), controlPoint2: NSPoint(x: 3.2, y: h * 0.22))
+            fillPath.curve(to: p1, controlPoint1: NSPoint(x: w * 0.50, y: h * 0.12), controlPoint2: NSPoint(x: w * 0.80, y: h * 0.44))
+            fillPath.close()
+
+            strokePath.move(to: s0)
+            strokePath.curve(to: tip, controlPoint1: NSPoint(x: 5.0, y: h * 0.40), controlPoint2: NSPoint(x: 3.2, y: h * 0.20))
+            strokePath.curve(to: s1, controlPoint1: NSPoint(x: w * 0.50, y: h * 0.12), controlPoint2: NSPoint(x: w * 0.78, y: h * 0.40))
+
+        case .topRight:
+            let p0 = NSPoint(x: 1.5, y: h - 1.5)
+            let p1 = NSPoint(x: w - 5.5, y: h - 1.5)
+            let tip = NSPoint(x: w - 1.8, y: 1.5)
+            let s0 = NSPoint(x: 2.4, y: h - 3.6)
+            let s1 = NSPoint(x: w - 5.3, y: h - 3.6)
+
+            fillPath.move(to: p0)
+            fillPath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.20, y: h * 0.44), controlPoint2: NSPoint(x: w * 0.50, y: h * 0.12))
+            fillPath.curve(to: p1, controlPoint1: NSPoint(x: w - 3.2, y: h * 0.22), controlPoint2: NSPoint(x: w - 5.2, y: h * 0.46))
+            fillPath.close()
+
+            strokePath.move(to: s0)
+            strokePath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.22, y: h * 0.40), controlPoint2: NSPoint(x: w * 0.50, y: h * 0.12))
+            strokePath.curve(to: s1, controlPoint1: NSPoint(x: w - 3.2, y: h * 0.20), controlPoint2: NSPoint(x: w - 5.0, y: h * 0.40))
+
+        case .down:
+            let p0 = NSPoint(x: 2.0, y: 1.5)
+            let p1 = NSPoint(x: w - 2.0, y: 1.5)
+            let tip = NSPoint(x: w * 0.42, y: h - 1.5)
+            let s0 = NSPoint(x: 2.6, y: 3.6)
+            let s1 = NSPoint(x: w - 2.6, y: 3.6)
+
+            fillPath.move(to: p0)
+            fillPath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.22, y: h * 0.60), controlPoint2: NSPoint(x: w * 0.30, y: h * 0.85))
+            fillPath.curve(to: p1, controlPoint1: NSPoint(x: w * 0.65, y: h * 0.80), controlPoint2: NSPoint(x: w * 0.82, y: h * 0.52))
+            fillPath.close()
+
+            strokePath.move(to: s0)
+            strokePath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.24, y: h * 0.62), controlPoint2: NSPoint(x: w * 0.31, y: h * 0.86))
+            strokePath.curve(to: s1, controlPoint1: NSPoint(x: w * 0.64, y: h * 0.80), controlPoint2: NSPoint(x: w * 0.80, y: h * 0.56))
+
+        case .up:
+            let p0 = NSPoint(x: 2.0, y: h - 1.5)
+            let p1 = NSPoint(x: w - 2.0, y: h - 1.5)
+            let tip = NSPoint(x: w * 0.42, y: 1.5)
+            let s0 = NSPoint(x: 2.6, y: h - 3.6)
+            let s1 = NSPoint(x: w - 2.6, y: h - 3.6)
+
+            fillPath.move(to: p0)
+            fillPath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.22, y: h * 0.40), controlPoint2: NSPoint(x: w * 0.30, y: h * 0.15))
+            fillPath.curve(to: p1, controlPoint1: NSPoint(x: w * 0.65, y: h * 0.20), controlPoint2: NSPoint(x: w * 0.82, y: h * 0.48))
+            fillPath.close()
+
+            strokePath.move(to: s0)
+            strokePath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.24, y: h * 0.38), controlPoint2: NSPoint(x: w * 0.31, y: h * 0.14))
+            strokePath.curve(to: s1, controlPoint1: NSPoint(x: w * 0.64, y: h * 0.20), controlPoint2: NSPoint(x: w * 0.80, y: h * 0.44))
+
+        case .left:
+            let p0 = NSPoint(x: w - 1.5, y: 2.0)
+            let p1 = NSPoint(x: w - 1.5, y: h - 2.0)
+            let tip = NSPoint(x: 1.5, y: h * 0.62)
+            let s0 = NSPoint(x: w - 3.6, y: 2.8)
+            let s1 = NSPoint(x: w - 3.6, y: h - 2.8)
+
+            fillPath.move(to: p0)
+            fillPath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.44, y: h * 0.26), controlPoint2: NSPoint(x: w * 0.18, y: h * 0.46))
+            fillPath.curve(to: p1, controlPoint1: NSPoint(x: w * 0.34, y: h * 0.82), controlPoint2: NSPoint(x: w * 0.62, y: h * 0.84))
+            fillPath.close()
+
+            strokePath.move(to: s0)
+            strokePath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.42, y: h * 0.28), controlPoint2: NSPoint(x: w * 0.18, y: h * 0.46))
+            strokePath.curve(to: s1, controlPoint1: NSPoint(x: w * 0.36, y: h * 0.80), controlPoint2: NSPoint(x: w * 0.62, y: h * 0.82))
+
+        case .right:
+            let p0 = NSPoint(x: 1.5, y: 2.0)
+            let p1 = NSPoint(x: 1.5, y: h - 2.0)
+            let tip = NSPoint(x: w - 1.5, y: h * 0.62)
+            let s0 = NSPoint(x: 3.6, y: 2.8)
+            let s1 = NSPoint(x: 3.6, y: h - 2.8)
+
+            fillPath.move(to: p0)
+            fillPath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.56, y: h * 0.26), controlPoint2: NSPoint(x: w * 0.82, y: h * 0.46))
+            fillPath.curve(to: p1, controlPoint1: NSPoint(x: w * 0.66, y: h * 0.82), controlPoint2: NSPoint(x: w * 0.38, y: h * 0.84))
+            fillPath.close()
+
+            strokePath.move(to: s0)
+            strokePath.curve(to: tip, controlPoint1: NSPoint(x: w * 0.58, y: h * 0.28), controlPoint2: NSPoint(x: w * 0.82, y: h * 0.46))
+            strokePath.curve(to: s1, controlPoint1: NSPoint(x: w * 0.64, y: h * 0.80), controlPoint2: NSPoint(x: w * 0.38, y: h * 0.82))
+        }
+
+        fill.setFill()
+        fillPath.fill()
+
+        border.setStroke()
+        strokePath.lineWidth = 1.35
+        strokePath.lineCapStyle = .round
+        strokePath.lineJoinStyle = .round
+        strokePath.stroke()
+    }
+
+    private func drawCuteThoughtDots(w: CGFloat, h: CGFloat, fill: NSColor, border: NSColor) {
+        let bigCenter: NSPoint
+        let smallCenter: NSPoint
+        let bigRadius: CGFloat = 4.8
+        let smallRadius: CGFloat = 3.0
+
+        switch direction {
+        case .bottomLeft:
+            bigCenter = NSPoint(x: w - 7.5, y: 6.2)
+            smallCenter = NSPoint(x: 5.4, y: h - 5.6)
+        case .bottomRight:
+            bigCenter = NSPoint(x: 7.5, y: 6.2)
+            smallCenter = NSPoint(x: w - 5.4, y: h - 5.6)
+        case .topLeft:
+            bigCenter = NSPoint(x: w - 7.5, y: h - 6.2)
+            smallCenter = NSPoint(x: 5.4, y: 5.6)
+        case .topRight:
+            bigCenter = NSPoint(x: 7.5, y: h - 6.2)
+            smallCenter = NSPoint(x: w - 5.4, y: 5.6)
+        case .down:
+            bigCenter = NSPoint(x: w * 0.52, y: 5.5)
+            smallCenter = NSPoint(x: w * 0.42, y: h - 4.2)
+        case .up:
+            bigCenter = NSPoint(x: w * 0.52, y: h - 5.5)
+            smallCenter = NSPoint(x: w * 0.42, y: 4.2)
+        case .left:
+            bigCenter = NSPoint(x: w - 5.5, y: h * 0.48)
+            smallCenter = NSPoint(x: 4.2, y: h * 0.62)
+        case .right:
+            bigCenter = NSPoint(x: 5.5, y: h * 0.48)
+            smallCenter = NSPoint(x: w - 4.2, y: h * 0.62)
+        }
+
+        for (c, r) in [(bigCenter, bigRadius), (smallCenter, smallRadius)] {
+            let rect = NSRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+            let oval = NSBezierPath(ovalIn: rect)
+            fill.setFill()
+            oval.fill()
+            border.setStroke()
+            oval.lineWidth = 1.25
+            oval.stroke()
+
+            // Tiny glossy highlight dot on upper-left of each thought bubble
+            let hr = max(1.0, r * 0.30)
+            let hRect = NSRect(x: c.x - r * 0.46, y: c.y - r * 0.48, width: hr * 1.4, height: hr * 1.1)
+            NSColor.white.withAlphaComponent(0.85).setFill()
+            NSBezierPath(ovalIn: hRect).fill()
+        }
+    }
+}
+
+// MARK: - Soft Cute Cloud / Comic Bubble Card (Thought & Casual Chat)
+
+final class CuteBubbleCardView: NSView {
+    enum Variant {
+        case thought
+        case chat
+        case jealous
+        case voiceEcho
+    }
+
+    let bodyView = NSView()
+    let tailFillColor: NSColor
+    let tailBorderColor: NSColor
+
+    private let variant: Variant
+    private let isOlder: Bool
+    private let isSpeaking: Bool
+    private let isPaused: Bool
+    private let maxRadius: CGFloat
+    private let clipContainer = NSView()
+    private let gradientLayer = CAGradientLayer()
+    private let glossLayer = CALayer()
+    private var hoverArea: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+
+    init(
+        variant: Variant,
+        isOlder: Bool = false,
+        isSpeaking: Bool = false,
+        isPaused: Bool = false,
+        maxCornerRadius: CGFloat = 22.0
+    ) {
+        self.variant = variant
+        self.isOlder = isOlder
+        self.isSpeaking = isSpeaking
+        self.isPaused = isPaused
+        self.maxRadius = maxCornerRadius
+
+        let topCol: NSColor
+        let botCol: NSColor
+        let baseBorder: NSColor
+        switch variant {
+        case .thought:
+            topCol = BubblePalette.cuteThoughtTop
+            botCol = BubblePalette.cuteThoughtBottom
+            baseBorder = BubblePalette.cuteThoughtBorder
+        case .chat:
+            topCol = BubblePalette.cuteChatTop
+            botCol = BubblePalette.cuteChatBottom
+            baseBorder = BubblePalette.cuteChatBorder
+        case .jealous:
+            topCol = BubblePalette.cuteJealousTop
+            botCol = BubblePalette.cuteJealousBottom
+            baseBorder = BubblePalette.cuteJealousBorder
+        case .voiceEcho:
+            topCol = BubblePalette.cuteVoiceEchoTop
+            botCol = BubblePalette.cuteVoiceEchoBottom
+            baseBorder = BubblePalette.cuteVoiceEchoBorder
+        }
+
+        let resolvedBorder: NSColor
+        if isSpeaking {
+            resolvedBorder = BubblePalette.cuteSpeakingBorder
+        } else if isPaused {
+            resolvedBorder = BubblePalette.cutePausedBorder
+        } else {
+            resolvedBorder = baseBorder
+        }
+
+        self.tailFillColor = botCol
+        self.tailBorderColor = resolvedBorder
+
+        super.init(frame: .zero)
+
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.shadowColor = isSpeaking ? BubblePalette.cuteSpeakingShadow.cgColor : BubblePalette.cuteShadowColor.cgColor
+        layer?.shadowOpacity = isOlder ? 0.16 : (isSpeaking ? 0.34 : 0.24)
+        layer?.shadowRadius = isOlder ? 7.0 : (isSpeaking ? 13.0 : 10.0)
+        layer?.shadowOffset = CGSize(width: 0, height: -3)
+
+        if isOlder {
+            alphaValue = 0.85
+        }
+
+        clipContainer.wantsLayer = true
+        clipContainer.layer?.masksToBounds = true
+        clipContainer.layer?.borderWidth = isSpeaking ? 1.65 : 1.35
+        clipContainer.layer?.borderColor = resolvedBorder.cgColor
+        clipContainer.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(clipContainer)
+
+        gradientLayer.colors = [topCol.cgColor, botCol.cgColor]
+        gradientLayer.startPoint = CGPoint(x: 0.2, y: 0.0)
+        gradientLayer.endPoint = CGPoint(x: 0.8, y: 1.0)
+        clipContainer.layer?.addSublayer(gradientLayer)
+
+        // Subtle candy-like top sheen highlight
+        glossLayer.backgroundColor = NSColor.white.withAlphaComponent(0.70).cgColor
+        clipContainer.layer?.addSublayer(glossLayer)
+
+        bodyView.translatesAutoresizingMaskIntoConstraints = false
+        clipContainer.addSubview(bodyView)
+
+        NSLayoutConstraint.activate([
+            clipContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            clipContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            clipContainer.topAnchor.constraint(equalTo: topAnchor),
+            clipContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            bodyView.leadingAnchor.constraint(equalTo: clipContainer.leadingAnchor),
+            bodyView.trailingAnchor.constraint(equalTo: clipContainer.trailingAnchor),
+            bodyView.topAnchor.constraint(equalTo: clipContainer.topAnchor),
+            bodyView.bottomAnchor.constraint(equalTo: clipContainer.bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        let radius = min(bounds.height / 2.0, maxRadius)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        clipContainer.layer?.cornerRadius = radius
+        gradientLayer.frame = clipContainer.bounds
+        gradientLayer.cornerRadius = radius
+        let glossW = max(0, clipContainer.bounds.width - radius * 1.4)
+        glossLayer.frame = CGRect(
+            x: radius * 0.7,
+            y: 1.5,
+            width: glossW,
+            height: 2.0
+        )
+        glossLayer.cornerRadius = 1.0
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = hoverArea {
+            removeTrackingArea(existing)
+            hoverArea = nil
+        }
+        guard isOlder else { return }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        if isOlder {
+            animator().alphaValue = 1.0
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        if isOlder {
+            animator().alphaValue = 0.85
+        }
+    }
+
+    func playPopIn() {
+        guard let lyr = layer else { return }
+        let opacityAnim = CABasicAnimation(keyPath: "opacity")
+        opacityAnim.fromValue = 0.0
+        opacityAnim.toValue = Float(alphaValue)
+        opacityAnim.duration = 0.20
+        opacityAnim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+
+        let moveAnim = CABasicAnimation(keyPath: "transform.translation.y")
+        moveAnim.fromValue = 6.0
+        moveAnim.toValue = 0.0
+        moveAnim.duration = 0.24
+        moveAnim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.15, 0.36, 1.0)
+
+        lyr.add(opacityAnim, forKey: "cutePopOpacity")
+        lyr.add(moveAnim, forKey: "cutePopFloat")
     }
 }
 
@@ -822,6 +1448,8 @@ final class GlassCardView: NSView {
         case speakingPaused
         case approval
         case toast
+        case reportSuccess
+        case reportError
     }
 
     let bodyView = NSView()
@@ -905,6 +1533,8 @@ final class GlassCardView: NSView {
         case .speakingActive: return BubblePalette.speakingBorder
         case .speakingPaused: return BubblePalette.pausedBorder
         case .approval: return BubblePalette.approvalBorder
+        case .reportSuccess: return BubblePalette.reportSuccessBorder
+        case .reportError: return BubblePalette.reportErrorBorder
         case .normal, .older, .toast: return BubblePalette.glassBorder
         }
     }

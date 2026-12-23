@@ -118,6 +118,188 @@ if [[ -d "$VOICE_SRC_DIR" ]]; then
   echo "==> Embedded lightweight voice-engine source into Contents/Resources/voice-engine"
 fi
 
+# Generate crisp native macOS AppIcon.icns directly in Swift (sandbox-safe, zero external deps)
+swift - "$RESOURCES_DIR/AppIcon.icns" <<'SWIFT_ICON'
+import Foundation
+import AppKit
+import CoreGraphics
+
+let outPath = CommandLine.arguments[1]
+let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+func renderMasterIcon(size: Int) -> CGImage {
+    guard let ctx = CGContext(
+        data: nil,
+        width: size,
+        height: size,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { exit(1) }
+
+    let scale = CGFloat(size) / 1024.0
+    ctx.scaleBy(x: scale, y: scale)
+    ctx.interpolationQuality = .high
+
+    // macOS Big Sur squircle canvas inset (832x832 rounded square)
+    let cardRect = CGRect(x: 96, y: 96, width: 832, height: 832)
+    let cardPath = CGPath(roundedRect: cardRect, cornerWidth: 192, cornerHeight: 192, transform: nil)
+
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -20), blur: 36, color: CGColor(srgbRed: 0.12, green: 0.05, blue: 0.28, alpha: 0.42))
+    ctx.addPath(cardPath)
+    ctx.setFillColor(CGColor(srgbRed: 0.14, green: 0.09, blue: 0.27, alpha: 1.0))
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    ctx.saveGState()
+    ctx.addPath(cardPath)
+    ctx.clip()
+
+    let bgColors = [
+        CGColor(srgbRed: 0.212, green: 0.125, blue: 0.400, alpha: 1.0),
+        CGColor(srgbRed: 0.118, green: 0.075, blue: 0.235, alpha: 1.0)
+    ] as CFArray
+    if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0]) {
+        ctx.drawLinearGradient(bgGrad, start: CGPoint(x: 200, y: 928), end: CGPoint(x: 824, y: 96), options: [])
+    }
+
+    let glowColors = [
+        CGColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: 0.36),
+        CGColor(srgbRed: 0.545, green: 0.361, blue: 0.965, alpha: 0.0)
+    ] as CFArray
+    if let glow = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 1.0]) {
+        ctx.drawRadialGradient(glow, startCenter: CGPoint(x: 340, y: 760), startRadius: 0, endCenter: CGPoint(x: 340, y: 760), endRadius: 540, options: [.drawsBeforeStartLocation])
+    }
+
+    ctx.addPath(cardPath)
+    ctx.setStrokeColor(CGColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: 0.34))
+    ctx.setLineWidth(12)
+    ctx.strokePath()
+    ctx.restoreGState()
+
+    func drawToe(cx: CGFloat, cy: CGFloat, rx: CGFloat, ry: CGFloat, deg: CGFloat) {
+        ctx.saveGState()
+        ctx.translateBy(x: cx, y: cy)
+        ctx.rotate(by: deg * .pi / 180.0)
+        let r = CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2)
+        let p = CGPath(ellipseIn: r, transform: nil)
+        ctx.saveGState()
+        ctx.addPath(p)
+        ctx.clip()
+        let c = [
+            CGColor(srgbRed: 0.980, green: 0.541, blue: 0.780, alpha: 1.0),
+            CGColor(srgbRed: 0.675, green: 0.549, blue: 0.988, alpha: 1.0)
+        ] as CFArray
+        if let g = CGGradient(colorsSpace: colorSpace, colors: c, locations: [0.0, 1.0]) {
+            ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: ry), end: CGPoint(x: 0, y: -ry), options: [])
+        }
+        ctx.restoreGState()
+        ctx.addPath(p)
+        ctx.setStrokeColor(CGColor(srgbRed: 1.0, green: 0.94, blue: 0.99, alpha: 0.48))
+        ctx.setLineWidth(8)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    drawToe(cx: 304, cy: 590, rx: 62, ry: 82, deg: 22)
+    drawToe(cx: 434, cy: 706, rx: 64, ry: 86, deg: 8)
+    drawToe(cx: 590, cy: 706, rx: 64, ry: 86, deg: -8)
+    drawToe(cx: 720, cy: 590, rx: 62, ry: 82, deg: -22)
+
+    let pad = CGMutablePath()
+    pad.move(to: CGPoint(x: 512, y: 572))
+    pad.addCurve(to: CGPoint(x: 318, y: 400), control1: CGPoint(x: 402, y: 572), control2: CGPoint(x: 326, y: 496))
+    pad.addCurve(to: CGPoint(x: 440, y: 248), control1: CGPoint(x: 308, y: 316), control2: CGPoint(x: 366, y: 248))
+    pad.addCurve(to: CGPoint(x: 512, y: 266), control1: CGPoint(x: 472, y: 248), control2: CGPoint(x: 492, y: 266))
+    pad.addCurve(to: CGPoint(x: 584, y: 248), control1: CGPoint(x: 532, y: 266), control2: CGPoint(x: 552, y: 248))
+    pad.addCurve(to: CGPoint(x: 706, y: 400), control1: CGPoint(x: 658, y: 248), control2: CGPoint(x: 716, y: 316))
+    pad.addCurve(to: CGPoint(x: 512, y: 572), control1: CGPoint(x: 698, y: 496), control2: CGPoint(x: 622, y: 572))
+    pad.closeSubpath()
+
+    ctx.saveGState()
+    ctx.addPath(pad)
+    ctx.clip()
+    let padColors = [
+        CGColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: 1.0),
+        CGColor(srgbRed: 0.545, green: 0.361, blue: 0.965, alpha: 1.0)
+    ] as CFArray
+    if let pg = CGGradient(colorsSpace: colorSpace, colors: padColors, locations: [0.0, 1.0]) {
+        ctx.drawLinearGradient(pg, start: CGPoint(x: 340, y: 572), end: CGPoint(x: 684, y: 248), options: [])
+    }
+    ctx.restoreGState()
+    ctx.addPath(pad)
+    ctx.setStrokeColor(CGColor(srgbRed: 1.0, green: 0.94, blue: 0.99, alpha: 0.48))
+    ctx.setLineWidth(10)
+    ctx.strokePath()
+
+    let star = CGMutablePath()
+    let sx: CGFloat = 512, sy: CGFloat = 412, outer: CGFloat = 86, inner: CGFloat = 24
+    star.move(to: CGPoint(x: sx, y: sy + outer))
+    star.addLine(to: CGPoint(x: sx + inner, y: sy + inner))
+    star.addLine(to: CGPoint(x: sx + outer, y: sy))
+    star.addLine(to: CGPoint(x: sx + inner, y: sy - inner))
+    star.addLine(to: CGPoint(x: sx, y: sy - outer))
+    star.addLine(to: CGPoint(x: sx - inner, y: sy - inner))
+    star.addLine(to: CGPoint(x: sx - outer, y: sy))
+    star.addLine(to: CGPoint(x: sx - inner, y: sy + inner))
+    star.closeSubpath()
+    ctx.addPath(star)
+    ctx.setFillColor(CGColor(srgbRed: 1.0, green: 0.992, blue: 0.969, alpha: 1.0))
+    ctx.fillPath()
+
+    guard let img = ctx.makeImage() else { exit(1) }
+    return img
+}
+
+func pngData(for img: CGImage) -> Data {
+    let rep = NSBitmapImageRep(cgImage: img)
+    guard let data = rep.representation(using: .png, properties: [:]) else { exit(1) }
+    return data
+}
+
+func appendUInt32BE(_ v: UInt32, to data: inout Data) {
+    var be = v.bigEndian
+    withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+}
+
+// Standard PNG-backed Apple .icns entries (macOS 10.7+ / Sonoma / Sequoia)
+let entries: [(String, Int)] = [
+    ("icp4", 16),
+    ("icp5", 32),
+    ("icp6", 64),
+    ("ic07", 128),
+    ("ic08", 256),
+    ("ic09", 512),
+    ("ic10", 1024),
+    ("ic11", 32),
+    ("ic12", 64),
+    ("ic13", 256),
+    ("ic14", 512)
+]
+
+var pngCache: [Int: Data] = [:]
+var body = Data()
+for (fourCC, px) in entries {
+    let png = pngCache[px] ?? {
+        let d = pngData(for: renderMasterIcon(size: px))
+        pngCache[px] = d
+        return d
+    }()
+    body.append(contentsOf: fourCC.utf8)
+    appendUInt32BE(UInt32(8 + png.count), to: &body)
+    body.append(png)
+}
+
+var icns = Data()
+icns.append(contentsOf: "icns".utf8)
+appendUInt32BE(UInt32(8 + body.count), to: &icns)
+icns.append(body)
+try icns.write(to: URL(fileURLWithPath: outPath))
+SWIFT_ICON
+echo "==> Generated native AppIcon.icns"
+
 cat > "$CONTENTS_DIR/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -129,6 +311,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <string>AGY-Pet</string>
   <key>CFBundleExecutable</key>
   <string>${EXECUTABLE_NAME}</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -144,7 +328,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>LSUIElement</key>
-  <true/>
+  <false/>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>

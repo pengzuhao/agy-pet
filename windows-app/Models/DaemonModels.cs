@@ -55,6 +55,12 @@ public sealed class AppConfig
     [JsonPropertyName("packIdleMotions")]
     public Dictionary<string, PackIdleMotionConfig>? PackIdleMotions { get; set; }
 
+    [JsonPropertyName("packWorkMotions")]
+    public Dictionary<string, List<string>>? PackWorkMotions { get; set; }
+
+    [JsonPropertyName("packBusyMotions")]
+    public Dictionary<string, List<string>>? PackBusyMotions { get; set; }
+
     [JsonPropertyName("packClipSpeeds")]
     public Dictionary<string, Dictionary<string, double>>? PackClipSpeeds { get; set; }
 
@@ -246,6 +252,9 @@ public sealed class AudioPlayEvent
 {
     [JsonPropertyName("id")]
     public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("kind")]
+    public string? Kind { get; set; }
 
     [JsonPropertyName("url")]
     public string Url { get; set; } = string.Empty;
@@ -624,6 +633,9 @@ public sealed class PackCatalogEntry
 
     [JsonPropertyName("installed")]
     public bool Installed { get; set; }
+
+    [JsonPropertyName("aliases")]
+    public List<string>? Aliases { get; set; }
 }
 
 public sealed class PackCatalogResponse

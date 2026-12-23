@@ -208,31 +208,19 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 		if cfg.PackSignatureClips == nil {
 			cfg.PackSignatureClips = map[string][]string{}
 		}
-		for packID, clips := range *p.PackSignatureClips {
-			key := strings.TrimSpace(packID)
-			if key == "" {
-				continue
-			}
-			// Empty slice clears custom signature override (resets to pack.json default).
-			if len(clips) == 0 {
-				delete(cfg.PackSignatureClips, key)
-				continue
-			}
-			seen := make(map[string]bool, len(clips))
-			cleaned := make([]string, 0, len(clips))
-			for _, c := range clips {
-				ck := strings.TrimSpace(c)
-				if ck != "" && !seen[ck] {
-					seen[ck] = true
-					cleaned = append(cleaned, ck)
-				}
-			}
-			if len(cleaned) == 0 {
-				delete(cfg.PackSignatureClips, key)
-			} else {
-				cfg.PackSignatureClips[key] = cleaned
-			}
+		applyClipListPatch(cfg.PackSignatureClips, *p.PackSignatureClips)
+	}
+	if p.PackWorkMotions != nil {
+		if cfg.PackWorkMotions == nil {
+			cfg.PackWorkMotions = map[string][]string{}
 		}
+		applyClipListPatch(cfg.PackWorkMotions, *p.PackWorkMotions)
+	}
+	if p.PackBusyMotions != nil {
+		if cfg.PackBusyMotions == nil {
+			cfg.PackBusyMotions = map[string][]string{}
+		}
+		applyClipListPatch(cfg.PackBusyMotions, *p.PackBusyMotions)
 	}
 	if p.BubbleScaleLinked != nil {
 		cfg.BubbleScaleLinked = *p.BubbleScaleLinked
@@ -627,36 +615,98 @@ func validateAndNormalize(cfg *model.Config) error {
 			cfg.PackClipSpeeds = nil
 		}
 	}
-	if len(cfg.PackSignatureClips) > 0 {
-		normalized := make(map[string][]string, len(cfg.PackSignatureClips))
-		for packID, clips := range cfg.PackSignatureClips {
-			key := strings.TrimSpace(packID)
-			if key == "" || len(clips) == 0 {
-				continue
-			}
-			if !IsValidPackID(key) {
-				return fmt.Errorf("invalid packId %q in packSignatureClips", key)
-			}
-			seen := make(map[string]bool, len(clips))
-			out := make([]string, 0, len(clips))
-			for _, c := range clips {
-				ck := strings.TrimSpace(c)
-				if ck != "" && !seen[ck] {
-					seen[ck] = true
-					out = append(out, ck)
-				}
-			}
-			if len(out) > 0 {
-				normalized[key] = out
-			}
-		}
-		if len(normalized) > 0 {
-			cfg.PackSignatureClips = normalized
-		} else {
-			cfg.PackSignatureClips = nil
-		}
+	if normalized, err := normalizeClipListMap(cfg.PackSignatureClips, "packSignatureClips"); err != nil {
+		return err
+	} else {
+		cfg.PackSignatureClips = normalized
+	}
+	if normalized, err := normalizeClipListMap(cfg.PackWorkMotions, "packWorkMotions"); err != nil {
+		return err
+	} else {
+		cfg.PackWorkMotions = normalized
+	}
+	if normalized, err := normalizeClipListMap(cfg.PackBusyMotions, "packBusyMotions"); err != nil {
+		return err
+	} else {
+		cfg.PackBusyMotions = normalized
 	}
 	return nil
+}
+
+func applyClipListPatch(dst map[string][]string, patch map[string][]string) {
+	for packID, clips := range patch {
+		key := strings.TrimSpace(packID)
+		if key == "" {
+			continue
+		}
+		if len(clips) == 0 {
+			delete(dst, key)
+			continue
+		}
+		seen := make(map[string]bool, len(clips))
+		cleaned := make([]string, 0, len(clips))
+		for _, c := range clips {
+			ck := strings.TrimSpace(c)
+			if ck != "" && !seen[ck] {
+				seen[ck] = true
+				cleaned = append(cleaned, ck)
+			}
+		}
+		if len(cleaned) == 0 {
+			delete(dst, key)
+		} else {
+			dst[key] = cleaned
+		}
+	}
+}
+
+func normalizeClipListMap(src map[string][]string, fieldName string) (map[string][]string, error) {
+	if len(src) == 0 {
+		return nil, nil
+	}
+	normalized := make(map[string][]string, len(src))
+	for packID, clips := range src {
+		key := strings.TrimSpace(packID)
+		if key == "" || len(clips) == 0 {
+			continue
+		}
+		if !IsValidPackID(key) {
+			return nil, fmt.Errorf("invalid packId %q in %s", key, fieldName)
+		}
+		seen := make(map[string]bool, len(clips))
+		out := make([]string, 0, len(clips))
+		for _, c := range clips {
+			ck := strings.TrimSpace(c)
+			if ck != "" && !seen[ck] {
+				seen[ck] = true
+				out = append(out, ck)
+			}
+		}
+		if len(out) > 0 {
+			normalized[key] = out
+		}
+	}
+	if len(normalized) == 0 {
+		return nil, nil
+	}
+	return normalized, nil
+}
+
+func cloneClipListMap(src map[string][]string) map[string][]string {
+	if len(src) == 0 {
+		return nil
+	}
+	cloned := make(map[string][]string, len(src))
+	for pid, clips := range src {
+		if len(clips) == 0 {
+			continue
+		}
+		cloned[pid] = append([]string{}, clips...)
+	}
+	if len(cloned) == 0 {
+		return nil
+	}
+	return cloned
 }
 
 func cloneConfig(c model.Config) model.Config {
@@ -697,22 +747,9 @@ func cloneConfig(c model.Config) model.Config {
 	} else {
 		c.PackClipSpeeds = nil
 	}
-	if len(c.PackSignatureClips) > 0 {
-		cloned := make(map[string][]string, len(c.PackSignatureClips))
-		for pid, clips := range c.PackSignatureClips {
-			if len(clips) == 0 {
-				continue
-			}
-			cloned[pid] = append([]string{}, clips...)
-		}
-		if len(cloned) > 0 {
-			c.PackSignatureClips = cloned
-		} else {
-			c.PackSignatureClips = nil
-		}
-	} else {
-		c.PackSignatureClips = nil
-	}
+	c.PackSignatureClips = cloneClipListMap(c.PackSignatureClips)
+	c.PackWorkMotions = cloneClipListMap(c.PackWorkMotions)
+	c.PackBusyMotions = cloneClipListMap(c.PackBusyMotions)
 	return c
 }
 

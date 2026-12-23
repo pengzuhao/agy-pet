@@ -26,6 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var instanceLockFD: Int32 = -1
     var reopenObserver: NSObjectProtocol?
 
+    static let showInDockDefaultsKey = "agypet.app.showInDock"
+    var showInDock: Bool = (UserDefaults.standard.object(forKey: AppDelegate.showInDockDefaultsKey) as? Bool) ?? true
+    var isRelaunching = false
+
     var lastDaemonState: PetState = .idle
     var lastDisplayedBubbleID: String?
     var isAudioSpeaking = false

@@ -31,7 +31,7 @@ func (s *Server) enqueueSentence(ctx context.Context, gen uint64, ch chan<- stri
 }
 
 func (s *Server) consumeSpeechQueue(ctx context.Context, gen uint64, sentences <-chan string, voiceID string, emotion model.Emotion, showcaseFlag *atomic.Bool) {
-	s.consumeSpeechQueueWithFinalState(ctx, gen, sentences, voiceID, emotion, showcaseFlag, "", 0)
+	s.consumeSpeechQueueWithFinalState(ctx, gen, sentences, voiceID, emotion, showcaseFlag, "", 0, "chat")
 }
 
 func (s *Server) consumeSpeechQueueWithFinalState(
@@ -43,7 +43,11 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 	showcaseFlag *atomic.Bool,
 	finalState model.PetState,
 	finalFallback time.Duration,
+	bubbleKind string,
 ) {
+	if strings.TrimSpace(bubbleKind) == "" {
+		bubbleKind = "chat"
+	}
 	first := true
 	emittedAudio := false
 	voiceID = voices.ResolveVoiceID(voiceID)
@@ -115,6 +119,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				Cue:       "",
 				Text:      sentence,
 				Emotion:   emotion,
+				Kind:      bubbleKind,
 				Interrupt: first,
 			})
 			emittedAudio = true
@@ -122,7 +127,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 			continue
 		}
 		// Silent mode (TTS disabled) or TTS unavailable fallback: show normal text bubble directly.
-		s.deps.Machine.ShowBubble(sentence, emotion, 7500, "chat")
+		s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
 		if cfg.TTSEnabled && first {
 			if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
 				recordHold(cueDur + 150*time.Millisecond)
@@ -444,5 +449,5 @@ func (s *Server) speakTaskReport(
 	}
 	close(sentCh)
 
-	s.consumeSpeechQueueWithFinalState(ttsCtx, turnGen, sentCh, cfg.VoiceID, emotion, nil, finalState, finalFallback)
+	s.consumeSpeechQueueWithFinalState(ttsCtx, turnGen, sentCh, cfg.VoiceID, emotion, nil, finalState, finalFallback, "report")
 }

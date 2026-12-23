@@ -6,6 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **macOS Native App Lifecycle & Polish**:
+  - Added native generated Big Sur squircle `AppIcon.icns` in `app/bundle.sh`.
+  - Added Dock icon visibility toggle (`showInDock`), Launch at Login (`SMAppService.mainApp`), single-instance lock, standard macOS App/Edit/Window main menu, and in-app Relaunch & Quit actions in Settings Center and menu bar.
+  - Added speech bubble & task card visual upgrades (`BubblePanelController`, `BubblePanel+Speech`, `BubblePanel+Cards`) and `AudioPlayEvent.kind` distinction for task reports vs chat.
+- **Per-Phase Motion Pools & Smooth Transitions (macOS, Windows & Daemon)**:
+  - Added `packWorkMotions` and `packBusyMotions` configuration fields (`daemon/internal/config/store.go`, Settings Center `角色与动作` tab, `NativeMetalPetView`, and Windows `PetWindow`) to customize working/busy motion cycles per character pack.
+  - Added smooth cycle-end clip transition state machine preventing abrupt mid-motion cuts during rapid IDE hook bursts, with full pause guards when hidden (`isRenderPausedByVisibility`) to preserve 0% background CPU.
+  - Added precision directional Stage FX sector overlay support with horizontal-flip alignment (`ScreenFXOverlayController`, `NativeMetalPetView`, `PetPanelController`).
+
+### Fixed
+- **Security Hardening (OWASP Top 10)**:
+  - Fixed Windows SAPI PowerShell command injection (`voice-engine/server.py`) by passing rate/output via environment variables and text via `stdin`, and added `--backend sapi` CLI option.
+  - Fixed macOS `say` argument injection (`voice-engine/server.py`) by feeding text via `-f -` on `stdin`.
+  - Added `Origin` rejection middleware (HTTP 403) and streaming 24 MiB body cap on `/stt/transcribe` in `voice-engine/server.py`.
+  - Fixed `WKWebView` JS injection in `SettingsWindowController.swift` (`callAsyncJavaScript` with `JSON.parse`) and enforced `isSafePreviewSegment` + segment URL encoding on daemon preview video fallback.
+  - Fixed Stored XSS on `pack.accent` in `daemon/internal/mcp/panel.html` with strict `#RRGGBB` hex validation and escaping.
+  - Enforced `allowedPackFileExts` in `ExtractSafeTarGz` and unique backup directory naming in `daemon/internal/packs/catalog.go`.
+  - Hardened `scripts/flow_batch_server.py` with explicit `Origin` allowlist, symlink-safe `/anchor/` checks, catalog character validation, atomic temp files, and MP4 `ftyp` magic verification.
+- **Cross-Platform Reliability & Bug Fixes**:
+  - Fixed nil-pointer dereference in `DeleteCustomPack` (`daemon/internal/packs/pack_importer.go`) and fixed `handleVoiceWarmup` skipping TTS when `target == "both"` (`daemon/internal/server/voice_handlers.go`).
+  - Fixed broken toggle CSS classes (`.switch`/`.slider` → `.toggle`/`.toggle-track`) for Dock and Launch-at-Login controls in `settings.html` and hid the macOS lifecycle heading on Windows.
+  - Fixed `relaunchApplication` re-entrancy/path checks, launch-time anti-screenshare ordering, and `SMAppService` `.requiresApproval` feedback in `AppDelegate+Lifecycle.swift`.
+  - Fixed Windows `PetWindow.xaml.cs` video stage `sync()` ignoring idle/speed config updates, `oncanplay` crossfade flicker, `requestSmoothTransition` stall, `packSignatureClips` selection, pre-ready `UpdateTasks` caching, and `DaemonModels.cs` schema parity (`AudioPlayEvent.Kind`, `PackCatalogEntry.Aliases`).
+  - Updated `voice-engine/test_smoke.py` cue duration upper bound (`2200ms`) to match current expressive multi-syllable voice cues.
+
 ## [0.2.0] - 2026-12-22
 
 Major open-source architecture cleanup, repository slimming, and standalone macOS single-app packaging. The pre-refactor monolithic snapshot (including all 9 packs in Git history) is archived under tag `v3.0-pre-refactor` / branch `milestone/v3.0`.

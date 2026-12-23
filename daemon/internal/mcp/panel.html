@@ -1176,10 +1176,9 @@
   }
 
   function packAccentStyle(pack) {
-    const accent = pack && Array.isArray(pack.accent) && pack.accent.length >= 2
-      ? pack.accent
-      : ['#3b82f6', '#8b5cf6'];
-    return `linear-gradient(135deg, ${accent[0]}33, ${accent[1]}44)`;
+    const hexColor = (v, fb) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.trim()) ? v.trim() : fb);
+    const a = pack && Array.isArray(pack.accent) ? pack.accent : [];
+    return `linear-gradient(135deg, ${hexColor(a[0], '#3b82f6')}33, ${hexColor(a[1], '#8b5cf6')}44)`;
   }
 
   function clipUrl(pack, clipId) {
@@ -1402,7 +1401,7 @@
 
       return `
         <button type="button" class="pack-card ${isActive ? 'is-active' : ''}" data-pack-id="${esc(p.id)}">
-          <div class="pack-thumb" style="background:${packAccentStyle(p)}">${thumbHtml}</div>
+          <div class="pack-thumb" style="background:${esc(packAccentStyle(p))}">${thumbHtml}</div>
           <div class="pack-info">
             <div class="pack-name">${esc(p.selfName || p.name)}</div>
             <div class="pack-desc">${esc(p.category || p.tagline || '')}</div>

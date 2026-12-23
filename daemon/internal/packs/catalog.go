@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
@@ -350,7 +351,7 @@ func (l *Loader) installTarGzReader(r io.Reader, targetID string) (model.PackMan
 
 	var backupDir string
 	if _, err := os.Stat(finalDir); err == nil {
-		backupDir = filepath.Join(installRoot, fmt.Sprintf(".backup-%s-%d", targetID, os.Getpid()))
+		backupDir = filepath.Join(installRoot, fmt.Sprintf(".backup-%s-%d-%d", targetID, os.Getpid(), time.Now().UnixNano()))
 		_ = os.RemoveAll(backupDir)
 		if err := os.Rename(finalDir, backupDir); err != nil {
 			return model.PackManifest{}, fmt.Errorf("backup existing pack: %w", err)
@@ -470,6 +471,11 @@ func ExtractSafeTarGz(r io.Reader, destDir string) error {
 			if err := os.MkdirAll(dst, 0o755); err != nil {
 				return fmt.Errorf("mkdir %q: %w", cleanRel, err)
 			}
+			continue
+		}
+
+		ext := strings.ToLower(filepath.Ext(cleanRel))
+		if !allowedPackFileExts[ext] {
 			continue
 		}
 

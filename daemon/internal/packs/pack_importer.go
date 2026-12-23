@@ -559,8 +559,14 @@ func (l *Loader) DeleteCustomPack(packID string) error {
 	if !strings.HasPrefix(filepath.Clean(target), filepath.Clean(l.packsDir)+string(os.PathSeparator)) {
 		return ErrInvalidPath
 	}
-	info, err := os.Stat(target)
-	if errors.Is(err, os.ErrNotExist) || !info.IsDir() {
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrPackNotFound
+		}
+		return err
+	}
+	if !info.IsDir() {
 		return ErrPackNotFound
 	}
 	if err := os.RemoveAll(target); err != nil {

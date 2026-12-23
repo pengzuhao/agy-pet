@@ -466,7 +466,8 @@ func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 				defer cancel()
 				if doSTT {
 					_ = s.deps.TTS.WarmupSTT(wCtx, sttBackend)
-				} else if doTTS {
+				}
+				if doTTS {
 					_ = s.deps.TTS.Warmup(wCtx)
 				}
 			}(wantTTS, wantSTT, cfg.STTBackend)

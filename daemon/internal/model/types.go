@@ -210,6 +210,8 @@ type Config struct {
 	PackID                 string                          `json:"packId"`
 	RuntimeMode            string                          `json:"runtimeMode"` // super | minimal
 	PackIdleMotions        map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
+	PackWorkMotions        map[string][]string             `json:"packWorkMotions,omitempty"`
+	PackBusyMotions        map[string][]string             `json:"packBusyMotions,omitempty"`
 	PackClipSpeeds         map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
 	PackSignatureClips     map[string][]string             `json:"packSignatureClips,omitempty"`
 	Scale                  float64                         `json:"scale"`
@@ -258,6 +260,8 @@ type ConfigPatch struct {
 	PackID                 *string                          `json:"packId,omitempty"`
 	RuntimeMode            *string                          `json:"runtimeMode,omitempty"`
 	PackIdleMotions        *map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
+	PackWorkMotions        *map[string][]string             `json:"packWorkMotions,omitempty"`
+	PackBusyMotions        *map[string][]string             `json:"packBusyMotions,omitempty"`
 	PackClipSpeeds         *map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
 	PackSignatureClips     *map[string][]string             `json:"packSignatureClips,omitempty"`
 	Scale                  *float64                         `json:"scale,omitempty"`
@@ -452,6 +456,7 @@ type AudioPlayEvent struct {
 	Cue       string  `json:"cue"`
 	Text      string  `json:"text"`
 	Emotion   Emotion `json:"emotion"`
+	Kind      string  `json:"kind,omitempty"`
 	Interrupt bool    `json:"interrupt"`
 }
 
