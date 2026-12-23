@@ -69,7 +69,7 @@ type CatalogResponse struct {
 	Packs      []CatalogEntry `json:"packs"`
 }
 
-func (l *Loader) catalogCandidatePaths() []string {
+func (l *Loader) catalogCandidatePathsFor(filename string) []string {
 	var paths []string
 	seen := make(map[string]bool)
 	add := func(p string) {
@@ -90,27 +90,57 @@ func (l *Loader) catalogCandidatePaths() []string {
 
 	// 1. Configured pack searchDirs (highest priority first so user/explicit packsDir wins).
 	for i := len(l.searchDirs) - 1; i >= 0; i-- {
-		add(filepath.Join(l.searchDirs[i], "catalog.json"))
+		add(filepath.Join(l.searchDirs[i], filename))
 	}
-	// 2. Executable-relative ../Resources/packs/catalog.json (standalone .app bundle).
+	// 2. Executable-relative ../Resources/packs/<filename> (standalone .app bundle).
 	if bundled := DiscoverBundledPacksDir(l.executablePath); bundled != "" {
-		add(filepath.Join(bundled, "catalog.json"))
+		add(filepath.Join(bundled, filename))
 	}
-	// 3. Repo root packs/catalog.json.
+	// 3. Repo root packs/<filename>.
 	if l.repoRoot != "" {
-		add(filepath.Join(l.repoRoot, "packs", "catalog.json"))
+		add(filepath.Join(l.repoRoot, "packs", filename))
 	}
 	return paths
 }
 
-// LoadCatalog discovers packs/catalog.json, parses it, and annotates each entry with
-// Installed=true/false based on currently loaded packs (respecting canonical aliases).
-// When no catalog.json exists, it returns an empty list gracefully with nil error.
+func (l *Loader) catalogCandidatePaths() []string {
+	return l.catalogCandidatePathsFor("catalog.json")
+}
+
+func parseCatalogBytes(raw []byte) (CatalogResponse, error) {
+	var resp CatalogResponse
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		resp.Packs = []CatalogEntry{}
+		return resp, nil
+	}
+	if raw[0] == '[' {
+		var entries []CatalogEntry
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return resp, fmt.Errorf("parse catalog array: %w", err)
+		}
+		resp.Packs = entries
+	} else {
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return resp, fmt.Errorf("parse catalog json: %w", err)
+		}
+	}
+	if resp.Packs == nil {
+		resp.Packs = []CatalogEntry{}
+	}
+	return resp, nil
+}
+
+// LoadCatalog discovers packs/catalog.json (plus optional local overlay packs/catalog.local.json),
+// parses and merges entries by id, and annotates each entry with Installed=true/false based on
+// currently loaded packs (respecting canonical aliases).
+// When no catalog exists, it returns an empty list gracefully with nil error.
 func (l *Loader) LoadCatalog() (CatalogResponse, error) {
 	empty := CatalogResponse{Packs: []CatalogEntry{}}
 
-	var raw []byte
-	found := false
+	var resp CatalogResponse
+	resp.Packs = []CatalogEntry{}
+	foundBase := false
 	for _, path := range l.catalogCandidatePaths() {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -119,28 +149,62 @@ func (l *Loader) LoadCatalog() (CatalogResponse, error) {
 			}
 			return empty, fmt.Errorf("read catalog %s: %w", path, err)
 		}
-		raw = bytes.TrimSpace(data)
-		found = true
+		parsed, err := parseCatalogBytes(data)
+		if err != nil {
+			return empty, err
+		}
+		resp = parsed
+		foundBase = true
 		break
 	}
-	if !found || len(raw) == 0 {
-		return empty, nil
+
+	// Merge optional local-only overlays (e.g. packs/catalog.local.json) lowest-to-highest priority
+	// so private/untracked packs work locally without dirtying tracked packs/catalog.json.
+	localPaths := l.catalogCandidatePathsFor("catalog.local.json")
+	foundLocal := false
+	indexByID := make(map[string]int, len(resp.Packs))
+	for i := range resp.Packs {
+		id := strings.TrimSpace(resp.Packs[i].ID)
+		resp.Packs[i].ID = id
+		if id != "" {
+			indexByID[id] = i
+		}
+	}
+	for i := len(localPaths) - 1; i >= 0; i-- {
+		data, err := os.ReadFile(localPaths[i])
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return empty, fmt.Errorf("read local catalog %s: %w", localPaths[i], err)
+		}
+		overlay, err := parseCatalogBytes(data)
+		if err != nil {
+			return empty, err
+		}
+		foundLocal = true
+		if resp.Version == 0 && overlay.Version != 0 {
+			resp.Version = overlay.Version
+		}
+		if resp.ReleaseTag == "" && overlay.ReleaseTag != "" {
+			resp.ReleaseTag = overlay.ReleaseTag
+		}
+		for _, entry := range overlay.Packs {
+			entry.ID = strings.TrimSpace(entry.ID)
+			if entry.ID == "" {
+				continue
+			}
+			if idx, exists := indexByID[entry.ID]; exists {
+				resp.Packs[idx] = entry
+			} else {
+				indexByID[entry.ID] = len(resp.Packs)
+				resp.Packs = append(resp.Packs, entry)
+			}
+		}
 	}
 
-	var resp CatalogResponse
-	if raw[0] == '[' {
-		var entries []CatalogEntry
-		if err := json.Unmarshal(raw, &entries); err != nil {
-			return empty, fmt.Errorf("parse catalog array: %w", err)
-		}
-		resp.Packs = entries
-	} else {
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			return empty, fmt.Errorf("parse catalog json: %w", err)
-		}
-	}
-	if resp.Packs == nil {
-		resp.Packs = []CatalogEntry{}
+	if !foundBase && !foundLocal {
+		return empty, nil
 	}
 
 	loaded := l.List()

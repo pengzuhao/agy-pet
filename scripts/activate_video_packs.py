@@ -14,6 +14,7 @@ import os
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PACKS_DIR = os.path.join(REPO_ROOT, "packs")
 CATALOG_PATH = os.path.join(REPO_ROOT, "scripts", "video_choreography_catalog.json")
+LOCAL_CATALOG_PATH = os.path.join(REPO_ROOT, "scripts", "video_choreography_catalog.local.json")
 
 
 def sync_pack(char_id: str, catalog_entry: dict, dry_run: bool = False) -> int:
@@ -96,6 +97,12 @@ def main():
 
     with open(CATALOG_PATH, "r", encoding="utf-8") as f:
         catalog = json.load(f)
+    if os.path.isfile(LOCAL_CATALOG_PATH):
+        with open(LOCAL_CATALOG_PATH, "r", encoding="utf-8") as f:
+            local_catalog = json.load(f)
+        local_chars = local_catalog.get("characters")
+        if isinstance(local_chars, dict):
+            catalog.setdefault("characters", {}).update(local_chars)
 
     chars = args.chars or list(catalog["characters"].keys())
     total = 0
