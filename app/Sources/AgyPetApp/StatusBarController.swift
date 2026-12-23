@@ -52,7 +52,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onTogglePetVisible: (() -> Void)?
     var onToggleShowInDock: (() -> Void)?
     var onToggleLaunchAtLogin: (() -> Void)?
-    var onRestartDaemon: (() -> Void)?
     var onRelaunchApp: (() -> Void)?
     var onQuit: (() -> Void)?
 
@@ -216,8 +215,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        // 3. Primary Voice Actions (shown in super mode only)
-        if !currentConfig.isMinimalMode {
+        // 3. Primary Voice Actions (shown only when STT & AI Companion are enabled)
+        if currentConfig.isVoiceChatAvailable {
             menu.addItem(makeItem(
                 title: isChatModeActive ? "退出连续聊天" : "连续聊天模式",
                 symbol: isChatModeActive ? "waveform.circle.fill" : "bubble.left.and.bubble.right",
@@ -257,14 +256,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // 5. Direct One-Click Toggles (no nested submenus)
-        menu.addItem(makeItem(
-            title: "极简省资源模式（关闭语音）",
-            symbol: "leaf",
-            action: #selector(handleToggleMinimalMode),
-            state: currentConfig.isMinimalMode ? .on : .off,
-            toolTip: "立即关闭语音引擎与语音交流，保留动画与 Agent 联动"
-        ))
+        // 5. 3-Tier Runtime Mode Switcher & Privacy Toggle
+        menu.addItem(buildRuntimeModeSubmenu())
 
         menu.addItem(makeItem(
             title: "防录屏 / 共享屏幕隐身",
@@ -284,9 +277,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             modifiers: [.command]
         ))
 
+        let effectivePetHidden = isPetHidden || !currentConfig.petWindowEnabled
         menu.addItem(makeItem(
-            title: isPetHidden ? "显示桌宠" : "暂时隐藏桌宠",
-            symbol: isPetHidden ? "eye" : "eye.slash",
+            title: effectivePetHidden ? "显示桌宠" : "暂时隐藏桌宠",
+            symbol: effectivePetHidden ? "eye" : "eye.slash",
             action: #selector(handleTogglePetVisible)
         ))
 
@@ -305,21 +299,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             state: isLaunchAtLoginEnabled ? .on : .off
         ))
 
-        menu.addItem(makeItem(
-            title: "重启后台服务",
-            symbol: "arrow.clockwise",
-            action: #selector(handleRestartDaemon),
-            toolTip: "仅重启内置 agy-petd 与语音服务"
-        ))
+        menu.addItem(.separator())
 
+        // 7. Unified 2-Button Lifecycle Section
         menu.addItem(makeItem(
             title: "重启 AGY-Pet",
             symbol: "arrow.triangle.2.circlepath",
             action: #selector(handleRelaunchApp),
-            toolTip: "重新启动整个 AGY-Pet 应用"
+            toolTip: "重启 AGY-Pet 应用与后台服务"
         ))
-
-        menu.addItem(.separator())
 
         menu.addItem(makeItem(
             title: "退出 AGY-Pet",
@@ -376,35 +364,69 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return parent
     }
 
-    @objc private func handleToggleMinimalMode() {
-        let nextMode = currentConfig.isMinimalMode ? "super" : "minimal"
-        onSelectRuntimeMode?(nextMode)
-    }
-
     // MARK: - Submenu Builders
 
     private func buildRuntimeModeSubmenu() -> NSMenuItem {
-        let isMin = currentConfig.isMinimalMode
-        let label = isMin ? "极简模式" : "超级模式"
+        let mode = currentConfig.normalizedRuntimeMode
+        let label: String
+        let symbol: String
+        let tint: NSColor
+        switch mode {
+        case "eco":
+            label = "极省模式"
+            symbol = "battery.25"
+            tint = .systemTeal
+        case "minimal":
+            label = "轻量伴侣"
+            symbol = "leaf"
+            tint = .systemGreen
+        case "custom":
+            label = "自定义"
+            symbol = "slider.horizontal.3"
+            tint = .systemOrange
+        default:
+            label = "全能语音"
+            symbol = "bolt.fill"
+            tint = .systemPurple
+        }
+
         let parent = makeItem(
             title: "运行模式（\(label)）",
-            symbol: isMin ? "leaf" : "bolt.fill",
-            tint: isMin ? .systemGreen : .systemPurple
+            symbol: symbol,
+            tint: tint
         )
         let sub = NSMenu()
         sub.autoenablesItems = false
         sub.addItem(makeItem(
-            title: "🚀 超级模式（全功能：含语音交流与语音引擎）",
+            title: "🪫 极省模式 · 仅提醒",
             action: #selector(handleSelectRuntimeMode(_:)),
-            state: !isMin ? .on : .off,
-            representedObject: "super"
+            state: mode == "eco" ? .on : .off,
+            representedObject: "eco",
+            toolTip: "仅留 AI 提醒与审批，关桌宠动画、语音与电脑感知（0 GPU，~30MB）"
         ))
         sub.addItem(makeItem(
-            title: "🪶 极简模式（关闭语音，最大化省资源）",
+            title: "🪶 轻量伴侣 · 零语音模型",
             action: #selector(handleSelectRuntimeMode(_:)),
-            state: isMin ? .on : .off,
-            representedObject: "minimal"
+            state: mode == "minimal" ? .on : .off,
+            representedObject: "minimal",
+            toolTip: "保留桌宠动画、互动与电脑感知，彻底关闭语音与 AI 伴侣进程（~80MB）"
         ))
+        sub.addItem(makeItem(
+            title: "🚀 全能语音 · 完整功能",
+            action: #selector(handleSelectRuntimeMode(_:)),
+            state: mode == "super" ? .on : .off,
+            representedObject: "super",
+            toolTip: "开启全部能力：桌宠动画、语音合成 TTS、语音识别 STT、AI 伴侣与电脑感知"
+        ))
+        if mode == "custom" {
+            sub.addItem(.separator())
+            let customItem = makeItem(
+                title: "🎛️ 当前为自定义服务组合（在设置中心微调）",
+                action: #selector(handleOpenSettings),
+                state: .on
+            )
+            sub.addItem(customItem)
+        }
         parent.submenu = sub
         return parent
     }
@@ -1065,10 +1087,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleLaunchAtLogin() {
         onToggleLaunchAtLogin?()
-    }
-
-    @objc private func handleRestartDaemon() {
-        onRestartDaemon?()
     }
 
     @objc private func handleRelaunchApp() {

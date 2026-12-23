@@ -33,26 +33,31 @@ extension AppDelegate {
         statusBarController.onSelectRuntimeMode = { [weak self] mode in
             guard let self = self else { return }
             let norm = AppConfig.normalizeRuntimeMode(mode)
-            if norm == "minimal" {
+            switch norm {
+            case "eco":
                 if self.isChatModeActive {
                     self.exitChatMode(reason: nil)
                 }
+                if self.activeVoiceMode != nil {
+                    self.cancelVoiceCapture()
+                }
                 self.stopAllSpeech(clearBubbles: false)
-                self.applyConfigPatch(["runtimeMode": "minimal", "ttsEnabled": false])
-                self.bubbleController.showBubble(BubblePayload(
-                    text: "🪶 已切到极简模式：语音交流与语音引擎已关闭，其余展示与互动全部保留~",
-                    emotion: "happy",
-                    ttlMs: 3600,
-                    kind: "status"
-                ))
-            } else {
-                self.applyConfigPatch(["runtimeMode": "super", "ttsEnabled": true])
-                self.bubbleController.showBubble(BubblePayload(
-                    text: "🚀 已切到超级模式：全部语音与互动功能已解锁！",
-                    emotion: "happy",
-                    ttlMs: 3400,
-                    kind: "status"
-                ))
+                self.stopLocalShowcase()
+                self.applyConfigPatch(["runtimeMode": "eco"])
+                self.bubbleController.showToast("🪫 已切到极省模式：桌宠渲染、语音与监控已停止，仅保留提醒与审批（0 GPU）", duration: 3.6)
+            case "minimal":
+                if self.isChatModeActive {
+                    self.exitChatMode(reason: nil)
+                }
+                if self.activeVoiceMode != nil {
+                    self.cancelVoiceCapture()
+                }
+                self.stopAllSpeech(clearBubbles: false)
+                self.applyConfigPatch(["runtimeMode": "minimal"])
+                self.bubbleController.showToast("🪶 已切到轻量伴侣模式：语音与伴侣进程已关闭，保留桌宠动画与电脑感知~", duration: 3.4)
+            default:
+                self.applyConfigPatch(["runtimeMode": "super"])
+                self.bubbleController.showToast("🚀 已切到全能语音模式：桌宠动画、语音与 AI 伴侣全部开启！", duration: 3.4)
             }
         }
 
@@ -152,10 +157,7 @@ extension AppDelegate {
         }
 
         statusBarController.onTogglePetVisible = { [weak self] in
-            guard let self = self else { return }
-            self.isManuallyHidden.toggle()
-            self.statusBarController.isPetHidden = self.isManuallyHidden
-            self.syncPanelVisibility()
+            self?.togglePetVisibilityFromUser()
         }
 
         statusBarController.onToggleShowInDock = { [weak self] in
@@ -165,10 +167,6 @@ extension AppDelegate {
 
         statusBarController.onToggleLaunchAtLogin = { [weak self] in
             self?.toggleLaunchAtLogin()
-        }
-
-        statusBarController.onRestartDaemon = { [weak self] in
-            self?.restartManagedDaemon()
         }
 
         statusBarController.onRelaunchApp = { [weak self] in
@@ -635,8 +633,10 @@ extension AppDelegate {
     }
 
     func syncPanelVisibility() {
+        petController.setDisabledByConfig(!config.petWindowEnabled)
         petController.setManuallyHidden(isManuallyHidden)
         petController.setAutoHidden(isAutoHidden)
+        statusBarController.isPetHidden = isManuallyHidden || !config.petWindowEnabled
         bubbleController.setSuppressed(isManuallyHidden || isAutoHidden)
     }
 

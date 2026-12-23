@@ -110,27 +110,76 @@ func CanonicalCue(c Cue) Cue {
 	}
 }
 
-// RuntimeMode controls whether voice interaction and voice-engine are active.
+// RuntimeMode controls the 3-tier resource preset (or derived custom mode).
 const (
-	RuntimeModeSuper   = "super"   // full features: voice chat, ASR, TTS, voice-engine
-	RuntimeModeMinimal = "minimal" // resource-saving mode: display, animations, interactions, multi-agent hooks/MCP/bubbles only; voice-engine off
+	RuntimeModeEco     = "eco"     // ultra-light: all 5 services off (alerts/approvals/MCP only)
+	RuntimeModeMinimal = "minimal" // lightweight companion: pet window + system monitor on; TTS/STT/Companion off
+	RuntimeModeSuper   = "super"   // full voice & AI companion: all 5 services on
+	RuntimeModeCustom  = "custom"  // auto-derived when individual toggles deviate from presets
 )
 
-// NormalizeRuntimeMode canonicalizes aliases (lite/eco -> minimal, full/pro -> super).
+// NormalizeRuntimeMode canonicalizes runtime mode strings and legacy aliases.
 func NormalizeRuntimeMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case RuntimeModeMinimal, "lite", "eco", "quiet_lite", "no-voice":
+	case RuntimeModeEco:
+		return RuntimeModeEco
+	case RuntimeModeMinimal, "lite", "quiet_lite", "no-voice":
 		return RuntimeModeMinimal
 	case RuntimeModeSuper, "full", "pro", "":
 		return RuntimeModeSuper
+	case RuntimeModeCustom:
+		return RuntimeModeCustom
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
 }
 
-// ValidRuntimeMode reports whether mode is super or minimal.
+// ValidRuntimeMode reports whether mode is eco, minimal, super, or custom.
 func ValidRuntimeMode(mode string) bool {
-	return mode == RuntimeModeSuper || mode == RuntimeModeMinimal
+	switch mode {
+	case RuntimeModeEco, RuntimeModeMinimal, RuntimeModeSuper, RuntimeModeCustom:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApplyRuntimeModePreset applies the 5 service booleans for eco, minimal, or super.
+func ApplyRuntimeModePreset(cfg *Config, mode string) {
+	switch NormalizeRuntimeMode(mode) {
+	case RuntimeModeEco:
+		cfg.PetWindowEnabled = false
+		cfg.TTSEnabled = false
+		cfg.STTEnabled = false
+		cfg.CompanionEnabled = false
+		cfg.SystemMonitorEnabled = false
+	case RuntimeModeMinimal:
+		cfg.PetWindowEnabled = true
+		cfg.TTSEnabled = false
+		cfg.STTEnabled = false
+		cfg.CompanionEnabled = false
+		cfg.SystemMonitorEnabled = true
+	case RuntimeModeSuper:
+		cfg.PetWindowEnabled = true
+		cfg.TTSEnabled = true
+		cfg.STTEnabled = true
+		cfg.CompanionEnabled = true
+		cfg.SystemMonitorEnabled = true
+	}
+}
+
+// DeriveRuntimeMode derives eco | minimal | super | custom from the 5 service booleans.
+func DeriveRuntimeMode(petWindow, ttsEnabled, sttEnabled, companionEnabled, systemMonitorEnabled bool) string {
+	switch {
+	case !petWindow && !ttsEnabled && !sttEnabled && !companionEnabled && !systemMonitorEnabled:
+		return RuntimeModeEco
+	case petWindow && !ttsEnabled && !sttEnabled && !companionEnabled && systemMonitorEnabled:
+		return RuntimeModeMinimal
+	case petWindow && ttsEnabled && sttEnabled && companionEnabled && systemMonitorEnabled:
+		return RuntimeModeSuper
+	default:
+		return RuntimeModeCustom
+	}
 }
 
 // ChatterLevel controls autonomous thought frequency and conversational verbosity.
@@ -209,7 +258,8 @@ type PackIdleMotionConfig struct {
 // Config is the persisted user configuration defined in DESIGN.md 4.2.
 type Config struct {
 	PackID                 string                          `json:"packId"`
-	RuntimeMode            string                          `json:"runtimeMode"` // super | minimal
+	RuntimeMode            string                          `json:"runtimeMode"` // eco | minimal | super | custom
+	PetWindowEnabled       bool                            `json:"petWindowEnabled"`
 	PackIdleMotions        map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
 	PackWorkMotions        map[string][]string             `json:"packWorkMotions,omitempty"`
 	PackBusyMotions        map[string][]string             `json:"packBusyMotions,omitempty"`
@@ -225,6 +275,8 @@ type Config struct {
 	ChatterLevel           string   `json:"chatterLevel"`
 	AutoMatchPackPersona   bool     `json:"autoMatchPackPersona"`
 	TTSEnabled             bool     `json:"ttsEnabled"`
+	STTEnabled             bool     `json:"sttEnabled"`
+	CompanionEnabled       bool     `json:"companionEnabled"`
 	TTSIdleUnloadSec       int      `json:"ttsIdleUnloadSec"`
 	STTBackend             string   `json:"sttBackend"`
 	STTHotwords            []string `json:"sttHotwords"`
@@ -261,6 +313,7 @@ type Config struct {
 type ConfigPatch struct {
 	PackID                 *string                          `json:"packId,omitempty"`
 	RuntimeMode            *string                          `json:"runtimeMode,omitempty"`
+	PetWindowEnabled       *bool                            `json:"petWindowEnabled,omitempty"`
 	PackIdleMotions        *map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
 	PackWorkMotions        *map[string][]string             `json:"packWorkMotions,omitempty"`
 	PackBusyMotions        *map[string][]string             `json:"packBusyMotions,omitempty"`
@@ -276,6 +329,8 @@ type ConfigPatch struct {
 	ChatterLevel           *string   `json:"chatterLevel,omitempty"`
 	AutoMatchPackPersona   *bool     `json:"autoMatchPackPersona,omitempty"`
 	TTSEnabled             *bool     `json:"ttsEnabled,omitempty"`
+	STTEnabled             *bool     `json:"sttEnabled,omitempty"`
+	CompanionEnabled       *bool     `json:"companionEnabled,omitempty"`
 	TTSIdleUnloadSec       *int      `json:"ttsIdleUnloadSec,omitempty"`
 	STTBackend             *string   `json:"sttBackend,omitempty"`
 	STTHotwords            *[]string `json:"sttHotwords,omitempty"`
@@ -313,6 +368,7 @@ func DefaultConfig() Config {
 	return Config{
 		PackID:                 "dafeiyu",
 		RuntimeMode:            RuntimeModeSuper,
+		PetWindowEnabled:       true,
 		Scale:                  1.0,
 		BubbleScale:            1.0,
 		BubbleScaleLinked:      true,
@@ -323,6 +379,8 @@ func DefaultConfig() Config {
 		ChatterLevel:           ChatterNormal,
 		AutoMatchPackPersona:   true,
 		TTSEnabled:             true,
+		STTEnabled:             true,
+		CompanionEnabled:       true,
 		TTSIdleUnloadSec:       180,
 		STTBackend:             STTBackendQwen3ASR,
 		STTHotwords:            DefaultSTTHotwords(),
@@ -539,14 +597,18 @@ type StateSnapshot struct {
 
 // HealthResponse is returned by GET /api/health.
 type HealthResponse struct {
-	OK          bool   `json:"ok"`
-	Version     string `json:"version"`
-	PID         int    `json:"pid,omitempty"`
-	ParentPID   int    `json:"parentPid,omitempty"`
-	ExePath     string `json:"exePath,omitempty"`
-	LSConnected bool   `json:"lsConnected"`
-	TTSStatus   string `json:"ttsStatus"` // sleeping | starting | ready
-	RuntimeMode string `json:"runtimeMode"`
+	OK                   bool   `json:"ok"`
+	Version              string `json:"version"`
+	PID                  int    `json:"pid,omitempty"`
+	ParentPID            int    `json:"parentPid,omitempty"`
+	ExePath              string `json:"exePath,omitempty"`
+	LSConnected          bool   `json:"lsConnected"`
+	TTSStatus            string `json:"ttsStatus"`                 // disabled | sleeping | starting | ready
+	STTStatus            string `json:"sttStatus,omitempty"`       // disabled | sleeping | ready
+	CompanionStatus      string `json:"companionStatus,omitempty"` // disabled | sleeping | running
+	RuntimeMode          string `json:"runtimeMode"`               // eco | minimal | super | custom
+	PetWindowEnabled     bool   `json:"petWindowEnabled"`
+	SystemMonitorEnabled bool   `json:"systemMonitorEnabled"`
 }
 
 // VoicePreset describes one built-in or user-imported voice preset.

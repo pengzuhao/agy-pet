@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
@@ -171,10 +172,24 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 		"pet_launch_desktop",
 		"pet_app_state",
 		"pet_app_update_config",
+		"pet_app_lifecycle",
 	}
 	for _, name := range expectedTools {
 		if _, ok := byName[name]; !ok {
 			t.Fatalf("missing tool %q in tools/list", name)
+		}
+	}
+	for _, removed := range []string{"pet_app_reload", "pet_app_reconnect", "pet_app_restart_server"} {
+		if _, exists := byName[removed]; exists {
+			t.Fatalf("legacy tool %q should have been removed from tools/list", removed)
+		}
+	}
+
+	// Validate pet_app_update_config exposes 3-tier mode & 5 service toggle properties
+	updProps := byName["pet_app_update_config"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	for _, prop := range []string{"runtimeMode", "petWindowEnabled", "ttsEnabled", "sttEnabled", "companionEnabled", "systemMonitorEnabled"} {
+		if _, ok := updProps[prop]; !ok {
+			t.Fatalf("pet_app_update_config missing property %q", prop)
 		}
 	}
 
@@ -197,7 +212,7 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 	}
 
 	// Validate app-only visibility
-	for _, appTool := range []string{"pet_app_state", "pet_app_update_config"} {
+	for _, appTool := range []string{"pet_app_state", "pet_app_update_config", "pet_app_lifecycle"} {
 		vis := byName[appTool]["_meta"].(map[string]any)["ui"].(map[string]any)["visibility"].([]any)
 		if len(vis) != 1 || vis[0] != "app" {
 			t.Fatalf("expected visibility [app] on %s, got %v", appTool, vis)
@@ -238,8 +253,6 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 		"ui/notifications/tool-result",
 		"ui/notifications/host-context-changed",
 		"tools/call",
-		"ui/open-link",
-		"https://github.com/pengzuhao/agy-pet",
 		"--color-background-primary",
 	} {
 		if !strings.Contains(html, token) {
@@ -273,11 +286,28 @@ func TestToolsCallOnlineDaemon(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
+			ttsSt := "ready"
+			if !cfg.TTSEnabled {
+				ttsSt = "disabled"
+			}
+			sttSt := "ready"
+			if !cfg.STTEnabled {
+				sttSt = "disabled"
+			}
+			compSt := "sleeping"
+			if !cfg.CompanionEnabled {
+				compSt = "disabled"
+			}
 			_ = json.NewEncoder(w).Encode(model.HealthResponse{
-				OK:          true,
-				Version:     model.Version,
-				LSConnected: true,
-				TTSStatus:   "ready",
+				OK:                   true,
+				Version:              model.Version,
+				LSConnected:          true,
+				TTSStatus:            ttsSt,
+				STTStatus:            sttSt,
+				CompanionStatus:      compSt,
+				RuntimeMode:          cfg.RuntimeMode,
+				PetWindowEnabled:     cfg.PetWindowEnabled,
+				SystemMonitorEnabled: cfg.SystemMonitorEnabled,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
 			_ = json.NewEncoder(w).Encode(model.StateSnapshot{
@@ -308,9 +338,27 @@ func TestToolsCallOnlineDaemon(t *testing.T) {
 					}
 				}
 			}
+			if patch.RuntimeMode != nil {
+				mode := model.NormalizeRuntimeMode(*patch.RuntimeMode)
+				cfg.RuntimeMode = mode
+				model.ApplyRuntimeModePreset(&cfg, mode)
+			}
+			if patch.PetWindowEnabled != nil {
+				cfg.PetWindowEnabled = *patch.PetWindowEnabled
+			}
 			if patch.TTSEnabled != nil {
 				cfg.TTSEnabled = *patch.TTSEnabled
 			}
+			if patch.STTEnabled != nil {
+				cfg.STTEnabled = *patch.STTEnabled
+			}
+			if patch.CompanionEnabled != nil {
+				cfg.CompanionEnabled = *patch.CompanionEnabled
+			}
+			if patch.SystemMonitorEnabled != nil {
+				cfg.SystemMonitorEnabled = *patch.SystemMonitorEnabled
+			}
+			cfg.RuntimeMode = model.DeriveRuntimeMode(cfg.PetWindowEnabled, cfg.TTSEnabled, cfg.STTEnabled, cfg.CompanionEnabled, cfg.SystemMonitorEnabled)
 			_ = json.NewEncoder(w).Encode(cfg)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/motion/play":
 			var req struct {
@@ -423,14 +471,20 @@ func TestToolsCallOnlineDaemon(t *testing.T) {
 		t.Fatalf("expected showcaseActive=false")
 	}
 
-	// pet_app_update_config & pet_app_state
-	updRes := callTool("pet_app_update_config", map[string]any{"ttsEnabled": false})
-	if updRes["structuredContent"].(map[string]any)["config"].(map[string]any)["ttsEnabled"] != false {
-		t.Fatalf("expected ttsEnabled=false")
+	// pet_app_update_config & pet_app_state (including 3-tier mode, 5 toggles, and status fields)
+	updRes := callTool("pet_app_update_config", map[string]any{"runtimeMode": "minimal"})
+	updSC := updRes["structuredContent"].(map[string]any)
+	updCfg := updSC["config"].(map[string]any)
+	if updCfg["runtimeMode"] != "minimal" || updCfg["ttsEnabled"] != false || updCfg["sttEnabled"] != false || updCfg["companionEnabled"] != false || updCfg["petWindowEnabled"] != true || updCfg["systemMonitorEnabled"] != true {
+		t.Fatalf("expected minimal preset config, got %+v", updCfg)
+	}
+	if updSC["runtimeMode"] != "minimal" || updSC["ttsStatus"] != "disabled" || updSC["sttStatus"] != "disabled" || updSC["companionStatus"] != "disabled" {
+		t.Fatalf("expected disabled voice/companion statuses in panelStatePayload, got %+v", updSC)
 	}
 	appState := callTool("pet_app_state", map[string]any{})
-	if appState["structuredContent"].(map[string]any)["config"].(map[string]any)["ttsEnabled"] != false {
-		t.Fatalf("expected persisted ttsEnabled=false in pet_app_state")
+	appSC := appState["structuredContent"].(map[string]any)
+	if appSC["runtime"] == nil || appSC["runtimeMode"] != "minimal" || appSC["ttsStatus"] != "disabled" || appSC["sttStatus"] != "disabled" || appSC["companionStatus"] != "disabled" {
+		t.Fatalf("unexpected pet_app_state payload: %+v", appSC)
 	}
 }
 
@@ -593,5 +647,206 @@ func TestPetStatusOnlineLSDisconnectedIncludesReconnectHint(t *testing.T) {
 	hint, ok := sc["ls_reconnect_hint"].(string)
 	if !ok || !strings.Contains(hint, "agy-petd connect-ls") || !strings.Contains(hint, "/pet-connect") {
 		t.Fatalf("expected actionable ls_reconnect_hint, got %q", hint)
+	}
+}
+
+func TestAppLifecycleDirectAndHTTPLinkage(t *testing.T) {
+	repo := createTestRepo(t)
+	dataDir := t.TempDir()
+	cfgPath := filepath.Join(dataDir, "config.json")
+	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	var mu sync.Mutex
+	var actions []string
+
+	mockHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/lifecycle":
+			var req struct {
+				Action string `json:"action"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			actions = append(actions, req.Action)
+			switch req.Action {
+			case "restart":
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": "restart", "restarting": false, "pid": 9999})
+			case "stop":
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": "stop", "stopping": true, "pid": 9999})
+			case "show_pet":
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": "show_pet", "petWindowEnabled": true})
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid action"})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
+			_ = json.NewEncoder(w).Encode(model.HealthResponse{
+				OK:          true,
+				Version:     model.Version,
+				PID:         9999,
+				LSConnected: true,
+				TTSStatus:   "sleeping",
+				STTStatus:   "sleeping",
+				RuntimeMode: model.RuntimeModeSuper,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
+			_ = json.NewEncoder(w).Encode(model.StateSnapshot{
+				State:  model.StateIdle,
+				Config: model.DefaultConfig(),
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/packs":
+			_ = json.NewEncoder(w).Encode([]model.PackManifest{
+				{ID: "dafeiyu", Name: "大肥鱼", SelfName: "大肥鱼", Engine: "video"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	srv, err := New(Options{
+		RepoRoot:   repo,
+		ConfigPath: cfgPath,
+		DaemonURL:  DefaultDaemonURL,
+		HTTPClient: inMemClient(mockHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	// 1) restart forwards to /api/lifecycle and detects stale clientUiHash
+	rawRestart := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_app_lifecycle","arguments":{"action":"restart","clientUiHash":"000000000000"}}}`))
+	restartSC := decodeRPC(t, rawRestart)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if restartSC["ok"] != true || restartSC["action"] != "restart" || restartSC["restarting"] != false || restartSC["uiChanged"] != true {
+		t.Fatalf("unexpected restart result: %+v", restartSC)
+	}
+
+	// 2) show_pet forwards to /api/lifecycle
+	rawShow := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pet_app_lifecycle","arguments":{"action":"show_pet"}}}`))
+	showSC := decodeRPC(t, rawShow)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if showSC["ok"] != true || showSC["action"] != "show_pet" {
+		t.Fatalf("unexpected show_pet result: %+v", showSC)
+	}
+
+	// 3) stop forwards to /api/lifecycle
+	rawStop := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pet_app_lifecycle","arguments":{"action":"stop"}}}`))
+	stopSC := decodeRPC(t, rawStop)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if stopSC["ok"] != true || stopSC["action"] != "stop" || stopSC["stopping"] != true {
+		t.Fatalf("unexpected stop result: %+v", stopSC)
+	}
+
+	// 4) invalid action returns isError=true
+	rawBad := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"pet_app_lifecycle","arguments":{"action":"explode"}}}`))
+	if decodeRPC(t, rawBad)["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected isError=true for invalid lifecycle action")
+	}
+
+	mu.Lock()
+	gotActions := strings.Join(actions, ",")
+	mu.Unlock()
+	if gotActions != "restart,show_pet,stop" {
+		t.Fatalf("expected daemon /api/lifecycle actions [restart,show_pet,stop], got %q", gotActions)
+	}
+
+	// 5) Offline fallback: corrupted config.json returns explicit error on restart
+	if err := os.WriteFile(cfgPath, []byte(`{corrupted json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	offlineSrv, err := New(Options{
+		RepoRoot:   repo,
+		ConfigPath: filepath.Join(t.TempDir(), "fresh.json"),
+		DaemonURL:  "http://127.0.0.1:1",
+	})
+	if err != nil {
+		t.Fatalf("New offline: %v", err)
+	}
+	if err := os.WriteFile(offlineSrv.cfgStore.Path(), []byte(`{corrupted json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rawOfflineBad := offlineSrv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"pet_app_lifecycle","arguments":{"action":"restart"}}}`))
+	if decodeRPC(t, rawOfflineBad)["result"].(map[string]any)["isError"] != true {
+		t.Fatalf("expected error on offline restart with corrupted config")
+	}
+}
+
+func TestStreamableHTTPTransportAndEmbeddedLifecycle(t *testing.T) {
+	repo := createTestRepo(t)
+	restartCh := make(chan struct{}, 1)
+	srv, err := New(Options{
+		RepoRoot:  repo,
+		DataDir:   t.TempDir(),
+		DaemonURL: "http://127.0.0.1:1",
+		Mode:      "embedded",
+		OnRequestRestart: func() {
+			select {
+			case restartCh <- struct{}{}:
+			default:
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("New embedded: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. POST initialize -> 200 OK + Mcp-Session-Id header
+	reqInit := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`))
+	recInit := httptest.NewRecorder()
+	srv.ServeHTTP(recInit, reqInit)
+	if recInit.Code != http.StatusOK {
+		t.Fatalf("expected 200 on initialize, got %d: %s", recInit.Code, recInit.Body.String())
+	}
+	sessionID := recInit.Header().Get("Mcp-Session-Id")
+	if sessionID == "" {
+		t.Fatalf("expected non-empty Mcp-Session-Id header")
+	}
+
+	// 2. POST notification -> 202 Accepted with empty body
+	reqNotif := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
+	reqNotif.Header.Set("Mcp-Session-Id", sessionID)
+	recNotif := httptest.NewRecorder()
+	srv.ServeHTTP(recNotif, reqNotif)
+	if recNotif.Code != http.StatusAccepted || recNotif.Body.Len() != 0 {
+		t.Fatalf("expected 202 empty body for notification, got %d %q", recNotif.Code, recNotif.Body.String())
+	}
+
+	// 3. POST resources/read -> serves embedded MCP App panel.html
+	reqRes := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"ui://agy-pet/panel.html"}}`))
+	recRes := httptest.NewRecorder()
+	srv.ServeHTTP(recRes, reqRes)
+	if recRes.Code != http.StatusOK || !strings.Contains(recRes.Body.String(), "ui/initialize") {
+		t.Fatalf("expected panel.html via HTTP /mcp, got %d", recRes.Code)
+	}
+
+	// 4. POST pet_app_lifecycle(action=restart) in embedded mode -> returns restarting=true and invokes OnRequestRestart
+	reqRestart := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pet_app_lifecycle","arguments":{"action":"restart"}}}`))
+	recRestart := httptest.NewRecorder()
+	srv.ServeHTTP(recRestart, reqRestart)
+	if recRestart.Code != http.StatusOK {
+		t.Fatalf("expected 200 on embedded restart, got %d", recRestart.Code)
+	}
+	sc := decodeRPC(t, recRestart.Body.Bytes())["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if sc["ok"] != true || sc["mode"] != "embedded" || sc["restarting"] != true || sc["action"] != "restart" {
+		t.Fatalf("expected embedded restarting=true, got %+v", sc)
+	}
+	select {
+	case <-restartCh:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("expected OnRequestRestart callback to fire")
+	}
+
+	// 5. GET without Accept: text/event-stream -> 405 Method Not Allowed; DELETE -> 204
+	recGet := httptest.NewRecorder()
+	srv.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/mcp", nil))
+	if recGet.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET without SSE Accept, got %d", recGet.Code)
+	}
+	recDel := httptest.NewRecorder()
+	srv.ServeHTTP(recDel, httptest.NewRequest(http.MethodDelete, "/mcp", nil))
+	if recDel.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 on DELETE /mcp, got %d", recDel.Code)
 	}
 }

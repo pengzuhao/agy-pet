@@ -410,7 +410,10 @@ struct AppConfig: Codable, Equatable {
     var userNickname: String
     var chatterLevel: String
     var autoMatchPackPersona: Bool
+    var petWindowEnabled: Bool
     var ttsEnabled: Bool
+    var sttEnabled: Bool
+    var companionEnabled: Bool
     var ttsIdleUnloadSec: Int
     var sttBackend: String
     var sttHotwords: [String]
@@ -443,13 +446,82 @@ struct AppConfig: Codable, Equatable {
 
     static func normalizeRuntimeMode(_ raw: String?) -> String {
         switch (raw ?? "super").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "minimal", "lite", "eco", "no-voice": return "minimal"
+        case "eco": return "eco"
+        case "minimal", "lite", "no-voice": return "minimal"
+        case "super", "full", "pro": return "super"
+        case "custom": return "custom"
         default: return "super"
         }
     }
 
+    static func deriveRuntimeMode(
+        petWindowEnabled: Bool,
+        ttsEnabled: Bool,
+        sttEnabled: Bool,
+        companionEnabled: Bool,
+        systemMonitorEnabled: Bool
+    ) -> String {
+        if !petWindowEnabled && !ttsEnabled && !sttEnabled && !companionEnabled && !systemMonitorEnabled {
+            return "eco"
+        }
+        if petWindowEnabled && !ttsEnabled && !sttEnabled && !companionEnabled && systemMonitorEnabled {
+            return "minimal"
+        }
+        if petWindowEnabled && ttsEnabled && sttEnabled && companionEnabled && systemMonitorEnabled {
+            return "super"
+        }
+        return "custom"
+    }
+
+    mutating func applyRuntimeModePreset(_ rawMode: String) {
+        let mode = Self.normalizeRuntimeMode(rawMode)
+        switch mode {
+        case "eco":
+            petWindowEnabled = false
+            ttsEnabled = false
+            sttEnabled = false
+            companionEnabled = false
+            systemMonitorEnabled = false
+            runtimeMode = "eco"
+        case "minimal":
+            petWindowEnabled = true
+            ttsEnabled = false
+            sttEnabled = false
+            companionEnabled = false
+            systemMonitorEnabled = true
+            runtimeMode = "minimal"
+        case "super":
+            petWindowEnabled = true
+            ttsEnabled = true
+            sttEnabled = true
+            companionEnabled = true
+            systemMonitorEnabled = true
+            runtimeMode = "super"
+        default:
+            runtimeMode = Self.deriveRuntimeMode(
+                petWindowEnabled: petWindowEnabled,
+                ttsEnabled: ttsEnabled,
+                sttEnabled: sttEnabled,
+                companionEnabled: companionEnabled,
+                systemMonitorEnabled: systemMonitorEnabled
+            )
+        }
+    }
+
+    var normalizedRuntimeMode: String {
+        return Self.normalizeRuntimeMode(runtimeMode)
+    }
+
     var isMinimalMode: Bool {
-        return Self.normalizeRuntimeMode(runtimeMode) == "minimal"
+        return normalizedRuntimeMode == "minimal"
+    }
+
+    var isEcoMode: Bool {
+        return normalizedRuntimeMode == "eco"
+    }
+
+    var isVoiceChatAvailable: Bool {
+        return sttEnabled && companionEnabled
     }
 
     static func normalizePreferredAgent(_ raw: String?) -> String {
@@ -746,7 +818,10 @@ struct AppConfig: Codable, Equatable {
         userNickname: "",
         chatterLevel: "normal",
         autoMatchPackPersona: true,
+        petWindowEnabled: true,
         ttsEnabled: true,
+        sttEnabled: true,
+        companionEnabled: true,
         ttsIdleUnloadSec: 180,
         sttBackend: STTBackendMode.qwen3ASR.rawValue,
         sttHotwords: AppConfig.defaultSTTHotwords,
@@ -809,7 +884,10 @@ struct AppConfig: Codable, Equatable {
         userNickname: String = "",
         chatterLevel: String = "normal",
         autoMatchPackPersona: Bool = true,
+        petWindowEnabled: Bool = true,
         ttsEnabled: Bool,
+        sttEnabled: Bool = true,
+        companionEnabled: Bool = true,
         ttsIdleUnloadSec: Int,
         sttBackend: String = STTBackendMode.qwen3ASR.rawValue,
         sttHotwords: [String] = AppConfig.defaultSTTHotwords,
@@ -857,7 +935,10 @@ struct AppConfig: Codable, Equatable {
         self.userNickname = userNickname
         self.chatterLevel = Self.normalizeChatterLevel(chatterLevel)
         self.autoMatchPackPersona = autoMatchPackPersona
+        self.petWindowEnabled = petWindowEnabled
         self.ttsEnabled = ttsEnabled
+        self.sttEnabled = sttEnabled
+        self.companionEnabled = companionEnabled
         self.ttsIdleUnloadSec = ttsIdleUnloadSec
         self.sttBackend = Self.normalizeSTTBackend(sttBackend)
         self.sttHotwords = sttHotwords
@@ -914,7 +995,33 @@ struct AppConfig: Codable, Equatable {
         self.userNickname = (try? c.decode(String.self, forKey: .userNickname)) ?? d.userNickname
         self.chatterLevel = Self.normalizeChatterLevel((try? c.decode(String.self, forKey: .chatterLevel)) ?? d.chatterLevel)
         self.autoMatchPackPersona = (try? c.decode(Bool.self, forKey: .autoMatchPackPersona)) ?? d.autoMatchPackPersona
-        self.ttsEnabled = (try? c.decode(Bool.self, forKey: .ttsEnabled)) ?? d.ttsEnabled
+        let decodedPetWindow = try? c.decode(Bool.self, forKey: .petWindowEnabled)
+        let decodedTTS = try? c.decode(Bool.self, forKey: .ttsEnabled)
+        let decodedSTT = try? c.decode(Bool.self, forKey: .sttEnabled)
+        let decodedCompanion = try? c.decode(Bool.self, forKey: .companionEnabled)
+        let decodedSysMon = try? c.decode(Bool.self, forKey: .systemMonitorEnabled)
+
+        switch self.runtimeMode {
+        case "eco":
+            self.petWindowEnabled = decodedPetWindow ?? false
+            self.ttsEnabled = decodedTTS ?? false
+            self.sttEnabled = decodedSTT ?? false
+            self.companionEnabled = decodedCompanion ?? false
+            self.systemMonitorEnabled = decodedSysMon ?? false
+        case "minimal":
+            self.petWindowEnabled = decodedPetWindow ?? true
+            self.ttsEnabled = decodedTTS ?? false
+            self.sttEnabled = decodedSTT ?? false
+            self.companionEnabled = decodedCompanion ?? false
+            self.systemMonitorEnabled = decodedSysMon ?? true
+        default:
+            let resolvedTTS = decodedTTS ?? d.ttsEnabled
+            self.petWindowEnabled = decodedPetWindow ?? d.petWindowEnabled
+            self.ttsEnabled = resolvedTTS
+            self.sttEnabled = decodedSTT ?? (self.runtimeMode == "super" ? resolvedTTS : d.sttEnabled)
+            self.companionEnabled = decodedCompanion ?? (self.runtimeMode == "super" ? resolvedTTS : d.companionEnabled)
+            self.systemMonitorEnabled = decodedSysMon ?? d.systemMonitorEnabled
+        }
         self.ttsIdleUnloadSec = (try? c.decode(Int.self, forKey: .ttsIdleUnloadSec)) ?? d.ttsIdleUnloadSec
         self.sttBackend = Self.normalizeSTTBackend((try? c.decode(String.self, forKey: .sttBackend)) ?? d.sttBackend)
         self.sttHotwords = (try? c.decode([String].self, forKey: .sttHotwords)) ?? d.sttHotwords
@@ -929,7 +1036,6 @@ struct AppConfig: Codable, Equatable {
         self.sceneBackground = (try? c.decode(Bool.self, forKey: .sceneBackground)) ?? d.sceneBackground
         self.autonomousLife = (try? c.decode(Bool.self, forKey: .autonomousLife)) ?? d.autonomousLife
         self.patrolEnabled = (try? c.decode(Bool.self, forKey: .patrolEnabled)) ?? d.patrolEnabled
-        self.systemMonitorEnabled = (try? c.decode(Bool.self, forKey: .systemMonitorEnabled)) ?? d.systemMonitorEnabled
         self.monitorPerfEnabled = (try? c.decode(Bool.self, forKey: .monitorPerfEnabled)) ?? d.monitorPerfEnabled
         self.monitorPowerEnabled = (try? c.decode(Bool.self, forKey: .monitorPowerEnabled)) ?? d.monitorPowerEnabled
         self.monitorNetworkEnabled = (try? c.decode(Bool.self, forKey: .monitorNetworkEnabled)) ?? d.monitorNetworkEnabled

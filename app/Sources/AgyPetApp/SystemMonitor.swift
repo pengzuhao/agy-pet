@@ -43,6 +43,7 @@ final class SystemMonitor {
     private var externalMicFirstSeenAt: Date?
 
     private(set) var metrics: SystemMetrics = .initial
+    private(set) var isRunning: Bool = false
 
     var onMetricsUpdated: ((SystemMetrics) -> Void)?
     var onMeetingStateChanged: ((Bool) -> Void)?
@@ -181,6 +182,7 @@ final class SystemMonitor {
 
     func start() {
         stop()
+        isRunning = true
         lastSampleDate = Date()
         registerObservers()
         registerCoreAudioOutputListener()
@@ -197,12 +199,19 @@ final class SystemMonitor {
     }
 
     func stop() {
+        isRunning = false
         sampleTimer?.invalidate()
         sampleTimer = nil
         sceneFocusTimer?.invalidate()
         sceneFocusTimer = nil
         offlineDebounceTimer?.invalidate()
         offlineDebounceTimer = nil
+        externalMicFirstSeenAt = nil
+        if metrics.inMeeting {
+            metrics.inMeeting = false
+            metrics.meetingReason = ""
+            prevInMeeting = false
+        }
 
         pathMonitor?.cancel()
         pathMonitor = nil

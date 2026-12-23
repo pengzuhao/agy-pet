@@ -129,11 +129,17 @@ func (m *Manager) BaseURL() string {
 // Warmup pre-starts the local MLX voice-engine in the background so subsequent
 // voice chat and click interactions pay zero model cold-load latency.
 func (m *Manager) Warmup(ctx context.Context) error {
+	if m.cfgStore != nil && !m.cfgStore.Get().TTSEnabled {
+		return fmt.Errorf("%w: tts disabled", ErrUnavailable)
+	}
 	return m.ensureRunning(ctx)
 }
 
 // WarmupSTT ensures voice-engine is running and lazily loads the requested local STT model.
 func (m *Manager) WarmupSTT(ctx context.Context, backend string) error {
+	if m.cfgStore != nil && !m.cfgStore.Get().STTEnabled {
+		return fmt.Errorf("%w: stt disabled", ErrUnavailable)
+	}
 	if strings.EqualFold(strings.TrimSpace(backend), model.STTBackendApple) {
 		return nil
 	}
@@ -172,6 +178,9 @@ func (m *Manager) Transcribe(
 ) (TranscribeResponse, error) {
 	if len(wavBytes) == 0 {
 		return TranscribeResponse{}, errors.New("empty audio")
+	}
+	if m.cfgStore != nil && !m.cfgStore.Get().STTEnabled {
+		return TranscribeResponse{}, fmt.Errorf("%w: stt disabled", ErrUnavailable)
 	}
 	m.beginUse()
 	defer m.endUse()
@@ -217,6 +226,9 @@ func (m *Manager) Transcribe(
 
 // Synthesize ensures voice-engine is running (spawning on demand if available) and synthesizes WAV bytes.
 func (m *Manager) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte, error) {
+	if m.cfgStore != nil && !m.cfgStore.Get().TTSEnabled {
+		return nil, fmt.Errorf("%w: tts disabled", ErrUnavailable)
+	}
 	if req.Speed <= 0 {
 		req.Speed = 1.0
 	}
@@ -353,6 +365,12 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) ensureRunning(ctx context.Context) error {
+	if m.cfgStore != nil {
+		cfg := m.cfgStore.Get()
+		if !cfg.TTSEnabled && !cfg.STTEnabled {
+			return fmt.Errorf("%w: voice engine disabled", ErrUnavailable)
+		}
+	}
 	// Fast path: check if already healthy.
 	if m.checkHealth(ctx) {
 		m.mu.Lock()

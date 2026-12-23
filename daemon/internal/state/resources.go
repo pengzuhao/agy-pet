@@ -215,7 +215,7 @@ func collectReadOnlyResourcesFresh(ctx context.Context, ttsBaseURL, ttsStatus st
 		}
 	}()
 
-	if strings.TrimSpace(ttsBaseURL) != "" && ttsStatus != "sleeping" {
+	if strings.TrimSpace(ttsBaseURL) != "" && ttsStatus != "sleeping" && ttsStatus != "disabled" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

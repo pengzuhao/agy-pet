@@ -232,6 +232,17 @@
   const selFxLevel = document.getElementById('sel-fx-level');
   const selMotionSpeed = document.getElementById('sel-motion-speed');
   const runtimeModePill = document.getElementById('runtime-mode-pill');
+  const servicesSummaryPill = document.getElementById('services-summary-pill');
+  const swSvcPetWindow = document.getElementById('sw-svc-pet-window');
+  const swSvcTts = document.getElementById('sw-svc-tts');
+  const swSvcStt = document.getElementById('sw-svc-stt');
+  const swSvcCompanion = document.getElementById('sw-svc-companion');
+  const swSvcSysmon = document.getElementById('sw-svc-sysmon');
+  const svcStatusPet = document.getElementById('svc-status-pet');
+  const svcStatusTts = document.getElementById('svc-status-tts');
+  const svcStatusStt = document.getElementById('svc-status-stt');
+  const svcStatusCompanion = document.getElementById('svc-status-companion');
+  const svcStatusSysmon = document.getElementById('svc-status-sysmon');
   const swShowInDock = document.getElementById('sw-show-in-dock');
   const swLaunchAtLogin = document.getElementById('sw-launch-at-login');
   const btnRelaunchApp = document.getElementById('btn-relaunch-app');
@@ -268,26 +279,89 @@
     btnQuitApp.onclick = () => postNative({ type: 'quitApp' });
   }
 
+  function setSvcChip(el, text, kind) {
+    if (!el) return;
+    el.textContent = text;
+    el.className = `svc-status-chip ${kind || ''}`.trim();
+  }
+
+  function formatRuntimeStatusChip(enabled, rawStatus) {
+    if (!enabled) return { text: '已关闭', kind: 'is-off' };
+    const s = String(rawStatus || '').toLowerCase();
+    if (s === 'ready' || s === 'running') return { text: '运行中', kind: 'is-active' };
+    if (s === 'starting') return { text: '启动中', kind: 'is-sleep' };
+    if (s === 'disabled') return { text: '已关闭', kind: 'is-off' };
+    return { text: '休眠待命', kind: 'is-sleep' };
+  }
+
   function syncRuntimeModeUI() {
-    const mode = state.config.runtimeMode === 'minimal' ? 'minimal' : 'super';
+    const mode = core.normalizeRuntimeMode(state.config.runtimeMode);
     if (runtimeModePill) {
-      runtimeModePill.textContent = mode === 'minimal' ? '🪶 极简模式 · 省资源' : '🚀 超级模式 · 全功能';
+      if (mode === 'eco') runtimeModePill.textContent = '🪫 极省模式 · 仅提醒';
+      else if (mode === 'minimal') runtimeModePill.textContent = '🪶 轻量伴侣 · 零语音模型';
+      else if (mode === 'custom') runtimeModePill.textContent = '🎛️ 自定义服务组合 (自定义)';
+      else runtimeModePill.textContent = '🚀 全能语音 · 完整功能';
     }
     document.querySelectorAll('#runtime-mode-grid [data-runtime-mode]').forEach((card) => {
       card.classList.toggle('selected', card.getAttribute('data-runtime-mode') === mode);
     });
+
+    const petOn = state.config.petWindowEnabled !== false;
+    const ttsOn = !!state.config.ttsEnabled;
+    const sttOn = state.config.sttEnabled !== false;
+    const compOn = state.config.companionEnabled !== false;
+    const sysOn = state.config.systemMonitorEnabled !== false;
+
+    if (swSvcPetWindow) swSvcPetWindow.checked = petOn;
+    if (swSvcTts) swSvcTts.checked = ttsOn;
+    if (swSvcStt) swSvcStt.checked = sttOn;
+    if (swSvcCompanion) swSvcCompanion.checked = compOn;
+    if (swSvcSysmon) swSvcSysmon.checked = sysOn;
+
+    const activeCount = [petOn, ttsOn, sttOn, compOn, sysOn].filter(Boolean).length;
+    if (servicesSummaryPill) {
+      servicesSummaryPill.textContent = `${activeCount} / 5 已开启`;
+    }
+
+    const h = state.health || {};
+    setSvcChip(svcStatusPet, petOn ? '显示中' : '已关闭 · 0 GPU', petOn ? 'is-active' : 'is-off');
+    const ttsChip = formatRuntimeStatusChip(ttsOn, h.ttsStatus);
+    setSvcChip(svcStatusTts, ttsChip.text, ttsChip.kind);
+    const sttChip = formatRuntimeStatusChip(sttOn, h.sttStatus);
+    setSvcChip(svcStatusStt, sttChip.text, sttChip.kind);
+    const compChip = formatRuntimeStatusChip(compOn, h.companionStatus);
+    setSvcChip(svcStatusCompanion, compChip.text, compChip.kind);
+    setSvcChip(svcStatusSysmon, sysOn ? '轮询中' : '已停止', sysOn ? 'is-active' : 'is-off');
   }
 
   document.querySelectorAll('#runtime-mode-grid [data-runtime-mode]').forEach((card) => {
     card.addEventListener('click', () => {
-      const mode = card.getAttribute('data-runtime-mode') || 'super';
-      state.config.runtimeMode = mode;
-      state.config.ttsEnabled = (mode !== 'minimal');
+      const mode = core.normalizeRuntimeMode(card.getAttribute('data-runtime-mode') || 'super');
+      core.applyRuntimeModePreset(mode, state.config);
       syncRuntimeModeUI();
       core.syncAllSwitches();
-      postNative({ type: 'updateConfig', patch: { runtimeMode: mode, ttsEnabled: mode !== 'minimal' } });
+      if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
+      postNative({ type: 'updateConfig', patch: { runtimeMode: mode } });
     });
   });
+
+  function bindServiceToggle(el, key) {
+    if (!el) return;
+    el.onchange = () => {
+      const checked = !!el.checked;
+      state.config[key] = checked;
+      state.config.runtimeMode = core.deriveRuntimeMode(state.config);
+      syncRuntimeModeUI();
+      core.syncAllSwitches();
+      if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
+      postNative({ type: 'updateConfig', patch: { [key]: checked } });
+    };
+  }
+  bindServiceToggle(swSvcPetWindow, 'petWindowEnabled');
+  bindServiceToggle(swSvcTts, 'ttsEnabled');
+  bindServiceToggle(swSvcStt, 'sttEnabled');
+  bindServiceToggle(swSvcCompanion, 'companionEnabled');
+  bindServiceToggle(swSvcSysmon, 'systemMonitorEnabled');
 
   function syncSwitches() {
     syncRuntimeModeUI();

@@ -8,6 +8,7 @@ final class DaemonClient: @unchecked Sendable {
     private var _sseTask: Task<Void, Never>?
     private var _isStopped = false
     private var _isShuttingDown = false
+    private var _hasCompletedShutdownSync = false
     private var _managedDaemonProcess: Process?
     private var _daemonRestartTimestamps: [Date] = []
 
@@ -51,6 +52,7 @@ final class DaemonClient: @unchecked Sendable {
     var onMotionPlay: ((MotionPlayEvent) -> Void)?
     var onLSStatusChanged: ((Bool) -> Void)?
     var onVoiceSetupProgress: ((VoiceRuntimeStatus) -> Void)?
+    var onLifecycleEvent: ((String) -> Void)?
 
     init(baseURLString: String = "http://127.0.0.1:17388") {
         self.baseURL = URL(string: baseURLString)!
@@ -148,6 +150,7 @@ final class DaemonClient: @unchecked Sendable {
         stateLock.withLock {
             _isShuttingDown = false
             _isStopped = false
+            _hasCompletedShutdownSync = false
         }
 
         let health = await ensureDaemonRunning()
@@ -157,13 +160,24 @@ final class DaemonClient: @unchecked Sendable {
 
     /// Synchronously stops agy-petd (and its child voice-engine process group) during App termination.
     func shutdownManagedDaemonSync() {
-        stateLock.lock()
-        _isShuttingDown = true
-        _isStopped = true
-        let task = _sseTask
-        _sseTask = nil
-        stateLock.unlock()
+        let alreadyDone: Bool = stateLock.withLock {
+            let done = _hasCompletedShutdownSync
+            _isShuttingDown = true
+            _isStopped = true
+            _hasCompletedShutdownSync = true
+            return done
+        }
+        let task: Task<Void, Never>? = stateLock.withLock {
+            let t = _sseTask
+            _sseTask = nil
+            return t
+        }
         task?.cancel()
+        if alreadyDone {
+            terminateManagedProcessIfNeeded()
+            stop()
+            return
+        }
 
         // 1. Graceful HTTP shutdown so agy-petd stops voice-engine process group & flushes memory.
         sendShutdownRequestSync(timeoutSec: 1.8)
@@ -679,6 +693,24 @@ final class DaemonClient: @unchecked Sendable {
         case "voice_setup_progress":
             if let status = try? decoder.decode(VoiceRuntimeStatus.self, from: jsonData) {
                 await MainActor.run { self.onVoiceSetupProgress?(status) }
+            }
+        case "lifecycle":
+            if let evt = try? decoder.decode(LifecycleEvent.self, from: jsonData) {
+                let action = evt.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard !action.isEmpty else { return }
+                if action == "quit_app" {
+                    // Immediately disarm watchdog & SSE reconnect before agy-petd's 250ms self-exit races us.
+                    stateLock.withLock {
+                        _isShuttingDown = true
+                        _isStopped = true
+                    }
+                } else if action == "restart_daemon" {
+                    // Prevent terminationHandler auto-revive from racing restartManagedDaemon().
+                    stateLock.withLock {
+                        _isShuttingDown = true
+                    }
+                }
+                await MainActor.run { self.onLifecycleEvent?(action) }
             }
         default:
             break

@@ -73,6 +73,17 @@ func (s *Store) Get() model.Config {
 	return cloneConfig(s.cfg)
 }
 
+// Reload re-reads the backing config file from disk (preserving current state on parse error)
+// and returns a deep copy of the reloaded configuration.
+func (s *Store) Reload() (model.Config, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.load(); err != nil {
+		return model.Config{}, err
+	}
+	return cloneConfig(s.cfg), nil
+}
+
 // Update merges a partial patch into the current config, validates it, and persists atomically.
 func (s *Store) Update(patch model.ConfigPatch) (model.Config, error) {
 	s.mu.Lock()
@@ -143,9 +154,12 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.RuntimeMode != nil {
 		mode := model.NormalizeRuntimeMode(*p.RuntimeMode)
 		cfg.RuntimeMode = mode
-		if p.TTSEnabled == nil {
-			cfg.TTSEnabled = (mode != model.RuntimeModeMinimal)
+		if mode == model.RuntimeModeEco || mode == model.RuntimeModeMinimal || mode == model.RuntimeModeSuper {
+			model.ApplyRuntimeModePreset(cfg, mode)
 		}
+	}
+	if p.PetWindowEnabled != nil {
+		cfg.PetWindowEnabled = *p.PetWindowEnabled
 	}
 	if p.PackIdleMotions != nil {
 		if cfg.PackIdleMotions == nil {
@@ -273,6 +287,12 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	}
 	if p.TTSEnabled != nil {
 		cfg.TTSEnabled = *p.TTSEnabled
+	}
+	if p.STTEnabled != nil {
+		cfg.STTEnabled = *p.STTEnabled
+	}
+	if p.CompanionEnabled != nil {
+		cfg.CompanionEnabled = *p.CompanionEnabled
 	}
 	if p.TTSIdleUnloadSec != nil {
 		cfg.TTSIdleUnloadSec = *p.TTSIdleUnloadSec
@@ -424,9 +444,13 @@ func validateAndNormalize(cfg *model.Config) error {
 	if !model.ValidRuntimeMode(cfg.RuntimeMode) {
 		return fmt.Errorf("invalid runtimeMode %q", cfg.RuntimeMode)
 	}
-	if cfg.RuntimeMode == model.RuntimeModeMinimal {
-		cfg.TTSEnabled = false
-	}
+	cfg.RuntimeMode = model.DeriveRuntimeMode(
+		cfg.PetWindowEnabled,
+		cfg.TTSEnabled,
+		cfg.STTEnabled,
+		cfg.CompanionEnabled,
+		cfg.SystemMonitorEnabled,
+	)
 	if !personas.Valid(cfg.PersonaID) {
 		return fmt.Errorf("invalid personaId %q", cfg.PersonaID)
 	}

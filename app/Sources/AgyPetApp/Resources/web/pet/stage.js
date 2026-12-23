@@ -2129,8 +2129,9 @@
   let lastMs = performance.now();
   let ecoFrameTimer = null;
   let rafScheduled = false;
+  let isRenderPaused = false;
   function computeTargetFrameDelayMs() {
-    if (document.hidden) return 250;
+    if (document.hidden || isRenderPaused) return 250;
     const pointerIdleMs = performance.now() - lastPointerAt;
     const isCalmEco = (
       !isHovering &&
@@ -2145,6 +2146,7 @@
     return isCalmEco ? 41 : 0;
   }
   function scheduleNextFrame() {
+    if (isRenderPaused) return;
     const delayMs = computeTargetFrameDelayMs();
     if (delayMs > 0) {
       if (ecoFrameTimer || rafScheduled) return;
@@ -2161,6 +2163,7 @@
     }
   }
   function wakeLoop() {
+    if (isRenderPaused) return;
     if (ecoFrameTimer) {
       clearTimeout(ecoFrameTimer);
       ecoFrameTimer = null;
@@ -2172,6 +2175,10 @@
   }
   function mainLoop(now) {
     rafScheduled = false;
+    if (isRenderPaused) {
+      lastMs = now;
+      return;
+    }
     if (document.hidden) {
       lastMs = now;
       scheduleNextFrame();
@@ -2525,6 +2532,36 @@
       document.body.setAttribute('data-chat-mode', chatModePhase);
       if (micBtn) {
         micBtn.classList.toggle('chat-active', !!active);
+      }
+    },
+    setRenderPaused(paused) {
+      const next = !!paused;
+      if (isRenderPaused === next) return;
+      isRenderPaused = next;
+      if (isRenderPaused) {
+        if (ecoFrameTimer) {
+          clearTimeout(ecoFrameTimer);
+          ecoFrameTimer = null;
+        }
+        if (autonomousLifeTimer) {
+          clearTimeout(autonomousLifeTimer);
+          autonomousLifeTimer = null;
+        }
+        try { if (spriteVideo) spriteVideo.pause(); } catch (e) {}
+      } else {
+        lastMs = performance.now();
+        try {
+          if (spriteVideo && !spriteVideo.classList.contains('hidden')) {
+            spriteVideo.play().catch(() => {});
+          }
+        } catch (e) {}
+        if (autonomousLifeEnabled) {
+          scheduleAutonomousLife(false);
+        }
+        if (!rafScheduled) {
+          rafScheduled = true;
+          requestAnimationFrame(mainLoop);
+        }
       }
     }
   };

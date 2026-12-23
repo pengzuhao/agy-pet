@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,15 @@ import (
 //go:embed panel.html
 var panelHTML string
 
+// ComputeHTMLHash returns the 12-char lowercase SHA-256 hex prefix of html.
+func ComputeHTMLHash(html string) string {
+	if html == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(html))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
 const (
 	PanelResourceURI       = "ui://agy-pet/panel.html"
 	MCPAppMimeType         = "text/html;profile=mcp-app"
@@ -40,34 +51,46 @@ const (
 	lsReconnectHintText    = "Antigravity LS is currently disconnected; Hooks/MCP work normally. To enable voice sidebar dispatch, run agy-petd connect-ls or /pet-connect inside an Antigravity chat."
 )
 
-// Options configures the MCP stdio server.
+// Options configures the MCP server (embedded Streamable HTTP or standalone stdio).
 type Options struct {
-	RepoRoot   string
-	DataDir    string
-	ConfigPath string
-	DaemonURL  string
-	PackLoader *packs.Loader
-	HTTPClient *http.Client
-	GOOS       string
-	RunScript  func(ctx context.Context, scriptPath string) (string, error)
-	Logger     *log.Logger
+	RepoRoot         string
+	DataDir          string
+	ConfigPath       string
+	ConfigStore      *config.Store
+	DaemonURL        string
+	Mode             string // "embedded" (in-process HTTP /mcp) or "stdio"
+	PackLoader       *packs.Loader
+	HTTPClient       *http.Client
+	GOOS             string
+	RunScript        func(ctx context.Context, scriptPath string) (string, error)
+	OnRequestRestart func()
+	OnLifecycle      func(ctx context.Context, action, reason string) (map[string]any, error)
+	Logger           *log.Logger
 }
 
-// Server implements a pure Go standard library MCP stdio JSON-RPC 2.0 server
+// Server implements a pure Go standard library MCP JSON-RPC 2.0 server
+// supporting both embedded Streamable HTTP (/mcp) and stdio transports
 // with Antigravity MCP App UI support.
 type Server struct {
-	repoRoot     string
-	dataDir      string
-	daemonURL    string
-	daemonOrigin string
-	goos         string
-	httpClient   *http.Client
-	cfgStore     *config.Store
-	packLoader   *packs.Loader
-	runScript    func(ctx context.Context, scriptPath string) (string, error)
-	logger       *log.Logger
+	repoRoot         string
+	dataDir          string
+	daemonURL        string
+	daemonOrigin     string
+	mode             string
+	goos             string
+	httpClient       *http.Client
+	cfgStore         *config.Store
+	packLoader       *packs.Loader
+	runScript        func(ctx context.Context, scriptPath string) (string, error)
+	onRequestRestart func()
+	lifecycleMu      sync.RWMutex
+	onLifecycle      func(ctx context.Context, action, reason string) (map[string]any, error)
+	logger           *log.Logger
 
-	writeMu sync.Mutex
+	writeMu   sync.Mutex
+	sseMu     sync.Mutex
+	sseSubs   map[chan []byte]struct{}
+	sseClosed bool
 }
 
 // New constructs an MCP Server instance.
@@ -96,9 +119,18 @@ func New(opts Options) (*Server, error) {
 		}
 	}
 
-	cfgStore, err := config.NewStore(cfgPath)
-	if err != nil {
-		return nil, fmt.Errorf("init config store: %w", err)
+	cfgStore := opts.ConfigStore
+	if cfgStore == nil {
+		var err error
+		cfgStore, err = config.NewStore(cfgPath)
+		if err != nil {
+			return nil, fmt.Errorf("init config store: %w", err)
+		}
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	if mode == "" {
+		mode = "stdio"
 	}
 
 	client := opts.HTTPClient
@@ -122,21 +154,38 @@ func New(opts Options) (*Server, error) {
 	}
 
 	s := &Server{
-		repoRoot:     repoRoot,
-		dataDir:      strings.TrimSpace(opts.DataDir),
-		daemonURL:    daemonURL,
-		daemonOrigin: daemonOrigin,
-		goos:         goos,
-		httpClient:   client,
-		cfgStore:     cfgStore,
-		packLoader:   packLoader,
-		runScript:    opts.RunScript,
-		logger:       logger,
+		repoRoot:         repoRoot,
+		dataDir:          strings.TrimSpace(opts.DataDir),
+		daemonURL:        daemonURL,
+		daemonOrigin:     daemonOrigin,
+		mode:             mode,
+		goos:             goos,
+		httpClient:       client,
+		cfgStore:         cfgStore,
+		packLoader:       packLoader,
+		runScript:        opts.RunScript,
+		onRequestRestart: opts.OnRequestRestart,
+		onLifecycle:      opts.OnLifecycle,
+		logger:           logger,
 	}
 	if s.runScript == nil {
 		s.runScript = s.defaultRunScript
 	}
 	return s, nil
+}
+
+// SetLifecycleHandler wires an in-process lifecycle executor (e.g. daemon server.ExecuteLifecycle)
+// so embedded /mcp calls handle restart/stop/show_pet directly without a loopback HTTP hop.
+func (s *Server) SetLifecycleHandler(fn func(ctx context.Context, action, reason string) (map[string]any, error)) {
+	s.lifecycleMu.Lock()
+	s.onLifecycle = fn
+	s.lifecycleMu.Unlock()
+}
+
+func (s *Server) getLifecycleHandler() func(ctx context.Context, action, reason string) (map[string]any, error) {
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	return s.onLifecycle
 }
 
 func extractOrigin(rawURL string) string {
@@ -332,6 +381,28 @@ func (s *Server) resourceDefinitions() []map[string]any {
 	}
 }
 
+func (s *Server) currentPanelHTML() string {
+	if customPath := strings.TrimSpace(os.Getenv("AGY_PET_PANEL_HTML")); customPath != "" {
+		if data, err := os.ReadFile(customPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
+			return string(data)
+		}
+	}
+	return panelHTML
+}
+
+func (s *Server) currentRuntimeInfo() *runtimeInfo {
+	mode := s.mode
+	if mode == "" {
+		mode = "stdio"
+	}
+	return &runtimeInfo{
+		PID:     os.Getpid(),
+		Mode:    mode,
+		UIHash:  ComputeHTMLHash(s.currentPanelHTML()),
+		Version: model.Version,
+	}
+}
+
 func (s *Server) handleResourcesRead(params json.RawMessage) (any, *rpcError) {
 	var p struct {
 		URI string `json:"uri"`
@@ -347,7 +418,7 @@ func (s *Server) handleResourcesRead(params json.RawMessage) (any, *rpcError) {
 			{
 				"uri":      PanelResourceURI,
 				"mimeType": MCPAppMimeType,
-				"text":     panelHTML,
+				"text":     s.currentPanelHTML(),
 				"_meta":    s.resourceMeta(),
 			},
 		},
@@ -528,7 +599,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_app_update_config",
 			"title":       "App Config Update",
-			"description": "App-only tool for panel.html to merge a partial configuration patch into AGY-Pet.",
+			"description": "App-only tool for panel.html to merge a partial configuration patch into AGY-Pet (including runtimeMode and the 5 resource service toggles).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -537,6 +608,12 @@ func (s *Server) toolDefinitions() []map[string]any {
 						"description": "Optional nested ConfigPatch object; top-level ConfigPatch fields are also accepted directly.",
 					},
 					"packId":               map[string]any{"type": "string"},
+					"runtimeMode":          map[string]any{"type": "string", "enum": []string{"eco", "minimal", "super", "custom"}},
+					"petWindowEnabled":     map[string]any{"type": "boolean"},
+					"ttsEnabled":           map[string]any{"type": "boolean"},
+					"sttEnabled":           map[string]any{"type": "boolean"},
+					"companionEnabled":     map[string]any{"type": "boolean"},
+					"systemMonitorEnabled": map[string]any{"type": "boolean"},
 					"packIdleMotions":      map[string]any{"type": "object"},
 					"packWorkMotions":      map[string]any{"type": "object"},
 					"packBusyMotions":      map[string]any{"type": "object"},
@@ -548,13 +625,34 @@ func (s *Server) toolDefinitions() []map[string]any {
 					"voiceId":              map[string]any{"type": "string"},
 					"chatterLevel":         map[string]any{"type": "string"},
 					"autoMatchPackPersona": map[string]any{"type": "boolean"},
-					"ttsEnabled":           map[string]any{"type": "boolean"},
 					"antiScreenshare":      map[string]any{"type": "boolean"},
 					"autonomousLife":       map[string]any{"type": "boolean"},
 					"patrolEnabled":        map[string]any{"type": "boolean"},
 					"topPillMode":          map[string]any{"type": "string"},
 				},
 				"additionalProperties": true,
+			},
+			"_meta": appOnlyMeta,
+		},
+		{
+			"name":        "pet_app_lifecycle",
+			"title":       "AGY-Pet Lifecycle Control",
+			"description": "App-only tool for panel.html to restart AGY-Pet, completely stop AGY-Pet, or show/unhide the desktop pet window.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        []string{"restart", "stop", "show_pet"},
+						"description": "Lifecycle action: restart, stop, or show_pet.",
+					},
+					"clientUiHash": map[string]any{
+						"type":        "string",
+						"description": "Optional currently loaded panel.html SHA-256 hash prefix for UI update detection on restart.",
+					},
+				},
+				"required":             []string{"action"},
+				"additionalProperties": false,
 			},
 			"_meta": appOnlyMeta,
 		},
@@ -626,6 +724,8 @@ func (s *Server) handleToolsCall(ctx context.Context, rawParams json.RawMessage)
 		return s.toolAppState(ctx), nil
 	case "pet_app_update_config":
 		return s.toolAppUpdateConfig(ctx, args), nil
+	case "pet_app_lifecycle":
+		return s.toolAppLifecycle(ctx, args), nil
 	default:
 		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("Unknown tool: %s", p.Name)}
 	}
@@ -655,13 +755,25 @@ type idleMotionSummary struct {
 	Clips  []string `json:"clips,omitempty"`
 }
 
+type runtimeInfo struct {
+	PID     int    `json:"pid"`
+	Mode    string `json:"mode"`
+	UIHash  string `json:"uiHash"`
+	Version string `json:"version"`
+}
+
 type panelStatePayload struct {
 	DaemonOnline              bool              `json:"daemonOnline"`
 	DaemonURL                 string            `json:"daemonUrl"`
 	Platform                  string            `json:"platform"`
 	LSConnected               bool              `json:"lsConnected"`
 	LSReconnectHint           string            `json:"ls_reconnect_hint,omitempty"`
+	RuntimeMode               string            `json:"runtimeMode"`
 	TTSStatus                 string            `json:"ttsStatus"`
+	STTStatus                 string            `json:"sttStatus"`
+	CompanionStatus           string            `json:"companionStatus"`
+	PetWindowEnabled          bool              `json:"petWindowEnabled"`
+	SystemMonitorEnabled      bool              `json:"systemMonitorEnabled"`
 	State                     model.PetState    `json:"state"`
 	ShowcaseActive            bool              `json:"showcaseActive"`
 	Config                    model.Config      `json:"config"`
@@ -669,6 +781,7 @@ type panelStatePayload struct {
 	IdleMotion                idleMotionSummary `json:"idleMotion"`
 	Packs                     []packSummary     `json:"packs"`
 	CurrentPackPreviewDataURL string            `json:"currentPackPreviewDataUrl,omitempty"`
+	Runtime                   *runtimeInfo      `json:"runtime,omitempty"`
 }
 
 func summarizePack(m model.PackManifest) packSummary {
@@ -764,8 +877,43 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 	}
 
 	ttsStatus := health.TTSStatus
+	sttStatus := health.STTStatus
+	companionStatus := health.CompanionStatus
+	runtimeMode := cfg.RuntimeMode
+	if runtimeMode == "" {
+		runtimeMode = health.RuntimeMode
+	}
 	if !online {
 		ttsStatus = "offline"
+		sttStatus = "offline"
+		companionStatus = "offline"
+	} else {
+		if ttsStatus == "" {
+			if !cfg.TTSEnabled {
+				ttsStatus = "disabled"
+			} else {
+				ttsStatus = "sleeping"
+			}
+		}
+		if sttStatus == "" {
+			if !cfg.STTEnabled {
+				sttStatus = "disabled"
+			} else {
+				sttStatus = "sleeping"
+			}
+		}
+		if companionStatus == "" {
+			if !cfg.CompanionEnabled {
+				companionStatus = "disabled"
+			} else {
+				companionStatus = "sleeping"
+			}
+		}
+	}
+
+	rtInfo := s.currentRuntimeInfo()
+	if online && health.PID > 0 && s.mode != "embedded" {
+		rtInfo.PID = health.PID
 	}
 
 	lsConnected := online && health.LSConnected
@@ -775,18 +923,24 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 	}
 
 	payload := panelStatePayload{
-		DaemonOnline:    online,
-		DaemonURL:       s.daemonURL,
-		Platform:        s.goos,
-		LSConnected:     lsConnected,
-		LSReconnectHint: lsReconnectHint,
-		TTSStatus:       ttsStatus,
-		State:           petState,
-		ShowcaseActive:  showcaseActive,
-		Config:          cfg,
-		CurrentPack:     current,
-		IdleMotion:      resolveIdleMotion(cfg, cfg.PackID),
-		Packs:           summaries,
+		DaemonOnline:         online,
+		DaemonURL:            s.daemonURL,
+		Platform:             s.goos,
+		LSConnected:          lsConnected,
+		LSReconnectHint:      lsReconnectHint,
+		RuntimeMode:          runtimeMode,
+		TTSStatus:            ttsStatus,
+		STTStatus:            sttStatus,
+		CompanionStatus:      companionStatus,
+		PetWindowEnabled:     cfg.PetWindowEnabled,
+		SystemMonitorEnabled: cfg.SystemMonitorEnabled,
+		State:                petState,
+		ShowcaseActive:       showcaseActive,
+		Config:               cfg,
+		CurrentPack:          current,
+		IdleMotion:           resolveIdleMotion(cfg, cfg.PackID),
+		Packs:                summaries,
+		Runtime:              rtInfo,
 	}
 
 	if includeOfflinePreview && !online && current != nil {
@@ -1159,6 +1313,188 @@ func (s *Server) toolAppUpdateConfig(ctx context.Context, rawArgs json.RawMessag
 		msg = "配置已写入本地 config.json（启动桌面宠后生效）"
 	}
 	return okResult(msg, payload)
+}
+
+func (s *Server) toolAppLifecycle(ctx context.Context, rawArgs json.RawMessage) toolResult {
+	started := time.Now()
+	var args struct {
+		Action       string `json:"action"`
+		ClientUIHash string `json:"clientUiHash"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return errResult("参数解析失败: "+err.Error(), nil)
+	}
+	action := strings.ToLower(strings.TrimSpace(args.Action))
+	switch action {
+	case "restart", "stop", "show_pet":
+	default:
+		return errResult(fmt.Sprintf("无效的 action %q，必须为 restart | stop | show_pet", args.Action), nil)
+	}
+
+	clientUIHash := strings.TrimSpace(args.ClientUIHash)
+	mode := s.mode
+	if mode == "" {
+		mode = "stdio"
+	}
+	uiHash := ComputeHTMLHash(s.currentPanelHTML())
+	uiChanged := clientUIHash != "" && uiHash != "" && clientUIHash != uiHash
+	pid := os.Getpid()
+
+	enrich := func(res map[string]any) map[string]any {
+		if res == nil {
+			res = map[string]any{}
+		}
+		if _, ok := res["ok"]; !ok {
+			res["ok"] = true
+		}
+		res["action"] = action
+		res["mode"] = mode
+		res["durationMs"] = time.Since(started).Milliseconds()
+		res["timestamp"] = time.Now().UTC().Format(time.RFC3339)
+		if action == "restart" {
+			if _, ok := res["previousPid"]; !ok {
+				if p, ok := res["pid"]; ok {
+					res["previousPid"] = p
+				} else {
+					res["previousPid"] = pid
+				}
+			}
+			if _, ok := res["pid"]; !ok {
+				res["pid"] = pid
+			}
+			res["toolsCount"] = len(s.toolDefinitions())
+			res["uiHash"] = uiHash
+			res["uiChanged"] = uiChanged
+		}
+		return res
+	}
+
+	summaryText := func(res map[string]any) string {
+		switch action {
+		case "restart":
+			if restarting, _ := res["restarting"].(bool); restarting {
+				return "正在重启 AGY-Pet 后台服务…"
+			}
+			return "已完成 AGY-Pet 配置与角色包热重载"
+		case "stop":
+			return "已发送彻底关闭指令，AGY-Pet 正在退出"
+		case "show_pet":
+			return "已唤出桌面悬浮桌宠"
+		default:
+			return "操作完成"
+		}
+	}
+
+	// 1. In-process embedded lifecycle handler (wired to server.ExecuteLifecycle in main.go).
+	if fn := s.getLifecycleHandler(); fn != nil {
+		res, err := fn(ctx, action, "user_requested")
+		if err != nil {
+			errPayload := map[string]any{
+				"ok":         false,
+				"action":     action,
+				"mode":       mode,
+				"pid":        pid,
+				"error":      err.Error(),
+				"durationMs": time.Since(started).Milliseconds(),
+			}
+			return errResult("生命周期操作失败: "+err.Error(), errPayload)
+		}
+		out := enrich(res)
+		return okResult(summaryText(out), out)
+	}
+
+	// 2. Forward to running local agy-petd HTTP API POST /api/lifecycle.
+	var daemonResp map[string]any
+	status, postErr := s.postJSON(ctx, "/api/lifecycle", map[string]string{
+		"action": action,
+		"reason": "user_requested",
+	}, &daemonResp)
+	if postErr == nil {
+		if status >= 200 && status < 300 {
+			out := enrich(daemonResp)
+			if action == "restart" {
+				if restarting, _ := out["restarting"].(bool); !restarting {
+					_, _ = s.cfgStore.Reload()
+					if s.packLoader != nil {
+						s.packLoader.InvalidateCache()
+					}
+					_ = s.syncLSContextFromEnv(ctx)
+					s.BroadcastListChanged()
+				}
+			}
+			return okResult(summaryText(out), out)
+		}
+		errMsg := fmt.Sprintf("生命周期操作失败 (HTTP %d)", status)
+		if e, ok := daemonResp["error"].(string); ok && strings.TrimSpace(e) != "" {
+			errMsg = e
+		}
+		return errResult(errMsg, enrich(map[string]any{"ok": false, "error": errMsg}))
+	}
+
+	// 3. Offline / fallback handling when local daemon HTTP is unreachable.
+	switch action {
+	case "restart":
+		if mode == "embedded" && s.onRequestRestart != nil {
+			out := enrich(map[string]any{
+				"ok":          true,
+				"restarting":  true,
+				"previousPid": pid,
+				"pid":         pid,
+			})
+			go func() {
+				time.Sleep(80 * time.Millisecond)
+				s.onRequestRestart()
+			}()
+			return okResult(summaryText(out), out)
+		}
+		if _, reloadErr := s.cfgStore.Reload(); reloadErr != nil {
+			return errResult("重载配置失败: "+reloadErr.Error(), enrich(map[string]any{
+				"ok":         false,
+				"restarting": false,
+				"error":      reloadErr.Error(),
+			}))
+		}
+		if s.packLoader != nil {
+			s.packLoader.InvalidateCache()
+		}
+		_ = s.syncLSContextFromEnv(ctx)
+		s.BroadcastListChanged()
+		out := enrich(map[string]any{
+			"ok":           true,
+			"restarting":   false,
+			"daemonOnline": false,
+			"pid":          pid,
+		})
+		return okResult(summaryText(out), out)
+
+	case "stop":
+		if mode == "embedded" && s.onRequestRestart != nil {
+			out := enrich(map[string]any{
+				"ok":       true,
+				"stopping": true,
+				"pid":      pid,
+			})
+			go func() {
+				time.Sleep(80 * time.Millisecond)
+				s.onRequestRestart()
+			}()
+			return okResult(summaryText(out), out)
+		}
+		out := enrich(map[string]any{
+			"ok":           true,
+			"stopping":     true,
+			"daemonOnline": false,
+			"pid":          pid,
+		})
+		return okResult("AGY-Pet 后台服务已停止", out)
+
+	default: // show_pet
+		return errResult("本地桌面守护进程未运行，无法唤出桌面桌宠", enrich(map[string]any{
+			"ok":           false,
+			"daemonOnline": false,
+			"error":        "daemon offline",
+		}))
+	}
 }
 
 // --- Daemon HTTP Client & Offline Fallback Helpers ---

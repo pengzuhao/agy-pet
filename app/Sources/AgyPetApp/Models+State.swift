@@ -406,6 +406,11 @@ struct ShowcaseResponse: Codable {
     let reason: String?
 }
 
+struct LifecycleEvent: Codable, Equatable {
+    let action: String
+    let reason: String?
+}
+
 struct HealthResponse: Codable {
     let ok: Bool
     let version: String?
@@ -414,6 +419,10 @@ struct HealthResponse: Codable {
     let exePath: String?
     let lsConnected: Bool?
     let ttsStatus: String?
+    let sttStatus: String?
+    let companionStatus: String?
+    let petWindowEnabled: Bool?
+    let systemMonitorEnabled: Bool?
     let runtimeMode: String?
 
     init(
@@ -424,6 +433,10 @@ struct HealthResponse: Codable {
         exePath: String? = nil,
         lsConnected: Bool? = nil,
         ttsStatus: String? = nil,
+        sttStatus: String? = nil,
+        companionStatus: String? = nil,
+        petWindowEnabled: Bool? = nil,
+        systemMonitorEnabled: Bool? = nil,
         runtimeMode: String? = nil
     ) {
         self.ok = ok
@@ -433,6 +446,10 @@ struct HealthResponse: Codable {
         self.exePath = exePath
         self.lsConnected = lsConnected
         self.ttsStatus = ttsStatus
+        self.sttStatus = sttStatus
+        self.companionStatus = companionStatus
+        self.petWindowEnabled = petWindowEnabled
+        self.systemMonitorEnabled = systemMonitorEnabled
         self.runtimeMode = runtimeMode
     }
 }

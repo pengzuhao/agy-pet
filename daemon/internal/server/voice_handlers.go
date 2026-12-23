@@ -205,9 +205,9 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 
 	// Cancel any in-flight voice output or active showcase before starting a new turn.
 	cfg := s.deps.ConfigStore.Get()
-	if cfg.RuntimeMode == model.RuntimeModeMinimal {
-		s.deps.Machine.ShowBubble("🪶 当前为极简模式，语音交流已关闭（可在设置中心或菜单栏切回超级模式）", model.EmotionNeutral, 4200, "status")
-		writeError(w, http.StatusConflict, "minimal mode: voice interaction is disabled")
+	if !cfg.CompanionEnabled {
+		s.deps.Machine.ShowBubble("🪶 AI 伴侣引擎已关闭（可在控制面板或菜单栏开启，或切到全能模式）", model.EmotionNeutral, 4200, "status")
+		writeError(w, http.StatusConflict, "companion engine is disabled")
 		return
 	}
 	turnCtx, turnGen := s.beginVoiceTurn()
@@ -428,37 +428,69 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 }
 
 type voiceWarmupRequest struct {
-	Target string `json:"target"` // stt | tts | both (default: stt when local STT is active)
+	Target string `json:"target"` // stt | tts | both | companion (default: stt + companion when active)
 }
 
 func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.ConfigStore.Get()
-	if cfg.RuntimeMode == model.RuntimeModeMinimal {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"runtimeMode": model.RuntimeModeMinimal,
-			"ttsStatus":   tts.StatusSleeping,
-			"disabled":    true,
-		})
-		return
-	}
 	var req voiceWarmupRequest
 	if r.Body != nil {
 		_ = decodeJSON(r.Body, &req)
 	}
 	target := strings.ToLower(strings.TrimSpace(req.Target))
-	if s.deps.Companion != nil {
+
+	switch target {
+	case "companion":
+		if !cfg.CompanionEnabled {
+			writeError(w, http.StatusConflict, "companion engine is disabled")
+			return
+		}
+	case "tts":
+		if !cfg.TTSEnabled {
+			writeError(w, http.StatusConflict, "tts is disabled")
+			return
+		}
+	case "stt":
+		if !cfg.STTEnabled {
+			writeError(w, http.StatusConflict, "stt is disabled")
+			return
+		}
+	case "both":
+		if !cfg.TTSEnabled && !cfg.STTEnabled {
+			writeError(w, http.StatusConflict, "voice engine is disabled")
+			return
+		}
+	default:
+		if !cfg.TTSEnabled && !cfg.STTEnabled && !cfg.CompanionEnabled {
+			writeError(w, http.StatusConflict, "voice services are disabled")
+			return
+		}
+		if !cfg.TTSEnabled && !cfg.STTEnabled {
+			writeError(w, http.StatusConflict, "voice engine is disabled")
+			return
+		}
+		if !cfg.STTEnabled {
+			writeError(w, http.StatusConflict, "stt is disabled")
+			return
+		}
+		if !cfg.CompanionEnabled {
+			writeError(w, http.StatusConflict, "companion engine is disabled")
+			return
+		}
+	}
+
+	if cfg.CompanionEnabled && (target == "" || target == "companion") && s.deps.Companion != nil {
 		go s.deps.Companion.Warmup()
 	}
 	// Trigger a non-blocking refresh of the resource snapshot cache while the user speaks.
-	ttsURL, ttsStatus := "", ""
+	ttsURL := ""
 	if s.deps.TTS != nil {
 		ttsURL = s.deps.TTS.BaseURL()
-		ttsStatus = s.deps.TTS.Status()
 	}
+	ttsStatus, sttStatus, companionStatus := s.computeServiceStatuses(cfg)
 	_, _ = state.CachedReadOnlyResources(s.closeCtx, ttsURL, ttsStatus)
 	if s.deps.TTS != nil {
-		wantSTT := cfg.STTBackend != "" && cfg.STTBackend != model.STTBackendApple && (target == "" || target == "stt" || target == "both")
+		wantSTT := cfg.STTEnabled && cfg.STTBackend != "" && cfg.STTBackend != model.STTBackendApple && (target == "" || target == "stt" || target == "both")
 		wantTTS := cfg.TTSEnabled && (target == "tts" || target == "both")
 		if wantSTT || wantTTS {
 			go func(doTTS, doSTT bool, sttBackend string) {
@@ -473,14 +505,12 @@ func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 			}(wantTTS, wantSTT, cfg.STTBackend)
 		}
 	}
-	status := tts.StatusSleeping
-	if s.deps.TTS != nil {
-		status = s.deps.TTS.Status()
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"ttsStatus":  status,
-		"sttBackend": cfg.STTBackend,
+		"ok":              true,
+		"ttsStatus":       ttsStatus,
+		"sttStatus":       sttStatus,
+		"companionStatus": companionStatus,
+		"sttBackend":      cfg.STTBackend,
 	})
 }
 
@@ -497,8 +527,8 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.deps.ConfigStore.Get()
-	if cfg.RuntimeMode == model.RuntimeModeMinimal {
-		writeError(w, http.StatusConflict, "minimal mode: voice recognition is disabled")
+	if !cfg.STTEnabled {
+		writeError(w, http.StatusConflict, "stt is disabled")
 		return
 	}
 	backend := cfg.STTBackend
@@ -607,10 +637,14 @@ func (s *Server) handleVoiceAudition(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Cancel any in-flight voice audition / synthesis before starting a new audition turn.
+	if !cfg.TTSEnabled && !cfg.STTEnabled {
+		writeError(w, http.StatusConflict, "voice engine is disabled")
+		return
+	}
 	turnCtx, turnGen := s.beginVoiceTurn()
 	s.deps.Machine.SetState(model.StateSpeaking, req.Text, req.Emotion, 6000, "chat", 5*time.Second)
 
-	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
+	if !cfg.TTSEnabled {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          true,
 			"muted":       true,
@@ -698,7 +732,11 @@ func (s *Server) handleVoiceSpeak(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := s.deps.ConfigStore.Get()
-	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
+	if !cfg.TTSEnabled && !cfg.STTEnabled {
+		writeError(w, http.StatusConflict, "voice engine is disabled")
+		return
+	}
+	if !cfg.TTSEnabled {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          true,
 			"muted":       true,
@@ -902,6 +940,9 @@ func (s *Server) handleVoiceUninstall(w http.ResponseWriter, r *http.Request) {
 	s.broadcastAudioStop("voice_uninstall")
 	if s.deps.TTS != nil {
 		s.deps.TTS.Shutdown(r.Context())
+	}
+	if s.deps.Companion != nil {
+		s.deps.Companion.Close()
 	}
 
 	if err := s.deps.VoiceRuntime.Uninstall(r.Context(), tts.UninstallOptions{

@@ -9,6 +9,7 @@ final class AppWatcher {
     private nonisolated(unsafe) var fullscreenPollTimer: Timer?
     private var lastJealousyTriggerAt: Date = .distantPast
     private var isAutoHidden = false
+    private(set) var isRunning = false
 
     deinit {
         jealousyTimer?.invalidate()
@@ -47,6 +48,7 @@ final class AppWatcher {
 
     func start() {
         stop()
+        isRunning = true
         let center = NSWorkspace.shared.notificationCenter
 
         let activateObs = center.addObserver(
@@ -97,6 +99,7 @@ final class AppWatcher {
     }
 
     func stop() {
+        isRunning = false
         let center = NSWorkspace.shared.notificationCenter
         for obs in workspaceObservers {
             center.removeObserver(obs)
@@ -106,6 +109,9 @@ final class AppWatcher {
         jealousyTimer = nil
         fullscreenPollTimer?.invalidate()
         fullscreenPollTimer = nil
+        if isAutoHidden {
+            setAutoHidden(false)
+        }
     }
 
     private func handleAppActivated(_ app: NSRunningApplication?) {
