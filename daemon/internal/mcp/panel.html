@@ -62,7 +62,7 @@
     padding: 12px 14px 18px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
   }
 
   /* Header */
@@ -91,6 +91,10 @@
     background: var(--bg-tertiary);
     border: 1px solid var(--border-primary);
     flex-shrink: 0;
+  }
+
+  .brand-text {
+    min-width: 0;
   }
 
   .brand-title {
@@ -131,6 +135,19 @@
     white-space: nowrap;
   }
 
+  .pill-btn {
+    appearance: none;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  }
+
+  .pill-btn:hover {
+    border-color: var(--accent);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+  }
+
   .dot {
     width: 6px;
     height: 6px;
@@ -140,13 +157,278 @@
   }
   .dot.ok { background: var(--ok); }
   .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--danger); }
   .dot.off { background: var(--text-tertiary); }
 
-  /* Action Bar */
-  .action-bar {
+  /* Mode & Resource Control Strip */
+  .resource-strip {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+
+  .resource-strip-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 9px;
+    flex-wrap: wrap;
+  }
+
+  .resource-strip-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .mode-segmented {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    gap: 2px;
+    border-radius: var(--radius-md);
+    background: var(--bg-primary);
+    border: 1px solid var(--border-secondary);
+  }
+
+  .mode-seg-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 550;
+    padding: 4px 9px;
+    border-radius: calc(var(--radius-md) - 2px);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .mode-seg-btn:hover:not(:disabled) {
+    color: var(--text-primary);
+    background: color-mix(in srgb, var(--bg-tertiary) 70%, transparent);
+  }
+
+  .mode-seg-btn.is-active {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .mode-seg-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .custom-mode-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
+    white-space: nowrap;
+  }
+
+  .drawer-toggle {
+    appearance: none;
+    border: 1px solid var(--border-secondary);
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 550;
+    padding: 4px 9px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  }
+
+  .drawer-toggle:hover {
+    border-color: var(--accent);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+  }
+
+  .drawer-toggle[aria-expanded="true"] {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: var(--accent-soft);
+    color: var(--text-primary);
+  }
+
+  .drawer-caret {
+    display: inline-block;
+    font-size: 10px;
+    transition: transform 140ms ease;
+  }
+
+  .drawer-toggle[aria-expanded="true"] .drawer-caret {
+    transform: rotate(180deg);
+  }
+
+  .service-drawer {
+    border-top: 1px solid var(--border-secondary);
+    background: color-mix(in srgb, var(--bg-primary) 55%, var(--bg-secondary));
+    padding: 4px 10px 6px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .service-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 2px;
+    border-bottom: 1px solid var(--border-secondary);
+  }
+
+  .service-row:last-child {
+    border-bottom: none;
+  }
+
+  .service-info {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .service-name-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .service-name {
+    font-size: 12px;
+    font-weight: 580;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .service-desc {
+    font-size: 10.5px;
+    color: var(--text-tertiary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .service-right {
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .service-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 550;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-secondary);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .service-tag.is-ok {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+    background: color-mix(in srgb, var(--ok) 9%, var(--bg-secondary));
+  }
+
+  .service-tag.is-warn {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+    background: color-mix(in srgb, var(--warn) 9%, var(--bg-secondary));
+  }
+
+  .service-tag.is-off {
+    color: var(--text-tertiary);
+  }
+
+  /* Toggle Switch */
+  .switch {
+    position: relative;
+    width: 34px;
+    height: 20px;
+    border-radius: 999px;
+    border: 1px solid var(--border-primary);
+    background: var(--bg-tertiary);
+    padding: 0;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 140ms ease, border-color 140ms ease;
+  }
+
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--text-secondary);
+    transition: transform 140ms ease, background 140ms ease;
+  }
+
+  .switch[aria-checked="true"] {
+    background: var(--accent);
+    border-color: transparent;
+  }
+
+  .switch[aria-checked="true"]::after {
+    transform: translateX(14px);
+    background: #ffffff;
+  }
+
+  .switch:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .switch:focus-visible,
+  .btn:focus-visible,
+  .mode-seg-btn:focus-visible,
+  .drawer-toggle:focus-visible,
+  .pill-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* Quick Action Bar */
+  .action-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
     flex-wrap: wrap;
   }
 
@@ -165,7 +447,7 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
-    transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
     white-space: nowrap;
   }
 
@@ -200,6 +482,16 @@
     color: var(--text-primary);
   }
 
+  .btn-danger-ghost {
+    color: var(--text-secondary);
+  }
+
+  .btn-danger-ghost:hover:not(:disabled) {
+    color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+    background: color-mix(in srgb, var(--danger) 10%, var(--bg-secondary));
+  }
+
   .btn-sm {
     padding: 4px 8px;
     font-size: 11px;
@@ -208,6 +500,59 @@
   .action-spacer {
     flex: 1;
     min-width: 4px;
+  }
+
+  /* Inline Status / Progressive-Disclosure Recovery Banner */
+  .status-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 11px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-primary);
+    background: var(--bg-secondary);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+  .status-banner.is-ok {
+    border-color: color-mix(in srgb, var(--ok) 48%, transparent);
+    background: color-mix(in srgb, var(--ok) 10%, var(--bg-secondary));
+  }
+  .status-banner.is-warn {
+    border-color: color-mix(in srgb, var(--warn) 48%, transparent);
+    background: color-mix(in srgb, var(--warn) 10%, var(--bg-secondary));
+  }
+  .status-banner.is-err {
+    border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+    background: color-mix(in srgb, var(--danger) 10%, var(--bg-secondary));
+  }
+  .status-banner-text {
+    flex: 1;
+    min-width: 180px;
+    color: var(--text-primary);
+  }
+  .status-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .status-banner-close {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    font-size: 15px;
+    line-height: 1;
+    padding: 2px 5px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .status-banner-close:hover {
+    color: var(--text-primary);
+    background: var(--bg-tertiary);
   }
 
   /* Stage Card */
@@ -654,24 +999,48 @@
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark" id="brand-emoji">🐾</div>
-      <div style="min-width:0;">
+      <div class="brand-text">
         <div class="brand-title">AGY-Pet 控制台</div>
         <div class="brand-sub" id="brand-sub">连接中…</div>
       </div>
     </div>
     <div class="status-pills">
-      <span class="pill" id="pill-daemon"><span class="dot off"></span><span>检测中</span></span>
-      <span class="pill" id="pill-ls"><span class="dot off"></span><span>LS 未同步</span></span>
+      <span class="pill" id="pill-daemon" title="正在检测本地服务状态"><span class="dot off"></span><span>离线</span></span>
+      <button type="button" class="pill pill-btn" id="pill-ls" title="点击查看 Antigravity LS 状态说明"><span class="dot warn"></span><span>LS 未同步</span></button>
     </div>
   </header>
 
+  <!-- Mode & Resource Control Strip -->
+  <section class="resource-strip" id="resource-strip" aria-label="运行模式与资源控制">
+    <div class="resource-strip-bar">
+      <div class="resource-strip-left">
+        <div class="mode-segmented" id="runtime-mode-seg" role="radiogroup" aria-label="运行模式">
+          <button type="button" class="mode-seg-btn" role="radio" aria-checked="false" data-rmode="eco" title="仅留 AI 提醒与审批，关桌宠动画与语音（~30MB，0 GPU）">🪫 极省</button>
+          <button type="button" class="mode-seg-btn" role="radio" aria-checked="false" data-rmode="minimal" title="桌宠动画+互动，彻底关闭语音与伴侣进程（~80MB）">🪶 轻量</button>
+          <button type="button" class="mode-seg-btn" role="radio" aria-checked="false" data-rmode="super" title="全功能含语音对话、语音播报与电脑感知">🚀 全能</button>
+        </div>
+        <span class="custom-mode-pill hidden" id="badge-custom-mode" title="已按个人偏好单独开关服务项">自定义</span>
+      </div>
+      <button type="button" class="drawer-toggle" id="btn-service-drawer" aria-expanded="false" aria-controls="service-drawer">
+        <span>服务明细</span><span class="drawer-caret" aria-hidden="true">▾</span>
+      </button>
+    </div>
+    <div class="service-drawer hidden" id="service-drawer" role="region" aria-label="服务明细开关"></div>
+  </section>
+
   <!-- Quick Action Bar -->
   <section class="action-bar" aria-label="快捷操作">
-    <button type="button" class="btn btn-primary" id="btn-launch">🚀 弹出到 macOS 桌面悬浮</button>
-    <button type="button" class="btn" id="btn-showcase">🎭 演示全部动作</button>
-    <button type="button" class="btn" id="btn-refresh">↻ 刷新</button>
+    <button type="button" class="btn btn-primary" id="btn-show-pet">🚀 唤出桌宠</button>
+    <button type="button" class="btn" id="btn-showcase">🎭 演示动作</button>
     <span class="action-spacer"></span>
-    <button type="button" class="btn btn-sm hidden" id="btn-stop-desktop" title="停止桌面悬浮宠与本地守护进程">⏹ 停止桌面</button>
+    <button type="button" class="btn" id="btn-restart" title="重启 AGY-Pet 本地服务并自动刷新状态">⟳ 重启</button>
+    <button type="button" class="btn btn-danger-ghost" id="btn-stop" title="彻底关闭 AGY-Pet 桌面应用与后台服务（0 进程残留）">⏻ 关闭</button>
+  </section>
+
+  <!-- Progressive-Disclosure Error / Recovery / LS Status Banner (hidden when healthy) -->
+  <section class="status-banner hidden" id="status-banner" role="status" aria-live="polite">
+    <div class="status-banner-text" id="status-banner-text"></div>
+    <div class="status-banner-actions" id="status-banner-actions"></div>
   </section>
 
   <!-- Mini 24fps Stacked-Alpha WebGL Stage -->
@@ -690,8 +1059,8 @@
       <div class="stage-quote" id="stage-quote">正在加载角色状态…</div>
       <div class="stage-badges" id="stage-badges"></div>
       <div class="stage-offline-cta hidden" id="stage-offline-cta">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-offline-launch">🚀 一键拉起桌面桌宠</button>
-        <span class="stage-hint" id="stage-offline-hint">启动后即可实时流式播放 24fps 透明动画</span>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-offline-launch">🚀 唤出桌宠</button>
+        <span class="stage-hint" id="stage-offline-hint">启动后自动切换为 24fps 透明动画舞台</span>
       </div>
     </div>
   </section>
@@ -735,6 +1104,70 @@
   'use strict';
 
   const REPO_URL = 'https://github.com/pengzuhao/agy-pet';
+
+  const MODE_PRESETS = {
+    eco: {
+      petWindowEnabled: false,
+      ttsEnabled: false,
+      sttEnabled: false,
+      companionEnabled: false,
+      systemMonitorEnabled: false
+    },
+    minimal: {
+      petWindowEnabled: true,
+      ttsEnabled: false,
+      sttEnabled: false,
+      companionEnabled: false,
+      systemMonitorEnabled: true
+    },
+    super: {
+      petWindowEnabled: true,
+      ttsEnabled: true,
+      sttEnabled: true,
+      companionEnabled: true,
+      systemMonitorEnabled: true
+    }
+  };
+
+  const MODE_LABELS = {
+    eco: '极省模式',
+    minimal: '轻量模式',
+    super: '全能模式',
+    custom: '自定义模式'
+  };
+
+  const SERVICE_DEFS = [
+    {
+      key: 'petWindowEnabled',
+      name: '桌面悬浮动画',
+      desc: '24fps 视频渲染与特效',
+      statusField: null
+    },
+    {
+      key: 'ttsEnabled',
+      name: '语音合成 (TTS)',
+      desc: '角色语音播报与提醒',
+      statusField: 'ttsStatus'
+    },
+    {
+      key: 'sttEnabled',
+      name: '语音识别 (STT)',
+      desc: '本地语音听写与唤醒',
+      statusField: 'sttStatus'
+    },
+    {
+      key: 'companionEnabled',
+      name: 'AI 伴侣引擎',
+      desc: '本地对话推理与任务理解',
+      statusField: 'companionStatus'
+    },
+    {
+      key: 'systemMonitorEnabled',
+      name: '电脑状态感知',
+      desc: 'CPU/内存/电量/开会轮询',
+      statusField: null
+    }
+  ];
 
   // --- MCP Apps JSON-RPC 2.0 postMessage Bridge (SEP-1865) ---
   class MCPAppBridge {
@@ -853,6 +1286,20 @@
 
     callTool(name, args) {
       return this.request('tools/call', { name, arguments: args || {} }, 35000);
+    }
+
+    canSendMessage() {
+      return !!(this.connected && this.hostCapabilities && this.hostCapabilities.message);
+    }
+
+    async sendMessage(text) {
+      if (!this.canSendMessage()) {
+        return { isError: true };
+      }
+      return this.request('ui/message', {
+        role: 'user',
+        content: [{ type: 'text', text: String(text || '') }]
+      }, 10000);
     }
 
     async openLink(url) {
@@ -1078,23 +1525,111 @@
     }
   }
 
+  // --- Helpers for Runtime Modes & Services ---
+  function normalizeRuntimeMode(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (v === 'eco') return 'eco';
+    if (v === 'minimal' || v === 'lite' || v === 'no-voice') return 'minimal';
+    if (v === 'super' || v === 'full' || v === 'pro') return 'super';
+    if (v === 'custom') return 'custom';
+    return 'super';
+  }
+
+  function deriveRuntimeMode(flags) {
+    for (const key of ['eco', 'minimal', 'super']) {
+      const preset = MODE_PRESETS[key];
+      if (
+        !!flags.petWindowEnabled === preset.petWindowEnabled &&
+        !!flags.ttsEnabled === preset.ttsEnabled &&
+        !!flags.sttEnabled === preset.sttEnabled &&
+        !!flags.companionEnabled === preset.companionEnabled &&
+        !!flags.systemMonitorEnabled === preset.systemMonitorEnabled
+      ) {
+        return key;
+      }
+    }
+    return 'custom';
+  }
+
+  function resolveServiceFlags(cfg) {
+    const mode = normalizeRuntimeMode((cfg && cfg.runtimeMode) || state.runtimeMode || 'super');
+    const fallback = MODE_PRESETS[mode] || MODE_PRESETS.super;
+    const hasBool = (k) => cfg && typeof cfg[k] === 'boolean';
+    return {
+      petWindowEnabled: hasBool('petWindowEnabled') ? cfg.petWindowEnabled : fallback.petWindowEnabled,
+      ttsEnabled: hasBool('ttsEnabled') ? cfg.ttsEnabled : fallback.ttsEnabled,
+      sttEnabled: hasBool('sttEnabled') ? cfg.sttEnabled : fallback.sttEnabled,
+      companionEnabled: hasBool('companionEnabled') ? cfg.companionEnabled : fallback.companionEnabled,
+      systemMonitorEnabled: hasBool('systemMonitorEnabled') ? cfg.systemMonitorEnabled : fallback.systemMonitorEnabled
+    };
+  }
+
+  function resolveRuntimeMode(cfg) {
+    const explicit = cfg && typeof cfg.runtimeMode === 'string' && cfg.runtimeMode.trim()
+      ? normalizeRuntimeMode(cfg.runtimeMode)
+      : '';
+    if (explicit) return explicit;
+    return deriveRuntimeMode(resolveServiceFlags(cfg));
+  }
+
+  function formatStatusLabel(rawStatus, enabled, online) {
+    const v = String(rawStatus || '').trim().toLowerCase();
+    if (!enabled || v === 'disabled' || v === 'off') {
+      return { text: '已关闭', tone: 'off' };
+    }
+    if (!online || v === 'offline') {
+      return { text: '离线', tone: 'off' };
+    }
+    if (v === 'running' || v === 'ready' || v === 'active' || v === 'online') {
+      return { text: '运行中', tone: 'ok' };
+    }
+    if (v === 'warming' || v === 'starting' || v === 'loading') {
+      return { text: '启动中', tone: 'warn' };
+    }
+    if (v === 'sleeping' || v === 'idle') {
+      return { text: '休眠', tone: 'warn' };
+    }
+    return { text: '运行中', tone: 'ok' };
+  }
+
   // --- App State ---
   const state = {
+    hydrated: false,
     daemonOnline: false,
     daemonUrl: 'http://127.0.0.1:17388',
     platform: 'darwin',
     lsConnected: false,
+    runtimeMode: 'super',
     ttsStatus: 'offline',
+    sttStatus: 'offline',
+    companionStatus: 'offline',
     petState: 'idle',
     showcaseActive: false,
-    config: { packId: 'dafeiyu', packIdleMotions: {} },
+    config: {
+      packId: 'dafeiyu',
+      runtimeMode: 'super',
+      petWindowEnabled: true,
+      ttsEnabled: true,
+      sttEnabled: true,
+      companionEnabled: true,
+      systemMonitorEnabled: true,
+      packIdleMotions: {}
+    },
     packs: [],
     currentPackPreviewDataUrl: '',
+    runtime: null,         // { pid, mode, uiHash, version }
+    loadedUiHash: '',
+    drawerOpen: false,
+    stoppedByUser: false,
+    banner: null,          // { id?: string, tone: 'ok'|'warn'|'err', text: string, actions?: Array<{id, label, primary?}> }
     uiEditMode: {},        // packId -> 'default' | 'pinned' | 'carousel'
     playingClip: 'idle',
     playingOneShot: false,
     carouselIdx: 0,
-    busy: false
+    busy: false,
+    configBusy: false,
+    lifecycleBusy: false,
+    recheckBusy: false
   };
 
   let idleTimer = 0;
@@ -1106,10 +1641,17 @@
     brandSub: document.getElementById('brand-sub'),
     pillDaemon: document.getElementById('pill-daemon'),
     pillLS: document.getElementById('pill-ls'),
-    btnLaunch: document.getElementById('btn-launch'),
+    runtimeModeSeg: document.getElementById('runtime-mode-seg'),
+    badgeCustomMode: document.getElementById('badge-custom-mode'),
+    btnServiceDrawer: document.getElementById('btn-service-drawer'),
+    serviceDrawer: document.getElementById('service-drawer'),
+    btnShowPet: document.getElementById('btn-show-pet'),
     btnShowcase: document.getElementById('btn-showcase'),
-    btnRefresh: document.getElementById('btn-refresh'),
-    btnStopDesktop: document.getElementById('btn-stop-desktop'),
+    btnRestart: document.getElementById('btn-restart'),
+    btnStop: document.getElementById('btn-stop'),
+    statusBanner: document.getElementById('status-banner'),
+    statusBannerText: document.getElementById('status-banner-text'),
+    statusBannerActions: document.getElementById('status-banner-actions'),
     stageCard: document.getElementById('stage-card'),
     stageViewport: document.getElementById('stage-viewport'),
     stageBadge: document.getElementById('stage-badge'),
@@ -1142,7 +1684,89 @@
     els.toast.textContent = msg;
     els.toast.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2600);
+    toastTimer = setTimeout(() => els.toast.classList.remove('show'), 2800);
+  }
+
+  async function copyText(text, okMsg) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        showToast(okMsg || '已复制');
+        return true;
+      }
+    } catch (_e) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(okMsg || '已复制');
+      return true;
+    } catch (_e) {
+      showToast('剪贴板受限，请手动输入 /pet-connect');
+      return false;
+    }
+  }
+
+  function setBanner(banner) {
+    state.banner = banner || null;
+    renderBanner();
+    bridge.reportSize();
+  }
+
+  function buildLSNotSyncedBanner() {
+    const actions = [];
+    if (bridge.canSendMessage()) {
+      actions.push({ id: 'send-pet-connect', label: '⚡ 发送 /pet-connect 同步', primary: true });
+    }
+    actions.push({ id: 'copy-pet-connect', label: '📋 复制 /pet-connect' });
+    return {
+      id: 'ls-unsynced',
+      tone: 'warn',
+      text: 'LS 未同步不影响桌宠动画与提醒，仅语音派发新侧边栏会话时需要；发送 /pet-connect 即可同步。',
+      actions
+    };
+  }
+
+  function buildOfflineRecoveryBanner(customText) {
+    return {
+      id: 'offline-recovery',
+      tone: 'warn',
+      text: customText || 'AGY-Pet 本地服务未运行。从「应用程序 / Spotlight」重新打开 AgyPet.app 或点击「唤出桌宠」即可恢复。',
+      actions: [{ id: 'recheck', label: state.recheckBusy ? '检测中…' : '重新检测', primary: true }]
+    };
+  }
+
+  function buildStoppedBanner() {
+    return {
+      id: 'stopped',
+      tone: 'ok',
+      text: 'AGY-Pet 已彻底关闭（0 进程残留）。需要时从「应用程序 / Spotlight」重新打开 AgyPet.app 即可自动恢复。',
+      actions: [{ id: 'recheck', label: state.recheckBusy ? '检测中…' : '重新检测' }]
+    };
+  }
+
+  function renderBanner() {
+    const b = state.banner;
+    if (!b || !b.text) {
+      els.statusBanner.classList.add('hidden');
+      els.statusBanner.classList.remove('is-ok', 'is-warn', 'is-err');
+      els.statusBannerText.textContent = '';
+      els.statusBannerActions.innerHTML = '';
+      return;
+    }
+    els.statusBanner.classList.remove('hidden', 'is-ok', 'is-warn', 'is-err');
+    els.statusBanner.classList.add(b.tone === 'ok' ? 'is-ok' : (b.tone === 'err' ? 'is-err' : 'is-warn'));
+    els.statusBanner.setAttribute('role', b.tone === 'err' ? 'alert' : 'status');
+    els.statusBannerText.textContent = b.text;
+    const btns = Array.isArray(b.actions) ? b.actions.map((a) => `
+      <button type="button" class="btn btn-sm ${a.primary ? 'btn-primary' : ''}" data-banner-act="${esc(a.id)}" ${a.id === 'recheck' && state.recheckBusy ? 'disabled' : ''}>${esc(a.label)}</button>
+    `).join('') : '';
+    els.statusBannerActions.innerHTML = `${btns}<button type="button" class="status-banner-close" data-banner-close="1" title="关闭提示" aria-label="关闭提示">×</button>`;
   }
 
   function esc(str) {
@@ -1212,7 +1836,6 @@
       return;
     }
 
-    // Default smart idle: play idle, occasionally weave a dailyIdlePool clip.
     playStageClip(pack, 'idle', true, false);
     const pool = Array.isArray(pack.dailyIdlePool) && pack.dailyIdlePool.length > 0
       ? pack.dailyIdlePool.filter((id) => pack.videos[id])
@@ -1242,6 +1865,8 @@
       els.stageEmblem.classList.add('hidden');
       els.stageBadge.textContent = `WebGL · 24fps · ${resolved}`;
       stage.play(url, loop);
+    } else {
+      renderStageStaticFallback(pack);
     }
     updateStageCaption(pack, resolved);
     highlightPlayingMotion(resolved);
@@ -1301,17 +1926,55 @@
     const prevPackId = state.config && state.config.packId;
     const prevOnline = state.daemonOnline;
 
-    if (typeof data.daemonOnline === 'boolean') state.daemonOnline = data.daemonOnline;
+    if (typeof data.daemonOnline === 'boolean') {
+      state.daemonOnline = data.daemonOnline;
+      if (data.daemonOnline) state.stoppedByUser = false;
+    }
     if (typeof data.daemonUrl === 'string' && data.daemonUrl) state.daemonUrl = data.daemonUrl.replace(/\/+$/, '');
     if (typeof data.platform === 'string' && data.platform) state.platform = data.platform;
     if (typeof data.lsConnected === 'boolean') state.lsConnected = data.lsConnected;
+    if (typeof data.runtimeMode === 'string' && data.runtimeMode) state.runtimeMode = normalizeRuntimeMode(data.runtimeMode);
     if (typeof data.ttsStatus === 'string') state.ttsStatus = data.ttsStatus;
+    if (typeof data.sttStatus === 'string') state.sttStatus = data.sttStatus;
+    if (typeof data.companionStatus === 'string') state.companionStatus = data.companionStatus;
     if (typeof data.state === 'string') state.petState = data.state;
     if (typeof data.showcaseActive === 'boolean') state.showcaseActive = data.showcaseActive;
-    if (data.config && typeof data.config === 'object') state.config = data.config;
+    if (data.config && typeof data.config === 'object') {
+      state.config = Object.assign({}, state.config, data.config);
+      if (typeof data.config.runtimeMode === 'string' && data.config.runtimeMode) {
+        state.runtimeMode = normalizeRuntimeMode(data.config.runtimeMode);
+      }
+    }
+    if (typeof data.petWindowEnabled === 'boolean' && typeof state.config.petWindowEnabled !== 'boolean') {
+      state.config.petWindowEnabled = data.petWindowEnabled;
+    }
+    if (typeof data.systemMonitorEnabled === 'boolean' && typeof state.config.systemMonitorEnabled !== 'boolean') {
+      state.config.systemMonitorEnabled = data.systemMonitorEnabled;
+    }
     if (Array.isArray(data.packs)) state.packs = data.packs;
     if (typeof data.currentPackPreviewDataUrl === 'string') {
       state.currentPackPreviewDataUrl = data.currentPackPreviewDataUrl;
+    }
+    if (data.runtime && typeof data.runtime === 'object') {
+      if (!state.loadedUiHash && typeof data.runtime.uiHash === 'string' && data.runtime.uiHash) {
+        state.loadedUiHash = data.runtime.uiHash;
+      }
+      state.runtime = data.runtime;
+    }
+
+    state.hydrated = true;
+
+    // Progressive-disclosure offline banner: auto-show if offline and no explicit banner is shown;
+    // auto-clear offline/stopped banner when daemon comes back online.
+    if (state.daemonOnline) {
+      if (state.banner && (state.banner.id === 'offline-recovery' || state.banner.id === 'stopped')) {
+        state.banner = null;
+      }
+      if (state.lsConnected && state.banner && state.banner.id === 'ls-unsynced') {
+        state.banner = null;
+      }
+    } else if (!state.banner) {
+      state.banner = state.stoppedByUser ? buildStoppedBanner() : buildOfflineRecoveryBanner();
     }
 
     const pack = currentPack();
@@ -1319,30 +1982,96 @@
     renderAll(packChanged);
   }
 
+  function renderResourceControls() {
+    const flags = resolveServiceFlags(state.config);
+    const mode = resolveRuntimeMode(state.config);
+    const disabled = !!state.configBusy || !!state.lifecycleBusy;
+
+    // 3-tier segmented buttons
+    els.runtimeModeSeg.querySelectorAll('.mode-seg-btn').forEach((btn) => {
+      const isActive = btn.dataset.rmode === mode;
+      btn.classList.toggle('is-active', isActive);
+      btn.setAttribute('aria-checked', isActive ? 'true' : 'false');
+      btn.disabled = disabled;
+    });
+
+    // Subtle "自定义" pill when custom
+    els.badgeCustomMode.classList.toggle('hidden', mode !== 'custom');
+
+    // Collapsible drawer toggle
+    els.btnServiceDrawer.setAttribute('aria-expanded', state.drawerOpen ? 'true' : 'false');
+    els.serviceDrawer.classList.toggle('hidden', !state.drawerOpen);
+
+    // 5-row service toggle list
+    els.serviceDrawer.innerHTML = SERVICE_DEFS.map((svc) => {
+      const enabled = !!flags[svc.key];
+      const rawStatus = svc.statusField ? state[svc.statusField] : (enabled ? 'running' : 'disabled');
+      const status = formatStatusLabel(rawStatus, enabled, state.daemonOnline);
+      const tagClass = status.tone === 'ok' ? 'is-ok' : (status.tone === 'warn' ? 'is-warn' : 'is-off');
+      const dotClass = status.tone === 'ok' ? 'ok' : (status.tone === 'warn' ? 'warn' : 'off');
+      return `
+        <div class="service-row" data-service-key="${esc(svc.key)}">
+          <div class="service-info">
+            <div class="service-name-line">
+              <span class="service-name">${esc(svc.name)}</span>
+            </div>
+            <div class="service-desc">${esc(svc.desc)}</div>
+          </div>
+          <div class="service-right">
+            <span class="service-tag ${tagClass}" data-service-status="${esc(svc.key)}"><span class="dot ${dotClass}"></span><span>${esc(status.text)}</span></span>
+            <button type="button" class="switch" role="switch" aria-checked="${enabled ? 'true' : 'false'}" aria-label="${esc(svc.name)}" data-toggle-key="${esc(svc.key)}" ${disabled ? 'disabled' : ''}></button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
   function renderAll(resetStage) {
     const pack = currentPack();
     const isDarwin = state.platform === 'darwin';
+    const flags = resolveServiceFlags(state.config);
 
     // Topbar
     els.brandEmoji.textContent = (pack && pack.emoji) || '🐾';
     els.brandSub.textContent = pack
-      ? `${pack.selfName || pack.name} · ${state.petState || 'idle'}`
+      ? `${pack.selfName || pack.name} · ${state.daemonOnline ? (state.petState || 'idle') : '离线'}`
       : 'AGY-Pet 桌面伴侣';
 
-    els.pillDaemon.innerHTML = state.daemonOnline
-      ? '<span class="dot ok"></span><span>Daemon 在线</span>'
-      : '<span class="dot off"></span><span>Daemon 离线</span>';
-    els.pillLS.innerHTML = state.lsConnected
-      ? '<span class="dot ok"></span><span>LS 已连接</span>'
-      : '<span class="dot warn"></span><span>LS 未同步</span>';
+    // Compact online status pill with detailed tooltip
+    if (state.daemonOnline) {
+      const pidText = (state.runtime && state.runtime.pid) ? `PID ${state.runtime.pid}` : 'PID -';
+      const modeText = (state.runtime && state.runtime.mode === 'embedded') ? '内置' : '直连';
+      const ttsInfo = formatStatusLabel(state.ttsStatus, flags.ttsEnabled, true);
+      els.pillDaemon.innerHTML = '<span class="dot ok"></span><span>在线</span>';
+      els.pillDaemon.title = `${pidText} · ${modeText} · 语音:${ttsInfo.text}`;
+    } else {
+      els.pillDaemon.innerHTML = '<span class="dot off"></span><span>离线</span>';
+      els.pillDaemon.title = 'AGY-Pet 本地服务离线';
+    }
 
-    // Action Bar
-    els.btnLaunch.textContent = isDarwin
-      ? (state.daemonOnline ? '🚀 弹出/置前 macOS 桌宠' : '🚀 弹出到 macOS 桌面悬浮')
-      : '🖥️ 桌面悬浮 (仅 macOS)';
-    els.btnShowcase.textContent = state.showcaseActive ? '⏹️ 停止动作演示' : '🎭 演示全部动作';
+    // Clickable LS pill
+    els.pillLS.innerHTML = state.lsConnected
+      ? '<span class="dot ok"></span><span>LS 已连</span>'
+      : '<span class="dot warn"></span><span>LS 未同步</span>';
+    els.pillLS.title = state.lsConnected
+      ? 'Antigravity 侧边栏 LS 已连接（支持语音派发与会话同步）'
+      : '点击查看「LS 未同步」说明与同步操作';
+
+    // Mode & Resource Control Strip
+    renderResourceControls();
+
+    // Quick Action Bar
+    els.btnShowPet.disabled = !!state.busy || !!state.lifecycleBusy;
+    els.btnShowPet.textContent = isDarwin ? '🚀 唤出桌宠' : '🖥️ 桌面悬浮 (仅 macOS)';
+    els.btnShowcase.disabled = !!state.busy || !!state.lifecycleBusy || !state.daemonOnline;
+    els.btnShowcase.textContent = state.showcaseActive ? '⏹ 停止演示' : '🎭 演示动作';
     els.btnShowcase.classList.toggle('btn-active', !!state.showcaseActive);
-    els.btnStopDesktop.classList.toggle('hidden', !(isDarwin && state.daemonOnline));
+    els.btnRestart.disabled = !!state.lifecycleBusy;
+    els.btnRestart.textContent = state.lifecycleBusy && state.lifecycleBusy === 'restart' ? '⟳ 重启中…' : '⟳ 重启';
+    els.btnStop.disabled = !!state.lifecycleBusy || !state.daemonOnline;
+    els.btnStop.textContent = state.lifecycleBusy && state.lifecycleBusy === 'stop' ? '⏻ 关闭中…' : '⏻ 关闭';
+
+    renderBanner();
 
     // Stage
     if (pack) {
@@ -1359,14 +2088,15 @@
       els.stageBadges.innerHTML = `
         <span class="pill">${esc(modeText)}</span>
         <span class="pill">动作 ${(pack.motionCatalog || []).length} 个</span>
-        ${state.daemonOnline ? '<span class="pill">点击宠物可互动</span>' : ''}
+        ${state.daemonOnline && !flags.petWindowEnabled ? '<span class="pill">桌面动画已关</span>' : ''}
+        ${state.daemonOnline && flags.petWindowEnabled ? '<span class="pill">点击宠物可互动</span>' : ''}
       `;
 
       els.stageOfflineCta.classList.toggle('hidden', state.daemonOnline);
       if (!state.daemonOnline) {
-        els.btnOfflineLaunch.textContent = isDarwin ? '🚀 一键拉起桌面桌宠' : 'ℹ️ 查看跨平台说明';
+        els.btnOfflineLaunch.textContent = isDarwin ? '🚀 唤出桌宠' : 'ℹ️ 查看跨平台说明';
         els.stageOfflineHint.textContent = isDarwin
-          ? '启动后自动切换为 24fps WebGL 透明动画舞台'
+          ? '启动后自动切换为 24fps 透明动画舞台'
           : '非 macOS 环境可在侧边栏持续管理角色与配置';
         renderStageStaticFallback(pack);
         updateStageCaption(pack, state.playingClip);
@@ -1396,7 +2126,7 @@
       }
       const packEmoji = esc(p.emoji || '🐾');
       const thumbHtml = (state.daemonOnline && p.previewUrl)
-        ? `<img src="${esc(state.daemonUrl + p.previewUrl)}" alt="${esc(p.selfName || p.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.classList.remove('hidden')" /><span class="hidden">${packEmoji}</span>`
+        ? `<img src="${esc(state.daemonUrl + p.previewUrl)}" alt="${esc(p.selfName || p.name)}" loading="lazy" /><span class="hidden">${packEmoji}</span>`
         : `<span>${packEmoji}</span>`;
 
       return `
@@ -1436,7 +2166,6 @@
       els.motionSub.textContent = '智能默认：待机自动穿插招牌动作；点击任意缩略图可即时预览';
     }
 
-    // Mode bar
     els.modeBar.innerHTML = `
       <button type="button" class="btn btn-sm ${editMode === 'default' ? 'btn-active' : ''}" data-mmode="default">✨ 智能默认</button>
       <button type="button" class="btn btn-sm ${editMode === 'pinned' ? 'btn-active' : ''}" data-mmode="pinned">📌 常驻单个</button>
@@ -1448,14 +2177,13 @@
       ` : ''}
     `;
 
-    // Build grid DOM only when pack/catalog/online state changes (prevents thumbnail flicker)
     const sig = `${pack.id}|${state.daemonOnline ? 1 : 0}|${catalog.map((m) => m.id).join(',')}`;
     if (sig !== lastMotionGridSig) {
       lastMotionGridSig = sig;
       els.motionGrid.innerHTML = catalog.map((m) => {
         const emoji = esc(m.emoji || '✨');
         const thumbHtml = state.daemonOnline
-          ? `<img src="${esc(`${state.daemonUrl}/packs/${encodeURIComponent(pack.id)}/thumbs/${encodeURIComponent(m.id)}.png`)}" alt="${esc(m.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.classList.remove('hidden')" /><span class="motion-fallback hidden">${emoji}</span>`
+          ? `<img src="${esc(`${state.daemonUrl}/packs/${encodeURIComponent(pack.id)}/thumbs/${encodeURIComponent(m.id)}.png`)}" alt="${esc(m.name)}" loading="lazy" /><span class="motion-fallback hidden">${emoji}</span>`
           : `<span class="motion-fallback">${emoji}</span>`;
         return `
           <button type="button" class="motion-card" data-clip="${esc(m.id)}" data-label="${esc(m.name)}">
@@ -1469,7 +2197,6 @@
       }).join('');
     }
 
-    // Patch badges & selection classes in place
     els.motionGrid.querySelectorAll('.motion-card').forEach((card) => {
       const clipId = card.dataset.clip;
       const isPinned = saved.mode === 'pinned' && saved.pin === clipId;
@@ -1500,11 +2227,25 @@
     });
   }
 
+  // CSP-safe delegated image error fallback (no inline onerror attributes)
+  function handleImageFallback(ev) {
+    const img = ev.target;
+    if (!img || img.tagName !== 'IMG') return;
+    img.style.display = 'none';
+    if (img.nextElementSibling) {
+      img.nextElementSibling.classList.remove('hidden');
+    }
+  }
+  els.packGrid.addEventListener('error', handleImageFallback, true);
+  els.motionGrid.addEventListener('error', handleImageFallback, true);
+
   // --- Tool Actions ---
   async function invokeTool(name, args, okToast) {
     if (bridge.connected) {
       const res = await bridge.callTool(name, args);
-      if (res && res.structuredContent) {
+      if (res && res.structuredContent && typeof res.structuredContent.daemonOnline === 'boolean') {
+        applyPayload(res.structuredContent);
+      } else if (res && res.structuredContent && res.structuredContent.config) {
         applyPayload(res.structuredContent);
       }
       if (res && res.isError) {
@@ -1516,7 +2257,6 @@
       return res;
     }
 
-    // Standalone browser preview fallback (direct HTTP to local daemon)
     return invokeStandaloneHTTP(name, args, okToast);
   }
 
@@ -1533,17 +2273,49 @@
         const health = await hRes.json();
         const snap = await sRes.json();
         const packs = pRes.ok ? await pRes.json() : [];
-        applyPayload({
+        const payload = {
           daemonOnline: true,
           daemonUrl: base,
           lsConnected: !!health.lsConnected,
+          runtimeMode: health.runtimeMode || (snap.config && snap.config.runtimeMode) || 'super',
           ttsStatus: health.ttsStatus || 'sleeping',
+          sttStatus: health.sttStatus || 'sleeping',
+          companionStatus: health.companionStatus || 'sleeping',
           state: snap.state,
           showcaseActive: !!snap.showcaseActive,
           config: snap.config,
-          packs
+          packs,
+          runtime: health.pid ? { pid: health.pid, mode: 'embedded', uiHash: '', version: health.version || '' } : state.runtime
+        };
+        applyPayload(payload);
+        return { isError: false, structuredContent: payload };
+      }
+      if (name === 'pet_app_update_config') {
+        const r = await fetch(`${base}/api/config`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(args || {})
         });
-        return;
+        if (!r.ok) {
+          return { isError: true, content: [{ type: 'text', text: `更新配置失败 (HTTP ${r.status})` }] };
+        }
+        const cfg = await r.json();
+        state.config = cfg;
+        await invokeStandaloneHTTP('pet_app_state', {});
+        if (okToast) showToast(okToast);
+        return { isError: false, structuredContent: { config: cfg } };
+      }
+      if (name === 'pet_app_lifecycle') {
+        const r = await fetch(`${base}/api/lifecycle`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: args && args.action })
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok || body.ok === false) {
+          return { isError: true, content: [{ type: 'text', text: body.error || `操作失败 (HTTP ${r.status})` }], structuredContent: body };
+        }
+        return { isError: false, structuredContent: body };
       }
       if (name === 'pet_switch_pack') {
         const r = await fetch(`${base}/api/config`, {
@@ -1556,7 +2328,7 @@
           renderAll(true);
           if (okToast) showToast(okToast);
         }
-        return;
+        return { isError: !r.ok };
       }
       if (name === 'pet_set_idle_motion') {
         const body = { packIdleMotions: { [args.packId]: { mode: args.mode, pin: args.pin || '', clips: args.clips || [] } } };
@@ -1570,7 +2342,7 @@
           renderAll(true);
           if (okToast) showToast(okToast);
         }
-        return;
+        return { isError: !r.ok };
       }
       if (name === 'pet_play_motion') {
         await fetch(`${base}/api/motion/play`, {
@@ -1579,16 +2351,52 @@
           body: JSON.stringify(args)
         });
         if (okToast) showToast(okToast);
-        return;
+        return { isError: false };
       }
       if (name === 'pet_toggle_showcase') {
         const ep = args.action === 'stop' ? '/api/showcase/stop' : '/api/showcase/start';
         await fetch(`${base}${ep}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         await invokeStandaloneHTTP('pet_app_state', {});
         if (okToast) showToast(okToast);
+        return { isError: false };
       }
-    } catch (_err) {
-      applyPayload({ daemonOnline: false });
+      return { isError: true, content: [{ type: 'text', text: '当前预览环境不支持该操作' }] };
+    } catch (err) {
+      if (name === 'pet_app_state') {
+        applyPayload({ daemonOnline: false });
+      }
+      return { isError: true, content: [{ type: 'text', text: err && err.message ? err.message : '连接本地服务失败' }] };
+    }
+  }
+
+  async function updateConfigPatch(patch, okToast) {
+    if (state.configBusy || state.lifecycleBusy) return;
+    state.configBusy = true;
+    renderResourceControls();
+    try {
+      const res = await invokeTool('pet_app_update_config', patch);
+      if (res && res.isError) {
+        const msg = (res.content && res.content[0] && res.content[0].text) || '更新配置失败';
+        setBanner({
+          id: 'action-err',
+          tone: 'err',
+          text: `配置更新失败：${msg}`,
+          actions: [{ id: 'recheck', label: '重新检测' }]
+        });
+        return;
+      }
+      if (okToast) showToast(okToast);
+    } catch (e) {
+      setBanner({
+        id: 'action-err',
+        tone: 'err',
+        text: `配置更新失败：${e.message || '连接中断'}`,
+        actions: [{ id: 'recheck', label: '重新检测' }]
+      });
+      showToast('配置更新失败');
+    } finally {
+      state.configBusy = false;
+      renderAll(false);
     }
   }
 
@@ -1605,7 +2413,342 @@
     }
   }
 
+  // --- Lifecycle Handlers (2 buttons ONLY: Restart & Stop, plus Show Pet) ---
+  async function handleShowPet() {
+    if (state.busy || state.lifecycleBusy) return;
+    state.busy = true;
+    els.btnShowPet.disabled = true;
+    els.btnOfflineLaunch.disabled = true;
+    try {
+      if (state.daemonOnline) {
+        const res = await invokeTool('pet_app_lifecycle', { action: 'show_pet' });
+        if (res && res.isError) {
+          const errText = (res.content && res.content[0] && res.content[0].text) || '唤出桌宠失败';
+          setBanner({
+            id: 'action-err',
+            tone: 'err',
+            text: `唤出桌宠失败：${errText}`,
+            actions: [{ id: 'recheck', label: '重新检测' }]
+          });
+          return;
+        }
+        // Sync full state so petWindowEnabled / mode pill stay aligned if show_pet re-enabled the window
+        if (!res || !res.structuredContent || !res.structuredContent.config) {
+          await invokeTool('pet_app_state', {}).catch(() => {});
+        }
+        showToast('已唤出桌面悬浮宠');
+      } else {
+        showToast('正在拉起桌面透明悬浮宠…');
+        const res = await invokeTool('pet_launch_desktop', { action: 'start' });
+        if (res && res.isError) {
+          const errText = (res.content && res.content[0] && res.content[0].text) || '启动桌面宠失败';
+          setBanner(buildOfflineRecoveryBanner(`拉起桌面宠失败：${errText}`));
+          return;
+        }
+        const msg = res && res.content && res.content[0] && res.content[0].text;
+        if (msg) showToast(msg.split('\n')[0]);
+      }
+    } catch (e) {
+      setBanner({
+        id: 'action-err',
+        tone: 'err',
+        text: `唤出桌宠失败：${e.message || '请求超时'}`,
+        actions: [{ id: 'recheck', label: '重新检测' }]
+      });
+      showToast('操作失败：' + e.message);
+    } finally {
+      state.busy = false;
+      els.btnOfflineLaunch.disabled = false;
+      renderAll(false);
+    }
+  }
+
+  async function handleRestart() {
+    if (state.lifecycleBusy) return;
+    state.lifecycleBusy = 'restart';
+    renderAll(false);
+    try {
+      const res = await invokeTool('pet_app_lifecycle', {
+        action: 'restart',
+        clientUiHash: state.loadedUiHash || ''
+      });
+      if (res && res.isError) {
+        const errText = (res.content && res.content[0] && res.content[0].text) || '重启失败';
+        setBanner({
+          id: 'restart-err',
+          tone: 'err',
+          text: `重启失败：${errText}`,
+          actions: [{ id: 'recheck', label: '重新检测' }]
+        });
+        showToast('重启失败');
+        return;
+      }
+
+      const sc = (res && res.structuredContent) || {};
+      if (sc.ok === false) {
+        const errDetail = sc.error || '未知错误';
+        setBanner({
+          id: 'restart-err',
+          tone: 'err',
+          text: `重启失败：${errDetail}`,
+          actions: [{ id: 'recheck', label: '重新检测' }]
+        });
+        showToast('重启失败');
+        return;
+      }
+
+      const prevPid = Number(sc.previousPid || sc.pid || (state.runtime && state.runtime.pid) || 0);
+
+      if (sc.restarting === true) {
+        setBanner({
+          id: 'restarting',
+          tone: 'warn',
+          text: `正在重启 AGY-Pet（PID ${prevPid || '—'}），等待新进程就绪…`
+        });
+        showToast('正在重启…');
+
+        let newPid = 0;
+        let newUiHash = '';
+        let latestPayload = null;
+
+        for (let attempt = 0; attempt < 12; attempt++) {
+          await new Promise((r) => setTimeout(r, 450));
+          try {
+            const stRes = bridge.connected
+              ? await bridge.callTool('pet_app_state', {})
+              : await invokeStandaloneHTTP('pet_app_state', {});
+            const stSC = stRes && !stRes.isError && stRes.structuredContent;
+            const candidatePid = Number(stSC && stSC.runtime && stSC.runtime.pid ? stSC.runtime.pid : 0);
+            if (stSC && stSC.daemonOnline !== false && candidatePid > 0 && (prevPid === 0 || candidatePid !== prevPid)) {
+              newPid = candidatePid;
+              newUiHash = (stSC.runtime && stSC.runtime.uiHash) || '';
+              latestPayload = stSC;
+              break;
+            }
+          } catch (_e) {
+            // Daemon briefly unreachable while swapping processes; continue polling.
+          }
+        }
+
+        if (newPid > 0 && latestPayload) {
+          lastMotionGridSig = '';
+          applyPayload(latestPayload);
+          renderAll(true);
+          const uiChanged = !!(sc.uiChanged || (state.loadedUiHash && newUiHash && state.loadedUiHash !== newUiHash));
+          const baseMsg = prevPid > 0 ? `已重启（PID ${prevPid} → ${newPid}）` : `已重启（PID ${newPid}）`;
+          const note = uiChanged
+            ? '。检测到新版控制台界面，关闭并重开 AGY-Pet 标签页即可加载新 UI。'
+            : '，舞台与动作列表已刷新。';
+          setBanner({ id: 'restart-ok', tone: 'ok', text: baseMsg + note });
+          showToast(baseMsg);
+        } else {
+          state.daemonOnline = false;
+          renderAll(false);
+          setBanner(buildOfflineRecoveryBanner('重启等待超时，新进程暂未响应。请稍候点击「重新检测」或重新打开 AgyPet.app。'));
+          showToast('重启等待超时');
+        }
+        return;
+      }
+
+      // restarting === false (immediate in-process reload / direct mode)
+      lastMotionGridSig = '';
+      await invokeTool('pet_app_state', {});
+      renderAll(true);
+      const pid = Number(sc.pid || (state.runtime && state.runtime.pid) || prevPid || 0);
+      const newUiHash = sc.uiHash || (state.runtime && state.runtime.uiHash) || '';
+      const uiChanged = !!(sc.uiChanged || (state.loadedUiHash && newUiHash && state.loadedUiHash !== newUiHash));
+      const baseMsg = pid > 0 ? `已重启并刷新（PID ${pid}）` : '已重启并刷新';
+      const note = uiChanged
+        ? '。检测到新版控制台界面，关闭并重开 AGY-Pet 标签页即可加载新 UI。'
+        : '，配置与角色包已更新。';
+      setBanner({ id: 'restart-ok', tone: 'ok', text: baseMsg + note });
+      showToast('已重启并刷新');
+    } catch (e) {
+      const msg = e && e.message ? e.message : '连接中断';
+      setBanner({
+        id: 'restart-err',
+        tone: 'err',
+        text: `重启失败：${msg}`,
+        actions: [{ id: 'recheck', label: '重新检测' }]
+      });
+      showToast('重启失败');
+    } finally {
+      state.lifecycleBusy = false;
+      renderAll(false);
+    }
+  }
+
+  async function handleStop() {
+    if (state.lifecycleBusy) return;
+    state.lifecycleBusy = 'stop';
+    renderAll(false);
+    try {
+      const res = await invokeTool('pet_app_lifecycle', { action: 'stop' });
+      const sc = (res && res.structuredContent) || {};
+      if ((res && res.isError) || sc.ok === false) {
+        const errText = sc.error || (res && res.content && res.content[0] && res.content[0].text) || '关闭失败';
+        setBanner({
+          id: 'stop-err',
+          tone: 'err',
+          text: `关闭失败：${errText}`,
+          actions: [{ id: 'recheck', label: '重新检测' }]
+        });
+        showToast('关闭失败');
+        return;
+      }
+
+      stage.stop();
+      clearTimeout(idleTimer);
+      state.daemonOnline = false;
+      state.lsConnected = false;
+      state.showcaseActive = false;
+      state.ttsStatus = 'offline';
+      state.sttStatus = 'offline';
+      state.companionStatus = 'offline';
+      state.stoppedByUser = true;
+      setBanner(buildStoppedBanner());
+      showToast('AGY-Pet 已彻底关闭');
+    } catch (e) {
+      const msg = e && e.message ? e.message : '请求失败';
+      setBanner({
+        id: 'stop-err',
+        tone: 'err',
+        text: `关闭失败：${msg}`,
+        actions: [{ id: 'recheck', label: '重新检测' }]
+      });
+      showToast('关闭失败');
+    } finally {
+      state.lifecycleBusy = false;
+      renderAll(false);
+    }
+  }
+
+  async function handleRecheck() {
+    if (state.recheckBusy || state.lifecycleBusy) return;
+    state.recheckBusy = true;
+    renderBanner();
+    try {
+      if (!bridge.connected && window.parent && window.parent !== window) {
+        await bridge.connect();
+      }
+      const res = await invokeTool('pet_app_state', {});
+      if (res && res.isError) {
+        state.daemonOnline = false;
+        setBanner(buildOfflineRecoveryBanner());
+        showToast('仍未检测到本地服务');
+        return;
+      }
+      if (state.daemonOnline) {
+        setBanner(null);
+        showToast('AGY-Pet 已重新上线');
+        renderAll(true);
+      } else {
+        setBanner(state.stoppedByUser ? buildStoppedBanner() : buildOfflineRecoveryBanner());
+        showToast('AGY-Pet 当前仍处于离线状态');
+      }
+    } catch (_e) {
+      state.daemonOnline = false;
+      setBanner(buildOfflineRecoveryBanner());
+      showToast('检测失败，服务未响应');
+    } finally {
+      state.recheckBusy = false;
+      renderAll(false);
+    }
+  }
+
   // --- Event Listeners ---
+  els.runtimeModeSeg.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('.mode-seg-btn');
+    if (!btn || btn.disabled) return;
+    const targetMode = btn.dataset.rmode;
+    if (!targetMode || !MODE_PRESETS[targetMode]) return;
+    updateConfigPatch({ runtimeMode: targetMode }, `已切换为${MODE_LABELS[targetMode] || targetMode}`);
+  });
+
+  els.btnServiceDrawer.addEventListener('click', () => {
+    state.drawerOpen = !state.drawerOpen;
+    renderResourceControls();
+    bridge.reportSize();
+  });
+
+  els.serviceDrawer.addEventListener('click', (ev) => {
+    const sw = ev.target.closest('.switch[data-toggle-key]');
+    if (!sw || sw.disabled) return;
+    const key = sw.dataset.toggleKey;
+    const svc = SERVICE_DEFS.find((item) => item.key === key);
+    if (!svc) return;
+    const flags = resolveServiceFlags(state.config);
+    const nextVal = !flags[key];
+    updateConfigPatch({ [key]: nextVal }, `${svc.name}已${nextVal ? '开启' : '关闭'}`);
+  });
+
+  els.btnShowPet.addEventListener('click', () => handleShowPet());
+  els.btnOfflineLaunch.addEventListener('click', () => handleShowPet());
+  els.btnRestart.addEventListener('click', () => handleRestart());
+  els.btnStop.addEventListener('click', () => handleStop());
+
+  els.btnShowcase.addEventListener('click', async () => {
+    const action = state.showcaseActive ? 'stop' : 'start';
+    try {
+      const res = await invokeTool('pet_toggle_showcase', { action }, action === 'start' ? '已开启全部动作演示' : '已停止动作演示');
+      if (res && res.isError) {
+        const msg = (res.content && res.content[0] && res.content[0].text) || '切换演示失败';
+        setBanner({ id: 'action-err', tone: 'err', text: msg });
+      }
+    } catch (e) {
+      setBanner({ id: 'action-err', tone: 'err', text: '切换演示失败：' + e.message });
+      showToast('切换演示失败');
+    }
+  });
+
+  els.pillLS.addEventListener('click', () => {
+    if (state.lsConnected) {
+      if (state.banner && state.banner.id === 'ls-connected') {
+        setBanner(null);
+      } else {
+        setBanner({
+          id: 'ls-connected',
+          tone: 'ok',
+          text: 'Antigravity 侧边栏 LS 已连接：支持桌宠语音派发侧边栏任务与多会话同步。'
+        });
+      }
+    } else {
+      if (state.banner && state.banner.id === 'ls-unsynced') {
+        setBanner(null);
+      } else {
+        setBanner(buildLSNotSyncedBanner());
+      }
+    }
+  });
+
+  els.statusBannerActions.addEventListener('click', async (ev) => {
+    const closeBtn = ev.target.closest('[data-banner-close]');
+    if (closeBtn) {
+      setBanner(null);
+      return;
+    }
+    const actBtn = ev.target.closest('[data-banner-act]');
+    if (!actBtn) return;
+    const act = actBtn.dataset.bannerAct;
+    if (act === 'copy-pet-connect') {
+      await copyText('/pet-connect', '已复制 /pet-connect，粘贴到对话中发送即可同步');
+    } else if (act === 'send-pet-connect') {
+      try {
+        const res = await bridge.sendMessage('/pet-connect');
+        if (res && res.isError) {
+          showToast('当前视图不支持直接发送，已为你复制 /pet-connect');
+          await copyText('/pet-connect', '已复制 /pet-connect');
+        } else {
+          showToast('已发送 /pet-connect，同步完成后状态会自动更新');
+        }
+      } catch (_e) {
+        await copyText('/pet-connect', '已复制 /pet-connect');
+      }
+    } else if (act === 'recheck') {
+      await handleRecheck();
+    }
+  });
+
   els.packGrid.addEventListener('click', async (ev) => {
     const card = ev.target.closest('.pack-card');
     if (!card || state.busy) return;
@@ -1614,9 +2757,14 @@
     state.busy = true;
     try {
       const target = state.packs.find((p) => p.id === packId);
-      await invokeTool('pet_switch_pack', { packId }, `已切换到 ${(target && (target.selfName || target.name)) || packId}`);
+      const res = await invokeTool('pet_switch_pack', { packId }, `已切换到 ${(target && (target.selfName || target.name)) || packId}`);
+      if (res && res.isError) {
+        const msg = (res.content && res.content[0] && res.content[0].text) || '切换角色失败';
+        setBanner({ id: 'action-err', tone: 'err', text: msg });
+      }
     } catch (e) {
-      showToast('切换角色失败：' + e.message);
+      setBanner({ id: 'action-err', tone: 'err', text: '切换角色失败：' + e.message });
+      showToast('切换角色失败');
     } finally {
       state.busy = false;
     }
@@ -1706,7 +2854,6 @@
       return;
     }
 
-    // Default mode: instant preview
     if (state.daemonOnline) {
       playStageClip(pack, clipId, false, true);
       await invokeTool('pet_play_motion', { clip: clipId, label, packId: pack.id }, `预览动作：${label}`);
@@ -1728,46 +2875,6 @@
     invokeTool('pet_play_motion', { clip: pick, label: (info && info.name) || pick, packId: pack.id }).catch(() => {});
   });
 
-  async function launchDesktop(action) {
-    if (state.busy) return;
-    state.busy = true;
-    els.btnLaunch.disabled = true;
-    els.btnOfflineLaunch.disabled = true;
-    try {
-      showToast(action === 'stop' ? '正在停止桌面宠…' : '正在拉起桌面透明悬浮宠…');
-      const res = await invokeTool('pet_launch_desktop', { action });
-      const msg = res && res.content && res.content[0] && res.content[0].text;
-      if (msg) showToast(msg.split('\n')[0]);
-    } catch (e) {
-      showToast('操作失败：' + e.message);
-    } finally {
-      state.busy = false;
-      els.btnLaunch.disabled = false;
-      els.btnOfflineLaunch.disabled = false;
-    }
-  }
-
-  els.btnLaunch.addEventListener('click', () => launchDesktop('start'));
-  els.btnOfflineLaunch.addEventListener('click', () => launchDesktop('start'));
-  els.btnStopDesktop.addEventListener('click', () => launchDesktop('stop'));
-
-  els.btnShowcase.addEventListener('click', async () => {
-    const action = state.showcaseActive ? 'stop' : 'start';
-    try {
-      await invokeTool('pet_toggle_showcase', { action }, action === 'start' ? '已开启全部动作演示' : '已停止动作演示');
-    } catch (e) {
-      showToast('切换演示失败：' + e.message);
-    }
-  });
-
-  els.btnRefresh.addEventListener('click', async () => {
-    try {
-      await invokeTool('pet_app_state', {}, '状态已刷新');
-    } catch (e) {
-      showToast('刷新失败：' + e.message);
-    }
-  });
-
   els.btnRepo.addEventListener('click', () => bridge.openLink(REPO_URL));
 
   // --- Host Notifications & Bootstrap ---
@@ -1786,12 +2893,12 @@
   (async () => {
     const ok = await bridge.connect();
     if (ok) {
-      // Hydrate immediately via app-only tool (also provides offline preview image if daemon is offline)
       try {
         await invokeTool('pet_app_state', {});
-      } catch (_e) {}
+      } catch (_e) {
+        applyPayload({ daemonOnline: false });
+      }
     } else {
-      // Direct standalone browser preview fallback
       await invokeStandaloneHTTP('pet_app_state', {});
     }
   })();

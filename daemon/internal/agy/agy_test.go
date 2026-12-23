@@ -625,3 +625,43 @@ func TestCompanionBrainSummarizeTaskReportNoMemoryPollutionAndSanitize(t *testin
 		t.Fatalf("expected 0 memoryTurns after SummarizeTaskReport, got %d", memLen)
 	}
 }
+
+type statusTrackBackend struct {
+	running bool
+	closed  int
+}
+
+func (b *statusTrackBackend) SendTurn(_ context.Context, _ string, onDelta func(string)) (string, error) {
+	b.running = true
+	onDelta("[CHAT]\n你好呀")
+	return "status-conv-1", nil
+}
+
+func (b *statusTrackBackend) Close() {
+	b.running = false
+	b.closed++
+}
+
+func (b *statusTrackBackend) IsRunning() bool { return b.running }
+
+func TestCompanionBrainStatusAndReusableClose(t *testing.T) {
+	backend := &statusTrackBackend{}
+	cb := NewCompanionBrainWithBackend(backend)
+	if got := cb.Status(); got != "sleeping" {
+		t.Fatalf("expected initial status sleeping, got %q", got)
+	}
+	if _, err := cb.Chat(context.Background(), "prompt", "", "hi", nil, nil); err != nil {
+		t.Fatalf("first Chat failed: %v", err)
+	}
+	if got := cb.Status(); got != "running" {
+		t.Fatalf("expected running after turn, got %q", got)
+	}
+	cb.Close()
+	if got := cb.Status(); got != "sleeping" || backend.closed != 1 {
+		t.Fatalf("expected sleeping and backend closed=1 after Close(), got status=%q closed=%d", got, backend.closed)
+	}
+	// Re-enabling companion mode later should allow subsequent turns cleanly.
+	if _, err := cb.Chat(context.Background(), "prompt", "", "back again", nil, nil); err != nil {
+		t.Fatalf("Chat after Close/re-enable failed: %v", err)
+	}
+}

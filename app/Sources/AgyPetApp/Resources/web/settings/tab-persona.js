@@ -444,7 +444,13 @@
     }
   }
 
-  if (swTts) swTts.onchange = () => postNative({ type: 'updateConfig', patch: { ttsEnabled: swTts.checked } });
+  if (swTts) swTts.onchange = () => {
+    state.config.ttsEnabled = !!swTts.checked;
+    state.config.runtimeMode = core.deriveRuntimeMode(state.config);
+    core.syncAllSwitches();
+    if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
+    postNative({ type: 'updateConfig', patch: { ttsEnabled: swTts.checked } });
+  };
   if (selSTTBackend) selSTTBackend.onchange = () => {
     state.config.sttBackend = selSTTBackend.value;
     postNative({ type: 'updateConfig', patch: { sttBackend: selSTTBackend.value } });

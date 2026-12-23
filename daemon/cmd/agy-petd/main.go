@@ -38,9 +38,9 @@ func main() {
 	packsDir := flag.String("packs-dir", "", "Optional explicit packs directory (auto-discovers bundle ../Resources/packs and user ~/.config/agy-pet/packs)")
 	ttsAddr := flag.String("tts-addr", "http://127.0.0.1:17389", "Local voice-engine HTTP address")
 	agyBin := flag.String("agy-bin", "agy", "Path to agy CLI binary")
-	modeFlag := flag.String("mode", strings.TrimSpace(os.Getenv("AGY_PET_MODE")), "Runtime mode override: super (full) or minimal (no voice/voice-engine)")
+	modeFlag := flag.String("mode", strings.TrimSpace(os.Getenv("AGY_PET_MODE")), "Runtime mode override: eco, minimal, or super")
 	parentPID := flag.Int("parent-pid", 0, "Optional parent GUI process PID; daemon auto-exits gracefully if parent dies")
-	mcpMode := flag.Bool("mcp", false, "Run as MCP stdio JSON-RPC 2.0 server")
+	mcpMode := flag.Bool("mcp", false, "Run as standalone MCP stdio JSON-RPC 2.0 server")
 	dataDir := flag.String("data-dir", "", "Persistent data directory for MCP mode")
 	daemonURL := flag.String("daemon-url", mcp.DefaultDaemonURL, "Local agy-petd HTTP URL for MCP mode")
 	flag.Parse()
@@ -64,6 +64,7 @@ func main() {
 			DataDir:    *dataDir,
 			ConfigPath: explicitConfig,
 			DaemonURL:  *daemonURL,
+			Mode:       "stdio",
 			PackLoader: packs.NewRuntimeLoader(*repoRoot, *packsDir, filepath.Join(mcpCfgDir, "packs")),
 		})
 		if err != nil {
@@ -103,7 +104,7 @@ func main() {
 				log.Printf("runtimeMode set via startup flag/env: %s", norm)
 			}
 		} else {
-			log.Printf("warn: ignoring invalid --mode=%q (expected super or minimal)", m)
+			log.Printf("warn: ignoring invalid --mode=%q (expected eco, minimal, or super)", m)
 		}
 	}
 
@@ -151,6 +152,23 @@ func main() {
 		}
 	}
 
+	var restartFn func()
+	if *parentPID > 0 {
+		restartFn = requestShutdown
+	}
+	embeddedDaemonURL := "http://" + strings.TrimPrefix(strings.TrimSpace(*addr), "http://")
+	embeddedMCP, err := mcp.New(mcp.Options{
+		RepoRoot:         *repoRoot,
+		ConfigStore:      cfgStore,
+		DaemonURL:        embeddedDaemonURL,
+		Mode:             "embedded",
+		PackLoader:       packLoader,
+		OnRequestRestart: restartFn,
+	})
+	if err != nil {
+		log.Fatalf("init embedded mcp server: %v", err)
+	}
+
 	srv := server.New(server.Dependencies{
 		ConfigStore:  cfgStore,
 		Hub:          hub,
@@ -163,9 +181,11 @@ func main() {
 		Dispatcher:   dispatcher,
 		Companion:    companion,
 		Quota:        quotaFetcher,
+		MCPHandler:   embeddedMCP,
 		ParentPID:    *parentPID,
 		OnShutdown:   requestShutdown,
 	})
+	embeddedMCP.SetLifecycleHandler(srv.ExecuteLifecycle)
 	defer srv.Close()
 
 	httpServer := &http.Server{
@@ -216,6 +236,7 @@ func main() {
 		cleanupOnce.Do(func() {
 			// Close SSE streams and server context FIRST so httpServer.Shutdown returns immediately
 			// instead of hanging 5s on open /api/events connections, and reap voice-engine/agy children promptly.
+			embeddedMCP.Close()
 			hub.Close()
 			srv.Close()
 			ttsMgr.Close()

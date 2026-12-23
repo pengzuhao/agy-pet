@@ -63,7 +63,7 @@ func (s *Server) emitCue(cue model.Cue, text string, emotion model.Emotion, inte
 
 func (s *Server) emitCueForVoice(cue model.Cue, voiceID, text string, emotion model.Emotion, interrupt bool) {
 	cfg := s.deps.ConfigStore.Get()
-	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
+	if !cfg.TTSEnabled {
 		return
 	}
 	audioURL := s.deps.AudioCache.CueURLForVoice(string(cue), voiceID)

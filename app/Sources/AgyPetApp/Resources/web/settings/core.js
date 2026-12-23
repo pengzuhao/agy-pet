@@ -32,7 +32,10 @@
       userNickname: '',
       chatterLevel: 'normal',
       autoMatchPackPersona: true,
+      petWindowEnabled: true,
       ttsEnabled: true,
+      sttEnabled: true,
+      companionEnabled: true,
       sttBackend: 'qwen3_asr',
       sttHotwords: ['Antigravity', 'AGY-Pet', '大肥鱼', 'DeepSeek', 'Grok', 'Grok 娘', 'Claude', 'Claude 大小姐', 'Gemini', 'Gemini 娘', 'GPT', 'GPT 大小姐', 'G姐', '千问娘', 'Qwen', 'Qwen3', '美女豆姐', '豆姐', '憨批豆包', '豆包', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'PR', 'API', 'CPU', 'RAM', 'MLX', 'Daemon', 'Cursor', 'Bug', 'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'],
       sttSilenceTimeoutSec: 2.8,
@@ -82,6 +85,58 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function normalizeRuntimeMode(raw) {
+    const v = String(raw || 'super').trim().toLowerCase();
+    if (v === 'eco') return 'eco';
+    if (v === 'minimal' || v === 'lite' || v === 'no-voice') return 'minimal';
+    if (v === 'super' || v === 'full' || v === 'pro') return 'super';
+    if (v === 'custom') return 'custom';
+    return 'super';
+  }
+
+  function deriveRuntimeMode(cfg) {
+    const c = cfg || state.config;
+    const pet = c.petWindowEnabled !== false;
+    const tts = !!c.ttsEnabled;
+    const stt = c.sttEnabled !== false;
+    const comp = c.companionEnabled !== false;
+    const sys = c.systemMonitorEnabled !== false;
+    if (!pet && !tts && !stt && !comp && !sys) return 'eco';
+    if (pet && !tts && !stt && !comp && sys) return 'minimal';
+    if (pet && tts && stt && comp && sys) return 'super';
+    return 'custom';
+  }
+
+  function applyRuntimeModePreset(rawMode, targetCfg) {
+    const c = targetCfg || state.config;
+    const mode = normalizeRuntimeMode(rawMode);
+    if (mode === 'eco') {
+      c.petWindowEnabled = false;
+      c.ttsEnabled = false;
+      c.sttEnabled = false;
+      c.companionEnabled = false;
+      c.systemMonitorEnabled = false;
+      c.runtimeMode = 'eco';
+    } else if (mode === 'minimal') {
+      c.petWindowEnabled = true;
+      c.ttsEnabled = false;
+      c.sttEnabled = false;
+      c.companionEnabled = false;
+      c.systemMonitorEnabled = true;
+      c.runtimeMode = 'minimal';
+    } else if (mode === 'super') {
+      c.petWindowEnabled = true;
+      c.ttsEnabled = true;
+      c.sttEnabled = true;
+      c.companionEnabled = true;
+      c.systemMonitorEnabled = true;
+      c.runtimeMode = 'super';
+    } else {
+      c.runtimeMode = deriveRuntimeMode(c);
+    }
+    return c.runtimeMode;
   }
 
   function sanitizePreviewUrl(raw, base) {
@@ -432,6 +487,9 @@
     state,
     emotionSamples,
     escapeHtml,
+    normalizeRuntimeMode,
+    deriveRuntimeMode,
+    applyRuntimeModePreset,
     sanitizePreviewUrl,
     openExternalURL,
     wireCollapsibleToggle,
@@ -445,7 +503,10 @@
 
   window.agySettings = {
     bootstrap(data) {
-      if (data.config) state.config = Object.assign({}, state.config, data.config);
+      if (data.config) {
+        state.config = Object.assign({}, state.config, data.config);
+        state.config.runtimeMode = normalizeRuntimeMode(state.config.runtimeMode);
+      }
       if (Array.isArray(data.personas)) state.personas = data.personas;
       if (Array.isArray(data.voices)) state.voices = data.voices;
       if (Array.isArray(data.packs)) state.packs = data.packs;
@@ -503,7 +564,11 @@
     },
     updateConfig(cfg) {
       state.config = Object.assign({}, state.config, cfg);
+      state.config.runtimeMode = normalizeRuntimeMode(state.config.runtimeMode);
       markAllTabsDirty();
+      if (modules.system && modules.system.syncDaemonStatus) {
+        modules.system.syncDaemonStatus();
+      }
       if (modules.general && modules.general.renderBrand) {
         modules.general.renderBrand();
       }

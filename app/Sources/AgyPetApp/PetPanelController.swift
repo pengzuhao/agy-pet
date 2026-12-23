@@ -68,6 +68,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var edgeDwellStartAt: TimeInterval = 0
     private let edgeDwellDuration: TimeInterval = 2.0
     private let edgeSnapThreshold: CGFloat = 24.0
+    private var isDisabledByConfig = false
     private var isManuallyHidden = false
     private var isAutoHidden = false
 
@@ -934,13 +935,23 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         updatePanelVisibility()
     }
 
+    func setDisabledByConfig(_ disabled: Bool) {
+        guard isDisabledByConfig != disabled else { return }
+        isDisabledByConfig = disabled
+        updatePanelVisibility()
+    }
+
     var isVisible: Bool {
-        !isManuallyHidden && !isAutoHidden
+        !isDisabledByConfig && !isManuallyHidden && !isAutoHidden
     }
 
     private func updatePanelVisibility() {
         if isVisible {
-            if isUsingMetal { metalView.setRenderPaused(false) }
+            if isUsingMetal {
+                metalView.setRenderPaused(false)
+            } else {
+                evalJS("window.agyPet && window.agyPet.setRenderPaused && window.agyPet.setRenderPaused(false)")
+            }
             panel.orderFrontRegardless()
             onFrameChanged?(panel.frame)
             if isUsingMetal {
@@ -950,8 +961,12 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         } else {
             cancelStageFXAndTrajectory(restoreOrigin: true)
             pausePatrol()
-            patrolScheduleTimer?.invalidate()
-            if isUsingMetal { metalView.setRenderPaused(true) }
+            stopAllPhysicsAndTimers()
+            if isUsingMetal {
+                metalView.setRenderPaused(true)
+            } else {
+                evalJS("window.agyPet && window.agyPet.setRenderPaused && window.agyPet.setRenderPaused(true)")
+            }
             panel.orderOut(nil)
         }
     }
@@ -2321,6 +2336,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         setChatModeState(lastChatModePhase)
         setSpeechActive(lastSpeechActive)
         setQuotaButtonActive(lastQuotaActive)
-        scheduleNextPatrol(delayRange: 4.5...9.0)
+        if !isVisible {
+            evalJS("window.agyPet && window.agyPet.setRenderPaused && window.agyPet.setRenderPaused(true)")
+        } else {
+            scheduleNextPatrol(delayRange: 4.5...9.0)
+        }
     }
 }

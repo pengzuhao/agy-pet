@@ -423,6 +423,10 @@ extension AppDelegate {
                     exePath: cur.exePath,
                     lsConnected: lsConnected,
                     ttsStatus: cur.ttsStatus,
+                    sttStatus: cur.sttStatus,
+                    companionStatus: cur.companionStatus,
+                    petWindowEnabled: cur.petWindowEnabled,
+                    systemMonitorEnabled: cur.systemMonitorEnabled,
                     runtimeMode: cur.runtimeMode
                 )
             }
@@ -437,6 +441,10 @@ extension AppDelegate {
                     await self?.syncAllFromDaemon()
                 }
             }
+        }
+
+        daemon.onLifecycleEvent = { [weak self] action in
+            self?.handleLifecycleEvent(action)
         }
     }
 

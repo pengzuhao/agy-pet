@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static let showInDockDefaultsKey = "agypet.app.showInDock"
     var showInDock: Bool = (UserDefaults.standard.object(forKey: AppDelegate.showInDockDefaultsKey) as? Bool) ?? true
     var isRelaunching = false
+    var isRestartingDaemon = false
 
     var lastDaemonState: PetState = .idle
     var lastDisplayedBubbleID: String?

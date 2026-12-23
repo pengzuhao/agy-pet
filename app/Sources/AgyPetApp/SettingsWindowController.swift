@@ -205,8 +205,15 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             self.health = HealthResponse(
                 ok: cur.ok,
                 version: cur.version,
+                pid: cur.pid,
+                parentPid: cur.parentPid,
+                exePath: cur.exePath,
                 lsConnected: connected,
                 ttsStatus: cur.ttsStatus,
+                sttStatus: cur.sttStatus,
+                companionStatus: cur.companionStatus,
+                petWindowEnabled: cur.petWindowEnabled,
+                systemMonitorEnabled: cur.systemMonitorEnabled,
                 runtimeMode: cur.runtimeMode
             )
         }

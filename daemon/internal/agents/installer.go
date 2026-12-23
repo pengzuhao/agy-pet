@@ -204,7 +204,7 @@ func installAGY(home, daemonBin string) (InstallResult, error) {
 	}
 
 	mcpPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
-	if err := upsertMCPServerJSON(mcpPath, daemonBin); err != nil {
+	if err := upsertMCPServerURLJSON(mcpPath, "http://127.0.0.1:17388/mcp"); err != nil {
 		return InstallResult{}, err
 	}
 
@@ -619,6 +619,25 @@ func uninstallDSH(home string) (InstallResult, error) {
 }
 
 // --- Shared JSON MCP / Skill Helpers ---
+
+func upsertMCPServerURLJSON(path, mcpURL string) error {
+	if err := backupFileIfExists(path); err != nil {
+		return err
+	}
+	root, err := readJSONObject(path)
+	if err != nil {
+		return err
+	}
+	servers, _ := root["mcpServers"].(map[string]any)
+	if servers == nil {
+		servers = map[string]any{}
+	}
+	servers["agy-pet"] = map[string]any{
+		"url": mcpURL,
+	}
+	root["mcpServers"] = servers
+	return writeJSONObjectAtomic(path, root)
+}
 
 func upsertMCPServerJSON(path, daemonBin string) error {
 	if err := backupFileIfExists(path); err != nil {

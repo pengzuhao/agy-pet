@@ -29,7 +29,13 @@
   if (swApprovalEnabled) swApprovalEnabled.onchange = () => postNative({ type: 'updateConfig', patch: { approvalEnabled: swApprovalEnabled.checked } });
   if (swAnti) swAnti.onchange = () => postNative({ type: 'updateConfig', patch: { antiScreenshare: swAnti.checked } });
   if (swJealous) swJealous.onchange = () => postNative({ type: 'updateConfig', patch: { jealousyEnabled: swJealous.checked } });
-  if (swSysEnabled) swSysEnabled.onchange = () => postNative({ type: 'updateConfig', patch: { systemMonitorEnabled: swSysEnabled.checked } });
+  if (swSysEnabled) swSysEnabled.onchange = () => {
+    state.config.systemMonitorEnabled = !!swSysEnabled.checked;
+    state.config.runtimeMode = core.deriveRuntimeMode(state.config);
+    core.syncAllSwitches();
+    syncDaemonStatus();
+    postNative({ type: 'updateConfig', patch: { systemMonitorEnabled: swSysEnabled.checked } });
+  };
   if (swSysPerf) swSysPerf.onchange = () => postNative({ type: 'updateConfig', patch: { monitorPerfEnabled: swSysPerf.checked } });
   if (swSysPower) swSysPower.onchange = () => postNative({ type: 'updateConfig', patch: { monitorPowerEnabled: swSysPower.checked } });
   if (swSysNetwork) swSysNetwork.onchange = () => postNative({ type: 'updateConfig', patch: { monitorNetworkEnabled: swSysNetwork.checked } });
@@ -105,12 +111,22 @@
     stText.textContent = state.connected ? 'Daemon 已连接' : '离线预览模式';
 
     if (state.connected && state.health) {
-      const modeTag = (state.config.runtimeMode === 'minimal' || state.health.runtimeMode === 'minimal') ? '极简模式' : '超级模式';
+      const mode = core.normalizeRuntimeMode(state.config.runtimeMode || state.health.runtimeMode);
+      const modeLabels = {
+        eco: '极省模式',
+        minimal: '轻量伴侣',
+        super: '全能语音',
+        custom: '自定义'
+      };
+      const modeTag = modeLabels[mode] || '全能语音';
       const ls = state.health.lsConnected ? 'LS 已连' : '侧边栏未连';
-      const tts = (state.config.runtimeMode === 'minimal') ? '已关闭' : (state.health.ttsStatus || 'sleeping');
+      const tts = !state.config.ttsEnabled ? '已关闭' : (state.health.ttsStatus || 'sleeping');
       meta.textContent = `${modeTag} · ${ls} · 语音:${tts}`;
     } else {
       meta.textContent = '127.0.0.1:17388 未响应';
+    }
+    if (modules.general && modules.general.syncRuntimeModeUI) {
+      modules.general.syncRuntimeModeUI();
     }
   }
 

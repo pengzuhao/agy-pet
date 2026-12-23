@@ -177,7 +177,7 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 		return false
 	}
 	cfg := s.deps.ConfigStore.Get()
-	if cfg.RuntimeMode == model.RuntimeModeMinimal || !cfg.TTSEnabled {
+	if !cfg.TTSEnabled {
 		return false
 	}
 	voiceID = voices.ResolveVoiceID(voiceID)
@@ -400,7 +400,7 @@ func (s *Server) speakTaskReport(
 	p := personas.MustGet(cfg.PersonaID)
 	reportText := fallbackReportText
 
-	if s.deps.Companion != nil && strings.TrimSpace(rawForSummary) != "" {
+	if cfg.CompanionEnabled && s.deps.Companion != nil && strings.TrimSpace(rawForSummary) != "" {
 		packSelfName := ""
 		if s.deps.PackLoader != nil {
 			if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok {

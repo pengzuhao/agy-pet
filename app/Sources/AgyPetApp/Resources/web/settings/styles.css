@@ -619,6 +619,42 @@
     gap: 8px;
   }
 
+  .card-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .svc-status-chip {
+    display: inline-flex;
+    align-items: center;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    vertical-align: 1px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+  }
+
+  .svc-status-chip.is-active {
+    background: var(--success-soft);
+    border-color: rgba(52, 199, 89, 0.32);
+    color: var(--success);
+  }
+
+  .svc-status-chip.is-sleep {
+    background: var(--warn-soft);
+    border-color: rgba(255, 149, 0, 0.30);
+    color: var(--warn);
+  }
+
+  .svc-status-chip.is-off {
+    background: var(--bg-subtle);
+    border-color: var(--border);
+    color: var(--text-muted);
+  }
+
   .choice-card {
     background: var(--bg-surface);
     border: 1px solid var(--border);
@@ -1650,7 +1686,7 @@
 
   @media (max-width: 720px) {
     .sidebar { width: 176px; }
-    .card-grid, .pack-grid, .agent-grid, .shortcut-list { grid-template-columns: 1fr; }
+    .card-grid, .card-grid-3, .pack-grid, .agent-grid, .shortcut-list { grid-template-columns: 1fr; }
     .motion-thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
 

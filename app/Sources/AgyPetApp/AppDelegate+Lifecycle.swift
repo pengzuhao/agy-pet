@@ -47,12 +47,13 @@ extension AppDelegate {
         statusBarController.isShowInDockEnabled = showInDock
         settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: launchEnabled)
         wireControllers()
+        bubbleController.updateAnchor(petFrame: petController.panel.frame, bubbleOffsetY: petController.bubbleOffsetY)
         applyConfigLocally(config, updatePack: true, forceAll: true)
-        petController.show()
+        if config.petWindowEnabled {
+            petController.show()
+        }
 
         hotkeyManager.register()
-        appWatcher.start()
-        systemMonitor.start()
 
         Task {
             await bootstrapDaemonConnection()
@@ -104,8 +105,9 @@ extension AppDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
+        let effectiveHidden = isManuallyHidden || !config.petWindowEnabled
         let togglePet = NSMenuItem(
-            title: isManuallyHidden ? "显示桌宠" : "暂时隐藏桌宠",
+            title: effectiveHidden ? "显示桌宠" : "暂时隐藏桌宠",
             action: #selector(handleDockTogglePet),
             keyEquivalent: ""
         )
@@ -142,9 +144,7 @@ extension AppDelegate {
     }
 
     @objc private func handleDockTogglePet() {
-        isManuallyHidden.toggle()
-        statusBarController.isPetHidden = isManuallyHidden
-        syncPanelVisibility()
+        togglePetVisibilityFromUser()
     }
 
     @objc private func handleDockOpenSettings() {
@@ -173,11 +173,60 @@ extension AppDelegate {
 
     func revealPetOnReopen() {
         isManuallyHidden = false
-        statusBarController.isPetHidden = false
-        syncPanelVisibility()
+        if !config.petWindowEnabled {
+            applyConfigPatch(["petWindowEnabled": true])
+        } else {
+            syncPanelVisibility()
+        }
         petController.panel.orderFrontRegardless()
         if !bubbleController.isShowingQuota && !bubbleController.isShowingSystem && bubbleController.activeApproval == nil {
             bubbleController.showToast("\(activeSelfName)已经在这里陪你啦✨", duration: 2.2)
+        }
+    }
+
+    func togglePetVisibilityFromUser() {
+        if !config.petWindowEnabled {
+            isManuallyHidden = false
+            applyConfigPatch(["petWindowEnabled": true])
+            petController.panel.orderFrontRegardless()
+            bubbleController.showToast("✨ 已恢复桌面悬浮动画", duration: 2.0)
+            return
+        }
+        isManuallyHidden.toggle()
+        syncPanelVisibility()
+    }
+
+    func handleLifecycleEvent(_ rawAction: String) {
+        switch rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "restart_daemon":
+            restartManagedDaemon()
+        case "quit_app":
+            // Scheme 1: Stop DaemonClient watchdog FIRST so it NEVER revives agy-petd, then terminate cleanly.
+            daemon.shutdownManagedDaemonSync()
+            NSApp.terminate(nil)
+        case "show_pet":
+            isManuallyHidden = false
+            if !config.petWindowEnabled {
+                var next = config
+                next.petWindowEnabled = true
+                next.runtimeMode = AppConfig.deriveRuntimeMode(
+                    petWindowEnabled: next.petWindowEnabled,
+                    ttsEnabled: next.ttsEnabled,
+                    sttEnabled: next.sttEnabled,
+                    companionEnabled: next.companionEnabled,
+                    systemMonitorEnabled: next.systemMonitorEnabled
+                )
+                applyConfigLocally(next, updatePack: false)
+            } else {
+                syncPanelVisibility()
+            }
+            if !petController.hasLoadedPetMedia {
+                petController.setPack(packId: config.packId, archetype: activePack?.resolvedArchetype, daemonBaseURL: daemon.baseURL.absoluteString)
+            }
+            petController.panel.orderFrontRegardless()
+            bubbleController.showToast("\(activeSelfName)已经回来啦✨", duration: 2.2)
+        default:
+            break
         }
     }
 
@@ -267,7 +316,7 @@ extension AppDelegate {
         guard !isRelaunching else { return }
         let bundleURL = Bundle.main.bundleURL
         guard bundleURL.pathExtension.lowercased() == "app" else {
-            bubbleController.showToast("当前未从 .app 包启动，无法直接重启应用", duration: 3.0)
+            restartManagedDaemon()
             return
         }
         guard FileManager.default.fileExists(atPath: bundleURL.path) else {
@@ -365,9 +414,12 @@ extension AppDelegate {
     }
 
     func restartManagedDaemon() {
+        guard !isRestartingDaemon else { return }
+        isRestartingDaemon = true
         bubbleController.showToast("正在重启后台服务…", duration: 2.5)
         Task { @MainActor [weak self] in
             guard let self = self else { return }
+            defer { self.isRestartingDaemon = false }
             let health = await self.daemon.restartDaemon()
             self.latestHealth = health
             self.daemonConnected = (health?.ok == true)
@@ -776,6 +828,42 @@ extension AppDelegate {
         if !newConfig.ttsEnabled && audioManager.playbackState.isActive {
             audioManager.bargeIn()
         }
+        if !newConfig.sttEnabled || !newConfig.companionEnabled {
+            if isChatModeActive {
+                exitChatMode(reason: nil)
+            }
+            if activeVoiceMode != nil {
+                cancelVoiceCapture()
+            }
+        }
+        if forceAll || prevConfig.systemMonitorEnabled != newConfig.systemMonitorEnabled {
+            if newConfig.systemMonitorEnabled {
+                if !appWatcher.isRunning {
+                    appWatcher.start()
+                }
+                if !systemMonitor.isRunning {
+                    systemMonitor.start()
+                }
+            } else {
+                if appWatcher.isRunning {
+                    appWatcher.stop()
+                }
+                if systemMonitor.isRunning {
+                    systemMonitor.stop()
+                }
+            }
+        }
+        if forceAll || prevConfig.petWindowEnabled != newConfig.petWindowEnabled {
+            if !newConfig.petWindowEnabled {
+                stopLocalShowcase()
+            } else if !prevConfig.petWindowEnabled {
+                isManuallyHidden = false
+                if !petController.hasLoadedPetMedia {
+                    petController.setPack(packId: newConfig.packId, archetype: activePack?.resolvedArchetype, daemonBaseURL: daemon.baseURL.absoluteString)
+                }
+            }
+            syncPanelVisibility()
+        }
         var didStartAnimatedSwitch = false
         if updatePack {
             if animatePackSwitch && oldPackId != newConfig.packId && !oldPackId.isEmpty {
@@ -862,7 +950,33 @@ extension AppDelegate {
         if let sceneBg = patch["sceneBackground"] as? Bool { next.sceneBackground = sceneBg }
         if let autoLife = patch["autonomousLife"] as? Bool { next.autonomousLife = autoLife }
         if let patrol = patch["patrolEnabled"] as? Bool { next.patrolEnabled = patrol }
-        if let sysMon = patch["systemMonitorEnabled"] as? Bool { next.systemMonitorEnabled = sysMon }
+
+        let patchRuntimeMode = (patch["runtimeMode"] as? String).map { AppConfig.normalizeRuntimeMode($0) }
+        let patchPetWindow = patch["petWindowEnabled"] as? Bool
+        let patchTTS = patch["ttsEnabled"] as? Bool
+        let patchSTT = patch["sttEnabled"] as? Bool
+        let patchCompanion = patch["companionEnabled"] as? Bool
+        let patchSysMon = patch["systemMonitorEnabled"] as? Bool
+        let hasIndividualServiceToggle = (patchPetWindow != nil || patchTTS != nil || patchSTT != nil || patchCompanion != nil || patchSysMon != nil)
+
+        if let mode = patchRuntimeMode, mode != "custom" {
+            next.applyRuntimeModePreset(mode)
+        }
+        if let petWin = patchPetWindow { next.petWindowEnabled = petWin }
+        if let tts = patchTTS { next.ttsEnabled = tts }
+        if let stt = patchSTT { next.sttEnabled = stt }
+        if let comp = patchCompanion { next.companionEnabled = comp }
+        if let sysMon = patchSysMon { next.systemMonitorEnabled = sysMon }
+        if hasIndividualServiceToggle || patchRuntimeMode == "custom" {
+            next.runtimeMode = AppConfig.deriveRuntimeMode(
+                petWindowEnabled: next.petWindowEnabled,
+                ttsEnabled: next.ttsEnabled,
+                sttEnabled: next.sttEnabled,
+                companionEnabled: next.companionEnabled,
+                systemMonitorEnabled: next.systemMonitorEnabled
+            )
+        }
+
         if let mPerf = patch["monitorPerfEnabled"] as? Bool { next.monitorPerfEnabled = mPerf }
         if let mPower = patch["monitorPowerEnabled"] as? Bool { next.monitorPowerEnabled = mPower }
         if let mNet = patch["monitorNetworkEnabled"] as? Bool { next.monitorNetworkEnabled = mNet }
@@ -875,7 +989,6 @@ extension AppDelegate {
         if let fx = patch["fxLevel"] as? String { next.fxLevel = AppConfig.normalizeFxLevel(fx) }
         if let ms = patch["motionSpeed"] as? String { next.motionSpeed = AppConfig.normalizeMotionSpeed(ms) }
         if let jealous = patch["jealousyEnabled"] as? Bool { next.jealousyEnabled = jealous }
-        if let tts = patch["ttsEnabled"] as? Bool { next.ttsEnabled = tts }
         if let sttBackend = patch["sttBackend"] as? String {
             next.sttBackend = AppConfig.normalizeSTTBackend(sttBackend)
         }

@@ -66,22 +66,71 @@
 
         <div class="group-heading">
           <span>服务运行模式</span>
-          <span class="value-pill" id="runtime-mode-pill">超级模式</span>
+          <span class="value-pill" id="runtime-mode-pill">🚀 全能语音 · 完整功能</span>
         </div>
-        <div class="card-grid" id="runtime-mode-grid" style="margin-bottom:14px;">
-          <div class="choice-card selected" data-runtime-mode="super">
+        <div class="card-grid card-grid-3" id="runtime-mode-grid" style="margin-bottom:12px;">
+          <div class="choice-card" data-runtime-mode="eco">
             <div class="choice-top">
-              <div class="choice-name">超级模式</div>
+              <div class="choice-name">🪫 极省模式 · 仅提醒</div>
               <span class="check-pill">使用中</span>
             </div>
-            <div class="choice-desc">开启全部能力：本地语音交流、连续聊天、语音识别与情感 TTS 播报。</div>
+            <div class="choice-desc">仅留 AI 提醒与审批，彻底关闭桌宠动画、语音与监控（0 GPU，~30MB）。</div>
           </div>
           <div class="choice-card" data-runtime-mode="minimal">
             <div class="choice-top">
-              <div class="choice-name">极简模式（省资源）</div>
+              <div class="choice-name">🪶 轻量伴侣 · 零语音模型</div>
               <span class="check-pill">使用中</span>
             </div>
-            <div class="choice-desc">立即关闭语音引擎释放内存；保留动画、轮播、互动、多 Agent 联动、额度与监控。</div>
+            <div class="choice-desc">保留桌宠动画、互动与电脑感知，彻底关闭语音与伴侣进程（~80MB）。</div>
+          </div>
+          <div class="choice-card selected" data-runtime-mode="super">
+            <div class="choice-top">
+              <div class="choice-name">🚀 全能语音 · 完整功能</div>
+              <span class="check-pill">使用中</span>
+            </div>
+            <div class="choice-desc">开启全部能力：桌宠悬浮、TTS 播报、STT 识别、AI 伴侣与电脑感知。</div>
+          </div>
+        </div>
+
+        <div class="group-heading">
+          <span>核心服务开关（可独立微调）</span>
+          <span class="value-pill" id="services-summary-pill">5 / 5 已开启</span>
+        </div>
+        <div class="panel panel-flush" id="panel-service-toggles">
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">桌面悬浮动画 <span class="svc-status-chip" id="svc-status-pet">开启</span></div>
+              <div class="sw-sub">24fps Metal / WebView 角色渲染、互动特效与桌面巡逻；关闭后 0% GPU 占用</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="sw-svc-pet-window" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">语音合成 TTS <span class="svc-status-chip" id="svc-status-tts">休眠</span></div>
+              <div class="sw-sub">本地情感语音播报与情绪试听；关闭后不加载发声模型</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="sw-svc-tts" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">语音识别 STT <span class="svc-status-chip" id="svc-status-stt">休眠</span></div>
+              <div class="sw-sub">按住说话与免唤醒连续聊天识别；与 TTS 同关时彻底停止语音子进程</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="sw-svc-stt" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">AI 伴侣引擎 <span class="svc-status-chip" id="svc-status-companion">休眠</span></div>
+              <div class="sw-sub">本地伴侣对话与语音意图路由；关闭后立即终止后台伴侣进程</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="sw-svc-companion" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">电脑状态感知 <span class="svc-status-chip" id="svc-status-sysmon">运行中</span></div>
+              <div class="sw-sub">CPU / 内存 / 电量 / 会议静音定时轮询；关闭后彻底停止定时器（0 CPU 唤醒）</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="sw-svc-sysmon" checked /><span class="toggle-track"></span></label>
           </div>
         </div>
 
@@ -246,7 +295,7 @@
             </div>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
               <button type="button" class="secondary-btn" id="btn-relaunch-app">重启 AGY-Pet</button>
-              <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-quit-app">退出应用</button>
+              <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-quit-app">退出 AGY-Pet</button>
             </div>
           </div>
         </div>

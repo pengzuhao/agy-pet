@@ -43,6 +43,7 @@ type Dependencies struct {
 	Dispatcher   *agy.Dispatcher
 	Companion    *agy.CompanionBrain
 	Quota        *agy.QuotaFetcher
+	MCPHandler   http.Handler
 	ParentPID    int
 	OnShutdown   func()
 }
@@ -161,8 +162,8 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range")
-			w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range, Accept, Mcp-Session-Id, MCP-Protocol-Version")
+			w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type, Mcp-Session-Id")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -175,6 +176,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) registerRoutes() {
 	// 4.1 Status, Lifecycle & SSE
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("POST /api/lifecycle", s.handleLifecycle)
+	s.mux.HandleFunc("POST /api/reload", s.handleReload)
 	s.mux.HandleFunc("POST /api/shutdown", s.handleShutdown)
 	s.mux.HandleFunc("GET /api/state", s.handleState)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
@@ -220,7 +223,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/tasks/ack", s.handleTasksAck)
 	s.mux.HandleFunc("POST /api/motion/play", s.handleMotionPlay)
 
-	// 4.4 Multi-Agent Integration, Hooks & LS Runtime Context Sync
+	// 4.4 Multi-Agent Integration, Hooks, Embedded Streamable HTTP MCP & LS Context Sync
 	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/agents/{agent}/install", s.handleInstallAgent)
 	s.mux.HandleFunc("POST /api/agents/{agent}/uninstall", s.handleUninstallAgent)
@@ -228,6 +231,36 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/agents/{agent}/event", s.handleAgentWebhookEvent)
 	s.mux.HandleFunc("POST /api/hooks/{event}", s.handleHook)
 	s.mux.HandleFunc("POST /api/ls/connect", s.handleLSConnect)
+	if s.deps.MCPHandler != nil {
+		s.mux.Handle("/mcp", s.deps.MCPHandler)
+	}
+}
+
+func (s *Server) computeServiceStatuses(cfg model.Config) (ttsStatus, sttStatus, companionStatus string) {
+	rawTTS := tts.StatusSleeping
+	if s.deps.TTS != nil {
+		rawTTS = s.deps.TTS.Status()
+	}
+	if !cfg.TTSEnabled {
+		ttsStatus = "disabled"
+	} else {
+		ttsStatus = rawTTS
+	}
+	if !cfg.STTEnabled {
+		sttStatus = "disabled"
+	} else if rawTTS == tts.StatusReady {
+		sttStatus = "ready"
+	} else {
+		sttStatus = "sleeping"
+	}
+	if !cfg.CompanionEnabled {
+		companionStatus = "disabled"
+	} else if s.deps.Companion != nil && s.deps.Companion.Status() == "running" {
+		companionStatus = "running"
+	} else {
+		companionStatus = "sleeping"
+	}
+	return ttsStatus, sttStatus, companionStatus
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -236,15 +269,190 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
 		exePath = resolved
 	}
+	ttsStatus, sttStatus, companionStatus := s.computeServiceStatuses(cfg)
 	writeJSON(w, http.StatusOK, model.HealthResponse{
-		OK:          true,
-		Version:     model.Version,
-		PID:         os.Getpid(),
-		ParentPID:   s.deps.ParentPID,
-		ExePath:     exePath,
-		LSConnected: s.deps.Dispatcher.LSConnected(),
-		TTSStatus:   s.deps.TTS.Status(),
-		RuntimeMode: cfg.RuntimeMode,
+		OK:                   true,
+		Version:              model.Version,
+		PID:                  os.Getpid(),
+		ParentPID:            s.deps.ParentPID,
+		ExePath:              exePath,
+		LSConnected:          s.deps.Dispatcher != nil && s.deps.Dispatcher.LSConnected(),
+		TTSStatus:            ttsStatus,
+		STTStatus:            sttStatus,
+		CompanionStatus:      companionStatus,
+		RuntimeMode:          cfg.RuntimeMode,
+		PetWindowEnabled:     cfg.PetWindowEnabled,
+		SystemMonitorEnabled: cfg.SystemMonitorEnabled,
+	})
+}
+
+type lifecycleRequest struct {
+	Action string `json:"action"` // restart | stop | show_pet
+	Reason string `json:"reason,omitempty"`
+}
+
+// ExecuteLifecycle performs a unified restart, stop, or show_pet lifecycle action,
+// broadcasting SSE `event: lifecycle` for native App linkage and returning the structured result.
+func (s *Server) ExecuteLifecycle(_ context.Context, action, reason string) (map[string]any, error) {
+	act := strings.ToLower(strings.TrimSpace(action))
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "user_requested"
+	}
+	pid := os.Getpid()
+
+	switch act {
+	case "restart":
+		s.cancelVoiceTurn()
+		s.broadcastAudioStop("lifecycle_restart")
+		if s.deps.ParentPID > 0 {
+			if s.deps.TTS != nil {
+				go s.deps.TTS.Shutdown(s.closeCtx)
+			}
+			if s.deps.Companion != nil {
+				go s.deps.Companion.Close()
+			}
+			s.broadcastEvent("lifecycle", map[string]any{
+				"action": "restart_daemon",
+				"reason": reason,
+			})
+			if s.deps.OnShutdown != nil {
+				go func() {
+					select {
+					case <-time.After(2500 * time.Millisecond):
+						s.deps.OnShutdown()
+					case <-s.closeCtx.Done():
+					}
+				}()
+			}
+			return map[string]any{
+				"ok":         true,
+				"action":     "restart",
+				"restarting": true,
+				"pid":        pid,
+			}, nil
+		}
+
+		cfg, err := s.deps.ConfigStore.Reload()
+		if err != nil {
+			return nil, fmt.Errorf("reload config failed: %w", err)
+		}
+		if s.deps.PackLoader != nil {
+			s.deps.PackLoader.InvalidateCache()
+		}
+		if s.deps.TTS != nil {
+			go s.deps.TTS.Shutdown(s.closeCtx)
+		}
+		if s.deps.Companion != nil {
+			go s.deps.Companion.Close()
+		}
+		if s.deps.Machine != nil {
+			s.deps.Machine.BroadcastConfig(cfg)
+		}
+		s.broadcastEvent("config_updated", cfg)
+		if broadcaster, ok := s.deps.MCPHandler.(interface{ BroadcastListChanged() }); ok {
+			broadcaster.BroadcastListChanged()
+		}
+		return map[string]any{
+			"ok":         true,
+			"action":     "restart",
+			"restarting": false,
+			"pid":        pid,
+		}, nil
+
+	case "stop":
+		s.cancelVoiceTurn()
+		s.broadcastAudioStop("lifecycle_stop")
+		if s.deps.TTS != nil {
+			go s.deps.TTS.Shutdown(s.closeCtx)
+		}
+		if s.deps.Companion != nil {
+			go s.deps.Companion.Close()
+		}
+		s.broadcastEvent("lifecycle", map[string]any{
+			"action": "quit_app",
+			"reason": reason,
+		})
+		if s.deps.OnShutdown != nil {
+			go func() {
+				select {
+				case <-time.After(250 * time.Millisecond):
+					s.deps.OnShutdown()
+				case <-s.closeCtx.Done():
+				}
+			}()
+		}
+		return map[string]any{
+			"ok":       true,
+			"action":   "stop",
+			"stopping": true,
+			"pid":      pid,
+		}, nil
+
+	case "show_pet":
+		cfg := s.deps.ConfigStore.Get()
+		if !cfg.PetWindowEnabled {
+			enable := true
+			if updated, err := s.deps.ConfigStore.Update(model.ConfigPatch{PetWindowEnabled: &enable}); err == nil && s.deps.Machine != nil {
+				s.deps.Machine.BroadcastConfig(updated)
+			}
+		}
+		s.broadcastEvent("lifecycle", map[string]any{
+			"action": "show_pet",
+			"reason": reason,
+		})
+		return map[string]any{
+			"ok":               true,
+			"action":           "show_pet",
+			"petWindowEnabled": true,
+		}, nil
+
+	default:
+		return nil, fmt.Errorf("invalid lifecycle action %q (expected restart, stop, or show_pet)", action)
+	}
+}
+
+func (s *Server) handleLifecycle(w http.ResponseWriter, r *http.Request) {
+	var req lifecycleRequest
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	res, err := s.ExecuteLifecycle(r.Context(), req.Action, req.Reason)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "reload config failed") {
+			status = http.StatusInternalServerError
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+	cfg, err := s.deps.ConfigStore.Reload()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "reload config failed: "+err.Error())
+		return
+	}
+	var packCount int
+	if s.deps.PackLoader != nil {
+		s.deps.PackLoader.InvalidateCache()
+		packCount = len(s.deps.PackLoader.List())
+	}
+	if s.deps.Machine != nil {
+		s.deps.Machine.BroadcastConfig(cfg)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"pid":         os.Getpid(),
+		"packId":      cfg.PackID,
+		"packCount":   packCount,
+		"lsConnected": s.deps.Dispatcher != nil && s.deps.Dispatcher.LSConnected(),
 	})
 }
 
@@ -288,13 +496,25 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.deps.Machine.BroadcastConfig(updated)
-	if updated.RuntimeMode == model.RuntimeModeMinimal && (prev.RuntimeMode != model.RuntimeModeMinimal || s.deps.TTS.Status() != tts.StatusSleeping) {
-		s.cancelVoiceTurn()
-		s.broadcastAudioStop("minimal_mode")
-		go s.deps.TTS.Shutdown(s.closeCtx)
+	if !updated.TTSEnabled && !updated.STTEnabled {
+		if prev.TTSEnabled || prev.STTEnabled || (s.deps.TTS != nil && s.deps.TTS.Status() != tts.StatusSleeping) {
+			s.cancelVoiceTurn()
+			s.broadcastAudioStop("voice_disabled")
+		}
+		if s.deps.TTS != nil {
+			go s.deps.TTS.Shutdown(s.closeCtx)
+		}
 	} else if prev.TTSEnabled && !updated.TTSEnabled {
 		s.cancelVoiceTurn()
 		s.broadcastAudioStop("muted")
+	}
+	if !updated.CompanionEnabled {
+		if prev.CompanionEnabled {
+			s.cancelVoiceTurn()
+		}
+		if s.deps.Companion != nil {
+			go s.deps.Companion.Close()
+		}
 	}
 	if prev.PersonaID != updated.PersonaID && prev.PackID == updated.PackID {
 		p := personas.MustGet(updated.PersonaID)
@@ -596,11 +816,12 @@ func (s *Server) handleSystemSnooze(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSystemResources(w http.ResponseWriter, r *http.Request) {
-	ttsURL, ttsStatus := "", ""
+	cfg := s.deps.ConfigStore.Get()
+	ttsURL := ""
 	if s.deps.TTS != nil {
 		ttsURL = s.deps.TTS.BaseURL()
-		ttsStatus = s.deps.TTS.Status()
 	}
+	ttsStatus, _, _ := s.computeServiceStatuses(cfg)
 	res := state.CollectReadOnlyResources(r.Context(), ttsURL, ttsStatus)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
@@ -611,11 +832,12 @@ func (s *Server) handleSystemResources(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) enrichedSystemSummary() string {
 	base := strings.TrimSpace(s.deps.Machine.SystemSummary())
-	ttsURL, ttsStatus := "", ""
+	cfg := s.deps.ConfigStore.Get()
+	ttsURL := ""
 	if s.deps.TTS != nil {
 		ttsURL = s.deps.TTS.BaseURL()
-		ttsStatus = s.deps.TTS.Status()
 	}
+	ttsStatus, _, _ := s.computeServiceStatuses(cfg)
 	// Never block the voice hot path on external subprocess probes: use the cached snapshot
 	// immediately and refresh asynchronously in the background if stale.
 	res, ok := state.CachedReadOnlyResources(s.closeCtx, ttsURL, ttsStatus)

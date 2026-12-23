@@ -94,22 +94,54 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 		t.Fatalf("expected error for invalid chatterLevel")
 	}
 
-	// RuntimeMode: minimal disables TTS automatically; super re-enables it.
+	// RuntimeMode: 3-tier presets (eco / minimal / super) and auto-derived custom mode.
+	ecoMode := "eco"
+	ecoCfg, err := reloaded.Update(model.ConfigPatch{RuntimeMode: &ecoMode})
+	if err != nil {
+		t.Fatalf("switch to eco failed: %v", err)
+	}
+	if ecoCfg.RuntimeMode != model.RuntimeModeEco || ecoCfg.PetWindowEnabled || ecoCfg.TTSEnabled || ecoCfg.STTEnabled || ecoCfg.CompanionEnabled || ecoCfg.SystemMonitorEnabled {
+		t.Fatalf("expected eco mode with all 5 toggles false, got %+v", ecoCfg)
+	}
 	minMode := "minimal"
 	minCfg, err := reloaded.Update(model.ConfigPatch{RuntimeMode: &minMode})
 	if err != nil {
 		t.Fatalf("switch to minimal failed: %v", err)
 	}
-	if minCfg.RuntimeMode != model.RuntimeModeMinimal || minCfg.TTSEnabled {
-		t.Fatalf("expected minimal mode with ttsEnabled=false, got %+v", minCfg)
+	if minCfg.RuntimeMode != model.RuntimeModeMinimal || !minCfg.PetWindowEnabled || minCfg.TTSEnabled || minCfg.STTEnabled || minCfg.CompanionEnabled || !minCfg.SystemMonitorEnabled {
+		t.Fatalf("expected minimal mode with petWindow+sysMon true and voice off, got %+v", minCfg)
+	}
+	// Toggling an individual service off/on derives custom mode automatically.
+	sttOn := true
+	customCfg, err := reloaded.Update(model.ConfigPatch{STTEnabled: &sttOn})
+	if err != nil {
+		t.Fatalf("custom sttEnabled=true failed: %v", err)
+	}
+	if customCfg.RuntimeMode != model.RuntimeModeCustom || !customCfg.STTEnabled || customCfg.TTSEnabled {
+		t.Fatalf("expected derived custom mode, got %+v", customCfg)
+	}
+	// Completing all 5 toggles to true derives super automatically.
+	allTrue := true
+	derivedSuper, err := reloaded.Update(model.ConfigPatch{TTSEnabled: &allTrue, CompanionEnabled: &allTrue})
+	if err != nil {
+		t.Fatalf("derive super failed: %v", err)
+	}
+	if derivedSuper.RuntimeMode != model.RuntimeModeSuper || !derivedSuper.TTSEnabled || !derivedSuper.STTEnabled || !derivedSuper.CompanionEnabled {
+		t.Fatalf("expected auto-derived super mode, got %+v", derivedSuper)
+	}
+	// Alias normalization: lite/no-voice -> minimal, pro/full -> super.
+	liteAlias := "lite"
+	liteCfg, err := reloaded.Update(model.ConfigPatch{RuntimeMode: &liteAlias})
+	if err != nil || liteCfg.RuntimeMode != model.RuntimeModeMinimal {
+		t.Fatalf("expected lite alias -> minimal, got %+v err=%v", liteCfg, err)
 	}
 	supMode := "super"
 	supCfg, err := reloaded.Update(model.ConfigPatch{RuntimeMode: &supMode})
 	if err != nil {
 		t.Fatalf("switch to super failed: %v", err)
 	}
-	if supCfg.RuntimeMode != model.RuntimeModeSuper || !supCfg.TTSEnabled {
-		t.Fatalf("expected super mode with ttsEnabled=true, got %+v", supCfg)
+	if supCfg.RuntimeMode != model.RuntimeModeSuper || !supCfg.PetWindowEnabled || !supCfg.TTSEnabled || !supCfg.STTEnabled || !supCfg.CompanionEnabled || !supCfg.SystemMonitorEnabled {
+		t.Fatalf("expected super mode with all 5 toggles true, got %+v", supCfg)
 	}
 
 	// Per-clip speed overrides: set, merge sibling clip, clamp, single-clip reset (0), and whole-pack reset ({}).
@@ -419,6 +451,42 @@ func TestBubbleScaleLinkedDefaultAndFreeMode(t *testing.T) {
 	cfg, err = store.Update(model.ConfigPatch{BubbleScaleLinked: &linked, BubbleScaleRatio: &oneToOne})
 	if err != nil || !cfg.BubbleScaleLinked || cfg.BubbleScaleRatio != 1.0 || cfg.BubbleScale != 0.80 {
 		t.Fatalf("expected explicit 1:1 reset to bubbleScale=0.80, got %+v err=%v", cfg, err)
+	}
+}
+
+func TestStoreLegacyRuntimeModeBackwardCompatLoad(t *testing.T) {
+	// 1. Legacy minimal config omitting petWindowEnabled, sttEnabled, companionEnabled
+	minPath := filepath.Join(t.TempDir(), "config-min.json")
+	if err := os.WriteFile(minPath, []byte(`{"approvalEnabled":false,"runtimeMode":"minimal","ttsEnabled":false,"systemMonitorEnabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	minStore, err := NewStore(minPath)
+	if err != nil {
+		t.Fatalf("NewStore legacy minimal failed: %v", err)
+	}
+	mc := minStore.Get()
+	if mc.RuntimeMode != model.RuntimeModeMinimal || !mc.PetWindowEnabled || mc.TTSEnabled || mc.STTEnabled || mc.CompanionEnabled || !mc.SystemMonitorEnabled {
+		t.Fatalf("unexpected legacy minimal migration: %+v", mc)
+	}
+
+	// 2. Legacy config with only ttsEnabled=false derives custom (preserving other 4 enabled defaults)
+	mutedPath := filepath.Join(t.TempDir(), "config-muted.json")
+	if err := os.WriteFile(mutedPath, []byte(`{"approvalEnabled":false,"ttsEnabled":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mutedStore, err := NewStore(mutedPath)
+	if err != nil {
+		t.Fatalf("NewStore legacy muted failed: %v", err)
+	}
+	uc := mutedStore.Get()
+	if uc.RuntimeMode != model.RuntimeModeCustom || !uc.PetWindowEnabled || uc.TTSEnabled || !uc.STTEnabled || !uc.CompanionEnabled || !uc.SystemMonitorEnabled {
+		t.Fatalf("unexpected legacy muted migration: %+v", uc)
+	}
+
+	// 3. Invalid runtimeMode is rejected cleanly on Update
+	badMode := "turbo_invalid"
+	if _, err := minStore.Update(model.ConfigPatch{RuntimeMode: &badMode}); err == nil {
+		t.Fatalf("expected error for invalid runtimeMode")
 	}
 }
 

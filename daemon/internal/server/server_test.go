@@ -45,10 +45,11 @@ func inMemClient(h http.Handler) *http.Client {
 }
 
 type stubCompanion struct {
-	convID     string
-	chunks     []string
-	delay      time.Duration
-	summaryFn  func(ctx context.Context, prompt string) (string, error)
+	convID      string
+	chunks      []string
+	delay       time.Duration
+	summaryFn   func(ctx context.Context, prompt string) (string, error)
+	closedCount atomic.Int32
 }
 
 func (s *stubCompanion) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
@@ -78,7 +79,9 @@ func (s *stubCompanion) SendTurn(ctx context.Context, prompt string, onDelta fun
 	return s.convID, nil
 }
 
-func (s *stubCompanion) Close() {}
+func (s *stubCompanion) Close() {
+	s.closedCount.Add(1)
+}
 
 type testHarness struct {
 	srv        *Server
@@ -2069,5 +2072,198 @@ func TestAgentStopHookVoiceReportSummarizesAndUsesActiveVoiceGen(t *testing.T) {
 		case <-deadline:
 			t.Fatal("timed out waiting for summarized Claude Stop hook voice report")
 		}
+	}
+}
+
+func TestResourceModesHealthStatusAndHardTeardownGating(t *testing.T) {
+	comp := &stubCompanion{convID: "comp-teardown", chunks: []string{"[CHAT]\n收到"}}
+	h := newTestHarness(t, comp)
+
+	getHealth := func() model.HealthResponse {
+		t.Helper()
+		r, err := h.client.Get(h.baseURL + "/api/health")
+		if err != nil || r.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/health failed: err=%v resp=%v", err, r)
+		}
+		defer r.Body.Close()
+		var out model.HealthResponse
+		if err := json.NewDecoder(r.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// 1) Super mode default: all enabled
+	h1 := getHealth()
+	if h1.RuntimeMode != model.RuntimeModeSuper || !h1.PetWindowEnabled || !h1.SystemMonitorEnabled ||
+		h1.TTSStatus == "disabled" || h1.STTStatus == "disabled" || h1.CompanionStatus == "disabled" {
+		t.Fatalf("unexpected super health: %+v", h1)
+	}
+
+	// 2) Switch to eco mode: all 5 off, Companion.Close() called, voice endpoints return 409 Conflict
+	rEco, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"runtimeMode":"eco"}`))
+	if err != nil || rEco.StatusCode != http.StatusOK {
+		t.Fatalf("set eco failed: err=%v resp=%v", err, rEco)
+	}
+	rEco.Body.Close()
+
+	// Give async teardown goroutine a brief moment
+	deadlineClose := time.After(500 * time.Millisecond)
+	for comp.closedCount.Load() == 0 {
+		select {
+		case <-deadlineClose:
+			t.Fatal("expected Companion.Close() to be called when switching to eco")
+		default:
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	hEco := getHealth()
+	if hEco.RuntimeMode != model.RuntimeModeEco || hEco.PetWindowEnabled || hEco.SystemMonitorEnabled ||
+		hEco.TTSStatus != "disabled" || hEco.STTStatus != "disabled" || hEco.CompanionStatus != "disabled" {
+		t.Fatalf("unexpected eco health: %+v", hEco)
+	}
+
+	for _, tc := range [][2]string{
+		{"/api/voice/input", `{"text":"hello","mode":"auto"}`},
+		{"/api/voice/transcribe", `{"audioBase64":"UklGRg=="}`},
+		{"/api/voice/warmup", `{}`},
+		{"/api/voice/warmup", `{"target":"companion"}`},
+		{"/api/voice/speak", `{"text":"hi"}`},
+		{"/api/voice/audition", `{"text":"hi"}`},
+	} {
+		resp, err := h.client.Post(h.baseURL+tc[0], "application/json", strings.NewReader(tc[1]))
+		if err != nil {
+			t.Fatalf("POST %s errored: %v", tc[0], err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("POST %s (%s) in eco mode expected 409 Conflict, got %d", tc[0], tc[1], resp.StatusCode)
+		}
+	}
+
+	// 3) Custom mode: only sttEnabled=true (ttsEnabled=false, companionEnabled=false)
+	rCustom, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"sttEnabled":true}`))
+	if err != nil || rCustom.StatusCode != http.StatusOK {
+		t.Fatalf("enable stt only failed: err=%v resp=%v", err, rCustom)
+	}
+	rCustom.Body.Close()
+	hCustom := getHealth()
+	if hCustom.RuntimeMode != model.RuntimeModeCustom || hCustom.TTSStatus != "disabled" || hCustom.STTStatus == "disabled" || hCustom.CompanionStatus != "disabled" {
+		t.Fatalf("unexpected custom health: %+v", hCustom)
+	}
+	// Transcribe works while voice/input and warmup(tts/companion) remain 409
+	rTr, err := h.client.Post(h.baseURL+"/api/voice/transcribe", "application/json", strings.NewReader(`{"audioBase64":"UklGRg=="}`))
+	if err != nil || rTr.StatusCode != http.StatusOK {
+		t.Fatalf("expected transcribe 200 when sttEnabled=true, got err=%v resp=%v", err, rTr)
+	}
+	rTr.Body.Close()
+	rVi, _ := h.client.Post(h.baseURL+"/api/voice/input", "application/json", strings.NewReader(`{"text":"hi"}`))
+	if rVi.StatusCode != http.StatusConflict {
+		t.Fatalf("expected /api/voice/input 409 when companionEnabled=false, got %d", rVi.StatusCode)
+	}
+	rVi.Body.Close()
+	rWTTS, _ := h.client.Post(h.baseURL+"/api/voice/warmup", "application/json", strings.NewReader(`{"target":"tts"}`))
+	if rWTTS.StatusCode != http.StatusConflict {
+		t.Fatalf("expected warmup target=tts 409 when ttsEnabled=false, got %d", rWTTS.StatusCode)
+	}
+	rWTTS.Body.Close()
+}
+
+func TestUnifiedLifecycleEndpointAndSSE(t *testing.T) {
+	comp := &stubCompanion{convID: "comp-life"}
+	h := newTestHarness(t, comp)
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	// 1) Invalid action -> 400
+	rBad, err := h.client.Post(h.baseURL+"/api/lifecycle", "application/json", strings.NewReader(`{"action":"invalid"}`))
+	if err != nil || rBad.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid lifecycle action, got err=%v resp=%v", err, rBad)
+	}
+	rBad.Body.Close()
+
+	// 2) show_pet from eco mode flips petWindowEnabled=true and broadcasts lifecycle show_pet
+	rEco, _ := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"runtimeMode":"eco"}`))
+	rEco.Body.Close()
+	rShow, err := h.client.Post(h.baseURL+"/api/lifecycle", "application/json", strings.NewReader(`{"action":"show_pet"}`))
+	if err != nil || rShow.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/lifecycle show_pet failed: err=%v resp=%v", err, rShow)
+	}
+	var showOut map[string]any
+	_ = json.NewDecoder(rShow.Body).Decode(&showOut)
+	rShow.Body.Close()
+	if showOut["ok"] != true || showOut["action"] != "show_pet" || !h.srv.deps.ConfigStore.Get().PetWindowEnabled {
+		t.Fatalf("unexpected show_pet outcome: %+v cfg=%+v", showOut, h.srv.deps.ConfigStore.Get())
+	}
+	waitLifecycleAction := func(want string) {
+		t.Helper()
+		dl := time.After(1 * time.Second)
+		for {
+			select {
+			case ev := <-sseCh:
+				if ev.Type == "lifecycle" {
+					var p map[string]any
+					_ = json.Unmarshal(ev.Data, &p)
+					if p["action"] == want && p["reason"] == "user_requested" {
+						return
+					}
+				}
+			case <-dl:
+				t.Fatalf("timed out waiting for SSE lifecycle action=%q", want)
+			}
+		}
+	}
+	waitLifecycleAction("show_pet")
+
+	// 3) restart with ParentPID == 0 -> hot-reloads config, returns restarting=false, broadcasts config_updated
+	rRestart0, err := h.client.Post(h.baseURL+"/api/lifecycle", "application/json", strings.NewReader(`{"action":"restart"}`))
+	if err != nil || rRestart0.StatusCode != http.StatusOK {
+		t.Fatalf("restart (ParentPID=0) failed: err=%v resp=%v", err, rRestart0)
+	}
+	var restart0Out map[string]any
+	_ = json.NewDecoder(rRestart0.Body).Decode(&restart0Out)
+	rRestart0.Body.Close()
+	if restart0Out["ok"] != true || restart0Out["action"] != "restart" || restart0Out["restarting"] != false {
+		t.Fatalf("unexpected standalone restart output: %+v", restart0Out)
+	}
+
+	// 4) restart with ParentPID > 0 -> broadcasts restart_daemon and returns restarting=true
+	h.srv.deps.ParentPID = 42424
+	rRestart1, err := h.client.Post(h.baseURL+"/api/lifecycle", "application/json", strings.NewReader(`{"action":"restart"}`))
+	if err != nil || rRestart1.StatusCode != http.StatusOK {
+		t.Fatalf("restart (ParentPID>0) failed: err=%v resp=%v", err, rRestart1)
+	}
+	var restart1Out map[string]any
+	_ = json.NewDecoder(rRestart1.Body).Decode(&restart1Out)
+	rRestart1.Body.Close()
+	if restart1Out["ok"] != true || restart1Out["action"] != "restart" || restart1Out["restarting"] != true {
+		t.Fatalf("unexpected managed restart output: %+v", restart1Out)
+	}
+	waitLifecycleAction("restart_daemon")
+
+	// 5) stop -> broadcasts quit_app, returns stopping=true, and invokes OnShutdown after ~250ms
+	shutdownCh := make(chan struct{}, 1)
+	h.srv.deps.OnShutdown = func() {
+		select {
+		case shutdownCh <- struct{}{}:
+		default:
+		}
+	}
+	rStop, err := h.client.Post(h.baseURL+"/api/lifecycle", "application/json", strings.NewReader(`{"action":"stop"}`))
+	if err != nil || rStop.StatusCode != http.StatusOK {
+		t.Fatalf("stop failed: err=%v resp=%v", err, rStop)
+	}
+	var stopOut map[string]any
+	_ = json.NewDecoder(rStop.Body).Decode(&stopOut)
+	rStop.Body.Close()
+	if stopOut["ok"] != true || stopOut["action"] != "stop" || stopOut["stopping"] != true {
+		t.Fatalf("unexpected stop output: %+v", stopOut)
+	}
+	waitLifecycleAction("quit_app")
+	select {
+	case <-shutdownCh:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected OnShutdown fallback to fire after stop")
 	}
 }

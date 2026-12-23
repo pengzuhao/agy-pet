@@ -635,12 +635,36 @@ func sanitizeTaskReportSummary(raw string) string {
 	return CleanForSpeech(s, 160)
 }
 
-// Close shuts down the companion brain backend.
+// Status reports whether the companion brain subprocess or an active turn is currently running ("running" | "sleeping").
+func (c *CompanionBrain) Status() string {
+	c.mu.Lock()
+	active := c.activeTurns > 0
+	backend := c.backend
+	c.mu.Unlock()
+	if active {
+		return "running"
+	}
+	if proc, ok := backend.(*persistentAGYProcess); ok {
+		if proc.isRunning() {
+			return "running"
+		}
+		return "sleeping"
+	}
+	if checker, ok := backend.(interface{ IsRunning() bool }); ok {
+		if checker.IsRunning() {
+			return "running"
+		}
+	}
+	return "sleeping"
+}
+
+// Close shuts down the companion brain subprocess and cancels any idle timer.
+// It is safe to call repeatedly and allows subsequent turns if companion mode is re-enabled later.
 func (c *CompanionBrain) Close() {
 	c.mu.Lock()
-	c.closed = true
 	if c.idleTimer != nil {
 		c.idleTimer.Stop()
+		c.idleTimer = nil
 	}
 	backend := c.backend
 	c.mu.Unlock()
@@ -921,6 +945,12 @@ func (p *persistentAGYProcess) ensureStarted() error {
 	p.stdin = stdin
 	p.linesCh = linesCh
 	return nil
+}
+
+func (p *persistentAGYProcess) isRunning() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cmd != nil && p.stdin != nil
 }
 
 func (p *persistentAGYProcess) stopLocked() {
