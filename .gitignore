@@ -39,7 +39,7 @@ scripts/vision_matte
 *.log
 *.pid
 auth.token
-config.local.json
+*.local.json
 companion_memory.json
 .env
 .env.*

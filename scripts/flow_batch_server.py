@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "scripts" / "video_choreography_catalog.json"
+LOCAL_CATALOG_PATH = ROOT / "scripts" / "video_choreography_catalog.local.json"
 ANCHOR_DIR = ROOT / "packs" / "_flow_b64"
 SAFE_ID = re.compile(r"^[a-z0-9_-]+$")
 ALLOWED_ANCHOR_EXTS = {".jpg", ".jpeg", ".png"}
@@ -35,7 +36,13 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 def load_catalog() -> dict:
-    return json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    cat = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    if LOCAL_CATALOG_PATH.is_file():
+        local_cat = json.loads(LOCAL_CATALOG_PATH.read_text(encoding="utf-8"))
+        local_chars = local_cat.get("characters")
+        if isinstance(local_chars, dict):
+            cat.setdefault("characters", {}).update(local_chars)
+    return cat
 
 
 def compute_queue(filter_char: str | None = None, port: int | None = None) -> dict:

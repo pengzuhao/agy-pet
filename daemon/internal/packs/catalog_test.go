@@ -267,6 +267,40 @@ func TestCatalogLoadMissingAndInstalledFlags(t *testing.T) {
 	if byID["grok-chan"].Installed {
 		t.Fatalf("expected grok-chan installed=false")
 	}
+
+	// 3. Optional catalog.local.json merges local-only entries and overrides matching IDs without touching catalog.json.
+	writeTestVideoPack(t, userPacks, "local-private", "local-private", "私有本地包", "LP")
+	localCatalogJSON := `{
+		"packs": [
+			{"id": "local-private", "name": "私有本地包", "sizeMB": 12.0},
+			{"id": "grok-chan", "name": "Grok 娘 (Local Override)", "sizeMB": 19.5, "downloadUrl": "https://example.com/pack-grok-chan.tar.gz"}
+		]
+	}`
+	if err := os.WriteFile(filepath.Join(userPacks, "catalog.local.json"), []byte(localCatalogJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaderMerged := NewLoaderWithOptions(LoaderOptions{
+		UserPacksDir:   userPacks,
+		ExecutablePath: exePath,
+		EnableLayered:  true,
+	})
+	catMerged, err := loaderMerged.LoadCatalog()
+	if err != nil {
+		t.Fatalf("LoadCatalog with local overlay failed: %v", err)
+	}
+	if len(catMerged.Packs) != 4 {
+		t.Fatalf("expected 4 merged catalog entries, got %d: %+v", len(catMerged.Packs), catMerged.Packs)
+	}
+	mergedByID := map[string]CatalogEntry{}
+	for _, p := range catMerged.Packs {
+		mergedByID[p.ID] = p
+	}
+	if !mergedByID["local-private"].Installed {
+		t.Fatalf("expected local-private installed=true")
+	}
+	if mergedByID["grok-chan"].Name != "Grok 娘 (Local Override)" {
+		t.Fatalf("expected local overlay to override grok-chan name, got %q", mergedByID["grok-chan"].Name)
+	}
 }
 
 func TestInstallFromCatalogAndTarSecurity(t *testing.T) {
