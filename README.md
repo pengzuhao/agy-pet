@@ -4,7 +4,7 @@
 
 **macOS-First · 100% Local Desktop Companion for AI Coding Agents**
 
-Native Swift 6 Metal transparent overlay + local Go daemon (`127.0.0.1`) · Works out of the box with Antigravity, Claude Code, Codex, Cursor, WorkBuddy, DSH & MCP · Built-in flagship pack + 8 optional downloadable packs · Optional offline voice engine
+Native Swift 6 Metal transparent overlay + local Go daemon (`127.0.0.1`) · Works out of the box with Antigravity, Claude Code, Codex, Cursor, WorkBuddy, DSH & MCP · Built-in flagship pack + 11 optional downloadable packs · Optional offline voice engine
 
 [![macOS First](https://img.shields.io/badge/macOS-13%2B%20(Primary)-000000?logo=apple&logoColor=white)](https://github.com/pengzuhao/agy-pet/releases)
 [![Windows Native WPF](https://img.shields.io/badge/Windows-10%2F11%20(.NET%208%20WPF)-0078D6?logo=windows&logoColor=white)](./docs/CROSS_PLATFORM_AND_AGENTS.md)
@@ -21,7 +21,7 @@ Native Swift 6 Metal transparent overlay + local Go daemon (`127.0.0.1`) · Work
   <a href="#-30-second-quickstart">30s Quickstart</a> •
   <a href="#-platform-support">Platforms</a> •
   <a href="#-ai-agent-integrations">AI Agents</a> •
-  <a href="#-character-packs">Packs (1+8)</a> •
+  <a href="#-character-packs">Packs (1+11)</a> •
   <a href="#-optional-offline-voice-engine">Voice & Personas</a> •
   <a href="#-architecture--documentation">Docs</a>
 </p>
@@ -118,7 +118,7 @@ Open **Settings Center → AI Agent Integrations** to auto-detect installed tool
 
 ## 🌟 Character Packs
 
-To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flagship pack built-in** and provides **8 optional packs** for one-click on-demand download from **Settings Center → Character Packs** (powered by [`packs/catalog.json`](./packs/catalog.json) and GitHub Releases `packs-v1`). Custom `.vrm` / `.glb` / `.fbx` / `.mp4` drag-and-drop import is also built in.
+To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flagship pack built-in** and provides **11 optional packs** for one-click on-demand download from **Settings Center → Character Packs** (powered by [`packs/catalog.json`](./packs/catalog.json) and GitHub Releases `packs-v1`). Custom `.vrm` / `.glb` / `.fbx` / `.mp4` drag-and-drop import is also built in.
 
 <table>
   <tr>
@@ -129,7 +129,7 @@ To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flag
       <sub>16 × 24fps Stacked-Alpha clips · ~22 MB</sub>
     </td>
     <td width="72%" valign="top">
-      <b>8 Optional Downloadable Packs (<code>packs/catalog.json</code>)</b><br/><br/>
+      <b>11 Optional Downloadable Packs (<code>packs/catalog.json</code>)</b><br/><br/>
       <table>
         <thead>
           <tr><th>Pack</th><th>ID</th><th>Clips</th><th>Default Persona × Voice</th></tr>
@@ -143,6 +143,9 @@ To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flag
           <tr><td>🔮 Gemini 娘 · 紫罗兰星语</td><td><code>gemini-violet</code></td><td>16</td><td>傲娇吃醋猫娘 × 软萌猫娘</td></tr>
           <tr><td>🪭 千问娘 · 国风青花</td><td><code>qwen-chan</code></td><td>16</td><td>元气软萌小伙伴 × 元气甜妹</td></tr>
           <tr><td>🦇 Grok 娘 · 暗夜魅魔</td><td><code>grok-chan</code></td><td>16</td><td>毒舌吐槽搭子 × 慵懒御姐</td></tr>
+          <tr><td>🦞 阿虾 · 暴走龙虾精</td><td><code>openclaw-lobster</code></td><td>12</td><td>毒舌吐槽搭子 × 热血少年音</td></tr>
+          <tr><td>🍊 禅豚大师 · 佛系运维水豚</td><td><code>capy-monk</code></td><td>11</td><td>温柔慵懒大姐姐 × 佛系禅师低音</td></tr>
+          <tr><td>🖥️ 小麦机 1984 · 复古终端精灵</td><td><code>retro-mac-bot</code></td><td>13</td><td>毒舌吐槽搭子 × 复古电子管家</td></tr>
         </tbody>
       </table>
     </td>
@@ -206,7 +209,7 @@ The local `voice-engine` is **100% optional**, runs inside an **isolated managed
 | Feature | Included Presets |
 | --- | --- |
 | **6 Personas** | `tsundere_cat` (傲娇吃醋猫娘) · `genki_helper` (元气软萌小伙伴) · `gentle_sister` (温柔慵懒大姐姐) · `sarcastic_buddy` (毒舌吐槽搭子) · `kuudere_senpai` (高冷反差学姐) · `silly_goof` (傻憨呆瓜) |
-| **7 Local Voices** | `neko_sweet` · `mochi_moe` · `genki_girl` · `ojou_tsun` · `lazy_oneesan` · `cool_queen` · `hanpi_doubao` |
+| **11 Local Voices** | `neko_sweet` · `mochi_moe` · `genki_girl` · `ojou_tsun` · `lazy_oneesan` · `cool_queen` · `hanpi_doubao` · `claw_bro` · `capy_zen` · `rtx_boss` · `mac_8bit` |
 | **21 System Monitors** | CPU/RAM/Swap/Thermal spikes · Battery/Power/AirPods/External Display · Network drop/recovery · Idle/Late-night wellness · Focus/Music/Video & **Meeting anti-disturb mode** (auto-silences when mic/camera is active) |
 
 ---

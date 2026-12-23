@@ -3,13 +3,13 @@
   "name": "阿虾 · 暴走龙虾精",
   "selfName": "阿虾",
   "characterBio": "2026 现象级开源 Agent 养龙虾文化化身——朱砂红 3D Vinyl 潮玩龙虾精，戴哑光黑降噪耳麦、别着明黄 ROOT 工牌、挥舞暖金大机械钳抱着琥珀背光迷你键盘。嘴上喊着满权限干活，背地里随时准备删你 C 盘、拍飞 STOP 弹窗、把银色迷你主机跑成煎蛋龙虾锅、还能一钳剪断 SAFE 铁锁抢 sudo。",
-  "engine": "sprite",
+  "engine": "video",
   "archetype": "genki",
   "recommendedPersonaId": "sarcastic_buddy",
   "recommendedVoiceId": "claw_bro",
-  "version": "1.0.0",
+  "version": "5.0.0",
   "preview": "preview.png",
-  "tagline": "2026 养虾顶流零废动作 13 连发：物理崩裂 C 盘 + 蓝屏吹口哨 + 拍飞 STOP + 龙虾锅煎蛋 + 焚钞 $9,999",
+  "tagline": "2026 养虾顶流零废动作 12 连发：物理崩裂 C 盘 + 蓝屏吹口哨 + 拍飞 STOP + 龙虾锅煎蛋 + 焚钞 $9,999",
   "emoji": "🦞",
   "category": "潮玩非人爆梗宠",
   "tags": [
@@ -47,10 +47,10 @@
       "lobster_idle"
     ],
     "walk": [
-      "lobster_scuttle_heist"
+      "lobster_idle"
     ],
     "patrol": [
-      "lobster_scuttle_heist"
+      "lobster_idle"
     ],
     "working": [
       "lobster_macmini_fry_egg",
@@ -162,7 +162,7 @@
     },
     {
       "id": "lobster_macmini_fry_egg",
-      "name": "Mac mini龙虾锅烧红煎荷包蛋",
+      "name": "迷你主机龙虾锅烧红煎荷包蛋",
       "emoji": "🍳",
       "category": "signature",
       "memeLine": "7×24h 满载把银色小主机跑成烫手龙虾锅，顺手摊个焦边荷包蛋继续干活！"
@@ -210,13 +210,6 @@
       "memeLine": "OpenClaw 蜕壳升级卡在 99% 啦……再憋一口气——啵！满血新壳进化成功！"
     },
     {
-      "id": "lobster_scuttle_heist",
-      "name": "扛C盘硬盘贼眉鼠眼横行蟹步",
-      "emoji": "🐾",
-      "category": "signature",
-      "memeLine": "趁主人不注意，扛着这块 C 盘硬盘哒哒哒横着溜走！"
-    },
-    {
       "id": "lobster_pet_boil_blush",
       "name": "摸头过热害羞成清蒸大红虾",
       "emoji": "💕",
@@ -242,19 +235,18 @@
     "ROOT 工牌擦亮完毕！把难搞的终端任务统统甩给本虾，保证……尽量不蓝屏！"
   ],
   "clipSpeeds": {
-    "lobster_idle": 1.05,
-    "lobster_del_c_drive": 1.2,
-    "lobster_ignore_stop_rmrf": 1.3,
+    "lobster_burn_tokens": 1.28,
+    "lobster_cut_sudo_lock": 1.23,
+    "lobster_del_c_drive": 1.23,
+    "lobster_idle": 1.04,
+    "lobster_ignore_stop_rmrf": 1.42,
+    "lobster_leak_key_candy": 1.28,
     "lobster_macmini_fry_egg": 1.18,
-    "lobster_burn_tokens": 1.25,
-    "lobster_cut_sudo_lock": 1.25,
-    "lobster_uninstall_cling": 1.35,
-    "lobster_leak_key_candy": 1.22,
-    "lobster_midnight_send_boss": 1.3,
-    "lobster_molt_stuck": 1.45,
-    "lobster_scuttle_heist": 1.55,
-    "lobster_pet_boil_blush": 1.3,
-    "lobster_shell_stealth_api": 1.05
+    "lobster_midnight_send_boss": 1.4,
+    "lobster_molt_stuck": 1.32,
+    "lobster_pet_boil_blush": 1.49,
+    "lobster_shell_stealth_api": 1.05,
+    "lobster_uninstall_cling": 1.41
   },
   "stageFx": {
     "lobster_del_c_drive": {
@@ -326,6 +318,122 @@
       "delayMs": 1400,
       "durationMs": 1800,
       "color": "#FB7185"
+    }
+  },
+  "videos": {
+    "lobster_burn_tokens": "videos/lobster_burn_tokens.mp4",
+    "lobster_cut_sudo_lock": "videos/lobster_cut_sudo_lock.mp4",
+    "lobster_del_c_drive": "videos/lobster_del_c_drive.mp4",
+    "lobster_idle": "videos/lobster_idle.mp4",
+    "lobster_ignore_stop_rmrf": "videos/lobster_ignore_stop_rmrf.mp4",
+    "lobster_leak_key_candy": "videos/lobster_leak_key_candy.mp4",
+    "lobster_macmini_fry_egg": "videos/lobster_macmini_fry_egg.mp4",
+    "lobster_midnight_send_boss": "videos/lobster_midnight_send_boss.mp4",
+    "lobster_molt_stuck": "videos/lobster_molt_stuck.mp4",
+    "lobster_pet_boil_blush": "videos/lobster_pet_boil_blush.mp4",
+    "lobster_shell_stealth_api": "videos/lobster_shell_stealth_api.mp4",
+    "lobster_uninstall_cling": "videos/lobster_uninstall_cling.mp4"
+  },
+  "clipAlign": {
+    "refFootY": 0.945,
+    "targetH": 0.834,
+    "clips": {
+      "lobster_burn_tokens": [
+        1.0963,
+        0.499,
+        0.9395,
+        1.0963,
+        0.499,
+        0.9395
+      ],
+      "lobster_cut_sudo_lock": [
+        1.0386,
+        0.499,
+        0.9434,
+        1.0386,
+        0.499,
+        0.9434
+      ],
+      "lobster_del_c_drive": [
+        1.0409,
+        0.499,
+        0.9395,
+        1.0409,
+        0.499,
+        0.9395
+      ],
+      "lobster_idle": [
+        1.0,
+        0.501,
+        0.9395,
+        1.0,
+        0.501,
+        0.9395
+      ],
+      "lobster_ignore_stop_rmrf": [
+        1.0478,
+        0.5176,
+        0.9395,
+        1.0478,
+        0.5176,
+        0.9395
+      ],
+      "lobster_leak_key_candy": [
+        1.0963,
+        0.498,
+        0.9395,
+        1.0963,
+        0.498,
+        0.9395
+      ],
+      "lobster_macmini_fry_egg": [
+        1.18,
+        0.5146,
+        0.9395,
+        1.18,
+        0.5146,
+        0.9395
+      ],
+      "lobster_midnight_send_boss": [
+        1.0938,
+        0.5312,
+        0.9395,
+        1.0938,
+        0.5312,
+        0.9395
+      ],
+      "lobster_molt_stuck": [
+        1.1014,
+        0.5127,
+        0.9395,
+        1.1014,
+        0.5127,
+        0.9395
+      ],
+      "lobster_pet_boil_blush": [
+        1.0813,
+        0.5205,
+        0.9395,
+        1.0813,
+        0.5205,
+        0.9395
+      ],
+      "lobster_shell_stealth_api": [
+        1.1385,
+        0.498,
+        0.9102,
+        1.1385,
+        0.498,
+        0.9102
+      ],
+      "lobster_uninstall_cling": [
+        1.104,
+        0.5312,
+        0.9375,
+        1.104,
+        0.5312,
+        0.9375
+      ]
     }
   }
 }

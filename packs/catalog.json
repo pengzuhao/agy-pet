@@ -120,6 +120,45 @@
       "recommendedVoiceId": "lazy_oneesan",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-grok-chan.tar.gz",
       "aliases": []
+    },
+    {
+      "id": "openclaw-lobster",
+      "name": "阿虾 · 暴走龙虾精",
+      "emoji": "🦞",
+      "tagline": "朱砂红 3D 潮玩暴走龙虾精：物理崩裂 C 盘 + 拍飞 STOP 狂飙 rm -rf + 迷你主机煎蛋 + 焚钞 $9,999，12 条 24fps 透明动作视频",
+      "motionCount": 12,
+      "defaultBuiltIn": false,
+      "sizeMB": 18,
+      "recommendedPersonaId": "sarcastic_buddy",
+      "recommendedVoiceId": "claw_bro",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-openclaw-lobster.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "capy-monk",
+      "name": "禅豚大师 · 佛系运维水豚",
+      "emoji": "🍊",
+      "tagline": "2D 绘本厚涂佛系运维水豚：凌晨 3 点 P0 红警面瘫敲木鱼 + 永不宕机黄符镇机箱 + Pod 敲服 + 三层橘塔重启，11 条 24fps 透明动作视频",
+      "motionCount": 11,
+      "defaultBuiltIn": false,
+      "sizeMB": 10,
+      "recommendedPersonaId": "gentle_sister",
+      "recommendedVoiceId": "capy_zen",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-capy-monk.tar.gz",
+      "aliases": []
+    },
+    {
+      "id": "retro-mac-bot",
+      "name": "小麦机 1984 · 复古终端精灵",
+      "emoji": "🖥️",
+      "tagline": "1984 米白复古 CRT 硬件物理喜剧：软盘卡盘鬼畜吐盘 + U 形磁铁彩虹消磁 + 128K OOM 狂喷纸带 + DVD 差 1 像素破防，13 条 24fps 透明动作视频",
+      "motionCount": 13,
+      "defaultBuiltIn": false,
+      "sizeMB": 12,
+      "recommendedPersonaId": "sarcastic_buddy",
+      "recommendedVoiceId": "mac_8bit",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-retro-mac-bot.tar.gz",
+      "aliases": []
     }
   ]
 }
