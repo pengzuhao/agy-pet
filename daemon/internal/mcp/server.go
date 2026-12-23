@@ -538,6 +538,8 @@ func (s *Server) toolDefinitions() []map[string]any {
 					},
 					"packId":               map[string]any{"type": "string"},
 					"packIdleMotions":      map[string]any{"type": "object"},
+					"packWorkMotions":      map[string]any{"type": "object"},
+					"packBusyMotions":      map[string]any{"type": "object"},
 					"scale":                map[string]any{"type": "number"},
 					"bubbleScale":          map[string]any{"type": "number"},
 					"personaId":            map[string]any{"type": "string"},

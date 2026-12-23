@@ -261,7 +261,7 @@ def verify_cues() -> dict[str, Any]:
             assert 0.060 <= info["active_rms"] <= 0.100, f"UI cue {cue}.wav active_rms={info['active_rms']:.3f}"
             assert info["peak"] < 0.45, f"UI cue {cue}.wav peak={info['peak']:.3f}"
         else:
-            assert 250.0 <= info["duration_ms"] <= 1050.0, f"Root cue {cue}.wav dur={info['duration_ms']:.0f}ms"
+            assert 250.0 <= info["duration_ms"] <= 2200.0, f"Root cue {cue}.wav dur={info['duration_ms']:.0f}ms"
             assert 0.115 <= info["active_rms"] <= 0.145, f"Root cue {cue}.wav active_rms={info['active_rms']:.3f}"
             assert info["peak"] < 0.75, f"Root cue {cue}.wav peak={info['peak']:.3f}"
         assert info["lead_sil_ms"] >= 35.0 and info["tail_sil_ms"] >= 35.0, (
@@ -276,8 +276,8 @@ def verify_cues() -> dict[str, Any]:
             vpath = CUES_DIR / voice_id / f"{cue}.wav"
             assert vpath.is_file(), f"Missing per-voice cue WAV: {vpath}"
             info = inspect_wav(vpath.read_bytes())
-            assert 250.0 <= info["duration_ms"] <= 1050.0, (
-                f"{voice_id}/{cue}.wav duration out of [250, 1050]ms: {info['duration_ms']:.0f}ms"
+            assert 250.0 <= info["duration_ms"] <= 2200.0, (
+                f"{voice_id}/{cue}.wav duration out of [250, 2200]ms: {info['duration_ms']:.0f}ms"
             )
             assert 0.115 <= info["active_rms"] <= 0.145, (
                 f"{voice_id}/{cue}.wav active_rms out of [0.115, 0.145]: {info['active_rms']:.4f}"

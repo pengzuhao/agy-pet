@@ -178,9 +178,9 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			}
 			go s.speakTaskReport(ev.AgentName, ev.IsError, false, agy.PrepareTextForSummary(rawSummary, 2000), ev.Prompt, reportLine, em, finalState, finalFallback)
 		} else if remaining > 0 {
-			s.deps.Machine.ShowBubble(reportLine, em, 5200, "status")
+			s.deps.Machine.ShowBubble(reportLine, em, 5200, "report")
 		} else if cfg.TaskReportMode != model.TaskReportOff {
-			s.deps.Machine.SetStateFromHook(nextState, reportLine, em, 5600, "status", 5*time.Second)
+			s.deps.Machine.SetStateFromHook(nextState, reportLine, em, 5600, "report", 5*time.Second)
 		} else {
 			s.deps.Machine.SetStateFromHook(model.StateIdle, "", p.EmotionForState(model.StateIdle), 0, "status", 0)
 		}
@@ -334,7 +334,7 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 				s.deps.Machine.SetState(st, "", em, 0, "status", 5*time.Second)
 				s.speakTaskReport(res.AgentName, isErr, true, agy.PrepareTextForSummary(rawSummary, 2000), prompt, line, em, st, 5*time.Second)
 			} else if curCfg.TaskReportMode != model.TaskReportOff {
-				s.deps.Machine.SetState(st, line, em, 6200, "status", 5*time.Second)
+				s.deps.Machine.SetState(st, line, em, 6200, "report", 5*time.Second)
 			}
 			log.Printf("multi-agent headless dispatch finished: agent=%s convID=%s err=%v", agentID, cid, runErr)
 		}(chosen, convID, text)

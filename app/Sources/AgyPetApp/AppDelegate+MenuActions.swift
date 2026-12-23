@@ -158,6 +158,11 @@ extension AppDelegate {
             self.syncPanelVisibility()
         }
 
+        statusBarController.onToggleShowInDock = { [weak self] in
+            guard let self = self else { return }
+            self.applyDockVisibility(!self.showInDock, persist: true, showFeedback: true)
+        }
+
         statusBarController.onToggleLaunchAtLogin = { [weak self] in
             self?.toggleLaunchAtLogin()
         }
@@ -166,7 +171,28 @@ extension AppDelegate {
             self?.restartManagedDaemon()
         }
 
+        statusBarController.onRelaunchApp = { [weak self] in
+            self?.relaunchApplication()
+        }
+
         statusBarController.onQuit = {
+            NSApp.terminate(nil)
+        }
+
+        // Settings Window app lifecycle actions
+        settingsController.onSetShowInDockRequested = { [weak self] visible in
+            self?.applyDockVisibility(visible, persist: true, showFeedback: true)
+        }
+
+        settingsController.onToggleLaunchAtLoginRequested = { [weak self] enabled in
+            self?.toggleLaunchAtLogin(targetEnabled: enabled)
+        }
+
+        settingsController.onRelaunchAppRequested = { [weak self] in
+            self?.relaunchApplication()
+        }
+
+        settingsController.onQuitAppRequested = {
             NSApp.terminate(nil)
         }
 
@@ -590,6 +616,9 @@ extension AppDelegate {
     }
 
     func pushSettingsData() {
+        let loginEnabled = Self.isLaunchAtLoginEnabled()
+        statusBarController.isLaunchAtLoginEnabled = loginEnabled
+        settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: loginEnabled)
         settingsController.updateData(
             config: config,
             personas: personas,

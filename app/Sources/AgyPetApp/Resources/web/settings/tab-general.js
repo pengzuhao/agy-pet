@@ -104,6 +104,41 @@
   const selFxLevel = document.getElementById('sel-fx-level');
   const selMotionSpeed = document.getElementById('sel-motion-speed');
   const runtimeModePill = document.getElementById('runtime-mode-pill');
+  const swShowInDock = document.getElementById('sw-show-in-dock');
+  const swLaunchAtLogin = document.getElementById('sw-launch-at-login');
+  const btnRelaunchApp = document.getElementById('btn-relaunch-app');
+  const btnQuitApp = document.getElementById('btn-quit-app');
+  const headingAppLifecycle = document.getElementById('heading-app-lifecycle');
+  const panelAppLifecycle = document.getElementById('panel-app-lifecycle');
+
+  function syncAppPrefsUI() {
+    if (core.isWindowsPlatform) {
+      if (headingAppLifecycle) headingAppLifecycle.style.display = 'none';
+      if (panelAppLifecycle) panelAppLifecycle.style.display = 'none';
+      return;
+    }
+    const prefs = state.appPrefs || {};
+    if (swShowInDock) swShowInDock.checked = prefs.showInDock !== false;
+    if (swLaunchAtLogin) swLaunchAtLogin.checked = !!prefs.launchAtLogin;
+  }
+
+  if (swShowInDock) {
+    swShowInDock.onchange = () => {
+      state.appPrefs = Object.assign({}, state.appPrefs, { showInDock: swShowInDock.checked });
+      postNative({ type: 'setShowInDock', visible: swShowInDock.checked });
+    };
+  }
+  if (swLaunchAtLogin) {
+    swLaunchAtLogin.onchange = () => {
+      postNative({ type: 'toggleLaunchAtLogin', enabled: swLaunchAtLogin.checked });
+    };
+  }
+  if (btnRelaunchApp) {
+    btnRelaunchApp.onclick = () => postNative({ type: 'relaunchApp' });
+  }
+  if (btnQuitApp) {
+    btnQuitApp.onclick = () => postNative({ type: 'quitApp' });
+  }
 
   function syncRuntimeModeUI() {
     const mode = state.config.runtimeMode === 'minimal' ? 'minimal' : 'super';
@@ -128,6 +163,7 @@
 
   function syncSwitches() {
     syncRuntimeModeUI();
+    syncAppPrefsUI();
     if (swSceneBg) swSceneBg.checked = !!state.config.sceneBackground;
     if (swAutoLife) swAutoLife.checked = state.config.autonomousLife !== false;
     if (swPatrolEnabled) swPatrolEnabled.checked = state.config.patrolEnabled !== false;
@@ -442,6 +478,7 @@
   modules.general = {
     syncScaleUI,
     syncRuntimeModeUI,
+    syncAppPrefsUI,
     syncSwitches,
     syncShowcaseButtons,
     renderBrandAndHotkeys,

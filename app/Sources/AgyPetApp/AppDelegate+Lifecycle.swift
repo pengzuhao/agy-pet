@@ -20,7 +20,8 @@ extension AppDelegate {
             return
         }
 
-        NSApp.setActivationPolicy(.accessory)
+        applyDockVisibility(showInDock, persist: false, showFeedback: false)
+        installStandardMainMenu()
 
         reopenObserver = DistributedNotificationCenter.default().addObserver(
             forName: kAgyPetReopenNotification,
@@ -29,11 +30,7 @@ extension AppDelegate {
         ) { [weak self] _ in
             guard let appSelf = self else { return }
             Task { @MainActor in
-                appSelf.isManuallyHidden = false
-                appSelf.statusBarController.isPetHidden = false
-                appSelf.syncPanelVisibility()
-                appSelf.petController.panel.orderFrontRegardless()
-                appSelf.bubbleController.showToast("\(appSelf.activeSelfName)已经在这里陪你啦✨", duration: 2.6)
+                appSelf.revealPetOnReopen()
             }
         }
 
@@ -45,7 +42,10 @@ extension AppDelegate {
                 await self.syncAllFromDaemon()
             }
         }
-        statusBarController.isLaunchAtLoginEnabled = Self.isLaunchAtLoginEnabled()
+        let launchEnabled = Self.isLaunchAtLoginEnabled()
+        statusBarController.isLaunchAtLoginEnabled = launchEnabled
+        statusBarController.isShowInDockEnabled = showInDock
+        settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: launchEnabled)
         wireControllers()
         applyConfigLocally(config, updatePack: true)
         petController.show()
@@ -88,9 +88,211 @@ extension AppDelegate {
         previewMoodResetTask?.cancel()
         voiceRecognizer.cancel()
         audioManager.bargeIn()
-        // Synchronously tear down agy-petd + voice-engine process group so zero orphan processes remain.
+        if !isRelaunching {
+            // Synchronously tear down agy-petd + voice-engine process group so zero orphan processes remain.
+            daemon.shutdownManagedDaemonSync()
+            releaseSingleInstanceLock()
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        revealPetOnReopen()
+        return true
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let togglePet = NSMenuItem(
+            title: isManuallyHidden ? "显示桌宠" : "暂时隐藏桌宠",
+            action: #selector(handleDockTogglePet),
+            keyEquivalent: ""
+        )
+        togglePet.target = self
+        menu.addItem(togglePet)
+
+        let openSettings = NSMenuItem(
+            title: "打开设置…",
+            action: #selector(handleDockOpenSettings),
+            keyEquivalent: ""
+        )
+        openSettings.target = self
+        menu.addItem(openSettings)
+
+        menu.addItem(.separator())
+
+        let hideDock = NSMenuItem(
+            title: "隐藏程序坞图标（仅保留菜单栏）",
+            action: #selector(handleDockHideFromDock),
+            keyEquivalent: ""
+        )
+        hideDock.target = self
+        menu.addItem(hideDock)
+
+        let relaunch = NSMenuItem(
+            title: "重启 AGY-Pet",
+            action: #selector(handleDockRelaunch),
+            keyEquivalent: ""
+        )
+        relaunch.target = self
+        menu.addItem(relaunch)
+
+        return menu
+    }
+
+    @objc private func handleDockTogglePet() {
+        isManuallyHidden.toggle()
+        statusBarController.isPetHidden = isManuallyHidden
+        syncPanelVisibility()
+    }
+
+    @objc private func handleDockOpenSettings() {
+        openSettingsWindow()
+    }
+
+    @objc private func handleDockHideFromDock() {
+        applyDockVisibility(false, persist: true, showFeedback: true)
+    }
+
+    @objc private func handleDockRelaunch() {
+        relaunchApplication()
+    }
+
+    @objc private func handleMenuOpenSettings() {
+        openSettingsWindow()
+    }
+
+    @objc private func handleMenuToggleDock() {
+        applyDockVisibility(!showInDock, persist: true, showFeedback: true)
+    }
+
+    @objc private func handleMenuRelaunch() {
+        relaunchApplication()
+    }
+
+    func revealPetOnReopen() {
+        isManuallyHidden = false
+        statusBarController.isPetHidden = false
+        syncPanelVisibility()
+        petController.panel.orderFrontRegardless()
+        if !bubbleController.isShowingQuota && !bubbleController.isShowingSystem && bubbleController.activeApproval == nil {
+            bubbleController.showToast("\(activeSelfName)已经在这里陪你啦✨", duration: 2.2)
+        }
+    }
+
+    func applyDockVisibility(_ visible: Bool, persist: Bool = true, showFeedback: Bool = false) {
+        showInDock = visible
+        if persist {
+            UserDefaults.standard.set(visible, forKey: Self.showInDockDefaultsKey)
+        }
+        statusBarController.isShowInDockEnabled = visible
+        settingsController.updateAppPrefs(showInDock: visible, launchAtLogin: Self.isLaunchAtLoginEnabled())
+
+        let targetPolicy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
+        let policyChanged = (NSApp.activationPolicy() != targetPolicy)
+        if policyChanged {
+            NSApp.setActivationPolicy(targetPolicy)
+        }
+        if visible {
+            // Re-affirm app visibility in Dock without stealing focus aggressively if pet is already active
+            if let icon = NSImage(named: NSImage.applicationIconName) {
+                NSApp.applicationIconImage = icon
+            }
+        } else if policyChanged {
+            // Keep pet floating smoothly after runtime toggle hides Dock icon (skip at launch before anti-screenshare applies)
+            if !isManuallyHidden && !isAutoHidden {
+                petController.panel.orderFrontRegardless()
+            }
+        }
+
+        if showFeedback {
+            let msg = visible
+                ? "已显示程序坞图标 ✨（可在程序坞固定或右键退出）"
+                : "已隐藏程序坞图标（仅在顶部菜单栏运行）"
+            bubbleController.showToast(msg, duration: 2.8)
+        }
+    }
+
+    func installStandardMainMenu() {
+        let mainMenu = NSMenu()
+
+        // App Menu
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "AGY-Pet")
+        let settingsItem = NSMenuItem(title: "设置…", action: #selector(handleMenuOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+
+        let dockItem = NSMenuItem(title: "切换程序坞图标显示/隐藏", action: #selector(handleMenuToggleDock), keyEquivalent: "")
+        dockItem.target = self
+        appMenu.addItem(dockItem)
+
+        let relaunchItem = NSMenuItem(title: "重启 AGY-Pet", action: #selector(handleMenuRelaunch), keyEquivalent: "")
+        relaunchItem.target = self
+        appMenu.addItem(relaunchItem)
+
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 AGY-Pet", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 AGY-Pet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Standard Edit Menu (so ⌘C / ⌘V / ⌘A work inside Settings inputs)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // Window Menu
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    func relaunchApplication() {
+        guard !isRelaunching else { return }
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension.lowercased() == "app" else {
+            bubbleController.showToast("当前未从 .app 包启动，无法直接重启应用", duration: 3.0)
+            return
+        }
+        guard FileManager.default.fileExists(atPath: bundleURL.path) else {
+            bubbleController.showToast("应用路径已移动，请从新位置重新打开 AGY-Pet", duration: 3.5)
+            return
+        }
+        isRelaunching = true
         daemon.shutdownManagedDaemonSync()
         releaseSingleInstanceLock()
+
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.createsNewApplicationInstance = true
+        cfg.activates = showInDock
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: cfg) { _, error in
+            Task { @MainActor in
+                if let error {
+                    let alert = NSAlert()
+                    alert.messageText = "重启 AGY-Pet 失败"
+                    alert.informativeText = "无法拉起新实例（\(error.localizedDescription)），请手动重新打开应用。"
+                    alert.alertStyle = .warning
+                    alert.runModal()
+                }
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     private func acquireSingleInstanceLock() -> Bool {
@@ -126,23 +328,38 @@ extension AppDelegate {
         return false
     }
 
-    func toggleLaunchAtLogin() {
+    func toggleLaunchAtLogin(targetEnabled: Bool? = nil) {
         guard #available(macOS 13.0, *) else {
             bubbleController.showToast("需要 macOS 13 或更高版本支持开机启动", duration: 3.0)
             return
         }
+        let currentlyEnabled = (SMAppService.mainApp.status == .enabled)
+        let wantEnabled = targetEnabled ?? !currentlyEnabled
         do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-                statusBarController.isLaunchAtLoginEnabled = false
+            if !wantEnabled {
+                if currentlyEnabled {
+                    try SMAppService.mainApp.unregister()
+                }
+                let enabled = (SMAppService.mainApp.status == .enabled)
+                statusBarController.isLaunchAtLoginEnabled = enabled
+                settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: enabled)
                 bubbleController.showToast("已关闭开机自动启动", duration: 2.4)
             } else {
                 try SMAppService.mainApp.register()
-                statusBarController.isLaunchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
-                bubbleController.showToast("已开启开机自动启动 ✨", duration: 2.6)
+                let status = SMAppService.mainApp.status
+                let enabled = (status == .enabled)
+                statusBarController.isLaunchAtLoginEnabled = enabled
+                settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: enabled)
+                if status == .requiresApproval {
+                    bubbleController.showToast("请在「系统设置 → 登录项」中批准开机启动", duration: 3.6)
+                } else {
+                    bubbleController.showToast("已开启开机自动启动 ✨", duration: 2.6)
+                }
             }
         } catch {
-            statusBarController.isLaunchAtLoginEnabled = Self.isLaunchAtLoginEnabled()
+            let enabled = Self.isLaunchAtLoginEnabled()
+            statusBarController.isLaunchAtLoginEnabled = enabled
+            settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: enabled)
             bubbleController.showToast("开机启动设置失败：请确保 AgyPet.app 位于 /Applications", duration: 3.8)
         }
     }
@@ -471,7 +688,14 @@ extension AppDelegate {
         }
     }
 
-    func applyConfigLocally(_ newConfig: AppConfig, updatePack: Bool, animatePackSwitch: Bool = false, announceIdleMotion: Bool = false) {
+    func applyConfigLocally(
+        _ newConfig: AppConfig,
+        updatePack: Bool,
+        animatePackSwitch: Bool = false,
+        announceIdleMotion: Bool = false,
+        announceWorkMotion: Bool = false,
+        announceBusyMotion: Bool = false
+    ) {
         let oldPackId = self.config.packId
         self.config = newConfig
         appWatcher.config = newConfig
@@ -484,6 +708,8 @@ extension AppDelegate {
         petController.setChatterLevel(newConfig.chatterLevel)
         petController.setPatrolEnabled(newConfig.patrolEnabled)
         petController.setIdleMotionConfig(newConfig.idleMotion(for: newConfig.packId), packId: newConfig.packId, announce: announceIdleMotion)
+        petController.setWorkMotionsOverride(newConfig.workMotionsOverride(for: newConfig.packId), packId: newConfig.packId, announce: announceWorkMotion)
+        petController.setBusyMotionsOverride(newConfig.busyMotionsOverride(for: newConfig.packId), packId: newConfig.packId, announce: announceBusyMotion)
         petController.setSystemState(
             systemMonitor.metrics,
             enabled: newConfig.systemMonitorEnabled,
@@ -665,8 +891,51 @@ extension AppDelegate {
             }
             next.packSignatureClips = updatedSigs
         }
+        var workMotionChangedForActivePack = false
+        if let rawWork = patch["packWorkMotions"] as? [String: Any] {
+            var updatedWork = next.packWorkMotions
+            for (pid, val) in rawWork {
+                guard let arr = val as? [Any] else { continue }
+                var seen = Set<String>()
+                let cleaned = arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+                if cleaned.isEmpty {
+                    updatedWork.removeValue(forKey: pid)
+                } else {
+                    updatedWork[pid] = cleaned
+                }
+                if pid == next.packId {
+                    workMotionChangedForActivePack = true
+                }
+            }
+            next.packWorkMotions = updatedWork
+        }
+        var busyMotionChangedForActivePack = false
+        if let rawBusy = patch["packBusyMotions"] as? [String: Any] {
+            var updatedBusy = next.packBusyMotions
+            for (pid, val) in rawBusy {
+                guard let arr = val as? [Any] else { continue }
+                var seen = Set<String>()
+                let cleaned = arr.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+                if cleaned.isEmpty {
+                    updatedBusy.removeValue(forKey: pid)
+                } else {
+                    updatedBusy[pid] = cleaned
+                }
+                if pid == next.packId {
+                    busyMotionChangedForActivePack = true
+                }
+            }
+            next.packBusyMotions = updatedBusy
+        }
 
-        applyConfigLocally(next, updatePack: packChanged, animatePackSwitch: packChanged, announceIdleMotion: idleMotionChangedForActivePack)
+        applyConfigLocally(
+            next,
+            updatePack: packChanged,
+            animatePackSwitch: packChanged,
+            announceIdleMotion: idleMotionChangedForActivePack,
+            announceWorkMotion: workMotionChangedForActivePack,
+            announceBusyMotion: busyMotionChangedForActivePack
+        )
 
         latestConfigPatchSeq &+= 1
         let patchSeq = latestConfigPatchSeq

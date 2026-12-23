@@ -131,6 +131,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastPointerNY: CGFloat = 0
     private var lastIdleMotionPackId: String = ""
     private var lastIdleMotionConfig: PackIdleMotionConfig = .default
+    private var lastWorkMotionsPackId: String = ""
+    private var lastWorkMotionsOverride: [String]? = nil
+    private var lastBusyMotionsPackId: String = ""
+    private var lastBusyMotionsOverride: [String]? = nil
     private var lastClipSpeedOverridesPackId: String = ""
     private var lastClipSpeedOverrides: [String: Double] = [:]
     private var lastSignatureClipsPackId: String = ""
@@ -388,6 +392,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.setChatterLevel(chatterLevel)
         metalView.setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts)
         metalView.setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
+        metalView.setWorkMotionsOverride(lastWorkMotionsOverride, packId: lastWorkMotionsPackId.isEmpty ? packId : lastWorkMotionsPackId, announce: false)
+        metalView.setBusyMotionsOverride(lastBusyMotionsOverride, packId: lastBusyMotionsPackId.isEmpty ? packId : lastBusyMotionsPackId, announce: false)
         metalView.setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
         metalView.setFxLevel(lastFxLevel)
         metalView.setMotionSpeed(lastMotionSpeed)
@@ -1333,6 +1339,22 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
+    func setWorkMotionsOverride(_ clips: [String]?, packId: String, announce: Bool = false) {
+        self.lastWorkMotionsPackId = packId
+        self.lastWorkMotionsOverride = clips
+        if isUsingMetal {
+            metalView.setWorkMotionsOverride(clips, packId: packId, announce: announce)
+        }
+    }
+
+    func setBusyMotionsOverride(_ clips: [String]?, packId: String, announce: Bool = false) {
+        self.lastBusyMotionsPackId = packId
+        self.lastBusyMotionsOverride = clips
+        if isUsingMetal {
+            metalView.setBusyMotionsOverride(clips, packId: packId, announce: announce)
+        }
+    }
+
     func popMoreContextMenu() {
         guard let event = NSApp.currentEvent, let menu = onContextMenuRequested?(event) else { return }
         let targetView: NSView = isUsingMetal ? metalView : (webView ?? metalView)
@@ -1742,12 +1764,15 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             (moveKey == "hero_drop" && effectKey == "hero_slam")
         )
         if !effectKey.isEmpty && !deferredByMove {
+            let effectFacing: Int = (effectKey == "hima_lidar_896")
+                ? (metalView.isHorizontallyFlipped ? 1 : -1)
+                : (openDir >= 0 ? 1 : -1)
             stageFXController.playEffect(
                 config,
                 petFrame: frame,
                 petWindowNumber: panel.windowNumber,
                 screen: screen,
-                facing: openDir >= 0 ? 1 : -1,
+                facing: effectFacing,
                 anchorScreenPoint: computedAnchor
             )
         }

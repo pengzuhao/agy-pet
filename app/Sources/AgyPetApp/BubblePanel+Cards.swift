@@ -624,6 +624,7 @@ final class BubbleIconButton: NSView {
     var onClick: (() -> Void)?
 
     private let diameter: CGFloat
+    private let lightTheme: Bool
     private let label: NSTextField
     private var trackingArea: NSTrackingArea?
     private var isHovered = false { didSet { updateAppearance() } }
@@ -631,8 +632,9 @@ final class BubbleIconButton: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    init(symbol: String, diameter: CGFloat, fontSize: CGFloat) {
+    init(symbol: String, diameter: CGFloat, fontSize: CGFloat, lightTheme: Bool = false) {
         self.diameter = diameter
+        self.lightTheme = lightTheme
         self.label = NSTextField(labelWithString: symbol)
         super.init(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
 
@@ -663,13 +665,22 @@ final class BubbleIconButton: NSView {
     }
 
     private func updateAppearance() {
-        let activeAlpha: CGFloat = isPressed ? 0.55 : 0.38
-        layer?.backgroundColor = isHovered
-            ? NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: activeAlpha).cgColor
-            : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09).cgColor
-        label.textColor = isHovered
-            ? NSColor.white
-            : NSColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: 0.74)
+        let activeAlpha: CGFloat = isPressed ? 0.65 : 0.48
+        if lightTheme {
+            layer?.backgroundColor = isHovered
+                ? NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: isPressed ? 0.92 : 0.78).cgColor
+                : NSColor(srgbRed: 0.455, green: 0.255, blue: 0.690, alpha: 0.10).cgColor
+            label.textColor = isHovered
+                ? NSColor.white
+                : NSColor(srgbRed: 0.345, green: 0.196, blue: 0.502, alpha: 0.68)
+        } else {
+            layer?.backgroundColor = isHovered
+                ? NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: activeAlpha).cgColor
+                : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09).cgColor
+            label.textColor = isHovered
+                ? NSColor.white
+                : NSColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: 0.74)
+        }
     }
 
     override func updateTrackingAreas() {
@@ -889,7 +900,7 @@ final class BubblePillButton: NSView {
 // MARK: - Badge, Status Chip & Flow Wrap View
 
 final class BubbleBadgeView: NSView {
-    enum Style { case happy, worried, dispatch }
+    enum Style { case happy, worried, dispatch, report }
 
     init(text: String, style: Style, scale s: CGFloat, pulsingDotColor: NSColor? = nil) {
         super.init(frame: .zero)
@@ -911,6 +922,10 @@ final class BubbleBadgeView: NSView {
             layer?.backgroundColor = NSColor(srgbRed: 0.925, green: 0.282, blue: 0.600, alpha: 0.34).cgColor
             layer?.borderColor = NSColor(srgbRed: 0.976, green: 0.659, blue: 0.831, alpha: 0.52).cgColor
             textColor = NSColor(srgbRed: 1.0, green: 0.945, blue: 0.949, alpha: 1.0)
+        case .report:
+            layer?.backgroundColor = NSColor(srgbRed: 0.063, green: 0.725, blue: 0.506, alpha: 0.22).cgColor
+            layer?.borderColor = NSColor(srgbRed: 0.204, green: 0.827, blue: 0.600, alpha: 0.46).cgColor
+            textColor = NSColor(srgbRed: 0.820, green: 0.988, blue: 0.910, alpha: 1.0)
         }
 
         var items: [NSView] = []

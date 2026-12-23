@@ -182,8 +182,8 @@
         <div class="panel panel-flush">
           <div class="switch-row">
             <div>
-              <div class="sw-title">说话气泡停靠位置</div>
-              <div class="sw-sub">按人物屏幕位置自动上下停靠；贴边挂起时自动静默不弹气泡</div>
+              <div class="sw-title">任务汇报与卡片停靠位置</div>
+              <div class="sw-sub">碎碎念与日常聊天自动贴合头部 45° 斜上方并智能左右避边；任务汇报与卡片按此停靠</div>
             </div>
             <select id="sel-bubble-position" class="select-input">
               <option value="smart_vertical">智能上下（默认）</option>
@@ -213,6 +213,34 @@
               <option value="lively">灵动活力（默认）</option>
               <option value="fast">元气快节奏（1.18×）</option>
             </select>
+          </div>
+        </div>
+
+        <div class="group-heading" id="heading-app-lifecycle"><span>应用与程序坞</span></div>
+        <div class="panel panel-flush" id="panel-app-lifecycle">
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">在程序坞（Dock）显示图标</div>
+              <div class="sw-sub">开启后常驻程序坞，支持固定、点击唤出及右键退出；关闭后隐藏程序坞图标，仅保留顶部菜单栏</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="sw-show-in-dock" checked /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">开机自动启动</div>
+              <div class="sw-sub">登录 macOS 时自动启动 AGY-Pet（需将 AgyPet.app 放入「应用程序」文件夹）</div>
+            </div>
+            <label class="toggle"><input type="checkbox" id="sw-launch-at-login" /><span class="toggle-track"></span></label>
+          </div>
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">应用启动与退出</div>
+              <div class="sw-sub">直接从应用内重启或完全退出（同步关闭内置后台与语音服务）</div>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" class="secondary-btn" id="btn-relaunch-app">重启 AGY-Pet</button>
+              <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-quit-app">退出应用</button>
+            </div>
           </div>
         </div>
 

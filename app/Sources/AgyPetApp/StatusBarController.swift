@@ -10,6 +10,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var currentState: PetState = .idle
     var daemonConnected: Bool = false
     var isPetHidden: Bool = false
+    var isShowInDockEnabled: Bool = true
     var isLaunchAtLoginEnabled: Bool = false
     var isShowcaseActive: Bool = false
     var isChatModeActive: Bool = false
@@ -49,8 +50,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onToggleAntiScreenshare: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onTogglePetVisible: (() -> Void)?
+    var onToggleShowInDock: (() -> Void)?
     var onToggleLaunchAtLogin: (() -> Void)?
     var onRestartDaemon: (() -> Void)?
+    var onRelaunchApp: (() -> Void)?
     var onQuit: (() -> Void)?
 
     override init() {
@@ -288,6 +291,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         ))
 
         menu.addItem(makeItem(
+            title: "在程序坞显示图标",
+            symbol: "dock.rectangle",
+            action: #selector(handleToggleShowInDock),
+            state: isShowInDockEnabled ? .on : .off,
+            toolTip: "勾选后在程序坞常驻（可固定或右键退出）；取消后仅保留顶部菜单栏图标"
+        ))
+
+        menu.addItem(makeItem(
             title: "开机自动启动",
             symbol: "power",
             action: #selector(handleToggleLaunchAtLogin),
@@ -298,7 +309,14 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             title: "重启后台服务",
             symbol: "arrow.clockwise",
             action: #selector(handleRestartDaemon),
-            toolTip: "重新启动内置 agy-petd 与语音服务（无需命令行）"
+            toolTip: "仅重启内置 agy-petd 与语音服务"
+        ))
+
+        menu.addItem(makeItem(
+            title: "重启 AGY-Pet",
+            symbol: "arrow.triangle.2.circlepath",
+            action: #selector(handleRelaunchApp),
+            toolTip: "重新启动整个 AGY-Pet 应用"
         ))
 
         menu.addItem(.separator())
@@ -502,11 +520,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         case "smart_side": bPosName = "智能侧边"
         default: bPosName = "智能上下"
         }
-        let bPosParent = makeItem(title: "说话气泡位置（\(bPosName)）", symbol: "text.bubble")
+        let bPosParent = makeItem(title: "汇报卡片位置（\(bPosName)）", symbol: "text.bubble")
         let bPosMenu = NSMenu()
         bPosMenu.autoenablesItems = false
         let bPosOptions: [(String, String)] = [
-            ("smart_vertical", "智能上下（默认，按屏幕 Y 轴放正上/正下）"),
+            ("smart_vertical", "智能上下（默认；碎碎念/聊天自动头部 45° 斜上避边）"),
             ("top", "固定人物正上方"),
             ("bottom", "固定人物正下方"),
             ("smart_side", "智能左右侧边")
@@ -1041,12 +1059,20 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         onTogglePetVisible?()
     }
 
+    @objc private func handleToggleShowInDock() {
+        onToggleShowInDock?()
+    }
+
     @objc private func handleToggleLaunchAtLogin() {
         onToggleLaunchAtLogin?()
     }
 
     @objc private func handleRestartDaemon() {
         onRestartDaemon?()
+    }
+
+    @objc private func handleRelaunchApp() {
+        onRelaunchApp?()
     }
 
     @objc private func handleQuit() {

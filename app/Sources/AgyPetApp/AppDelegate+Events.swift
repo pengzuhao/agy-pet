@@ -325,12 +325,13 @@ extension AppDelegate {
             if !self.config.ttsEnabled {
                 if let text = audio.text, !text.isEmpty, audio.url.isEmpty {
                     let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
+                    let resolvedKind = (audio.kind == "report") ? "report" : "speech"
                     self.bubbleController.pushBubble(BubblePayload(
                         id: "audio-\(audio.id)",
                         text: text,
                         emotion: audio.emotion ?? "neutral",
                         ttlMs: dynamicTTL,
-                        kind: "speech"
+                        kind: resolvedKind
                     ))
                 }
                 return
@@ -343,12 +344,13 @@ extension AppDelegate {
             }
             if audio.url.isEmpty, let text = audio.text, !text.isEmpty {
                 let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
+                let resolvedKind = (audio.kind == "report") ? "report" : "speech"
                 self.bubbleController.pushBubble(BubblePayload(
                     id: "audio-\(audio.id)",
                     text: text,
                     emotion: audio.emotion ?? "neutral",
                     ttlMs: dynamicTTL,
-                    kind: "speech"
+                    kind: resolvedKind
                 ))
                 return
             }
@@ -626,7 +628,8 @@ extension AppDelegate {
             bubbleController.showBubble(BubblePayload(
                 text: count >= 4 ? "呜哇别一直戳人家啦！再戳要生气了哦💢" : "喂！戳我干嘛，代码写完了吗~",
                 emotion: "tsundere",
-                ttlMs: 3600
+                ttlMs: 3600,
+                kind: "interact"
             ))
         case "double_click":
             triggerShowQuota()
@@ -635,7 +638,8 @@ extension AppDelegate {
             bubbleController.showBubble(BubblePayload(
                 text: "摸摸头什么的……才、才没有很开心呢♥",
                 emotion: "shy",
-                ttlMs: 3600
+                ttlMs: 3600,
+                kind: "interact"
             ))
         }
     }

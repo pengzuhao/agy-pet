@@ -60,6 +60,7 @@
     health: null,
     metrics: null,
     voiceRuntime: null,
+    appPrefs: { showInDock: true, launchAtLogin: false },
     baseUrl: initialDaemonUrl
   };
 
@@ -411,8 +412,16 @@
       if (typeof data.showcaseActive === 'boolean') state.showcaseActive = data.showcaseActive;
       state.health = data.health || null;
       if (data.metrics) state.metrics = data.metrics;
+      if (data.appPrefs && typeof data.appPrefs === 'object') {
+        state.appPrefs = Object.assign({}, state.appPrefs, data.appPrefs);
+      }
       if (data.baseUrl) state.baseUrl = data.baseUrl;
       renderAll();
+    },
+    updateAppPrefs(prefs) {
+      if (!prefs || typeof prefs !== 'object') return;
+      state.appPrefs = Object.assign({}, state.appPrefs, prefs);
+      if (modules.general && modules.general.syncAppPrefsUI) modules.general.syncAppPrefsUI();
     },
     updateSystemMetrics(metrics) {
       state.metrics = metrics;

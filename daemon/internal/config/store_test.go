@@ -145,6 +145,40 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 	if err != nil || len(s2.PackSignatureClips) != 0 {
 		t.Fatalf("expected signature clips cleared, err=%v got=%+v", err, s2.PackSignatureClips)
 	}
+
+	// Custom work & busy motion carousels: set, deduplicate, preserve order, persist, and reset with empty slice.
+	workSet := map[string][]string{"dafeiyu": {"working", "deep_think_r1", "eat_gobble", "working", "  "}}
+	busySet := map[string][]string{"dafeiyu": {"tiny_steps", "server_busy_slump", "spin_cheer"}}
+	w1, err := reloaded.Update(model.ConfigPatch{
+		PackWorkMotions: &workSet,
+		PackBusyMotions: &busySet,
+	})
+	if err != nil {
+		t.Fatalf("update packWorkMotions/packBusyMotions failed: %v", err)
+	}
+	if got := w1.PackWorkMotions["dafeiyu"]; len(got) != 3 || got[0] != "working" || got[1] != "deep_think_r1" || got[2] != "eat_gobble" {
+		t.Fatalf("unexpected packWorkMotions: %+v", got)
+	}
+	if got := w1.PackBusyMotions["dafeiyu"]; len(got) != 3 || got[0] != "tiny_steps" || got[1] != "server_busy_slump" || got[2] != "spin_cheer" {
+		t.Fatalf("unexpected packBusyMotions: %+v", got)
+	}
+	reloadedWork, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload after work/busy motions failed: %v", err)
+	}
+	if len(reloadedWork.Get().PackWorkMotions["dafeiyu"]) != 3 || len(reloadedWork.Get().PackBusyMotions["dafeiyu"]) != 3 {
+		t.Fatalf("reloaded work/busy motions mismatch: work=%+v busy=%+v", reloadedWork.Get().PackWorkMotions, reloadedWork.Get().PackBusyMotions)
+	}
+	badWork := map[string][]string{"../evil": {"working"}}
+	if _, err := reloadedWork.Update(model.ConfigPatch{PackWorkMotions: &badWork}); err == nil {
+		t.Fatalf("expected invalid packId in packWorkMotions to be rejected")
+	}
+	clearWork := map[string][]string{"dafeiyu": {}}
+	clearBusy := map[string][]string{"dafeiyu": {}}
+	w2, err := reloadedWork.Update(model.ConfigPatch{PackWorkMotions: &clearWork, PackBusyMotions: &clearBusy})
+	if err != nil || len(w2.PackWorkMotions) != 0 || len(w2.PackBusyMotions) != 0 {
+		t.Fatalf("expected work/busy motions cleared, err=%v work=%+v busy=%+v", err, w2.PackWorkMotions, w2.PackBusyMotions)
+	}
 }
 
 func TestStoreMigratesLegacyHealingLoliOnLoad(t *testing.T) {

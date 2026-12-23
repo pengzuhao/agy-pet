@@ -1177,10 +1177,12 @@ class MacOSSayBackend(BaseTTSBackend):
                 "--data-format=LEI16@24000",
                 "-o",
                 tmp_path,
-                text,
+                "-f",
+                "-",
             ]
             proc = subprocess.run(
                 cmd,
+                input=text.encode("utf-8"),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
@@ -1250,13 +1252,16 @@ class WindowsSapiBackend(BaseTTSBackend):
             ps_script = (
                 "Add-Type -AssemblyName System.Speech; "
                 "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                "$s.Rate = [int]$args[0]; "
-                "$s.SetOutputToWaveFile($args[1]); "
-                "$s.Speak($args[2]); "
+                "$s.Rate = [int]$env:AGY_SAPI_RATE; "
+                "$s.SetOutputToWaveFile($env:AGY_SAPI_OUT); "
+                "$s.Speak([Console]::In.ReadToEnd()); "
                 "$s.Dispose()"
             )
+            env = {**os.environ, "AGY_SAPI_RATE": str(rate), "AGY_SAPI_OUT": tmp_path}
             proc = subprocess.run(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script, str(rate), tmp_path, text],
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                input=text.encode("utf-8"),
+                env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 check=False,
@@ -1635,6 +1640,13 @@ class VoiceEngine:
 def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> FastAPI:
     app = FastAPI(title="AGY-Pet Voice Engine", version="2.0.0")
 
+    @app.middleware("http")
+    async def reject_browser_origins(request: Request, call_next: Any) -> Any:
+        # voice-engine is an internal loopback worker called only by agy-petd, never browsers.
+        if (request.headers.get("origin") or "").strip():
+            return JSONResponse({"ok": False, "error": "cross-origin requests forbidden"}, status_code=403)
+        return await call_next(request)
+
     @app.get("/health")
     def health() -> JSONResponse:
         active = engine.active_backend
@@ -1740,11 +1752,31 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
             [w.strip() for w in hotwords.split(",") if w.strip()] if hotwords else None
         )
 
+        max_raw_bytes = 24 * 1024 * 1024
+        cl_raw = (request.headers.get("content-length") or "").strip()
+        if cl_raw:
+            try:
+                if int(cl_raw) > max_raw_bytes:
+                    raise HTTPException(status_code=413, detail="audio payload too large")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="invalid content-length") from exc
+
+        chunks: list[bytes] = []
+        total_read = 0
+        async for chunk in request.stream():
+            total_read += len(chunk)
+            if total_read > max_raw_bytes:
+                raise HTTPException(status_code=413, detail="audio payload too large")
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
+
         if "application/json" in content_type:
             try:
-                payload = await request.json()
+                payload = json.loads(raw_body.decode("utf-8"))
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=400, detail="json object expected")
             b64 = str(payload.get("audioBase64") or "").strip()
             if not b64:
                 raise HTTPException(status_code=400, detail="audioBase64 is required")
@@ -1762,7 +1794,7 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
             if payload.get("packId"):
                 req_pack_id = str(payload["packId"])
         else:
-            audio_bytes = await request.body()
+            audio_bytes = raw_body
             if not audio_bytes:
                 raise HTTPException(status_code=400, detail="empty audio body")
 
@@ -2032,7 +2064,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--backend",
         default="auto",
-        choices=["auto", "kokoro", "mlx", "say"],
+        choices=["auto", "kokoro", "mlx", "say", "sapi"],
         help="TTS backend to use (default: auto)",
     )
     parser.add_argument(
