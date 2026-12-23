@@ -579,11 +579,31 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             autonomousThoughtTimer = nil
             ambientFxTimer?.invalidate()
             ambientFxTimer = nil
+            previewActive = false
+            pendingStateTransition = false
+            if fading || fadeWaitingForFrame {
+                let targetIdx = (fadeWaitingForFrame && (pendingTargetSlot == 0 || pendingTargetSlot == 1))
+                    ? pendingTargetSlot
+                    : (1 - activeSlot)
+                let targetSlot = (targetIdx == 0) ? slotA : slotB
+                let curSlot = (activeSlot == 0) ? slotA : slotB
+                if fading && fadeT >= 0.5 && targetSlot.hasFrame && targetIdx != activeSlot {
+                    activeSlot = targetIdx
+                    curSlot.releaseMedia()
+                } else if targetIdx != activeSlot {
+                    targetSlot.releaseMedia()
+                }
+                fading = false
+                fadeT = 0
+                fadeWaitingForFrame = false
+                pendingTargetSlot = -1
+                fadeWaitElapsed = 0
+            }
         } else {
             mtkView.isPaused = false
             lastDrawnMix = -1
             let active = (activeSlot == 0) ? slotA : slotB
-            if active.item != nil {
+            if active.item != nil && !active.endFired {
                 active.player.rate = active.playbackRate
             }
             if autonomousLifeEnabled {
@@ -591,9 +611,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
             syncAmbientFxTimer()
             if manifest != nil && !isSwitchingPack && !isShowcase {
-                if taskEventActive {
-                    taskEventActive = false
-                }
+                taskEventActive = false
+                previewActive = false
+                pendingStateTransition = false
                 resumeCurrentState(immediate: false)
             }
         }
@@ -1514,8 +1534,18 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
         } else {
             flipX = false
-            if !isShowcase && prevBehavior == .patrol {
-                resumeCurrentState(immediate: false)
+            if !isShowcase && !edgeDocked && !isSwitchingPack {
+                if prevBehavior == .patrol {
+                    resumeCurrentState(immediate: false)
+                } else if behavior == .none && prevBehavior != .none {
+                    if let (slot, _) = activeOrPendingSlotInfo() {
+                        if isSlotCompletedOrStopped(slot) || pendingStateTransition || pendingTaskEvent != nil {
+                            executePendingOrResumeState()
+                        }
+                    } else if manifest != nil {
+                        executePendingOrResumeState()
+                    }
+                }
             }
         }
     }
@@ -2516,11 +2546,25 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         return nil
     }
 
+    private func isSlotCompletedOrStopped(_ slot: MetalVideoSlot) -> Bool {
+        if slot.item == nil || slot.endFired { return true }
+        if slot.statusObs != nil { return false }
+        if slot.token != pendingToken { return true }
+        if !slot.loop {
+            let curSec = slot.player.currentTime().seconds
+            if curSec.isFinite && slot.duration.isFinite && slot.duration > 0.3 && curSec >= slot.duration - 0.05 {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Defers state/phase/event transitions until the currently playing clip finishes its cycle,
     /// eliminating abrupt mid-motion cuts ("twitching") when rapid IDE hook events arrive.
     private func requestSmoothTransition() {
         guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !edgeDocked, currentBehavior != .patrol else { return }
-        guard let (slot, idx) = activeOrPendingSlotInfo(), !currentClip.isEmpty else {
+        guard let (slot, idx) = activeOrPendingSlotInfo(), !currentClip.isEmpty, !isSlotCompletedOrStopped(slot) else {
+            clearTimers()
             pendingStateTransition = false
             executePendingOrResumeState()
             return
@@ -2531,9 +2575,17 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         workRetryTimer?.invalidate()
         workRetryTimer = nil
 
-        // If the current/incoming clip is already a one-shot clip, let it finish naturally;
-        // its completion callback will pick up the latest state / pendingTaskEvent.
+        // If the current/incoming clip is already an in-flight one-shot clip, let it finish naturally;
+        // ensure its completion hooks are still armed so it can never stall on the final frame.
         if !slot.loop {
+            if slot.statusObs == nil && activeEarlyEnd == nil && oneShotFallbackTimer == nil {
+                if slot.onCycleFinished == nil {
+                    slot.onCycleFinished = { [weak self] in
+                        self?.executePendingOrResumeState()
+                    }
+                }
+                armEndHooksForRemainingCycle(slot: slot, slotIdx: idx)
+            }
             return
         }
 
@@ -2548,7 +2600,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func finishCurrentLoopCycleThen(_ callback: @escaping @MainActor @Sendable () -> Void) {
-        guard let (slot, idx) = activeOrPendingSlotInfo(), slot.loop else {
+        guard let (slot, idx) = activeOrPendingSlotInfo(), slot.loop, !isSlotCompletedOrStopped(slot) else {
             callback()
             return
         }
@@ -2628,7 +2680,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private func playIdleFromConfig(immediate: Bool, preferredFirst: String = "") {
         clearTimers()
         workPhase = ""
-        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !edgeDocked, currentState == .idle, currentBehavior == .none else { return }
+        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !edgeDocked, currentState == .idle else { return }
+        if currentBehavior != .none {
+            if currentBehavior != .patrol {
+                carouselTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.executePendingOrResumeState() }
+                }
+            }
+            return
+        }
 
         let pref = effectiveIdleMotion()
         let expectedPack = packId
