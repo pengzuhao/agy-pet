@@ -49,6 +49,7 @@ REQUIREMENTS.md
 packs/_originals/
 packs/_flow_b64/
 packs/*/video_raw/
+packs/huawei-hima/
 
 # Proprietary third-party runtime (user-supplied if using Live2D packs)
 packs/_vendor/live2dcubismcore.min.js

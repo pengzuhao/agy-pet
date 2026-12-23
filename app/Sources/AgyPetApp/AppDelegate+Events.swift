@@ -16,15 +16,25 @@ extension AppDelegate {
             self.config.scale = clamped
             var patch: [String: Any] = ["scale": clamped]
             if self.config.bubbleScaleLinked {
-                let bClamped = ScalePreset.clampBubble(clamped)
+                let bClamped = ScalePreset.scaledBubble(scale: clamped, ratio: self.config.bubbleScaleRatio)
                 self.config.bubbleScale = bClamped
                 self.bubbleController.setBubbleScale(bClamped)
                 patch["bubbleScale"] = bClamped
+                patch["bubbleScaleRatio"] = self.config.bubbleScaleRatio
             }
             self.statusBarController.currentConfig = self.config
             self.settingsController.updateConfig(self.config)
-            let suffix = self.config.bubbleScaleLinked ? "（气泡等比例联动）" : ""
-            self.bubbleController.showToast("✦ 人物尺寸 \(Int((clamped * 100).rounded()))%\(suffix)", duration: 1.2)
+            let petPct = Int((clamped * 100).rounded())
+            let bubblePct = Int((self.config.bubbleScale * 100).rounded())
+            let msg: String
+            if self.config.bubbleScaleLinked {
+                msg = (abs(self.config.bubbleScaleRatio - 1.0) >= 0.02)
+                    ? "✦ 人物 \(petPct)% · 气泡 \(bubblePct)%（自定义比例联动）"
+                    : "✦ 人物尺寸 \(petPct)%（气泡等比例联动）"
+            } else {
+                msg = "✦ 人物尺寸 \(petPct)%"
+            }
+            self.bubbleController.showToast(msg, duration: 1.2)
             self.debounceScalePatch(patch)
         }
 

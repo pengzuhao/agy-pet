@@ -26,6 +26,7 @@
       scale: 1.0,
       bubbleScale: 1.0,
       bubbleScaleLinked: true,
+      bubbleScaleRatio: 1.0,
       personaId: 'genki_helper',
       voiceId: 'mochi_moe',
       userNickname: '',
@@ -141,6 +142,37 @@
   let activeTabName = 'general';
   const mainScroller = document.querySelector('.main');
   const modules = {};
+  const dirtyTabs = new Set(['general', 'packs', 'voice', 'agents', 'security']);
+  let hotkeysDirty = true;
+
+  function renderTab(tab) {
+    dirtyTabs.delete(tab);
+    if (tab === 'general') {
+      if (modules.general && modules.general.syncScaleUI) modules.general.syncScaleUI();
+      if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
+      if (modules.general && modules.general.renderVoiceRuntimeStatus) modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
+      if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
+    } else if (tab === 'packs') {
+      if (modules.packs && modules.packs.renderPacks) modules.packs.renderPacks();
+      if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
+    } else if (tab === 'voice') {
+      if (modules.persona && modules.persona.renderPersonas) modules.persona.renderPersonas();
+      if (modules.persona && modules.persona.renderVoices) modules.persona.renderVoices();
+      if (modules.persona && modules.persona.syncSwitches) modules.persona.syncSwitches();
+      if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
+    } else if (tab === 'agents') {
+      if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
+    } else if (tab === 'security') {
+      if (modules.system && modules.system.syncSwitches) modules.system.syncSwitches();
+      if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
+      if (modules.system && modules.system.renderSystemMetrics) modules.system.renderSystemMetrics();
+      if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
+      if (hotkeysDirty && modules.general && modules.general.renderHotkeys) {
+        hotkeysDirty = false;
+        modules.general.renderHotkeys();
+      }
+    }
+  }
 
   function activateTab(rawTab) {
     const tab = TAB_ALIAS_MAP[rawTab] || 'general';
@@ -150,6 +182,9 @@
     if (mainScroller) mainScroller.scrollTop = 0;
     if (tab !== 'packs' && modules.packs && modules.packs.stopInlineVideoPreview) {
       modules.packs.stopInlineVideoPreview();
+    }
+    if (dirtyTabs.has(tab) || (tab === 'security' && hotkeysDirty)) {
+      renderTab(tab);
     }
     if (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error')) {
       fetchVoiceRuntime();
@@ -359,17 +394,24 @@
     }
   }
 
+  function markAllTabsDirty() {
+    dirtyTabs.add('general');
+    dirtyTabs.add('packs');
+    dirtyTabs.add('voice');
+    dirtyTabs.add('agents');
+    dirtyTabs.add('security');
+  }
+
   function renderAll() {
-    if (modules.general && modules.general.syncScaleUI) modules.general.syncScaleUI();
-    if (modules.general && modules.general.renderVoiceRuntimeStatus) modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
-    if (modules.persona && modules.persona.renderPersonas) modules.persona.renderPersonas();
-    if (modules.persona && modules.persona.renderVoices) modules.persona.renderVoices();
-    if (modules.packs && modules.packs.renderPacks) modules.packs.renderPacks();
-    syncAllSwitches();
-    if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
+    markAllTabsDirty();
+    hotkeysDirty = true;
     if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
-    if (modules.system && modules.system.renderSystemMetrics) modules.system.renderSystemMetrics();
-    if (modules.general && modules.general.renderBrandAndHotkeys) modules.general.renderBrandAndHotkeys();
+    if (modules.general && modules.general.renderBrand) {
+      modules.general.renderBrand();
+    } else if (modules.general && modules.general.renderBrandAndHotkeys) {
+      modules.general.renderBrandAndHotkeys();
+    }
+    renderTab(activeTabName);
     if (activeTabName === 'agents' && modules.agents && modules.agents.loadAgents) {
       modules.agents.loadAgents();
     }
@@ -461,12 +503,11 @@
     },
     updateConfig(cfg) {
       state.config = Object.assign({}, state.config, cfg);
-      if (modules.general && modules.general.syncScaleUI) modules.general.syncScaleUI();
-      if (modules.persona && modules.persona.renderPersonas) modules.persona.renderPersonas();
-      if (modules.persona && modules.persona.renderVoices) modules.persona.renderVoices();
-      if (modules.packs && modules.packs.renderPacks) modules.packs.renderPacks();
-      syncAllSwitches();
-      if (modules.general && modules.general.renderBrandAndHotkeys) modules.general.renderBrandAndHotkeys();
+      markAllTabsDirty();
+      if (modules.general && modules.general.renderBrand) {
+        modules.general.renderBrand();
+      }
+      renderTab(activeTabName);
     },
     onAuditionDone(payload) {
       if (modules.persona && modules.persona.onAuditionDone) modules.persona.onAuditionDone(payload);

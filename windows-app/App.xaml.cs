@@ -374,9 +374,11 @@ public partial class App : Application
             _petWindow.ApplyScale(next);
             if (_config.BubbleScaleLinked)
             {
-                _config.BubbleScale = next;
-                _bubbleWindow.SetBubbleScale(next);
-                await _daemon.PatchConfigAsync(new { scale = next, bubbleScale = next });
+                double ratio = _config.BubbleScaleRatio > 0 ? Math.Clamp(_config.BubbleScaleRatio, 0.30, 3.35) : 1.0;
+                double nextBubble = Math.Clamp(Math.Round(next * ratio, 2), 0.6, 2.0);
+                _config.BubbleScale = nextBubble;
+                _bubbleWindow.SetBubbleScale(nextBubble);
+                await _daemon.PatchConfigAsync(new { scale = next, bubbleScale = nextBubble, bubbleScaleRatio = ratio });
             }
             else
             {
@@ -661,12 +663,25 @@ public partial class App : Application
         };
         _settingsWindow.LiveScalePreviewRequested += scale =>
         {
-            _petWindow?.ApplyScale(scale);
-            if (_config.BubbleScaleLinked) _bubbleWindow?.SetBubbleScale(scale);
+            _config.Scale = Math.Clamp(Math.Round(scale, 2), 0.6, 2.0);
+            _petWindow?.ApplyScale(_config.Scale);
+            if (_config.BubbleScaleLinked)
+            {
+                double ratio = _config.BubbleScaleRatio > 0 ? Math.Clamp(_config.BubbleScaleRatio, 0.30, 3.35) : 1.0;
+                double nextBubble = Math.Clamp(Math.Round(_config.Scale * ratio, 2), 0.6, 2.0);
+                _config.BubbleScale = nextBubble;
+                _bubbleWindow?.SetBubbleScale(nextBubble);
+            }
         };
         _settingsWindow.LiveBubbleScalePreviewRequested += scale =>
         {
-            _bubbleWindow?.SetBubbleScale(scale);
+            double clamped = Math.Clamp(Math.Round(scale, 2), 0.6, 2.0);
+            _config.BubbleScale = clamped;
+            if (_config.Scale > 0)
+            {
+                _config.BubbleScaleRatio = Math.Clamp(Math.Round(clamped / _config.Scale, 3), 0.30, 3.35);
+            }
+            _bubbleWindow?.SetBubbleScale(clamped);
         };
         _settingsWindow.ToggleShowcaseRequested += async () => await ToggleShowcaseAsync();
         _settingsWindow.PlayMotionRequested += async (clip, label, packId) =>

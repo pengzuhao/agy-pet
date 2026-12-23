@@ -75,9 +75,20 @@
     };
   }
 
+  let lastPersonasSig = '';
+
   function renderPersonas() {
     syncPersonaPrefs();
     const grid = document.getElementById('persona-grid');
+    if (!grid) return;
+    const sig = state.personas.map((p) => `${p.id}|${p.name}|${p.isCustom ? 1 : 0}`).join(';;');
+    if (sig === lastPersonasSig && grid.children.length > 0) {
+      grid.querySelectorAll('.choice-card').forEach((card) => {
+        card.classList.toggle('selected', card.getAttribute('data-persona') === state.config.personaId);
+      });
+      return;
+    }
+    lastPersonasSig = sig;
     grid.innerHTML = state.personas.map((p) => {
       const selected = p.id === state.config.personaId;
       const tags = (p.traits || []).map((t) => `<span class="tag">${escapeHtml(t)}</span>`).join('');
@@ -130,9 +141,20 @@
 
   // Voices (built-in + custom cloned voices)
   const archetypeBadgeMap = { moe: '极致萌', genki: '活力满满', ojou: '优雅御姐' };
+  let lastVoicesSig = '';
+
   function renderVoices() {
     const grid = document.getElementById('voice-grid');
+    if (!grid) return;
     const activeVoiceId = state.config.voiceId === 'healing_loli' ? 'mochi_moe' : state.config.voiceId;
+    const sig = state.voices.map((v) => `${v.id}|${v.name}|${v.isCustom ? 1 : 0}`).join(';;');
+    if (sig === lastVoicesSig && grid.children.length > 0) {
+      grid.querySelectorAll('.choice-card').forEach((card) => {
+        card.classList.toggle('selected', card.getAttribute('data-voice') === activeVoiceId);
+      });
+      return;
+    }
+    lastVoicesSig = sig;
     grid.innerHTML = state.voices.map((v) => {
       const selected = v.id === activeVoiceId;
       const rawTags = Array.isArray(v.tags) ? [...v.tags] : [];

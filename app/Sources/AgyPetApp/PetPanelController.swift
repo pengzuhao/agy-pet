@@ -1324,6 +1324,15 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     func playMotionClip(_ clip: String, label: String? = nil) {
+        // Preempt any running Stage FX / trajectory or autonomous patrol so manual playback reacts immediately.
+        if isStageTrajectoryActive {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
+        } else {
+            stageFXController.cancelAll()
+        }
+        if behavior == .patrol {
+            pausePatrol()
+        }
         if isUsingMetal {
             metalView.playMotionClip(clip, label: label)
         } else if let payload = JSONBridge.dictToJSONString(["clip": clip, "label": label ?? clip]) {

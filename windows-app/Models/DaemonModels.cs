@@ -76,6 +76,9 @@ public sealed class AppConfig
     [JsonPropertyName("bubbleScaleLinked")]
     public bool BubbleScaleLinked { get; set; } = true;
 
+    [JsonPropertyName("bubbleScaleRatio")]
+    public double BubbleScaleRatio { get; set; } = 1.0;
+
     [JsonPropertyName("personaId")]
     public string PersonaId { get; set; } = "genki_helper";
 

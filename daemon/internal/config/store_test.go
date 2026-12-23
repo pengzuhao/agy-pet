@@ -352,35 +352,73 @@ func TestBubbleScaleLinkedDefaultAndFreeMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore failed: %v", err)
 	}
-	if !store.Get().BubbleScaleLinked {
-		t.Fatal("expected BubbleScaleLinked to default to true")
+	if !store.Get().BubbleScaleLinked || store.Get().BubbleScaleRatio != 1.0 {
+		t.Fatalf("expected BubbleScaleLinked=true and ratio=1.0 by default, got %+v", store.Get())
 	}
 
-	// Linked mode: updating scale automatically updates bubbleScale proportionally.
+	// Default 1:1 linked mode: updating scale scales bubbleScale 1:1.
 	sc1 := 1.45
 	cfg, err := store.Update(model.ConfigPatch{Scale: &sc1})
-	if err != nil || cfg.Scale != 1.45 || cfg.BubbleScale != 1.45 || !cfg.BubbleScaleLinked {
-		t.Fatalf("expected proportional bubbleScale=1.45, got %+v err=%v", cfg, err)
+	if err != nil || cfg.Scale != 1.45 || cfg.BubbleScale != 1.45 || !cfg.BubbleScaleLinked || cfg.BubbleScaleRatio != 1.0 {
+		t.Fatalf("expected 1:1 linked bubbleScale=1.45, got %+v err=%v", cfg, err)
 	}
 
-	// Free mode: bubbleScale can be adjusted independently up to 2.0 / down to 0.6.
+	// Customizing bubbleScale while linked captures the new custom ratio and keeps linked=true.
+	scBase := 0.80
+	bsCustom := 1.20
+	cfg, err = store.Update(model.ConfigPatch{Scale: &scBase, BubbleScale: &bsCustom})
+	if err != nil || !cfg.BubbleScaleLinked || cfg.Scale != 0.80 || cfg.BubbleScale != 1.20 || cfg.BubbleScaleRatio != 1.5 {
+		t.Fatalf("expected custom ratio=1.5 with linked=true, got %+v err=%v", cfg, err)
+	}
+
+	// Scaling pet up now scales bubbleScale proportionally by 1.5x.
+	scMid := 1.00
+	cfg, err = store.Update(model.ConfigPatch{Scale: &scMid})
+	if err != nil || cfg.Scale != 1.00 || cfg.BubbleScale != 1.50 || cfg.BubbleScaleRatio != 1.5 {
+		t.Fatalf("expected proportional bubbleScale=1.50, got %+v err=%v", cfg, err)
+	}
+
+	// Boundary clamping at 2.0 preserves the stored ratio (no drift when zooming back down).
+	scHigh := 1.60
+	cfg, err = store.Update(model.ConfigPatch{Scale: &scHigh})
+	if err != nil || cfg.Scale != 1.60 || cfg.BubbleScale != 2.00 || cfg.BubbleScaleRatio != 1.5 {
+		t.Fatalf("expected clamped bubbleScale=2.00 preserving ratio=1.5, got %+v err=%v", cfg, err)
+	}
+	cfg, err = store.Update(model.ConfigPatch{Scale: &scBase})
+	if err != nil || cfg.Scale != 0.80 || cfg.BubbleScale != 1.20 || cfg.BubbleScaleRatio != 1.5 {
+		t.Fatalf("expected zoom-back bubbleScale=1.20 without drift, got %+v err=%v", cfg, err)
+	}
+
+	// Free mode: bubbleScale stays untouched when scale changes.
 	unlinked := false
-	bsFree := 1.85
+	bsFree := 1.50
 	cfg, err = store.Update(model.ConfigPatch{BubbleScaleLinked: &unlinked, BubbleScale: &bsFree})
-	if err != nil || cfg.BubbleScaleLinked || cfg.BubbleScale != 1.85 || cfg.Scale != 1.45 {
-		t.Fatalf("expected free bubbleScale=1.85 with scale=1.45, got %+v err=%v", cfg, err)
+	if err != nil || cfg.BubbleScaleLinked || cfg.BubbleScale != 1.50 || cfg.Scale != 0.80 {
+		t.Fatalf("expected free bubbleScale=1.50 with scale=0.80, got %+v err=%v", cfg, err)
 	}
-	sc2 := 0.85
+	sc2 := 1.00
 	cfg, err = store.Update(model.ConfigPatch{Scale: &sc2})
-	if err != nil || cfg.Scale != 0.85 || cfg.BubbleScale != 1.85 {
-		t.Fatalf("expected scale=0.85 to preserve free bubbleScale=1.85, got %+v err=%v", cfg, err)
+	if err != nil || cfg.Scale != 1.00 || cfg.BubbleScale != 1.50 {
+		t.Fatalf("expected scale=1.00 to preserve free bubbleScale=1.50, got %+v err=%v", cfg, err)
 	}
 
-	// Re-linking immediately aligns bubbleScale back to scale.
+	// Re-linking captures current custom ratio (1.50 / 1.00 = 1.5) without snapping to 1:1.
 	linked := true
 	cfg, err = store.Update(model.ConfigPatch{BubbleScaleLinked: &linked})
-	if err != nil || !cfg.BubbleScaleLinked || cfg.BubbleScale != 0.85 {
-		t.Fatalf("expected re-link to snap bubbleScale to scale=0.85, got %+v err=%v", cfg, err)
+	if err != nil || !cfg.BubbleScaleLinked || cfg.BubbleScale != 1.50 || cfg.BubbleScaleRatio != 1.5 {
+		t.Fatalf("expected re-link to preserve bubbleScale=1.50 with ratio=1.5, got %+v err=%v", cfg, err)
+	}
+	sc3 := 0.80
+	cfg, err = store.Update(model.ConfigPatch{Scale: &sc3})
+	if err != nil || cfg.BubbleScale != 1.20 || cfg.BubbleScaleRatio != 1.5 {
+		t.Fatalf("expected linked custom ratio to scale to 1.20, got %+v err=%v", cfg, err)
+	}
+
+	// Explicit 1:1 reset restores ratio=1.0 and aligns bubbleScale to scale.
+	oneToOne := 1.0
+	cfg, err = store.Update(model.ConfigPatch{BubbleScaleLinked: &linked, BubbleScaleRatio: &oneToOne})
+	if err != nil || !cfg.BubbleScaleLinked || cfg.BubbleScaleRatio != 1.0 || cfg.BubbleScale != 0.80 {
+		t.Fatalf("expected explicit 1:1 reset to bubbleScale=0.80, got %+v err=%v", cfg, err)
 	}
 }
 

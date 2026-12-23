@@ -47,7 +47,7 @@ extension AppDelegate {
         statusBarController.isShowInDockEnabled = showInDock
         settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: launchEnabled)
         wireControllers()
-        applyConfigLocally(config, updatePack: true)
+        applyConfigLocally(config, updatePack: true, forceAll: true)
         petController.show()
 
         hotkeyManager.register()
@@ -694,38 +694,85 @@ extension AppDelegate {
         animatePackSwitch: Bool = false,
         announceIdleMotion: Bool = false,
         announceWorkMotion: Bool = false,
-        announceBusyMotion: Bool = false
+        announceBusyMotion: Bool = false,
+        forceAll: Bool = false
     ) {
-        let oldPackId = self.config.packId
+        let prevConfig = self.config
+        let oldPackId = prevConfig.packId
+        let packIdChanged = (oldPackId != newConfig.packId)
         self.config = newConfig
         appWatcher.config = newConfig
         systemMonitor.config = newConfig
         audioManager.isMuted = !newConfig.ttsEnabled
-        petController.applyAntiScreenshare(newConfig.antiScreenshare)
-        bubbleController.applyAntiScreenshare(newConfig.antiScreenshare)
-        petController.setScale(newConfig.scale)
-        petController.setSceneOptions(sceneBackground: newConfig.sceneBackground, autonomousLife: newConfig.autonomousLife)
-        petController.setChatterLevel(newConfig.chatterLevel)
-        petController.setPatrolEnabled(newConfig.patrolEnabled)
-        petController.setIdleMotionConfig(newConfig.idleMotion(for: newConfig.packId), packId: newConfig.packId, announce: announceIdleMotion)
-        petController.setWorkMotionsOverride(newConfig.workMotionsOverride(for: newConfig.packId), packId: newConfig.packId, announce: announceWorkMotion)
-        petController.setBusyMotionsOverride(newConfig.busyMotionsOverride(for: newConfig.packId), packId: newConfig.packId, announce: announceBusyMotion)
-        petController.setSystemState(
-            systemMonitor.metrics,
-            enabled: newConfig.systemMonitorEnabled,
-            topPillMode: newConfig.topPillMode,
-            manualMood: newConfig.manualMood
-        )
-        petController.setFxLevel(newConfig.fxLevel)
-        petController.setMotionSpeed(newConfig.motionSpeed)
-        petController.setClipSpeedOverrides(newConfig.clipSpeedOverrides(for: newConfig.packId), packId: newConfig.packId)
-        petController.setSignatureClipsOverride(newConfig.signatureClipsOverride(for: newConfig.packId), packId: newConfig.packId)
-        bubbleController.setBubbleScale(newConfig.bubbleScale)
-        bubbleController.setBubblePosition(newConfig.bubblePosition)
-        bubbleController.setTTSEnabled(newConfig.ttsEnabled)
-        voiceRecognizer.finalizeTimeoutSec = newConfig.sttFinalizeTimeoutSec
-        voiceRecognizer.activePackId = newConfig.packId
-        voiceRecognizer.contextualStrings = AppConfig.effectiveSTTHotwords(newConfig.sttHotwords, activePack: activePack)
+
+        if forceAll || prevConfig.antiScreenshare != newConfig.antiScreenshare {
+            petController.applyAntiScreenshare(newConfig.antiScreenshare)
+            bubbleController.applyAntiScreenshare(newConfig.antiScreenshare)
+        }
+        if forceAll || abs(prevConfig.scale - newConfig.scale) >= 0.0001 {
+            petController.setScale(newConfig.scale)
+        }
+        if forceAll || prevConfig.sceneBackground != newConfig.sceneBackground || prevConfig.autonomousLife != newConfig.autonomousLife {
+            petController.setSceneOptions(sceneBackground: newConfig.sceneBackground, autonomousLife: newConfig.autonomousLife)
+        }
+        if forceAll || prevConfig.chatterLevel != newConfig.chatterLevel {
+            petController.setChatterLevel(newConfig.chatterLevel)
+        }
+        if forceAll || prevConfig.patrolEnabled != newConfig.patrolEnabled {
+            petController.setPatrolEnabled(newConfig.patrolEnabled)
+        }
+        let nextIdleMotion = newConfig.idleMotion(for: newConfig.packId)
+        if forceAll || packIdChanged || announceIdleMotion || prevConfig.idleMotion(for: oldPackId) != nextIdleMotion {
+            petController.setIdleMotionConfig(nextIdleMotion, packId: newConfig.packId, announce: announceIdleMotion)
+        }
+        let nextWorkMotions = newConfig.workMotionsOverride(for: newConfig.packId)
+        if forceAll || packIdChanged || announceWorkMotion || prevConfig.workMotionsOverride(for: oldPackId) != nextWorkMotions {
+            petController.setWorkMotionsOverride(nextWorkMotions, packId: newConfig.packId, announce: announceWorkMotion)
+        }
+        let nextBusyMotions = newConfig.busyMotionsOverride(for: newConfig.packId)
+        if forceAll || packIdChanged || announceBusyMotion || prevConfig.busyMotionsOverride(for: oldPackId) != nextBusyMotions {
+            petController.setBusyMotionsOverride(nextBusyMotions, packId: newConfig.packId, announce: announceBusyMotion)
+        }
+        if forceAll || prevConfig.systemMonitorEnabled != newConfig.systemMonitorEnabled
+            || prevConfig.topPillMode != newConfig.topPillMode
+            || prevConfig.manualMood != newConfig.manualMood {
+            petController.setSystemState(
+                systemMonitor.metrics,
+                enabled: newConfig.systemMonitorEnabled,
+                topPillMode: newConfig.topPillMode,
+                manualMood: newConfig.manualMood
+            )
+        }
+        if forceAll || prevConfig.fxLevel != newConfig.fxLevel {
+            petController.setFxLevel(newConfig.fxLevel)
+        }
+        if forceAll || prevConfig.motionSpeed != newConfig.motionSpeed {
+            petController.setMotionSpeed(newConfig.motionSpeed)
+        }
+        let nextClipSpeeds = newConfig.clipSpeedOverrides(for: newConfig.packId)
+        if forceAll || packIdChanged || prevConfig.clipSpeedOverrides(for: oldPackId) != nextClipSpeeds {
+            petController.setClipSpeedOverrides(nextClipSpeeds, packId: newConfig.packId)
+        }
+        let nextSigClips = newConfig.signatureClipsOverride(for: newConfig.packId)
+        if forceAll || packIdChanged || prevConfig.signatureClipsOverride(for: oldPackId) != nextSigClips {
+            petController.setSignatureClipsOverride(nextSigClips, packId: newConfig.packId)
+        }
+        if forceAll || abs(prevConfig.bubbleScale - newConfig.bubbleScale) >= 0.0001 {
+            bubbleController.setBubbleScale(newConfig.bubbleScale)
+        }
+        if forceAll || prevConfig.bubblePosition != newConfig.bubblePosition {
+            bubbleController.setBubblePosition(newConfig.bubblePosition)
+        }
+        if forceAll || prevConfig.ttsEnabled != newConfig.ttsEnabled {
+            bubbleController.setTTSEnabled(newConfig.ttsEnabled)
+        }
+        if forceAll || prevConfig.sttFinalizeTimeoutSec != newConfig.sttFinalizeTimeoutSec {
+            voiceRecognizer.finalizeTimeoutSec = newConfig.sttFinalizeTimeoutSec
+        }
+        if forceAll || packIdChanged || prevConfig.sttHotwords != newConfig.sttHotwords {
+            voiceRecognizer.activePackId = newConfig.packId
+            voiceRecognizer.contextualStrings = AppConfig.effectiveSTTHotwords(newConfig.sttHotwords, activePack: activePack)
+        }
         if !newConfig.ttsEnabled && audioManager.playbackState.isActive {
             audioManager.bargeIn()
         }
@@ -739,7 +786,7 @@ extension AppDelegate {
                 petController.setPack(packId: newConfig.packId, archetype: resolvedArch, daemonBaseURL: daemon.baseURL.absoluteString)
             }
         }
-        if !didStartAnimatedSwitch {
+        if !didStartAnimatedSwitch && (forceAll || packIdChanged) {
             syncActivePackIdentity()
         }
         statusBarController.currentConfig = newConfig
@@ -751,20 +798,41 @@ extension AppDelegate {
         var packChanged = false
 
         var effectivePatch = patch
-        if let linked = patch["bubbleScaleLinked"] as? Bool {
+        let prevScale = next.scale
+        let prevBubble = next.bubbleScale
+        let prevLinked = next.bubbleScaleLinked
+
+        let patchLinked = patch["bubbleScaleLinked"] as? Bool
+        let patchScale = (patch["scale"] as? Double) ?? (patch["scale"] as? NSNumber)?.doubleValue
+        let patchBubble = (patch["bubbleScale"] as? Double) ?? (patch["bubbleScale"] as? NSNumber)?.doubleValue
+        let patchRatio = (patch["bubbleScaleRatio"] as? Double) ?? (patch["bubbleScaleRatio"] as? NSNumber)?.doubleValue
+
+        if let linked = patchLinked {
             next.bubbleScaleLinked = linked
         }
-        if let s = patch["scale"] as? Double {
+        if let ratio = patchRatio {
+            next.bubbleScaleRatio = ScalePreset.clampRatio(ratio)
+        }
+        if let s = patchScale {
             next.scale = ScalePreset.clamp(s)
-            if next.bubbleScaleLinked && patch["bubbleScale"] == nil {
-                next.bubbleScale = ScalePreset.clampBubble(next.scale)
+        }
+        if let bs = patchBubble {
+            next.bubbleScale = ScalePreset.clampBubble(bs)
+            if patchRatio == nil {
+                next.bubbleScaleRatio = ScalePreset.clampRatio(next.bubbleScale / max(0.6, next.scale))
+                effectivePatch["bubbleScaleRatio"] = next.bubbleScaleRatio
+            }
+        } else if let linked = patchLinked, linked && !prevLinked {
+            if patchRatio == nil {
+                next.bubbleScaleRatio = ScalePreset.clampRatio(prevBubble / max(0.6, prevScale))
+                effectivePatch["bubbleScaleRatio"] = next.bubbleScaleRatio
+            }
+            if patchScale != nil || patchRatio != nil {
+                next.bubbleScale = ScalePreset.scaledBubble(scale: next.scale, ratio: next.bubbleScaleRatio)
                 effectivePatch["bubbleScale"] = next.bubbleScale
             }
-        }
-        if let bs = patch["bubbleScale"] as? Double {
-            next.bubbleScale = ScalePreset.clampBubble(bs)
-        } else if let linked = patch["bubbleScaleLinked"] as? Bool, linked {
-            next.bubbleScale = ScalePreset.clampBubble(next.scale)
+        } else if next.bubbleScaleLinked && (patchScale != nil || patchRatio != nil) {
+            next.bubbleScale = ScalePreset.scaledBubble(scale: next.scale, ratio: next.bubbleScaleRatio)
             effectivePatch["bubbleScale"] = next.bubbleScale
         }
         if let pid = patch["personaId"] as? String { next.personaId = pid }
@@ -949,6 +1017,7 @@ extension AppDelegate {
             defer { self.inFlightConfigPatches = max(0, self.inFlightConfigPatches - 1) }
             if let serverCfg = await daemon.updateConfigData(patchData) {
                 guard patchSeq == self.latestConfigPatchSeq else { return }
+                guard serverCfg != self.config else { return }
                 let serverPackChanged = (serverCfg.packId != self.config.packId)
                 self.applyConfigLocally(serverCfg, updatePack: serverPackChanged)
             }
@@ -957,20 +1026,34 @@ extension AppDelegate {
 
     func debounceScalePatch(_ patch: [String: Any]) {
         guard let patchData = try? JSONSerialization.data(withJSONObject: patch) else { return }
+        lastLocalConfigPatchAt = Date()
         scaleDebounceTask?.cancel()
         scaleDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled, let self = self else { return }
+            self.inFlightConfigPatches += 1
+            self.lastLocalConfigPatchAt = Date()
+            defer {
+                self.inFlightConfigPatches = max(0, self.inFlightConfigPatches - 1)
+                self.lastLocalConfigPatchAt = Date()
+            }
             _ = await self.daemon.updateConfigData(patchData)
         }
     }
 
     func debounceBubbleScalePatch(_ patch: [String: Any]) {
         guard let patchData = try? JSONSerialization.data(withJSONObject: patch) else { return }
+        lastLocalConfigPatchAt = Date()
         bubbleScaleDebounceTask?.cancel()
         bubbleScaleDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled, let self = self else { return }
+            self.inFlightConfigPatches += 1
+            self.lastLocalConfigPatchAt = Date()
+            defer {
+                self.inFlightConfigPatches = max(0, self.inFlightConfigPatches - 1)
+                self.lastLocalConfigPatchAt = Date()
+            }
             _ = await self.daemon.updateConfigData(patchData)
         }
     }

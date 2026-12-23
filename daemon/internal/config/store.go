@@ -107,6 +107,9 @@ func (s *Store) load() error {
 	}
 	next := model.DefaultConfig()
 	applyPatch(&next, patch)
+	if patch.BubbleScaleRatio == nil && next.Scale > 0 && next.BubbleScale > 0 {
+		next.BubbleScaleRatio = clampBubbleScaleRatio(next.BubbleScale / next.Scale)
+	}
 	isLegacyConfig := patch.ApprovalEnabled == nil
 	if isLegacyConfig {
 		// One-time migration off the old forced-background default; once persisted with approvalEnabled,
@@ -222,22 +225,36 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 		}
 		applyClipListPatch(cfg.PackBusyMotions, *p.PackBusyMotions)
 	}
+	prevScale := clampScale(cfg.Scale)
+	prevBubble := clampScale(cfg.BubbleScale)
+	prevLinked := cfg.BubbleScaleLinked
+	if cfg.BubbleScaleRatio <= 0 || math.IsNaN(cfg.BubbleScaleRatio) || math.IsInf(cfg.BubbleScaleRatio, 0) {
+		cfg.BubbleScaleRatio = clampBubbleScaleRatio(prevBubble / prevScale)
+	}
 	if p.BubbleScaleLinked != nil {
 		cfg.BubbleScaleLinked = *p.BubbleScaleLinked
 	}
+	if p.BubbleScaleRatio != nil {
+		cfg.BubbleScaleRatio = clampBubbleScaleRatio(*p.BubbleScaleRatio)
+	}
 	if p.Scale != nil {
-		cfg.Scale = *p.Scale
-		if cfg.BubbleScaleLinked && p.BubbleScale == nil {
-			cfg.BubbleScale = cfg.Scale
-		}
+		cfg.Scale = clampScale(*p.Scale)
 	}
 	if p.BubbleScale != nil {
-		cfg.BubbleScale = *p.BubbleScale
-		if p.BubbleScaleLinked == nil && math.Abs(cfg.BubbleScale-cfg.Scale) > 0.005 {
-			cfg.BubbleScaleLinked = false
+		cfg.BubbleScale = clampScale(*p.BubbleScale)
+		if p.BubbleScaleRatio == nil {
+			cfg.BubbleScaleRatio = clampBubbleScaleRatio(cfg.BubbleScale / clampScale(cfg.Scale))
 		}
-	} else if p.BubbleScaleLinked != nil && *p.BubbleScaleLinked {
-		cfg.BubbleScale = cfg.Scale
+	} else if p.BubbleScaleLinked != nil && *p.BubbleScaleLinked && !prevLinked {
+		// Re-enabling proportional lock captures the user's current custom ratio instead of snapping to 1:1.
+		if p.BubbleScaleRatio == nil {
+			cfg.BubbleScaleRatio = clampBubbleScaleRatio(prevBubble / prevScale)
+		}
+		if p.Scale != nil || p.BubbleScaleRatio != nil {
+			cfg.BubbleScale = scaleBubbleByRatio(cfg.Scale, cfg.BubbleScaleRatio)
+		}
+	} else if cfg.BubbleScaleLinked && (p.Scale != nil || p.BubbleScaleRatio != nil) {
+		cfg.BubbleScale = scaleBubbleByRatio(cfg.Scale, cfg.BubbleScaleRatio)
 	}
 	if p.PersonaID != nil {
 		cfg.PersonaID = *p.PersonaID
@@ -434,20 +451,12 @@ func validateAndNormalize(cfg *model.Config) error {
 	if !model.ValidTaskReportMode(cfg.TaskReportMode) {
 		return fmt.Errorf("invalid taskReportMode %q", cfg.TaskReportMode)
 	}
-	if cfg.Scale < 0.6 {
-		cfg.Scale = 0.6
-	}
-	if cfg.Scale > 2.0 {
-		cfg.Scale = 2.0
-	}
-	if cfg.BubbleScale < 0.6 {
-		cfg.BubbleScale = 0.6
-	}
-	if cfg.BubbleScale > 2.0 {
-		cfg.BubbleScale = 2.0
-	}
-	if cfg.BubbleScaleLinked {
-		cfg.BubbleScale = cfg.Scale
+	cfg.Scale = clampScale(cfg.Scale)
+	cfg.BubbleScale = clampScale(cfg.BubbleScale)
+	if cfg.BubbleScaleRatio <= 0 || math.IsNaN(cfg.BubbleScaleRatio) || math.IsInf(cfg.BubbleScaleRatio, 0) {
+		cfg.BubbleScaleRatio = clampBubbleScaleRatio(cfg.BubbleScale / cfg.Scale)
+	} else {
+		cfg.BubbleScaleRatio = clampBubbleScaleRatio(cfg.BubbleScaleRatio)
 	}
 	if cfg.TTSIdleUnloadSec < 10 {
 		cfg.TTSIdleUnloadSec = 10
@@ -631,6 +640,36 @@ func validateAndNormalize(cfg *model.Config) error {
 		cfg.PackBusyMotions = normalized
 	}
 	return nil
+}
+
+func clampScale(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 1.0
+	}
+	if v < 0.6 {
+		v = 0.6
+	}
+	if v > 2.0 {
+		v = 2.0
+	}
+	return math.Round(v*100) / 100
+}
+
+func clampBubbleScaleRatio(r float64) float64 {
+	if math.IsNaN(r) || math.IsInf(r, 0) || r <= 0 {
+		return 1.0
+	}
+	if r < 0.30 {
+		r = 0.30
+	}
+	if r > 3.35 {
+		r = 3.35
+	}
+	return math.Round(r*1000) / 1000
+}
+
+func scaleBubbleByRatio(scale, ratio float64) float64 {
+	return clampScale(clampScale(scale) * clampBubbleScaleRatio(ratio))
 }
 
 func applyClipListPatch(dst map[string][]string, patch map[string][]string) {
