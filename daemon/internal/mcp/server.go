@@ -542,6 +542,8 @@ func (s *Server) toolDefinitions() []map[string]any {
 					"packBusyMotions":      map[string]any{"type": "object"},
 					"scale":                map[string]any{"type": "number"},
 					"bubbleScale":          map[string]any{"type": "number"},
+					"bubbleScaleLinked":    map[string]any{"type": "boolean"},
+					"bubbleScaleRatio":     map[string]any{"type": "number"},
 					"personaId":            map[string]any{"type": "string"},
 					"voiceId":              map[string]any{"type": "string"},
 					"chatterLevel":         map[string]any{"type": "string"},

@@ -364,6 +364,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var fading: Bool = false
     private var fadeT: Float = 0
     private let fadeDuration: Float = 0.30
+    private var currentFadeDuration: Float = 0.30
     private var fadeWaitingForFrame: Bool = false
     private var pendingTargetSlot: Int = -1
     private var fadeWaitElapsed: Double = 0
@@ -1877,9 +1878,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     func playMotionClip(_ clip: String, label: String?) {
         let target = resolveBestClip([clip], fallbackState: clip, preferNonIdle: clip != "idle")
         guard !target.isEmpty else { return }
+        // Immediately preempt any in-flight timers, smooth-transition deferral, or task events
+        // so clicking animations in Settings always responds right away without waiting for the previous clip.
+        clearTimers()
+        taskEventActive = false
+        pendingStateTransition = false
+        pendingTaskEvent = nil
         if let lbl = label, !lbl.isEmpty { flashChip("🎬 \(lbl)") }
         previewActive = !isShowcase
-        playClip(target, loop: isShowcase, immediate: false, forceReplay: true) { [weak self] in
+        playClip(target, loop: isShowcase, immediate: false, forceReplay: true, fadeDuration: 0.10) { [weak self] in
             guard let self = self else { return }
             self.previewActive = false
             if !self.isShowcase {
@@ -2593,7 +2600,12 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func executePendingOrResumeState() {
         pendingStateTransition = false
-        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !edgeDocked else { return }
+        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase else { return }
+        if edgeDocked {
+            previewActive = false
+            resumeCurrentState(immediate: false)
+            return
+        }
         if currentBehavior == .patrol {
             let walkClip = resolveBestClip([], fallbackState: "walk", preferNonIdle: true)
             if !walkClip.isEmpty { playClip(walkClip, loop: true, immediate: false, forceReplay: false, onFinished: nil) }
@@ -2842,7 +2854,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         return URL(string: "\(daemonBaseURL)/packs/\(packId)/\(rel)")
     }
 
-    private func playClip(_ clipName: String, loop: Bool, immediate: Bool, forceReplay: Bool, onFinished: (@MainActor @Sendable () -> Void)?) {
+    private func playClip(_ clipName: String, loop: Bool, immediate: Bool, forceReplay: Bool, fadeDuration overrideFadeDuration: Float? = nil, onFinished: (@MainActor @Sendable () -> Void)?) {
         guard let url = resolveVideoURL(for: clipName) else {
             onFinished?()
             return
@@ -2892,9 +2904,12 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
             fading = false
             fadeT = 0
+            currentFadeDuration = max(0.05, overrideFadeDuration ?? fadeDuration)
             fadeWaitingForFrame = false
             pendingTargetSlot = -1
             fadeWaitElapsed = 0
+        } else {
+            currentFadeDuration = fadeDuration
         }
 
         let targetIdx = immediate ? activeSlot : (1 - activeSlot)
@@ -2976,7 +2991,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     ) {
         guard token == pendingToken else { return }
         if !isRenderPausedByVisibility {
-            slot.player.rate = slot.playbackRate
+            slot.player.playImmediately(atRate: slot.playbackRate)
         }
         currentClip = slot.clipName
         if !isRenderPausedByVisibility, let fxCfg = stageFxMap[slot.clipName] {
@@ -3026,11 +3041,21 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func refreshTexture(for slot: MetalVideoSlot) -> Bool {
         guard let output = slot.videoOutput, let cache = textureCache else { return false }
-        let itemTime = output.itemTime(forHostTime: CACurrentMediaTime())
-        guard itemTime.isValid, output.hasNewPixelBuffer(forItemTime: itemTime) else {
+        let hostItemTime = output.itemTime(forHostTime: CACurrentMediaTime())
+        var resolvedTime = hostItemTime
+        var shouldCopy = hostItemTime.isValid && output.hasNewPixelBuffer(forItemTime: hostItemTime)
+        if !shouldCopy && !slot.hasFrame {
+            // Pull frame 0 immediately on clip switches even if host-time mapping hasn't crossed the first frame boundary yet.
+            let curTime = slot.player.currentTime()
+            if curTime.isValid && (output.hasNewPixelBuffer(forItemTime: curTime) || slot.item?.status == .readyToPlay) {
+                resolvedTime = curTime
+                shouldCopy = true
+            }
+        }
+        guard shouldCopy else {
             return false
         }
-        guard let pb = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else {
+        guard let pb = output.copyPixelBuffer(forItemTime: resolvedTime, itemTimeForDisplay: nil) else {
             return false
         }
         guard CVPixelBufferGetPlaneCount(pb) >= 2 else { return false }
@@ -3084,7 +3109,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             slot.isFullRange = isFullRange
             slot.isBT709 = isBT709
             slot.hasFrame = true
-            slot.lastItemTime = itemTime.seconds
+            slot.lastItemTime = resolvedTime.seconds
             return true
         }
         return false
@@ -3118,10 +3143,23 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 fadeT = 0
             } else {
                 fadeWaitElapsed += dt
-                if fadeWaitElapsed > 2.5 {
+                if fadeWaitElapsed > 1.2 {
+                    // Never silently abandon the requested clip on slow first-frame decode; commit the swap cleanly.
+                    let targetSlotIdx = pendingTargetSlot
                     fadeWaitingForFrame = false
                     pendingTargetSlot = -1
                     fadeWaitElapsed = 0
+                    if targetSlotIdx == 0 || targetSlotIdx == 1 {
+                        let targetSlot = (targetSlotIdx == 0) ? slotA : slotB
+                        if targetSlot.item != nil && targetSlotIdx != activeSlot {
+                            let oldSlot = (activeSlot == 0) ? slotA : slotB
+                            activeSlot = targetSlotIdx
+                            fading = false
+                            fadeT = 0
+                            oldSlot.releaseMedia()
+                            lastDrawnMix = -1
+                        }
+                    }
                 }
             }
         }
@@ -3129,7 +3167,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         if fading {
             let targetReady = (activeSlot == 0) ? hasB : hasA
             if targetReady {
-                fadeT += Float(dt) / max(0.05, fadeDuration)
+                fadeT += Float(dt) / max(0.05, currentFadeDuration)
                 if fadeT >= 1.0 {
                     let oldSlot = (activeSlot == 0) ? slotA : slotB
                     activeSlot = 1 - activeSlot

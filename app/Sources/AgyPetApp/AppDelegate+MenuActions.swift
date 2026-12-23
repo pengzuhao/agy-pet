@@ -204,10 +204,11 @@ extension AppDelegate {
             self.petController.setScale(clamped)
             var patch: [String: Any] = ["scale": clamped]
             if self.config.bubbleScaleLinked {
-                let bClamped = ScalePreset.clampBubble(clamped)
+                let bClamped = ScalePreset.scaledBubble(scale: clamped, ratio: self.config.bubbleScaleRatio)
                 self.config.bubbleScale = bClamped
                 self.bubbleController.setBubbleScale(bClamped)
                 patch["bubbleScale"] = bClamped
+                patch["bubbleScaleRatio"] = self.config.bubbleScaleRatio
             }
             self.statusBarController.currentConfig = self.config
             self.debounceScalePatch(patch)
@@ -216,13 +217,15 @@ extension AppDelegate {
         settingsController.onLiveBubbleScalePreview = { [weak self] scale in
             guard let self = self else { return }
             let clamped = ScalePreset.clampBubble(scale)
+            let ratio = ScalePreset.clampRatio(clamped / max(0.6, self.config.scale))
             self.config.bubbleScale = clamped
-            var patch: [String: Any] = ["bubbleScale": clamped]
-            if self.config.bubbleScaleLinked {
-                self.config.bubbleScaleLinked = false
-                patch["bubbleScaleLinked"] = false
-            }
+            self.config.bubbleScaleRatio = ratio
+            let patch: [String: Any] = [
+                "bubbleScale": clamped,
+                "bubbleScaleRatio": ratio
+            ]
             self.bubbleController.setBubbleScale(clamped)
+            self.statusBarController.currentConfig = self.config
             self.debounceBubbleScalePatch(patch)
         }
 

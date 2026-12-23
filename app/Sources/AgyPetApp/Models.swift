@@ -327,6 +327,15 @@ struct ScalePreset {
     static func clampBubble(_ scale: Double) -> Double {
         return min(2.0, max(0.6, (scale * 100).rounded() / 100))
     }
+
+    static func clampRatio(_ ratio: Double) -> Double {
+        guard ratio.isFinite, ratio > 0 else { return 1.0 }
+        return min(3.35, max(0.30, (ratio * 1000).rounded() / 1000))
+    }
+
+    static func scaledBubble(scale: Double, ratio: Double) -> Double {
+        return clampBubble(clamp(scale) * clampRatio(ratio))
+    }
 }
 
 // MARK: - Task Report Mode & Audio Playback State
@@ -395,6 +404,7 @@ struct AppConfig: Codable, Equatable {
     var scale: Double
     var bubbleScale: Double
     var bubbleScaleLinked: Bool
+    var bubbleScaleRatio: Double
     var personaId: String
     var voiceId: String
     var userNickname: String
@@ -730,6 +740,7 @@ struct AppConfig: Codable, Equatable {
         scale: 1.0,
         bubbleScale: 1.0,
         bubbleScaleLinked: true,
+        bubbleScaleRatio: 1.0,
         personaId: "genki_helper",
         voiceId: "mochi_moe",
         userNickname: "",
@@ -792,6 +803,7 @@ struct AppConfig: Codable, Equatable {
         scale: Double,
         bubbleScale: Double,
         bubbleScaleLinked: Bool = true,
+        bubbleScaleRatio: Double = 1.0,
         personaId: String,
         voiceId: String,
         userNickname: String = "",
@@ -839,6 +851,7 @@ struct AppConfig: Codable, Equatable {
         self.scale = scale
         self.bubbleScale = bubbleScale
         self.bubbleScaleLinked = bubbleScaleLinked
+        self.bubbleScaleRatio = ScalePreset.clampRatio(bubbleScaleRatio)
         self.personaId = personaId
         self.voiceId = Self.normalizeVoiceId(voiceId)
         self.userNickname = userNickname
@@ -891,6 +904,11 @@ struct AppConfig: Codable, Equatable {
         self.bubbleScaleLinked = (try? c.decode(Bool.self, forKey: .bubbleScaleLinked)) ?? d.bubbleScaleLinked
         let rawBubbleScale = (try? c.decode(Double.self, forKey: .bubbleScale)) ?? (self.bubbleScaleLinked ? self.scale : d.bubbleScale)
         self.bubbleScale = ScalePreset.clampBubble(rawBubbleScale)
+        if let rawRatio = try? c.decode(Double.self, forKey: .bubbleScaleRatio), rawRatio.isFinite, rawRatio > 0 {
+            self.bubbleScaleRatio = ScalePreset.clampRatio(rawRatio)
+        } else {
+            self.bubbleScaleRatio = ScalePreset.clampRatio(self.bubbleScale / max(0.6, self.scale))
+        }
         self.personaId = (try? c.decode(String.self, forKey: .personaId)) ?? d.personaId
         self.voiceId = Self.normalizeVoiceId((try? c.decode(String.self, forKey: .voiceId)) ?? d.voiceId)
         self.userNickname = (try? c.decode(String.self, forKey: .userNickname)) ?? d.userNickname

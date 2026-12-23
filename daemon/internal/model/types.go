@@ -217,6 +217,7 @@ type Config struct {
 	Scale                  float64                         `json:"scale"`
 	BubbleScale            float64                         `json:"bubbleScale"`
 	BubbleScaleLinked      bool                            `json:"bubbleScaleLinked"`
+	BubbleScaleRatio       float64                         `json:"bubbleScaleRatio"`
 	PersonaID              string                          `json:"personaId"`
 	VoiceID                string   `json:"voiceId"`
 	UserNickname           string   `json:"userNickname"`
@@ -267,6 +268,7 @@ type ConfigPatch struct {
 	Scale                  *float64                         `json:"scale,omitempty"`
 	BubbleScale            *float64                         `json:"bubbleScale,omitempty"`
 	BubbleScaleLinked      *bool                            `json:"bubbleScaleLinked,omitempty"`
+	BubbleScaleRatio       *float64                         `json:"bubbleScaleRatio,omitempty"`
 	PersonaID              *string                          `json:"personaId,omitempty"`
 	VoiceID                *string   `json:"voiceId,omitempty"`
 	UserNickname           *string   `json:"userNickname,omitempty"`
@@ -313,6 +315,7 @@ func DefaultConfig() Config {
 		Scale:                  1.0,
 		BubbleScale:            1.0,
 		BubbleScaleLinked:      true,
+		BubbleScaleRatio:       1.0,
 		PersonaID:              "tsundere_cat",
 		VoiceID:                "neko_sweet",
 		UserNickname:           "",

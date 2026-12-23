@@ -571,23 +571,74 @@
     updatePackMotionUI();
   }
 
-  // --- Inline Card Video Player (Stacked-Alpha WebGL2, Live Speed-Synced Play/Pause) ---
+  // --- Inline Card Video Player (Stacked-Alpha WebGL2, Cached Blob URLs, Frame-Exact Draw Loop) ---
+  const PREVIEW_BLOB_CACHE_MAX = 8;
+  const previewBlobCache = new Map(); // key: `${packId}/${rel}` -> blobUrl (LRU order)
+
+  function getCachedPreviewBlob(key) {
+    if (!previewBlobCache.has(key)) return '';
+    const url = previewBlobCache.get(key);
+    previewBlobCache.delete(key);
+    previewBlobCache.set(key, url);
+    return url;
+  }
+
+  function putCachedPreviewBlob(key, blobUrl) {
+    if (previewBlobCache.has(key)) {
+      const old = previewBlobCache.get(key);
+      if (old && old !== blobUrl) {
+        try { URL.revokeObjectURL(old); } catch {}
+      }
+      previewBlobCache.delete(key);
+    }
+    previewBlobCache.set(key, blobUrl);
+    while (previewBlobCache.size > PREVIEW_BLOB_CACHE_MAX) {
+      const oldestKey = previewBlobCache.keys().next().value;
+      const oldestUrl = previewBlobCache.get(oldestKey);
+      previewBlobCache.delete(oldestKey);
+      if (oldestUrl) {
+        try { URL.revokeObjectURL(oldestUrl); } catch {}
+      }
+    }
+  }
+
+  window.addEventListener('beforeunload', () => {
+    for (const url of previewBlobCache.values()) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    previewBlobCache.clear();
+  });
+
   const inlinePreview = {
     packId: '',
     clip: '',
     paused: false,
     hasFrame: false,
     reqId: '',
-    blobUrl: '',
+    cacheKey: '',
     video: null,
     canvas: null,
     gl: null,
     prog: null,
     tex: null,
     rafId: 0,
+    rvfcId: 0,
+    resumeLoop: null,
     cardEl: null
   };
   let previewReqSeq = 0;
+
+  function syncDesktopPetMotion(pack, clipId, label) {
+    if (!pack || !clipId) return;
+    if (pack.id === state.config.packId) {
+      postNative({
+        type: 'playMotion',
+        clip: clipId,
+        label: label || clipId,
+        packId: pack.id
+      });
+    }
+  }
 
   function updateInlineCardButtonState() {
     const drawer = document.getElementById('pack-motion-drawer');
@@ -607,11 +658,19 @@
     });
   }
 
-  function stopInlineVideoPreview() {
+  function cancelPreviewFrameLoop() {
     if (inlinePreview.rafId) {
       cancelAnimationFrame(inlinePreview.rafId);
       inlinePreview.rafId = 0;
     }
+    if (inlinePreview.rvfcId && inlinePreview.video && typeof inlinePreview.video.cancelVideoFrameCallback === 'function') {
+      try { inlinePreview.video.cancelVideoFrameCallback(inlinePreview.rvfcId); } catch {}
+      inlinePreview.rvfcId = 0;
+    }
+  }
+
+  function stopInlineVideoPreview() {
+    cancelPreviewFrameLoop();
     if (inlinePreview.video) {
       try {
         inlinePreview.video.pause();
@@ -621,10 +680,6 @@
       } catch {}
       inlinePreview.video = null;
     }
-    if (inlinePreview.blobUrl) {
-      try { URL.revokeObjectURL(inlinePreview.blobUrl); } catch {}
-      inlinePreview.blobUrl = '';
-    }
     if (inlinePreview.canvas && inlinePreview.canvas.parentElement) {
       inlinePreview.canvas.remove();
     }
@@ -632,10 +687,12 @@
     inlinePreview.gl = null;
     inlinePreview.prog = null;
     inlinePreview.tex = null;
+    inlinePreview.resumeLoop = null;
     inlinePreview.cardEl = null;
     inlinePreview.packId = '';
     inlinePreview.clip = '';
     inlinePreview.reqId = '';
+    inlinePreview.cacheKey = '';
     inlinePreview.hasFrame = false;
     inlinePreview.paused = false;
     updateInlineCardButtonState();
@@ -652,15 +709,21 @@
     return `${base}/packs/${encodeURIComponent(pack.id)}/${rel}`;
   }
 
-  function base64ToBlobUrl(b64, mimeType) {
-    const bin = atob(b64);
-    const len = bin.length;
-    const bytes = new Uint8Array(len);
-    for (let i = 0; i < len; i++) {
-      bytes[i] = bin.charCodeAt(i);
+  async function base64ToBlobUrlAsync(b64, mimeType) {
+    const mime = mimeType || 'video/mp4';
+    try {
+      const resp = await fetch(`data:${mime};base64,${b64}`);
+      const blob = await resp.blob();
+      return URL.createObjectURL(blob);
+    } catch {
+      const bin = atob(b64);
+      const len = bin.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      return URL.createObjectURL(new Blob([bytes], { type: mime }));
     }
-    const blob = new Blob([bytes], { type: mimeType || 'video/mp4' });
-    return URL.createObjectURL(blob);
   }
 
   function initStackedCanvasGL(canvas) {
@@ -774,44 +837,78 @@
       return true;
     };
 
-    const drawLoop = () => {
-      if (inlinePreview.video !== video) return;
-      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
-        let drew = false;
-        if (glCtx) {
-          try {
-            const { gl, prog, tex } = glCtx;
-            gl.viewport(0, 0, canvas.width, canvas.height);
-            gl.clearColor(0, 0, 0, 0);
-            gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.activeTexture(gl.TEXTURE0);
-            gl.bindTexture(gl.TEXTURE_2D, tex);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-            gl.useProgram(prog);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-            drew = true;
-          } catch {
-            // Fall back to 2D canvas if WebGL upload fails
-            glCtx = null;
-            ctx2d = canvas.getContext('2d');
-          }
+    let lastDrawnTime = -1;
+    const renderCurrentFrame = (force) => {
+      if (inlinePreview.video !== video) return false;
+      if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) return false;
+      const curT = video.currentTime;
+      if (!force && inlinePreview.hasFrame && curT === lastDrawnTime) return false;
+      let drew = false;
+      if (glCtx) {
+        try {
+          const { gl, prog, tex } = glCtx;
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          gl.useProgram(prog);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          drew = true;
+        } catch {
+          glCtx = null;
+          ctx2d = canvas.getContext('2d');
         }
-        if (!drew && ctx2d) {
-          try {
-            drew = drawStacked2D();
-          } catch {}
-        }
-        if (drew && !inlinePreview.hasFrame) {
+      }
+      if (!drew && ctx2d) {
+        try {
+          drew = drawStacked2D();
+        } catch {}
+      }
+      if (drew) {
+        lastDrawnTime = curT;
+        if (!inlinePreview.hasFrame) {
           inlinePreview.hasFrame = true;
           updateInlineCardButtonState();
         }
       }
-      inlinePreview.rafId = requestAnimationFrame(drawLoop);
+      return drew;
+    };
+
+    const useRVFC = typeof video.requestVideoFrameCallback === 'function';
+    const scheduleNextFrame = () => {
+      if (inlinePreview.video !== video || inlinePreview.paused) return;
+      if (useRVFC) {
+        inlinePreview.rvfcId = video.requestVideoFrameCallback(() => {
+          inlinePreview.rvfcId = 0;
+          if (inlinePreview.video !== video || inlinePreview.paused) return;
+          renderCurrentFrame(false);
+          scheduleNextFrame();
+        });
+      } else {
+        inlinePreview.rafId = requestAnimationFrame(() => {
+          inlinePreview.rafId = 0;
+          if (inlinePreview.video !== video || inlinePreview.paused) return;
+          renderCurrentFrame(false);
+          scheduleNextFrame();
+        });
+      }
+    };
+
+    inlinePreview.resumeLoop = () => {
+      cancelPreviewFrameLoop();
+      renderCurrentFrame(false);
+      scheduleNextFrame();
     };
 
     video.onloadedmetadata = () => {
       if (inlinePreview.video !== video) return;
       video.playbackRate = getEffectivePlaybackRate(pack, clipId);
+    };
+    video.onloadeddata = () => {
+      if (inlinePreview.video !== video) return;
+      renderCurrentFrame(true);
     };
     video.onerror = () => {
       if (inlinePreview.video !== video) return;
@@ -819,7 +916,7 @@
       if (typeof showToast === 'function') showToast('该动作视频预览加载失败', true);
     };
     video.play().catch(() => {});
-    inlinePreview.rafId = requestAnimationFrame(drawLoop);
+    scheduleNextFrame();
     updateInlineCardButtonState();
   }
 
@@ -834,6 +931,7 @@
       if (inlinePreview.paused) {
         inlinePreview.paused = false;
         inlinePreview.video.play().catch(() => {});
+        if (inlinePreview.resumeLoop) inlinePreview.resumeLoop();
         updateInlineCardButtonState();
       }
       return;
@@ -841,15 +939,23 @@
 
     stopInlineVideoPreview();
 
+    const rel = resolveInlineVideoRel(pack, clipId);
+    const cacheKey = `${pack.id}/${rel}`;
     inlinePreview.packId = pack.id;
     inlinePreview.clip = clipId;
     inlinePreview.paused = false;
     inlinePreview.hasFrame = false;
+    inlinePreview.cacheKey = cacheKey;
     inlinePreview.cardEl = cardEl;
 
-    // On macOS WKWebView (file:// origin), load MP4 bytes via native Swift bridge -> same-origin Blob URL
-    // so WebKit/AVFoundation never fails with Origin: null CORS or tainted WebGL texture.
+    // On macOS WKWebView (file:// origin), reuse LRU Blob URL cache first (0ms),
+    // otherwise fetch via native Swift bridge -> async Blob decode.
     if (bridge && !window.__AGY_PET_PLATFORM__) {
+      const cachedUrl = getCachedPreviewBlob(cacheKey);
+      if (cachedUrl) {
+        mountInlineVideoPlayback(pack, clipId, cardEl, mediaEl, cachedUrl, true);
+        return;
+      }
       const reqId = `pv-${++previewReqSeq}`;
       inlinePreview.reqId = reqId;
       updateInlineCardButtonState();
@@ -857,7 +963,7 @@
         type: 'loadPreviewVideo',
         reqId,
         packId: pack.id,
-        rel: resolveInlineVideoRel(pack, clipId)
+        rel
       });
       return;
     }
@@ -870,36 +976,49 @@
     const cardEl = inlinePreview.cardEl;
     const pack = (state.packs || []).find((p) => p.id === inlinePreview.packId);
     const clipId = inlinePreview.clip;
+    const cacheKey = inlinePreview.cacheKey;
     const mediaEl = cardEl && cardEl.querySelector('.motion-thumb-media');
     if (!cardEl || !pack || !mediaEl || !b64) {
       stopInlineVideoPreview();
       if (typeof showToast === 'function') showToast(errMsg || '动作视频加载失败', true);
       return;
     }
-    try {
-      const blobUrl = base64ToBlobUrl(b64, 'video/mp4');
-      inlinePreview.blobUrl = blobUrl;
+    base64ToBlobUrlAsync(b64, 'video/mp4').then((blobUrl) => {
+      if (cacheKey) {
+        putCachedPreviewBlob(cacheKey, blobUrl);
+      }
+      if (inlinePreview.reqId !== reqId || inlinePreview.cardEl !== cardEl) {
+        return;
+      }
       mountInlineVideoPlayback(pack, clipId, cardEl, mediaEl, blobUrl, true);
-    } catch {
-      stopInlineVideoPreview();
-      if (typeof showToast === 'function') showToast('动作视频解码失败', true);
-    }
+    }).catch(() => {
+      if (inlinePreview.reqId === reqId) {
+        stopInlineVideoPreview();
+        if (typeof showToast === 'function') showToast('动作视频解码失败', true);
+      }
+    });
   }
 
+  // Returns true if now playing (or loading to play), false if paused.
   function toggleInlineVideoPreview(pack, clipId, cardEl) {
     if (inlinePreview.packId === pack.id && inlinePreview.clip === clipId && inlinePreview.video) {
       if (inlinePreview.paused) {
         inlinePreview.paused = false;
         inlinePreview.video.playbackRate = getEffectivePlaybackRate(pack, clipId);
         inlinePreview.video.play().catch(() => {});
+        if (inlinePreview.resumeLoop) inlinePreview.resumeLoop();
+        updateInlineCardButtonState();
+        return true;
       } else {
         inlinePreview.paused = true;
+        cancelPreviewFrameLoop();
         inlinePreview.video.pause();
+        updateInlineCardButtonState();
+        return false;
       }
-      updateInlineCardButtonState();
-      return;
     }
     startInlineVideoPreview(pack, clipId, cardEl);
+    return true;
   }
 
   function syncInlinePreviewSpeedFor(pack, clipId, autoStartCardEl) {
@@ -908,6 +1027,7 @@
       if (inlinePreview.paused) {
         inlinePreview.paused = false;
         inlinePreview.video.play().catch(() => {});
+        if (inlinePreview.resumeLoop) inlinePreview.resumeLoop();
         updateInlineCardButtonState();
       }
       return;
@@ -1325,7 +1445,10 @@
       if (playBtn) {
         playBtn.onclick = (ev) => {
           ev.stopPropagation();
-          toggleInlineVideoPreview(targetPack, clip, btn);
+          const playing = toggleInlineVideoPreview(targetPack, clip, btn);
+          if (playing) {
+            syncDesktopPetMotion(targetPack, clip, label);
+          }
         };
       }
 
@@ -1342,7 +1465,10 @@
           : `默认倍速 ${defSpd.toFixed(2)}×（点 − / + 实时调速并预览）`;
         valBtn.onclick = (ev) => {
           ev.stopPropagation();
-          toggleInlineVideoPreview(targetPack, clip, btn);
+          const playing = toggleInlineVideoPreview(targetPack, clip, btn);
+          if (playing) {
+            syncDesktopPetMotion(targetPack, clip, label);
+          }
         };
         valBtn.ondblclick = (ev) => {
           ev.stopPropagation();
@@ -1360,14 +1486,21 @@
       btn.onclick = (ev) => {
         if (ev.target && ev.target.closest('.motion-speed-bar, .motion-play-btn, .is-sig-toggle')) return;
         if (isTaskScene) {
+          const adding = !isChecked;
           const nextClips = isChecked
             ? taskClips.filter((c) => c !== clip)
             : taskClips.concat([clip]);
           savePackPhaseClips(targetPack.id, taskField, nextClips);
+          if (adding) {
+            startInlineVideoPreview(targetPack, clip, btn);
+            syncDesktopPetMotion(targetPack, clip, label);
+          }
         } else if (activeEditMode === 'pinned') {
           savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: clip, clips: savedClips });
           startInlineVideoPreview(targetPack, clip, btn);
+          syncDesktopPetMotion(targetPack, clip, label);
         } else if (activeEditMode === 'carousel') {
+          const adding = !isChecked;
           const nextClips = isChecked
             ? savedClips.filter((c) => c !== clip)
             : savedClips.concat([clip]);
@@ -1377,12 +1510,16 @@
           } else {
             savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: nextClips });
           }
+          if (adding) {
+            startInlineVideoPreview(targetPack, clip, btn);
+            syncDesktopPetMotion(targetPack, clip, label);
+          }
         } else {
           drawer.querySelectorAll('.motion-chip-btn').forEach((b) => b.classList.remove('active'));
           btn.classList.add('active');
-          toggleInlineVideoPreview(targetPack, clip, btn);
-          if (isCurrentActivePack) {
-            postNative({ type: 'playMotion', clip, label, packId: targetPack.id });
+          const playing = toggleInlineVideoPreview(targetPack, clip, btn);
+          if (playing) {
+            syncDesktopPetMotion(targetPack, clip, label);
           }
         }
       };
@@ -1420,15 +1557,24 @@
     return state.packs.some((p) => ids.includes(p.id));
   }
 
+  let lastPackCatalogSig = '';
+
   function renderPackCatalog() {
     if (!packCatalogSection || !packCatalogGrid) return;
     const entries = Array.isArray(packCatalogCache) ? packCatalogCache.filter((e) => e && e.id) : [];
     // Gracefully hide the online catalog section if catalog is empty
     if (entries.length === 0) {
       packCatalogSection.style.display = 'none';
-      packCatalogGrid.innerHTML = '';
+      if (lastPackCatalogSig !== '') {
+        packCatalogGrid.innerHTML = '';
+        lastPackCatalogSig = '';
+      }
       return;
     }
+
+    const sig = entries.map((e) => `${e.id}|${isCatalogPackInstalled(e) ? 1 : 0}|${installingCatalogIds.has(e.id) ? 1 : 0}`).join(';');
+    if (sig === lastPackCatalogSig) return;
+    lastPackCatalogSig = sig;
 
     packCatalogSection.style.display = '';
     if (packCatalogCount) {

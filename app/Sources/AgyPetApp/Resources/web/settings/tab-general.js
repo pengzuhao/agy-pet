@@ -2,21 +2,43 @@
   const core = window.__agySettings;
   const { state, postNative, escapeHtml, modules } = core;
 
-  // Scale Controls
+  // Scale Controls (with custom-ratio proportional lock & preset buttons)
   const scaleSlider = document.getElementById('scale-slider');
   const scalePill = document.getElementById('scale-pill');
   const bubbleSlider = document.getElementById('bubble-scale-slider');
   const bubblePill = document.getElementById('bubble-scale-pill');
   const bubbleScaleHint = document.getElementById('bubble-scale-hint');
+  const btnBubbleRatioReset = document.getElementById('btn-bubble-ratio-reset');
+
+  function clampScaleVal(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return 1.0;
+    return Math.round(Math.min(2.0, Math.max(0.6, n)) * 100) / 100;
+  }
+
+  function clampRatioVal(r) {
+    const n = Number(r);
+    if (!Number.isFinite(n) || n <= 0) return 1.0;
+    return Math.round(Math.min(3.35, Math.max(0.30, n)) * 1000) / 1000;
+  }
 
   function isBubbleScaleLinked() {
     return state.config.bubbleScaleLinked !== false;
   }
 
+  function getBubbleScaleRatio() {
+    const raw = Number(state.config.bubbleScaleRatio);
+    if (Number.isFinite(raw) && raw > 0) return clampRatioVal(raw);
+    const sc = clampScaleVal(state.config.scale);
+    const bs = clampScaleVal(state.config.bubbleScale);
+    return clampRatioVal(bs / sc);
+  }
+
   function syncScaleUI() {
-    const scaleVal = Number(state.config.scale) || 1.0;
+    const scaleVal = clampScaleVal(state.config.scale);
     const linked = isBubbleScaleLinked();
-    const bubbleVal = linked ? scaleVal : (Number(state.config.bubbleScale) || 1.0);
+    const ratio = getBubbleScaleRatio();
+    const bubbleVal = clampScaleVal(state.config.bubbleScale);
 
     const pct = Math.round(scaleVal * 100);
     const pt = Math.round(220 * scaleVal);
@@ -29,37 +51,93 @@
     });
 
     const bPct = Math.round(bubbleVal * 100);
+    const isCustomRatio = Math.abs(ratio - 1.0) >= 0.02;
+    const isDivergedFrom1To1 = Math.abs(bubbleVal - scaleVal) >= 0.015 || isCustomRatio;
     bubbleSlider.value = String(bPct);
-    bubblePill.textContent = linked ? `🔗 ${bPct}%` : `${bPct}%`;
+    bubblePill.textContent = linked
+      ? (isCustomRatio ? `🔗 ${bPct}% (${ratio.toFixed(2)}×)` : `🔗 ${bPct}%`)
+      : `${bPct}%`;
+
+    document.querySelectorAll('#bubble-scale-presets .preset-btn').forEach((btn) => {
+      const val = parseFloat(btn.getAttribute('data-bubble-scale'));
+      btn.classList.toggle('active', Math.abs(bubbleVal - val) < 0.04);
+    });
+
     document.querySelectorAll('#bubble-link-mode [data-bubble-link]').forEach((btn) => {
       const wantLinked = btn.getAttribute('data-bubble-link') === 'linked';
       btn.classList.toggle('active', wantLinked === linked);
     });
+
+    if (btnBubbleRatioReset) {
+      btnBubbleRatioReset.style.display = isDivergedFrom1To1 ? '' : 'none';
+    }
+
     if (bubbleScaleHint) {
-      bubbleScaleHint.textContent = linked
-        ? '当前与人物大小 1:1 等比例联动；直接拖动气泡滑块可随时切为任意调节。'
-        : '当前为独立任意调节模式（60% – 200%）；点击「等比例」可立即对齐人物尺寸。';
+      if (linked) {
+        bubbleScaleHint.textContent = isCustomRatio
+          ? `已锁定自定义比例（气泡约为人物的 ${ratio.toFixed(2)}×）：缩放人物时将按此比例同步缩放气泡与任务汇报文字。`
+          : '已锁定等比例（1:1）：缩放人物时气泡同步缩放；直接调整上方大小可自定义比例并保持联动。';
+      } else {
+        bubbleScaleHint.textContent = '独立调节中：人物大小与气泡/汇报文字互不影响；点击「等比例联动」将按当前大小锁定自定义比例。';
+      }
     }
   }
 
+  let scalePreviewRaf = 0;
+  let pendingScalePreviewVal = null;
+  let bubblePreviewRaf = 0;
+  let pendingBubblePreviewVal = null;
+
   scaleSlider.addEventListener('input', () => {
-    const val = Number(scaleSlider.value) / 100;
+    const val = clampScaleVal(Number(scaleSlider.value) / 100);
     state.config.scale = val;
     if (isBubbleScaleLinked()) {
-      state.config.bubbleScale = val;
+      const ratio = getBubbleScaleRatio();
+      state.config.bubbleScaleRatio = ratio;
+      state.config.bubbleScale = clampScaleVal(val * ratio);
     }
     syncScaleUI();
-    postNative({ type: 'previewScale', scale: val });
+    pendingScalePreviewVal = val;
+    if (!scalePreviewRaf) {
+      scalePreviewRaf = requestAnimationFrame(() => {
+        scalePreviewRaf = 0;
+        if (pendingScalePreviewVal !== null) {
+          const v = pendingScalePreviewVal;
+          pendingScalePreviewVal = null;
+          postNative({ type: 'previewScale', scale: v });
+        }
+      });
+    }
+  });
+
+  scaleSlider.addEventListener('change', () => {
+    const val = clampScaleVal(Number(scaleSlider.value) / 100);
+    state.config.scale = val;
+    const patch = { scale: val };
+    if (isBubbleScaleLinked()) {
+      const ratio = getBubbleScaleRatio();
+      const nextBubble = clampScaleVal(val * ratio);
+      state.config.bubbleScaleRatio = ratio;
+      state.config.bubbleScale = nextBubble;
+      patch.bubbleScale = nextBubble;
+      patch.bubbleScaleRatio = ratio;
+    }
+    syncScaleUI();
+    postNative({ type: 'updateConfig', patch });
   });
 
   document.querySelectorAll('#scale-presets .preset-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const val = parseFloat(btn.getAttribute('data-scale'));
+      const val = clampScaleVal(parseFloat(btn.getAttribute('data-scale')));
       state.config.scale = val;
       const patch = { scale: val };
       if (isBubbleScaleLinked()) {
-        state.config.bubbleScale = val;
-        patch.bubbleScale = val;
+        const ratio = getBubbleScaleRatio();
+        const nextBubble = clampScaleVal(val * ratio);
+        state.config.bubbleScaleRatio = ratio;
+        state.config.bubbleScale = nextBubble;
+        patch.bubbleScale = nextBubble;
+        patch.bubbleScaleRatio = ratio;
       }
       syncScaleUI();
       postNative({ type: 'updateConfig', patch });
@@ -67,13 +145,48 @@
   });
 
   bubbleSlider.addEventListener('input', () => {
-    const val = Number(bubbleSlider.value) / 100;
+    const val = clampScaleVal(Number(bubbleSlider.value) / 100);
+    const ratio = clampRatioVal(val / clampScaleVal(state.config.scale));
     state.config.bubbleScale = val;
-    if (isBubbleScaleLinked()) {
-      state.config.bubbleScaleLinked = false;
-    }
+    state.config.bubbleScaleRatio = ratio;
     syncScaleUI();
-    postNative({ type: 'previewBubbleScale', bubbleScale: val });
+    pendingBubblePreviewVal = val;
+    if (!bubblePreviewRaf) {
+      bubblePreviewRaf = requestAnimationFrame(() => {
+        bubblePreviewRaf = 0;
+        if (pendingBubblePreviewVal !== null) {
+          const v = pendingBubblePreviewVal;
+          pendingBubblePreviewVal = null;
+          postNative({ type: 'previewBubbleScale', bubbleScale: v });
+        }
+      });
+    }
+  });
+
+  bubbleSlider.addEventListener('change', () => {
+    const val = clampScaleVal(Number(bubbleSlider.value) / 100);
+    const ratio = clampRatioVal(val / clampScaleVal(state.config.scale));
+    state.config.bubbleScale = val;
+    state.config.bubbleScaleRatio = ratio;
+    syncScaleUI();
+    postNative({
+      type: 'updateConfig',
+      patch: { bubbleScale: val, bubbleScaleRatio: ratio }
+    });
+  });
+
+  document.querySelectorAll('#bubble-scale-presets .preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = clampScaleVal(parseFloat(btn.getAttribute('data-bubble-scale')));
+      const ratio = clampRatioVal(val / clampScaleVal(state.config.scale));
+      state.config.bubbleScale = val;
+      state.config.bubbleScaleRatio = ratio;
+      syncScaleUI();
+      postNative({
+        type: 'updateConfig',
+        patch: { bubbleScale: val, bubbleScaleRatio: ratio }
+      });
+    });
   });
 
   document.querySelectorAll('#bubble-link-mode [data-bubble-link]').forEach((btn) => {
@@ -82,14 +195,29 @@
       state.config.bubbleScaleLinked = wantLinked;
       const patch = { bubbleScaleLinked: wantLinked };
       if (wantLinked) {
-        const target = Number(state.config.scale) || 1.0;
-        state.config.bubbleScale = target;
-        patch.bubbleScale = target;
+        // Capture current custom ratio without snapping bubble size back to 1:1.
+        const ratio = clampRatioVal(clampScaleVal(state.config.bubbleScale) / clampScaleVal(state.config.scale));
+        state.config.bubbleScaleRatio = ratio;
+        patch.bubbleScaleRatio = ratio;
       }
       syncScaleUI();
       postNative({ type: 'updateConfig', patch });
     });
   });
+
+  if (btnBubbleRatioReset) {
+    btnBubbleRatioReset.addEventListener('click', () => {
+      const target = clampScaleVal(state.config.scale);
+      state.config.bubbleScale = target;
+      state.config.bubbleScaleRatio = 1.0;
+      state.config.bubbleScaleLinked = true;
+      syncScaleUI();
+      postNative({
+        type: 'updateConfig',
+        patch: { bubbleScale: target, bubbleScaleRatio: 1.0, bubbleScaleLinked: true }
+      });
+    });
+  }
 
 
   // General Runtime Mode & Display Controls
@@ -433,8 +561,8 @@
   if (btnTestShowcase) btnTestShowcase.onclick = () => postNative({ type: 'toggleShowcase' });
   if (btnPacksShowcase) btnPacksShowcase.onclick = () => postNative({ type: 'toggleShowcase' });
 
-  // Brand Header & Hotkeys
-  function renderBrandAndHotkeys() {
+  // Brand Header & Hotkeys (split so config updates never rebuild shortcut DOM)
+  function renderBrand() {
     const activePack = state.packs.find((p) => p.id === state.config.packId);
     const brandSub = document.getElementById('brand-sub');
     const brandOrb = document.getElementById('brand-orb');
@@ -445,7 +573,9 @@
     if (brandOrb && activePack && activePack.emoji) {
       brandOrb.textContent = activePack.emoji;
     }
+  }
 
+  function renderHotkeys() {
     const listEl = document.getElementById('shortcut-list');
     if (!listEl) return;
     const hks = Array.isArray(state.hotkeys) && state.hotkeys.length > 0
@@ -474,6 +604,11 @@
     listEl.innerHTML = hkHtml + gestureHtml;
   }
 
+  function renderBrandAndHotkeys() {
+    renderBrand();
+    renderHotkeys();
+  }
+
 
   modules.general = {
     syncScaleUI,
@@ -481,6 +616,8 @@
     syncAppPrefsUI,
     syncSwitches,
     syncShowcaseButtons,
+    renderBrand,
+    renderHotkeys,
     renderBrandAndHotkeys,
     renderVoiceRuntimeStatus
   };

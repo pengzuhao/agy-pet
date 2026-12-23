@@ -21,6 +21,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var window: NSWindow?
     private var webView: TransparentWKWebView?
     private var isWebLoaded = false
+    private var didPushInitialBootstrap = false
+    private var lastPushedConfig: AppConfig?
+    private var latestPreviewReqId: String = ""
 
     private var config: AppConfig = .default
     private var personas: [PersonaPreset] = PersonaPreset.defaults
@@ -72,13 +75,16 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         if let tab = tab, !tab.isEmpty {
             pendingTab = tab
         }
-        if window == nil {
+        let created = (window == nil)
+        if created {
             createWindow()
         }
         guard let window = window else { return }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        pushBootstrapState()
+        if !created && isWebLoaded {
+            pushBootstrapState()
+        }
         flushPendingTabIfNeeded()
     }
 
@@ -110,11 +116,16 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             self.hotkeyStatuses = hotkeyStatuses
         }
         self.daemonBaseURL = daemonBaseURL
-        pushBootstrapState()
+        if isWebLoaded && window?.isVisible == true {
+            pushBootstrapState()
+        }
     }
 
     func updateConfig(_ config: AppConfig) {
         self.config = config
+        guard isWebLoaded, window?.isVisible == true else { return }
+        if lastPushedConfig == config { return }
+        lastPushedConfig = config
         if let json = JSONBridge.encodeToString(config) {
             evalJS("window.agySettings && window.agySettings.updateConfig(\(json))")
         }
@@ -297,7 +308,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     }
 
     private func pushBootstrapState() {
-        guard isWebLoaded else { return }
+        guard isWebLoaded, window?.isVisible == true else { return }
+        didPushInitialBootstrap = true
+        lastPushedConfig = config
         let enc = JSONBridge.encoder
         let cfgObj = (try? JSONSerialization.jsonObject(with: enc.encode(config))) ?? [:]
         let personasObj = (try? JSONSerialization.jsonObject(with: enc.encode(personas))) ?? []
@@ -346,7 +359,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         guard name == "agyPet", let dict = body as? [String: Any], let type = dict["type"] as? String else { return }
         switch type {
         case "ready":
-            pushBootstrapState()
+            if !didPushInitialBootstrap {
+                pushBootstrapState()
+            }
         case "startWindowDrag":
             if let win = window,
                let ev = NSApp.currentEvent,
@@ -393,10 +408,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             onPack3DImportedFromWeb?(packId)
         case "previewScale":
             if let s = dict["scale"] as? Double {
+                lastPushedConfig = nil
                 onLiveScalePreview?(s)
             }
         case "previewBubbleScale":
             if let s = dict["bubbleScale"] as? Double {
+                lastPushedConfig = nil
                 onLiveBubbleScalePreview?(s)
             }
         case "setShowInDock":
@@ -479,16 +496,21 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             )
             return
         }
+        latestPreviewReqId = reqId
         let baseURL = self.daemonBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         Task.detached(priority: .userInitiated) { [weak self] in
             var data = Self.readLocalPackVideoData(packId: packId, rel: rel)
             if data == nil {
                 data = await Self.fetchDaemonPackVideoData(baseURL: baseURL, packId: packId, rel: rel)
             }
+            let isStillLatest = await MainActor.run { [weak self] in
+                self?.latestPreviewReqId == reqId
+            }
+            guard isStillLatest else { return }
             let b64 = data?.base64EncodedString() ?? ""
             let errMsg = (data == nil || b64.isEmpty) ? "无法读取动作视频" : ""
             await MainActor.run { [weak self] in
-                guard let self = self, let wv = self.webView, self.isWebLoaded else { return }
+                guard let self = self, self.latestPreviewReqId == reqId, let wv = self.webView, self.isWebLoaded else { return }
                 let js = "if (window.agySettings && window.agySettings.onPreviewVideoData) { window.agySettings.onPreviewVideoData(reqId, b64, errMsg); }"
                 wv.callAsyncJavaScript(
                     js,
@@ -714,7 +736,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isWebLoaded = true
-        pushBootstrapState()
+        if !didPushInitialBootstrap {
+            pushBootstrapState()
+        }
         flushPendingTabIfNeeded()
     }
 
@@ -730,5 +754,8 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         webView = nil
         window = nil
         isWebLoaded = false
+        didPushInitialBootstrap = false
+        lastPushedConfig = nil
+        latestPreviewReqId = ""
     }
 }
