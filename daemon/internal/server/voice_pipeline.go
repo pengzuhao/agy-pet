@@ -208,7 +208,7 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 
 func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {
 	voiceID = voices.ResolveVoiceID(voiceID)
-	cacheVer := "v2"
+	cacheVer := "v3"
 	if voiceID == "hanpi_doubao" {
 		cacheVer = "v6-shinchan-locked"
 	}

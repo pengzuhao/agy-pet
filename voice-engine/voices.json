@@ -280,6 +280,194 @@
       },
       "refAudio": "refs/hanpi_doubao.wav",
       "refText": "老大老大，俺蹲在桌角帮你看着屏幕呢，刚才想说个大事来着，一转头全忘光光啦，哦嚯嚯。"
+    },
+    {
+      "id": "claw_bro",
+      "name": "热血少年音",
+      "emoji": "🦞",
+      "tagline": "热血沙哑少年感，带轻度战术对讲机质感",
+      "description": "19岁热血话痨的年轻男性少年声线，清亮有力带一点沙哑冲劲与对讲机质感，适配阿虾",
+      "archetype": "genki",
+      "default": false,
+      "tags": [
+        "男声",
+        "热血少年",
+        "对讲机",
+        "阿虾"
+      ],
+      "sampleText": "权限拉满开干！终端和日志交给阿虾盯着，保准给你一把跑绿！",
+      "seed": 7101,
+      "characterDsp": "radio_claw",
+      "instruct": "23岁热血爽朗的年轻男性小哥声线，结实有冲劲的青年男声带着一点粗粝沙哑质感，语速明快利落，咬字清脆干脆，像满怀干劲又爱逞能的硬核打工搭子，收尾干净利落充满活力。",
+      "mlxSampling": {
+        "language": "auto",
+        "temperature": 0.52,
+        "topP": 0.84,
+        "topK": 25,
+        "repetitionPenalty": 1.15
+      },
+      "kokoro": {
+        "sid": 62,
+        "speakerName": "zm_010",
+        "baseSpeed": 1.06,
+        "pitchSemitones": 0.0,
+        "eqPreset": "bright_crisp"
+      },
+      "mlxCosyvoice": {
+        "instruct": "23岁热血爽朗的年轻男性小哥声线，结实有冲劲的青年男声带着一点粗粝沙哑质感，语速明快利落，咬字清脆干脆，像满怀干劲又爱逞能的硬核打工搭子，收尾干净利落充满活力。",
+        "refAudio": "refs/claw_bro.wav",
+        "refText": "权限拉满开干，终端日志交给阿虾盯着，今天代码保准一把跑绿！"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 202,
+        "pitchSemitones": 0.0,
+        "eqPreset": "bright_crisp"
+      },
+      "refAudio": "refs/claw_bro.wav",
+      "refText": "权限拉满开干，终端日志交给阿虾盯着，今天代码保准一把跑绿！"
+    },
+    {
+      "id": "capy_zen",
+      "name": "佛系禅师低音",
+      "emoji": "🍊",
+      "tagline": "醇厚温润播音男低音，情绪稳定降血压",
+      "description": "40岁醇厚温润的成熟男性播音禅师声线，从容淡定安抚焦虑，适配禅豚大师",
+      "archetype": "moe",
+      "default": false,
+      "tags": [
+        "男声",
+        "禅师低音",
+        "佛系",
+        "禅豚大师"
+      ],
+      "sampleText": "施主莫慌，先敲一下木鱼稳稳心神，生产故障很快就能化险为夷。",
+      "seed": 7303,
+      "characterDsp": "warm_zen_baritone",
+      "instruct": "40岁醇厚温润的成熟男性播音禅师声线，中低音区松弛饱满、共鸣圆润柔和，语速平稳舒缓且节奏清晰均匀，吐字圆润端正、句尾轻柔收住，底色是从容淡定、安抚人心的佛系大师气质，温暖耐听。",
+      "mlxSampling": {
+        "language": "auto",
+        "temperature": 0.48,
+        "topP": 0.82,
+        "topK": 22,
+        "repetitionPenalty": 1.15
+      },
+      "kokoro": {
+        "sid": 70,
+        "speakerName": "zm_025",
+        "baseSpeed": 0.94,
+        "pitchSemitones": 0.0,
+        "eqPreset": "warm_velvet"
+      },
+      "mlxCosyvoice": {
+        "instruct": "40岁醇厚温润的成熟男性播音禅师声线，中低音区松弛饱满、共鸣圆润柔和，语速平稳舒缓且节奏清晰均匀，吐字圆润端正、句尾轻柔收住，底色是从容淡定、安抚人心的佛系大师气质，温暖耐听。",
+        "refAudio": "refs/capy_zen.wav",
+        "refText": "施主莫慌，先敲一下木鱼稳稳心神，生产环境定会平平安安。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 176,
+        "pitchSemitones": 0.0,
+        "eqPreset": "warm_velvet"
+      },
+      "refAudio": "refs/capy_zen.wav",
+      "refText": "施主莫慌，先敲一下木鱼稳稳心神，生产环境定会平平安安。"
+    },
+    {
+      "id": "rtx_boss",
+      "name": "科技掌门男低音",
+      "emoji": "🔥",
+      "tagline": "深沉霸气舞台男低音，中英混读气场拉满",
+      "description": "50岁深沉霸气的成熟男性科技领袖声线，低沉浑厚带舞台气场与中英混读表现力，适配老黄烤箱",
+      "archetype": "ojou",
+      "default": false,
+      "tags": [
+        "男声",
+        "掌门低音",
+        "霸气",
+        "老黄烤箱"
+      ],
+      "sampleText": "万亿算力开机，烤箱预热完毕！买得越多省得越多，GPU 全速炼丹吧！",
+      "seed": 7505,
+      "characterDsp": "boss_stage_baritone",
+      "instruct": "50岁深沉霸气的成熟男性科技领袖声线，低沉浑厚的男低中音带干练磁性与舞台气场，中英文自然混读流畅精准，语速沉稳有力、重音果断干脆，吐字铿锵清晰，底色是自信豪迈的硬核芯片大厂掌门人气质。",
+      "mlxSampling": {
+        "language": "auto",
+        "temperature": 0.52,
+        "topP": 0.84,
+        "topK": 25,
+        "repetitionPenalty": 1.15
+      },
+      "kokoro": {
+        "sid": 82,
+        "speakerName": "zm_045",
+        "baseSpeed": 0.98,
+        "pitchSemitones": 0.0,
+        "eqPreset": "warm_velvet"
+      },
+      "mlxCosyvoice": {
+        "instruct": "50岁深沉霸气的成熟男性科技领袖声线，低沉浑厚的男低中音带干练磁性与舞台气场，中英文自然混读流畅精准，语速沉稳有力、重音果断干脆，吐字铿锵清晰，底色是自信豪迈的硬核芯片大厂掌门人气质。",
+        "refAudio": "refs/rtx_boss.wav",
+        "refText": "万亿算力预热完毕，买得越多省得越多，GPU 全速运转吧。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 184,
+        "pitchSemitones": 0.0,
+        "eqPreset": "warm_velvet"
+      },
+      "refAudio": "refs/rtx_boss.wav",
+      "refText": "万亿算力预热完毕，买得越多省得越多，GPU 全速运转吧。"
+    },
+    {
+      "id": "mac_8bit",
+      "name": "复古电子管家",
+      "emoji": "🖥️",
+      "tagline": "清亮规整电子节拍感，复古机箱扬声器质感",
+      "description": "24岁清亮干脆的年轻男性电子管家声线，带复古机箱扬声器带通质感与冷面幽默，适配小麦机 1984",
+      "archetype": "moe",
+      "default": false,
+      "tags": [
+        "男声",
+        "电子管家",
+        "复古CRT",
+        "小麦机"
+      ],
+      "sampleText": "滴，1984 终端自检完毕。软盘已就绪，今天也请放心把代码交给我写入扇区。",
+      "seed": 7606,
+      "characterDsp": "mac_8bit_crt",
+      "instruct": "24岁清亮干脆的年轻男性电子管家声线，中音区干净规整、音高平稳微带轻巧机械节拍感，语速均匀利落，吐字颗颗分明、收尾短促干脆，底色是老派礼貌又自带冷面幽默的精密终端助手气质。",
+      "mlxSampling": {
+        "language": "auto",
+        "temperature": 0.46,
+        "topP": 0.8,
+        "topK": 20,
+        "repetitionPenalty": 1.15
+      },
+      "kokoro": {
+        "sid": 66,
+        "speakerName": "zm_018",
+        "baseSpeed": 1.04,
+        "pitchSemitones": 0.0,
+        "eqPreset": "crisp_clear"
+      },
+      "mlxCosyvoice": {
+        "instruct": "24岁清亮干脆的年轻男性电子管家声线，中音区干净规整、音高平稳微带轻巧机械节拍感，语速均匀利落，吐字颗颗分明、收尾短促干脆，底色是老派礼貌又自带冷面幽默的精密终端助手气质。",
+        "refAudio": "refs/mac_8bit.wav",
+        "refText": "滴，复古终端自检完成，软盘已经就绪，请随时发送指令。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 196,
+        "pitchSemitones": 0.0,
+        "eqPreset": "crisp_clear"
+      },
+      "refAudio": "refs/mac_8bit.wav",
+      "refText": "滴，复古终端自检完成，软盘已经就绪，请随时发送指令。"
     }
   ],
   "emotions": {

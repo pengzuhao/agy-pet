@@ -192,6 +192,7 @@ func DefaultSTTHotwords() []string {
 		"Grok", "Grok 娘", "Claude", "Claude 大小姐",
 		"Gemini", "Gemini 娘", "GPT", "GPT 大小姐", "G姐",
 		"千问娘", "Qwen", "Qwen3", "美女豆姐", "豆姐", "憨批豆包", "豆包",
+		"阿虾", "OpenClaw", "禅豚大师", "老黄烤箱", "RTX 5090", "小麦机",
 		"Kubernetes", "K8s", "Docker", "GitHub", "PR", "API", "CPU",
 		"RAM", "MLX", "Daemon", "Cursor", "Bug", "Commit",
 		"Deploy", "Swift", "Go", "Python", "SSE", "Pod", "MCP",

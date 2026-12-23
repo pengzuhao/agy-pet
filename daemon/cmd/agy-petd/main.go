@@ -81,6 +81,11 @@ func main() {
 	if err := voices.InitCustomStore(filepath.Join(cfgDir, "custom_voices")); err != nil {
 		log.Printf("warn: init custom voices store: %v", err)
 	}
+	if strings.TrimSpace(*repoRoot) != "" {
+		if err := voices.InitLocalOverlay(filepath.Join(*repoRoot, "voice-engine", "voices.local.json")); err != nil {
+			log.Printf("warn: init local voices overlay: %v", err)
+		}
+	}
 	if err := personas.InitCustomStore(filepath.Join(cfgDir, "custom_personas")); err != nil {
 		log.Printf("warn: init custom personas store: %v", err)
 	}

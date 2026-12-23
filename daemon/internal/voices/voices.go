@@ -1,9 +1,20 @@
 package voices
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+)
+
+var (
+	localMu     sync.RWMutex
+	localVoices []model.VoicePreset
 )
 
 // voiceAliases maps legacy voice IDs to their v2 canonical IDs.
@@ -83,6 +94,46 @@ var BuiltinVoices = []model.VoicePreset{
 		Speed:          0.91,
 		SampleText:     "老大老大，俺刚才想跟你说啥来着……一擦口水全忘光光啦哦嚯嚯~",
 	},
+	{
+		ID:             "claw_bro",
+		Name:           "热血少年音",
+		Tagline:        "热血沙哑少年感，带轻度战术对讲机质感",
+		Archetype:      "genki",
+		Description:    "19岁热血话痨的年轻男性少年声线，清亮有力带一点沙哑冲劲与对讲机质感，适配阿虾",
+		DefaultEmotion: model.EmotionHappy,
+		Speed:          1.06,
+		SampleText:     "权限拉满开干！终端和日志交给阿虾盯着，保准给你一把跑绿！",
+	},
+	{
+		ID:             "capy_zen",
+		Name:           "佛系禅师低音",
+		Tagline:        "醇厚温润播音男低音，情绪稳定降血压",
+		Archetype:      "moe",
+		Description:    "40岁醇厚温润的成熟男性播音禅师声线，从容淡定安抚焦虑，适配禅豚大师",
+		DefaultEmotion: model.EmotionNeutral,
+		Speed:          0.94,
+		SampleText:     "施主莫慌，先敲一下木鱼稳稳心神，生产故障很快就能化险为夷。",
+	},
+	{
+		ID:             "rtx_boss",
+		Name:           "科技掌门男低音",
+		Tagline:        "深沉霸气舞台男低音，中英混读气场拉满",
+		Archetype:      "ojou",
+		Description:    "50岁深沉霸气的成熟男性科技领袖声线，低沉浑厚带舞台气场与中英混读表现力，适配老黄烤箱",
+		DefaultEmotion: model.EmotionNeutral,
+		Speed:          0.98,
+		SampleText:     "万亿算力开机，烤箱预热完毕！买得越多省得越多，GPU 全速炼丹吧！",
+	},
+	{
+		ID:             "mac_8bit",
+		Name:           "复古电子管家",
+		Tagline:        "清亮规整电子节拍感，复古机箱扬声器质感",
+		Archetype:      "moe",
+		Description:    "24岁清亮干脆的年轻男性电子管家声线，带复古机箱扬声器带通质感与冷面幽默，适配小麦机 1984",
+		DefaultEmotion: model.EmotionNeutral,
+		Speed:          1.04,
+		SampleText:     "滴，1984 终端自检完毕。软盘已就绪，今天也请放心把代码交给我写入扇区。",
+	},
 }
 
 // ResolveVoiceID normalizes voice IDs and transparently maps legacy aliases (e.g. healing_loli -> mochi_moe).
@@ -94,12 +145,64 @@ func ResolveVoiceID(id string) string {
 	return trimmed
 }
 
-// All returns a copy of all built-in + custom imported voice presets.
+// InitLocalOverlay loads optional gitignored local voice presets (e.g. voice-engine/voices.local.json).
+func InitLocalOverlay(path string) error {
+	clean := filepath.Clean(strings.TrimSpace(path))
+	if clean == "" || clean == "." {
+		localMu.Lock()
+		localVoices = nil
+		localMu.Unlock()
+		return nil
+	}
+	data, err := os.ReadFile(clean)
+	if errors.Is(err, os.ErrNotExist) {
+		localMu.Lock()
+		localVoices = nil
+		localMu.Unlock()
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read local voices overlay: %w", err)
+	}
+	var payload struct {
+		Voices []model.VoicePreset `json:"voices"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		var list []model.VoicePreset
+		if err2 := json.Unmarshal(data, &list); err2 != nil {
+			return fmt.Errorf("parse local voices overlay: %w", err)
+		}
+		payload.Voices = list
+	}
+	loaded := make([]model.VoicePreset, 0, len(payload.Voices))
+	for _, v := range payload.Voices {
+		v.ID = strings.TrimSpace(v.ID)
+		if !validVoiceIDRe.MatchString(v.ID) || IsBuiltin(v.ID) {
+			continue
+		}
+		if v.Speed < 0.7 || v.Speed > 1.4 {
+			v.Speed = 1.0
+		}
+		if v.DefaultEmotion == "" {
+			v.DefaultEmotion = model.EmotionNeutral
+		}
+		loaded = append(loaded, v)
+	}
+	localMu.Lock()
+	localVoices = loaded
+	localMu.Unlock()
+	return nil
+}
+
+// All returns a copy of all built-in + local overlay + custom imported voice presets.
 func All() []model.VoicePreset {
+	localMu.RLock()
 	customMu.RLock()
 	defer customMu.RUnlock()
-	out := make([]model.VoicePreset, 0, len(BuiltinVoices)+len(customVoices))
+	defer localMu.RUnlock()
+	out := make([]model.VoicePreset, 0, len(BuiltinVoices)+len(localVoices)+len(customVoices))
 	out = append(out, BuiltinVoices...)
+	out = append(out, localVoices...)
 	out = append(out, customVoices...)
 	return out
 }
@@ -112,6 +215,14 @@ func Get(id string) (model.VoicePreset, bool) {
 			return v, true
 		}
 	}
+	localMu.RLock()
+	for _, v := range localVoices {
+		if v.ID == resolved {
+			localMu.RUnlock()
+			return v, true
+		}
+	}
+	localMu.RUnlock()
 	customMu.RLock()
 	defer customMu.RUnlock()
 	for _, v := range customVoices {

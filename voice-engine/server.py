@@ -463,6 +463,25 @@ def _polish_waveform(
     return x.astype(np.float32)
 
 
+def _make_highpass_biquad(cutoff_hz: float, sr: int, q: float = 0.707) -> tuple[np.ndarray, np.ndarray]:
+    """Audio EQ Cookbook 2nd-order Butterworth high-pass biquad filter coefficients (b, a)."""
+    nyquist = max(1.0, float(sr) * 0.5)
+    fc = max(10.0, min(float(cutoff_hz), nyquist * 0.95))
+    q_safe = max(0.1, float(q))
+    w0 = 2.0 * math.pi * fc / float(sr)
+    cos_w0 = math.cos(w0)
+    alpha = math.sin(w0) / (2.0 * q_safe)
+    b0 = (1.0 + cos_w0) * 0.5
+    b1 = -(1.0 + cos_w0)
+    b2 = (1.0 + cos_w0) * 0.5
+    a0 = 1.0 + alpha
+    a1 = -2.0 * cos_w0
+    a2 = 1.0 - alpha
+    b = np.array([b0 / a0, b1 / a0, b2 / a0], dtype=np.float64)
+    a = np.array([1.0, a1 / a0, a2 / a0], dtype=np.float64)
+    return b, a
+
+
 def _make_peaking_biquad(fc: float, sr: int, gain_db: float, q: float = 1.4) -> tuple[np.ndarray, np.ndarray]:
     """Audio EQ Cookbook peaking biquad filter coefficients (b, a)."""
     A = 10.0 ** (gain_db / 40.0)
@@ -499,48 +518,149 @@ def _make_highshelf_biquad(fc: float, sr: int, gain_db: float, slope: float = 0.
     return b, a
 
 
+_CHARACTER_DSP_PRESETS: dict[str, tuple[float, list[tuple[Any, ...]]]] = {
+    # Warm goofy Crayon Shin-chan style cartoon nasal EQ:
+    # - Focused cheek/low-mid warmth (+1.8 dB @ 260 Hz, Q=1.10) without boosting 110-180 Hz male chest boom
+    # - Round muffled nasal resonance (+1.8 dB @ 560 Hz) for classic stuffed-nose cartoon feel
+    # - Soften piercing upper-mid sharpness (-2.0 dB @ 2550 Hz)
+    # - Gentle high-shelf roll-off (-3.5 dB > 3600 Hz) to remove shrillness while keeping articulation crisp
+    "shinchan_nasal": (
+        0.94,
+        [
+            ("peaking", 260.0, 1.8, 1.10),
+            ("peaking", 560.0, 1.8, 1.30),
+            ("peaking", 2550.0, -2.0, 1.10),
+            ("highshelf", 3600.0, -3.5, 0.9),
+        ],
+    ),
+    "female_hanpi_nasal": (
+        0.94,
+        [
+            ("peaking", 260.0, 1.8, 1.10),
+            ("peaking", 560.0, 1.8, 1.30),
+            ("peaking", 2550.0, -2.0, 1.10),
+            ("highshelf", 3600.0, -3.5, 0.9),
+        ],
+    ),
+    # Light tactical headset / walkie-talkie presence for claw_bro (openclaw-lobster)
+    "radio_claw": (
+        0.94,
+        [
+            ("highpass", 180.0, 0.707),
+            ("peaking", 1650.0, 2.2, 1.3),
+            ("peaking", 3100.0, 1.4, 1.5),
+            ("highshelf", 5800.0, -2.5, 0.9),
+        ],
+    ),
+    # Warm resonant zen broadcast baritone for capy_zen (capy-monk)
+    "warm_zen_baritone": (
+        0.94,
+        [
+            ("peaking", 210.0, 1.8, 1.0),
+            ("peaking", 3400.0, -1.5, 1.2),
+            ("highshelf", 5500.0, -2.0, 0.9),
+        ],
+    ),
+    # Sincere stage lavalier mic warmth
+    "keynote_warm_mic": (
+        0.94,
+        [
+            ("highpass", 120.0, 0.707),
+            ("peaking", 1200.0, 1.6, 1.1),
+            ("peaking", 3200.0, 1.2, 1.4),
+            ("highshelf", 7000.0, -1.5, 0.9),
+        ],
+    ),
+    # Deep commanding keynote stage baritone for rtx_boss (rtx-5090-oven)
+    "boss_stage_baritone": (
+        0.92,
+        [
+            ("peaking", 145.0, 2.2, 1.0),
+            ("peaking", 500.0, -1.5, 1.2),
+            ("peaking", 2400.0, 1.8, 1.3),
+        ],
+    ),
+    # Retro compact CRT chassis speaker bandpass contour for mac_8bit (retro-mac-bot)
+    "mac_8bit_crt": (
+        0.92,
+        [
+            ("highpass", 320.0, 0.707),
+            ("peaking", 1450.0, 2.4, 1.4),
+            ("peaking", 2800.0, 1.5, 1.6),
+            ("highshelf", 4600.0, -4.0, 0.9),
+        ],
+    ),
+}
+
+
+def _build_character_dsp_filters(
+    preset: str,
+    sample_rate: int,
+    initial_sample: float,
+) -> tuple[float, list[list[Any]]] | None:
+    spec = _CHARACTER_DSP_PRESETS.get(preset)
+    if spec is None or sample_rate <= 0:
+        return None
+    from scipy import signal as sp_signal
+
+    out_gain, bands = spec
+    filters: list[list[Any]] = []
+    for band in bands:
+        kind = band[0]
+        if kind == "highpass":
+            b, a = _make_highpass_biquad(band[1], sample_rate, q=band[2])
+        elif kind == "peaking":
+            b, a = _make_peaking_biquad(band[1], sample_rate, gain_db=band[2], q=band[3])
+        elif kind == "highshelf":
+            b, a = _make_highshelf_biquad(band[1], sample_rate, gain_db=band[2], slope=band[3])
+        else:
+            continue
+        filters.append([b, a, sp_signal.lfilter_zi(b, a) * float(initial_sample)])
+    return out_gain, filters
+
+
 def apply_voice_character_dsp(
     samples: np.ndarray,
     sample_rate: int,
     voice_cfg: dict[str, Any],
     dsp_state: dict[str, Any] | None = None,
 ) -> np.ndarray:
-    """Applies optional character-defining vocal tract / nasal resonance shaping (e.g. Crayon Shin-chan憨憨腔)."""
-    preset = str(voice_cfg.get("characterDsp", "")).strip()
-    if not preset or samples.size == 0:
-        return samples
-
+    """Applies optional character-defining vocal tract / mic / speaker EQ shaping."""
     x = np.asarray(samples, dtype=np.float32)
-    if preset in ("shinchan_nasal", "female_hanpi_nasal"):
-        from scipy import signal as sp_signal
+    if x.size == 0 or sample_rate <= 0 or not isinstance(voice_cfg, dict):
+        return x
 
-        # Warm goofy Crayon Shin-chan style cartoon nasal EQ:
-        # - Focused cheek/low-mid warmth (+1.8 dB @ 260 Hz, Q=1.10) without boosting 110-180 Hz male chest boom
-        # - Round muffled nasal resonance (+1.8 dB @ 560 Hz) for classic stuffed-nose cartoon feel
-        # - Soften piercing upper-mid sharpness (-2.0 dB @ 2550 Hz)
-        # - Gentle high-shelf roll-off (-3.5 dB > 3600 Hz) to remove shrillness while keeping articulation crisp
-        if dsp_state is not None and "filters" in dsp_state:
-            filters = dsp_state["filters"]
-        else:
-            b1, a1 = _make_peaking_biquad(260.0, sample_rate, gain_db=1.8, q=1.10)
-            b2, a2 = _make_peaking_biquad(560.0, sample_rate, gain_db=1.8, q=1.30)
-            b3, a3 = _make_peaking_biquad(2550.0, sample_rate, gain_db=-2.0, q=1.10)
-            b4, a4 = _make_highshelf_biquad(3600.0, sample_rate, gain_db=-3.5)
-            filters = [
-                [b1, a1, sp_signal.lfilter_zi(b1, a1) * float(x[0])],
-                [b2, a2, sp_signal.lfilter_zi(b2, a2) * float(x[0])],
-                [b3, a3, sp_signal.lfilter_zi(b3, a3) * float(x[0])],
-                [b4, a4, sp_signal.lfilter_zi(b4, a4) * float(x[0])],
-            ]
-            if dsp_state is not None:
-                dsp_state["filters"] = filters
+    preset = str(voice_cfg.get("characterDsp", "")).strip()
+    if not preset or preset not in _CHARACTER_DSP_PRESETS:
+        return x
 
-        y = x.astype(np.float64)
-        for filt in filters:
-            y, filt[2] = sp_signal.lfilter(filt[0], filt[1], y, zi=filt[2])
-        return np.clip(y * 0.94, -1.0, 1.0).astype(np.float32)
+    from scipy import signal as sp_signal
 
-    return x
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    state_key = (preset, int(sample_rate))
+    if (
+        dsp_state is not None
+        and dsp_state.get("key") == state_key
+        and "filters" in dsp_state
+        and "out_gain" in dsp_state
+    ):
+        out_gain = float(dsp_state["out_gain"])
+        filters = dsp_state["filters"]
+    else:
+        built = _build_character_dsp_filters(preset, int(sample_rate), float(x[0]))
+        if built is None:
+            return x
+        out_gain, filters = built
+        if dsp_state is not None:
+            dsp_state["key"] = state_key
+            dsp_state["out_gain"] = out_gain
+            dsp_state["filters"] = filters
+
+    y = x.astype(np.float64)
+    for filt in filters:
+        y, filt[2] = sp_signal.lfilter(filt[0], filt[1], y, zi=filt[2])
+    y = np.nan_to_num(y * out_gain, nan=0.0, posinf=0.0, neginf=0.0)
+    return np.clip(y, -1.0, 1.0).astype(np.float32)
 
 
 _HAS_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -836,6 +956,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         self._model_id: str | None = None
         self._lock = metal_lock or METAL_LOCK
         self._ref_audio_cache: dict[str, Any] = {}
+        self._fallback_switched_to_vd: bool = False
 
     def _has_complete_model_dir(self, local_dir: Path) -> bool:
         if not local_dir.is_dir():
@@ -853,20 +974,42 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
             candidates.insert(0, data_dir / "refs")
         return any(d.is_dir() and any(d.glob("*.wav")) for d in candidates)
 
+    def _resolve_base_model_path(self) -> str | None:
+        base_dir = self.models_dir / "qwen3-tts-base"
+        if self._has_complete_model_dir(base_dir):
+            return str(base_dir)
+        return None
+
+    def _resolve_voice_design_model_path(self) -> str | None:
+        for subdir in ("qwen3-tts-voicedesign", "qwen3-tts", "mlx-cosyvoice"):
+            local_dir = self.models_dir / subdir
+            if self._has_complete_model_dir(local_dir):
+                return str(local_dir)
+        return None
+
     def _resolve_model_path(self) -> str | None:
         env_model = os.environ.get("AGY_PET_MLX_MODEL", "").strip()
         if env_model:
             return env_model
         # Prefer Base voice-cloning model when complete weights + locked refs exist so every
         # voice pack speaks with 100% consistent single-speaker identity across all utterances.
-        base_dir = self.models_dir / "qwen3-tts-base"
-        if self._has_complete_model_dir(base_dir) and self._has_voice_refs():
-            return str(base_dir)
-        for subdir in ("qwen3-tts-voicedesign", "qwen3-tts", "mlx-cosyvoice"):
-            local_dir = self.models_dir / subdir
-            if self._has_complete_model_dir(local_dir):
-                return str(local_dir)
-        return None
+        base_path = self._resolve_base_model_path()
+        if base_path and self._has_voice_refs():
+            return base_path
+        return self._resolve_voice_design_model_path()
+
+    def _swap_model_locked(self, model_ref: str, *, switched_to_vd: bool) -> None:
+        """Swap between Base and VoiceDesign weights cleanly under self._lock without doubling Metal RAM."""
+        from mlx_audio.tts.utils import load_model
+
+        self._model = None
+        self._ref_audio_cache.clear()
+        _clear_mlx_cache()
+        gc.collect()
+        self._model = load_model(model_ref)
+        self._model_id = model_ref
+        self._fallback_switched_to_vd = switched_to_vd
+        self.loaded = True
 
     def is_available(self) -> bool:
         if self._resolve_model_path() is None:
@@ -904,7 +1047,9 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
     def unload(self) -> None:
         with self._lock:
             self._model = None
+            self._model_id = None
             self._ref_audio_cache.clear()
+            self._fallback_switched_to_vd = False
             self.loaded = False
         _clear_mlx_cache()
         gc.collect()
@@ -990,6 +1135,25 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
             if is_cancelled and is_cancelled():
                 raise SynthesisCancelledError("cancelled while waiting for lock")
 
+            has_ref_file = bool(ref_path and ref_path.is_file())
+
+            # If we previously swapped to VoiceDesign for a voice lacking refs/<id>.wav,
+            # restore Base ICL automatically once synthesizing a voice with a valid ref file.
+            if self._fallback_switched_to_vd and has_ref_file:
+                base_path = self._resolve_base_model_path()
+                if base_path:
+                    try:
+                        logger.info(
+                            "Restoring Qwen3-TTS Base model for voice '%s' with ref '%s'",
+                            voice_cfg.get("id", "unknown"),
+                            ref_path,
+                        )
+                        self._swap_model_locked(base_path, switched_to_vd=False)
+                        is_voice_design = self._is_voice_design_model()
+                        is_base_clone = (not is_voice_design) and self._is_base_clone_model()
+                    except Exception as exc:
+                        logger.warning("Failed to restore Base model (continuing on current model): %s", exc)
+
             # Lock RNG seed per voice to stabilize voiceprint across sentences
             mx.random.seed(voice_seed)
             gen: Any = None
@@ -1007,7 +1171,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                         stream=True,
                         streaming_interval=MLX_STREAMING_INTERVAL_SEC,
                     )
-                elif is_base_clone and ref_path and ref_path.is_file():
+                elif is_base_clone and has_ref_file and ref_path is not None:
                     ref_mx = self._load_ref_audio_mx(ref_path)
                     kwargs: dict[str, Any] = {
                         "text": text,
@@ -1025,6 +1189,42 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                         kwargs["ref_text"] = ref_text
                     # Base ICL voice-cloning rejects `instruct`/`voice`; speaker identity is locked via ref_audio+ref_text.
                     gen = self._model.generate(**kwargs)
+                elif is_base_clone:
+                    # Reference WAV has not been recorded/built yet for this voice.
+                    # Prefer local VoiceDesign weights when present; otherwise degrade smoothly
+                    # to unconditioned Base generation (omitting ref_audio/ref_text/instruct) so we never 500.
+                    logger.warning(
+                        "Reference audio '%s' missing for voice '%s'; falling back smoothly from Base ICL",
+                        ref_rel or "<unset>",
+                        voice_cfg.get("id", "unknown"),
+                    )
+                    vd_path = self._resolve_voice_design_model_path()
+                    if vd_path:
+                        self._swap_model_locked(vd_path, switched_to_vd=True)
+                        gen = self._model.generate_voice_design(
+                            text=text,
+                            instruct=instruct,
+                            language=sampling["language"],
+                            temperature=sampling["temperature"],
+                            top_p=sampling["top_p"],
+                            top_k=sampling["top_k"],
+                            repetition_penalty=sampling["repetition_penalty"],
+                            max_tokens=max_tokens,
+                            stream=True,
+                            streaming_interval=MLX_STREAMING_INTERVAL_SEC,
+                        )
+                    else:
+                        gen = self._model.generate(
+                            text=text,
+                            lang_code=sampling["language"],
+                            temperature=sampling["temperature"],
+                            top_p=sampling["top_p"],
+                            top_k=sampling["top_k"],
+                            repetition_penalty=sampling["repetition_penalty"],
+                            max_tokens=max_tokens,
+                            stream=True,
+                            streaming_interval=MLX_STREAMING_INTERVAL_SEC,
+                        )
                 else:
                     kwargs = {
                         "text": text,
@@ -1037,7 +1237,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                         "stream": True,
                         "streaming_interval": MLX_STREAMING_INTERVAL_SEC,
                     }
-                    if ref_path and ref_path.is_file():
+                    if has_ref_file and ref_path is not None:
                         kwargs["ref_audio"] = str(ref_path)
                         if ref_text:
                             kwargs["ref_text"] = ref_text
@@ -1316,6 +1516,35 @@ class VoiceEngine:
 
         with voices_file.open("r", encoding="utf-8") as fh:
             self.catalog: dict[str, Any] = json.load(fh)
+
+        # Merge optional gitignored sibling voices.local.json overlay for private local voices.
+        local_voices_file = voices_file.with_name(f"{voices_file.stem}.local{voices_file.suffix}")
+        if local_voices_file.is_file():
+            try:
+                with local_voices_file.open("r", encoding="utf-8") as lfh:
+                    local_overlay = json.load(lfh)
+                extra_voices = (
+                    local_overlay
+                    if isinstance(local_overlay, list)
+                    else local_overlay.get("voices", [])
+                    if isinstance(local_overlay, dict)
+                    else []
+                )
+                if extra_voices:
+                    merged = list(self.catalog.get("voices", []))
+                    idx_by_id = {v["id"]: i for i, v in enumerate(merged) if isinstance(v, dict) and v.get("id")}
+                    for item in extra_voices:
+                        if not isinstance(item, dict) or not item.get("id"):
+                            continue
+                        vid = item["id"]
+                        if vid in idx_by_id:
+                            merged[idx_by_id[vid]] = item
+                        else:
+                            idx_by_id[vid] = len(merged)
+                            merged.append(item)
+                    self.catalog["voices"] = merged
+            except Exception as exc:
+                logger.warning("Failed to load local voices overlay %s: %s", local_voices_file, exc)
 
         self.default_voice_id: str = self.catalog.get("defaultVoiceId", "neko_sweet")
         self.voices_by_id: dict[str, dict[str, Any]] = {

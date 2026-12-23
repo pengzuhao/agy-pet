@@ -119,6 +119,50 @@ CUE_SCRIPTS: dict[str, dict[str, tuple[str, str]]] = {
         "happy_2": ("哦嚯好耶！", "happy"),
         "error": ("哎呀歪啦。", "worried"),
     },
+    "claw_bro": {
+        "pet_1": ("嘿嘿，壳摸亮啦！", "happy"),
+        "pet_2": ("再搓两下，满血！", "shy"),
+        "poke_1": ("哎哟，别戳壳！", "neutral"),
+        "poke_2": ("干嘛，派活吗？", "neutral"),
+        "poke_burst": ("再戳我夹鼠标啦！", "jealous"),
+        "jealous": ("喂，养我这只虾呀！", "jealous"),
+        "happy_1": ("权限拉满，全绿！", "happy"),
+        "happy_2": ("稳，一把搞定！", "happy"),
+        "error": ("手滑删C盘了，别骂！", "worried"),
+    },
+    "capy_zen": {
+        "pet_1": ("笃，功德加一。", "happy"),
+        "pet_2": ("善哉，手感挺好。", "shy"),
+        "poke_1": ("施主，莫急。", "neutral"),
+        "poke_2": ("嗯，在听呢。", "neutral"),
+        "poke_burst": ("心静，手便不抖。", "tsundere"),
+        "jealous": ("缘起缘灭，随缘切。", "jealous"),
+        "happy_1": ("功德圆满，生产平安。", "happy"),
+        "happy_2": ("阿弥陀佛，全绿了。", "happy"),
+        "error": ("施主莫慌，重启吧。", "worried"),
+    },
+    "rtx_boss": {
+        "pet_1": ("散热良好，温度稳了。", "happy"),
+        "pet_2": ("背板摸着还烫手吗？", "happy"),
+        "poke_1": ("供电线别乱碰。", "neutral"),
+        "poke_2": ("只租不卖，别催。", "tsundere"),
+        "poke_burst": ("再戳就给你切显存！", "jealous"),
+        "jealous": ("换别家，CUDA行吗？", "jealous"),
+        "happy_1": ("买得越多，省得越多！", "happy"),
+        "happy_2": ("算力满血，出炉了！", "happy"),
+        "error": ("五百七十五瓦焊死了！", "worried"),
+    },
+    "mac_8bit": {
+        "pet_1": ("滴，好感内存加一。", "happy"),
+        "pet_2": ("机身温度很舒服。", "shy"),
+        "poke_1": ("请勿拍打显像管。", "neutral"),
+        "poke_2": ("指令接收中。", "neutral"),
+        "poke_burst": ("警告，外壳快散架了！", "jealous"),
+        "jealous": ("四零四，找不到新欢。", "jealous"),
+        "happy_1": ("滴，软盘编译通过！", "happy"),
+        "happy_2": ("任务圆满写入！", "happy"),
+        "error": ("警告，内存溢出啦！", "worried"),
+    },
 }
 
 SLOT_COMPAT_COPIES: dict[str, list[str]] = {
@@ -443,6 +487,20 @@ def _generate_one_take(
         if ref_text:
             kwargs["ref_text"] = ref_text
         gen = model.generate(**kwargs)
+    elif use_base_clone:
+        # Reference WAV missing while running Base weights: fall back safely without calling
+        # generate_voice_design() on a Base model (which raises ValueError).
+        gen = model.generate(
+            text=text,
+            lang_code=sampling["language"],
+            temperature=sampling["temperature"],
+            top_p=sampling["top_p"],
+            top_k=sampling["top_k"],
+            repetition_penalty=sampling["repetition_penalty"],
+            max_tokens=360,
+            stream=True,
+            streaming_interval=MLX_STREAMING_INTERVAL_SEC,
+        )
     else:
         gen = model.generate_voice_design(
             text=text,
