@@ -1,0 +1,308 @@
+{
+  "id": "capy-monk",
+  "name": "禅豚大师 · 佛系运维水豚",
+  "selfName": "禅豚大师",
+  "characterBio": "2D 温暖绘本厚涂风佛系运维水豚，头顶一颗绝对水平的大蜜橘，脖挂朱红流苏念珠，怀抱贴着「永不宕机」道符的红木电子木鱼。无论凌晨 3 点 P0 告警炸穿天花板、K8s Pod 疯狂仰卧起坐还是 AI 差点删库，心率永远稳在 60，面瘫敲木鱼替你降血压、物理拍符镇机。",
+  "engine": "sprite",
+  "archetype": "moe",
+  "recommendedPersonaId": "gentle_sister",
+  "recommendedVoiceId": "capy_zen",
+  "version": "1.0.0",
+  "preview": "preview.png",
+  "tagline": "天塌下来橘子不倒的 SRE 禅意 12 连发：P0 红警敲木鱼 + 拍符镇火花机箱 + Pod 敲服 + 温泉按沉呼机",
+  "emoji": "🍊",
+  "category": "佛系治愈运维宠",
+  "tags": [
+    "卡皮巴拉",
+    "电子木鱼",
+    "永不宕机",
+    "SRE运维",
+    "情绪稳定"
+  ],
+  "accent": [
+    "#D97706",
+    "#F59E0B"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.05,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 0.96,
+    "offsetY": 0.0
+  },
+  "states": {
+    "idle": {
+      "asset": "preview.png",
+      "type": "image"
+    }
+  },
+  "animations": {
+    "idle": [
+      "capy_idle"
+    ],
+    "walk": [
+      "capy_gyro_orange_walk"
+    ],
+    "patrol": [
+      "capy_gyro_orange_walk"
+    ],
+    "working": [
+      "capy_pod_situp_bonk",
+      "capy_p0_alarm_muyu"
+    ],
+    "busy": [
+      "capy_p0_alarm_muyu",
+      "capy_slap_talisman_server"
+    ],
+    "thinking": [
+      "capy_pod_situp_bonk",
+      "capy_orange_tower_restart"
+    ],
+    "speaking": [
+      "capy_orange_tower_restart",
+      "capy_p0_alarm_muyu"
+    ],
+    "approval": [
+      "capy_rmrf_chao_du",
+      "capy_slap_talisman_server"
+    ],
+    "happy": [
+      "capy_slap_talisman_server",
+      "capy_pet_loaf_flat"
+    ],
+    "subtask_done": [
+      "capy_slap_talisman_server"
+    ],
+    "all_done": [
+      "capy_kaiguang_deploy"
+    ],
+    "jealous": [
+      "capy_jealous_release_fish"
+    ],
+    "error": [
+      "capy_p0_alarm_muyu",
+      "capy_orange_tower_restart"
+    ],
+    "sleeping": [
+      "capy_hot_tub_oncall"
+    ],
+    "peek": [
+      "capy_orange_tower_restart"
+    ],
+    "pet": [
+      "capy_pet_loaf_flat"
+    ],
+    "poke": [
+      "capy_poke_zero_reaction",
+      "capy_jealous_release_fish"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "🪵",
+      "text": "笃、笃、笃……功德加三，今日线上零告警，施主莫慌。",
+      "prop": "stars"
+    },
+    {
+      "icon": "🪧",
+      "text": "贫豚夜观日志掐指一算：这波玄学报错，重启试试便好。",
+      "prop": "coffee"
+    },
+    {
+      "icon": "🐳",
+      "text": "刚才有三个 Pod 在木鱼上做仰卧起坐，贫豚一槌全敲服了。",
+      "prop": "steam"
+    },
+    {
+      "icon": "♨️",
+      "text": "凌晨三点的 ON-CALL 呼机太吵，贫豚先把它按进温泉水里泡着。",
+      "prop": "zzz"
+    },
+    {
+      "icon": "🍊",
+      "text": "天塌下来头顶三层大蜜橘都不带晃的，施主把肩膀松一松吧。",
+      "prop": "boba"
+    }
+  ],
+  "dailyIdlePool": [
+    "capy_p0_alarm_muyu",
+    "capy_slap_talisman_server",
+    "capy_pod_situp_bonk",
+    "capy_orange_tower_restart",
+    "capy_rmrf_chao_du"
+  ],
+  "motionCatalog": [
+    {
+      "id": "capy_idle",
+      "name": "抱鱼顶橘禅定呼吸",
+      "emoji": "🍊",
+      "category": "core",
+      "memeLine": "贫豚坐定，橘子不倒，今日生产平安。"
+    },
+    {
+      "id": "capy_p0_alarm_muyu",
+      "name": "凌晨3点P0红警炸裂·我自笃笃敲木鱼",
+      "emoji": "🚨",
+      "category": "signature",
+      "memeLine": "P0 告警炸穿天花板？笃、笃、笃，功德加三，心率稳在 60。"
+    },
+    {
+      "id": "capy_slap_talisman_server",
+      "name": "一巴掌永不宕机黄符镇压火花机箱",
+      "emoji": "🧿",
+      "category": "signature",
+      "memeLine": "服务器冒火花抽风？啪！一巴掌「永不宕机」开光黄符当场物理封印！"
+    },
+    {
+      "id": "capy_pod_situp_bonk",
+      "name": "K8s Pod仰卧起坐·木鱼槌一槌敲服",
+      "emoji": "🐳",
+      "category": "signature",
+      "memeLine": "Pod 又 CrashLoopBackOff 仰卧起坐了？咚！一槌敲成稳态 Running。"
+    },
+    {
+      "id": "capy_orange_tower_restart",
+      "name": "天崩报错三层橘塔→面瘫翻牌重启试试",
+      "emoji": "🪧",
+      "category": "signature",
+      "memeLine": "泰山崩于前而三层橘子不倒——贫豚算了一卦：施主，重启试试。"
+    },
+    {
+      "id": "capy_rmrf_chao_du",
+      "name": "目睹AI删库·合掌佛光现场超度",
+      "emoji": "🙏",
+      "category": "signature",
+      "memeLine": "施主确定要 DROP DATABASE？贫豚先替生产库敲鱼合掌、原地超度。"
+    },
+    {
+      "id": "capy_kaiguang_deploy",
+      "name": "大版本全绿开光三连敲·托橘环游",
+      "emoji": "✨",
+      "category": "signature",
+      "memeLine": "大版本全绿上线零告警！连敲三鱼开光护体，贫豚托橘浮空渡劫去也！"
+    },
+    {
+      "id": "capy_gyro_orange_walk",
+      "name": "大疆防抖级顶橘子机械云台碎步",
+      "emoji": "🐾",
+      "category": "signature",
+      "memeLine": "下面胖脚丫哒哒哒狂甩，头顶大蜜橘开启物理机械云台绝对水平！"
+    },
+    {
+      "id": "capy_hot_tub_oncall",
+      "name": "桧木温泉泡汤值班·淡定按沉ON-CALL呼机",
+      "emoji": "♨️",
+      "category": "core",
+      "memeLine": "泡汤值班中勿扰……闪红灯的 ON-CALL 呼机？按进水里泡会儿就安静了。"
+    },
+    {
+      "id": "capy_jealous_release_fish",
+      "name": "抓包切窗·一秒五连敲鱼超度花心执念",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "施主竟敢切去用别家 AI？笃笃笃笃笃！贫豚一秒五连敲替你超度花心执念。"
+    },
+    {
+      "id": "capy_pet_loaf_flat",
+      "name": "摸头泄气压成焦糖吐司饼·橘子不掉",
+      "emoji": "🍞",
+      "category": "emote",
+      "memeLine": "善哉~ 被摸头压成焦糖吐司大圆饼了，但头顶橘子绝不滚落。"
+    },
+    {
+      "id": "capy_poke_zero_reaction",
+      "name": "猛戳肚皮果冻波纹零波动→翻牌莫急",
+      "emoji": "🍮",
+      "category": "emote",
+      "memeLine": "肚皮肉抖了三圈，心率照样 60……施主，莫急。"
+    }
+  ],
+  "switchExitLines": [
+    "缘起缘灭，施主换人陪伴亦是因果，贫豚先回桧木温泉泡着了。",
+    "笃——留一张「永不宕机」黄符贴在桌角，保施主今日编译平安。",
+    "阿弥陀佛，贫豚托着大蜜橘缓缓退场，若有 P0 告警随时摇铃唤我。"
+  ],
+  "switchEnterLines": [
+    "贫豚就位，大蜜橘已水平锁死，今日生产平安、Bug 退散。",
+    "笃！功德加一，施主莫焦躁，先随贫豚深呼吸三秒再看报错堆栈。",
+    "永不宕机黄符已开光，无论多离谱的线上事故，贫豚陪你稳稳兜住。"
+  ],
+  "clipSpeeds": {
+    "capy_idle": 1.02,
+    "capy_p0_alarm_muyu": 1.15,
+    "capy_slap_talisman_server": 1.25,
+    "capy_pod_situp_bonk": 1.25,
+    "capy_orange_tower_restart": 1.18,
+    "capy_rmrf_chao_du": 1.22,
+    "capy_kaiguang_deploy": 1.3,
+    "capy_gyro_orange_walk": 1.38,
+    "capy_hot_tub_oncall": 1.05,
+    "capy_jealous_release_fish": 1.2,
+    "capy_pet_loaf_flat": 1.25,
+    "capy_poke_zero_reaction": 1.45
+  },
+  "stageFx": {
+    "capy_p0_alarm_muyu": {
+      "effect": "groot_fireflies",
+      "move": null,
+      "delayMs": 1600,
+      "durationMs": 2800,
+      "color": "#F59E0B"
+    },
+    "capy_slap_talisman_server": {
+      "effect": "hero_slam",
+      "move": null,
+      "delayMs": 2200,
+      "durationMs": 1500,
+      "color": "#FBBF24"
+    },
+    "capy_pod_situp_bonk": {
+      "effect": "hima_lidar_896",
+      "move": null,
+      "delayMs": 2500,
+      "durationMs": 2600,
+      "color": "#38BDF8"
+    },
+    "capy_orange_tower_restart": {
+      "effect": "hero_slam",
+      "move": null,
+      "delayMs": 1800,
+      "durationMs": 1600,
+      "color": "#F59E0B"
+    },
+    "capy_rmrf_chao_du": {
+      "effect": "groot_fireflies",
+      "move": null,
+      "delayMs": 1800,
+      "durationMs": 2400,
+      "color": "#FBBF24"
+    },
+    "capy_kaiguang_deploy": {
+      "effect": "ironman_fly",
+      "move": "fly_loop",
+      "delayMs": 2000,
+      "durationMs": 3400,
+      "color": "#F59E0B"
+    },
+    "capy_jealous_release_fish": {
+      "effect": "groot_fireflies",
+      "move": null,
+      "delayMs": 1600,
+      "durationMs": 1800,
+      "color": "#A855F7"
+    },
+    "capy_pet_loaf_flat": {
+      "effect": "groot_fireflies",
+      "move": null,
+      "delayMs": 1200,
+      "durationMs": 1600,
+      "color": "#FBBF24"
+    }
+  }
+}

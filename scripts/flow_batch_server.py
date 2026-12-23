@@ -4,7 +4,7 @@
 Endpoints:
   GET  /status                         -> live counts of raw Flow MP4s per character
   GET  /queue?char=<id>                -> exact missing/sheet clips + prompts for <id> (or all)
-  GET  /anchor/<file>.jpg              -> green-screen anchor JPEG for uploading (per-clip optional "anchor" or default <char>.jpg)
+  GET  /anchor/<file>.(jpg|jpeg|png)   -> anchor image from packs/_flow_b64/ for uploading (per-clip optional "anchor" or default <char>.jpg)
   POST /save?char=<id>&clip=<clip>     -> saves raw MP4 bytes directly to packs/<id>/video_raw/<clip>.mp4
 """
 
@@ -18,7 +18,7 @@ import sys
 import tempfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG_PATH = ROOT / "scripts" / "video_choreography_catalog.json"
@@ -60,24 +60,40 @@ def compute_queue(filter_char: str | None = None, port: int | None = None) -> di
         }
         pending = []
         done = []
+        stage_fx_map = cinfo.get("stageFx") if isinstance(cinfo.get("stageFx"), dict) else {}
         for clip in cinfo["clips"]:
             mid = clip["id"]
             if mid in existing_raw:
                 done.append(mid)
             else:
                 raw_anchor = str(clip.get("anchor") or "").strip()
-                anchor_file = Path(raw_anchor).name if raw_anchor else f"{cid}.jpg"
-                pending.append(
-                    {
-                        "char": cid,
-                        "clip": mid,
-                        "name": clip.get("name", mid),
-                        "priority": clip.get("priority", 1),
-                        "prompt": clip.get("veoPrompt", ""),
-                        "anchor": anchor_file,
-                        "anchorUrl": f"http://127.0.0.1:{active_port}/anchor/{anchor_file}",
-                    }
-                )
+                if raw_anchor:
+                    anchor_file = Path(raw_anchor).name
+                else:
+                    anchor_file = f"{cid}.jpg"
+                    if not (ANCHOR_DIR / anchor_file).is_file():
+                        for ext in (".png", ".jpeg"):
+                            if (ANCHOR_DIR / f"{cid}{ext}").is_file():
+                                anchor_file = f"{cid}{ext}"
+                                break
+                item = {
+                    "char": cid,
+                    "clip": mid,
+                    "name": clip.get("name", mid),
+                    "priority": clip.get("priority", 1),
+                    "prompt": clip.get("veoPrompt", ""),
+                    "anchor": anchor_file,
+                    "anchorUrl": f"http://127.0.0.1:{active_port}/anchor/{anchor_file}",
+                    "matte": clip.get("matte") or "chroma",
+                    "backdropColor": clip.get("backdropColor") or "#00FF00",
+                    "needsEndAnchor": bool(clip.get("needsEndAnchor", False)),
+                }
+                clip_stage_fx = stage_fx_map.get(mid)
+                if clip_stage_fx is None:
+                    clip_stage_fx = clip.get("stageFx")
+                if clip_stage_fx is not None:
+                    item["stageFx"] = clip_stage_fx
+                pending.append(item)
         out[cid] = {
             "total": len(cinfo["clips"]),
             "doneCount": len(done),
@@ -150,8 +166,15 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path.startswith("/anchor/"):
-            fname = Path(parsed.path).name
-            if Path(fname).suffix.lower() not in ALLOWED_ANCHOR_EXTS:
+            rel_name = unquote(parsed.path[len("/anchor/"):])
+            if not rel_name or "/" in rel_name or "\\" in rel_name or rel_name in (".", ".."):
+                self.send_response(404)
+                self._cors()
+                self.end_headers()
+                return
+            fname = Path(rel_name).name
+            ext = Path(fname).suffix.lower()
+            if ext not in ALLOWED_ANCHOR_EXTS:
                 self.send_response(404)
                 self._cors()
                 self.end_headers()
@@ -166,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
             data = fpath.read_bytes()
             self.send_response(200)
             self._cors()
-            is_jpeg = fname.lower().endswith((".jpg", ".jpeg"))
+            is_jpeg = ext in (".jpg", ".jpeg")
             self.send_header("Content-Type", "image/jpeg" if is_jpeg else "image/png")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()

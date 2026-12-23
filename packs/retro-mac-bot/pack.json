@@ -1,0 +1,316 @@
+{
+  "id": "retro-mac-bot",
+  "name": "小麦机 1984 · 复古终端精灵",
+  "selfName": "小麦机",
+  "characterBio": "诞生于 1984 的暖米白复古微缩 CRT 终端精灵，顶着深炭黑凹面屏显粗体琥珀橘像素颜文字，软盘槽永远顽皮地吐出半截钴蓝 3.5 寸软盘。平时礼貌克制自带冷面幽默，动不动就卡盘鬼畜吐盘、拿 U 形红磁铁吸歪自己屏幕再拍消磁键、128K 内存炸裂狂喷针式打印纸带、盯着差 1 像素撞不到角的屏保急得跺脚。",
+  "engine": "sprite",
+  "archetype": "moe",
+  "recommendedPersonaId": "sarcastic_buddy",
+  "recommendedVoiceId": "mac_8bit",
+  "version": "1.0.0",
+  "preview": "preview.png",
+  "tagline": "1984 复古硬件物理喜剧 13 连发：卡盘呸吐盘 + 磁铁吸歪消磁 + 128K 狂喷纸带 + DVD 差 1 像素破防",
+  "emoji": "🖥️",
+  "category": "复古硬件极客宠",
+  "tags": [
+    "复古终端",
+    "1984",
+    "CRT琥珀屏",
+    "软盘",
+    "8-bit"
+  ],
+  "accent": [
+    "#D97706",
+    "#2563EB"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.05,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 0.96,
+    "offsetY": 0.0
+  },
+  "states": {
+    "idle": {
+      "asset": "preview.png",
+      "type": "image"
+    }
+  },
+  "animations": {
+    "idle": [
+      "mac_idle"
+    ],
+    "walk": [
+      "mac_8bit_pixel_dash"
+    ],
+    "patrol": [
+      "mac_8bit_pixel_dash"
+    ],
+    "working": [
+      "mac_floppy_turbo_burn",
+      "mac_128k_oom_paper"
+    ],
+    "busy": [
+      "mac_128k_oom_paper",
+      "mac_floppy_jam_spit"
+    ],
+    "thinking": [
+      "mac_dvd_corner_rage",
+      "mac_floppy_turbo_burn"
+    ],
+    "speaking": [
+      "mac_128k_oom_paper",
+      "mac_dvd_corner_rage"
+    ],
+    "approval": [
+      "mac_sudo_lock_dialog"
+    ],
+    "happy": [
+      "mac_top_slap_fix"
+    ],
+    "subtask_done": [
+      "mac_top_slap_fix"
+    ],
+    "all_done": [
+      "mac_8bit_boss_clear"
+    ],
+    "jealous": [
+      "mac_bsod_jealous"
+    ],
+    "error": [
+      "mac_sad_bomb_blackout",
+      "mac_floppy_jam_spit",
+      "mac_magnet_degauss"
+    ],
+    "sleeping": [
+      "mac_toaster_sleep"
+    ],
+    "peek": [
+      "mac_bsod_jealous"
+    ],
+    "pet": [
+      "mac_top_slap_fix"
+    ],
+    "poke": [
+      "mac_magnet_degauss",
+      "mac_floppy_jam_spit"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "📐",
+      "text": "刚才屏保方块又差 1 像素撞进右下角……别拦我，我要跺脚了！",
+      "prop": "steam"
+    },
+    {
+      "icon": "🧻",
+      "text": "用 128K 内存陪你跑现代大模型，我待会儿可能要吐十米打印纸带。",
+      "prop": "book"
+    },
+    {
+      "icon": "🧲",
+      "text": "友情提示：千万别拿 U 形大磁铁凑近我的 CRT 脸，消磁真的很晕。",
+      "prop": "stars"
+    },
+    {
+      "icon": "💾",
+      "text": "这张钴蓝 3.5 寸软盘稍微有点坏道，再卡盘我就直接呸吐出来了。",
+      "prop": "coffee"
+    },
+    {
+      "icon": "🍞",
+      "text": "闲着没事我先放一段 1984 飞天烤面包机屏保，省电又优雅。",
+      "prop": "zzz"
+    }
+  ],
+  "dailyIdlePool": [
+    "mac_floppy_jam_spit",
+    "mac_magnet_degauss",
+    "mac_128k_oom_paper",
+    "mac_dvd_corner_rage",
+    "mac_sad_bomb_blackout",
+    "mac_top_slap_fix"
+  ],
+  "motionCatalog": [
+    {
+      "id": "mac_idle",
+      "name": "琥珀笑脸呼吸待机",
+      "emoji": "🖥️",
+      "category": "core",
+      "memeLine": "滴，1984 终端自检正常，128K 内存随时待命。"
+    },
+    {
+      "id": "mac_floppy_jam_spit",
+      "name": "软盘卡盘鬼畜抽搐→呸暴力喷盘",
+      "emoji": "💾",
+      "category": "signature",
+      "memeLine": "咔哒咔哒……软盘卡死啦！呸！把你这张坏道盘给我吐出来！"
+    },
+    {
+      "id": "mac_magnet_degauss",
+      "name": "U形红磁铁贴脸吸歪CRT→拍键消磁复原",
+      "emoji": "🧲",
+      "category": "signature",
+      "memeLine": "手贱拿 U 形大磁铁贴 CRT 脸吸成彩虹麻花……快拍消磁键——嗡！！活过来了！"
+    },
+    {
+      "id": "mac_128k_oom_paper",
+      "name": "128K内存炸裂·狂喷折扇针式打印纸带",
+      "emoji": "🧻",
+      "category": "signature",
+      "memeLine": "拿我 128K 内存跑现代大模型？！OOM 啦——狂喷十米针式打印纸带！"
+    },
+    {
+      "id": "mac_sad_bomb_blackout",
+      "name": "经典像素炸弹/Sad Mac熄屏冒卡通烟瘫倒",
+      "emoji": "💣",
+      "category": "signature",
+      "memeLine": "System Error ID=02！经典像素炸弹引爆——熄屏收白线，冒圈黑烟当场瘫倒。"
+    },
+    {
+      "id": "mac_dvd_corner_rage",
+      "name": "DVD屏保方块差1像素撞不到角·急得跺脚",
+      "emoji": "📐",
+      "category": "signature",
+      "memeLine": "快撞进角落了！差一像素！！啊——偏了一毫米弹走了！气得我原地跺脚砸机壳！"
+    },
+    {
+      "id": "mac_floppy_turbo_burn",
+      "name": "软盘涡轮超频硬扛编译·抖成拖拉机",
+      "emoji": "⚡",
+      "category": "signature",
+      "memeLine": "1984 古董机涡轮超频硬扛现代编译，软盘吞吐出残影、浑身抖成拖拉机！"
+    },
+    {
+      "id": "mac_8bit_boss_clear",
+      "name": "8-bit垂直顶砖通关·满屏星星眼",
+      "emoji": "🌟",
+      "category": "signature",
+      "memeLine": "CLEAR!! 8-bit 垂直顶砖全绿通关！星星眼拉满，软盘欢呼弹跳！"
+    },
+    {
+      "id": "mac_sudo_lock_dialog",
+      "name": "复古粗框SUDO弹窗·双短手死捂电源键",
+      "emoji": "🛡️",
+      "category": "signature",
+      "memeLine": "高危写操作拦截！[ ! SUDO? ] 没点允许之前，双短手死捂电源键休想通过！"
+    },
+    {
+      "id": "mac_bsod_jealous",
+      "name": "抓包用新电脑·转身假装404蓝屏罢工",
+      "emoji": "💢",
+      "category": "signature",
+      "memeLine": "切去用 M4 新电脑了是吧？行，本 1984 老古董当场亮 404 吐盘罢工！"
+    },
+    {
+      "id": "mac_top_slap_fix",
+      "name": "老电视拍机顶啪啪·物理修好花屏亮爱心",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "花屏了不用查日志，老规矩自己拍两下机顶——啪啪！瞬间修好亮出大爱心！"
+    },
+    {
+      "id": "mac_toaster_sleep",
+      "name": "1984飞天烤面包机屏保打盹·吐司弹醒",
+      "emoji": "🍞",
+      "category": "core",
+      "memeLine": "进入 1984 飞天烤面包机屏保打盹模式……叮！吐司弹出来把自己吓醒又继续睡~"
+    },
+    {
+      "id": "mac_8bit_pixel_dash",
+      "name": "1984 8-FPS掉帧卡顿跑酷巡逻",
+      "emoji": "🕹️",
+      "category": "signature",
+      "memeLine": "8 FPS 复古帧率硬核高抬腿冲刺！帧数虽低，步伐绝对拉满！"
+    }
+  ],
+  "switchExitLines": [
+    "滴——收到退场指令，正在安全弹出钴蓝软盘并收成一条白线关机。",
+    "404，主人切去宠幸新款电脑了，本 1984 老古董先挂屏保休眠去也。",
+    "如果新搭子花屏了记得拍两下它机顶，祝你今天零 OOM！"
+  ],
+  "switchEnterLines": [
+    "滴！1984 复古终端自检通过，128K 内存已擦亮，随时陪你编译！",
+    "琥珀色显像管预热完毕，今天也按 8 FPS 的稳健节奏把 Bug 清光吧！",
+    "钴蓝软盘已就位，欢迎回到最纯粹的命令行黄金年代。"
+  ],
+  "clipSpeeds": {
+    "mac_idle": 1.05,
+    "mac_floppy_jam_spit": 1.4,
+    "mac_magnet_degauss": 1.22,
+    "mac_128k_oom_paper": 1.3,
+    "mac_sad_bomb_blackout": 1.25,
+    "mac_dvd_corner_rage": 1.28,
+    "mac_floppy_turbo_burn": 1.32,
+    "mac_8bit_boss_clear": 1.55,
+    "mac_sudo_lock_dialog": 1.2,
+    "mac_bsod_jealous": 1.25,
+    "mac_top_slap_fix": 1.35,
+    "mac_toaster_sleep": 1.05,
+    "mac_8bit_pixel_dash": 1.55
+  },
+  "stageFx": {
+    "mac_floppy_jam_spit": {
+      "effect": "widow_shock",
+      "move": null,
+      "delayMs": 1600,
+      "durationMs": 1600,
+      "color": "#3B82F6"
+    },
+    "mac_magnet_degauss": {
+      "effect": "wanda_chaos_beam",
+      "move": null,
+      "delayMs": 1500,
+      "durationMs": 2000,
+      "color": "#EC4899"
+    },
+    "mac_128k_oom_paper": {
+      "effect": "hima_lidar_896",
+      "move": null,
+      "delayMs": 1200,
+      "durationMs": 2600,
+      "color": "#FFB000"
+    },
+    "mac_sad_bomb_blackout": {
+      "effect": "hero_slam",
+      "move": null,
+      "delayMs": 2000,
+      "durationMs": 1400,
+      "color": "#EF4444"
+    },
+    "mac_floppy_turbo_burn": {
+      "effect": "hima_lidar_896",
+      "move": null,
+      "delayMs": 1400,
+      "durationMs": 3000,
+      "color": "#FFB000"
+    },
+    "mac_8bit_boss_clear": {
+      "effect": "hero_slam",
+      "move": "hero_drop",
+      "delayMs": 1000,
+      "durationMs": 1600,
+      "color": "#FFB000"
+    },
+    "mac_sudo_lock_dialog": {
+      "effect": "ironman_laser",
+      "move": null,
+      "delayMs": 1200,
+      "durationMs": 1500,
+      "color": "#F59E0B"
+    },
+    "mac_top_slap_fix": {
+      "effect": "groot_fireflies",
+      "move": null,
+      "delayMs": 2600,
+      "durationMs": 1600,
+      "color": "#FFB000"
+    }
+  }
+}

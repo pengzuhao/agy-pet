@@ -46,10 +46,15 @@ companion_memory.json
 
 # Personal notes & local staging / raw media assets
 REQUIREMENTS.md
+.agents/rules/*.local.md
 packs/_originals/
 packs/_flow_b64/
 packs/*/video_raw/
 packs/huawei-hima/
+packs/xiaomi-su7-ultra/
+packs/rtx-5090-oven/
+voice-engine/cues/su7_keynote/
+voice-engine/refs/su7_keynote.wav
 
 # Proprietary third-party runtime (user-supplied if using Live2D packs)
 packs/_vendor/live2dcubismcore.min.js

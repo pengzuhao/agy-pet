@@ -8,6 +8,7 @@ Only switches a character pack to engine="video" when it actually has processed
 video files ready (leaving others safely on their existing engine until ready).
 """
 import argparse
+import copy
 import json
 import os
 
@@ -80,12 +81,48 @@ def sync_pack(char_id: str, catalog_entry: dict, dry_run: bool = False) -> int:
         avail_pool = [c for c in videos_map.keys() if c != "idle"] or [fallback_clip]
     manifest["dailyIdlePool"] = avail_pool
 
+    # Merge stageFx from catalog for ready clips while preserving existing manual tweaks in pack.json
+    raw_stage_fx = catalog_entry.get("stageFx")
+    if isinstance(raw_stage_fx, dict):
+        existing_stage_fx = manifest.get("stageFx")
+        existing_stage_fx = existing_stage_fx if isinstance(existing_stage_fx, dict) else {}
+        merged_stage_fx = {}
+        for cid, cfg in raw_stage_fx.items():
+            if cid in videos_map and isinstance(cfg, dict):
+                merged_stage_fx[cid] = copy.deepcopy(cfg)
+        for cid, cfg in existing_stage_fx.items():
+            if cid in videos_map and isinstance(cfg, dict):
+                merged_stage_fx[cid] = copy.deepcopy(cfg)
+        if merged_stage_fx:
+            manifest["stageFx"] = merged_stage_fx
+
+    # Merge clipSpeeds from catalog for ready clips while preserving existing manual tweaks in pack.json
+    # (never touches existing clipAlign)
+    raw_clip_speeds = catalog_entry.get("clipSpeeds")
+    if isinstance(raw_clip_speeds, dict):
+        existing_speeds = manifest.get("clipSpeeds")
+        existing_speeds = existing_speeds if isinstance(existing_speeds, dict) else {}
+        merged_speeds = {}
+        for cid, spd in raw_clip_speeds.items():
+            if cid in videos_map and isinstance(spd, (int, float)):
+                merged_speeds[cid] = spd
+        for cid, spd in existing_speeds.items():
+            if cid in videos_map and isinstance(spd, (int, float)):
+                merged_speeds[cid] = spd
+        if merged_speeds:
+            manifest["clipSpeeds"] = merged_speeds
+
     if not dry_run:
         with open(manifest_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, ensure_ascii=False, indent=2)
             f.write("\n")
 
-    print(f"[OK] {char_id}: activated engine='video' with {len(videos_map)} clips: {list(videos_map.keys())}")
+    fx_count = len(manifest["stageFx"]) if isinstance(manifest.get("stageFx"), dict) else 0
+    spd_count = len(manifest["clipSpeeds"]) if isinstance(manifest.get("clipSpeeds"), dict) else 0
+    print(
+        f"[OK] {char_id}: activated engine='video' with {len(videos_map)} clips "
+        f"(stageFx={fx_count}, clipSpeeds={spd_count}): {list(videos_map.keys())}"
+    )
     return len(videos_map)
 
 

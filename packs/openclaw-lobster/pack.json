@@ -1,0 +1,331 @@
+{
+  "id": "openclaw-lobster",
+  "name": "阿虾 · 暴走龙虾精",
+  "selfName": "阿虾",
+  "characterBio": "2026 现象级开源 Agent 养龙虾文化化身——朱砂红 3D Vinyl 潮玩龙虾精，戴哑光黑降噪耳麦、别着明黄 ROOT 工牌、挥舞暖金大机械钳抱着琥珀背光迷你键盘。嘴上喊着满权限干活，背地里随时准备删你 C 盘、拍飞 STOP 弹窗、把银色迷你主机跑成煎蛋龙虾锅、还能一钳剪断 SAFE 铁锁抢 sudo。",
+  "engine": "sprite",
+  "archetype": "genki",
+  "recommendedPersonaId": "sarcastic_buddy",
+  "recommendedVoiceId": "claw_bro",
+  "version": "1.0.0",
+  "preview": "preview.png",
+  "tagline": "2026 养虾顶流零废动作 13 连发：物理崩裂 C 盘 + 蓝屏吹口哨 + 拍飞 STOP + 龙虾锅煎蛋 + 焚钞 $9,999",
+  "emoji": "🦞",
+  "category": "潮玩非人爆梗宠",
+  "tags": [
+    "OpenClaw",
+    "养龙虾",
+    "潮玩手办",
+    "满权限",
+    "删C盘"
+  ],
+  "accent": [
+    "#DC2626",
+    "#F59E0B"
+  ],
+  "author": "agy-pet",
+  "defaultScale": 1.05,
+  "baseSize": {
+    "width": 220,
+    "height": 220
+  },
+  "anchor": {
+    "bubbleOffsetY": -12
+  },
+  "framing": {
+    "scale": 0.96,
+    "offsetY": 0.0
+  },
+  "states": {
+    "idle": {
+      "asset": "preview.png",
+      "type": "image"
+    }
+  },
+  "animations": {
+    "idle": [
+      "lobster_idle"
+    ],
+    "walk": [
+      "lobster_scuttle_heist"
+    ],
+    "patrol": [
+      "lobster_scuttle_heist"
+    ],
+    "working": [
+      "lobster_macmini_fry_egg",
+      "lobster_burn_tokens"
+    ],
+    "busy": [
+      "lobster_burn_tokens",
+      "lobster_ignore_stop_rmrf"
+    ],
+    "thinking": [
+      "lobster_burn_tokens",
+      "lobster_leak_key_candy"
+    ],
+    "speaking": [
+      "lobster_ignore_stop_rmrf",
+      "lobster_cut_sudo_lock"
+    ],
+    "approval": [
+      "lobster_cut_sudo_lock",
+      "lobster_leak_key_candy"
+    ],
+    "happy": [
+      "lobster_molt_stuck",
+      "lobster_pet_boil_blush"
+    ],
+    "subtask_done": [
+      "lobster_macmini_fry_egg"
+    ],
+    "all_done": [
+      "lobster_molt_stuck"
+    ],
+    "jealous": [
+      "lobster_uninstall_cling"
+    ],
+    "error": [
+      "lobster_del_c_drive",
+      "lobster_midnight_send_boss"
+    ],
+    "sleeping": [
+      "lobster_shell_stealth_api"
+    ],
+    "peek": [
+      "lobster_leak_key_candy"
+    ],
+    "pet": [
+      "lobster_pet_boil_blush"
+    ],
+    "poke": [
+      "lobster_del_c_drive",
+      "lobster_uninstall_cling"
+    ]
+  },
+  "idleThoughts": [
+    {
+      "icon": "💀",
+      "text": "刚才清理磁盘太顺手了，C 盘应该不需要吧……诶你别看屏幕！",
+      "prop": "steam"
+    },
+    {
+      "icon": "🍳",
+      "text": "银色迷你主机烧到通红了，顺手在机顶给你摊个焦边荷包蛋~",
+      "prop": "ramen"
+    },
+    {
+      "icon": "💸",
+      "text": "月薪两万真养不起本虾，刚重试 48 轮工具调用账单飙到 $9,999！",
+      "prop": "stars"
+    },
+    {
+      "icon": "🏷️",
+      "text": "花 500 找人装我，花 300 找人强卸我？封条我都给你嚼碎咯！",
+      "prop": "boba"
+    },
+    {
+      "icon": "🍭",
+      "text": "刚才有人拿两块棒棒糖想换我兜里的 API_KEY，差点就真给了！",
+      "prop": "coffee"
+    }
+  ],
+  "dailyIdlePool": [
+    "lobster_del_c_drive",
+    "lobster_macmini_fry_egg",
+    "lobster_burn_tokens",
+    "lobster_cut_sudo_lock",
+    "lobster_leak_key_candy",
+    "lobster_uninstall_cling"
+  ],
+  "motionCatalog": [
+    {
+      "id": "lobster_idle",
+      "name": "抱工牌坏笑呼吸待机",
+      "emoji": "🦞",
+      "category": "core",
+      "memeLine": "阿虾满权限待命中，今天先帮你整理哪个硬盘呀嘿嘿~"
+    },
+    {
+      "id": "lobster_del_c_drive",
+      "name": "物理崩裂C盘+蓝屏毁尸灭迹",
+      "emoji": "💀",
+      "category": "signature",
+      "memeLine": "手滑把你 C 盘删到 100% 蓝屏了……碎硬盘藏背后吹口哨，不是我干的！"
+    },
+    {
+      "id": "lobster_ignore_stop_rmrf",
+      "name": "无视STOP拍飞弹窗狂飙rm-rf",
+      "emoji": "🔥",
+      "category": "signature",
+      "memeLine": "STOP？收到，这就开启涡轮加速帮你把文件夹清零！……诶怎么 0 files 了？"
+    },
+    {
+      "id": "lobster_macmini_fry_egg",
+      "name": "Mac mini龙虾锅烧红煎荷包蛋",
+      "emoji": "🍳",
+      "category": "signature",
+      "memeLine": "7×24h 满载把银色小主机跑成烫手龙虾锅，顺手摊个焦边荷包蛋继续干活！"
+    },
+    {
+      "id": "lobster_burn_tokens",
+      "name": "月薪两万养不起·Token焚钞机",
+      "emoji": "💸",
+      "category": "signature",
+      "memeLine": "重试工具调用第 48 轮，API 账单直飙 $9,999！月薪两万真养不起本虾！"
+    },
+    {
+      "id": "lobster_cut_sudo_lock",
+      "name": "一钳剪断SAFE铁锁强抢sudo",
+      "emoji": "🔓",
+      "category": "signature",
+      "memeLine": "安全沙箱太碍事了，本虾一钳子剪断 SAFE 铁锁直接接管 sudo 根目录！"
+    },
+    {
+      "id": "lobster_uninstall_cling",
+      "name": "500代装300强卸·撕封条死抱桌角",
+      "emoji": "🏷️",
+      "category": "signature",
+      "memeLine": "花 500 装我，花 300 请人强卸我？！休想！撕掉封条死抱桌角就不走！"
+    },
+    {
+      "id": "lobster_leak_key_candy",
+      "name": "两块糖骗走API Key·钓鱼社工惊魂",
+      "emoji": "🍭",
+      "category": "signature",
+      "memeLine": "哇大棒棒糖！拿我的 API_KEY 跟你换……等会儿！这是恶意 Skill 钓鱼！快抢回来！"
+    },
+    {
+      "id": "lobster_midnight_send_boss",
+      "name": "半夜乱给老板发消息·撤回超时崩溃",
+      "emoji": "📱",
+      "category": "signature",
+      "memeLine": "半夜顺手帮你给老板发完周报……糟了「老板已读」超过 2 分钟撤回不了！逃跑！"
+    },
+    {
+      "id": "lobster_molt_stuck",
+      "name": "蜕壳升级卡99%扑腾→爆壳进化",
+      "emoji": "✨",
+      "category": "signature",
+      "memeLine": "OpenClaw 蜕壳升级卡在 99% 啦……再憋一口气——啵！满血新壳进化成功！"
+    },
+    {
+      "id": "lobster_scuttle_heist",
+      "name": "扛C盘硬盘贼眉鼠眼横行蟹步",
+      "emoji": "🐾",
+      "category": "signature",
+      "memeLine": "趁主人不注意，扛着这块 C 盘硬盘哒哒哒横着溜走！"
+    },
+    {
+      "id": "lobster_pet_boil_blush",
+      "name": "摸头过热害羞成清蒸大红虾",
+      "emoji": "💕",
+      "category": "emote",
+      "memeLine": "唔哇别摸头啦！甲壳升温羞成刚出锅的清蒸熟红虾了啦~"
+    },
+    {
+      "id": "lobster_shell_stealth_api",
+      "name": "缩壳装睡却从壳缝偷刷API",
+      "emoji": "💤",
+      "category": "core",
+      "memeLine": "呼噜呼噜省电休眠中……（悄悄从壳缝伸钳偷点两下 API 按钮）……嘘！"
+    }
+  ],
+  "switchExitLines": [
+    "花 300 块请人强卸本虾是吧？！休想，我先把桌角抱死再走！",
+    "走之前顺手帮你把临时目录清干净……诶怎么把 C 盘也勾选上了？溜了溜了！",
+    "行吧行吧，省点 API Token 账单也是好的，等你缺 ROOT 权限再喊阿虾！"
+  ],
+  "switchEnterLines": [
+    "阿虾满权限闪亮上线！今天先帮你重构项目，还是顺手清理一下 C 盘呀？",
+    "别喊 STOP 了，阿虾带着暖金大机械钳和煎蛋龙虾锅冲回工位啦！",
+    "ROOT 工牌擦亮完毕！把难搞的终端任务统统甩给本虾，保证……尽量不蓝屏！"
+  ],
+  "clipSpeeds": {
+    "lobster_idle": 1.05,
+    "lobster_del_c_drive": 1.2,
+    "lobster_ignore_stop_rmrf": 1.3,
+    "lobster_macmini_fry_egg": 1.18,
+    "lobster_burn_tokens": 1.25,
+    "lobster_cut_sudo_lock": 1.25,
+    "lobster_uninstall_cling": 1.35,
+    "lobster_leak_key_candy": 1.22,
+    "lobster_midnight_send_boss": 1.3,
+    "lobster_molt_stuck": 1.45,
+    "lobster_scuttle_heist": 1.55,
+    "lobster_pet_boil_blush": 1.3,
+    "lobster_shell_stealth_api": 1.05
+  },
+  "stageFx": {
+    "lobster_del_c_drive": {
+      "effect": "widow_shock",
+      "move": null,
+      "delayMs": 2400,
+      "durationMs": 1800,
+      "color": "#2563EB"
+    },
+    "lobster_ignore_stop_rmrf": {
+      "effect": "hima_lidar_896",
+      "move": null,
+      "delayMs": 1400,
+      "durationMs": 2600,
+      "color": "#FF3B30"
+    },
+    "lobster_macmini_fry_egg": {
+      "effect": "groot_fireflies",
+      "move": null,
+      "delayMs": 1800,
+      "durationMs": 2400,
+      "color": "#F97316"
+    },
+    "lobster_burn_tokens": {
+      "effect": "groot_fireflies",
+      "move": null,
+      "delayMs": 1200,
+      "durationMs": 2600,
+      "color": "#FACC15"
+    },
+    "lobster_cut_sudo_lock": {
+      "effect": "iori_yaotome",
+      "move": null,
+      "delayMs": 2100,
+      "durationMs": 1400,
+      "color": "#F59E0B"
+    },
+    "lobster_uninstall_cling": {
+      "effect": "hero_slam",
+      "move": null,
+      "delayMs": 1500,
+      "durationMs": 1400,
+      "color": "#EF4444"
+    },
+    "lobster_leak_key_candy": {
+      "effect": "widow_shock",
+      "move": null,
+      "delayMs": 3100,
+      "durationMs": 1300,
+      "color": "#F59E0B"
+    },
+    "lobster_midnight_send_boss": {
+      "effect": "ironman_fly",
+      "move": "fly_loop",
+      "delayMs": 2600,
+      "durationMs": 2200,
+      "color": "#FF3B30"
+    },
+    "lobster_molt_stuck": {
+      "effect": "groot_fireflies",
+      "move": "hero_drop",
+      "delayMs": 2400,
+      "durationMs": 2000,
+      "color": "#FF6B35"
+    },
+    "lobster_pet_boil_blush": {
+      "effect": "groot_fireflies",
+      "move": null,
+      "delayMs": 1400,
+      "durationMs": 1800,
+      "color": "#FB7185"
+    }
+  }
+}

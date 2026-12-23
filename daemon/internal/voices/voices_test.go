@@ -1,6 +1,10 @@
 package voices
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestSixVoicesAndHealingLoliAlias(t *testing.T) {
 	all := All()
@@ -12,6 +16,10 @@ func TestSixVoicesAndHealingLoliAlias(t *testing.T) {
 		"lazy_oneesan",
 		"cool_queen",
 		"hanpi_doubao",
+		"claw_bro",
+		"capy_zen",
+		"rtx_boss",
+		"mac_8bit",
 	}
 	if len(all) != len(expected) {
 		t.Fatalf("expected %d voices, got %d", len(expected), len(all))
@@ -43,5 +51,30 @@ func TestSixVoicesAndHealingLoliAlias(t *testing.T) {
 	}
 	if Valid("nonexistent_voice") {
 		t.Fatal("expected nonexistent_voice to be invalid")
+	}
+}
+
+func TestInitLocalOverlay(t *testing.T) {
+	t.Cleanup(func() { _ = InitLocalOverlay("") })
+
+	dir := t.TempDir()
+	// Missing file is a no-op.
+	if err := InitLocalOverlay(filepath.Join(dir, "missing.local.json")); err != nil {
+		t.Fatalf("missing overlay should not error: %v", err)
+	}
+
+	overlayPath := filepath.Join(dir, "voices.local.json")
+	content := `{"voices":[{"id":"local_demo_voice","name":"Local Demo","archetype":"genki","description":"local only","sampleText":"hi","speed":1.05}]}`
+	if err := os.WriteFile(overlayPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write overlay: %v", err)
+	}
+	if err := InitLocalOverlay(overlayPath); err != nil {
+		t.Fatalf("InitLocalOverlay: %v", err)
+	}
+	if !Valid("local_demo_voice") {
+		t.Fatal("expected local_demo_voice to be valid after overlay load")
+	}
+	if IsBuiltin("local_demo_voice") {
+		t.Fatal("local overlay voice must not be reported as builtin")
 	}
 }
