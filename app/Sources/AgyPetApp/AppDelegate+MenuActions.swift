@@ -160,6 +160,10 @@ extension AppDelegate {
             self?.togglePetVisibilityFromUser()
         }
 
+        statusBarController.onUndockFromEdge = { [weak self] in
+            self?.petController.undockFromEdge()
+        }
+
         statusBarController.onToggleShowInDock = { [weak self] in
             guard let self = self else { return }
             self.applyDockVisibility(!self.showInDock, persist: true, showFeedback: true)

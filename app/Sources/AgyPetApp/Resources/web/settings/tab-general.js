@@ -674,6 +674,7 @@
     const gestureHtml = `
       <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
       <div class="kbd-item"><div class="kbd-row"><span>拖到边缘按住 2 秒贴边</span><kbd>按住贴边</kbd></div></div>
+      <div class="kbd-item"><div class="kbd-row"><span>贴边时上下拖调位置 · 向内拉出取消</span><kbd>沿边滑轨</kbd></div></div>
     `;
     listEl.innerHTML = hkHtml + gestureHtml;
   }

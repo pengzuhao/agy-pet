@@ -96,8 +96,11 @@ extension AppDelegate {
 
         petController.onEdgeDockedChanged = { [weak self] docked in
             self?.bubbleController.setEdgeDockedSpeechMuted(docked)
+            self?.statusBarController.isEdgeDocked = docked
         }
-        bubbleController.setEdgeDockedSpeechMuted(petController.dockedEdge != .none)
+        let initiallyDocked = (petController.dockedEdge != .none)
+        bubbleController.setEdgeDockedSpeechMuted(initiallyDocked)
+        statusBarController.isEdgeDocked = initiallyDocked
 
         petController.onOpenSettingsRequested = { [weak self] in
             self?.openSettingsWindow()
