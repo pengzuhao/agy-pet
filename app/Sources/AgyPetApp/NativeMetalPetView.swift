@@ -405,6 +405,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var edgeDwellSide: DockedEdge = .none
     private var edgeDwellProgress: CGFloat = 0
     private var edgeDwellClipInset: CGFloat = 0
+    private var edgeRailSide: DockedEdge = .none
+    private var edgeRailPullProgress: CGFloat = 0
+    private var edgeRailShowPeelHint: Bool = false
     private var speechActive: Bool = false
     private var chatModePhase: ChatModePhase = .off
     private var sceneBackgroundEnabled: Bool = false
@@ -931,29 +934,38 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             topStackCursorY = by - 4
         }
 
-        // Edge-dwell 2.0s vertical guide bar & countdown pill (pinned inside visible screen edge)
-        if edgeDwellSide != .none {
-            let barH = (h * 0.54).rounded()
+        // Edge-dwell 2.0s vertical guide bar or docked rail-slide guide bar & pill
+        let activeGuideSide: DockedEdge = (edgeDwellSide != .none) ? edgeDwellSide : edgeRailSide
+        if activeGuideSide != .none {
+            let isRailMode = (edgeDwellSide == .none && edgeRailSide != .none)
+            let barH = (h * (isRailMode ? 0.62 : 0.54)).rounded()
             let barY = ((h - barH) * 0.5).rounded()
-            let inset = max(0, min(w * 0.45, edgeDwellClipInset))
+            let inset = isRailMode ? 0 : max(0, min(w * 0.45, edgeDwellClipInset))
             let visibleRightX = (w - inset).rounded()
             let visibleLeftX = inset.rounded()
-            let barX: CGFloat = (edgeDwellSide == .right) ? max(2, visibleRightX - 5) : min(w - 6, visibleLeftX + 1)
+            let barX: CGFloat = (activeGuideSide == .right) ? max(2, visibleRightX - 5) : min(w - 6, visibleLeftX + 1)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             edgeGuideTrackLayer.frame = CGRect(x: barX, y: barY, width: 4, height: barH)
-            let fillH = max(4, (barH * min(1, max(0, edgeDwellProgress))).rounded())
-            edgeGuideFillLayer.frame = CGRect(x: 0, y: 0, width: 4, height: fillH)
+            if isRailMode {
+                // Soft full-height rail bar that subtly dims as user pulls inward toward peel-off
+                edgeGuideFillLayer.frame = CGRect(x: 0, y: 0, width: 4, height: barH)
+                edgeGuideFillLayer.opacity = Float(max(0.28, 0.78 - edgeRailPullProgress * 0.50))
+            } else {
+                let fillH = max(4, (barH * min(1, max(0, edgeDwellProgress))).rounded())
+                edgeGuideFillLayer.frame = CGRect(x: 0, y: 0, width: 4, height: fillH)
+                edgeGuideFillLayer.opacity = 1.0
+            }
             CATransaction.commit()
 
             if !dwellChipLabel.isHidden {
                 dwellChipLabel.sizeToFit()
                 let dw = min(max(60, w - inset - 14), dwellChipLabel.frame.width + 14)
                 let dh: CGFloat = 20
-                let dx: CGFloat = (edgeDwellSide == .right)
+                let dx: CGFloat = (activeGuideSide == .right)
                     ? max(4, visibleRightX - dw - 10)
                     : min(w - dw - 4, visibleLeftX + 10)
-                // Stack cleanly below top mood/task pills so the 2.0s countdown never overlaps taskBadgeBtn
+                // Stack cleanly below top mood/task pills so the pill never overlaps taskBadgeBtn
                 let dy = max(42, min((h - dh - 10).rounded(), (topStackCursorY - dh).rounded()))
                 dwellChipLabel.frame = NSRect(x: dx.rounded(), y: dy, width: dw.rounded(), height: dh)
                 topStackCursorY = dy - 4
@@ -1675,13 +1687,39 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         edgeDwellProgress = progress
         edgeDwellClipInset = edgeClipInset
         if edge == .none {
-            edgeGuideTrackLayer.isHidden = true
-            dwellChipLabel.isHidden = true
+            if edgeRailSide == .none {
+                edgeGuideTrackLayer.isHidden = true
+                dwellChipLabel.isHidden = true
+            }
             return
         }
+        edgeRailSide = .none
+        edgeRailPullProgress = 0
+        edgeRailShowPeelHint = false
         edgeGuideTrackLayer.isHidden = false
         dwellChipLabel.isHidden = false
         dwellChipLabel.stringValue = String(format: " 按住贴边 %.1fs ", max(0.0, remainingSec))
+        layoutOverlays()
+    }
+
+    func setEdgeRailSlide(edge: DockedEdge, pullProgress: CGFloat, showPeelHint: Bool) {
+        edgeRailSide = edge
+        edgeRailPullProgress = max(0, min(1, pullProgress))
+        edgeRailShowPeelHint = showPeelHint
+        if edge == .none {
+            if edgeDwellSide == .none {
+                edgeGuideTrackLayer.isHidden = true
+                dwellChipLabel.isHidden = true
+            }
+            return
+        }
+        edgeGuideTrackLayer.isHidden = false
+        if showPeelHint {
+            dwellChipLabel.isHidden = false
+            dwellChipLabel.stringValue = (edge == .right) ? " ← 拉出取消贴边 " : " 拉出取消贴边 → "
+        } else {
+            dwellChipLabel.isHidden = true
+        }
         layoutOverlays()
     }
 

@@ -80,6 +80,17 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var smoothedDragVx: CGFloat = 0
     private var smoothedDragVy: CGFloat = 0
 
+    // Magnetic edge-rail sliding & peel-off drag state
+    private var railDragEdge: DockedEdge = .none
+    private var railDragScreen: NSScreen?
+    private var railDragStartMouse: NSPoint = .zero
+    private var railDragBaseX: CGFloat = 0
+    private var railPeelBlendStartAt: TimeInterval = 0
+    private var railPeelBlendOffset: NSPoint = .zero
+    private let railPeelHintThreshold: CGFloat = 28.0
+    private let railPeelOffThreshold: CGFloat = 72.0
+    private let railPeelBlendDuration: TimeInterval = 0.11
+
     // 60Hz active physics timer (runs ONLY during patrol/scamper/falling; 0% CPU when idle!)
     private nonisolated(unsafe) var physicsTimer: Timer?
     private var lastPhysicsTick: TimeInterval = 0
@@ -231,6 +242,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         edgeDwellTimer?.invalidate()
         edgeDwellTimer = nil
         pendingDockEdge = .none
+        railDragEdge = .none
+        railDragScreen = nil
+        railPeelBlendStartAt = 0
+        railPeelBlendOffset = .zero
+        if isUsingMetal {
+            metalView.setEdgeRailSlide(edge: .none, pullProgress: 0, showPeelHint: false)
+        }
         physicsTimer?.invalidate()
         physicsTimer = nil
         patrolScheduleTimer?.invalidate()
@@ -416,25 +434,81 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         autoPeekReturnTimer?.invalidate()
         hidePeekTimer?.invalidate()
         cancelPendingEdgeDwell()
-        let wasDocked = (dockedEdge != .none)
-        isPeekingHidden = false
-        dockedEdge = .none
+        railPeelBlendStartAt = 0
+        railPeelBlendOffset = .zero
         isDragging = true
         lastDragTimestamp = ProcessInfo.processInfo.systemUptime
         smoothedDragVx = 0
         smoothedDragVy = 0
-        if isUsingMetal {
-            if wasDocked {
-                metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
+
+        // When already docked at a screen edge, enter magnetic rail-slide mode instead of
+        // immediately undocking: vertical dragging adjusts docked height smoothly, while
+        // pulling inward past the peel threshold detaches back into free desktop dragging.
+        if dockedEdge != .none {
+            let edge = dockedEdge
+            let anchorScreen = screenContaining(frame: panel.frame) ?? NSScreen.main
+            railDragEdge = edge
+            railDragScreen = anchorScreen
+            railDragStartMouse = NSEvent.mouseLocation
+            if let vf = anchorScreen?.visibleFrame {
+                railDragBaseX = (edge == .left)
+                    ? (vf.minX + 8.0)
+                    : (vf.maxX - panel.frame.width - 8.0)
+            } else {
+                railDragBaseX = panel.frame.origin.x
             }
+
+            // Cancel any in-flight reveal/hide panel frame animation before taking direct control
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                panel.animator().setFrameOrigin(panel.frame.origin)
+            }
+
+            isPeekingHidden = false
+            if isUsingMetal {
+                metalView.setEdgeDocked(true, edge: edge, peekingHidden: false)
+                metalView.setEdgeRailSlide(edge: edge, pullProgress: 0, showPeelHint: false)
+            } else {
+                evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+            }
+            setBehavior(.none, facing: edge == .left ? 1 : -1)
+            return
+        }
+
+        railDragEdge = .none
+        railDragScreen = nil
+        if !isUsingMetal {
+            evalJS("window.agyPet && window.agyPet.setDragging(true)")
+            evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
+            evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+        }
+        setBehavior(.dragged, facing: facing)
+    }
+
+    private func peelOffFromRail(proposedOrigin: NSPoint) {
+        let currentOrigin = panel.frame.origin
+        let targetClamped = clampOriginForDrag(proposedOrigin)
+        railPeelBlendOffset = NSPoint(
+            x: currentOrigin.x - targetClamped.x,
+            y: currentOrigin.y - targetClamped.y
+        )
+        railPeelBlendStartAt = ProcessInfo.processInfo.systemUptime
+
+        railDragEdge = .none
+        railDragScreen = nil
+        dockedEdge = .none
+        isPeekingHidden = false
+
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        if isUsingMetal {
+            metalView.setEdgeRailSlide(edge: .none, pullProgress: 0, showPeelHint: false)
+            metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
         } else {
             evalJS("window.agyPet && window.agyPet.setDragging(true)")
             evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
             evalJS("window.agyPet && window.agyPet.setPeeking(false)")
         }
-        if wasDocked {
-            onEdgeDockedChanged?(false)
-        }
+        onEdgeDockedChanged?(false)
         setBehavior(.dragged, facing: facing)
     }
 
@@ -442,7 +516,74 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         let now = ProcessInfo.processInfo.systemUptime
         let dt = max(0.004, min(0.1, now - lastDragTimestamp))
         let prevOrigin = panel.frame.origin
-        let clamped = clampOriginForDrag(proposedOrigin)
+
+        // 1. Magnetic Edge-Rail Sliding Mode (adjust docked Y freely; peel inward to undock)
+        if railDragEdge != .none {
+            let edge = railDragEdge
+            let curMouse = NSEvent.mouseLocation
+            let pullInward: CGFloat = (edge == .left)
+                ? (curMouse.x - railDragStartMouse.x)
+                : (railDragStartMouse.x - curMouse.x)
+            let peelThreshold = max(railPeelOffThreshold, panel.frame.width * 0.32)
+
+            // Also allow peeling outward cleanly if the user drags across a multi-monitor seam
+            // into an adjacent display.
+            let pullOutward = -pullInward
+            let outwardCrossedOtherScreen: Bool
+            if pullOutward >= peelThreshold, let anchorScreen = railDragScreen {
+                let mouseScreen = NSScreen.screens.first(where: { $0.frame.contains(curMouse) })
+                outwardCrossedOtherScreen = (mouseScreen != nil && mouseScreen != anchorScreen)
+            } else {
+                outwardCrossedOtherScreen = false
+            }
+
+            if pullInward >= peelThreshold || outwardCrossedOtherScreen {
+                peelOffFromRail(proposedOrigin: proposedOrigin)
+                // Fall through to free-drag positioning with short smooth blend
+            } else {
+                let clampedPull = max(0, min(peelThreshold, pullInward))
+                let pullProgress = clampedPull / peelThreshold
+                let rubberShift = min(16.0, clampedPull * 0.22)
+                let dirInward: CGFloat = (edge == .left) ? 1.0 : -1.0
+                let targetX = railDragBaseX + dirInward * rubberShift
+
+                let vf = (railDragScreen ?? screenContaining(frame: panel.frame) ?? NSScreen.main)?.visibleFrame ?? panel.frame
+                let clampedY = min(max(proposedOrigin.y, vf.minY), vf.maxY - panel.frame.height)
+                let curX = panel.frame.origin.x
+                let smoothX = abs(targetX - curX) > 1.0 ? (curX + (targetX - curX) * 0.42) : targetX
+
+                lastDragTimestamp = now
+                panel.setFrameOrigin(NSPoint(x: smoothX, y: clampedY))
+                if isUsingMetal {
+                    metalView.setEdgeRailSlide(
+                        edge: edge,
+                        pullProgress: pullProgress,
+                        showPeelHint: pullInward >= railPeelHintThreshold
+                    )
+                }
+                onFrameChanged?(panel.frame)
+                return
+            }
+        }
+
+        // 2. Free Desktop Dragging (with optional short post-peel blend to prevent position jump)
+        var effectiveProposed = proposedOrigin
+        if railPeelBlendStartAt > 0 {
+            let elapsed = now - railPeelBlendStartAt
+            if elapsed >= railPeelBlendDuration {
+                railPeelBlendStartAt = 0
+                railPeelBlendOffset = .zero
+            } else {
+                let t = max(0.0, min(1.0, elapsed / railPeelBlendDuration))
+                let remain = CGFloat((1.0 - t) * (1.0 - t))
+                effectiveProposed = NSPoint(
+                    x: proposedOrigin.x + railPeelBlendOffset.x * remain,
+                    y: proposedOrigin.y + railPeelBlendOffset.y * remain
+                )
+            }
+        }
+
+        let clamped = clampOriginForDrag(effectiveProposed)
         let dx = clamped.x - prevOrigin.x
         let dy = clamped.y - prevOrigin.y
 
@@ -467,6 +608,46 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     private func handleDragEnded() {
         isDragging = false
+        railPeelBlendStartAt = 0
+        railPeelBlendOffset = .zero
+
+        // Released while still on the magnetic edge rail: keep docked mode, snap cleanly
+        // back to the edge alignment at the new Y height, persist, and skip gravity drop.
+        if railDragEdge != .none {
+            let edge = railDragEdge
+            let anchorScreen = railDragScreen ?? screenContaining(frame: panel.frame) ?? NSScreen.main
+            railDragEdge = .none
+            railDragScreen = nil
+            if isUsingMetal {
+                metalView.setEdgeRailSlide(edge: .none, pullProgress: 0, showPeelHint: false)
+            }
+
+            let frame = panel.frame
+            var finalOrigin = frame.origin
+            if let vf = anchorScreen?.visibleFrame {
+                let alignedX: CGFloat = (edge == .left)
+                    ? (vf.minX + 8.0)
+                    : (vf.maxX - frame.width - 8.0)
+                let alignedY = min(max(frame.origin.y, vf.minY), vf.maxY - frame.height)
+                finalOrigin = NSPoint(x: alignedX, y: alignedY)
+                if abs(alignedX - frame.origin.x) > 0.5 || abs(alignedY - frame.origin.y) > 0.5 {
+                    animateOrigin(to: finalOrigin, duration: 0.18)
+                }
+            }
+
+            if isUsingMetal {
+                metalView.playEdgeHangSwing(edge: edge, style: .resnap)
+                metalView.syncHoverWithCurrentPointer()
+            }
+            setBehavior(.none, facing: edge == .left ? 1 : -1)
+            savePosition(origin: finalOrigin)
+            onFrameChanged?(NSRect(origin: finalOrigin, size: frame.size))
+            if !isHovering {
+                scheduleEdgePeekIfDocked()
+            }
+            return
+        }
+
         if !isUsingMetal {
             evalJS("window.agyPet && window.agyPet.setDragging(false)")
             evalJS("window.agyPet && window.agyPet.setDragVelocity(0)")
@@ -1506,6 +1687,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         edgeDwellTimer?.invalidate()
         edgeDwellTimer = nil
         pendingDockEdge = .none
+        railDragEdge = .none
+        railDragScreen = nil
+        railPeelBlendStartAt = 0
+        railPeelBlendOffset = .zero
+        if isUsingMetal {
+            metalView.setEdgeRailSlide(edge: .none, pullProgress: 0, showPeelHint: false)
+        }
         if isUsingMetal {
             metalView.setEdgeDwell(edge: .none, progress: 0, remainingSec: 0, edgeClipInset: 0)
         }
@@ -1569,7 +1757,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     private func scheduleEdgePeekIfDocked() {
         hidePeekTimer?.invalidate()
-        guard dockedEdge != .none, !isHovering, !isBusyKeepingVisible else { return }
+        guard dockedEdge != .none, !isDragging, !isHovering, !isBusyKeepingVisible else { return }
         hidePeekTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.hideToEdge()
@@ -1578,7 +1766,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     private func hideToEdge() {
-        guard dockedEdge != .none, !isPeekingHidden, !isHovering, !isBusyKeepingVisible else { return }
+        guard dockedEdge != .none, !isDragging, !isPeekingHidden, !isHovering, !isBusyKeepingVisible else { return }
         cancelStageFXAndTrajectory(restoreOrigin: false)
         guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
         let vf = screen.visibleFrame
@@ -1598,7 +1786,26 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         setBehavior(dockedEdge == .left ? .peekLeft : .peekRight, facing: dockedEdge == .left ? 1 : -1)
     }
 
-    private func revealFromEdge(undock: Bool = false) {
+    func undockFromEdge() {
+        guard dockedEdge != .none || isPeekingHidden else { return }
+        hidePeekTimer?.invalidate()
+        autoPeekReturnTimer?.invalidate()
+        cancelPendingEdgeDwell()
+        let edge = dockedEdge
+        revealFromEdge(undock: true, insetX: 36.0)
+        if let screen = screenContaining(frame: panel.frame) ?? NSScreen.main {
+            let vf = screen.visibleFrame
+            let targetX: CGFloat = (edge == .left)
+                ? (vf.minX + 36.0)
+                : (vf.maxX - panel.frame.width - 36.0)
+            let clampedY = min(max(panel.frame.origin.y, vf.minY), vf.maxY - panel.frame.height)
+            savePosition(origin: NSPoint(x: targetX, y: clampedY))
+        } else {
+            savePosition()
+        }
+    }
+
+    private func revealFromEdge(undock: Bool = false, insetX: CGFloat = 8.0) {
         let edge = dockedEdge
         guard edge != .none || isPeekingHidden else { return }
         guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
@@ -1608,6 +1815,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if undock {
             dockedEdge = .none
             if isUsingMetal {
+                metalView.setEdgeRailSlide(edge: .none, pullProgress: 0, showPeelHint: false)
                 metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
             } else {
                 evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
@@ -1620,9 +1828,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
         let targetX: CGFloat
         if edge == .left || frame.minX < vf.minX {
-            targetX = vf.minX + 8.0
+            targetX = vf.minX + insetX
         } else {
-            targetX = vf.maxX - frame.width - 8.0
+            targetX = vf.maxX - frame.width - insetX
         }
         animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y), duration: 0.30)
         if !isUsingMetal {
@@ -1650,10 +1858,11 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     // MARK: - Persistence
 
-    private func savePosition() {
+    private func savePosition(origin: NSPoint? = nil) {
+        let pt = origin ?? panel.frame.origin
         let defaults = UserDefaults.standard
-        defaults.set(Double(panel.frame.origin.x), forKey: posXKey)
-        defaults.set(Double(panel.frame.origin.y), forKey: posYKey)
+        defaults.set(Double(pt.x), forKey: posXKey)
+        defaults.set(Double(pt.y), forKey: posYKey)
         defaults.set(dockedEdge.rawValue, forKey: dockKey)
     }
 

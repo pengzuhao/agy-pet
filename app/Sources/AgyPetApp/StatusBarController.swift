@@ -10,6 +10,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var currentState: PetState = .idle
     var daemonConnected: Bool = false
     var isPetHidden: Bool = false
+    var isEdgeDocked: Bool = false
     var isShowInDockEnabled: Bool = true
     var isLaunchAtLoginEnabled: Bool = false
     var isShowcaseActive: Bool = false
@@ -50,6 +51,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onToggleAntiScreenshare: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onTogglePetVisible: (() -> Void)?
+    var onUndockFromEdge: (() -> Void)?
     var onToggleShowInDock: (() -> Void)?
     var onToggleLaunchAtLogin: (() -> Void)?
     var onRelaunchApp: (() -> Void)?
@@ -283,6 +285,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             symbol: effectivePetHidden ? "eye" : "eye.slash",
             action: #selector(handleTogglePetVisible)
         ))
+
+        if isEdgeDocked {
+            menu.addItem(makeItem(
+                title: "取消贴边",
+                symbol: "arrow.left.and.right.square",
+                action: #selector(handleUndockFromEdge),
+                toolTip: "退出贴边模式回到桌面（贴边状态下也可向屏幕内侧直接拖出）"
+            ))
+        }
 
         menu.addItem(makeItem(
             title: "在程序坞显示图标",
@@ -1091,6 +1102,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleTogglePetVisible() {
         onTogglePetVisible?()
+    }
+
+    @objc private func handleUndockFromEdge() {
+        onUndockFromEdge?()
     }
 
     @objc private func handleToggleShowInDock() {
