@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var isDuplicateInstance = false
     var instanceLockFD: Int32 = -1
     var reopenObserver: NSObjectProtocol?
+    var appNapActivityToken: NSObjectProtocol?
 
     static let showInDockDefaultsKey = "agypet.app.showInDock"
     var showInDock: Bool = (UserDefaults.standard.object(forKey: AppDelegate.showInDockDefaultsKey) as? Bool) ?? true

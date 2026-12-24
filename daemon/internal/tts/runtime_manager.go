@@ -36,7 +36,7 @@ const (
 	defaultChinaPyPIIndex = "https://pypi.tuna.tsinghua.edu.cn/simple"
 
 	maxUVArchiveBytes = 256 << 20 // 256 MiB safety cap
-	diskUsageCacheTTL = 5 * time.Second
+	diskUsageCacheTTL = 5 * time.Minute
 )
 
 var (
@@ -111,8 +111,9 @@ type RuntimeManager struct {
 	message    string
 	lastErr    string
 
-	diskUsageMB   int64
-	diskUsageTime time.Time
+	diskUsageMB         int64
+	diskUsageTime       time.Time
+	diskUsageRefreshing bool
 }
 
 // NewRuntimeManager creates a RuntimeManager for the isolated voice-engine Python runtime.
@@ -1013,27 +1014,43 @@ func validateWithinBase(base, target string) error {
 
 func (rm *RuntimeManager) cachedDiskUsageMB() int64 {
 	rm.mu.Lock()
-	if !rm.diskUsageTime.IsZero() && time.Since(rm.diskUsageTime) < diskUsageCacheTTL {
-		mb := rm.diskUsageMB
-		rm.mu.Unlock()
-		return mb
+	mb := rm.diskUsageMB
+	stale := rm.diskUsageTime.IsZero() || time.Since(rm.diskUsageTime) >= diskUsageCacheTTL
+	shouldRefresh := stale && !rm.diskUsageRefreshing
+	if shouldRefresh {
+		rm.diskUsageRefreshing = true
 	}
 	rm.mu.Unlock()
 
+	if shouldRefresh {
+		go rm.refreshDiskUsageAsync()
+	}
+	return mb
+}
+
+func (rm *RuntimeManager) refreshDiskUsageAsync() {
 	totalBytes := dirSizeBytes(rm.RuntimeDir()) + dirSizeBytes(rm.ModelsDir())
 	mb := totalBytes / (1024 * 1024)
 
 	rm.mu.Lock()
 	rm.diskUsageMB = mb
 	rm.diskUsageTime = time.Now()
+	rm.diskUsageRefreshing = false
 	rm.mu.Unlock()
-	return mb
 }
 
 func (rm *RuntimeManager) invalidateDiskUsageCache() {
 	rm.mu.Lock()
 	rm.diskUsageTime = time.Time{}
+	shouldRefresh := !rm.diskUsageRefreshing
+	if shouldRefresh {
+		rm.diskUsageRefreshing = true
+	}
 	rm.mu.Unlock()
+
+	if shouldRefresh {
+		go rm.refreshDiskUsageAsync()
+	}
 }
 
 func dirSizeBytes(root string) int64 {

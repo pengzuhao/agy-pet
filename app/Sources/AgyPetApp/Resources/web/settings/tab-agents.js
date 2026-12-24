@@ -5,6 +5,7 @@
   // Multi-Agent Integration Tab
   let agentsCache = [];
   let agentsLoading = false;
+  let lastAgentsFetchAt = 0;
   const agentGridEl = document.getElementById('agent-grid');
   const agentStatusEl = document.getElementById('agent-action-status');
   const agentPlatformPill = document.getElementById('agent-platform-pill');
@@ -102,6 +103,7 @@
       renderAgents();
       return;
     }
+    lastAgentsFetchAt = Date.now();
     agentsCache = Array.isArray(data.agents) ? data.agents : [];
     if (agentPlatformPill && data.platform) {
       agentPlatformPill.textContent = `${data.platform}`;
@@ -115,9 +117,17 @@
     renderAgents();
   }
 
-  async function loadAgents() {
+  async function loadAgents(force = false) {
+    if (agentsLoading) return;
+    const hasCache = Array.isArray(agentsCache) && agentsCache.length > 0;
+    if (!force && hasCache && (Date.now() - lastAgentsFetchAt) < 15000) {
+      renderAgents();
+      return;
+    }
     agentsLoading = true;
-    renderAgents();
+    if (!hasCache) {
+      renderAgents();
+    }
     if (bridge) {
       postNative({ type: 'loadAgents' });
       return;
@@ -155,14 +165,14 @@
       const files = Array.isArray(data.modifiedFiles) && data.modifiedFiles.length > 0 ? ` (${data.modifiedFiles.join(', ')})` : '';
       const detail = (data.message || (action === 'install' ? '接入成功' : '已卸载')) + files;
       setAgentStatus(`✓ ${agentId}：${detail}`, 'ok');
-      await loadAgents();
+      await loadAgents(true);
     } catch (err) {
       setAgentStatus(`⚠️ ${agentId} 操作失败：${err.message || err}`, 'err');
       if (btnEl) btnEl.disabled = false;
     }
   }
 
-  if (btnRefreshAgents) btnRefreshAgents.onclick = () => loadAgents();
+  if (btnRefreshAgents) btnRefreshAgents.onclick = () => loadAgents(true);
 
 
   modules.agents = {

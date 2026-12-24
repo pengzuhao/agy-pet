@@ -378,6 +378,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <string>13.0</string>
   <key>LSUIElement</key>
   <false/>
+  <key>NSAppSleepDisabled</key>
+  <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>

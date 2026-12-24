@@ -54,10 +54,27 @@ final class SystemMonitor {
     private var sceneFocusTimer: Timer?
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "com.agypet.network.monitor", qos: .utility)
+    private let hardwareSampleQueue = DispatchQueue(label: "com.agypet.sysmon.hardware", qos: .utility)
+    private var isHardwareSampleInFlight = false
+    private var hardwareSampleGeneration: UInt64 = 0
+    private var lastRawExternalMicRunning = false
+    private var lastCameraRunning = false
     private var offlineDebounceTimer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var audioOutputListenerBlock: AudioObjectPropertyListenerBlock?
+
+    private struct HardwareSampleSnapshot: Sendable {
+        let hasBattery: Bool
+        let batteryPercent: Int
+        let isCharging: Bool
+        let isPluggedIn: Bool
+        let audioOutputName: String
+        let audioOutputRunning: Bool
+        let audioOutputIsHeadphones: Bool
+        let rawExternalMicRunning: Bool
+        let cameraRunning: Bool
+    }
 
     // Local 1-hour category snooze table (perf | power | network | wellness | scene | all)
     private var snoozedCategoriesUntil: [String: Date] = [:]
@@ -200,6 +217,10 @@ final class SystemMonitor {
 
     func stop() {
         isRunning = false
+        hardwareSampleGeneration &+= 1
+        isHardwareSampleInFlight = false
+        lastRawExternalMicRunning = false
+        lastCameraRunning = false
         sampleTimer?.invalidate()
         sampleTimer = nil
         sceneFocusTimer?.invalidate()
@@ -236,7 +257,7 @@ final class SystemMonitor {
         metrics.activeScene = scene
         metrics.activeAppName = appName
 
-        evaluateMeetingState()
+        evaluateMeetingState(rawMicRunning: lastRawExternalMicRunning, camRunning: lastCameraRunning)
         recomputeMoodAndPublish()
 
         if sceneChanged {
@@ -356,13 +377,15 @@ final class SystemMonitor {
             mElement: kAudioObjectPropertyElementMain
         )
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            // Execute CoreAudio HAL property queries off the main thread on hardwareSampleQueue.
+            let outputInfo = SystemMonitor.queryDefaultOutputAudio()
             Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                self.sampleAudioAndMeeting(isInitial: false)
+                guard let self = self, self.isRunning else { return }
+                self.applyAudioOutputSnapshot(outputInfo, isInitial: false)
                 self.recomputeMoodAndPublish()
             }
         }
-        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main, block) == noErr {
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, hardwareSampleQueue, block) == noErr {
             audioOutputListenerBlock = block
         }
     }
@@ -374,7 +397,7 @@ final class SystemMonitor {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        _ = AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, DispatchQueue.main, block)
+        _ = AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, hardwareSampleQueue, block)
         audioOutputListenerBlock = nil
     }
 
@@ -448,13 +471,80 @@ final class SystemMonitor {
         sampleCPU(isInitial: isInitial)
         sampleMemoryAndSwap(isInitial: isInitial)
         sampleThermal(isInitial: isInitial)
-        samplePower(isInitial: isInitial)
-        sampleAudioAndMeeting(isInitial: isInitial)
         sampleDisplays(isInitial: isInitial)
         sampleWellness(elapsedSec: elapsed, isInitial: isInitial)
 
         metrics.updatedAt = Self.formattedNow()
         recomputeMoodAndPublish()
+
+        // Offload blocking IOKit/CoreAudio/CoreMediaIO HAL IPC to background queue so MainActor never stalls.
+        scheduleAsyncHardwareSample(isInitial: isInitial)
+    }
+
+    private func scheduleAsyncHardwareSample(isInitial: Bool) {
+        guard isRunning, !isHardwareSampleInFlight else { return }
+        isHardwareSampleInFlight = true
+        let gen = hardwareSampleGeneration
+        let skipMicCheck = isCurrentlySelfRecordingOrInTeardownGrace()
+        let checkPower = config.monitorPowerEnabled || isInitial
+        let checkAudioAndMeeting = config.monitorPowerEnabled || config.monitorSceneEnabled || isInitial
+
+        hardwareSampleQueue.async { [weak self] in
+            let snap = SystemMonitor.collectHardwareSnapshot(
+                skipExternalMicCheck: skipMicCheck,
+                checkPower: checkPower,
+                checkAudioAndMeeting: checkAudioAndMeeting
+            )
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.isHardwareSampleInFlight = false
+                guard self.isRunning, self.hardwareSampleGeneration == gen else { return }
+                if checkPower {
+                    self.applyPowerSnapshot(
+                        foundBattery: snap.hasBattery,
+                        batteryPct: snap.batteryPercent,
+                        isCharging: snap.isCharging,
+                        isPluggedIn: snap.isPluggedIn,
+                        isInitial: isInitial
+                    )
+                }
+                if checkAudioAndMeeting {
+                    self.applyAudioOutputSnapshot(
+                        (snap.audioOutputName, snap.audioOutputRunning, snap.audioOutputIsHeadphones),
+                        isInitial: isInitial
+                    )
+                    let stillSelfRecording = self.isCurrentlySelfRecordingOrInTeardownGrace()
+                    let rawMic = !stillSelfRecording && snap.rawExternalMicRunning
+                    self.lastRawExternalMicRunning = rawMic
+                    self.lastCameraRunning = snap.cameraRunning
+                    self.evaluateMeetingState(rawMicRunning: rawMic, camRunning: snap.cameraRunning)
+                }
+                self.metrics.updatedAt = Self.formattedNow()
+                self.recomputeMoodAndPublish()
+            }
+        }
+    }
+
+    private nonisolated static func collectHardwareSnapshot(
+        skipExternalMicCheck: Bool,
+        checkPower: Bool,
+        checkAudioAndMeeting: Bool
+    ) -> HardwareSampleSnapshot {
+        let power = checkPower ? queryPowerSnapshot() : (hasBattery: false, batteryPercent: 100, isCharging: false, isPluggedIn: true)
+        let audio = checkAudioAndMeeting ? queryDefaultOutputAudio() : (name: "", isRunning: false, isHeadphones: false)
+        let rawMic = (checkAudioAndMeeting && !skipExternalMicCheck) ? isAnyInputAudioRunning() : false
+        let cam = checkAudioAndMeeting ? isAnyCameraRunning() : false
+        return HardwareSampleSnapshot(
+            hasBattery: power.hasBattery,
+            batteryPercent: power.batteryPercent,
+            isCharging: power.isCharging,
+            isPluggedIn: power.isPluggedIn,
+            audioOutputName: audio.name,
+            audioOutputRunning: audio.isRunning,
+            audioOutputIsHeadphones: audio.isHeadphones,
+            rawExternalMicRunning: rawMic,
+            cameraRunning: cam
+        )
     }
 
     // MARK: - CPU (>80% for 10s -> overheat + topProcess) & Memory / Swap (swap_stress)
@@ -672,12 +762,10 @@ final class SystemMonitor {
 
     // MARK: - Power & Battery (<20% low_battery, <10% battery_critical, plugged, unplugged, 100% battery_full)
 
-    private func samplePower(isInitial: Bool) {
+    private nonisolated static func queryPowerSnapshot() -> (hasBattery: Bool, batteryPercent: Int, isCharging: Bool, isPluggedIn: Bool) {
         guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let sources = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else {
-            metrics.hasBattery = false
-            metrics.isPluggedIn = true
-            return
+            return (false, 100, false, true)
         }
 
         var foundBattery = false
@@ -699,7 +787,16 @@ final class SystemMonitor {
                 break
             }
         }
+        return (foundBattery, batteryPct, isCharging, isPluggedIn)
+    }
 
+    private func applyPowerSnapshot(
+        foundBattery: Bool,
+        batteryPct: Int,
+        isCharging: Bool,
+        isPluggedIn: Bool,
+        isInitial: Bool
+    ) {
         metrics.hasBattery = foundBattery
         metrics.batteryPercent = batteryPct
         metrics.isCharging = isCharging
@@ -755,8 +852,7 @@ final class SystemMonitor {
 
     // MARK: - CoreAudio Output (AirPods / Bluetooth Headphones) & Mic / Camera Meeting Quiet Mode
 
-    private func sampleAudioAndMeeting(isInitial: Bool) {
-        let outputInfo = Self.queryDefaultOutputAudio()
+    private func applyAudioOutputSnapshot(_ outputInfo: (name: String, isRunning: Bool, isHeadphones: Bool), isInitial: Bool) {
         metrics.audioOutputName = outputInfo.name
         metrics.audioPlaying = outputInfo.isRunning && !isSelfPlayingAudio
         metrics.headphonesConnected = outputInfo.isHeadphones
@@ -777,8 +873,6 @@ final class SystemMonitor {
                 )
             }
         }
-
-        evaluateMeetingState()
     }
 
     private func isCurrentlySelfRecordingOrInTeardownGrace() -> Bool {
@@ -790,15 +884,14 @@ final class SystemMonitor {
         return false
     }
 
-    private func evaluateMeetingState() {
+    private func evaluateMeetingState(rawMicRunning: Bool, camRunning: Bool) {
         let selfRecording = isCurrentlySelfRecordingOrInTeardownGrace()
-        let rawMicRunning = !selfRecording && Self.isAnyInputAudioRunning()
-        let camRunning = Self.isAnyCameraRunning()
+        let effectiveRawMic = !selfRecording && rawMicRunning
 
         // Require >= 2.5s sustained external mic usage so transient system probes never falsely trigger meeting mode.
         let now = Date()
         let micRunning: Bool
-        if rawMicRunning {
+        if effectiveRawMic {
             if externalMicFirstSeenAt == nil {
                 externalMicFirstSeenAt = now
             }
@@ -1005,7 +1098,7 @@ final class SystemMonitor {
 
     // MARK: - Low-Level CoreAudio / CoreMediaIO / Top Processes Helpers
 
-    private static func queryDefaultOutputAudio() -> (name: String, isRunning: Bool, isHeadphones: Bool) {
+    private nonisolated static func queryDefaultOutputAudio() -> (name: String, isRunning: Bool, isHeadphones: Bool) {
         var deviceID = AudioDeviceID(0)
         var propSize = UInt32(MemoryLayout<AudioDeviceID>.size)
         var address = AudioObjectPropertyAddress(
@@ -1085,7 +1178,7 @@ final class SystemMonitor {
         return (devName, isRunning, isHeadphones)
     }
 
-    private static func deviceHasStreams(_ deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {
+    private nonisolated static func deviceHasStreams(_ deviceID: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {
         var streamAddr = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams,
             mScope: scope,
@@ -1095,7 +1188,7 @@ final class SystemMonitor {
         return AudioObjectGetPropertyDataSize(deviceID, &streamAddr, 0, nil, &streamSize) == noErr && streamSize > 0
     }
 
-    private static func isInputDeviceRunning(_ deviceID: AudioDeviceID) -> Bool {
+    private nonisolated static func isInputDeviceRunning(_ deviceID: AudioDeviceID) -> Bool {
         guard deviceID != kAudioObjectUnknown,
               deviceHasStreams(deviceID, scope: kAudioObjectPropertyScopeInput) else {
             return false
@@ -1129,7 +1222,7 @@ final class SystemMonitor {
     }
 
     /// Queries BOTH default input device and ALL CoreAudio input devices for `kAudioDevicePropertyDeviceIsRunningSomewhere`.
-    private static func isAnyInputAudioRunning() -> Bool {
+    private nonisolated static func isAnyInputAudioRunning() -> Bool {
         // Fast path: check default input device first
         var defaultInputID = AudioDeviceID(0)
         var defSize = UInt32(MemoryLayout<AudioDeviceID>.size)
@@ -1169,7 +1262,7 @@ final class SystemMonitor {
     }
 
     /// Traverses `kCMIOHardwarePropertyDevices` via `CMIOObjectGetPropertyData` to detect active camera capture.
-    private static func isAnyCameraRunning() -> Bool {
+    private nonisolated static func isAnyCameraRunning() -> Bool {
         var propAddress = CMIOObjectPropertyAddress(
             mSelector: CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
             mScope: CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
@@ -1203,7 +1296,7 @@ final class SystemMonitor {
         return false
     }
 
-    private static func looksLikeHeadphones(_ name: String) -> Bool {
+    private nonisolated static func looksLikeHeadphones(_ name: String) -> Bool {
         let lower = name.lowercased()
         let keywords = ["airpods", "headphone", "earpod", "buds", "beats", "sony", "bose", "wh-", "wf-", "sennheiser", "bluetooth", "耳机", "头戴"]
         return keywords.contains(where: { lower.contains($0) })

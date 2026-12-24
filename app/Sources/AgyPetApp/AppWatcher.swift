@@ -7,6 +7,9 @@ final class AppWatcher {
     private nonisolated(unsafe) var workspaceObservers: [NSObjectProtocol] = []
     private nonisolated(unsafe) var jealousyTimer: Timer?
     private nonisolated(unsafe) var fullscreenPollTimer: Timer?
+    private let windowProbeQueue = DispatchQueue(label: "com.agypet.appwatcher.windowprobe", qos: .utility)
+    private var isWindowProbeInFlight = false
+    private var probeGeneration: UInt64 = 0
     private var lastJealousyTriggerAt: Date = .distantPast
     private var isAutoHidden = false
     private(set) var isRunning = false
@@ -81,17 +84,13 @@ final class AppWatcher {
                 let front = NSWorkspace.shared.frontmostApplication
                 let isBrowser = self.isBrowserApp(front)
                 let isBlacklisted = self.isBlacklistedFullscreenApp(front)
-                guard isBrowser || isBlacklisted else {
+                guard let front, isBrowser || isBlacklisted else {
                     if self.isAutoHidden {
                         self.setAutoHidden(false)
                     }
                     return
                 }
-                let fullscreen = front.map { self.isProcessFullscreen(pid: $0.processIdentifier) } ?? false
-                self.setAutoHidden(isBlacklisted && fullscreen)
-                if isBrowser {
-                    self.notifyForegroundScene(front, knownFullscreen: fullscreen)
-                }
+                self.probeFullscreenAsync(for: front, isBlacklisted: isBlacklisted, isBrowser: isBrowser)
             }
         }
 
@@ -100,6 +99,8 @@ final class AppWatcher {
 
     func stop() {
         isRunning = false
+        probeGeneration &+= 1
+        isWindowProbeInFlight = false
         let center = NSWorkspace.shared.notificationCenter
         for obs in workspaceObservers {
             center.removeObserver(obs)
@@ -240,8 +241,7 @@ final class AppWatcher {
 
         // 5. Browsers (detect browser fullscreen video -> video_chill, otherwise browser)
         if isBrowserApp(app) {
-            let fullscreen = knownFullscreen ?? isProcessFullscreen(pid: app.processIdentifier)
-            if fullscreen {
+            if let fullscreen = knownFullscreen, fullscreen {
                 return ("video_chill", false)
             }
             return ("browser", false)
@@ -257,30 +257,55 @@ final class AppWatcher {
     }
 
     private func evaluateFullscreenAutoHide() {
-        guard let front = NSWorkspace.shared.frontmostApplication,
-              isBlacklistedFullscreenApp(front) else {
+        guard let front = NSWorkspace.shared.frontmostApplication else {
             setAutoHidden(false)
             return
         }
-
-        let fullscreen = isProcessFullscreen(pid: front.processIdentifier)
-        setAutoHidden(fullscreen)
+        let isBlacklisted = isBlacklistedFullscreenApp(front)
+        let isBrowser = isBrowserApp(front)
+        guard isBlacklisted || isBrowser else {
+            setAutoHidden(false)
+            return
+        }
+        probeFullscreenAsync(for: front, isBlacklisted: isBlacklisted, isBrowser: isBrowser)
     }
 
-    private func isProcessFullscreen(pid: pid_t) -> Bool {
+    private func probeFullscreenAsync(for app: NSRunningApplication, isBlacklisted: Bool, isBrowser: Bool) {
+        guard isRunning, !isWindowProbeInFlight else { return }
+        isWindowProbeInFlight = true
+        probeGeneration &+= 1
+        let gen = probeGeneration
+        let targetPID = app.processIdentifier
+        let screenFrames = NSScreen.screens.map(\.frame)
+
+        windowProbeQueue.async { [weak self] in
+            let fullscreen = AppWatcher.isProcessFullscreen(pid: targetPID, screenFrames: screenFrames)
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.isWindowProbeInFlight = false
+                guard self.isRunning, self.probeGeneration == gen else { return }
+                guard let currentFront = NSWorkspace.shared.frontmostApplication,
+                      currentFront.processIdentifier == targetPID else { return }
+                self.setAutoHidden(isBlacklisted && fullscreen)
+                if isBrowser {
+                    self.notifyForegroundScene(currentFront, knownFullscreen: fullscreen)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func isProcessFullscreen(pid: pid_t, screenFrames: [CGRect]) -> Bool {
         guard let windowList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return false
         }
 
-        let screens = NSScreen.screens
         for info in windowList {
             guard let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == pid else { continue }
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
             guard let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else { continue }
 
-            for screen in screens {
-                let screenFrame = screen.frame
+            for screenFrame in screenFrames {
                 // Consider fullscreen if window covers >= 98% of the screen width and height
                 if rect.width >= screenFrame.width * 0.98 && rect.height >= screenFrame.height * 0.98 {
                     return true

@@ -149,11 +149,11 @@ extension AppDelegate {
 
     func beginVoiceCapture(mode: VoiceHotkeyMode, isClickToggle: Bool = false) {
         if !config.sttEnabled {
-            bubbleController.showToast("🎙️ 语音识别（STT）已关闭，请在运行模式或设置中心开启后再说话", duration: 3.4)
+            bubbleController.showToast("🎙️ 语音识别（STT）已关闭，请在运行模式或设置中心开启后再说话", duration: 3.4, forceShow: true)
             return
         }
         if !config.companionEnabled {
-            bubbleController.showToast("🤖 AI 伴侣引擎已关闭，请在运行模式或设置中心开启后再语音对话", duration: 3.4)
+            bubbleController.showToast("🤖 AI 伴侣引擎已关闭，请在运行模式或设置中心开启后再语音对话", duration: 3.4, forceShow: true)
             return
         }
         // Hard Barge-in: immediately silence current audio & notify daemon + pre-warm Gemini/MLX TTS!
@@ -366,11 +366,11 @@ extension AppDelegate {
 
     private func enterChatMode() {
         if !config.sttEnabled {
-            bubbleController.showToast("🎙️ 语音识别（STT）已关闭，无法开启连续聊天模式", duration: 3.4)
+            bubbleController.showToast("🎙️ 语音识别（STT）已关闭，无法开启连续聊天模式", duration: 3.4, forceShow: true)
             return
         }
         if !config.companionEnabled {
-            bubbleController.showToast("🤖 AI 伴侣引擎已关闭，无法开启连续聊天模式", duration: 3.4)
+            bubbleController.showToast("🤖 AI 伴侣引擎已关闭，无法开启连续聊天模式", duration: 3.4, forceShow: true)
             return
         }
         if isManuallyHidden {

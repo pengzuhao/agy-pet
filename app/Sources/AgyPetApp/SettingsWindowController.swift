@@ -23,6 +23,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var isWebLoaded = false
     private var didPushInitialBootstrap = false
     private var lastPushedConfig: AppConfig?
+    private var lastBootstrapSignature: String = ""
+    private var activeWebTab: String = "general"
+    private var idleTeardownTimer: Timer?
     private var latestPreviewReqId: String = ""
 
     private var config: AppConfig = .default
@@ -72,6 +75,8 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onUninstallVoiceRuntimeRequested: ((_ removeModels: Bool) -> Void)?
 
     func show(tab: String? = nil) {
+        idleTeardownTimer?.invalidate()
+        idleTeardownTimer = nil
         if let tab = tab, !tab.isEmpty {
             pendingTab = tab
         }
@@ -80,10 +85,13 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             createWindow()
         }
         guard let window = window else { return }
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         if !created && isWebLoaded {
-            pushBootstrapState()
+            pushBootstrapState(force: false)
         }
         flushPendingTabIfNeeded()
     }
@@ -117,7 +125,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
         self.daemonBaseURL = daemonBaseURL
         if isWebLoaded && window?.isVisible == true {
-            pushBootstrapState()
+            pushBootstrapState(force: false)
         }
     }
 
@@ -222,7 +230,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
 
     func updateSystemMetrics(_ metrics: SystemMetrics) {
         self.latestMetrics = metrics
-        guard isWebLoaded, window?.isVisible == true else { return }
+        guard isWebLoaded, window?.isVisible == true, activeWebTab == "security" else { return }
         if let json = JSONBridge.encodeToString(metrics) {
             evalJS("window.agySettings && window.agySettings.updateSystemMetrics(\(json))")
         }
@@ -293,12 +301,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         topDragBar.autoresizingMask = [.width, .minYMargin]
         container.addSubview(topDragBar)
 
-        // Native drag zone over the top-left AGY-Pet brand header (above the first nav button).
+        // Native drag zone over the top-left AGY-Pet brand header (strictly above the first nav button).
         let brandDragZone = SettingsTitlebarDragView(frame: NSRect(
             x: 0,
-            y: rect.height - 96,
+            y: rect.height - 90,
             width: 204,
-            height: 60
+            height: 54
         ))
         brandDragZone.autoresizingMask = [.minYMargin]
         container.addSubview(brandDragZone)
@@ -314,8 +322,23 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
     }
 
-    private func pushBootstrapState() {
+    private func computeBootstrapSignature() -> String {
+        let packSig = packs.map { "\($0.id):\($0.name):\($0.motionCatalog?.count ?? 0)" }.joined(separator: ",")
+        let personaSig = personas.map(\.id).joined(separator: ",")
+        let voiceSig = voices.map(\.id).joined(separator: ",")
+        let hkSig = hotkeyStatuses.map { "\($0.id):\($0.registered)" }.joined(separator: ",")
+        let healthSig = "\(health?.ok ?? false):\(health?.lsConnected ?? false):\(health?.ttsStatus ?? ""):\(health?.sttStatus ?? ""):\(health?.runtimeMode ?? "")"
+        let cfgStr = JSONBridge.encodeToString(config) ?? ""
+        return "\(daemonConnected)|\(isShowcaseActive)|\(showInDock)|\(launchAtLogin)|\(daemonBaseURL)|\(healthSig)|\(hkSig)|\(packSig)|\(personaSig)|\(voiceSig)|\(cfgStr)"
+    }
+
+    private func pushBootstrapState(force: Bool = true) {
         guard isWebLoaded, window?.isVisible == true else { return }
+        let sig = computeBootstrapSignature()
+        if !force && didPushInitialBootstrap && sig == lastBootstrapSignature {
+            return
+        }
+        lastBootstrapSignature = sig
         didPushInitialBootstrap = true
         lastPushedConfig = config
         let enc = JSONBridge.encoder
@@ -367,7 +390,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         switch type {
         case "ready":
             if !didPushInitialBootstrap {
-                pushBootstrapState()
+                pushBootstrapState(force: true)
+            }
+        case "tabChanged":
+            if let tab = dict["tab"] as? String, !tab.isEmpty {
+                activeWebTab = tab
+                if tab == "security", let json = JSONBridge.encodeToString(latestMetrics) {
+                    evalJS("window.agySettings && window.agySettings.updateSystemMetrics(\(json))")
+                }
             }
         case "startWindowDrag":
             if let win = window,
@@ -744,13 +774,30 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         isWebLoaded = true
         if !didPushInitialBootstrap {
-            pushBootstrapState()
+            pushBootstrapState(force: true)
         }
         flushPendingTabIfNeeded()
     }
 
     func windowWillClose(_ notification: Notification) {
-        // Release WKWebView/WebContent process when Settings closes to avoid idle memory bloat.
+        // Keep WKWebView warm for 120s so reopening Settings is instant (0ms cold start),
+        // then release the WebContent process automatically if idle to stay memory-frugal.
+        if isWebLoaded {
+            evalJS("window.agySettings && window.agySettings.onWindowHidden && window.agySettings.onWindowHidden()")
+        }
+        latestPreviewReqId = ""
+        idleTeardownTimer?.invalidate()
+        idleTeardownTimer = Timer.scheduledTimer(withTimeInterval: 120.0, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.window?.isVisible != true else { return }
+                self.teardownWebViewAndWindow()
+            }
+        }
+    }
+
+    private func teardownWebViewAndWindow() {
+        idleTeardownTimer?.invalidate()
+        idleTeardownTimer = nil
         if let wv = webView {
             wv.stopLoading()
             wv.navigationDelegate = nil
@@ -763,6 +810,8 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         isWebLoaded = false
         didPushInitialBootstrap = false
         lastPushedConfig = nil
+        lastBootstrapSignature = ""
+        activeWebTab = "general"
         latestPreviewReqId = ""
     }
 }
