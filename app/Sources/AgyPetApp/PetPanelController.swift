@@ -138,6 +138,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     // Global mouse gaze monitors
     private nonisolated(unsafe) var globalMouseMonitor: Any?
     private nonisolated(unsafe) var localMouseMonitor: Any?
+    private nonisolated(unsafe) var screenParamsObserver: NSObjectProtocol?
     private var lastPointerPushAt: TimeInterval = 0
     private var lastPointerNX: CGFloat = 0
     private var lastPointerNY: CGFloat = 0
@@ -198,9 +199,22 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         wireMetalViewCallbacks()
         restoreSavedPosition()
         syncMouseTrackingForEngine()
+
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reconcilePositionForCurrentScreens()
+            }
+        }
     }
 
     deinit {
+        if let obs = screenParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         hidePeekTimer?.invalidate()
         edgeDwellTimer?.invalidate()
         physicsTimer?.invalidate()
@@ -228,6 +242,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if let lm = localMouseMonitor {
             NSEvent.removeMonitor(lm)
             localMouseMonitor = nil
+        }
+        if let obs = screenParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
+            screenParamsObserver = nil
         }
     }
 
@@ -1901,6 +1919,35 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             let x = vf.maxX - side - 36
             let y = vf.minY
             panel.setFrame(NSRect(x: x, y: y, width: side, height: side), display: true)
+        }
+    }
+
+    /// Keeps pet & edge-docked coordinates safely inside active displays when external monitors attach/detach.
+    func reconcilePositionForCurrentScreens() {
+        let frame = panel.frame
+        let targetScreen = screenContaining(frame: frame) ?? NSScreen.main ?? NSScreen.screens.first
+        guard let screen = targetScreen else { return }
+        let vf = screen.visibleFrame
+        let side = frame.size
+
+        let targetOrigin: NSPoint
+        if dockedEdge != .none {
+            let y = min(max(frame.origin.y, vf.minY), max(vf.minY, vf.maxY - side.height))
+            let x: CGFloat
+            if isPeekingHidden {
+                x = (dockedEdge == .left) ? (vf.minX - side.width * 0.44) : (vf.maxX - side.width * 0.56)
+            } else {
+                x = (dockedEdge == .left) ? (vf.minX + 8.0) : (vf.maxX - side.width - 8.0)
+            }
+            targetOrigin = NSPoint(x: x, y: y)
+        } else {
+            targetOrigin = clampOriginStrictlyInsideVisibleFrame(frame.origin, size: side, visibleFrame: vf)
+        }
+
+        if abs(targetOrigin.x - frame.origin.x) > 1.0 || abs(targetOrigin.y - frame.origin.y) > 1.0 {
+            panel.setFrameOrigin(targetOrigin)
+            savePosition(origin: targetOrigin)
+            onFrameChanged?(panel.frame)
         }
     }
 

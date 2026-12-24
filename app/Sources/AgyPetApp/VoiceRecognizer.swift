@@ -204,10 +204,71 @@ private final class VoiceTapBridge: @unchecked Sendable {
     }
 }
 
+private final class VoiceAudioController: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.agypet.voice.audio", qos: .userInitiated)
+    private let audioEngine = AVAudioEngine()
+    private var tapInstalled = false
+
+    func startCapture(
+        onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void
+    ) async -> Result<Void, Error> {
+        await withCheckedContinuation { cont in
+            queue.async { [weak self] in
+                guard let self = self else {
+                    cont.resume(returning: .failure(NSError(domain: "AgyPet.Voice", code: -1, userInfo: [NSLocalizedDescriptionKey: "录音控制器已释放"])))
+                    return
+                }
+                if self.audioEngine.isRunning {
+                    self.audioEngine.stop()
+                }
+                let inputNode = self.audioEngine.inputNode
+                if self.tapInstalled {
+                    inputNode.removeTap(onBus: 0)
+                    self.tapInstalled = false
+                }
+                let format = inputNode.outputFormat(forBus: 0)
+                guard format.sampleRate > 0 && format.channelCount > 0 else {
+                    cont.resume(returning: .failure(NSError(domain: "AgyPet.Voice", code: -2, userInfo: [NSLocalizedDescriptionKey: "未检测到可用麦克风输入设备"])))
+                    return
+                }
+                inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                    onBuffer(buffer)
+                }
+                self.tapInstalled = true
+                self.audioEngine.prepare()
+                do {
+                    try self.audioEngine.start()
+                    cont.resume(returning: .success(()))
+                } catch {
+                    inputNode.removeTap(onBus: 0)
+                    self.tapInstalled = false
+                    if self.audioEngine.isRunning {
+                        self.audioEngine.stop()
+                    }
+                    cont.resume(returning: .failure(error))
+                }
+            }
+        }
+    }
+
+    func stopCapture() {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if self.tapInstalled {
+                self.audioEngine.inputNode.removeTap(onBus: 0)
+                self.tapInstalled = false
+            }
+            if self.audioEngine.isRunning {
+                self.audioEngine.stop()
+            }
+        }
+    }
+}
+
 @MainActor
 final class VoiceRecognizer {
     private let recognizer: SFSpeechRecognizer?
-    private let audioEngine = AVAudioEngine()
+    private let audioController = VoiceAudioController()
     private let tapBridge = VoiceTapBridge()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -318,16 +379,8 @@ final class VoiceRecognizer {
         self.recognitionRequest = request
         tapBridge.reset(request: request)
 
-        let inputNode = audioEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0 && format.channelCount > 0 else {
-            onError?("未检测到可用麦克风输入设备")
-            return false
-        }
-
         let bridge = self.tapBridge
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        let startResult = await audioController.startCapture { [weak self] buffer in
             bridge.appendAndRecord(buffer)
             let rms = Self.computeRMS(buffer: buffer)
             let now = ProcessInfo.processInfo.systemUptime
@@ -340,12 +393,17 @@ final class VoiceRecognizer {
             }
         }
 
-        audioEngine.prepare()
-        do {
-            try audioEngine.start()
-        } catch {
+        guard self.activeSessionID == sessionID else {
+            audioController.stopCapture()
+            return false
+        }
+
+        if case let .failure(error) = startResult {
             cleanupEngine()
-            onError?("无法启动麦克风录音：\(error.localizedDescription)")
+            let msg = (error as NSError).domain == "AgyPet.Voice"
+                ? error.localizedDescription
+                : "无法启动麦克风录音：\(error.localizedDescription)"
+            onError?(msg)
             return false
         }
 
@@ -462,8 +520,7 @@ final class VoiceRecognizer {
             }
         }
 
-        audioEngine.inputNode.removeTap(onBus: 0)
-        audioEngine.stop()
+        audioController.stopCapture()
         if let exported = tapBridge.exportRecordedWAV() {
             self.lastRecordedWAV = exported.data
             self.lastRecordedDurationSec = exported.durationSec
@@ -519,10 +576,7 @@ final class VoiceRecognizer {
     }
 
     private func cleanupEngine() {
-        if audioEngine.isRunning {
-            audioEngine.stop()
-        }
-        audioEngine.inputNode.removeTap(onBus: 0)
+        audioController.stopCapture()
         tapBridge.clear()
         recognitionRequest?.endAudio()
         recognitionRequest = nil

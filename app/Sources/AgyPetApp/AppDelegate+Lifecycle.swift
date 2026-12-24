@@ -20,6 +20,12 @@ extension AppDelegate {
             return
         }
 
+        // Prevent macOS App Nap from throttling RunLoop/Carbon hotkey delivery while pet floats or docks.
+        appNapActivityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "AGY-Pet global voice hotkey and real-time AI companion"
+        )
+
         applyDockVisibility(showInDock, persist: false, showFeedback: false)
         installStandardMainMenu()
 
@@ -93,6 +99,10 @@ extension AppDelegate {
             // Synchronously tear down agy-petd + voice-engine process group so zero orphan processes remain.
             daemon.shutdownManagedDaemonSync()
             releaseSingleInstanceLock()
+        }
+        if let token = appNapActivityToken {
+            ProcessInfo.processInfo.endActivity(token)
+            appNapActivityToken = nil
         }
     }
 
@@ -178,10 +188,9 @@ extension AppDelegate {
         } else {
             syncPanelVisibility()
         }
+        petController.reconcilePositionForCurrentScreens()
         petController.panel.orderFrontRegardless()
-        if !bubbleController.isShowingQuota && !bubbleController.isShowingSystem && bubbleController.activeApproval == nil {
-            bubbleController.showToast("\(activeSelfName)已经在这里陪你啦✨", duration: 2.2)
-        }
+        openSettingsWindow()
     }
 
     func togglePetVisibilityFromUser() {

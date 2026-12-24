@@ -195,10 +195,42 @@
   };
 
   let activeTabName = 'general';
-  const mainScroller = document.querySelector('.main');
+  let tabRenderRafId = 0;
+  let prewarmTimerId = 0;
+  const navButtons = Array.from(document.querySelectorAll('.nav-btn'));
+  const sectionEls = Array.from(document.querySelectorAll('.section'));
+  const sectionByTab = new Map(sectionEls.map((el) => [el.id.replace(/^tab-/, ''), el]));
   const modules = {};
   const dirtyTabs = new Set(['general', 'packs', 'voice', 'agents', 'security']);
   let hotkeysDirty = true;
+
+  function cancelIdleTabPrewarm() {
+    if (prewarmTimerId) {
+      clearTimeout(prewarmTimerId);
+      prewarmTimerId = 0;
+    }
+  }
+
+  function scheduleIdleTabPrewarm() {
+    cancelIdleTabPrewarm();
+    const order = ['voice', 'security', 'agents', 'packs', 'general'].filter((t) => t !== activeTabName);
+    let idx = 0;
+    function step() {
+      prewarmTimerId = 0;
+      while (idx < order.length && !dirtyTabs.has(order[idx])) {
+        idx += 1;
+      }
+      if (idx >= order.length) return;
+      const tab = order[idx++];
+      if (dirtyTabs.has(tab)) {
+        renderTab(tab);
+      }
+      if (idx < order.length) {
+        prewarmTimerId = setTimeout(step, 140);
+      }
+    }
+    prewarmTimerId = setTimeout(step, 180);
+  }
 
   function renderTab(tab) {
     dirtyTabs.delete(tab);
@@ -232,27 +264,52 @@
   function activateTab(rawTab) {
     const tab = TAB_ALIAS_MAP[rawTab] || 'general';
     activeTabName = tab;
-    document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === tab));
-    document.querySelectorAll('.section').forEach((sec) => sec.classList.toggle('active', sec.id === `tab-${tab}`));
-    if (mainScroller) mainScroller.scrollTop = 0;
+    for (let i = 0; i < navButtons.length; i++) {
+      navButtons[i].classList.toggle('active', navButtons[i].getAttribute('data-tab') === tab);
+    }
+    for (let i = 0; i < sectionEls.length; i++) {
+      sectionEls[i].classList.toggle('active', sectionEls[i].id === `tab-${tab}`);
+    }
+    const targetSec = sectionByTab.get(tab);
+    if (targetSec && targetSec.scrollTop !== 0) {
+      targetSec.scrollTop = 0;
+    }
+    postNative({ type: 'tabChanged', tab });
     if (tab !== 'packs' && modules.packs && modules.packs.stopInlineVideoPreview) {
       modules.packs.stopInlineVideoPreview();
     }
-    if (dirtyTabs.has(tab) || (tab === 'security' && hotkeysDirty)) {
-      renderTab(tab);
-    }
-    if (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error')) {
-      fetchVoiceRuntime();
-    }
-    if (tab === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
-      modules.packs.fetchPackCatalog();
-    }
-    if (tab === 'security' && modules.system && modules.system.renderSystemMetrics) {
-      modules.system.renderSystemMetrics();
-    }
-    if (tab === 'agents' && modules.agents && modules.agents.loadAgents) {
-      modules.agents.loadAgents();
-    }
+
+    const needsRender = dirtyTabs.has(tab) || (tab === 'security' && hotkeysDirty);
+    const needsPostWork = (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error'))
+      || tab === 'packs'
+      || tab === 'security'
+      || tab === 'agents';
+    if (!needsRender && !needsPostWork) return;
+
+    const runTabWork = () => {
+      if (activeTabName !== tab) return;
+      if (dirtyTabs.has(tab) || (tab === 'security' && hotkeysDirty)) {
+        renderTab(tab);
+      }
+      if (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error')) {
+        fetchVoiceRuntime();
+      }
+      if (tab === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
+        modules.packs.fetchPackCatalog(false);
+      }
+      if (tab === 'security' && modules.system && modules.system.renderSystemMetrics) {
+        modules.system.renderSystemMetrics();
+      }
+      if (tab === 'agents' && modules.agents && modules.agents.loadAgents) {
+        modules.agents.loadAgents(false);
+      }
+    };
+
+    if (tabRenderRafId) cancelAnimationFrame(tabRenderRafId);
+    tabRenderRafId = requestAnimationFrame(() => {
+      tabRenderRafId = 0;
+      runTabWork();
+    });
   }
 
   document.querySelectorAll('.nav-btn').forEach((btn) => {
@@ -471,8 +528,9 @@
       modules.agents.loadAgents();
     }
     if (activeTabName === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
-      modules.packs.fetchPackCatalog();
+      modules.packs.fetchPackCatalog(false);
     }
+    scheduleIdleTabPrewarm();
   }
 
   window.__agySettings = {
@@ -603,6 +661,12 @@
     },
     applyVoiceRuntimeStatus(status) {
       applyVoiceRuntimeStatus(status);
+    },
+    onWindowHidden() {
+      cancelIdleTabPrewarm();
+      if (modules.packs && modules.packs.stopInlineVideoPreview) {
+        modules.packs.stopInlineVideoPreview();
+      }
     }
   };
 

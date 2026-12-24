@@ -5,6 +5,8 @@ import AppKit
 final class StatusBarController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let menu = NSMenu()
+    private var symbolImageCache: [String: NSImage] = [:]
+    private var lastIconStateKey: String = ""
 
     var currentConfig: AppConfig = .default
     var currentState: PetState = .idle
@@ -94,8 +96,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             symbolName = "sparkles"
         }
 
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: "AGY-Pet") {
-            img.isTemplate = true
+        let iconKey = "\(symbolName)|\(connected)"
+        if iconKey == lastIconStateKey { return }
+        lastIconStateKey = iconKey
+
+        if let img = symbolImage(symbolName, pointSize: 14.0) {
             button.image = img
             button.title = ""
         } else {
@@ -117,18 +122,26 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: - SF Symbol & Menu Helpers
 
-    private func symbolImage(_ name: String, tint: NSColor? = nil) -> NSImage? {
-        let cfg = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .regular)
+    private func symbolImage(_ name: String, tint: NSColor? = nil, pointSize: CGFloat = 13.5) -> NSImage? {
+        let cacheKey = "\(name)|\(pointSize)|\(tint?.description ?? "tpl")"
+        if let cached = symbolImageCache[cacheKey] {
+            return cached
+        }
+        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
         guard let base = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) else {
             return nil
         }
+        let result: NSImage
         if let tint = tint {
             let colored = base.withSymbolConfiguration(.init(hierarchicalColor: tint)) ?? base
             colored.isTemplate = false
-            return colored
+            result = colored
+        } else {
+            base.isTemplate = true
+            result = base
         }
-        base.isTemplate = true
-        return base
+        symbolImageCache[cacheKey] = result
+        return result
     }
 
     private func makeItem(

@@ -11,7 +11,7 @@ extension BubblePanelController {
     }
 
     func pushBubble(_ bubble: BubblePayload, audioID: String? = nil, replaceStack: Bool = false) {
-        if isSpeechBubbleMutedForEdgeDock { return }
+        if isSpeechBubbleMutedForEdgeDock && bubble.kind != "error" && bubble.kind != "voice_echo" { return }
         let trimmed = bubble.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard !isListening else { return }
@@ -477,8 +477,8 @@ extension BubblePanelController {
 
     // MARK: - Mode 2: Toast Pill
 
-    func showToast(_ text: String, duration: TimeInterval = 1.6) {
-        if isSpeechBubbleMutedForEdgeDock { return }
+    func showToast(_ text: String, duration: TimeInterval = 1.6, forceShow: Bool = false) {
+        if isSpeechBubbleMutedForEdgeDock && !forceShow { return }
         guard !isListening, activeApproval == nil else { return }
         bubbleStack.removeAll()
         renderedBubbleIDs.removeAll()

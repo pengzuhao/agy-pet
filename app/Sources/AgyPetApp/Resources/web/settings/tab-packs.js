@@ -352,7 +352,7 @@
           ? `<span class="pack-thumb-badge">🎬 电影级</span>`
           : (is3D ? `<span class="pack-thumb-badge">3D VRM</span>` : '');
         const thumbHtml = hasPreview
-          ? `<img class="pack-preview-img" src="${escapeHtml(previewSrc)}" data-fallback-emoji="${emoji}" />${thumbCornerBadge}`
+          ? `<img class="pack-preview-img" src="${escapeHtml(previewSrc)}" loading="lazy" decoding="async" data-fallback-emoji="${emoji}" />${thumbCornerBadge}`
           : `<span style="font-size:32px;">${emoji}</span>${thumbCornerBadge}`;
         const filteredPackTags = (pack.tags || []).filter((t) => String(t).toUpperCase() !== '3D VRM').slice(0, 2);
         const engineTagHtml = isVideo
@@ -1203,7 +1203,7 @@
             return `
               <div role="button" tabindex="0" class="motion-thumb-card motion-chip-btn" data-clip="${escapeHtml(m.id)}" data-label="${escapeHtml(m.name)}" data-sig="${m.category === 'signature' ? '1' : ''}">
                 <div class="motion-thumb-media">
-                  <img class="motion-thumb-img" src="${escapeHtml(thumbSrc)}" loading="lazy" alt="${escapeHtml(m.name)}" data-fallback-emoji="${emoji}" />
+                  <img class="motion-thumb-img" src="${escapeHtml(thumbSrc)}" loading="lazy" decoding="async" alt="${escapeHtml(m.name)}" data-fallback-emoji="${emoji}" />
                   <span class="motion-thumb-badge" data-clip-badge="${escapeHtml(m.id)}"></span>
                   <span class="motion-speed-dot" title="已自定义倍速"></span>
                   <button type="button" class="motion-play-btn" data-play-toggle="${escapeHtml(m.id)}" title="按当前倍速播放/暂停预览">▶</button>
@@ -1669,8 +1669,11 @@
     });
   }
 
+  let lastPackCatalogFetchAt = 0;
+
   function applyPackCatalogPayload(data) {
     packCatalogLoading = false;
+    lastPackCatalogFetchAt = Date.now();
     if (Array.isArray(data)) {
       packCatalogCache = data;
     } else if (data && Array.isArray(data.packs)) {
@@ -1682,8 +1685,12 @@
     renderPackCatalog();
   }
 
-  async function fetchPackCatalog() {
+  async function fetchPackCatalog(force = false) {
     if (packCatalogLoading) return;
+    if (!force && packCatalogCache.length > 0 && (Date.now() - lastPackCatalogFetchAt) < 30000) {
+      renderPackCatalog();
+      return;
+    }
     packCatalogLoading = true;
     if (bridge) {
       postNative({ type: 'fetchPackCatalog' });
