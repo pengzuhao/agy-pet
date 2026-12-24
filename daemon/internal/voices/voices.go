@@ -119,10 +119,10 @@ var BuiltinVoices = []model.VoicePreset{
 		Name:           "科技掌门男低音",
 		Tagline:        "深沉霸气舞台男低音，中英混读气场拉满",
 		Archetype:      "ojou",
-		Description:    "50岁深沉霸气的成熟男性科技领袖声线，低沉浑厚带舞台气场与中英混读表现力，适配老黄烤箱",
+		Description:    "50岁深沉霸气的成熟男性科技领袖声线，低沉浑厚带舞台气场与中英混读表现力，硬核算力领航风格",
 		DefaultEmotion: model.EmotionNeutral,
 		Speed:          0.98,
-		SampleText:     "万亿算力开机，烤箱预热完毕！买得越多省得越多，GPU 全速炼丹吧！",
+		SampleText:     "集群算力全开，引擎预热完毕！算力拉满，今天这波硬核任务一把过！",
 	},
 	{
 		ID:             "mac_8bit",

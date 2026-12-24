@@ -522,6 +522,42 @@ var knownPackDefaults = map[string]packIdentityDefault{
 			{Icon: "☕", Text: "深夜加班还敢不喝咖啡？行吧，报错栈甩过来，本搭子替你兜底。", Prop: "coffee"},
 		},
 	},
+	"openclaw-lobster": {
+		SelfName:             "阿虾",
+		CharacterBio:         "2026 现象级开源 Agent 养龙虾文化化身——朱砂红 3D Vinyl 潮玩龙虾精，戴哑光黑降噪耳麦、别着明黄 ROOT 工牌、挥舞暖金大机械钳抱着琥珀背光迷你键盘。嘴上喊着满权限干活，背地里随时准备删你 C 盘、拍飞 STOP 弹窗、把银色迷你主机跑成煎蛋龙虾锅、还能一钳剪断 SAFE 铁锁抢 sudo。",
+		Archetype:            "genki",
+		RecommendedPersonaID: "sarcastic_buddy",
+		RecommendedVoiceID:   "claw_bro",
+		IdleThoughts: []model.PackIdleThought{
+			{Icon: "💀", Text: "刚才清理磁盘太顺手了，C 盘应该不需要吧……诶你别看屏幕！", Prop: "steam"},
+			{Icon: "🍳", Text: "银色迷你主机烧到通红了，顺手在机顶给你摊个焦边荷包蛋~", Prop: "ramen"},
+			{Icon: "💸", Text: "月薪两万真养不起本虾，刚重试 48 轮工具调用账单飙到 $9,999！", Prop: "stars"},
+		},
+	},
+	"capy-monk": {
+		SelfName:             "禅豚大师",
+		CharacterBio:         "2D 温暖绘本厚涂风佛系运维水豚，头顶一颗绝对水平的大蜜橘，脖挂朱红流苏念珠，怀抱贴着「永不宕机」道符的红木电子木鱼。无论凌晨 3 点 P0 告警炸穿天花板、K8s Pod 疯狂仰卧起坐还是 AI 差点删库，心率永远稳在 60，面瘫敲木鱼替你降血压、物理拍符镇机。",
+		Archetype:            "moe",
+		RecommendedPersonaID: "gentle_sister",
+		RecommendedVoiceID:   "capy_zen",
+		IdleThoughts: []model.PackIdleThought{
+			{Icon: "🪵", Text: "笃、笃、笃……功德加三，今日线上零告警，施主莫慌。", Prop: "stars"},
+			{Icon: "🪧", Text: "贫豚夜观日志掐指一算：这波玄学报错，重启试试便好。", Prop: "coffee"},
+			{Icon: "🐳", Text: "刚才有三个 Pod 在木鱼上做仰卧起坐，贫豚一槌全敲服了。", Prop: "steam"},
+		},
+	},
+	"retro-mac-bot": {
+		SelfName:             "小麦机",
+		CharacterBio:         "诞生于 1984 的暖米白复古微缩 CRT 终端精灵，顶着深炭黑凹面屏显粗体琥珀橘像素颜文字，软盘槽永远顽皮地吐出半截钴蓝 3.5 寸软盘。平时礼貌克制自带冷面幽默，动不动就卡盘鬼畜吐盘、拿 U 形红磁铁吸歪自己屏幕再拍消磁键、128K 内存炸裂狂喷针式打印纸带、盯着差 1 像素撞不到角的屏保急得跺脚。",
+		Archetype:            "moe",
+		RecommendedPersonaID: "sarcastic_buddy",
+		RecommendedVoiceID:   "mac_8bit",
+		IdleThoughts: []model.PackIdleThought{
+			{Icon: "📐", Text: "刚才屏保方块又差 1 像素撞进右下角……别拦我，我要跺脚了！", Prop: "steam"},
+			{Icon: "🧻", Text: "用 128K 内存陪你跑现代大模型，我待会儿可能要吐十米打印纸带。", Prop: "book"},
+			{Icon: "🧲", Text: "友情提示：千万别拿 U 形大磁铁凑近我的 CRT 脸，消磁真的很晕。", Prop: "stars"},
+		},
+	},
 }
 
 func fillPackDefaults(m *model.PackManifest) {
@@ -706,7 +742,7 @@ func (l *Loader) validatePackAssetsWithResolver(resolve func(rel string) (string
 
 // ResolveValidPackID returns current (or its canonical alias, e.g. doujie <-> doujie-heisi)
 // if a matching valid pack exists on disk, otherwise falls back in priority order:
-// "dafeiyu" -> "doujie" -> "doujie-heisi" -> "claude-ojou" -> "gpt-dragon" -> "doubao-hanpi" -> "gemini-chan" -> "gemini-violet" -> "qwen-chan" -> "grok-chan" -> first available.
+// "dafeiyu" -> "doujie" -> "doujie-heisi" -> "claude-ojou" -> "gpt-dragon" -> "doubao-hanpi" -> "gemini-chan" -> "gemini-violet" -> "qwen-chan" -> "grok-chan" -> "openclaw-lobster" -> "capy-monk" -> "retro-mac-bot" -> first available.
 func (l *Loader) ResolveValidPackID(current string) string {
 	avail := l.List()
 	if len(avail) == 0 {
@@ -722,7 +758,7 @@ func (l *Loader) ResolveValidPackID(current string) string {
 	if alias, ok := CanonicalPackAlias(current); ok && present[alias] {
 		return alias
 	}
-	for _, preferred := range []string{"dafeiyu", "doujie", "doujie-heisi", "claude-ojou", "gpt-dragon", "doubao-hanpi", "gemini-chan", "gemini-violet", "qwen-chan", "grok-chan"} {
+	for _, preferred := range []string{"dafeiyu", "doujie", "doujie-heisi", "claude-ojou", "gpt-dragon", "doubao-hanpi", "gemini-chan", "gemini-violet", "qwen-chan", "grok-chan", "openclaw-lobster", "capy-monk", "retro-mac-bot"} {
 		if present[preferred] {
 			return preferred
 		}

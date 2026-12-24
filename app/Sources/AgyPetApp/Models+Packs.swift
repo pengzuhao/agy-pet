@@ -467,6 +467,9 @@ struct PackInfo: Codable, Identifiable {
         case "gemini-violet": return "Gemini 娘"
         case "qwen-chan": return "千问娘"
         case "grok-chan": return "Grok 娘"
+        case "openclaw-lobster": return "阿虾"
+        case "capy-monk": return "禅豚大师"
+        case "retro-mac-bot": return "小麦机"
         default: return name
         }
     }
@@ -474,8 +477,8 @@ struct PackInfo: Codable, Identifiable {
     var resolvedArchetype: String {
         if let a = archetype, !a.isEmpty { return a.lowercased() }
         switch id {
-        case "dafeiyu", "gemini-chan", "gemini-violet", "qwen-chan": return "moe"
-        case "doubao-hanpi": return "genki"
+        case "dafeiyu", "gemini-chan", "gemini-violet", "qwen-chan", "capy-monk", "retro-mac-bot": return "moe"
+        case "doubao-hanpi", "openclaw-lobster": return "genki"
         default: return "ojou"
         }
     }
@@ -764,6 +767,84 @@ struct PackInfo: Codable, Identifiable {
             anchor: PackAnchor(bubbleOffsetY: -12),
             states: nil,
             previewUrl: "/packs/grok-chan/preview.png"
+        ),
+        PackInfo(
+            id: "openclaw-lobster",
+            name: "阿虾 · 暴走龙虾精",
+            selfName: "阿虾",
+            characterBio: "2026 现象级开源 Agent 养龙虾文化化身——朱砂红 3D Vinyl 潮玩龙虾精，戴哑光黑降噪耳麦、别着明黄 ROOT 工牌、挥舞暖金大机械钳抱着琥珀背光迷你键盘。",
+            engine: "video",
+            archetype: "genki",
+            recommendedPersonaId: "sarcastic_buddy",
+            recommendedVoiceId: "claw_bro",
+            idleThoughts: [
+                PackIdleThought(icon: "💀", text: "刚才清理磁盘太顺手了，C 盘应该不需要吧……诶你别看屏幕！", prop: "steam"),
+                PackIdleThought(icon: "🍳", text: "银色迷你主机烧到通红了，顺手在机顶给你摊个焦边荷包蛋~", prop: "ramen"),
+                PackIdleThought(icon: "💸", text: "月薪两万真养不起本虾，刚重试 48 轮工具调用账单飙到 $9,999！", prop: "stars")
+            ],
+            tagline: "2026 养虾顶流零废动作 12 连发：物理崩裂 C 盘 + 蓝屏吹口哨 + 拍飞 STOP + 龙虾锅煎蛋 + 焚钞 $9,999",
+            emoji: "🦞",
+            category: "潮玩非人爆梗宠",
+            tags: ["OpenClaw", "养龙虾", "潮玩手办", "满权限", "删C盘"],
+            accent: ["#DC2626", "#F59E0B"],
+            author: "agy-pet",
+            defaultScale: 1.05,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/openclaw-lobster/preview.png"
+        ),
+        PackInfo(
+            id: "capy-monk",
+            name: "禅豚大师 · 佛系运维水豚",
+            selfName: "禅豚大师",
+            characterBio: "2D 温暖绘本厚涂风佛系运维水豚，头顶一颗绝对水平的大蜜橘，脖挂朱红流苏念珠，怀抱贴着「永不宕机」道符的红木电子木鱼。",
+            engine: "video",
+            archetype: "moe",
+            recommendedPersonaId: "gentle_sister",
+            recommendedVoiceId: "capy_zen",
+            idleThoughts: [
+                PackIdleThought(icon: "🪵", text: "笃、笃、笃……功德加三，今日线上零告警，施主莫慌。", prop: "stars"),
+                PackIdleThought(icon: "🪧", text: "贫豚夜观日志掐指一算：这波玄学报错，重启试试便好。", prop: "coffee"),
+                PackIdleThought(icon: "🐳", text: "刚才有三个 Pod 在木鱼上做仰卧起坐，贫豚一槌全敲服了。", prop: "steam")
+            ],
+            tagline: "天塌下来橘子不倒的 SRE 禅意 11 连发：P0 红警敲木鱼 + 拍符镇火花机箱 + Pod 敲服 + 三层橘塔重启",
+            emoji: "🍊",
+            category: "佛系治愈运维宠",
+            tags: ["卡皮巴拉", "电子木鱼", "永不宕机", "SRE运维", "情绪稳定"],
+            accent: ["#D97706", "#F59E0B"],
+            author: "agy-pet",
+            defaultScale: 1.05,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/capy-monk/preview.png"
+        ),
+        PackInfo(
+            id: "retro-mac-bot",
+            name: "小麦机 1984 · 复古终端精灵",
+            selfName: "小麦机",
+            characterBio: "诞生于 1984 的暖米白复古微缩 CRT 终端精灵，顶着深炭黑凹面屏显粗体琥珀橘像素颜文字，软盘槽永远顽皮地吐出半截钴蓝 3.5 寸软盘。",
+            engine: "video",
+            archetype: "moe",
+            recommendedPersonaId: "sarcastic_buddy",
+            recommendedVoiceId: "mac_8bit",
+            idleThoughts: [
+                PackIdleThought(icon: "📐", text: "刚才屏保方块又差 1 像素撞进右下角……别拦我，我要跺脚了！", prop: "steam"),
+                PackIdleThought(icon: "🧻", text: "用 128K 内存陪你跑现代大模型，我待会儿可能要吐十米打印纸带。", prop: "book"),
+                PackIdleThought(icon: "🧲", text: "友情提示：千万别拿 U 形大磁铁凑近我的 CRT 脸，消磁真的很晕。", prop: "stars")
+            ],
+            tagline: "1984 复古硬件物理喜剧 13 连发：卡盘呸吐盘 + 磁铁吸歪消磁 + 128K 狂喷纸带 + DVD 差 1 像素破防",
+            emoji: "🖥️",
+            category: "复古硬件极客宠",
+            tags: ["复古终端", "1984", "CRT琥珀屏", "软盘", "8-bit"],
+            accent: ["#D97706", "#2563EB"],
+            author: "agy-pet",
+            defaultScale: 1.05,
+            baseSize: PackBaseSize(width: 220, height: 220),
+            anchor: PackAnchor(bubbleOffsetY: -12),
+            states: nil,
+            previewUrl: "/packs/retro-mac-bot/preview.png"
         )
     ]
 }

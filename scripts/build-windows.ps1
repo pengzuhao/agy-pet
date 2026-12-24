@@ -130,8 +130,8 @@ if (Test-Path $CatalogSrc) {
 }
 Write-Ok "已复制 dafeiyu 与 catalog.json"
 
-# 7. Copy lightweight voice-engine sources ONLY (strictly exclude .venv/ and models/)
-Write-Step "打包轻量语音引擎脚本 resources\voice-engine\（排除 .venv 与模型权重）"
+# 7. Copy lightweight voice-engine sources + public refs/ and cues/ (strictly exclude .venv/, models/, and non-public voices)
+Write-Step "打包轻量语音引擎脚本与公开音色资源 resources\voice-engine\（排除 .venv、模型权重与私有音色）"
 $VoiceSrc = Join-Path $RepoRoot "voice-engine"
 $VoiceDst = Join-Path $ResourcesDir "voice-engine"
 New-Item -ItemType Directory -Force -Path $VoiceDst | Out-Null
@@ -151,7 +151,54 @@ foreach ($f in $AllowedVoiceFiles) {
     Copy-Item -Path $srcFile -Destination (Join-Path $VoiceDst $f) -Force
   }
 }
-Write-Ok "已复制轻量 voice-engine 源码（零 .venv / 零模型权重 / 零音频缓存）"
+
+# Build strict allowlist of public voice IDs from public voice-engine\voices.json (never reads voices.local.json)
+$PublicVoiceIds = @()
+$VoicesJsonPath = Join-Path $VoiceSrc "voices.json"
+if (Test-Path $VoicesJsonPath) {
+  $VoicesMeta = Get-Content -Path $VoicesJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  foreach ($v in $VoicesMeta.voices) {
+    if ($v.id) { $PublicVoiceIds += ([string]$v.id).Trim() }
+    if ($v.aliases) {
+      foreach ($a in $v.aliases) {
+        if ($a) { $PublicVoiceIds += ([string]$a).Trim() }
+      }
+    }
+  }
+}
+$PublicVoiceIds = $PublicVoiceIds | Where-Object { $_ } | Select-Object -Unique
+
+$RefsSrc = Join-Path $VoiceSrc "refs"
+$RefsDst = Join-Path $VoiceDst "refs"
+if ((Test-Path $RefsSrc) -and ($PublicVoiceIds.Count -gt 0)) {
+  New-Item -ItemType Directory -Force -Path $RefsDst | Out-Null
+  foreach ($vid in $PublicVoiceIds) {
+    $refWav = Join-Path $RefsSrc "$vid.wav"
+    if (Test-Path $refWav) {
+      Copy-Item -Path $refWav -Destination (Join-Path $RefsDst "$vid.wav") -Force
+    }
+  }
+}
+
+$CuesSrc = Join-Path $VoiceSrc "cues"
+$CuesDst = Join-Path $VoiceDst "cues"
+if (Test-Path $CuesSrc) {
+  New-Item -ItemType Directory -Force -Path $CuesDst | Out-Null
+  Get-ChildItem -Path $CuesSrc -Filter "*.wav" -File | ForEach-Object {
+    Copy-Item -Path $_.FullName -Destination (Join-Path $CuesDst $_.Name) -Force
+  }
+  foreach ($vid in $PublicVoiceIds) {
+    $cueDirSrc = Join-Path $CuesSrc $vid
+    if (Test-Path $cueDirSrc -PathType Container) {
+      $cueDirDst = Join-Path $CuesDst $vid
+      New-Item -ItemType Directory -Force -Path $cueDirDst | Out-Null
+      Get-ChildItem -Path $cueDirSrc -Filter "*.wav" -File | ForEach-Object {
+        Copy-Item -Path $_.FullName -Destination (Join-Path $cueDirDst $_.Name) -Force
+      }
+    }
+  }
+}
+Write-Ok "已复制轻量 voice-engine 源码与 $($PublicVoiceIds.Count) 组公开 refs/ + cues/（零 .venv / 零模型权重 / 零私有音色）"
 
 # 8. Copy helper start/stop scripts into bundle
 $ScriptsDst = Join-Path $BundleDir "scripts"
