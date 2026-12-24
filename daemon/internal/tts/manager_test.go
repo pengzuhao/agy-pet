@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -107,18 +109,41 @@ func TestDegradesGracefullyWhenUnavailable(t *testing.T) {
 	}
 }
 
-func TestShutdownConcurrentWithReaperNoRace(t *testing.T) {
-	t.Setenv("AGY_PET_DATA_DIR", t.TempDir())
-	repoRoot := t.TempDir()
-	venvBin := filepath.Join(repoRoot, "voice-engine", ".venv", "bin")
-	if err := os.MkdirAll(venvBin, 0o755); err != nil {
+func createMockSleepPython(t *testing.T, repoRoot string) {
+	t.Helper()
+	venvDir := filepath.Join(repoRoot, "voice-engine", ".venv")
+	pyBin := venvPythonPath(venvDir, runtime.GOOS)
+	if err := os.MkdirAll(filepath.Dir(pyBin), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if runtime.GOOS == "windows" {
+		// Windows CreateProcess requires a real PE executable for .venv\Scripts\python.exe.
+		srcDir := t.TempDir()
+		srcFile := filepath.Join(srcDir, "mock_python.go")
+		src := "package main\nimport \"time\"\nfunc main() { time.Sleep(5 * time.Second) }\n"
+		if err := os.WriteFile(srcFile, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		goBin := filepath.Join(runtime.GOROOT(), "bin", "go.exe")
+		if _, err := os.Stat(goBin); err != nil {
+			goBin = "go"
+		}
+		out, err := exec.Command(goBin, "build", "-o", pyBin, srcFile).CombinedOutput()
+		if err != nil {
+			t.Fatalf("build mock windows python.exe: %v\n%s", err, string(out))
+		}
+		return
+	}
 	// Fake python script that sleeps briefly (simulating voice-engine subprocess exiting cleanly or being killed).
-	pyBin := filepath.Join(venvBin, "python")
 	if err := os.WriteFile(pyBin, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestShutdownConcurrentWithReaperNoRace(t *testing.T) {
+	t.Setenv("AGY_PET_DATA_DIR", t.TempDir())
+	repoRoot := t.TempDir()
+	createMockSleepPython(t, repoRoot)
 	serverPy := filepath.Join(repoRoot, "voice-engine", "server.py")
 	if err := os.WriteFile(serverPy, []byte("# mock\n"), 0o644); err != nil {
 		t.Fatal(err)

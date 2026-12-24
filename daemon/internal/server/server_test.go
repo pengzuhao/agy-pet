@@ -266,6 +266,7 @@ func createTestTranscriptUnderHome(t *testing.T, convID string, data []byte) str
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	dir := filepath.Join(home, ".gemini", "antigravity", "brain", convID, ".system_generated", "logs")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

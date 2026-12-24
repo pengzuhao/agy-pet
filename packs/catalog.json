@@ -12,7 +12,9 @@
       "sizeMB": 22,
       "recommendedPersonaId": "genki_helper",
       "recommendedVoiceId": "mochi_moe",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/dafeiyu.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-dafeiyu.tar.gz",
+      "sha256": "bb7110290eeb10fd58632160791ab3b721d2ca00790c14a92f9f381e3c8a1203",
       "aliases": []
     },
     {
@@ -25,7 +27,9 @@
       "sizeMB": 27,
       "recommendedPersonaId": "tsundere_cat",
       "recommendedVoiceId": "neko_sweet",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/gemini-chan.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-gemini-chan.tar.gz",
+      "sha256": "1588df8e1988ff18fd36decfa2bff2024be8cd1208728574c3c8bebc76591e06",
       "aliases": []
     },
     {
@@ -38,7 +42,9 @@
       "sizeMB": 13,
       "recommendedPersonaId": "gentle_sister",
       "recommendedVoiceId": "lazy_oneesan",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/doujie.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-doujie.tar.gz",
+      "sha256": "a30fa7c40bd33732eeef7d30d7499a3b9eeb4ddacb3b4137cd8dda7c06d98c0d",
       "aliases": [
         "doujie-heisi"
       ]
@@ -53,7 +59,9 @@
       "sizeMB": 21,
       "recommendedPersonaId": "tsundere_cat",
       "recommendedVoiceId": "ojou_tsun",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/claude-ojou.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-claude-ojou.tar.gz",
+      "sha256": "efe49246b01525fa277b43717cbe2152481c3744722bd9469cb6c467f3b76d1e",
       "aliases": []
     },
     {
@@ -66,7 +74,9 @@
       "sizeMB": 21,
       "recommendedPersonaId": "kuudere_senpai",
       "recommendedVoiceId": "cool_queen",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/gpt-dragon.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-gpt-dragon.tar.gz",
+      "sha256": "547268fe2c132cc3d92000906465722a51719f39e939c32d1910afbe7b389883",
       "aliases": []
     },
     {
@@ -79,7 +89,9 @@
       "sizeMB": 15,
       "recommendedPersonaId": "silly_goof",
       "recommendedVoiceId": "hanpi_doubao",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/doubao-hanpi.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-doubao-hanpi.tar.gz",
+      "sha256": "1e167df04d995a5c92085e14d4fb13cda1af53a101840a4cf7e7a1034f273620",
       "aliases": []
     },
     {
@@ -92,7 +104,9 @@
       "sizeMB": 23,
       "recommendedPersonaId": "tsundere_cat",
       "recommendedVoiceId": "neko_sweet",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/gemini-violet.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-gemini-violet.tar.gz",
+      "sha256": "5a07c2fcd91469aaa6c871968d7bbf288478e9c08d5ed568eb973e0523d3eec9",
       "aliases": []
     },
     {
@@ -105,7 +119,9 @@
       "sizeMB": 20,
       "recommendedPersonaId": "genki_helper",
       "recommendedVoiceId": "genki_girl",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/qwen-chan.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-qwen-chan.tar.gz",
+      "sha256": "80ab8362e7daae531fa6178686deb6acec68a109c51a92aafb1fbf1c512e1d38",
       "aliases": []
     },
     {
@@ -118,7 +134,9 @@
       "sizeMB": 19,
       "recommendedPersonaId": "sarcastic_buddy",
       "recommendedVoiceId": "lazy_oneesan",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/grok-chan.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-grok-chan.tar.gz",
+      "sha256": "3c2a153ac4d964b0dd5c8f2b52a2b64fd897b12285796754665a720edc7ee026",
       "aliases": []
     },
     {
@@ -131,7 +149,9 @@
       "sizeMB": 18,
       "recommendedPersonaId": "sarcastic_buddy",
       "recommendedVoiceId": "claw_bro",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/openclaw-lobster.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-openclaw-lobster.tar.gz",
+      "sha256": "dbc33ab7b29791251669d6b04604329871eacc3e20e3cebc116bae1645316744",
       "aliases": []
     },
     {
@@ -144,7 +164,9 @@
       "sizeMB": 10,
       "recommendedPersonaId": "gentle_sister",
       "recommendedVoiceId": "capy_zen",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/capy-monk.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-capy-monk.tar.gz",
+      "sha256": "11fe034ac670d20d7a15c8f69ab68bd78161c75a820a10dcfc67b1316e254732",
       "aliases": []
     },
     {
@@ -157,7 +179,9 @@
       "sizeMB": 12,
       "recommendedPersonaId": "sarcastic_buddy",
       "recommendedVoiceId": "mac_8bit",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/retro-mac-bot.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-retro-mac-bot.tar.gz",
+      "sha256": "f2cf3e545e8243d1faa6690903b12793406dfaf5e4d30ad3b7fa16f538e5c74a",
       "aliases": []
     }
   ]

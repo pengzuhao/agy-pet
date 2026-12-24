@@ -1551,10 +1551,14 @@
     packCatalogStatus.className = 'catalog-status' + (tone ? ' ' + tone : '');
   }
 
+  function findInstalledPackForCatalog(entry) {
+    const ids = [entry.id].concat(Array.isArray(entry.aliases) ? entry.aliases : []);
+    return state.packs.find((p) => ids.includes(p.id)) || null;
+  }
+
   function isCatalogPackInstalled(entry) {
     if (entry.installed) return true;
-    const ids = [entry.id].concat(Array.isArray(entry.aliases) ? entry.aliases : []);
-    return state.packs.some((p) => ids.includes(p.id));
+    return !!findInstalledPackForCatalog(entry);
   }
 
   let lastPackCatalogSig = '';
@@ -1572,7 +1576,16 @@
       return;
     }
 
-    const sig = entries.map((e) => `${e.id}|${isCatalogPackInstalled(e) ? 1 : 0}|${installingCatalogIds.has(e.id) ? 1 : 0}`).join(';');
+    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    const resolved = entries.map((entry) => {
+      const matched = findInstalledPackForCatalog(entry);
+      const installed = entry.installed || !!matched;
+      const rawPreview = (matched && matched.previewUrl) ? matched.previewUrl : (entry.previewUrl || '');
+      const previewSrc = rawPreview ? sanitizePreviewUrl(rawPreview, base) : '';
+      return { entry, matched, installed, previewSrc };
+    });
+
+    const sig = resolved.map((r) => `${r.entry.id}|${r.installed ? 1 : 0}|${installingCatalogIds.has(r.entry.id) ? 1 : 0}|${r.previewSrc}`).join(';');
     if (sig === lastPackCatalogSig) return;
     lastPackCatalogSig = sig;
 
@@ -1582,8 +1595,7 @@
     }
 
     packCatalogGrid.innerHTML = '';
-    entries.forEach((entry) => {
-      const installed = isCatalogPackInstalled(entry);
+    resolved.forEach(({ entry, matched, installed, previewSrc }) => {
       const isInstalling = installingCatalogIds.has(entry.id);
       const card = document.createElement('div');
       card.className = 'catalog-card';
@@ -1597,16 +1609,25 @@
       }
       if (entry.defaultBuiltIn) metaParts.push('内置');
 
+      const rawEmoji = entry.emoji || '✨';
+      const emojiHtml = escapeHtml(rawEmoji);
+      const displayName = entry.name || entry.id;
       const subtitle = entry.tagline || entry.description || '按需下载安装角色包';
+      const thumbHtml = previewSrc
+        ? `<img class="catalog-preview-img" src="${escapeHtml(previewSrc)}" alt="${escapeHtml(displayName)}" loading="lazy" decoding="async" data-fallback-emoji="${emojiHtml}" />`
+        : `<span class="catalog-thumb-emoji">${emojiHtml}</span>`;
+
       card.innerHTML = `
-        <div class="catalog-card-head">
-          <div class="catalog-card-title">
-            <span>${escapeHtml(entry.emoji || '✨')}</span>
-            <span>${escapeHtml(entry.name || entry.id)}</span>
+        <div class="catalog-card-top">
+          <div class="catalog-thumb">${thumbHtml}</div>
+          <div class="catalog-card-body">
+            <div class="catalog-card-head">
+              <div class="catalog-card-title">${escapeHtml(displayName)}</div>
+              ${installed ? '<span class="catalog-badge">已安装</span>' : ''}
+            </div>
+            <div class="catalog-card-tagline" title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</div>
           </div>
-          ${installed ? '<span class="catalog-badge">已安装</span>' : ''}
         </div>
-        <div class="catalog-card-tagline">${escapeHtml(subtitle)}</div>
         <div class="catalog-card-foot">
           <div class="catalog-meta">${escapeHtml(metaParts.join(' · ') || entry.id)}</div>
           <button type="button" class="${installed ? 'secondary-btn' : 'primary-btn'} catalog-action-btn" style="padding:4px 10px; font-size:11.5px;">
@@ -1615,19 +1636,31 @@
         </div>
       `;
 
+      const previewImg = card.querySelector('img.catalog-preview-img');
+      if (previewImg) {
+        previewImg.addEventListener('error', () => {
+          if (previewImg.dataset.fallbackApplied) return;
+          previewImg.dataset.fallbackApplied = '1';
+          previewImg.style.display = 'none';
+          const span = document.createElement('span');
+          span.className = 'catalog-thumb-emoji';
+          span.textContent = previewImg.getAttribute('data-fallback-emoji') || '✨';
+          previewImg.parentElement?.insertBefore(span, previewImg.parentElement.firstChild);
+        });
+      }
+
       const actionBtn = card.querySelector('.catalog-action-btn');
       if (actionBtn) {
         actionBtn.disabled = isInstalling;
         actionBtn.addEventListener('click', () => {
           if (installed) {
-            const matched = state.packs.find((p) => p.id === entry.id || (Array.isArray(entry.aliases) && entry.aliases.includes(p.id)));
             const targetId = matched ? matched.id : entry.id;
             state.config.packId = targetId;
             renderPacks();
             if (modules.general && modules.general.renderBrandAndHotkeys) modules.general.renderBrandAndHotkeys();
             postNative({ type: 'updateConfig', patch: { packId: targetId } });
           } else {
-            installCatalogPack(entry.id, entry.name || entry.id);
+            installCatalogPack(entry.id, displayName);
           }
         });
       }

@@ -193,6 +193,23 @@ To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flag
   </tr>
 </table>
 
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/assets/motions/openclaw-lobster-delc.gif" alt="阿虾 · 物理删 C 盘" width="155" /><br/>
+      <b>阿虾 · 物理删 C 盘</b>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/assets/motions/capy-monk-p0.gif" alt="禅豚大师 · P0 红警敲木鱼" width="155" /><br/>
+      <b>禅豚大师 · P0 红警敲木鱼</b>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/assets/motions/retro-mac-bot-oom.gif" alt="小麦机 1984 · 128K OOM 喷纸带" width="155" /><br/>
+      <b>小麦机 1984 · 128K OOM 喷纸带</b>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## 🎙️ Optional Offline Voice Engine & Personas

@@ -1721,25 +1721,64 @@
   .catalog-card:hover {
     border-color: var(--card-border-strong);
   }
+  .catalog-card-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .catalog-thumb {
+    width: 56px;
+    height: 56px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--card-border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 3px;
+  }
+  .catalog-preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .catalog-thumb-emoji {
+    font-size: 26px;
+    line-height: 1;
+  }
+  .catalog-card-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
   .catalog-card-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
   }
   .catalog-card-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
     font-size: 13px;
     font-weight: 600;
     color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .catalog-card-tagline {
     font-size: 11.5px;
     color: var(--text-sub);
     line-height: 1.45;
-    min-height: 32px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 33px;
   }
   .catalog-card-foot {
     display: flex;
@@ -1765,6 +1804,8 @@
     background: rgba(52, 211, 153, 0.14);
     color: var(--green);
     font-weight: 500;
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   /* Managed Python Voice Runtime Card */

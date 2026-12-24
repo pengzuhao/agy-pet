@@ -97,9 +97,10 @@ if [[ -f "$PACKS_SRC_DIR/catalog.json" ]]; then
   echo "==> Embedded packs/catalog.json into Contents/Resources/packs/catalog.json"
 fi
 
-# Embed lightweight voice-engine source into Contents/Resources/voice-engine/
-# Strictly excludes .venv, models, __pycache__, cues, refs, .pytest_cache so standalone
-# /Applications/AgyPet.app can bootstrap the managed uv Python runtime with zero repo clone.
+# Embed lightweight voice-engine source + public refs/ and cues/ into Contents/Resources/voice-engine/
+# Strictly excludes .venv, models, __pycache__, .pytest_cache, voices.local.json, and any non-public voices
+# (allowlisted strictly by public voice-engine/voices.json) so standalone /Applications/AgyPet.app works
+# out-of-the-box with zero repo clone and zero private asset leakage.
 VOICE_SRC_DIR="$REPO_ROOT/voice-engine"
 VOICE_DST_DIR="$RESOURCES_DIR/voice-engine"
 if [[ -d "$VOICE_SRC_DIR" ]]; then
@@ -115,7 +116,55 @@ if [[ -d "$VOICE_SRC_DIR" ]]; then
       cp "$VOICE_SRC_DIR/$meta_file" "$VOICE_DST_DIR/$meta_file"
     fi
   done
-  echo "==> Embedded lightweight voice-engine source into Contents/Resources/voice-engine"
+
+  # Build strict allowlist of public voice IDs from voice-engine/voices.json (never reads voices.local.json)
+  PUBLIC_VOICE_IDS=()
+  if [[ -f "$VOICE_SRC_DIR/voices.json" ]] && command -v python3 >/dev/null 2>&1; then
+    while IFS= read -r vid; do
+      [[ -n "$vid" ]] && PUBLIC_VOICE_IDS+=("$vid")
+    done < <(python3 - "$VOICE_SRC_DIR/voices.json" <<'PY_VOICES'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+seen = set()
+for v in data.get("voices", []):
+    for cand in [v.get("id", "")] + list(v.get("aliases") or []):
+        s = str(cand).strip()
+        if s and s not in seen:
+            seen.add(s)
+            print(s)
+PY_VOICES
+    )
+  fi
+
+  # Copy only allowlisted public voice reference WAVs
+  if [[ -d "$VOICE_SRC_DIR/refs" && ${#PUBLIC_VOICE_IDS[@]} -gt 0 ]]; then
+    mkdir -p "$VOICE_DST_DIR/refs"
+    for vid in "${PUBLIC_VOICE_IDS[@]}"; do
+      if [[ -f "$VOICE_SRC_DIR/refs/${vid}.wav" ]]; then
+        cp "$VOICE_SRC_DIR/refs/${vid}.wav" "$VOICE_DST_DIR/refs/${vid}.wav"
+      fi
+    done
+  fi
+
+  # Copy shared top-level UI cues (*.wav) and only allowlisted public voice cue subdirectories
+  if [[ -d "$VOICE_SRC_DIR/cues" ]]; then
+    mkdir -p "$VOICE_DST_DIR/cues"
+    shopt -s nullglob
+    for cue_wav in "$VOICE_SRC_DIR/cues"/*.wav; do
+      cp "$cue_wav" "$VOICE_DST_DIR/cues/"
+    done
+    for vid in "${PUBLIC_VOICE_IDS[@]}"; do
+      if [[ -d "$VOICE_SRC_DIR/cues/$vid" ]]; then
+        mkdir -p "$VOICE_DST_DIR/cues/$vid"
+        for wav in "$VOICE_SRC_DIR/cues/$vid"/*.wav; do
+          cp "$wav" "$VOICE_DST_DIR/cues/$vid/"
+        done
+      fi
+    done
+    shopt -u nullglob
+  fi
+
+  echo "==> Embedded lightweight voice-engine source + public refs/ & cues/ (${#PUBLIC_VOICE_IDS[@]} voices) into Contents/Resources/voice-engine"
 fi
 
 # Generate crisp native macOS AppIcon.icns directly in Swift (sandbox-safe, zero external deps)

@@ -51,9 +51,9 @@ dist/
 packs/_originals/
 packs/_flow_b64/
 packs/*/video_raw/
-packs/capy-monk/videos/
-packs/openclaw-lobster/videos/
-packs/retro-mac-bot/videos/
+packs/capy-monk/
+packs/openclaw-lobster/
+packs/retro-mac-bot/
 packs/huawei-hima/
 packs/xiaomi-su7-ultra/
 packs/rtx-5090-oven/
