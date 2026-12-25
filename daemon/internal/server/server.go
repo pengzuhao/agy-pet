@@ -230,7 +230,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 
-		if reqAuth, allowQuery := requiresAuth(r.Method, r.URL.Path); reqAuth {
+		if reqAuth, allowQuery := requiresAuth(r.Method, r.URL.Path); reqAuth || r.URL.Path == "/api/triage" {
 			got := extractRequestToken(r, allowQuery)
 			if !tokensEqual(got, s.authToken) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="agy-petd"`)
@@ -250,6 +250,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/reload", s.handleReload)
 	s.mux.HandleFunc("POST /api/shutdown", s.handleShutdown)
 	s.mux.HandleFunc("GET /api/state", s.handleState)
+	s.mux.HandleFunc("GET /api/triage", s.handleTriage)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 
 	// 4.2 Config, Personas, Voices, Packs & Static Assets

@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AgyPet.Windows.Models;
 
 namespace AgyPet.Windows.Services;
@@ -680,6 +681,394 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
+    public Task<bool> ResolveApprovalAsync(string requestId, string decision, CancellationToken ct = default)
+        => SendApprovalDecisionAsync(requestId, decision, ct);
+
+    public async Task WarmupVoiceAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var _ = await _http.PostAsync("/api/voice/warmup", content, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Non-fatal: voice engine may be disabled or already warm.
+        }
+    }
+
+    public async Task<VoiceTranscribeResult> TranscribeVoiceAsync(byte[] wavBytes, CancellationToken ct = default)
+    {
+        if (wavBytes == null || wavBytes.Length < 44)
+        {
+            return new VoiceTranscribeResult { Ok = false, Error = "音频数据为空或格式无效" };
+        }
+
+        try
+        {
+            // Preferred zero-Base64 binary WAV upload matching daemon handleVoiceTranscribe & macOS client.
+            using var binaryContent = new ByteArrayContent(wavBytes);
+            binaryContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+            using var resp = await _http.PostAsync("/api/voice/transcribe?language=auto", binaryContent, ct).ConfigureAwait(false);
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+            if (resp.IsSuccessStatusCode)
+            {
+                return ParseTranscribeSuccess(body);
+            }
+
+            // Fallback to JSON { audioBase64, language } if an older daemon rejects raw audio/wav.
+            if (resp.StatusCode == HttpStatusCode.BadRequest || resp.StatusCode == HttpStatusCode.UnsupportedMediaType)
+            {
+                using var jsonResp = await _http.PostAsJsonAsync(
+                    "/api/voice/transcribe",
+                    new
+                    {
+                        audioBase64 = Convert.ToBase64String(wavBytes),
+                        language = "auto"
+                    },
+                    DaemonJson.Options,
+                    ct).ConfigureAwait(false);
+                var jsonBody = await jsonResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                if (jsonResp.IsSuccessStatusCode)
+                {
+                    return ParseTranscribeSuccess(jsonBody);
+                }
+                return new VoiceTranscribeResult
+                {
+                    Ok = false,
+                    Error = ExtractApiError(jsonBody, jsonResp.StatusCode)
+                };
+            }
+
+            return new VoiceTranscribeResult
+            {
+                Ok = false,
+                Error = ExtractApiError(body, resp.StatusCode)
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            return new VoiceTranscribeResult { Ok = false, Error = "语音识别已取消或超时" };
+        }
+        catch (Exception ex)
+        {
+            return new VoiceTranscribeResult { Ok = false, Error = ex.Message };
+        }
+    }
+
+    public Task<VoiceInputResult> SendVoiceInputAsync(string text, CancellationToken ct = default)
+        => SendVoiceInputAsync(text, "auto", "app_sidebar", ct);
+
+    public async Task<VoiceInputResult> SendVoiceInputAsync(
+        string text,
+        string mode,
+        string target,
+        CancellationToken ct = default)
+    {
+        var trimmed = (text ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return new VoiceInputResult { Ok = false, Error = "语音文本为空" };
+        }
+
+        try
+        {
+            using var resp = await _http.PostAsJsonAsync(
+                "/api/voice/input",
+                new
+                {
+                    text = trimmed,
+                    mode = string.IsNullOrWhiteSpace(mode) ? "auto" : mode,
+                    target = string.IsNullOrWhiteSpace(target) ? "app_sidebar" : target
+                },
+                DaemonJson.Options,
+                ct).ConfigureAwait(false);
+
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode)
+            {
+                var parsed = string.IsNullOrWhiteSpace(body)
+                    ? new VoiceInputResult { Ok = true }
+                    : (JsonSerializer.Deserialize<VoiceInputResult>(body, DaemonJson.Options) ?? new VoiceInputResult { Ok = true });
+                parsed.Ok = true;
+                return parsed;
+            }
+
+            return new VoiceInputResult
+            {
+                Ok = false,
+                Error = ExtractApiError(body, resp.StatusCode)
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            return new VoiceInputResult { Ok = false, Error = "发送语音指令超时" };
+        }
+        catch (Exception ex)
+        {
+            return new VoiceInputResult { Ok = false, Error = ex.Message };
+        }
+    }
+
+    public async Task<TriageSnapshot> GetTriageAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.GetAsync("/api/triage", ct).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.NotFound || !resp.IsSuccessStatusCode)
+            {
+                return TriageSnapshot.Empty();
+            }
+
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                return new TriageSnapshot { Available = true };
+            }
+
+            return ParseTriageSnapshot(body);
+        }
+        catch
+        {
+            return TriageSnapshot.Empty();
+        }
+    }
+
+    private static VoiceTranscribeResult ParseTranscribeSuccess(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return new VoiceTranscribeResult { Ok = true };
+        }
+        var parsed = JsonSerializer.Deserialize<VoiceTranscribeResult>(body, DaemonJson.Options)
+                     ?? new VoiceTranscribeResult();
+        parsed.Ok = parsed.Ok || !string.IsNullOrWhiteSpace(parsed.Text);
+        return parsed;
+    }
+
+    private static string ExtractApiError(string body, HttpStatusCode statusCode)
+    {
+        if (!string.IsNullOrWhiteSpace(body))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    if (TryGetStringProperty(doc.RootElement, out var err, "error", "message") &&
+                        !string.IsNullOrWhiteSpace(err))
+                    {
+                        return err;
+                    }
+                }
+            }
+            catch
+            {
+                var trimmed = body.Trim();
+                if (trimmed.Length > 0 && trimmed.Length <= 200)
+                {
+                    return trimmed;
+                }
+            }
+        }
+        return $"HTTP {(int)statusCode}";
+    }
+
+    private static TriageSnapshot ParseTriageSnapshot(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return TriageSnapshot.Empty();
+            }
+
+            var snap = new TriageSnapshot
+            {
+                Available = true,
+                NeedsYou = ParseTriageGroup(root, "needsYou", "needs_you"),
+                Errored = ParseTriageGroup(root, "errored"),
+                Working = ParseTriageGroup(root, "working"),
+                Done = ParseTriageGroup(root, "done")
+            };
+
+            if (TryGetPropertyIgnoreCase(root, out var countsEl, "counts") && countsEl.ValueKind == JsonValueKind.Object)
+            {
+                snap.Counts = new TriageCounts
+                {
+                    NeedsYou = GetIntProperty(countsEl, snap.NeedsYou.Count, "needsYou", "needs_you"),
+                    Errored = GetIntProperty(countsEl, snap.Errored.Count, "errored"),
+                    Working = GetIntProperty(countsEl, snap.Working.Count, "working"),
+                    Done = GetIntProperty(countsEl, snap.Done.Count, "done"),
+                    Total = GetIntProperty(countsEl, 0, "total")
+                };
+                if (snap.Counts.Total <= 0)
+                {
+                    snap.Counts.Total = snap.Counts.NeedsYou + snap.Counts.Errored + snap.Counts.Working + snap.Counts.Done;
+                }
+            }
+            else
+            {
+                snap.Counts = new TriageCounts
+                {
+                    NeedsYou = snap.NeedsYou.Count,
+                    Errored = snap.Errored.Count,
+                    Working = snap.Working.Count,
+                    Done = snap.Done.Count,
+                    Total = snap.NeedsYou.Count + snap.Errored.Count + snap.Working.Count + snap.Done.Count
+                };
+            }
+
+            return snap;
+        }
+        catch
+        {
+            return TriageSnapshot.Empty();
+        }
+    }
+
+    private static List<TriageItem> ParseTriageGroup(JsonElement root, params string[] names)
+    {
+        var list = new List<TriageItem>();
+        if (!TryGetPropertyIgnoreCase(root, out var arr, names) || arr.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object) continue;
+
+            TryGetStringProperty(el, out var id, "id");
+            TryGetStringProperty(el, out var agent, "agent", "agentId", "agent_id");
+            TryGetStringProperty(el, out var agentName, "agentName", "agent_name");
+            TryGetStringProperty(el, out var title, "title");
+            TryGetStringProperty(el, out var summary, "summary");
+            TryGetStringProperty(el, out var workspace, "workspace", "cwd");
+            TryGetStringProperty(el, out var requestId, "requestId", "request_id");
+            TryGetStringProperty(el, out var toolName, "toolName", "tool_name");
+            TryGetStringProperty(el, out var command, "command");
+            TryGetStringProperty(el, out var conversationId, "conversationId", "conversation_id");
+            TryGetStringProperty(el, out var status, "status");
+
+            int ageSec = GetIntProperty(el, 0, "ageSec", "age_sec");
+            bool hasCanApprove = TryGetBoolProperty(el, out var canApprove, "canApprove", "can_approve");
+            if (!hasCanApprove)
+            {
+                canApprove = !string.IsNullOrWhiteSpace(requestId);
+            }
+
+            list.Add(new TriageItem
+            {
+                Id = id ?? string.Empty,
+                Agent = agent ?? string.Empty,
+                AgentName = !string.IsNullOrWhiteSpace(agentName) ? agentName : (agent ?? string.Empty),
+                Title = title ?? string.Empty,
+                Summary = summary ?? string.Empty,
+                Workspace = workspace ?? string.Empty,
+                AgeSec = Math.Max(0, ageSec),
+                RequestId = requestId ?? string.Empty,
+                CanApprove = canApprove,
+                ToolName = toolName ?? string.Empty,
+                Command = command ?? string.Empty,
+                ConversationId = conversationId ?? string.Empty,
+                Status = status ?? string.Empty
+            });
+        }
+
+        return list;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, out JsonElement value, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (obj.TryGetProperty(name, out value))
+            {
+                return true;
+            }
+        }
+        foreach (var prop in obj.EnumerateObject())
+        {
+            foreach (var name in names)
+            {
+                if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = prop.Value;
+                    return true;
+                }
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static bool TryGetStringProperty(JsonElement obj, out string? value, params string[] names)
+    {
+        if (TryGetPropertyIgnoreCase(obj, out var el, names))
+        {
+            if (el.ValueKind == JsonValueKind.String)
+            {
+                value = el.GetString();
+                return true;
+            }
+            if (el.ValueKind == JsonValueKind.Number || el.ValueKind == JsonValueKind.True || el.ValueKind == JsonValueKind.False)
+            {
+                value = el.ToString();
+                return true;
+            }
+        }
+        value = null;
+        return false;
+    }
+
+    private static int GetIntProperty(JsonElement obj, int fallback, params string[] names)
+    {
+        if (TryGetPropertyIgnoreCase(obj, out var el, names))
+        {
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var iv))
+            {
+                return iv;
+            }
+            if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out var dv))
+            {
+                return (int)Math.Round(dv);
+            }
+            if (el.ValueKind == JsonValueKind.String && int.TryParse(el.GetString(), out var sv))
+            {
+                return sv;
+            }
+        }
+        return fallback;
+    }
+
+    private static bool TryGetBoolProperty(JsonElement obj, out bool value, params string[] names)
+    {
+        if (TryGetPropertyIgnoreCase(obj, out var el, names))
+        {
+            if (el.ValueKind == JsonValueKind.True)
+            {
+                value = true;
+                return true;
+            }
+            if (el.ValueKind == JsonValueKind.False)
+            {
+                value = false;
+                return true;
+            }
+            if (el.ValueKind == JsonValueKind.String && bool.TryParse(el.GetString(), out var bv))
+            {
+                value = bv;
+                return true;
+            }
+        }
+        value = false;
+        return false;
+    }
+
     public async Task<bool> InteractAsync(string action, int count = 1, string? appName = null, CancellationToken ct = default)
     {
         try
@@ -970,4 +1359,141 @@ public sealed class DaemonClient : IDisposable
         _http.Dispose();
         _sseHttp.Dispose();
     }
+}
+
+public sealed class VoiceTranscribeResult
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("text")]
+    public string Text { get; set; } = string.Empty;
+
+    [JsonPropertyName("raw_text")]
+    public string RawText { get; set; } = string.Empty;
+
+    [JsonPropertyName("backend")]
+    public string Backend { get; set; } = string.Empty;
+
+    [JsonPropertyName("engine")]
+    public string Engine { get; set; } = string.Empty;
+
+    [JsonPropertyName("provider")]
+    public string Provider { get; set; } = string.Empty;
+
+    [JsonPropertyName("language")]
+    public string Language { get; set; } = string.Empty;
+
+    [JsonPropertyName("durationSec")]
+    public double DurationSec { get; set; }
+
+    [JsonPropertyName("duration_ms")]
+    public int DurationMs { get; set; }
+
+    [JsonPropertyName("latencyMs")]
+    public int LatencyMs { get; set; }
+
+    [JsonPropertyName("degraded")]
+    public bool Degraded { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+}
+
+public sealed class VoiceInputResult
+{
+    [JsonPropertyName("ok")]
+    public bool Ok { get; set; }
+
+    [JsonPropertyName("route")]
+    public string Route { get; set; } = string.Empty;
+
+    [JsonPropertyName("conversationId")]
+    public string? ConversationId { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+}
+
+public sealed class TriageItem
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("agent")]
+    public string Agent { get; set; } = string.Empty;
+
+    [JsonPropertyName("agentName")]
+    public string AgentName { get; set; } = string.Empty;
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [JsonPropertyName("summary")]
+    public string Summary { get; set; } = string.Empty;
+
+    [JsonPropertyName("workspace")]
+    public string Workspace { get; set; } = string.Empty;
+
+    [JsonPropertyName("ageSec")]
+    public int AgeSec { get; set; }
+
+    [JsonPropertyName("requestId")]
+    public string RequestId { get; set; } = string.Empty;
+
+    [JsonPropertyName("canApprove")]
+    public bool CanApprove { get; set; }
+
+    [JsonPropertyName("toolName")]
+    public string ToolName { get; set; } = string.Empty;
+
+    [JsonPropertyName("command")]
+    public string Command { get; set; } = string.Empty;
+
+    [JsonPropertyName("conversationId")]
+    public string ConversationId { get; set; } = string.Empty;
+
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = string.Empty;
+}
+
+public sealed class TriageCounts
+{
+    [JsonPropertyName("needsYou")]
+    public int NeedsYou { get; set; }
+
+    [JsonPropertyName("errored")]
+    public int Errored { get; set; }
+
+    [JsonPropertyName("working")]
+    public int Working { get; set; }
+
+    [JsonPropertyName("done")]
+    public int Done { get; set; }
+
+    [JsonPropertyName("total")]
+    public int Total { get; set; }
+}
+
+public sealed class TriageSnapshot
+{
+    [JsonPropertyName("needsYou")]
+    public List<TriageItem> NeedsYou { get; set; } = new();
+
+    [JsonPropertyName("errored")]
+    public List<TriageItem> Errored { get; set; } = new();
+
+    [JsonPropertyName("working")]
+    public List<TriageItem> Working { get; set; } = new();
+
+    [JsonPropertyName("done")]
+    public List<TriageItem> Done { get; set; } = new();
+
+    [JsonPropertyName("counts")]
+    public TriageCounts Counts { get; set; } = new();
+
+    [JsonIgnore]
+    public bool Available { get; set; }
+
+    public static TriageSnapshot Empty() => new() { Available = false };
 }

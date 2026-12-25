@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 /// Thread-safe loader/cache for the per-instance `auth.token` file written by `agy-petd` (0600).
 /// Shared by `DaemonClient`, `AgyPetSchemeHandler`, and `SettingsWindowController`.
@@ -853,6 +854,105 @@ final class DaemonClient: @unchecked Sendable {
 
     func fetchState() async -> DaemonStateSnapshot? {
         return await getJSON(path: "api/state", as: DaemonStateSnapshot.self)
+    }
+
+    /// Fetches the priority-sorted multi-agent triage queue (`GET /api/triage`) with Bearer auth.
+    func fetchTriage(timeout: TimeInterval = 4) async -> TriageSnapshot? {
+        return await getJSON(path: "api/triage", as: TriageSnapshot.self, timeout: timeout)
+    }
+
+    // MARK: - 1-Click Native macOS Focus Jump (Zero Shell / Zero AppleScript)
+
+    private struct FocusAppMatcher {
+        let bundleTokens: [String]
+        let nameTokens: [String]
+
+        func matches(_ app: NSRunningApplication) -> Bool {
+            let bundle = (app.bundleIdentifier ?? "").lowercased()
+            let name = (app.localizedName ?? "").lowercased()
+            for token in bundleTokens where !token.isEmpty {
+                if bundle == token || bundle.contains(token) {
+                    return true
+                }
+            }
+            for token in nameTokens where !token.isEmpty {
+                if name == token || name.contains(token) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    /// Brings the target agent's IDE or terminal application to the foreground using native
+    /// `NSWorkspace.shared.runningApplications` bundle-ID / localizedName matching.
+    @MainActor
+    @discardableResult
+    static func focusAgentApp(agent: String, workspace: String? = nil) -> Bool {
+        let antigravity = FocusAppMatcher(bundleTokens: ["antigravity"], nameTokens: ["antigravity"])
+        let cursor = FocusAppMatcher(bundleTokens: ["com.todesktop.230313mzl4w4u92", "cursor"], nameTokens: ["cursor"])
+        let claude = FocusAppMatcher(bundleTokens: ["com.anthropic.claudefordesktop", "claude"], nameTokens: ["claude"])
+        let windsurf = FocusAppMatcher(bundleTokens: ["com.exafunction.windsurf", "windsurf"], nameTokens: ["windsurf"])
+        let vscode = FocusAppMatcher(bundleTokens: ["com.microsoft.vscode", "com.vscodium"], nameTokens: ["visual studio code", "code"])
+        let iterm2 = FocusAppMatcher(bundleTokens: ["com.googlecode.iterm2", "iterm"], nameTokens: ["iterm2", "iterm"])
+        let warp = FocusAppMatcher(bundleTokens: ["dev.warp.warp"], nameTokens: ["warp"])
+        let ghostty = FocusAppMatcher(bundleTokens: ["com.mitchellh.ghostty", "ghostty"], nameTokens: ["ghostty"])
+        let terminal = FocusAppMatcher(bundleTokens: ["com.apple.terminal"], nameTokens: ["terminal", "终端"])
+        let workbuddy = FocusAppMatcher(bundleTokens: ["workbuddy"], nameTokens: ["workbuddy"])
+        let codex = FocusAppMatcher(bundleTokens: ["com.openai.codex", "codex"], nameTokens: ["codex"])
+
+        let norm = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var matchers: [FocusAppMatcher]
+        switch norm {
+        case "agy", "antigravity", "gemini":
+            matchers = [antigravity, vscode, windsurf, cursor, iterm2, warp, ghostty, terminal]
+        case "cursor", "cursor-ide", "cursor-agent":
+            matchers = [cursor, vscode, antigravity, windsurf, iterm2, warp, ghostty, terminal]
+        case "claude", "claude-code", "claudecode", "anthropic":
+            matchers = [claude, iterm2, ghostty, warp, terminal, cursor, antigravity, vscode, windsurf]
+        case "codex", "gpt", "openai":
+            matchers = [codex, iterm2, ghostty, warp, terminal, cursor, antigravity, vscode, windsurf]
+        case "windsurf":
+            matchers = [windsurf, vscode, cursor, antigravity, iterm2, warp, ghostty, terminal]
+        case "workbuddy", "wb":
+            matchers = [workbuddy, antigravity, cursor, vscode, iterm2, warp, ghostty, terminal]
+        case "dsh":
+            matchers = [iterm2, ghostty, warp, terminal, antigravity, cursor, vscode, windsurf]
+        default:
+            var list: [FocusAppMatcher] = []
+            if !norm.isEmpty && norm != "generic" && norm != "auto" {
+                list.append(FocusAppMatcher(bundleTokens: [norm], nameTokens: [norm]))
+            }
+            list.append(contentsOf: [antigravity, cursor, claude, windsurf, vscode, iterm2, warp, ghostty, terminal])
+            matchers = list
+        }
+
+        _ = workspace // Reserved for future AXUIElement window-title disambiguation without AppleScript/shell.
+        let candidates = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && $0.activationPolicy == .regular
+        }
+
+        for matcher in matchers {
+            if let app = candidates.first(where: { matcher.matches($0) }) {
+                if app.isHidden {
+                    app.unhide()
+                }
+                return app.activate(options: [.activateAllWindows])
+            }
+        }
+        return false
+    }
+
+    @MainActor
+    @discardableResult
+    func focusAgentApp(agent: String, workspace: String? = nil) -> Bool {
+        Self.focusAgentApp(agent: agent, workspace: workspace)
+    }
+
+    @MainActor
+    @discardableResult
+    func focusAgentWindow(agent: String, workspace: String? = nil) -> Bool {
+        Self.focusAgentApp(agent: agent, workspace: workspace)
     }
 
     @discardableResult

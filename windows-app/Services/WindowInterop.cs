@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
@@ -14,11 +16,63 @@ internal static class WindowInterop
     private const uint WdaNone = 0x00000000;
     private const uint WdaExcludeFromCapture = 0x00000011;
 
+    // --- Global Hotkey (user32.dll) ---
+    internal const int WmHotkey = 0x0312;
+    internal const uint ModAlt = 0x0001;
+    internal const uint ModControl = 0x0002;
+    internal const uint ModShift = 0x0004;
+    internal const uint ModWin = 0x0008;
+    internal const uint ModNoRepeat = 0x4000;
+    internal const uint VkSpace = 0x20;
+
+    // --- Window Activation (user32.dll) ---
+    internal const int SwShow = 5;
+    internal const int SwRestore = 9;
+    internal static readonly IntPtr HwndMessage = new(-3);
+
+    // --- Windows Multimedia WaveIn (winmm.dll) ---
+    internal const uint MmsysErrNoError = 0;
+    internal const uint WaveMapper = 0xFFFFFFFF;
+    internal const ushort WaveFormatPcm = 1;
+    internal const uint CallbackNull = 0x00000000;
+    internal const uint CallbackFunction = 0x00030000;
+    internal const uint CallbackEvent = 0x00050000;
+    internal const uint WhdrDone = 0x00000001;
+    internal const uint WhdrPrepared = 0x00000002;
+
     [StructLayout(LayoutKind.Sequential)]
     internal struct NativePoint
     {
         public int X;
         public int Y;
+    }
+
+    // Matches Windows SDK mmreg.h WAVEFORMATEX (pshpack1.h -> exact size 18 bytes on x86/x64/ARM64).
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    internal struct WaveFormatEx
+    {
+        public ushort wFormatTag;
+        public ushort nChannels;
+        public uint nSamplesPerSec;
+        public uint nAvgBytesPerSec;
+        public ushort nBlockAlign;
+        public ushort wBitsPerSample;
+        public ushort cbSize;
+    }
+
+    // Matches Windows SDK mmeapi.h WAVEHDR (all fields naturally aligned with zero padding:
+    // 32 bytes on x86, 48 bytes on x64/ARM64; DWORD_PTR and pointers use IntPtr).
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WaveHdr
+    {
+        public IntPtr lpData;
+        public uint dwBufferLength;
+        public uint dwBytesRecorded;
+        public IntPtr dwUser;
+        public uint dwFlags;
+        public uint dwLoops;
+        public IntPtr lpNext;
+        public IntPtr reserved;
     }
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -38,6 +92,213 @@ internal static class WindowInterop
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInGetNumDevs();
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInOpen(
+        out IntPtr phwi,
+        uint uDeviceID,
+        ref WaveFormatEx pwfx,
+        IntPtr dwCallback,
+        IntPtr dwInstance,
+        uint fdwOpen);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInPrepareHeader(IntPtr hwi, IntPtr pwh, uint cbwh);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInAddBuffer(IntPtr hwi, IntPtr pwh, uint cbwh);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInStart(IntPtr hwi);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInStop(IntPtr hwi);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInReset(IntPtr hwi);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInUnprepareHeader(IntPtr hwi, IntPtr pwh, uint cbwh);
+
+    [DllImport("winmm.dll")]
+    internal static extern uint waveInClose(IntPtr hwi);
+
+    internal static string DescribeWaveInError(uint mmResult) => mmResult switch
+    {
+        0 => "OK",
+        1 => "MMSYSERR_ERROR (未指定音频错误)",
+        2 => "MMSYSERR_BADDEVICEID (未找到麦克风设备)",
+        4 => "MMSYSERR_ALLOCATED (麦克风正被其他应用占用)",
+        5 => "MMSYSERR_INVALHANDLE (无效的音频设备句柄)",
+        6 => "MMSYSERR_NODRIVER (未安装音频输入驱动)",
+        7 => "MMSYSERR_NOMEM (音频缓冲区内存不足)",
+        8 => "MMSYSERR_NOTSUPPORTED (当前设备不支持该功能)",
+        11 => "MMSYSERR_INVALPARAM (无效的音频参数)",
+        32 => "WAVERR_BADFORMAT (设备不支持 16kHz 单声道 16-bit PCM 格式)",
+        33 => "WAVERR_STILLPLAYING (音频缓冲区仍在使用中)",
+        34 => "WAVERR_UNPREPARED (音频缓冲区未就绪)",
+        _ => $"MMRESULT={mmResult}"
+    };
+
+    public static bool TryFocusAgentWindow(string? agent, string? workspace = null)
+    {
+        var preferredNames = ResolvePreferredProcessNames(agent);
+        var workspaceLeaf = ExtractWorkspaceLeaf(workspace);
+
+        Process[] processes;
+        try
+        {
+            processes = Process.GetProcesses();
+        }
+        catch
+        {
+            return false;
+        }
+
+        try
+        {
+            IntPtr bestHandle = IntPtr.Zero;
+            int bestScore = int.MinValue;
+
+            foreach (var proc in processes)
+            {
+                IntPtr hWnd;
+                string procName;
+                string title;
+                try
+                {
+                    hWnd = proc.MainWindowHandle;
+                    if (hWnd == IntPtr.Zero) continue;
+                    procName = proc.ProcessName ?? string.Empty;
+                    title = proc.MainWindowTitle ?? string.Empty;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                int rankIndex = -1;
+                for (int i = 0; i < preferredNames.Length; i++)
+                {
+                    if (string.Equals(procName, preferredNames[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        rankIndex = i;
+                        break;
+                    }
+                }
+                if (rankIndex < 0) continue;
+
+                int score = (preferredNames.Length - rankIndex) * 100;
+                if (!string.IsNullOrEmpty(workspaceLeaf) &&
+                    title.Contains(workspaceLeaf, StringComparison.OrdinalIgnoreCase))
+                {
+                    score += 1000;
+                }
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestHandle = hWnd;
+                }
+            }
+
+            if (bestHandle == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (IsIconic(bestHandle))
+            {
+                _ = ShowWindow(bestHandle, SwRestore);
+            }
+            else
+            {
+                _ = ShowWindow(bestHandle, SwShow);
+            }
+            _ = BringWindowToTop(bestHandle);
+            _ = SetForegroundWindow(bestHandle);
+            return true;
+        }
+        finally
+        {
+            foreach (var proc in processes)
+            {
+                try { proc.Dispose(); } catch { }
+            }
+        }
+    }
+
+    private static string[] ResolvePreferredProcessNames(string? agent)
+    {
+        var norm = (agent ?? string.Empty).Trim().ToLowerInvariant();
+        if (norm.Contains("antigravity") || norm == "agy")
+        {
+            return new[] { "Antigravity", "Cursor", "Code", "Code - Insiders", "WindowsTerminal" };
+        }
+        if (norm.Contains("cursor"))
+        {
+            return new[] { "Cursor", "Code", "Code - Insiders", "Antigravity", "WindowsTerminal" };
+        }
+        if (norm.Contains("claude"))
+        {
+            return new[] { "Claude", "WindowsTerminal", "Code", "Code - Insiders", "Cursor", "Antigravity", "pwsh", "powershell", "cmd" };
+        }
+        if (norm.Contains("codex") || norm.Contains("opencode") || norm.Contains("gemini") || norm.Contains("terminal"))
+        {
+            return new[] { "WindowsTerminal", "Code", "Code - Insiders", "Cursor", "Antigravity", "pwsh", "powershell", "cmd" };
+        }
+        if (norm.Contains("windsurf"))
+        {
+            return new[] { "Windsurf", "Code", "Cursor", "Antigravity", "WindowsTerminal" };
+        }
+        if (norm.Contains("vscode") || norm.Contains("code"))
+        {
+            return new[] { "Code", "Code - Insiders", "Cursor", "Antigravity", "WindowsTerminal" };
+        }
+        return new[] { "Antigravity", "Cursor", "Code", "Code - Insiders", "Claude", "Windsurf", "WindowsTerminal" };
+    }
+
+    private static string ExtractWorkspaceLeaf(string? workspace)
+    {
+        if (string.IsNullOrWhiteSpace(workspace)) return string.Empty;
+        var trimmed = workspace.Trim().TrimEnd('\\', '/');
+        if (string.IsNullOrEmpty(trimmed)) return string.Empty;
+        try
+        {
+            return Path.GetFileName(trimmed);
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
 
     public static void ApplyOverlayStyle(Window window, bool noActivate)
     {
