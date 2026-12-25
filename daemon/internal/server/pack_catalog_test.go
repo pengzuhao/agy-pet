@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -68,9 +70,13 @@ func TestPacksCatalogAndInstallEndpoints(t *testing.T) {
 		"pack.json":       []byte(`{"id":"grok-chan","name":"Grok 娘","engine":"video","videos":{"idle":"videos/idle.mp4"}}`),
 		"videos/idle.mp4": []byte("FAKE-GROK-MP4"),
 	})
+	grokSum := sha256.Sum256(grokTar)
+	grokSHA := hex.EncodeToString(grokSum[:])
 	evilTar := buildServerTestTarGz(t, map[string][]byte{
 		"../pwned.txt": []byte("evil"),
 	})
+	evilSum := sha256.Sum256(evilTar)
+	evilSHA := hex.EncodeToString(evilSum[:])
 
 	var requestedURL string
 	var hitUntrusted atomic.Bool
@@ -96,8 +102,8 @@ func TestPacksCatalogAndInstallEndpoints(t *testing.T) {
 		"releaseTag": "packs-v1",
 		"packs": [
 			{"id": "dafeiyu", "name": "大肥鱼", "defaultBuiltIn": true, "sizeMB": 14.0},
-			{"id": "grok-chan", "name": "Grok 娘", "sizeMB": 18.2, "downloadUrl": "https://trusted.catalog.local/pack-grok-chan.tar.gz"},
-			{"id": "evil-pack", "name": "Evil Pack", "sizeMB": 1.0, "downloadUrl": "https://trusted.catalog.local/pack-evil.tar.gz"}
+			{"id": "grok-chan", "name": "Grok 娘", "sizeMB": 18.2, "downloadUrl": "https://trusted.catalog.local/pack-grok-chan.tar.gz", "sha256": "` + grokSHA + `"},
+			{"id": "evil-pack", "name": "Evil Pack", "sizeMB": 1.0, "downloadUrl": "https://trusted.catalog.local/pack-evil.tar.gz", "sha256": "` + evilSHA + `"}
 		]
 	}`
 	if err := os.WriteFile(filepath.Join(h.repoRoot, "packs", "catalog.json"), []byte(catalogJSON), 0o644); err != nil {

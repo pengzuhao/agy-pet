@@ -69,13 +69,77 @@ func TestIsHighRiskDetection(t *testing.T) {
 		t.Fatalf("expected git push to be high risk, ok=%v cmd=%q", ok, cmd)
 	}
 
-	// BypassSandbox: true always high risk even for non-matching command
-	ok, _, _ = IsHighRisk(&model.ToolCall{
-		Name: "run_command",
-		Args: map[string]any{"CommandLine": "ls", "BypassSandbox": true},
-	}, cfg)
-	if !ok {
-		t.Fatal("BypassSandbox: true must trigger high risk")
+	// Root deletion "rm -rf /" MUST be flagged across run_command, Bash, and shell,
+	// whereas "rm -rf /tmp/build" MUST NOT be flagged.
+	for _, tool := range []string{"run_command", "Bash", "shell"} {
+		if ok, _, _ := IsHighRisk(&model.ToolCall{
+			Name: tool,
+			Args: map[string]any{"command": "rm -rf /tmp/build"},
+		}, cfg); ok {
+			t.Fatalf("expected %s 'rm -rf /tmp/build' to NOT be high risk", tool)
+		}
+		if ok, _, _ := IsHighRisk(&model.ToolCall{
+			Name: tool,
+			Args: map[string]any{"command": "rm -rf /"},
+		}, cfg); !ok {
+			t.Fatalf("expected %s 'rm -rf /' to BE high risk", tool)
+		}
+	}
+
+	// Empty HighRiskPatterns defaults to flagging any configured HighRiskTools
+	cfgEmptyPatterns := cfg
+	cfgEmptyPatterns.HighRiskPatterns = nil
+	if ok, _, _ := IsHighRisk(&model.ToolCall{
+		Name: "Bash",
+		Args: map[string]any{"command": "echo hi"},
+	}, cfgEmptyPatterns); !ok {
+		t.Fatal("expected empty HighRiskPatterns to flag matching HighRiskTools (Bash via run_command)")
+	}
+
+	// Empty HighRiskTools does NOT flag Bash/shell unless BypassSandbox is true
+	cfgEmptyTools := cfg
+	cfgEmptyTools.HighRiskTools = nil
+	if ok, _, _ := IsHighRisk(&model.ToolCall{
+		Name: "Bash",
+		Args: map[string]any{"command": "rm -rf /"},
+	}, cfgEmptyTools); ok {
+		t.Fatal("expected empty HighRiskTools to NOT flag Bash without BypassSandbox")
+	}
+
+	// BypassSandbox: true (and snake_case bypass_sandbox: true) always high risk even for non-matching command/tool
+	for _, args := range []map[string]any{
+		{"CommandLine": "ls", "BypassSandbox": true},
+		{"command": "ls", "bypass_sandbox": true},
+	} {
+		ok, _, _ = IsHighRisk(&model.ToolCall{
+			Name: "custom_tool",
+			Args: args,
+		}, cfgEmptyTools)
+		if !ok {
+			t.Fatalf("expected BypassSandbox=true to trigger high risk for args=%+v", args)
+		}
+	}
+}
+
+func TestCreateWithAgentRetainsAgentIdentityInCurrentAndResolve(t *testing.T) {
+	mgr := NewManager()
+	req := mgr.CreateWithAgent("claude", "Claude Code", "Bash", "[Claude Code] rm -rf /", "rm -rf /", "claude:sess-1", 10)
+	if req.AgentID != "claude" || req.AgentName != "Claude Code" {
+		t.Fatalf("returned request missing agent identity: %+v", req)
+	}
+	cur := mgr.Current()
+	if cur == nil {
+		t.Fatal("expected non-nil Current()")
+	}
+	if cur.AgentID != "claude" || cur.AgentName != "Claude Code" {
+		t.Fatalf("Current() dropped agent identity: %+v", cur)
+	}
+	resolved, err := mgr.Resolve(req.RequestID, "allow")
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if resolved.AgentID != "claude" || resolved.AgentName != "Claude Code" {
+		t.Fatalf("Resolve() dropped agent identity: %+v", resolved)
 	}
 }
 

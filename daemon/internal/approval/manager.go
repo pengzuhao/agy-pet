@@ -59,14 +59,7 @@ func IsHighRisk(tc *model.ToolCall, cfg model.Config) (bool, string, string) {
 		return true, summary, cmd
 	}
 
-	toolMatched := false
-	for _, t := range cfg.HighRiskTools {
-		if strings.EqualFold(strings.TrimSpace(t), strings.TrimSpace(tc.Name)) {
-			toolMatched = true
-			break
-		}
-	}
-	if !toolMatched {
+	if !toolMatchesHighRisk(tc.Name, cfg.HighRiskTools) {
 		return false, "", cmd
 	}
 
@@ -171,9 +164,36 @@ func ExtractCommand(tc *model.ToolCall) string {
 	return truncate(string(raw), 160)
 }
 
+func toolMatchesHighRisk(toolName string, highRiskTools []string) bool {
+	name := strings.ToLower(strings.TrimSpace(toolName))
+	if name == "" {
+		return false
+	}
+	hasRunCommand := false
+	for _, t := range highRiskTools {
+		trimmed := strings.ToLower(strings.TrimSpace(t))
+		if trimmed == "" {
+			continue
+		}
+		if trimmed == name {
+			return true
+		}
+		if trimmed == "run_command" {
+			hasRunCommand = true
+		}
+	}
+	if hasRunCommand {
+		switch name {
+		case "bash", "shell", "execute_command", "run_terminal_cmd":
+			return true
+		}
+	}
+	return false
+}
+
 func hasBypassSandbox(args map[string]any) bool {
 	for k, v := range args {
-		if !strings.EqualFold(k, "BypassSandbox") {
+		if !strings.EqualFold(k, "BypassSandbox") && !strings.EqualFold(k, "bypass_sandbox") {
 			continue
 		}
 		switch val := v.(type) {
@@ -207,14 +227,22 @@ func generateApprovalID() string {
 	return "apr-" + hex.EncodeToString(raw[:])
 }
 
-// Create registers a new pending approval request and returns it along with a Wait function.
+// Create registers a new pending approval request and returns it.
 func (m *Manager) Create(toolName, summary, command, conversationID string, timeoutSec int) model.ApprovalRequest {
+	return m.CreateWithAgent("", "", toolName, summary, command, conversationID, timeoutSec)
+}
+
+// CreateWithAgent registers a new pending approval request carrying optional multi-agent
+// identity (AgentID / AgentName) so Current() and Resolve() preserve it accurately.
+func (m *Manager) CreateWithAgent(agentID, agentName, toolName, summary, command, conversationID string, timeoutSec int) model.ApprovalRequest {
 	if timeoutSec <= 0 {
 		timeoutSec = 30
 	}
 	id := generateApprovalID()
 	req := model.ApprovalRequest{
 		RequestID:      id,
+		AgentID:        strings.TrimSpace(agentID),
+		AgentName:      strings.TrimSpace(agentName),
 		ToolName:       toolName,
 		Summary:        summary,
 		Command:        command,

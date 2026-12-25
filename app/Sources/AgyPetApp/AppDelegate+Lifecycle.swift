@@ -20,10 +20,11 @@ extension AppDelegate {
             return
         }
 
-        // Prevent macOS App Nap from throttling RunLoop/Carbon hotkey delivery while pet floats or docks.
+        // Prevent macOS App Nap from throttling RunLoop/Carbon hotkey delivery without defeating
+        // timer coalescing or Apple Silicon efficiency cores during idle/eco/minimal/sleeping.
         appNapActivityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
-            reason: "AGY-Pet global voice hotkey and real-time AI companion"
+            options: [.userInitiatedAllowingIdleSystemSleep],
+            reason: "AGY-Pet global voice hotkey and AI companion"
         )
 
         applyDockVisibility(showInDock, persist: false, showFeedback: false)
