@@ -985,12 +985,31 @@ void main() {
       return '';
     }
 
+    _getMotionPolicy() {
+      const raw = (this.currentConfig && this.currentConfig.packMotionPolicies && this.currentPack)
+        ? this.currentConfig.packMotionPolicies[this.currentPack.id]
+        : null;
+      const normOrd = (v, fb) => (v === 'seq' || v === 'srswor' || v === 'srswr') ? v : fb;
+      return {
+        idleOrder: normOrd(raw && raw.idleOrder, 'srswor'),
+        idlePace: (raw && raw.idlePace === 'relaxed') ? 'relaxed' : 'once',
+        workOrder: normOrd(raw && raw.workOrder, 'seq'),
+        workPace: (raw && raw.workPace === 'relaxed') ? 'relaxed' : 'once',
+        busyOrder: normOrd(raw && raw.busyOrder, 'seq'),
+        busyPace: (raw && raw.busyPace === 'relaxed') ? 'relaxed' : 'once',
+        busyFollowWork: !!(raw && raw.busyFollowWork)
+      };
+    }
+
     _getPhasePool(phase) {
       if (!this.currentPack) return [];
       if (phase === 'working') {
         const custom = this._customPhaseClips('packWorkMotions');
         if (custom.length > 0) return custom;
       } else if (phase === 'busy') {
+        if (this._getMotionPolicy().busyFollowWork) {
+          return this._getPhasePool('working');
+        }
         const custom = this._customPhaseClips('packBusyMotions');
         if (custom.length > 0) return custom;
       }
@@ -1042,6 +1061,15 @@ void main() {
         }
       }
 
+      const order = this._getMotionPolicy().idleOrder;
+      if (order === 'seq') {
+        const idx = (this._idleSeqIdx || 0) % pool.length;
+        this._idleSeqIdx = (idx + 1) % pool.length;
+        return pool[idx] || 'idle';
+      }
+      if (order === 'srswr') {
+        return pool[Math.floor(Math.random() * pool.length)] || 'idle';
+      }
       if (this.idleBag.length === 0) {
         this.idleBag = pool.slice();
         for (let i = this.idleBag.length - 1; i > 0; i--) {

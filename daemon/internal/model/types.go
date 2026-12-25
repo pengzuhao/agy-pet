@@ -398,6 +398,17 @@ type PackIdleMotionConfig struct {
 	Clips []string `json:"clips,omitempty"` // selected motion ids when Mode == "carousel"
 }
 
+// PackMotionPolicy controls per-state cycle order, pace, and reuse for a character pack.
+type PackMotionPolicy struct {
+	IdleOrder      string `json:"idleOrder,omitempty"`      // "seq" | "srswor" | "srswr" (default: "srswor")
+	IdlePace       string `json:"idlePace,omitempty"`       // "once" | "relaxed" (default: "once")
+	WorkOrder      string `json:"workOrder,omitempty"`      // "seq" | "srswor" | "srswr" (default: "seq")
+	WorkPace       string `json:"workPace,omitempty"`       // "once" | "relaxed" (default: "once")
+	BusyOrder      string `json:"busyOrder,omitempty"`      // "seq" | "srswor" | "srswr" (default: "seq")
+	BusyPace       string `json:"busyPace,omitempty"`       // "once" | "relaxed" (default: "once")
+	BusyFollowWork bool   `json:"busyFollowWork,omitempty"` // reuse working clips/order/pace when busy
+}
+
 // Config is the persisted user configuration defined in DESIGN.md 4.2.
 type Config struct {
 	PackID                 string                          `json:"packId"`
@@ -406,6 +417,7 @@ type Config struct {
 	PackIdleMotions        map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
 	PackWorkMotions        map[string][]string             `json:"packWorkMotions,omitempty"`
 	PackBusyMotions        map[string][]string             `json:"packBusyMotions,omitempty"`
+	PackMotionPolicies     map[string]PackMotionPolicy     `json:"packMotionPolicies,omitempty"`
 	PackClipSpeeds         map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
 	PackSignatureClips     map[string][]string             `json:"packSignatureClips,omitempty"`
 	Scale                  float64                         `json:"scale"`
@@ -463,6 +475,7 @@ type ConfigPatch struct {
 	PackIdleMotions        *map[string]PackIdleMotionConfig `json:"packIdleMotions,omitempty"`
 	PackWorkMotions        *map[string][]string             `json:"packWorkMotions,omitempty"`
 	PackBusyMotions        *map[string][]string             `json:"packBusyMotions,omitempty"`
+	PackMotionPolicies     *map[string]PackMotionPolicy     `json:"packMotionPolicies,omitempty"`
 	PackClipSpeeds         *map[string]map[string]float64   `json:"packClipSpeeds,omitempty"`
 	PackSignatureClips     *map[string][]string             `json:"packSignatureClips,omitempty"`
 	Scale                  *float64                         `json:"scale,omitempty"`

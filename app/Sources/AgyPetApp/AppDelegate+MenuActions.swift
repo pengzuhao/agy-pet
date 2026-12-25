@@ -333,9 +333,31 @@ extension AppDelegate {
                 self.pendingCustomEnterClip = (packId: packId, clip: clip, label: label)
                 self.applyConfigPatch(["packId": packId])
             } else {
-                // Play directly in PetPanelController (avoid duplicate daemon SSE motion_play echo cancelling video load).
-                self.petController.playMotionClip(clip, label: label)
+                // Immediately interrupt current desktop motion and loop selected preview motion in sync with Settings.
+                self.petController.playMotionPreview(clip, label: label)
             }
+        }
+
+        settingsController.onPauseMotionPreviewRequested = { [weak self] label, packId in
+            guard let self = self else { return }
+            if packId.isEmpty || packId == self.config.packId {
+                self.petController.pauseMotionPreview(label: label.isEmpty ? nil : label)
+            }
+        }
+
+        settingsController.onResumeMotionPreviewRequested = { [weak self] clip, label, packId in
+            guard let self = self else { return }
+            if self.isShowcaseActive {
+                self.stopShowcase()
+            }
+            if packId.isEmpty || packId == self.config.packId {
+                self.petController.resumeMotionPreview(clip: clip.isEmpty ? nil : clip, label: label.isEmpty ? nil : label)
+            }
+        }
+
+        settingsController.onStopMotionPreviewRequested = { [weak self] announce in
+            guard let self = self else { return }
+            self.petController.stopMotionPreview(announce: announce)
         }
 
         settingsController.onImport3DModelRequested = { [weak self] filePath, name, selfName, archetype, accessories in

@@ -635,6 +635,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 					"packIdleMotions":      map[string]any{"type": "object"},
 					"packWorkMotions":      map[string]any{"type": "object"},
 					"packBusyMotions":      map[string]any{"type": "object"},
+					"packMotionPolicies":   map[string]any{"type": "object"},
 					"scale":                map[string]any{"type": "number"},
 					"bubbleScale":          map[string]any{"type": "number"},
 					"bubbleScaleLinked":    map[string]any{"type": "boolean"},
