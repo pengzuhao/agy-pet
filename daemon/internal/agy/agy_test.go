@@ -73,9 +73,60 @@ func TestLSCreateConversationAndCSRFRedaction(t *testing.T) {
 	if gotBody["projectId"] != "proj-42" {
 		t.Fatalf("expected projectId proj-42, got %v", gotBody["projectId"])
 	}
+	if gotBody["model"] != DefaultLSModel {
+		t.Fatalf("expected default model %q, got %v", DefaultLSModel, gotBody["model"])
+	}
 	prompts, ok := gotBody["prompt"].([]any)
 	if !ok || len(prompts) != 1 {
 		t.Fatalf("expected prompt array of length 1, got %#v", gotBody["prompt"])
+	}
+}
+
+func TestLSCreateConversationModelConfigurable(t *testing.T) {
+	var sentModels []string
+	client := handlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if m, ok := body["model"].(string); ok {
+			sentModels = append(sentModels, m)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"conversation":{"id":"conv-model-test"}}`))
+	}))
+
+	// 1. Default when AGYPET_LS_MODEL is unset -> "pro"
+	t.Setenv("AGYPET_LS_MODEL", "")
+	d := NewDispatcher("agy", client)
+	d.UpdateLSContext("127.0.0.1:42100", "tok", "proj")
+	if _, err := d.CreateConversation(context.Background(), "t", "p"); err != nil {
+		t.Fatalf("CreateConversation default failed: %v", err)
+	}
+
+	// 2. Env var AGYPET_LS_MODEL overrides default
+	t.Setenv("AGYPET_LS_MODEL", "gemini-2.5-flash")
+	dEnv := NewDispatcher("agy", client)
+	dEnv.UpdateLSContext("127.0.0.1:42100", "tok", "proj")
+	if _, err := dEnv.CreateConversation(context.Background(), "t", "p"); err != nil {
+		t.Fatalf("CreateConversation env override failed: %v", err)
+	}
+
+	// 3. Explicit SetModel overrides env var
+	dEnv.SetModel("claude-sonnet")
+	if _, err := dEnv.CreateConversation(context.Background(), "t", "p"); err != nil {
+		t.Fatalf("CreateConversation SetModel override failed: %v", err)
+	}
+
+	wants := []string{"pro", "gemini-2.5-flash", "claude-sonnet"}
+	if len(sentModels) != len(wants) {
+		t.Fatalf("expected %d requests, got %d (%v)", len(wants), len(sentModels), sentModels)
+	}
+	for i := range wants {
+		if sentModels[i] != wants[i] {
+			t.Errorf("request %d: got model %q, want %q", i, sentModels[i], wants[i])
+		}
 	}
 }
 

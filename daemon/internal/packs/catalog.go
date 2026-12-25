@@ -32,7 +32,8 @@ const (
 var (
 	ErrCatalogPackNotFound    = errors.New("pack not found in catalog")
 	ErrCatalogMissingDownload = errors.New("catalog entry has no downloadUrl")
-	ErrCatalogInvalidURL      = errors.New("catalog downloadUrl must use http or https")
+	ErrCatalogInvalidURL      = errors.New("catalog downloadUrl must use https")
+	ErrCatalogMissingSHA256   = errors.New("catalog entry missing valid sha256 checksum")
 	ErrInstallArchiveTooLarge = errors.New("pack archive exceeds 100MB limit")
 	ErrInstallChecksumFailed  = errors.New("pack archive sha256 checksum mismatch")
 	ErrInstallUnsafeArchive   = errors.New("unsafe path or entry in pack archive")
@@ -291,8 +292,13 @@ func (l *Loader) InstallFromCatalog(ctx context.Context, packID string) (model.P
 		return model.PackManifest{}, fmt.Errorf("%w: %s", ErrCatalogMissingDownload, targetID)
 	}
 	parsedURL, err := url.Parse(rawURL)
-	if err != nil || (parsedURL.Scheme != "https" && parsedURL.Scheme != "http") || parsedURL.Host == "" {
+	if err != nil || !strings.EqualFold(parsedURL.Scheme, "https") || parsedURL.Host == "" || parsedURL.User != nil {
 		return model.PackManifest{}, ErrCatalogInvalidURL
+	}
+
+	wantSHA := strings.ToLower(strings.TrimSpace(entry.SHA256))
+	if !isValidSHA256Hex(wantSHA) {
+		return model.PackManifest{}, fmt.Errorf("%w: %w (%s)", ErrInstallChecksumFailed, ErrCatalogMissingSHA256, targetID)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -305,6 +311,11 @@ func (l *Loader) InstallFromCatalog(ctx context.Context, packID string) (model.P
 	}
 	defer resp.Body.Close()
 
+	// Reject any HTTP redirect downgrade away from HTTPS.
+	if resp.Request != nil && resp.Request.URL != nil && !strings.EqualFold(resp.Request.URL.Scheme, "https") {
+		return model.PackManifest{}, ErrCatalogInvalidURL
+	}
+
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return model.PackManifest{}, fmt.Errorf("download pack archive: HTTP %d", resp.StatusCode)
 	}
@@ -313,7 +324,7 @@ func (l *Loader) InstallFromCatalog(ctx context.Context, packID string) (model.P
 	}
 
 	// Stream into a bounded temporary file so we enforce the 100 MiB compressed limit
-	// and verify optional SHA-256 before touching the packs directory.
+	// and verify mandatory SHA-256 before touching the packs directory.
 	tmpArchive, err := os.CreateTemp("", "agypet-download-*.tar.gz")
 	if err != nil {
 		return model.PackManifest{}, fmt.Errorf("create temp archive: %w", err)
@@ -334,11 +345,9 @@ func (l *Loader) InstallFromCatalog(ctx context.Context, packID string) (model.P
 	if written > MaxInstallArchiveBytes {
 		return model.PackManifest{}, ErrInstallArchiveTooLarge
 	}
-	if wantSHA := strings.ToLower(strings.TrimSpace(entry.SHA256)); wantSHA != "" {
-		gotSHA := hex.EncodeToString(hasher.Sum(nil))
-		if gotSHA != wantSHA {
-			return model.PackManifest{}, fmt.Errorf("%w: got %s, want %s", ErrInstallChecksumFailed, gotSHA, wantSHA)
-		}
+	gotSHA := hex.EncodeToString(hasher.Sum(nil))
+	if gotSHA != wantSHA {
+		return model.PackManifest{}, fmt.Errorf("%w: got %s, want %s", ErrInstallChecksumFailed, gotSHA, wantSHA)
 	}
 
 	archiveFile, err := os.Open(tmpArchivePath)
@@ -470,6 +479,14 @@ func detectSinglePackSubdir(stageDir, targetID string) (string, bool) {
 		return subdirs[0], true
 	}
 	return "", false
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func fileExists(p string) bool {

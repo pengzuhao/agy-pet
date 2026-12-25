@@ -164,6 +164,9 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 			}
 			s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
 			if first {
+				if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
+					recordHold(cueDur + 150*time.Millisecond)
+				}
 				s.emitCueForVoice(model.CuePet, voiceID, "", emotion, true)
 				emittedAudio = true
 				first = false
@@ -246,21 +249,22 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 	}
 
 	if showcaseFlag != nil && showcaseFlag.Load() {
-		if wait := time.Until(audioDoneAt); wait > 0 {
-			if wait > 5*time.Second {
-				wait = 5 * time.Second
-			}
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
-				return
-			}
+		if !s.waitForAudioDone(ctx, gen, audioDoneAt, 5*time.Second) {
+			return
 		}
 		if ctx.Err() == nil && s.voiceGen.Load() == gen {
 			s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
 			s.emitVoiceTurnDone(gen, emittedAudio, "showcase")
 		}
 		return
+	}
+
+	// Wait for queued audio playback to finish before leaving StateSpeaking so lip-sync
+	// and speaking animation stay aligned with client playback (bounded & cancelable on barge-in).
+	if emittedAudio && !audioDoneAt.IsZero() {
+		if !s.waitForAudioDone(ctx, gen, audioDoneAt, 12*time.Second) {
+			return
+		}
 	}
 
 	// Return cleanly from speaking to finalState (if set) or idle/working after playback finishes.
@@ -276,6 +280,33 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 			}
 		}
 		s.emitVoiceTurnDone(gen, emittedAudio, "chat")
+	}
+}
+
+func (s *Server) waitForAudioDone(ctx context.Context, gen uint64, audioDoneAt time.Time, maxWait time.Duration) bool {
+	if ctx.Err() != nil || s.voiceGen.Load() != gen {
+		return false
+	}
+	wait := time.Until(audioDoneAt)
+	if wait <= 0 {
+		return true
+	}
+	if maxWait > 0 && wait > maxWait {
+		wait = maxWait
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	var closeDone <-chan struct{}
+	if s.closeCtx != nil {
+		closeDone = s.closeCtx.Done()
+	}
+	select {
+	case <-timer.C:
+		return ctx.Err() == nil && s.voiceGen.Load() == gen
+	case <-ctx.Done():
+		return false
+	case <-closeDone:
+		return false
 	}
 }
 
@@ -314,27 +345,34 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 }
 
 // buildTTSCacheKey incorporates voiceID, emotion, speed, custom reference audio fingerprint (mtime+size),
-// provider id, and normalized speech text so speed/voice-clone updates never hit stale cache entries.
+// provider id, generic preset CacheVersion, and normalized speech text so speed/voice-clone updates never
+// hit stale cache entries.
 func buildTTSCacheKey(voiceID string, emotion model.Emotion, speed float64, providerID, text string) string {
 	voiceID = voices.ResolveVoiceID(voiceID)
 	if speed <= 0 {
 		speed = 1.0
 	}
 	cacheVer := "v4"
-	if voiceID == "hanpi_doubao" {
-		cacheVer = "v6-shinchan-locked"
-	}
 	refSig := "builtin"
-	if preset, ok := voices.Get(voiceID); ok && preset.IsCustom && strings.TrimSpace(preset.RefAudio) != "" {
-		if info, err := os.Stat(preset.RefAudio); err == nil {
-			h := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", preset.RefAudio, info.Size(), info.ModTime().UnixNano())))
-			refSig = hex.EncodeToString(h[:8])
+	if preset, ok := voices.Get(voiceID); ok {
+		if strings.TrimSpace(preset.CacheVersion) != "" {
+			cacheVer = strings.TrimSpace(preset.CacheVersion)
+		}
+		if preset.IsCustom && strings.TrimSpace(preset.RefAudio) != "" {
+			if info, err := os.Stat(preset.RefAudio); err == nil {
+				h := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", preset.RefAudio, info.Size(), info.ModTime().UnixNano())))
+				refSig = hex.EncodeToString(h[:8])
+			}
 		}
 	}
 	if providerID == "" {
 		providerID = model.VoiceProviderLocal
 	}
-	return fmt.Sprintf("%s|%s|%.2f|%s|%s|%s|%s", voiceID, emotion, speed, refSig, providerID, text, cacheVer)
+	return fmt.Sprintf("%s|%s|%.2f|%s|%s|%s|%s", voiceID, emotion, speed, refSig, providerID, cacheVer, text)
+}
+
+func ttsCacheKey(voiceID string, emotion model.Emotion, speed float64, text string) string {
+	return buildTTSCacheKey(voiceID, emotion, speed, model.VoiceProviderLocal, text)
 }
 
 func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {

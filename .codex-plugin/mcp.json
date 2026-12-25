@@ -1,10 +1,7 @@
 {
   "mcpServers": {
     "agy-pet": {
-      "command": "bash",
-      "args": [
-        "./scripts/mcp-server.sh"
-      ]
+      "url": "http://127.0.0.1:17388/mcp"
     }
   }
 }

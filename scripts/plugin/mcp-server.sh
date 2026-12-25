@@ -59,13 +59,105 @@ find_existing_binary() {
 }
 
 DOWNLOAD_LOCK_DIR=""
+DOWNLOAD_TMP_CHECKSUMS=""
 cleanup_download_lock() {
+  if [[ -n "${DOWNLOAD_TMP_CHECKSUMS}" ]]; then
+    rm -f "${DOWNLOAD_TMP_CHECKSUMS}" 2>/dev/null || true
+    DOWNLOAD_TMP_CHECKSUMS=""
+  fi
   if [[ -n "${DOWNLOAD_LOCK_DIR}" ]]; then
     rm -rf "${DOWNLOAD_LOCK_DIR}" 2>/dev/null || true
     DOWNLOAD_LOCK_DIR=""
   fi
 }
 trap cleanup_download_lock EXIT
+
+compute_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file}" | awk '{print tolower($1)}'
+    return 0
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file}" | awk '{print tolower($1)}'
+    return 0
+  fi
+  if command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "${file}" | awk '{print tolower($NF)}'
+    return 0
+  fi
+  return 1
+}
+
+lookup_sha256_in_file() {
+  local checksums_file="$1"
+  local asset="$2"
+  awk -v target="${asset}" '
+    {
+      hash = tolower($1)
+      if (hash !~ /^[0-9a-f]{64}$/) next
+      if (NF == 1) {
+        # Bare single-asset .sha256 file
+        print hash
+        exit
+      }
+      fname = $2
+      sub(/^\*/, "", fname)
+      sub(/^\.\//, "", fname)
+      if (fname == target) {
+        print hash
+        exit
+      }
+    }
+  ' "${checksums_file}"
+}
+
+verify_downloaded_sha256() {
+  local asset="$1"
+  local tmp_bin="$2"
+  local base_url="$3"
+  local cached_manifest="$4"
+
+  if [[ "${AGYPET_ALLOW_UNVERIFIED_DOWNLOAD:-0}" == "1" ]]; then
+    log "WARNING: skipping SHA256 verification for ${asset} because AGYPET_ALLOW_UNVERIFIED_DOWNLOAD=1"
+    return 0
+  fi
+
+  local expected_sha=""
+  if [[ -n "${cached_manifest}" && -s "${cached_manifest}" ]]; then
+    expected_sha="$(lookup_sha256_in_file "${cached_manifest}" "${asset}" || true)"
+  fi
+
+  # Fallback to per-asset .sha256 file if not present in the release checksum manifest.
+  if [[ -z "${expected_sha}" ]]; then
+    local per_asset_file="${tmp_bin}.sha256"
+    if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 -o "${per_asset_file}" "${base_url}/${asset}.sha256" 2>/dev/null; then
+      if [[ -s "${per_asset_file}" ]]; then
+        expected_sha="$(lookup_sha256_in_file "${per_asset_file}" "${asset}" || true)"
+      fi
+    fi
+    rm -f "${per_asset_file}" 2>/dev/null || true
+  fi
+
+  if [[ ! "${expected_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+    log "refusing to install ${asset}: unable to obtain valid SHA256 checksum from release (set AGYPET_ALLOW_UNVERIFIED_DOWNLOAD=1 to override)"
+    return 1
+  fi
+
+  local actual_sha=""
+  if ! actual_sha="$(compute_sha256 "${tmp_bin}")" || [[ ! "${actual_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+    log "refusing to install ${asset}: no sha256sum/shasum/openssl tool available for verification"
+    return 1
+  fi
+
+  if [[ "${actual_sha}" != "${expected_sha}" ]]; then
+    log "SHA256 checksum mismatch for ${asset}: expected ${expected_sha}, got ${actual_sha}"
+    return 1
+  fi
+
+  log "verified SHA256 checksum for ${asset} (${actual_sha})"
+  return 0
+}
 
 download_binary() {
   local os arch asset_names url dest_dir dest_bin tmp_bin
@@ -133,19 +225,36 @@ download_binary() {
     base_url="https://github.com/${RELEASE_REPO}/releases/download/${RELEASE_VERSION}"
   fi
 
+  local checksums_manifest=""
+  if [[ "${AGYPET_ALLOW_UNVERIFIED_DOWNLOAD:-0}" != "1" ]]; then
+    DOWNLOAD_TMP_CHECKSUMS="${dest_dir}/.SHA256SUMS.tmp.$$"
+    local manifest_name
+    for manifest_name in "SHA256SUMS.txt" "checksums.txt"; do
+      if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 -o "${DOWNLOAD_TMP_CHECKSUMS}" "${base_url}/${manifest_name}" 2>/dev/null; then
+        if [[ -s "${DOWNLOAD_TMP_CHECKSUMS}" ]]; then
+          checksums_manifest="${DOWNLOAD_TMP_CHECKSUMS}"
+          break
+        fi
+      fi
+      rm -f "${DOWNLOAD_TMP_CHECKSUMS}" 2>/dev/null || true
+    done
+  fi
+
   local asset
   for asset in "${asset_names[@]}"; do
     url="${base_url}/${asset}"
     tmp_bin="${dest_dir}/.agy-petd.tmp.$$"
     log "downloading ${asset} from ${url}..."
-    if curl -fsSL --connect-timeout 10 --max-time 120 -o "${tmp_bin}" "${url}" >&2; then
+    if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 -o "${tmp_bin}" "${url}" >&2; then
       if [[ -s "${tmp_bin}" ]]; then
-        chmod 0755 "${tmp_bin}"
-        mv -f "${tmp_bin}" "${dest_bin}"
-        cleanup_download_lock
-        log "installed agy-petd to ${dest_bin}"
-        printf '%s\n' "${dest_bin}"
-        return 0
+        if verify_downloaded_sha256 "${asset}" "${tmp_bin}" "${base_url}" "${checksums_manifest}"; then
+          chmod 0755 "${tmp_bin}"
+          mv -f "${tmp_bin}" "${dest_bin}"
+          cleanup_download_lock
+          log "installed agy-petd to ${dest_bin}"
+          printf '%s\n' "${dest_bin}"
+          return 0
+        fi
       fi
     fi
     rm -f "${tmp_bin}" 2>/dev/null || true

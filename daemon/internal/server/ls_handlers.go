@@ -18,12 +18,23 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/state"
 )
 
+const (
+	defaultReconcileFastInterval    = 2500 * time.Millisecond
+	defaultReconcileMaxIdleInterval = 15 * time.Second
+	defaultReconcileActivityWindow  = 15 * time.Second
+)
+
 type reconcileTracker struct {
 	mu                  sync.Mutex
 	inspectConvsFn      func() (map[string]agy.LocalConvState, bool)
 	inspectConvFn       func(string) (agy.LocalConvState, bool)
 	inspectTranscriptFn func(string) agy.TranscriptTailState
 	notifiedApprovals   map[string]string
+	wakeCh              chan struct{}
+	lastActivityAt      time.Time
+	fastInterval        time.Duration
+	maxIdleInterval     time.Duration
+	activityWindow      time.Duration
 }
 
 var (
@@ -38,10 +49,99 @@ func (s *Server) getReconcileTracker() *reconcileTracker {
 	if !ok {
 		tr = &reconcileTracker{
 			notifiedApprovals: make(map[string]string),
+			wakeCh:            make(chan struct{}, 1),
+			fastInterval:      defaultReconcileFastInterval,
+			maxIdleInterval:   defaultReconcileMaxIdleInterval,
+			activityWindow:    defaultReconcileActivityWindow,
 		}
 		reconcileTrackers[s] = tr
 	}
 	return tr
+}
+
+func (s *Server) setReconcileTimingForTest(fast, maxIdle, activityWindow time.Duration) {
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	if fast > 0 {
+		tr.fastInterval = fast
+	}
+	if maxIdle > 0 {
+		tr.maxIdleInterval = maxIdle
+	}
+	if activityWindow >= 0 {
+		tr.activityWindow = activityWindow
+	}
+	tr.mu.Unlock()
+	s.notifyReconcileActivity()
+}
+
+// notifyReconcileActivity records recent hook/dispatch/LS activity and wakes
+// sessionReconcileLoop out of any long idle backoff back to the fast 2.5s cadence.
+func (s *Server) notifyReconcileActivity() {
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	tr.lastActivityAt = time.Now()
+	ch := tr.wakeCh
+	tr.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func computeAdaptiveReconcileInterval(
+	prev, fast, maxIdle, activityWindow time.Duration,
+	now, lastActivityAt time.Time,
+	hasActiveWork bool,
+) time.Duration {
+	if fast <= 0 {
+		fast = defaultReconcileFastInterval
+	}
+	if maxIdle < fast {
+		maxIdle = fast
+	}
+	if hasActiveWork {
+		return fast
+	}
+	if !lastActivityAt.IsZero() && activityWindow > 0 && now.Sub(lastActivityAt) < activityWindow {
+		return fast
+	}
+	if prev < fast {
+		return fast
+	}
+	next := prev * 2
+	if next > maxIdle {
+		next = maxIdle
+	}
+	return next
+}
+
+func (s *Server) hasActiveReconcileWork() bool {
+	if s.deps.Approvals != nil && s.deps.Approvals.PendingCount() > 0 {
+		return true
+	}
+	if s.deps.Machine == nil {
+		return false
+	}
+	snap := s.deps.Machine.Snapshot()
+	if len(snap.ActiveSessions) > 0 || snap.PendingApprovals > 0 || snap.Approval != nil {
+		return true
+	}
+	switch snap.State {
+	case model.StateThinking, model.StateWorking, model.StateApproval:
+		return true
+	}
+	return false
+}
+
+func (s *Server) nextReconcileInterval(tr *reconcileTracker, prev time.Duration, now time.Time) time.Duration {
+	tr.mu.Lock()
+	fast := tr.fastInterval
+	maxIdle := tr.maxIdleInterval
+	window := tr.activityWindow
+	lastAct := tr.lastActivityAt
+	tr.mu.Unlock()
+	return computeAdaptiveReconcileInterval(prev, fast, maxIdle, window, now, lastAct, s.hasActiveReconcileWork())
 }
 
 func (s *Server) cleanupReconcileTracker() {
@@ -150,15 +250,60 @@ func mapLocalStatusToRunState(status string) string {
 }
 
 func (s *Server) sessionReconcileLoop() {
-	ticker := time.NewTicker(2500 * time.Millisecond)
-	defer ticker.Stop()
+	tr := s.getReconcileTracker()
 	defer s.cleanupReconcileTracker()
+
+	tr.mu.Lock()
+	interval := tr.fastInterval
+	wakeCh := tr.wakeCh
+	tr.mu.Unlock()
+
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+	lastRunAt := time.Now()
+
+	resetTimer := func(d time.Duration) {
+		if d < time.Millisecond {
+			d = time.Millisecond
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(d)
+	}
+
 	for {
 		select {
 		case <-s.closeCtx.Done():
 			return
-		case <-ticker.C:
+		case <-wakeCh:
+			tr.mu.Lock()
+			fast := tr.fastInterval
+			tr.mu.Unlock()
+			// Only interrupt the timer when currently backed off in idle mode (or if fast interval shrank).
+			// While already running at the fast 2.5s cadence, refreshing lastActivityAt is sufficient.
+			if interval <= fast {
+				continue
+			}
+			now := time.Now()
+			if now.Sub(lastRunAt) >= fast {
+				s.reconcileSessionsOnce()
+				lastRunAt = time.Now()
+				interval = s.nextReconcileInterval(tr, fast, lastRunAt)
+				resetTimer(interval)
+			} else {
+				interval = fast
+				remaining := fast - now.Sub(lastRunAt)
+				resetTimer(remaining)
+			}
+		case <-timer.C:
 			s.reconcileSessionsOnce()
+			lastRunAt = time.Now()
+			interval = s.nextReconcileInterval(tr, interval, lastRunAt)
+			resetTimer(interval)
 		}
 	}
 }
@@ -463,6 +608,7 @@ func (s *Server) handleLSConnect(w http.ResponseWriter, r *http.Request) {
 	)
 	if changed {
 		log.Printf("LS context synced via /api/ls/connect: %s", s.deps.Dispatcher.LSContextSummary())
+		s.notifyReconcileActivity()
 		go s.reconcileSessionsOnce()
 	}
 	s.broadcastLSStatusIfChanged()
@@ -474,6 +620,7 @@ func (s *Server) handleLSConnect(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	event := r.PathValue("event")
+	s.notifyReconcileActivity()
 
 	// Capture runtime LS context into memory ONLY (never logged, never persisted).
 	if s.deps.Dispatcher.UpdateLSContext(
@@ -751,6 +898,7 @@ func (s *Server) trackDispatchedTask(convID, prompt, route string) {
 	s.dispatchMu.Unlock()
 
 	s.deps.Machine.UpsertSession(convID, "", "", "dispatch", prompt, "working")
+	s.notifyReconcileActivity()
 
 	if route == "dispatch_app" && s.deps.Dispatcher != nil && s.deps.Dispatcher.LSConnected() && s.closeCtx.Err() == nil {
 		go s.watchDispatchedAppTask(convID, prompt)

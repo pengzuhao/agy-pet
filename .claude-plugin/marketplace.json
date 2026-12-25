@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "agy-pet",
-      "description": "Local-first AI desktop companion with 9 animated characters, lifecycle hooks, approval cards, and MCP pet controls.",
+      "description": "Local-first AI desktop companion with 12+ animated character packs, lifecycle hooks, approval cards, and MCP pet controls.",
       "version": "2.1.0",
       "source": "./"
     }
