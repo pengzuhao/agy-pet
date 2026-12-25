@@ -585,6 +585,41 @@ func TestListConversationsMarksUnhealthyOnRepeatedAuthFailure(t *testing.T) {
 	}
 }
 
+func TestListConversationsPageSizeBounds(t *testing.T) {
+	var gotPageSizes []int
+	client := handlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if ps, ok := req["pageSize"].(float64); ok {
+			gotPageSizes = append(gotPageSizes, int(ps))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"conversations":[]}`))
+	}))
+
+	d := NewDispatcher("agy", client)
+	d.UpdateLSContext("127.0.0.1:42102", "tok", "proj-1")
+
+	inputs := []int{0, -10, 30, 50, 75, 100, 150}
+	wants := []int{50, 50, 30, 50, 75, 100, 100}
+	for _, ps := range inputs {
+		if _, err := d.ListConversations(context.Background(), ps); err != nil {
+			t.Fatalf("ListConversations(%d) failed: %v", ps, err)
+		}
+	}
+	if len(gotPageSizes) != len(wants) {
+		t.Fatalf("expected %d requests, got %d", len(wants), len(gotPageSizes))
+	}
+	for i := range wants {
+		if gotPageSizes[i] != wants[i] {
+			t.Errorf("input pageSize=%d: sent %d, want %d", inputs[i], gotPageSizes[i], wants[i])
+		}
+	}
+}
+
 func TestCompanionBrainSummarizeTaskReportNoMemoryPollutionAndSanitize(t *testing.T) {
 	memFile := t.TempDir() + "/companion_memory.json"
 	cap := &capturingCompanionBackend{
