@@ -69,9 +69,13 @@ type VoiceRuntimeStatus struct {
 	DiskUsageMB       int64  `json:"diskUsageMB"`
 	ModelsDiskUsageMB int64  `json:"modelsDiskUsageMB"`
 	UsingDevVenv      bool   `json:"usingDevVenv"`
-	ProcessStatus     string `json:"processStatus,omitempty"` // "running" | "starting" | "sleeping"
-	ProcessPID        int    `json:"processPid,omitempty"`
-	ProcessMemMB      int64  `json:"processMemMB,omitempty"`
+	ProcessStatus     string  `json:"processStatus,omitempty"` // "running" | "starting" | "sleeping"
+	ProcessPID        int     `json:"processPid,omitempty"`
+	ProcessMemMB      int64   `json:"processMemMB,omitempty"`
+	ProcessRSSMB      float64 `json:"processRssMb,omitempty"`
+	MetalActiveMB     float64 `json:"metalActiveMb,omitempty"`
+	MetalPeakMB       float64 `json:"metalPeakMb,omitempty"`
+	MetalCacheMB      float64 `json:"metalCacheMb,omitempty"`
 }
 
 // SetupOptions controls RuntimeManager.Setup behavior.

@@ -524,7 +524,11 @@ func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 		ttsURL = s.deps.TTS.BaseURL()
 	}
 	ttsStatus, sttStatus, companionStatus := s.computeServiceStatuses(cfg)
-	_, _ = state.CachedReadOnlyResources(s.closeCtx, ttsURL, ttsStatus)
+	voiceStatus := ttsStatus
+	if (voiceStatus == "disabled" || voiceStatus == "sleeping") && sttStatus == "ready" {
+		voiceStatus = sttStatus
+	}
+	_, _ = state.CachedReadOnlyResources(s.closeCtx, ttsURL, voiceStatus)
 	if s.deps.TTS != nil {
 		if req.Keepalive && s.deps.TTS.Status() == tts.StatusReady {
 			go func() {
@@ -612,7 +616,7 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	backend := cfg.STTBackend
-	language := "auto"
+	language := "zh"
 	hotwords := cfg.STTHotwords
 	sampleRate := 16000
 	q := r.URL.Query()
@@ -709,6 +713,9 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 
 	neuralVAD := cfg.NeuralVADEnabled
 	speakerLock := cfg.SpeakerLockEnabled && strings.EqualFold(source, "chat")
+	if v, ok := parseBoolParam(firstNonEmpty(q.Get("speaker_lock"), q.Get("speakerLock"), r.Header.Get("X-STT-Speaker-Lock"))); ok && !v {
+		speakerLock = false
+	}
 	lockMode := model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode)
 
 	tCtx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
@@ -928,7 +935,7 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 		windowTitle string
 		routeHint   string
 		backend     = cfg.STTBackend
-		language    = "auto"
+		language    = "zh"
 		hotwords    = cfg.STTHotwords
 	)
 
@@ -1183,13 +1190,15 @@ func classifyDictationIntent(text, routeHint, packName string) string {
 }
 
 type voiceTurnDetectRequest struct {
-	AudioBase64 string `json:"audio_base64"`
-	AudioB64    string `json:"audio_b64"`
-	AudioB64Alt string `json:"audioBase64"`
-	SampleRate  int    `json:"sample_rate"`
-	PartialText string `json:"partial_text"`
-	SilenceMs   int    `json:"silence_ms"`
-	SilenceMsC  int    `json:"silenceMs"`
+	AudioBase64  string `json:"audio_base64"`
+	AudioB64     string `json:"audio_b64"`
+	AudioB64Alt  string `json:"audioBase64"`
+	SampleRate   int    `json:"sample_rate"`
+	SampleRateC  int    `json:"sampleRate"`
+	PartialText  string `json:"partial_text"`
+	PartialTextC string `json:"partialText"`
+	SilenceMs    int    `json:"silence_ms"`
+	SilenceMsC   int    `json:"silenceMs"`
 }
 
 // handleVoiceTurnDetect implements POST /api/voice/turn-detect, proxying to voice-engine's
@@ -1213,6 +1222,8 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.SampleRate > 0 {
 			sampleRate = req.SampleRate
+		} else if req.SampleRateC > 0 {
+			sampleRate = req.SampleRateC
 		}
 		if req.SilenceMs > 0 {
 			silenceMs = req.SilenceMs
@@ -1220,6 +1231,9 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 			silenceMs = req.SilenceMsC
 		}
 		partialText = strings.TrimSpace(req.PartialText)
+		if partialText == "" {
+			partialText = strings.TrimSpace(req.PartialTextC)
+		}
 		b64 := strings.TrimSpace(req.AudioBase64)
 		if b64 == "" {
 			b64 = strings.TrimSpace(req.AudioB64)
@@ -1241,13 +1255,20 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 		audioPCM = raw
 		if sr, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("sample_rate"))); err == nil && sr > 0 {
 			sampleRate = sr
+		} else if sr, err := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Audio-Sample-Rate"))); err == nil && sr > 0 {
+			sampleRate = sr
 		}
 		if sm, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("silence_ms"))); err == nil && sm > 0 {
 			silenceMs = sm
 		} else if sm, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("silenceMs"))); err == nil && sm > 0 {
 			silenceMs = sm
+		} else if sm, err := strconv.Atoi(strings.TrimSpace(r.Header.Get("X-Silence-Ms"))); err == nil && sm > 0 {
+			silenceMs = sm
 		}
 		partialText = strings.TrimSpace(r.URL.Query().Get("partial_text"))
+		if partialText == "" {
+			partialText = strings.TrimSpace(r.Header.Get("X-Partial-Text"))
+		}
 	}
 
 	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
@@ -1258,6 +1279,7 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, res)
 			return
 		}
+		log.Printf("voice turn-detect: voice-engine failed/timed out, falling back to daemon-heuristic (silenceMs=%d audioBytes=%d): %v", silenceMs, len(audioPCM), err)
 	}
 
 	writeJSON(w, http.StatusOK, localTurnDetectHeuristic(partialText, silenceMs))
@@ -1477,6 +1499,19 @@ func (s *Server) handleVoiceSpeakerProbe(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func stripTrailingTurnPunct(s string) string {
+	return strings.TrimRight(strings.TrimSpace(s), "。！？.!?，,、：:;；…\"'”’）)】] \t\n\r")
+}
+
+func isNounBaEnding(s string) bool {
+	for _, okSuf := range []string{"一把", "两把", "几把", "拖把", "扫把", "火把", "手把", "车把", "门把", "握把", "刀把", "枪把", "伞把"} {
+		if strings.HasSuffix(s, okSuf) {
+			return true
+		}
+	}
+	return false
+}
+
 func localTurnDetectHeuristic(partialText string, silenceMs int) tts.TurnDetectResponse {
 	t := strings.TrimSpace(partialText)
 	if t == "" {
@@ -1488,69 +1523,259 @@ func localTurnDetectHeuristic(partialText string, silenceMs int) tts.TurnDetectR
 		}
 	}
 
-	// Trailing hesitation / conjunction markers indicate the user is still mid-sentence.
-	incompleteSuffixes := []string{
-		"但是", "不过", "因为", "所以", "然后", "而且", "并且", "如果", "就是",
-		"那个", "嗯", "呃", "额", "或者", "以及", "还有", "另外", "比如", "譬如",
-		"，", ",", "、", "：", ":", "and", "but", "or", "so", "because", "if",
-	}
-	lower := strings.ToLower(t)
-	for _, suf := range incompleteSuffixes {
-		if strings.HasSuffix(lower, suf) {
-			wait := 1100
-			if silenceMs >= 1600 {
-				wait = 600
-			}
+	// 1. Explicit mid-sentence punctuation or unclosed brackets/quotes -> always hold.
+	for _, p := range []string{"，", ",", "、", "：", ":", "；", ";", "…", "...", "—", "-", "(", "（", "[", "【"} {
+		if strings.HasSuffix(t, p) {
 			return tts.TurnDetectResponse{
 				Complete:          false,
-				Probability:       0.22,
-				RecommendedWaitMs: wait,
+				Probability:       0.18,
+				RecommendedWaitMs: 1300,
 				Engine:            "daemon-heuristic",
 			}
 		}
 	}
 
-	// Explicit sentence-ending punctuation strongly indicates turn completion.
-	for _, suf := range []string{"。", "？", "！", "?", "!", "吧", "吗", "呢", "呀", "啊", "好吗", "谢谢"} {
-		if strings.HasSuffix(t, suf) {
+	stripped := stripTrailingTurnPunct(t)
+	if stripped == "" {
+		return tts.TurnDetectResponse{
+			Complete:          false,
+			Probability:       0.15,
+			RecommendedWaitMs: 900,
+			Engine:            "daemon-heuristic",
+		}
+	}
+	lower := strings.ToLower(stripped)
+
+	// 2. Standalone complete short confirmations / greetings / commands.
+	shortComplete := map[string]bool{
+		"你好": true, "您好": true, "嗨": true, "哈喽": true, "在吗": true, "在不在": true,
+		"早": true, "早安": true, "晚安": true, "午安": true,
+		"好": true, "好的": true, "好了": true, "好哒": true, "好吗": true, "行": true, "行吧": true, "行吗": true,
+		"对": true, "对的": true, "对吗": true, "对哦": true, "对呀": true, "对啦": true,
+		"是的": true, "没错": true, "可以": true, "没问题": true, "完了": true,
+		"明白": true, "懂了": true, "知道": true, "知道了": true,
+		"谢谢": true, "谢了": true, "谢啦": true, "多谢": true, "不用": true, "不用了": true, "算了": true,
+		"不是": true, "不对": true, "停": true, "停下": true, "停止": true, "闭嘴": true,
+		"别说了": true, "安静": true, "继续": true, "开始": true, "取消": true,
+		"退出": true, "再见": true, "拜拜": true,
+		"hi": true, "hello": true, "ok": true, "okay": true, "yes": true, "yeah": true,
+		"no": true, "nope": true, "thanks": true, "thank you": true, "stop": true, "bye": true,
+	}
+	if shortComplete[lower] {
+		if silenceMs > 0 && silenceMs < 350 {
 			return tts.TurnDetectResponse{
-				Complete:          true,
-				Probability:       0.90,
-				RecommendedWaitMs: 0,
+				Complete:          false,
+				Probability:       0.55,
+				RecommendedWaitMs: 350 - silenceMs,
 				Engine:            "daemon-heuristic",
 			}
 		}
+		return tts.TurnDetectResponse{
+			Complete:          true,
+			Probability:       0.90,
+			RecommendedWaitMs: 0,
+			Engine:            "daemon-heuristic",
+		}
 	}
 
-	rc := len([]rune(t))
+	// 3. Trailing hesitation / conjunction / dangling starter markers (checked BEFORE trusting '。'
+	// because macOS SFSpeechRecognizer often auto-inserts '。' during mid-sentence pauses).
+	incompleteSuffixes := []string{
+		"换句话说", "也就是说", "那个什么", "比如说", "就是说", "如果说", "要不然", "怎么说呢", "问题在于",
+		"帮我查一下", "帮我看一下", "我想问一下", "让我想想", "我想一下", "我想想",
+		"帮我把", "给我把", "请你把", "请把", "先把", "再把", "要把", "想把", "请帮我",
+		"帮我查", "帮我看", "帮我找", "帮我写", "帮我改", "帮我看看",
+		"能不能把", "可不可以把", "能不能", "可不可以", "是不是", "有没有", "要不要",
+		"主要是", "大概是", "好像是", "应该是", "意思是",
+		"但是", "不过", "可是", "然而", "只是", "因为", "由于", "所以", "然后", "于是",
+		"而且", "并且", "同时", "如果", "要是", "假如", "虽然", "尽管", "哪怕", "即使", "只要", "除非", "既然",
+		"就是", "那个", "这个", "这种", "那种", "哪种", "哪个", "哪些", "一个", "两个", "几个", "一些", "一点",
+		"或者", "还是", "以及", "还有", "另外", "此外", "接着", "其实", "顺便", "对了", "等等", "稍等",
+		"首先", "其次", "第一", "第二", "第三", "比如", "例如", "譬如",
+		"关于", "对于", "针对", "按照", "根据", "通过", "为了", "除了",
+		"帮我", "我想", "我要", "我想问", "我想让", "我准备", "我打算", "我觉得", "我认为",
+		"我记得", "我看到", "我发现", "我需要", "我把", "你把", "给我", "让你", "请问",
+		"正在", "已经", "打算", "准备", "需要", "应该", "必须", "想要", "希望", "刚才", "刚刚",
+		"嗯", "呃", "额", "唔", "被", "给", "让", "向", "往", "从", "跟", "和", "与", "的", "地", "得",
+	}
+	isIncomplete := false
+	for _, suf := range incompleteSuffixes {
+		if strings.HasSuffix(stripped, suf) {
+			isIncomplete = true
+			break
+		}
+	}
+	if !isIncomplete && strings.HasSuffix(stripped, "把") && !isNounBaEnding(stripped) {
+		isIncomplete = true
+	}
+	if !isIncomplete {
+		enIncomplete := map[string]bool{
+			"and": true, "but": true, "or": true, "so": true, "because": true, "if": true,
+			"when": true, "while": true, "that": true, "which": true, "to": true, "for": true,
+			"with": true, "of": true, "in": true, "on": true, "at": true, "from": true,
+			"about": true, "the": true, "a": true, "an": true, "my": true, "your": true,
+			"this": true, "these": true, "those": true, "um": true, "uh": true, "like": true, "please": true,
+		}
+		if fields := strings.Fields(lower); len(fields) > 0 && enIncomplete[fields[len(fields)-1]] {
+			isIncomplete = true
+		}
+	}
+	if isIncomplete {
+		wait := 1300
+		if silenceMs >= 2000 {
+			wait = 700
+		}
+		return tts.TurnDetectResponse{
+			Complete:          false,
+			Probability:       0.20,
+			RecommendedWaitMs: wait,
+			Engine:            "daemon-heuristic",
+		}
+	}
+
+	rc := len([]rune(stripped))
+
+	// 4. Very short fragment (<=2 runes) without standalone match -> hold.
 	if rc <= 2 {
-		if silenceMs >= 1400 {
+		if silenceMs >= 1800 {
 			return tts.TurnDetectResponse{
 				Complete:          true,
-				Probability:       0.65,
-				RecommendedWaitMs: 150,
+				Probability:       0.66,
+				RecommendedWaitMs: 200,
 				Engine:            "daemon-heuristic",
 			}
 		}
 		return tts.TurnDetectResponse{
 			Complete:          false,
-			Probability:       0.35,
-			RecommendedWaitMs: 700,
+			Probability:       0.28,
+			RecommendedWaitMs: 1000,
 			Engine:            "daemon-heuristic",
 		}
 	}
-	prob := 0.76
-	wait := 250
-	if silenceMs >= 1100 {
-		prob = 0.88
-		wait = 0
-	} else if silenceMs >= 650 {
-		prob = 0.82
-		wait = 100
+
+	// 5. Explicit sentence-final particles / clear question endings (checked on stripped text).
+	explicitCompleteSuffixes := []string{
+		"吧", "吗", "呢", "呀", "啦", "哦", "嘛", "呗",
+		"好吗", "行吗", "对吗", "可以吗", "好不好", "行不行", "对不对",
+		"怎么样", "怎么回事", "怎么办", "为什么", "几点了", "多少钱", "在哪里", "在哪儿", "是谁",
+		"谢谢", "谢了", "没问题", "不用了", "算了", "简短点", "展开说说", "详细讲讲", "只看文字",
+	}
+	hasExplicitTail := false
+	for _, suf := range explicitCompleteSuffixes {
+		if strings.HasSuffix(stripped, suf) {
+			hasExplicitTail = true
+			break
+		}
+	}
+	hasStrongPunct := strings.HasSuffix(t, "？") || strings.HasSuffix(t, "?") || strings.HasSuffix(t, "！") || strings.HasSuffix(t, "!")
+	if hasExplicitTail || (hasStrongPunct && rc >= 4) {
+		if silenceMs > 0 && silenceMs < 450 {
+			return tts.TurnDetectResponse{
+				Complete:          false,
+				Probability:       0.52,
+				RecommendedWaitMs: 450 - silenceMs,
+				Engine:            "daemon-heuristic",
+			}
+		}
+		return tts.TurnDetectResponse{
+			Complete:          true,
+			Probability:       0.88,
+			RecommendedWaitMs: 0,
+			Engine:            "daemon-heuristic",
+		}
+	}
+
+	// Natural Chinese sentence-final "了":
+	// Resultative/completion endings (好了/完了/结束了/搞定了/知道了...) finish crisply at >=650ms;
+	// general aspectual "了" (e.g. "我刚刚部署了...") waits longer (>=1050ms) to avoid cutting off an object.
+	if strings.HasSuffix(stripped, "了") {
+		resultativeLe := []string{
+			"好了", "完了", "结束了", "搞定了", "完成了", "通过了", "成功了", "失败了",
+			"知道了", "明白了", "懂了", "算了", "不用了", "行了", "可以了", "够了",
+			"到了", "来了", "走了", "睡了", "吃了", "挂了", "崩了", "修了", "解决了",
+		}
+		isResultative := false
+		for _, suf := range resultativeLe {
+			if strings.HasSuffix(stripped, suf) {
+				isResultative = true
+				break
+			}
+		}
+		if isResultative && silenceMs >= 650 {
+			return tts.TurnDetectResponse{
+				Complete:          true,
+				Probability:       0.88,
+				RecommendedWaitMs: 0,
+				Engine:            "daemon-heuristic",
+			}
+		}
+		if silenceMs >= 1050 {
+			return tts.TurnDetectResponse{
+				Complete:          true,
+				Probability:       0.84,
+				RecommendedWaitMs: 0,
+				Engine:            "daemon-heuristic",
+			}
+		}
+		wait := 550
+		if silenceMs > 0 && silenceMs < 1050 {
+			wait = max(350, 1050-silenceMs)
+		}
+		return tts.TurnDetectResponse{
+			Complete:          false,
+			Probability:       0.52,
+			RecommendedWaitMs: wait,
+			Engine:            "daemon-heuristic",
+		}
+	}
+
+	// 6. Short 3-5 rune phrase without explicit terminal cue (e.g. "今天天气", "刚才那个") -> tentative hold.
+	if rc <= 5 {
+		if silenceMs >= 1650 {
+			return tts.TurnDetectResponse{
+				Complete:          true,
+				Probability:       0.74,
+				RecommendedWaitMs: 120,
+				Engine:            "daemon-heuristic",
+			}
+		}
+		wait := 1000
+		if silenceMs > 0 && silenceMs < 1650 {
+			wait = max(450, 1650-silenceMs)
+		}
+		return tts.TurnDetectResponse{
+			Complete:          false,
+			Probability:       0.38,
+			RecommendedWaitMs: wait,
+			Engine:            "daemon-heuristic",
+		}
+	}
+
+	// 7. Longer declarative utterance without explicit particle: respect silence duration
+	// so we never prematurely cut off a slow speaker at 500ms.
+	if silenceMs >= 1400 {
+		return tts.TurnDetectResponse{
+			Complete:          true,
+			Probability:       0.84,
+			RecommendedWaitMs: 0,
+			Engine:            "daemon-heuristic",
+		}
+	}
+	if silenceMs >= 950 {
+		return tts.TurnDetectResponse{
+			Complete:          false,
+			Probability:       0.58,
+			RecommendedWaitMs: 450,
+			Engine:            "daemon-heuristic",
+		}
+	}
+	wait := 1150
+	if silenceMs > 0 && silenceMs < 1350 {
+		wait = max(550, 1350-silenceMs)
 	}
 	return tts.TurnDetectResponse{
-		Complete:          true,
-		Probability:       prob,
+		Complete:          false,
+		Probability:       0.44,
 		RecommendedWaitMs: wait,
 		Engine:            "daemon-heuristic",
 	}
@@ -1870,12 +2095,63 @@ type voiceUninstallRequest struct {
 	KeepRuntime  bool `json:"keepRuntime,omitempty"`
 }
 
+type voiceUnloadRequest struct {
+	Target string `json:"target"` // stt | tts | all (default: "stt")
+}
+
+func (s *Server) handleVoiceUnload(w http.ResponseWriter, r *http.Request) {
+	var req voiceUnloadRequest
+	if r.Body != nil {
+		if err := decodeJSON(r.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	if target == "" {
+		target = "stt"
+	}
+	switch target {
+	case "stt", "tts", "all":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid target (expected stt, tts, or all)")
+		return
+	}
+
+	if s.deps.TTS == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"target":  target,
+			"skipped": true,
+		})
+		return
+	}
+
+	skipped, err := s.deps.TTS.UnloadModels(r.Context(), target)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	resp := map[string]any{
+		"ok":     true,
+		"target": target,
+	}
+	if skipped {
+		resp["skipped"] = true
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) enrichVoiceRuntimeStatus(ctx context.Context, st tts.VoiceRuntimeStatus) tts.VoiceRuntimeStatus {
 	if s.deps.TTS != nil {
 		info := s.deps.TTS.ProcessInfo(ctx)
 		st.ProcessStatus = info.Status
 		st.ProcessPID = info.PID
 		st.ProcessMemMB = info.MemMB
+		st.ProcessRSSMB = info.RSSMB
+		st.MetalActiveMB = info.MetalActiveMB
+		st.MetalPeakMB = info.MetalPeakMB
+		st.MetalCacheMB = info.MetalCacheMB
 	} else {
 		st.ProcessStatus = tts.StatusSleeping
 	}

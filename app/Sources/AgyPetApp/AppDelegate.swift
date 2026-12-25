@@ -61,12 +61,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         static let idleMaxRetries: Int = 6
     }
 
-    enum TurnCompleteness {
-        case completeFast          // Explicit question / sentence-final particle (~0.92s silence)
-        case completeNormal        // Complete declarative phrase (~1.45s silence)
-        case holdingForContinuation // Mid-thought pause / connector / filler / fragment (~4.6s grace)
+    enum EndpointCommitReason: String {
+        case fast
+        case normal
+        case semantic
+        case vadNoPartial = "vad_no_partial"
+        case manual
+        case idle
     }
 
+    let smartEndpoint = SmartEndpointEngine()
     var ambientNoiseFloorRMS: Double = 0.015
     var chatShowingHoldHint: Bool = false
 
@@ -76,16 +80,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var chatModeSilenceTimer: Timer?
     var chatModeResumeTask: Task<Void, Never>?
     var chatModeTurnTimeoutTask: Task<Void, Never>?
+    var chatPostPlaybackWatchdogTask: Task<Void, Never>?
     var chatListeningStartedAt: Date = .distantPast
     var chatIdleSince: Date = .distantPast
     var chatLastTranscriptText: String = ""
+    var chatLastTranscriptCoreText: String = ""
     var chatLastTranscriptChangeAt: Date = .distantPast
     var chatLastSpeechAudioAt: Date = .distantPast
+    var chatExtendBaselineAt: Date?
     var chatConsecutiveIdleWindows: Int = 0
     var chatAwaitingDaemonTurn: Bool = false
     var chatDaemonTurnDone: Bool = false
     var chatTurnHadAudio: Bool = false
     var chatModeWasPausedBeforePTT: Bool = false
+
+    // Per-turn VAD telemetry state (driven by FrameVADTrimmer via VoiceRecognizer.onVADTelemetry)
+    var chatVADHasDetectedSpeech: Bool = false
+    var chatVADSpeechDurationMs: Int = 0
+    var chatVADTrailingSilenceMs: Int = 0
+    var chatVADIsSpeech: Bool = false
+    var chatVADLastNormalizedRMS: Double = 0.0
+    var chatVADLastNoiseFloorRMS: Double = 0.0
+    var chatLoggedFirstSpeechOnset: Bool = false
+    var chatLastVADLogAt: Date = .distantPast
 
     // Voice v2: turn generation guards, semantic turn detection, full-duplex streaming & dictation state
     var activeVoiceTurnGen: UInt64 = 0
@@ -93,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastSTTRefineSuccessAt: Date = .distantPast
     var chatTurnDetectInFlight: Bool = false
     var chatTurnDetectLastText: String = ""
-    var chatTurnDetectRecommendedWaitSec: TimeInterval?
+    var chatTurnDetectLastCoreText: String = ""
     var chatTurnDetectTask: Task<Void, Never>?
     var chatSTTKeepaliveTask: Task<Void, Never>?
     var activeStreamingSpeechText: String = ""
@@ -131,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var chatL1LastProbeAt: Date = .distantPast
     var chatL1Blocked: Bool = false
     var chatSpeakerRelockHintShownAt: Date = .distantPast
+    var chatUtteranceFollowedBargeIn: Bool = false
 
     // UI-ready callbacks for Voice v2 (keeps BubblePanel*.swift decoupled until UI prototype is approved)
     var onDictationStateChanged: ((DictationSessionState) -> Void)?

@@ -12,7 +12,7 @@ import CoreAudio
 /// - Sub-50ms full-duplex barge-in: sustained human speech >240ms during playback immediately stops `playerNode`,
 ///   computes accurate `playedMs`, and triggers `onBargeIn(playedMs, gen)`.
 /// - Mic Guard: auto-suspends on screen lock or active meeting apps (Zoom / Feishu / TencentMeeting),
-///   downgrades to low-power watch after 30s silence, and auto-hibernates after 90s silence.
+///   downgrades to low-power watch (with VPIO disabled) after 15s silence, and auto-hibernates after 90s silence.
 final class VoiceSessionEngine: @unchecked Sendable {
 
     // MARK: - Public Types
@@ -222,21 +222,31 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         private let ioQueue = DispatchQueue(label: "com.agypet.voice.bargein.diaglog", qos: .utility)
-        private let logURL: URL
+        private let logURL: URL?
         private let maxBytes: Int
         private var directoryReady: Bool = false
         private var currentBytes: Int = 0
         private var sizeInitialized: Bool = false
         private var isoFormatter: ISO8601DateFormatter?
 
-        init(logURL: URL = BargeInDiagnosticLogger.defaultLogURL, maxBytes: Int = BargeInDiagnosticLogger.defaultMaxBytes) {
-            self.logURL = logURL
+        /// Effective disk log destination (`nil` when running under XCTest without an explicit `logURL`).
+        var effectiveLogURL: URL? { logURL }
+
+        init(logURL: URL? = nil, maxBytes: Int = BargeInDiagnosticLogger.defaultMaxBytes) {
+            if let explicitURL = logURL {
+                self.logURL = explicitURL
+            } else if VoiceDiagnostics.isRunningUnderXCTest {
+                self.logURL = nil
+            } else {
+                self.logURL = Self.defaultLogURL
+            }
             self.maxBytes = max(4096, maxBytes)
         }
 
         /// Safe to call from CoreAudio realtime tap thread: performs zero I/O, zero locks,
         /// and zero string formatting on the caller thread.
         func log(_ record: BargeInDiagRecord) {
+            guard logURL != nil else { return }
             ioQueue.async { [weak self] in
                 self?.writeRecordOnIOQueue(record)
             }
@@ -248,6 +258,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         private func writeRecordOnIOQueue(_ record: BargeInDiagRecord) {
+            guard let logURL = logURL else { return }
             let fm = FileManager.default
             if !directoryReady {
                 let dirURL = logURL.deletingLastPathComponent()
@@ -273,7 +284,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             guard let data = line.data(using: .utf8), !data.isEmpty else { return }
 
             if currentBytes + data.count > maxBytes {
-                rotateOnIOQueue(fm: fm)
+                rotateOnIOQueue(fm: fm, logURL: logURL)
             }
 
             if !fm.fileExists(atPath: logURL.path) {
@@ -293,7 +304,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
         }
 
-        private func rotateOnIOQueue(fm: FileManager) {
+        private func rotateOnIOQueue(fm: FileManager, logURL: URL) {
             let backupURL = URL(fileURLWithPath: logURL.path + ".1")
             if fm.fileExists(atPath: backupURL.path) {
                 try? fm.removeItem(at: backupURL)
@@ -366,6 +377,36 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     // MARK: - Internal Audio Graph State
 
+    /// Silence duration before downgrading continuous chat to low-power non-VPIO watch.
+    /// 45s preserves hot-mic responsiveness across natural multi-turn thinking pauses
+    /// while still dropping VPIO CPU burn when the user leaves chat idle.
+    static let lowPowerWatchSilenceSec: TimeInterval = 45.0
+    /// Silence duration before auto-hibernating the microphone completely.
+    static let hibernateSilenceSec: TimeInterval = 90.0
+
+    /// Pure VPIO decision rule: enable Apple VoiceProcessingIO ONLY on co-located built-in
+    /// speaker+mic when actively capturing or playing audio; disable during silent `lowPowerWatch`
+    /// to stop idle `BNNSGraphContextExecute_v2` neural AEC CPU burn.
+    static func shouldEnableVPIO(
+        topology: AudioTopology,
+        micGuardState: MicGuardState,
+        isPlaybackActive: Bool
+    ) -> Bool {
+        guard topology == .builtInSpeakerAndMic else { return false }
+        if micGuardState == .lowPowerWatch && !isPlaybackActive {
+            return false
+        }
+        return true
+    }
+
+    enum WorkspaceAppEvent: Sendable {
+        case didActivate
+        case didLaunch
+        case didTerminate
+        case didHide
+        case didUnhide
+    }
+
     /// Conservative default normalized output amplitude used when external `AudioManager`
     /// playback is active without live metering (e.g., Native Metal video mode).
     static let defaultExternalOutputRMS: Double = 0.75
@@ -401,6 +442,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var bargeInFrameAccum: [Int16] = []
     private var bargeInTriggeredForCurrentGen: Bool = false
     private var lowPowerWatchSpeechFrames: Int = 0
+    private var lowPowerWatchCalibFrames: Int = 0
+    private var lowPowerWatchNoiseFloor: Float = 0.0012
+    private var lastLowPowerWatchLogUptime: TimeInterval = 0
     private var needsBargeInDSPReset: Bool = false
     private var isExternalPlaybackActiveFlag: Bool = false
     private var externalOutputRMS: Double = 0.0
@@ -440,30 +484,66 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var configChangeObserver: NSObjectProtocol?
     private var screenLockObserver: NSObjectProtocol?
     private var screenUnlockObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
     private var configRebuildWorkItem: DispatchWorkItem?
     private var guardTimer: DispatchSourceTimer?
     private var lastUserSpeechUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var lastPlaybackEndUptime: TimeInterval = 0
+    private var lastSelfVPIOToggleUptime: TimeInterval = 0
+    private var isTurnProcessingFlag: Bool = false
+    private var isShutDown: Bool = false
 
-    // Speaker-gate barge-in recent 16kHz PCM16 ring buffer (1.2s = 19,200 Int16 samples) & async validation guard
+    // Event-driven NSWorkspace meeting-app cache (seeded once at init; zero 3s polling XPC)
+    private var hasSeededMeetingAppCache: Bool = false
+    private var frontmostMeetingApp: (pid: pid_t, name: String)?
+    private var visibleDedicatedMeetingApps: [pid_t: String] = [:]
+    private var cachedActiveMeetingApp: String?
+
+    // Deterministic VPIO transition testing hook (only active in tests when set)
+    private var _vpioTransitionHookForTesting: (@Sendable (Bool) -> Void)?
+    private var lastTestingVPIOState: Bool?
+
+    var vpioTransitionHookForTesting: (@Sendable (Bool) -> Void)? {
+        get { stateLock.withLock { _vpioTransitionHookForTesting } }
+        set {
+            stateLock.withLock {
+                _vpioTransitionHookForTesting = newValue
+                lastTestingVPIOState = nil
+            }
+        }
+    }
+
+    /// Cached active meeting app name maintained by `NSWorkspace.shared.notificationCenter`.
+    var cachedActiveMeetingAppName: String? {
+        stateLock.withLock { cachedActiveMeetingApp }
+    }
+
+    // Speaker-gate barge-in & low-power-watch recent 16kHz PCM16 ring buffer (1.2s = 19,200 Int16 samples)
     private static let bargeInRingCapacity: Int = 19_200
     private let bargeInRingLock = NSLock()
     private var bargeInRingStorage: [Int16] = []
     private var bargeInRingWriteIndex: Int = 0
     private var bargeInRingCount: Int = 0
+    private var pendingSeedPCM16: Data?
     private var _bargeInValidator: (@Sendable (_ pcm16Data: Data) async -> Bool)?
     private var isBargeInValidationInFlight: Bool = false
 
-    // Known meeting app bundle IDs for Mic Guard auto-suspend
+    // Dedicated video-conference app bundle IDs for Mic Guard auto-suspend.
+    // General IM apps (Feishu/Lark/DingTalk/WeChat) are intentionally excluded here so checking
+    // text messages mid-conversation never kills active voice capture; real IM calls are caught
+    // via camera / sustained external-mic activity through `externalMeetingCheck`.
     private static let meetingBundleIDs: Set<String> = [
         "us.zoom.xos",
-        "com.electron.lark",
-        "com.bytedance.feishu",
         "com.tencent.meeting",
         "com.microsoft.teams",
         "com.microsoft.teams2",
-        "com.cisco.webexmeetingsapp",
-        "com.alibaba.DingTalkMac"
+        "com.cisco.webexmeetingsapp"
+    ]
+
+    // Dedicated meeting-only apps that suspend Mic Guard even when running visible in background
+    private static let dedicatedMeetingBundleIDs: Set<String> = [
+        "us.zoom.xos",
+        "com.tencent.meeting"
     ]
 
     // MARK: - Computed Properties
@@ -510,7 +590,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     /// into `inputConsumer` or falsely trigger low-power watch while `AVAudioPlayer` is active,
     /// while keeping controlled full-duplex barge-in armed when `isDuplexSessionPinned` is true.
     func setExternalPlaybackActive(_ active: Bool) {
-        let shouldEnsureTap: Bool = stateLock.withLock {
+        let action: (shouldEnsureTap: Bool, shouldReconcileLowPower: Bool) = stateLock.withLock {
             let wasActive = self.isExternalPlaybackActiveFlag
             self.isExternalPlaybackActiveFlag = active
             if active && !wasActive {
@@ -520,11 +600,12 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.bargeInTriggeredForCurrentGen = false
                 self.isBargeInValidationInFlight = false
                 self.needsBargeInDSPReset = true
-                return self.isDuplexSessionPinned
+                let shouldArm = self.isDuplexSessionPinned
                     && !self.isScreenLocked
                     && self.micGuardState != .suspendedForMeeting
                     && self.micGuardState != .suspendedForLock
                     && self.micGuardState != .hibernated
+                return (shouldArm, false)
             } else if !active && wasActive {
                 self.externalPlaybackSessionNonce &+= 1
                 self.externalOutputRMS = 0.0
@@ -534,26 +615,42 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     self.isBargeInValidationInFlight = false
                     self.needsBargeInDSPReset = true
                 }
-                return false
+                let shouldDowngrade = !self.isStreamPlayingFlag
+                    && self.micGuardState == .lowPowerWatch
+                    && self.isDuplexSessionPinned
+                    && !self.isScreenLocked
+                return (false, shouldDowngrade)
             }
-            return false
+            return (false, false)
         }
 
-        if shouldEnsureTap {
+        if action.shouldEnsureTap {
             audioQueue.async { [weak self] in
                 guard let self = self else { return }
-                let stillNeedsTap = self.stateLock.withLock {
-                    self.isExternalPlaybackActiveFlag
+                let graphCheck = self.stateLock.withLock { () -> (stillNeedsTap: Bool, wantAEC: Bool) in
+                    let needs = self.isExternalPlaybackActiveFlag
                         && self.isDuplexSessionPinned
                         && !self.isScreenLocked
                         && self.micGuardState != .suspendedForMeeting
                         && self.micGuardState != .suspendedForLock
                         && self.micGuardState != .hibernated
+                    let want = Self.shouldEnableVPIO(
+                        topology: self.currentTopology,
+                        micGuardState: self.micGuardState,
+                        isPlaybackActive: true
+                    )
+                    return (needs, want)
                 }
-                guard stillNeedsTap else { return }
-                if self.disableHardwareAudioGraph || !self.engine.isRunning || !self.isTapInstalled {
+                guard graphCheck.stillNeedsTap else { return }
+                let needsVPIORestore = !self.disableHardwareAudioGraph
+                    && (self.engine.inputNode.isVoiceProcessingEnabled != graphCheck.wantAEC)
+                if self.disableHardwareAudioGraph || !self.engine.isRunning || !self.isTapInstalled || needsVPIORestore {
                     _ = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
                 }
+            }
+        } else if action.shouldReconcileLowPower {
+            audioQueue.async { [weak self] in
+                self?.reconcileVPIOForLowPowerWatchOnAudioQueue()
             }
         }
     }
@@ -658,6 +755,36 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.isStreamPlayingFlag
                 || self.isExternalPlaybackActiveFlag
                 || (self.lastPlaybackEndUptime > 0 && (now - self.lastPlaybackEndUptime) < 0.35)
+        }
+    }
+
+    /// Marks whether a chat turn is actively awaiting LLM/TTS processing (`.thinking`).
+    /// Prevents Mic Guard from erroneously downgrading VPIO to `lowPowerWatch` while the
+    /// assistant is still generating a reply.
+    func setTurnProcessing(_ active: Bool) {
+        stateLock.withLock {
+            self.isTurnProcessingFlag = active
+            if !active {
+                self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            }
+        }
+    }
+
+    /// Consumes and clears the buffered 16kHz mono PCM16 audio captured immediately prior to a
+    /// full-duplex barge-in or low-power watch wakeup, so `VoiceRecognizer` can replay the
+    /// opening syllables instead of dropping them during audio-graph/SFSpeech transition.
+    func consumePendingSeedPCM16() -> Data? {
+        bargeInRingLock.withLock {
+            let data = self.pendingSeedPCM16
+            self.pendingSeedPCM16 = nil
+            return data
+        }
+    }
+
+    private func capturePendingSeedPCM16(maxSeconds: Double) {
+        let snap = snapshotRecentBargeInPCM16(maxSeconds: maxSeconds)
+        bargeInRingLock.withLock {
+            self.pendingSeedPCM16 = snap
         }
     }
 
@@ -769,8 +896,16 @@ final class VoiceSessionEngine: @unchecked Sendable {
             DistributedNotificationCenter.default().removeObserver(obs)
             screenUnlockObserver = nil
         }
+        if !workspaceObservers.isEmpty {
+            let wsCenter = NSWorkspace.shared.notificationCenter
+            for obs in workspaceObservers {
+                wsCenter.removeObserver(obs)
+            }
+            workspaceObservers.removeAll()
+        }
 
         stateLock.withLock {
+            isShutDown = true
             inputConsumer = nil
             isDuplexSessionPinned = false
             isStreamPlayingFlag = false
@@ -782,6 +917,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
             cachedRenderedSamplesAnchor = 0
             cachedRenderedAnchorUptime = 0
             needsBargeInDSPReset = true
+            frontmostMeetingApp = nil
+            visibleDedicatedMeetingApps.removeAll()
+            cachedActiveMeetingApp = nil
         }
 
         audioQueue.sync {
@@ -822,7 +960,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             return .failure(NSError(domain: "AgyPet.Voice", code: -10, userInfo: [NSLocalizedDescriptionKey: "系统已锁屏，麦克风已自动挂起"]))
         }
 
-        if keepAliveForDuplex, await Self.detectActiveMeetingAppOnMain() != nil {
+        if keepAliveForDuplex, await currentActiveMeetingAppForStart() != nil {
             transitionMicGuard(to: .suspendedForMeeting, reason: "检测到会议应用运行中，已自动暂停麦克风监听")
             return .failure(NSError(domain: "AgyPet.Voice", code: -11, userInfo: [NSLocalizedDescriptionKey: "检测到正在开会，已自动保护性暂停麦克风"]))
         }
@@ -912,17 +1050,31 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
     }
 
-    /// Notifies Mic Guard that user speech activity occurred (resets 30s/90s silence watchdogs).
+    /// Notifies Mic Guard that user speech activity occurred (resets 15s/90s silence watchdogs
+    /// and restores VPIO on `audioQueue` when waking from `lowPowerWatch`).
     func noteUserSpeechActivity() {
-        let wasWatch = stateLock.withLock { () -> Bool in
+        let wakeAction: (wasWatch: Bool, shouldRestoreGraph: Bool) = stateLock.withLock {
             self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
             if self.micGuardState == .lowPowerWatch {
                 self.micGuardState = .active
-                return true
+                let needRestore = (self.isDuplexSessionPinned || self.inputConsumer != nil) && !self.isScreenLocked
+                return (true, needRestore)
             }
-            return false
+            return (false, false)
         }
-        if wasWatch {
+        if wakeAction.shouldRestoreGraph {
+            audioQueue.async { [weak self] in
+                guard let self = self else { return }
+                let stillActive = self.stateLock.withLock {
+                    (self.isDuplexSessionPinned || self.inputConsumer != nil)
+                        && !self.isScreenLocked
+                        && self.micGuardState == .active
+                }
+                guard stillActive else { return }
+                _ = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
+            }
+        }
+        if wakeAction.wasWatch {
             notifyMicGuard(.active, reason: "检测到人声，已恢复全速监听")
         }
     }
@@ -1075,7 +1227,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 return
             }
 
-            if !self.playerNode.isPlaying {
+            if !self.disableHardwareAudioGraph && !self.playerNode.isPlaying {
                 self.playerNode.play()
             }
             self.refreshPlaybackTimelineAnchorOnAudioQueue()
@@ -1230,7 +1382,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.currentOutputRMS = self.currentOutputRMS * 0.4 + chunkRMS * 0.6
             }
 
-            if !self.playerNode.isPlaying {
+            if !self.disableHardwareAudioGraph && !self.playerNode.isPlaying {
                 self.playerNode.play()
             }
             self.refreshPlaybackTimelineAnchorOnAudioQueue()
@@ -1250,14 +1402,15 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
             self.playerNode.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 guard let self = self else { return }
-                let completionState: (finished: Bool, gen: UInt64, playedMs: Int) = self.stateLock.withLock {
+                let completionState: (finished: Bool, gen: UInt64, playedMs: Int, shouldDowngradeWatch: Bool) = self.stateLock.withLock {
                     guard self.playbackSessionNonce == nonce else {
-                        return (false, activeGen, 0)
+                        return (false, activeGen, 0, false)
                     }
                     self.completedSamplesInTurn += Int64(frameCount)
                     self.scheduledBuffersCount = max(0, self.scheduledBuffersCount - 1)
                     let done = self.isStreamDraining && self.scheduledBuffersCount == 0
                     let ms = self.computePlayedMsLocked()
+                    var downgradeWatch = false
                     if done {
                         self.isStreamPlayingFlag = false
                         self.isStreamDraining = false
@@ -1266,8 +1419,18 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         self.cachedRenderedAnchorUptime = 0
                         self.needsBargeInDSPReset = true
                         self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+                        downgradeWatch = (self.micGuardState == .lowPowerWatch)
+                            && !self.isExternalPlaybackActiveFlag
+                            && self.isDuplexSessionPinned
+                            && !self.isScreenLocked
                     }
-                    return (done, activeGen, ms)
+                    return (done, activeGen, ms, downgradeWatch)
+                }
+
+                if completionState.shouldDowngradeWatch {
+                    self.audioQueue.async { [weak self] in
+                        self?.reconcileVPIOForLowPowerWatchOnAudioQueue()
+                    }
                 }
 
                 if completionState.finished {
@@ -1288,16 +1451,17 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 staleReason: StaticString?,
                 topology: AudioTopology,
                 aec: Bool,
-                outputRMS: Double
+                outputRMS: Double,
+                shouldDowngradeWatch: Bool
             ) = self.stateLock.withLock {
                 if gen > 0 && gen <= self.abortedPlaybackGen {
-                    return (false, 0, "end_aborted_gen", self.currentTopology, self.aecEnabled, self.currentOutputRMS)
+                    return (false, 0, "end_aborted_gen", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false)
                 }
                 guard self.isStreamPlayingFlag else {
-                    return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS)
+                    return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false)
                 }
                 guard gen == 0 || self.activePlaybackGen == 0 || self.activePlaybackGen == gen else {
-                    return (false, 0, "end_gen_mismatch", self.currentTopology, self.aecEnabled, self.currentOutputRMS)
+                    return (false, 0, "end_gen_mismatch", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false)
                 }
                 self.isStreamDraining = true
                 if self.scheduledBuffersCount == 0 {
@@ -1309,9 +1473,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     self.cachedRenderedAnchorUptime = 0
                     self.needsBargeInDSPReset = true
                     self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
-                    return (true, ms, nil, self.currentTopology, self.aecEnabled, 0.0)
+                    let downgradeWatch = (self.micGuardState == .lowPowerWatch)
+                        && !self.isExternalPlaybackActiveFlag
+                        && self.isDuplexSessionPinned
+                        && !self.isScreenLocked
+                    return (true, ms, nil, self.currentTopology, self.aecEnabled, 0.0, downgradeWatch)
                 }
-                return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS)
+                return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false)
             }
             if let reason = finishResult.staleReason {
                 self.diagLogger.log(BargeInDiagRecord(
@@ -1329,6 +1497,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     detail: reason
                 ))
                 return
+            }
+            if finishResult.shouldDowngradeWatch {
+                self.reconcileVPIOForLowPowerWatchOnAudioQueue()
             }
             if finishResult.done {
                 self.emitPlaybackEnded(gen: gen, playedMs: finishResult.playedMs)
@@ -1435,26 +1606,61 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     private func ensureGraphRunningOnAudioQueue(needInputTap: Bool) -> Result<Void, Error> {
         if disableHardwareAudioGraph {
+            let snap = stateLock.withLock {
+                (
+                    topology: self.currentTopology,
+                    guardState: self.micGuardState,
+                    playbackActive: self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag,
+                    hook: self._vpioTransitionHookForTesting
+                )
+            }
             if needInputTap {
                 stateLock.withLock {
                     self.isTapInstalled = true
+                }
+            }
+            if let hook = snap.hook {
+                let wantAEC = Self.shouldEnableVPIO(
+                    topology: snap.topology,
+                    micGuardState: snap.guardState,
+                    isPlaybackActive: snap.playbackActive
+                )
+                let changed = stateLock.withLock { () -> Bool in
+                    guard self.lastTestingVPIOState != wantAEC else { return false }
+                    self.lastTestingVPIOState = wantAEC
+                    self.aecEnabled = wantAEC
+                    return true
+                }
+                if changed {
+                    hook(wantAEC)
                 }
             }
             return .success(())
         }
 
         let detectedTopology = Self.queryCurrentAudioTopology()
-        let wantAEC = (detectedTopology == .builtInSpeakerAndMic)
+        let (guardState, playbackActive) = stateLock.withLock {
+            (self.micGuardState, self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag)
+        }
+        let wantAEC = Self.shouldEnableVPIO(
+            topology: detectedTopology,
+            micGuardState: guardState,
+            isPlaybackActive: playbackActive
+        )
 
-        let topologyChanged = stateLock.withLock { () -> Bool in
-            let changed = (self.currentTopology != detectedTopology || self.aecEnabled != wantAEC)
+        let hardwareTopologyChanged = stateLock.withLock { () -> Bool in
+            let changed = (self.currentTopology != detectedTopology)
             self.currentTopology = detectedTopology
             return changed
         }
 
-        if topologyChanged && engine.isRunning {
+        let inputNode = engine.inputNode
+        var actualAEC = inputNode.isVoiceProcessingEnabled
+        let needVPIOToggle = (actualAEC != wantAEC)
+
+        if (hardwareTopologyChanged || needVPIOToggle) && engine.isRunning {
             if isTapInstalled {
-                engine.inputNode.removeTap(onBus: 0)
+                inputNode.removeTap(onBus: 0)
                 isTapInstalled = false
             }
             if playerNode.isPlaying {
@@ -1473,25 +1679,33 @@ final class VoiceSessionEngine: @unchecked Sendable {
             isPlayerAttached = true
         }
 
-        // Topology-adaptive VoiceProcessingIO guard:
-        // ONLY enable VPIO when built-in speaker + built-in mic are co-located.
-        // Disable on Bluetooth AirPods (prevents SCO HFP quality collapse) and wired/heterogeneous setups!
-        let inputNode = engine.inputNode
-        var actualAEC = inputNode.isVoiceProcessingEnabled
-        if actualAEC != wantAEC {
+        // Topology-adaptive & low-power-aware VoiceProcessingIO guard:
+        // ONLY enable VPIO when built-in speaker + built-in mic are co-located AND either active
+        // capture or playback is running. Disable in silent lowPowerWatch (eliminates idle
+        // BNNSGraphContextExecute_v2 neural AEC CPU burn) and on Bluetooth AirPods / wired / heterogeneous setups!
+        if needVPIOToggle {
+            if isTapInstalled {
+                inputNode.removeTap(onBus: 0)
+                isTapInstalled = false
+            }
             if engine.isRunning {
-                if isTapInstalled {
-                    inputNode.removeTap(onBus: 0)
-                    isTapInstalled = false
-                }
                 engine.stop()
             }
+            lastSelfVPIOToggleUptime = ProcessInfo.processInfo.systemUptime
             do {
                 try inputNode.setVoiceProcessingEnabled(wantAEC)
                 actualAEC = inputNode.isVoiceProcessingEnabled
             } catch {
                 actualAEC = inputNode.isVoiceProcessingEnabled
             }
+            lastSelfVPIOToggleUptime = ProcessInfo.processInfo.systemUptime
+            if isPlayerAttached && engine.outputConnectionPoints(for: playerNode, outputBus: 0).isEmpty {
+                engine.connect(playerNode, to: engine.mainMixerNode, format: playbackFormat)
+            }
+            VoiceDiagnostics.log(
+                "vpio_mode",
+                fields: "want=\(wantAEC) actual=\(actualAEC) topology=\(detectedTopology.rawValue) guard=\(guardState.rawValue) playback=\(playbackActive)"
+            )
         }
 
         if actualAEC {
@@ -1508,7 +1722,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.aecEnabled = actualAEC
         }
 
-        if topologyChanged {
+        if hardwareTopologyChanged {
             let activeGen = stateLock.withLock { self.activePlaybackGen }
             let playedMs = stateLock.withLock { self.computePlayedMsLocked() }
             diagLogger.log(BargeInDiagRecord(
@@ -1558,9 +1772,26 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 }
                 return .failure(error)
             }
+            if needVPIOToggle {
+                lastSelfVPIOToggleUptime = ProcessInfo.processInfo.systemUptime
+            }
         }
 
         return .success(())
+    }
+
+    /// Safely downgrades the audio graph to non-VPIO low-power watch while keeping the
+    /// lightweight input tap armed for instant wake-on-speech.
+    private func reconcileVPIOForLowPowerWatchOnAudioQueue() {
+        let shouldDowngrade = stateLock.withLock {
+            self.micGuardState == .lowPowerWatch
+                && self.isDuplexSessionPinned
+                && !self.isScreenLocked
+                && !self.isStreamPlayingFlag
+                && !self.isExternalPlaybackActiveFlag
+        }
+        guard shouldDowngrade else { return }
+        _ = ensureGraphRunningOnAudioQueue(needInputTap: true)
     }
 
     private func stopEngineOnAudioQueue() {
@@ -1657,6 +1888,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             bargeInEvaluator.resetCounters()
             clearBargeInRing(releaseStorage: false)
             lowPowerWatchSpeechFrames = 0
+            lowPowerWatchCalibFrames = 0
         }
 
         // 1. Forward raw buffer to active VoiceRecognizer consumer if attached and no external legacy audio is playing
@@ -1688,7 +1920,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
         // 3. Run lightweight 16kHz frame VAD for (a) full-duplex barge-in during stream playback or
         //    pinned continuous-chat external AudioManager playback, or (b) low-power watch wake-on-speech
-        //    after 30s idle silence. When playback is quiet/inactive, passively adapt ambient noise floor
+        //    after 15s idle silence. When playback is quiet/inactive, passively adapt ambient noise floor
         //    (strictly frozen during playback).
         let needBargeIn = (snapshot.playing || (snapshot.externalPlaying && snapshot.duplexPinned)) && !snapshot.alreadyTriggered
         let isExternalPlaybackOnly = !snapshot.playing && snapshot.externalPlaying
@@ -1709,7 +1941,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
         let pcm16 = bargeInConverter.convertTo16kMonoPCM16(buffer)
         guard !pcm16.isEmpty else { return }
 
-        if needBargeIn {
+        if needBargeIn || needLowPowerWatch {
             appendBargeInRingSamples(pcm16)
         }
 
@@ -1868,7 +2100,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         Task.detached(priority: .userInitiated) { [weak self] in
                             let allowed = await Self.runBargeInValidatorWithTimeout(
                                 pcm16Data: pcmData,
-                                timeoutNs: 150_000_000,
+                                timeoutNs: 300_000_000,
                                 validator: validator
                             )
                             guard let self = self else { return }
@@ -1899,18 +2131,59 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 )
             }
         } else if forLowPowerWatch {
-            let normRMS = min(1.0, Double(linearRMS * 8.5))
-            let zcrSpeechBand = (zcr >= 0.01 && zcr <= 0.45)
+            let zcrSpeechBand = (zcr >= 0.006 && zcr <= 0.50)
+            // When VPIO is disabled in lowPowerWatch, macOS built-in mics lose Apple's +15-25dB
+            // hardware AGC, so normal conversational speech has much lower raw linear RMS (~0.004-0.025)
+            // and quiet ambient floor is ~0.0004-0.002. Use AGC-aware floor & threshold so soft/normal
+            // speech ALWAYS wakes the mic reliably instead of being swallowed.
+            let minFloor: Float = aecEnabled ? 0.0025 : 0.0004
+            let maxFloor: Float = aecEnabled ? 0.05 : 0.02
+            let baseMinThreshold: Float = aecEnabled ? 0.012 : 0.0038
+            let marginThreshold: Float = aecEnabled ? 0.007 : 0.0020
+            let immediateCalibSpeech: Float = aecEnabled ? 0.045 : 0.012
+
+            // Brief ~100ms (5 frames) calibration after VPIO teardown; loud immediate onset still counts!
+            if lowPowerWatchCalibFrames < 5 {
+                lowPowerWatchCalibFrames += 1
+                if linearRMS >= immediateCalibSpeech && zcrSpeechBand {
+                    lowPowerWatchSpeechFrames += 1
+                } else {
+                    let clamped = min(maxFloor, max(minFloor, linearRMS))
+                    if lowPowerWatchCalibFrames == 1 {
+                        lowPowerWatchNoiseFloor = clamped
+                    } else if linearRMS <= lowPowerWatchNoiseFloor * 1.5 {
+                        lowPowerWatchNoiseFloor = max(minFloor, min(maxFloor, lowPowerWatchNoiseFloor * 0.72 + linearRMS * 0.28))
+                    }
+                    lowPowerWatchSpeechFrames = 0
+                }
+                return false
+            }
+
+            let dynLinearThreshold = max(baseMinThreshold, min(Float(0.08), lowPowerWatchNoiseFloor * 2.1 + marginThreshold))
             let isVoiceFrame: Bool
             if let prob = extSpeechProb {
-                isVoiceFrame = prob >= 0.50
+                isVoiceFrame = prob >= 0.45
             } else {
-                isVoiceFrame = (normRMS >= 0.055) && zcrSpeechBand
+                isVoiceFrame = (linearRMS >= dynLinearThreshold) && (zcrSpeechBand || linearRMS >= dynLinearThreshold * 1.8)
             }
             if isVoiceFrame {
                 lowPowerWatchSpeechFrames += 1
+                if linearRMS < dynLinearThreshold * 1.65 {
+                    lowPowerWatchNoiseFloor = min(maxFloor, lowPowerWatchNoiseFloor * 0.985 + linearRMS * 0.015)
+                }
                 if lowPowerWatchSpeechFrames >= 3 { // 60ms speech wakes up from low-power watch
                     lowPowerWatchSpeechFrames = 0
+                    VoiceDiagnostics.log(
+                        "watch_wake",
+                        fields: String(
+                            format: "rms=%.4f floor=%.4f thresh=%.4f aec=%@",
+                            linearRMS,
+                            lowPowerWatchNoiseFloor,
+                            dynLinearThreshold,
+                            aecEnabled ? "true" : "false"
+                        )
+                    )
+                    capturePendingSeedPCM16(maxSeconds: 0.65)
                     noteUserSpeechActivity()
                     let wakeCB = onWatchSpeechDetected
                     Task { @MainActor in
@@ -1918,8 +2191,23 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     }
                 }
             } else {
+                lowPowerWatchNoiseFloor = max(minFloor, min(maxFloor, lowPowerWatchNoiseFloor * 0.90 + linearRMS * 0.10))
                 lowPowerWatchSpeechFrames = 0
                 bargeInEvaluator.updateAmbientNoiseFloor(linearRMS: linearRMS, playbackActive: false)
+                let nowUptime = ProcessInfo.processInfo.systemUptime
+                if nowUptime - lastLowPowerWatchLogUptime >= 5.0 {
+                    lastLowPowerWatchLogUptime = nowUptime
+                    VoiceDiagnostics.log(
+                        "watch_idle",
+                        fields: String(
+                            format: "rms=%.4f floor=%.4f thresh=%.4f aec=%@",
+                            linearRMS,
+                            lowPowerWatchNoiseFloor,
+                            dynLinearThreshold,
+                            aecEnabled ? "true" : "false"
+                        )
+                    )
+                }
             }
         }
         return false
@@ -2052,6 +2340,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.needsBargeInDSPReset = true
             self.lastUserSpeechUptime = now
             self.lastPlaybackEndUptime = now
+            if self.micGuardState == .lowPowerWatch {
+                self.micGuardState = .active
+            }
 
             if streamActive {
                 let ms = self.computePlayedMsLocked()
@@ -2086,6 +2377,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         if triggerResult.shouldFire {
+            // Preserve the ~450ms of user speech that triggered barge-in so the opening words
+            // ("等一下/不对/停") are replayed into VoiceRecognizer instead of being clipped.
+            capturePendingSeedPCM16(maxSeconds: 0.45)
+
             diagLogger.log(BargeInDiagRecord(
                 timestampEpochSec: Date().timeIntervalSince1970,
                 event: .bargeInTrigger,
@@ -2314,6 +2609,145 @@ final class VoiceSessionEngine: @unchecked Sendable {
         ) { [weak self] _ in
             self?.handleScreenLockChanged(locked: false)
         }
+
+        installWorkspaceMeetingObservers()
+        Task { @MainActor [weak self] in
+            self?.seedMeetingAppCacheOnMain()
+        }
+    }
+
+    private func installWorkspaceMeetingObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let bindings: [(Notification.Name, WorkspaceAppEvent)] = [
+            (NSWorkspace.didActivateApplicationNotification, .didActivate),
+            (NSWorkspace.didLaunchApplicationNotification, .didLaunch),
+            (NSWorkspace.didTerminateApplicationNotification, .didTerminate),
+            (NSWorkspace.didHideApplicationNotification, .didHide),
+            (NSWorkspace.didUnhideApplicationNotification, .didUnhide)
+        ]
+        for (name, event) in bindings {
+            let obs = wsCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let self = self,
+                      let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                    return
+                }
+                self.handleWorkspaceAppEvent(
+                    event,
+                    pid: app.processIdentifier,
+                    bundleIdentifier: app.bundleIdentifier,
+                    localizedName: app.localizedName,
+                    isHidden: app.isHidden
+                )
+            }
+            workspaceObservers.append(obs)
+        }
+    }
+
+    @MainActor
+    private func seedMeetingAppCacheOnMain() {
+        let stopped = stateLock.withLock { self.isShutDown }
+        guard !stopped else { return }
+
+        var frontMeeting: (pid: pid_t, name: String)?
+        if let front = NSWorkspace.shared.frontmostApplication,
+           let bid = front.bundleIdentifier,
+           Self.meetingBundleIDs.contains(bid) {
+            frontMeeting = (front.processIdentifier, front.localizedName ?? bid)
+        }
+
+        var visibleDedicated: [pid_t: String] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            guard !app.isTerminated,
+                  !app.isHidden,
+                  let bid = app.bundleIdentifier,
+                  Self.dedicatedMeetingBundleIDs.contains(bid) else {
+                continue
+            }
+            visibleDedicated[app.processIdentifier] = app.localizedName ?? bid
+        }
+
+        stateLock.withLock {
+            guard !self.isShutDown else { return }
+            self.frontmostMeetingApp = frontMeeting
+            self.visibleDedicatedMeetingApps = visibleDedicated
+            self.hasSeededMeetingAppCache = true
+            self.recomputeCachedActiveMeetingAppLocked()
+        }
+    }
+
+    private func currentActiveMeetingAppForStart() async -> String? {
+        let cached = stateLock.withLock {
+            (seeded: self.hasSeededMeetingAppCache, app: self.cachedActiveMeetingApp)
+        }
+        if cached.seeded || disableHardwareAudioGraph {
+            return cached.app
+        }
+        await MainActor.run {
+            self.seedMeetingAppCacheOnMain()
+        }
+        return stateLock.withLock { self.cachedActiveMeetingApp }
+    }
+
+    /// Updates `cachedActiveMeetingApp` incrementally from `NSWorkspace` lifecycle notifications
+    /// without ever polling `NSWorkspace.shared.runningApplications`.
+    func handleWorkspaceAppEvent(
+        _ event: WorkspaceAppEvent,
+        pid: pid_t,
+        bundleIdentifier: String?,
+        localizedName: String?,
+        isHidden: Bool = false
+    ) {
+        let isMeeting = bundleIdentifier.map { Self.meetingBundleIDs.contains($0) } ?? false
+        let isDedicated = bundleIdentifier.map { Self.dedicatedMeetingBundleIDs.contains($0) } ?? false
+        let displayName = localizedName ?? bundleIdentifier ?? ""
+
+        stateLock.withLock {
+            guard !self.isShutDown else { return }
+            switch event {
+            case .didActivate:
+                if isMeeting {
+                    self.frontmostMeetingApp = (pid, displayName)
+                } else {
+                    self.frontmostMeetingApp = nil
+                }
+                if isDedicated {
+                    if isHidden {
+                        self.visibleDedicatedMeetingApps.removeValue(forKey: pid)
+                    } else {
+                        self.visibleDedicatedMeetingApps[pid] = displayName
+                    }
+                }
+            case .didLaunch:
+                if isDedicated && !isHidden {
+                    self.visibleDedicatedMeetingApps[pid] = displayName
+                }
+            case .didTerminate:
+                if self.frontmostMeetingApp?.pid == pid {
+                    self.frontmostMeetingApp = nil
+                }
+                self.visibleDedicatedMeetingApps.removeValue(forKey: pid)
+            case .didHide:
+                if self.frontmostMeetingApp?.pid == pid {
+                    self.frontmostMeetingApp = nil
+                }
+                self.visibleDedicatedMeetingApps.removeValue(forKey: pid)
+            case .didUnhide:
+                if isDedicated {
+                    self.visibleDedicatedMeetingApps[pid] = displayName
+                }
+            }
+            self.recomputeCachedActiveMeetingAppLocked()
+        }
+    }
+
+    private func recomputeCachedActiveMeetingAppLocked() {
+        if let front = frontmostMeetingApp {
+            cachedActiveMeetingApp = front.name
+        } else if let dedicated = visibleDedicatedMeetingApps.values.sorted().first {
+            cachedActiveMeetingApp = dedicated
+        } else {
+            cachedActiveMeetingApp = nil
+        }
     }
 
     private func scheduleGraphRebuildAfterRouteChange() {
@@ -2322,6 +2756,30 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.configRebuildWorkItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if !self.disableHardwareAudioGraph
+                    && (now - self.lastSelfVPIOToggleUptime) < 0.5
+                    && self.engine.isRunning {
+                    let snap = self.stateLock.withLock {
+                        (
+                            topo: self.currentTopology,
+                            guardState: self.micGuardState,
+                            playing: self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag,
+                            needTap: self.isDuplexSessionPinned || self.inputConsumer != nil
+                        )
+                    }
+                    let liveTopo = Self.queryCurrentAudioTopology()
+                    let expectedAEC = Self.shouldEnableVPIO(
+                        topology: liveTopo,
+                        micGuardState: snap.guardState,
+                        isPlaybackActive: snap.playing
+                    )
+                    if liveTopo == snap.topo
+                        && self.engine.inputNode.isVoiceProcessingEnabled == expectedAEC
+                        && (!snap.needTap || self.isTapInstalled) {
+                        return
+                    }
+                }
                 let routeReset: (needTap: Bool, wasPlaying: Bool, gen: UInt64, playedMs: Int) = self.stateLock.withLock {
                     let needTap = self.isDuplexSessionPinned || self.inputConsumer != nil
                     let wasPlaying = self.isStreamPlayingFlag
@@ -2389,7 +2847,20 @@ final class VoiceSessionEngine: @unchecked Sendable {
         guardTimer = timer
     }
 
-    private func tickMicGuard() {
+    /// Deterministic testing helper for Mic Guard transitions (15s watch / 90s hibernate / cached meeting app).
+    func setLastUserSpeechUptimeForTesting(_ uptime: TimeInterval) {
+        stateLock.withLock {
+            self.lastUserSpeechUptime = uptime
+            self.lastPlaybackEndUptime = 0
+        }
+    }
+
+    /// Runs a single Mic Guard tick synchronously on the caller's thread (zero NSWorkspace polling).
+    func runMicGuardTickForTesting(nowUptime: TimeInterval? = nil) {
+        tickMicGuard(nowUptime: nowUptime ?? ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func tickMicGuard(nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let snap = stateLock.withLock {
             (
                 pinned: self.isDuplexSessionPinned,
@@ -2397,7 +2868,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 guardState: self.micGuardState,
                 lastSpeech: self.lastUserSpeechUptime,
                 lastPlayEnd: self.lastPlaybackEndUptime,
-                locked: self.isScreenLocked
+                locked: self.isScreenLocked,
+                meetingApp: self.cachedActiveMeetingApp
             )
         }
         guard snap.pinned else { return }
@@ -2416,19 +2888,15 @@ final class VoiceSessionEngine: @unchecked Sendable {
             return
         }
 
-        // Probe NSWorkspace meeting apps strictly on MainActor (never from DispatchQueue.global)
-        Task { @MainActor [weak self] in
-            guard let self = self else { return }
-            let meetingApp = Self.detectActiveMeetingAppOnMain()
-            self.completeMicGuardTick(meetingApp: meetingApp)
-        }
+        completeMicGuardTick(meetingApp: snap.meetingApp, nowUptime: nowUptime)
     }
 
-    private func completeMicGuardTick(meetingApp: String?) {
+    private func completeMicGuardTick(meetingApp: String?, nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let snap = stateLock.withLock {
             (
                 pinned: self.isDuplexSessionPinned,
                 playing: self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag,
+                turnProcessing: self.isTurnProcessingFlag,
                 guardState: self.micGuardState,
                 lastSpeech: self.lastUserSpeechUptime,
                 lastPlayEnd: self.lastPlaybackEndUptime,
@@ -2444,17 +2912,16 @@ final class VoiceSessionEngine: @unchecked Sendable {
             return
         }
 
-        // Do not count silence while assistant is actively speaking
-        guard !snap.playing else { return }
+        // Do not count silence while assistant is actively speaking or generating a reply
+        guard !snap.playing && !snap.turnProcessing else { return }
 
-        let now = ProcessInfo.processInfo.systemUptime
         let silenceBase = max(snap.lastSpeech, snap.lastPlayEnd)
-        let silentSec = max(0, now - silenceBase)
+        let silentSec = max(0, nowUptime - silenceBase)
 
-        if silentSec >= 90.0 && snap.guardState != .hibernated {
+        if silentSec >= Self.hibernateSilenceSec && snap.guardState != .hibernated {
             suspendMicForGuard(.hibernated, reason: "超过 90 秒无人声，麦克风已自动休眠省电")
-        } else if silentSec >= 30.0 && snap.guardState == .active {
-            transitionMicGuard(to: .lowPowerWatch, reason: "30 秒无人声，已切入轻监听模式（开口即唤醒）")
+        } else if silentSec >= Self.lowPowerWatchSilenceSec && snap.guardState == .active {
+            transitionMicGuard(to: .lowPowerWatch, reason: "45 秒无人声，已切入轻监听模式（开口即唤醒）")
         }
     }
 
@@ -2474,12 +2941,23 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
 
     private func transitionMicGuard(to target: MicGuardState, reason: String) {
-        let changed = stateLock.withLock { () -> Bool in
-            guard self.micGuardState != target else { return false }
+        let transition: (changed: Bool, shouldDowngradeVPIO: Bool) = stateLock.withLock {
+            guard self.micGuardState != target else { return (false, false) }
             self.micGuardState = target
-            return true
+            if target == .lowPowerWatch {
+                self.needsBargeInDSPReset = true
+                let playbackActive = self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag
+                let downgrade = !playbackActive && self.isDuplexSessionPinned && !self.isScreenLocked
+                return (true, downgrade)
+            }
+            return (true, false)
         }
-        if changed {
+        if transition.changed {
+            if transition.shouldDowngradeVPIO {
+                audioQueue.async { [weak self] in
+                    self?.reconcileVPIOForLowPowerWatchOnAudioQueue()
+                }
+            }
             notifyMicGuard(target, reason: reason)
         }
     }
@@ -2489,25 +2967,5 @@ final class VoiceSessionEngine: @unchecked Sendable {
         Task { @MainActor in
             cb?(state, reason)
         }
-    }
-
-    /// Checks whether a known conferencing app (Zoom / Feishu / TencentMeeting) is frontmost or active.
-    /// Must run on `MainActor` because `NSWorkspace.shared` UI state APIs are main-thread isolated.
-    @MainActor
-    private static func detectActiveMeetingAppOnMain() -> String? {
-        if let front = NSWorkspace.shared.frontmostApplication,
-           let bid = front.bundleIdentifier,
-           Self.meetingBundleIDs.contains(bid) {
-            return front.localizedName ?? bid
-        }
-        // Also check running Zoom/TencentMeeting processes (dedicated meeting-only apps)
-        let dedicatedMeetingIDs: Set<String> = ["us.zoom.xos", "com.tencent.meeting"]
-        for app in NSWorkspace.shared.runningApplications {
-            guard let bid = app.bundleIdentifier, dedicatedMeetingIDs.contains(bid) else { continue }
-            if !app.isHidden {
-                return app.localizedName ?? bid
-            }
-        }
-        return nil
     }
 }

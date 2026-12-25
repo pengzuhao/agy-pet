@@ -371,7 +371,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var lastDrawTime: CFTimeInterval = CACurrentMediaTime()
     private var lastDrawnMix: Float = -1
     private var lastDrawnFlip: Bool?
-    private var frameCounter: Int = 0
     private var isSleepThrottled: Bool = false
     private var sleepTargetClip: String = ""
     private var fxActiveUntil: CFTimeInterval = 0
@@ -577,6 +576,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     func setRenderPaused(_ paused: Bool) {
+        guard isRenderPausedByVisibility != paused else { return }
         isRenderPausedByVisibility = paused
         if paused {
             isSleepThrottled = false
@@ -588,6 +588,14 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             autonomousThoughtTimer = nil
             ambientFxTimer?.invalidate()
             ambientFxTimer = nil
+            flashHideTimer?.invalidate()
+            flashHideTimer = nil
+            singleClickTimer?.invalidate()
+            singleClickTimer = nil
+            hoverStayTimer?.invalidate()
+            hoverStayTimer = nil
+            hoverExitTimer?.invalidate()
+            hoverExitTimer = nil
             previewActive = false
             pendingStateTransition = false
             if fading || fadeWaitingForFrame {
@@ -608,6 +616,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 pendingTargetSlot = -1
                 fadeWaitElapsed = 0
             }
+            if let cache = textureCache {
+                CVMetalTextureCacheFlush(cache, 0)
+            }
         } else {
             isSleepThrottled = false
             mtkView.preferredFramesPerSecond = preferredFPSForCurrentState()
@@ -625,7 +636,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 taskEventActive = false
                 previewActive = false
                 pendingStateTransition = false
-                resumeCurrentState(immediate: false)
+                resumeCurrentState(immediate: active.item == nil)
             }
             syncSleepEnergyThrottle()
         }
@@ -1423,6 +1434,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 self.slotA.releaseMedia()
                 self.slotB.releaseMedia()
                 self.assetCache.removeAll()
+                if let cache = self.textureCache {
+                    CVMetalTextureCacheFlush(cache, 0)
+                }
                 self.isSwitchingPack = false
                 self.mtkView.alphaValue = 1.0
                 onFallbackOrFailed?()
@@ -2928,7 +2942,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func resumeCurrentState(immediate: Bool) {
-        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !manualPreviewLocked else { return }
+        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !manualPreviewLocked else { return }
         if edgeDocked {
             clearTimers()
             workPhase = ""
@@ -3045,7 +3059,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func armEndHooksForRemainingCycle(slot: MetalVideoSlot, slotIdx: Int) {
         let token = slot.token
-        guard token == pendingToken, !slot.endFired else { return }
+        guard !isRenderPausedByVisibility, token == pendingToken, !slot.endFired else { return }
         let curSec = slot.player.currentTime().seconds
         let dur = (slot.duration.isFinite && slot.duration > 0.3) ? slot.duration : 4.83
         let played = curSec.isFinite ? max(0.0, min(dur, curSec)) : 0.0
@@ -3469,6 +3483,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             pendingTargetSlot = -1
             let other = (targetIdx == 0) ? slotB : slotA
             other.releaseMedia()
+            if let cache = textureCache { CVMetalTextureCacheFlush(cache, 0) }
         } else {
             fading = false
             fadeT = 0
@@ -3491,17 +3506,28 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         guard has > 0.5, let entry = clipAlignMap[slot.clipName], entry.count >= 6 else {
             return SIMD4<Float>(1.0, 0.5, refFootY, has)
         }
-        let cur = slot.player.currentTime().seconds
+        let dScale = entry[3] - entry[0]
+        let dCx = entry[4] - entry[1]
+        let dFootY = entry[5] - entry[2]
+        if abs(dScale) < 1e-6 && abs(dCx) < 1e-6 && abs(dFootY) < 1e-6 {
+            return SIMD4<Float>(Float(entry[0]), Float(entry[1]), Float(entry[2]), 1.0)
+        }
+        let cur: Double
+        if slot.lastItemTime.isFinite && slot.lastItemTime >= 0 {
+            cur = slot.lastItemTime
+        } else {
+            cur = slot.player.currentTime().seconds
+        }
         let p: Double = (cur.isFinite && slot.duration > 0.1) ? max(0.0, min(1.0, cur / slot.duration)) : 0.0
-        let sc = Float(entry[0] + (entry[3] - entry[0]) * p)
-        let cx = Float(entry[1] + (entry[4] - entry[1]) * p)
-        let fy = Float(entry[2] + (entry[5] - entry[2]) * p)
+        let sc = Float(entry[0] + dScale * p)
+        let cx = Float(entry[1] + dCx * p)
+        let fy = Float(entry[2] + dFootY * p)
         return SIMD4<Float>(sc, cx, fy, 1.0)
     }
 
-    private func refreshTexture(for slot: MetalVideoSlot) -> Bool {
+    private func refreshTexture(for slot: MetalVideoSlot, hostTime: CFTimeInterval = CACurrentMediaTime()) -> Bool {
         guard let output = slot.videoOutput, let cache = textureCache else { return false }
-        let hostItemTime = output.itemTime(forHostTime: CACurrentMediaTime())
+        let hostItemTime = output.itemTime(forHostTime: hostTime)
         var resolvedTime = hostItemTime
         var shouldCopy = hostItemTime.isValid && output.hasNewPixelBuffer(forItemTime: hostItemTime)
         if !shouldCopy && !slot.hasFrame {
@@ -3580,15 +3606,26 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
+        guard !isRenderPausedByVisibility else { return }
+
         let now = CACurrentMediaTime()
         let dt = min(0.08, max(0.001, now - lastDrawTime))
         lastDrawTime = now
 
+        let effectiveFlipX = stageFlipXOverride ?? flipX
+        if isSleepThrottled {
+            if !shouldThrottleForSleep {
+                wakeFromSleepThrottle(resumeActivePlayback: true)
+            } else if lastDrawnMix >= 0 && effectiveFlipX == lastDrawnFlip {
+                return
+            }
+        }
+
         let needA = (activeSlot == 0) || fading || fadeWaitingForFrame
         let needB = (activeSlot == 1) || fading || fadeWaitingForFrame
 
-        let updatedA = needA ? refreshTexture(for: slotA) : false
-        let updatedB = needB ? refreshTexture(for: slotB) : false
+        let updatedA = needA ? refreshTexture(for: slotA, hostTime: now) : false
+        let updatedB = needB ? refreshTexture(for: slotB, hostTime: now) : false
         let hasA = needA && slotA.hasFrame && slotA.mtlTexY != nil && slotA.mtlTexCbCr != nil
         let hasB = needB && slotB.hasFrame && slotB.mtlTexY != nil && slotB.mtlTexCbCr != nil
         guard hasA || hasB else { return }
@@ -3617,6 +3654,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                             fading = false
                             fadeT = 0
                             oldSlot.releaseMedia()
+                            if let cache = textureCache { CVMetalTextureCacheFlush(cache, 0) }
                             lastDrawnMix = -1
                         }
                     }
@@ -3664,21 +3702,12 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let easedT = rawT * rawT * (3.0 - 2.0 * rawT)
         let mixVal: Float = (activeSlot == 0) ? (fading ? easedT : 0.0) : (fading ? (1.0 - easedT) : 1.0)
 
-        let effectiveFlipX = stageFlipXOverride ?? flipX
-
-        // Skip GPU submit completely when no new decoded video frame arrived and mix/flip unchanged
+        // Skip GPU submit, drawable acquisition, and alignVector completely when no new decoded video frame arrived and mix/flip unchanged
         if !updatedA && !updatedB && mixVal == lastDrawnMix && effectiveFlipX == lastDrawnFlip {
             if !isSleepThrottled && shouldThrottleForSleep {
                 engageSleepThrottle()
             }
             return
-        }
-        lastDrawnMix = mixVal
-        lastDrawnFlip = effectiveFlipX
-
-        frameCounter &+= 1
-        if frameCounter % 120 == 0, let cache = textureCache {
-            CVMetalTextureCacheFlush(cache, 0)
         }
 
         guard let pipeline = pipelineState,
@@ -3692,9 +3721,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             return
         }
 
+        lastDrawnMix = mixVal
+        lastDrawnFlip = effectiveFlipX
+
+        let alignA = hasA ? alignVector(for: slotA) : SIMD4<Float>(1.0, 0.5, refFootY, 0.0)
+        let alignB = hasB ? alignVector(for: slotB) : SIMD4<Float>(1.0, 0.5, refFootY, 0.0)
+
         var uniforms = MetalVideoUniforms(
-            alignA: alignVector(for: slotA),
-            alignB: alignVector(for: slotB),
+            alignA: alignA,
+            alignB: alignB,
             params: SIMD4<Float>(mixVal, effectiveFlipX ? 1.0 : 0.0, refFootY, 0.0),
             colorMeta: SIMD4<Float>(
                 slotA.isFullRange ? 1.0 : 0.0,

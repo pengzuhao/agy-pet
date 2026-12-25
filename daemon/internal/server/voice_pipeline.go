@@ -58,15 +58,17 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 	voiceID = voices.ResolveVoiceID(voiceID)
 	speed := voiceSpeed(voiceID)
 	var audioDoneAt time.Time
-	recordHold := func(d time.Duration) {
+	recordHoldFrom := func(startAt time.Time, d time.Duration) {
 		if d <= 0 {
 			return
 		}
-		now := time.Now()
-		if audioDoneAt.Before(now) {
-			audioDoneAt = now
+		if audioDoneAt.Before(startAt) {
+			audioDoneAt = startAt
 		}
 		audioDoneAt = audioDoneAt.Add(d)
+	}
+	recordHold := func(d time.Duration) {
+		recordHoldFrom(time.Now(), d)
 	}
 
 	// Fast path: when full-duplex WS audio clients are connected, stream raw PCM16 frames directly over /ws/voice.
@@ -129,6 +131,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				spoken = sentence
 			}
 			sentStart := false
+			var sentenceStartAt time.Time
 			sentencePCMBytes := 0
 			streamSampleRate := 24000
 			streamChannels := 1
@@ -138,6 +141,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 					return
 				}
 				sentStart = true
+				sentenceStartAt = time.Now()
 				turnStreamStarted = true
 				s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
 				s.voiceWS.BroadcastJSON(map[string]any{
@@ -209,8 +213,12 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				if bps <= 0 {
 					bps = 2
 				}
-				dur := time.Duration(float64(sentencePCMBytes)/float64(sr*ch*bps)*float64(time.Second)) + 200*time.Millisecond
-				recordHold(dur)
+				dur := time.Duration(float64(sentencePCMBytes)/float64(sr*ch*bps)*float64(time.Second)) + 150*time.Millisecond
+				if sentenceStartAt.IsZero() {
+					recordHold(dur)
+				} else {
+					recordHoldFrom(sentenceStartAt, dur)
+				}
 				emittedAudio = true
 				first = false
 				continue

@@ -549,6 +549,10 @@
     const procStarting = procState === 'starting';
     const procPID = Math.max(0, Math.round(Number(status.processPid) || 0));
     const procMemMB = Math.max(0, Math.round(Number(status.processMemMB) || 0));
+    const procRssMB = Math.max(0, Number(status.processRssMb) || 0);
+    const metalActiveMB = Math.max(0, Number(status.metalActiveMb) || 0);
+    const metalPeakMB = Math.max(0, Number(status.metalPeakMb) || 0);
+    const metalCacheMB = Math.max(0, Number(status.metalCacheMb) || 0);
     const voiceOn = isVoiceSwitchEnabled();
 
     if (voiceRtTitle) {
@@ -614,14 +618,40 @@
     if (voiceRtProcText) {
       if (!installed) {
         voiceRtProcText.textContent = '内存进程：未运行 · 0 MB';
+        voiceRtProcText.title = '';
       } else if (procRunning) {
-        const memPart = procMemMB > 0 ? ` · ${formatStorageMB(procMemMB)}` : '';
         const pidPart = procPID > 0 ? ` (PID ${procPID})` : '';
-        voiceRtProcText.textContent = `内存进程：运行中${memPart}${pidPart}`;
+        const hasMetal = metalActiveMB > 0 || metalPeakMB > 0;
+        if (hasMetal) {
+          const metalPart = (metalPeakMB > 0 && Math.round(metalPeakMB) > Math.round(metalActiveMB))
+            ? `Metal 显存 ${formatStorageMB(metalActiveMB)}（峰值 ${formatStorageMB(metalPeakMB)}）`
+            : (metalActiveMB > 0
+              ? `Metal 显存 ${formatStorageMB(metalActiveMB)}`
+              : `Metal 显存 0 MB（峰值 ${formatStorageMB(metalPeakMB)}）`);
+          const rssPart = procRssMB > 0 ? `RSS ${formatStorageMB(procRssMB)}` : '';
+          const detailParts = [metalPart, rssPart].filter(Boolean).join(' · ');
+          voiceRtProcText.textContent = `内存进程：运行中 · ${detailParts}${pidPart}`;
+          const tipParts = [
+            `Metal 活跃显存: ${formatStorageMB(metalActiveMB)}`,
+            `Metal 峰值显存: ${formatStorageMB(metalPeakMB)}`,
+            procRssMB > 0 ? `进程 RSS: ${formatStorageMB(procRssMB)}` : '',
+            metalCacheMB > 0 ? `Metal 缓存池: ${formatStorageMB(metalCacheMB)}` : ''
+          ].filter(Boolean);
+          voiceRtProcText.title = tipParts.join(' | ');
+        } else if (procRssMB > 0) {
+          voiceRtProcText.textContent = `内存进程：运行中 · RSS ${formatStorageMB(procRssMB)}${pidPart}`;
+          voiceRtProcText.title = `进程 RSS: ${formatStorageMB(procRssMB)}`;
+        } else {
+          const memPart = procMemMB > 0 ? ` · ${formatStorageMB(procMemMB)}` : '';
+          voiceRtProcText.textContent = `内存进程：运行中${memPart}${pidPart}`;
+          voiceRtProcText.title = '';
+        }
       } else if (procStarting) {
         voiceRtProcText.textContent = '内存进程：启动中…';
+        voiceRtProcText.title = '';
       } else {
         voiceRtProcText.textContent = '内存进程：未运行 · 0 MB';
+        voiceRtProcText.title = '';
       }
     }
 
@@ -692,9 +722,14 @@
       if (voiceStopBusy) {
         btnVoiceRtStopProc.textContent = '正在停止进程…';
       } else if (procRunning) {
-        btnVoiceRtStopProc.textContent = procMemMB > 0
-          ? `立即停止进程（释放 ${formatStorageMB(procMemMB)}）`
-          : '立即停止进程';
+        const releaseMB = Math.max(procMemMB, Math.round(metalActiveMB), Math.round(procRssMB));
+        if (metalActiveMB > 0) {
+          btnVoiceRtStopProc.textContent = `立即停止进程（释放 ${formatStorageMB(metalActiveMB)} 显存）`;
+        } else if (releaseMB > 0) {
+          btnVoiceRtStopProc.textContent = `立即停止进程（释放 ${formatStorageMB(releaseMB)}）`;
+        } else {
+          btnVoiceRtStopProc.textContent = '立即停止进程';
+        }
       } else if (procStarting) {
         btnVoiceRtStopProc.textContent = '取消并停止进程';
       } else {

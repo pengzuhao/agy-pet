@@ -51,6 +51,7 @@ import threading
 import time
 import wave
 from abc import ABC, abstractmethod
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,8 @@ from stt import (
 from turn_detect import TurnDetector
 
 DEFAULT_TTS_IDLE_UNLOAD_SEC = 180
+LOW_MEM_THRESHOLD_MB = 16384.0
+LOW_MEM_TTS_IDLE_UNLOAD_SEC = 90
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_VOICES_FILE = BASE_DIR / "voices.json"
@@ -219,13 +222,83 @@ def get_rss_mb() -> float:
     return get_peak_rss_mb()
 
 
-def _configure_mlx_limits() -> None:
-    """Cap MLX Metal buffer cache so freed intermediates don't inflate unified memory."""
-    if "mlx.core" not in sys.modules:
+def get_total_unified_mb() -> float:
+    """Return host physical/unified memory in MB (0.0 if unavailable)."""
+    try:
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        phys_pages = os.sysconf("SC_PHYS_PAGES")
+        if page_size > 0 and phys_pages > 0:
+            return round(float(page_size * phys_pages) / (1024 * 1024), 1)
+    except (AttributeError, OSError, ValueError):
+        pass
+    if sys.platform == "darwin":
+        try:
+            import ctypes
+
+            libc = ctypes.CDLL("/usr/lib/libc.dylib")
+            memsize = ctypes.c_uint64(0)
+            size = ctypes.c_size_t(ctypes.sizeof(memsize))
+            if (
+                libc.sysctlbyname(
+                    b"hw.memsize",
+                    ctypes.byref(memsize),
+                    ctypes.byref(size),
+                    None,
+                    0,
+                )
+                == 0
+                and memsize.value > 0
+            ):
+                return round(float(memsize.value) / (1024 * 1024), 1)
+        except Exception:
+            pass
+    return 0.0
+
+
+def is_low_mem_mode() -> bool:
+    """Resolve AGY_PET_LOW_MEM (auto/1/0; default auto enables when macOS RAM <= 16GB)."""
+    raw = os.environ.get("AGY_PET_LOW_MEM", "auto").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    if sys.platform != "darwin":
+        return False
+    total_mb = get_total_unified_mb()
+    return total_mb > 0.0 and total_mb <= LOW_MEM_THRESHOLD_MB
+
+
+def resolve_tts_idle_unload_sec(
+    requested_sec: int | None = None,
+    *,
+    low_mem: bool | None = None,
+) -> int:
+    """Resolve effective TTS idle unload timeout, applying tighter cap in low-memory mode."""
+    base = DEFAULT_TTS_IDLE_UNLOAD_SEC if requested_sec is None else max(15, int(requested_sec))
+    use_low_mem = is_low_mem_mode() if low_mem is None else bool(low_mem)
+    if use_low_mem:
+        return min(base, LOW_MEM_TTS_IDLE_UNLOAD_SEC)
+    return base
+
+
+def _synchronize_mlx() -> None:
+    """Wait for pending MLX Metal GPU ops to complete before clearing cache."""
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
         return
     try:
-        import mlx.core as mx
+        if hasattr(mx, "synchronize"):
+            mx.synchronize()
+    except Exception:
+        pass
 
+
+def _configure_mlx_limits() -> None:
+    """Cap MLX Metal buffer cache so freed intermediates don't inflate unified memory."""
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return
+    try:
         limit_mb = int(os.environ.get("AGY_PET_MLX_CACHE_LIMIT_MB", str(DEFAULT_MLX_CACHE_LIMIT_MB)))
         limit_bytes = max(0, limit_mb) * 1024 * 1024
         if hasattr(mx, "set_cache_limit"):
@@ -238,11 +311,10 @@ def _configure_mlx_limits() -> None:
 
 def _clear_mlx_cache() -> None:
     """Safely release MLX Metal buffer cache across MLX versions."""
-    if "mlx.core" not in sys.modules:
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
         return
     try:
-        import mlx.core as mx
-
         if hasattr(mx, "clear_cache"):
             mx.clear_cache()
         elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
@@ -251,13 +323,12 @@ def _clear_mlx_cache() -> None:
         pass
 
 
-def _get_metal_memory_mb(mlx_active: bool) -> tuple[float, float, float]:
+def _get_metal_memory_mb(mlx_active: bool = False) -> tuple[float, float, float]:
     """Return (metalActiveMb, metalPeakMb, metalCacheMb) when MLX is loaded, else (0.0, 0.0, 0.0)."""
-    if not mlx_active and "mlx.core" not in sys.modules:
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
         return 0.0, 0.0, 0.0
     try:
-        import mlx.core as mx
-
         active_fn = getattr(mx, "get_active_memory", None)
         peak_fn = getattr(mx, "get_peak_memory", None)
         cache_fn = getattr(mx, "get_cache_memory", None)
@@ -1100,6 +1171,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
     """Primary Apple Silicon MLX backend for Qwen3-TTS (prefers Base ICL voice-clone lock, falls back to VoiceDesign)."""
 
     name = "mlx"
+    MAX_REF_AUDIO_CACHE_SIZE = 4
 
     def __init__(
         self,
@@ -1111,7 +1183,8 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         self._model: Any = None
         self._model_id: str | None = None
         self._lock = metal_lock or METAL_LOCK
-        self._ref_audio_cache: dict[str, Any] = {}
+        self._ref_audio_cache: OrderedDict[str, Any] = OrderedDict()
+        self._ref_audio_cache_max: int = self.MAX_REF_AUDIO_CACHE_SIZE
         self._fallback_switched_to_vd: bool = False
 
     def _has_complete_model_dir(self, local_dir: Path) -> bool:
@@ -1158,10 +1231,21 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         """Swap between Base and VoiceDesign weights cleanly under self._lock without doubling Metal RAM."""
         from mlx_audio.tts.utils import load_model
 
+        before_active, _, before_cache = _get_metal_memory_mb(mlx_active=self.loaded)
         self._model = None
         self._ref_audio_cache.clear()
-        _clear_mlx_cache()
         gc.collect()
+        _synchronize_mlx()
+        _clear_mlx_cache()
+        after_active, _, after_cache = _get_metal_memory_mb(mlx_active=True)
+        logger.info(
+            "Swapping MLX TTS model to %s (released metalActiveMb=%.1f->%.1f, metalCacheMb=%.1f->%.1f)",
+            model_ref,
+            before_active,
+            after_active,
+            before_cache,
+            after_cache,
+        )
         self._model = load_model(model_ref)
         self._model_id = model_ref
         self._fallback_switched_to_vd = switched_to_vd
@@ -1202,13 +1286,30 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
 
     def unload(self) -> None:
         with self._lock:
+            had_state = (
+                self._model is not None
+                or bool(self._ref_audio_cache)
+                or self.loaded
+            )
+            before_active, _, before_cache = _get_metal_memory_mb(mlx_active=had_state)
             self._model = None
             self._model_id = None
             self._ref_audio_cache.clear()
             self._fallback_switched_to_vd = False
             self.loaded = False
-        _clear_mlx_cache()
         gc.collect()
+        with self._lock:
+            _synchronize_mlx()
+            _clear_mlx_cache()
+            after_active, _, after_cache = _get_metal_memory_mb(mlx_active=had_state)
+        if had_state:
+            logger.info(
+                "Unloaded MLX TTS backend (metalActiveMb=%.1f->%.1f, metalCacheMb=%.1f->%.1f)",
+                before_active,
+                after_active,
+                before_cache,
+                after_cache,
+            )
 
     def _is_voice_design_model(self) -> bool:
         model_type = str(
@@ -1229,11 +1330,15 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         key = str(ref_path.resolve())
         cached = self._ref_audio_cache.get(key)
         if cached is not None:
+            self._ref_audio_cache.move_to_end(key)
             return cached
         from mlx_audio.utils import load_audio
 
         arr = load_audio(str(ref_path), sample_rate=OUTPUT_SAMPLE_RATE)
-        self._ref_audio_cache[key] = arr
+        if self._ref_audio_cache_max > 0:
+            while len(self._ref_audio_cache) >= self._ref_audio_cache_max:
+                self._ref_audio_cache.popitem(last=False)
+            self._ref_audio_cache[key] = arr
         return arr
 
     def synthesize_stream(
@@ -1265,6 +1370,10 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
             data_dir = _resolve_voice_data_dir()
             if os.path.isabs(ref_rel):
                 candidate = Path(ref_rel)
+            elif (BASE_DIR / ref_rel).is_file():
+                # Prefer bundled ref alongside voices.json so refAudio and refText always stay
+                # version-locked (prevents stale voice-data/refs/<id>.wav from causing ICL gibberish).
+                candidate = BASE_DIR / ref_rel
             elif data_dir is not None and (data_dir / ref_rel).is_file():
                 candidate = data_dir / ref_rel
             else:
@@ -1694,7 +1803,11 @@ class VoiceEngine:
         self.requested_backend = requested_backend
         self.num_threads = num_threads
         self.lazy = bool(lazy)
-        self._tts_idle_unload_sec = max(15, int(tts_idle_unload_sec))
+        self._low_mem_mode = is_low_mem_mode()
+        self._tts_idle_unload_sec = resolve_tts_idle_unload_sec(
+            tts_idle_unload_sec,
+            low_mem=self._low_mem_mode,
+        )
 
         with voices_file.open("r", encoding="utf-8") as fh:
             self.catalog: dict[str, Any] = json.load(fh)
@@ -1955,11 +2068,34 @@ class VoiceEngine:
                 self._tts_idle_timer = None
             backend = self.active_backend
             self.active_backend = None
+        was_mlx = backend is not None and backend.name == "mlx"
+        before_active, _, before_cache = _get_metal_memory_mb(mlx_active=was_mlx)
         if backend is not None:
-            logger.info("Unloading TTS backend '%s' and releasing memory...", backend.name)
+            backend_name = backend.name
+            logger.info(
+                "Unloading TTS backend '%s' and releasing memory (metalActiveMb=%.1f, metalCacheMb=%.1f)...",
+                backend_name,
+                before_active,
+                before_cache,
+            )
             backend.unload()
-        _clear_mlx_cache()
+            backend = None
+        else:
+            backend_name = "none"
         gc.collect()
+        with METAL_LOCK:
+            _synchronize_mlx()
+            _clear_mlx_cache()
+            after_active, _, after_cache = _get_metal_memory_mb(mlx_active=was_mlx)
+        if backend_name != "none":
+            logger.info(
+                "Unloaded TTS backend '%s' cleanly (metalActiveMb=%.1f->%.1f, metalCacheMb=%.1f->%.1f)",
+                backend_name,
+                before_active,
+                after_active,
+                before_cache,
+                after_cache,
+            )
 
     def unload(self) -> None:
         self.stt.unload()
@@ -2185,6 +2321,7 @@ def create_app(
                 "voiceLocked": voice_locked,
                 "modelLoaded": model_loaded,
                 "ttsIdleUnloadSec": engine._tts_idle_unload_sec,
+                "lowMemMode": engine._low_mem_mode,
                 "availableBackends": engine.available_backend_names(),
                 "defaultVoiceId": engine.default_voice_id,
                 "voiceCount": len(engine.voices_by_id),
@@ -2193,6 +2330,7 @@ def create_app(
                 "metalActiveMb": metal_active_mb,
                 "metalCacheMb": metal_cache_mb,
                 "metalPeakMb": metal_peak_mb,
+                "totalUnifiedMb": get_total_unified_mb(),
                 "stt": stt_status,
                 "speakerGate": engine.speaker_gate.status(),
             }
@@ -2201,7 +2339,15 @@ def create_app(
     @app.post("/tts/unload")
     async def tts_unload() -> JSONResponse:
         await asyncio.to_thread(engine.unload_tts)
-        return JSONResponse({"ok": True, "modelLoaded": False})
+        metal_active_mb, _, metal_cache_mb = _get_metal_memory_mb(mlx_active=False)
+        return JSONResponse(
+            {
+                "ok": True,
+                "modelLoaded": False,
+                "metalActiveMb": metal_active_mb,
+                "metalCacheMb": metal_cache_mb,
+            }
+        )
 
     @app.get("/stt/health")
     def stt_health() -> JSONResponse:
@@ -2217,6 +2363,7 @@ def create_app(
                 "metalActiveMb": metal_active_mb,
                 "metalCacheMb": metal_cache_mb,
                 "metalPeakMb": metal_peak_mb,
+                "totalUnifiedMb": get_total_unified_mb(),
             }
         )
 
@@ -2244,7 +2391,15 @@ def create_app(
     @app.post("/stt/unload")
     async def stt_unload() -> JSONResponse:
         await asyncio.to_thread(engine.stt.unload)
-        return JSONResponse({"ok": True, **engine.stt.status()})
+        metal_active_mb, _, metal_cache_mb = _get_metal_memory_mb(mlx_active=False)
+        return JSONResponse(
+            {
+                "ok": True,
+                **engine.stt.status(),
+                "metalActiveMb": metal_active_mb,
+                "metalCacheMb": metal_cache_mb,
+            }
+        )
 
     @app.post("/stt/keepalive")
     async def stt_keepalive() -> JSONResponse:
@@ -2479,7 +2634,7 @@ def create_app(
     async def stt_transcribe(
         request: Request,
         backend: str = Query(default="auto"),
-        language: str = Query(default="auto"),
+        language: str = Query(default=""),
         hotwords: str = Query(default=""),
         packId: str = Query(default=""),
         pack_id: str = Query(default=""),
@@ -2501,9 +2656,10 @@ def create_app(
         content_type = (request.headers.get("content-type") or "").lower()
         req_backend = backend or (request.headers.get("x-stt-backend") or "auto")
         req_language = (
-            language
-            if language != "auto"
-            else (request.headers.get("x-stt-language") or request.headers.get("x-language") or "auto")
+            language.strip()
+            or (request.headers.get("x-stt-language") or "").strip()
+            or (request.headers.get("x-language") or "").strip()
+            or "zh"
         )
         req_pack_id = packId or pack_id or (request.headers.get("x-stt-pack-id") or "")
         req_prompt = prompt or (request.headers.get("x-stt-prompt") or "")
@@ -2700,10 +2856,10 @@ def create_app(
                             "latency_ms": gate_res.latency_ms,
                         }
                     )
-                if gate_res.vad_applied and gate_res.speech_samples.size > 0:
-                    predecoded_samples = gate_res.speech_samples
-                else:
-                    predecoded_samples = decoded_samples
+                # Keep original decoded samples for ASR (with gentle 180ms-padded trim_silence_pcm
+                # preserving soft syllables and natural intra-utterance pauses) instead of feeding
+                # zero-gap concatenated TEN-VAD hard slices that can clip quiet syllables.
+                predecoded_samples = decoded_samples
 
             if await request.is_disconnected():
                 return Response(status_code=499)
@@ -2722,7 +2878,7 @@ def create_app(
                 cancel_gen=stt_cancel_gen,
                 predecoded_samples=predecoded_samples,
                 original_duration_sec=original_duration_sec,
-                skip_energy_gate=bool(gate_res is not None and gate_res.vad_applied),
+                skip_energy_gate=False,
             )
             if gate_res is not None:
                 res = {**res, **gate_res.to_stt_fields()}

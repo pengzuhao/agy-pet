@@ -16,6 +16,8 @@ func TestSixVoicesAndHealingLoliAlias(t *testing.T) {
 		"lazy_oneesan",
 		"cool_queen",
 		"hanpi_doubao",
+		"nailong_goof",
+		"shinchan_classic",
 		"claw_bro",
 		"capy_zen",
 		"rtx_boss",

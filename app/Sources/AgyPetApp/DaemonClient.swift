@@ -1702,6 +1702,15 @@ final class DaemonClient: @unchecked Sendable {
         _ = await postJSON(path: "api/voice/warmup", body: ["target": "stt", "keepalive": true], timeout: 4)
     }
 
+    /// Requests lightweight best-effort unload of voice models (e.g. `"stt"` on chat exit)
+    /// to reclaim unified memory immediately without waiting for the daemon idle TTL.
+    @discardableResult
+    func unloadVoiceModels(target: String = "stt") async -> Bool {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTarget = trimmed.isEmpty ? "stt" : trimmed
+        return await postJSON(path: "api/voice/unload", body: ["target": resolvedTarget], timeout: 3) != nil
+    }
+
     @discardableResult
     func warmupVoiceProcess() async -> Bool {
         return await postJSON(path: "api/voice/warmup", body: ["target": "both"], timeout: 6) != nil
@@ -1785,9 +1794,10 @@ final class DaemonClient: @unchecked Sendable {
         wavData: Data,
         backend: String,
         hotwords: [String],
-        language: String = "auto",
+        language: String = "zh",
         sessionId: String? = nil,
         source: String? = nil,
+        speakerLock: Bool? = nil,
         timeout: TimeInterval = 8.0
     ) async -> VoiceTranscribeResponse? {
         // Keep hotwords concise (<= 15) so small local ASR models (0.6B) aren't over-biased
@@ -1811,6 +1821,9 @@ final class DaemonClient: @unchecked Sendable {
             if !trimmedSource.isEmpty {
                 q.append(URLQueryItem(name: "source", value: trimmedSource))
             }
+            if let lockOverride = speakerLock {
+                q.append(URLQueryItem(name: "speaker_lock", value: lockOverride ? "true" : "false"))
+            }
             comps.queryItems = q
             if let url = comps.url {
                 var req = URLRequest(url: url)
@@ -1822,6 +1835,9 @@ final class DaemonClient: @unchecked Sendable {
                 }
                 if !trimmedSource.isEmpty {
                     req.setValue(trimmedSource, forHTTPHeaderField: "X-STT-Source")
+                }
+                if let lockOverride = speakerLock {
+                    req.setValue(lockOverride ? "true" : "false", forHTTPHeaderField: "X-STT-Speaker-Lock")
                 }
                 req.httpBody = wavData
                 do {
@@ -1972,6 +1988,7 @@ final class DaemonClient: @unchecked Sendable {
         windowTitle: String = "",
         routeHint: String = "type",
         backend: String = "qwen3_asr",
+        language: String = "zh",
         hotwords: [String] = [],
         timeout: TimeInterval = 12.0
     ) async -> VoiceDictationResponse? {
@@ -1981,6 +1998,7 @@ final class DaemonClient: @unchecked Sendable {
            var comps = URLComponents(url: baseURL.appendingPathComponent("api/voice/dictation"), resolvingAgainstBaseURL: false) {
             var q: [URLQueryItem] = [
                 URLQueryItem(name: "backend", value: backend),
+                URLQueryItem(name: "language", value: language),
                 URLQueryItem(name: "route_hint", value: routeHint)
             ]
             if !activeApp.isEmpty { q.append(URLQueryItem(name: "active_app", value: activeApp)) }
@@ -2017,6 +2035,7 @@ final class DaemonClient: @unchecked Sendable {
             "route_hint": routeHint,
             "routeHint": routeHint,
             "backend": backend,
+            "language": language,
             "hotwords": compactHotwords
         ]
         if let text = text, !text.isEmpty {

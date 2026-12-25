@@ -112,6 +112,7 @@ jobs:
           test -f app/dist/AgyPet.app/Contents/Resources/packs/catalog.json
           test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/pyproject.toml
           test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/server.py
+          test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/speaker_gate.py
           test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/stt.py
           test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/turn_detect.py
           test ! -d app/dist/AgyPet.app/Contents/Resources/voice-engine/.venv
@@ -137,7 +138,7 @@ jobs:
       - name: Syntax check & run voice-engine smoke & unit tests (CI mode)
         run: |
           set -euo pipefail
-          python -m py_compile voice-engine/server.py voice-engine/stt.py voice-engine/turn_detect.py voice-engine/test_smoke.py voice-engine/test_voice_engine.py
+          python -m py_compile voice-engine/server.py voice-engine/speaker_gate.py voice-engine/stt.py voice-engine/turn_detect.py voice-engine/test_smoke.py voice-engine/test_voice_engine.py
           python -m json.tool voice-engine/voices.json >/dev/null
           python voice-engine/test_smoke.py --ci
           PYTHONPATH=voice-engine python -m unittest -v \
@@ -190,6 +191,7 @@ jobs:
             "$bundle/resources/packs/catalog.json",
             "$bundle/resources/voice-engine/pyproject.toml",
             "$bundle/resources/voice-engine/server.py",
+            "$bundle/resources/voice-engine/speaker_gate.py",
             "$bundle/resources/voice-engine/stt.py",
             "$bundle/resources/voice-engine/turn_detect.py"
           )) {

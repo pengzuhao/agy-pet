@@ -792,7 +792,7 @@ public sealed class DaemonClient : IDisposable
         try
         {
             // Preferred zero-Base64 binary WAV upload matching daemon handleVoiceTranscribe & macOS client.
-            var queryParts = new List<string> { "language=auto" };
+            var queryParts = new List<string> { "language=zh" };
             if (!string.IsNullOrEmpty(trimmedSource))
             {
                 queryParts.Add($"source={Uri.EscapeDataString(trimmedSource)}");
@@ -830,7 +830,7 @@ public sealed class DaemonClient : IDisposable
                 var payload = new Dictionary<string, object?>
                 {
                     ["audioBase64"] = Convert.ToBase64String(wavBytes),
-                    ["language"] = "auto"
+                    ["language"] = "zh"
                 };
                 if (!string.IsNullOrEmpty(trimmedSource))
                 {

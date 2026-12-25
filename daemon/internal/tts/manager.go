@@ -151,8 +151,17 @@ type Options struct {
 	AuthToken    string        // optional per-run voice-engine Bearer token (auto-generated when empty)
 }
 
+type usageKind int
+
+const (
+	usageTTS usageKind = iota
+	usageSTT
+)
+
 // Manager lazily starts the Python voice-engine subprocess on demand, synthesizes speech,
-// and gracefully calls POST /shutdown after ttsIdleUnloadSec of inactivity to free RAM.
+// and manages layered idle unloading: TTS/STT models unload independently on their own idle
+// timeouts (ttsIdleUnloadSec / sttIdleUnloadSec), while the subprocess only shuts down once
+// all active model deadlines have elapsed.
 type Manager struct {
 	mu           sync.Mutex
 	baseURL      string
@@ -165,12 +174,20 @@ type Manager struct {
 	disableSpawn bool
 	authToken    string
 
-	status    string
-	cmd       *exec.Cmd
-	exitCh    chan struct{}
-	inFlight  int
-	idleTimer *time.Timer
-	closed    bool
+	status              string
+	cmd                 *exec.Cmd
+	exitCh              chan struct{}
+	inFlight            int
+	idleTimer           *time.Timer
+	idleTimerGen        uint64
+	ttsActive           bool
+	sttActive           bool
+	ttsIdleDeadline     time.Time
+	sttIdleDeadline     time.Time
+	processIdleDeadline time.Time
+	ttsIdleOverride     time.Duration // optional test override
+	sttIdleOverride     time.Duration // optional test override
+	closed              bool
 }
 
 // NewManager creates an on-demand TTS Manager initially in "sleeping" status.
@@ -237,10 +254,24 @@ func (m *Manager) RuntimeManager() *RuntimeManager {
 }
 
 // VoiceProcessInfo describes the live voice-engine subprocess status and memory footprint.
+// On Apple Silicon (MLX), process RSS alone can be tiny (~30-50MB) while Metal unified GPU
+// memory holds multi-GB models, so RSS and Metal active/peak/cache are reported separately.
 type VoiceProcessInfo struct {
-	Status string // "running" | "starting" | "sleeping"
-	PID    int
-	MemMB  int64
+	Status        string  // "running" | "starting" | "sleeping"
+	PID           int
+	MemMB         int64
+	RSSMB         float64
+	MetalActiveMB float64
+	MetalPeakMB   float64
+	MetalCacheMB  float64
+}
+
+type healthMetrics struct {
+	rssMB         float64
+	metalActiveMB float64
+	metalPeakMB   float64
+	metalCacheMB  float64
+	pid           int
 }
 
 // Status returns "sleeping", "starting", or "ready".
@@ -251,7 +282,7 @@ func (m *Manager) Status() string {
 }
 
 // ProcessInfo returns the live voice-engine subprocess status, PID, and memory usage (MB).
-// When the subprocess is active, it performs a fast local /health query to read RSS/Metal memory.
+// When the subprocess is active, it performs a fast local /health query to read RSS and Metal memory.
 func (m *Manager) ProcessInfo(ctx context.Context) VoiceProcessInfo {
 	m.mu.Lock()
 	st := m.status
@@ -273,7 +304,7 @@ func (m *Manager) ProcessInfo(ctx context.Context) VoiceProcessInfo {
 		return VoiceProcessInfo{Status: StatusSleeping}
 	}
 
-	rssMB, metalMB, healthPID, ok := m.probeHealthMetrics(ctx)
+	metrics, ok := m.probeHealthMetrics(ctx)
 	if !ok {
 		if st == StatusReady && pid == 0 {
 			m.mu.Lock()
@@ -285,21 +316,25 @@ func (m *Manager) ProcessInfo(ctx context.Context) VoiceProcessInfo {
 		return VoiceProcessInfo{Status: StatusSleeping}
 	}
 
-	if pid == 0 && healthPID > 0 {
-		pid = healthPID
+	if pid == 0 && metrics.pid > 0 {
+		pid = metrics.pid
 	}
-	memMB := int64(math.Round(rssMB))
-	if metal := int64(math.Round(metalMB)); metal > memMB {
+	memMB := int64(math.Round(metrics.rssMB))
+	if metal := int64(math.Round(metrics.metalActiveMB)); metal > memMB {
 		memMB = metal
 	}
 	return VoiceProcessInfo{
-		Status: "running",
-		PID:    pid,
-		MemMB:  memMB,
+		Status:        "running",
+		PID:           pid,
+		MemMB:         memMB,
+		RSSMB:         metrics.rssMB,
+		MetalActiveMB: metrics.metalActiveMB,
+		MetalPeakMB:   metrics.metalPeakMB,
+		MetalCacheMB:  metrics.metalCacheMB,
 	}
 }
 
-func (m *Manager) probeHealthMetrics(ctx context.Context) (rssMB float64, metalActiveMB float64, pid int, ok bool) {
+func (m *Manager) probeHealthMetrics(ctx context.Context) (healthMetrics, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -307,28 +342,36 @@ func (m *Manager) probeHealthMetrics(ctx context.Context) (rssMB float64, metalA
 	defer cancel()
 	req, err := http.NewRequestWithContext(hCtx, http.MethodGet, m.baseURL+"/health", nil)
 	if err != nil {
-		return 0, 0, 0, false
+		return healthMetrics{}, false
 	}
 	m.applyAuth(req)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return 0, 0, 0, false
+		return healthMetrics{}, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, 0, 0, false
+		return healthMetrics{}, false
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
 	if err != nil {
-		return 0, 0, 0, true
+		return healthMetrics{}, true
 	}
 	var payload struct {
 		RSSMB         float64 `json:"rssMb"`
 		MetalActiveMB float64 `json:"metalActiveMb"`
+		MetalPeakMB   float64 `json:"metalPeakMb"`
+		MetalCacheMB  float64 `json:"metalCacheMb"`
 		PID           int     `json:"pid"`
 	}
 	_ = json.Unmarshal(raw, &payload)
-	return payload.RSSMB, payload.MetalActiveMB, payload.PID, true
+	return healthMetrics{
+		rssMB:         math.Round(payload.RSSMB*10) / 10,
+		metalActiveMB: math.Round(payload.MetalActiveMB*10) / 10,
+		metalPeakMB:   math.Round(payload.MetalPeakMB*10) / 10,
+		metalCacheMB:  math.Round(payload.MetalCacheMB*10) / 10,
+		pid:           payload.PID,
+	}, true
 }
 
 // BaseURL returns the configured local voice-engine HTTP base URL.
@@ -342,6 +385,8 @@ func (m *Manager) Warmup(ctx context.Context) error {
 	if m.cfgStore != nil && !m.cfgStore.Get().TTSEnabled {
 		return fmt.Errorf("%w: tts disabled", ErrUnavailable)
 	}
+	m.beginUse()
+	defer m.endUse(usageTTS)
 	return m.ensureRunning(ctx)
 }
 
@@ -354,7 +399,7 @@ func (m *Manager) WarmupSTT(ctx context.Context, backend string) error {
 		return nil
 	}
 	m.beginUse()
-	defer m.endUse()
+	defer m.endUse(usageSTT)
 	if err := m.ensureRunning(ctx); err != nil {
 		return err
 	}
@@ -382,7 +427,7 @@ func (m *Manager) WarmupSTT(ctx context.Context, backend string) error {
 }
 
 // KeepaliveSTT resets the voice-engine STT idle unload timer (aligned with 300s STT idle policy)
-// without spawning the subprocess when already sleeping.
+// without spawning the subprocess when already sleeping, and without extending TTS idle unload.
 func (m *Manager) KeepaliveSTT(ctx context.Context) error {
 	if m.Status() != StatusReady {
 		return nil
@@ -406,7 +451,78 @@ func (m *Manager) KeepaliveSTT(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%w: stt keepalive status %d", ErrUnavailable, resp.StatusCode)
 	}
-	m.touchIdleTimer()
+	m.touchSTTIdleTimer()
+	return nil
+}
+
+// UnloadModels forwards a lightweight model unload request ("stt" | "tts" | "all") to a running
+// voice-engine subprocess. When voice-engine is sleeping or not ready, it NEVER cold-starts the
+// subprocess and returns skipped=true, err=nil.
+func (m *Manager) UnloadModels(ctx context.Context, target string) (skipped bool, err error) {
+	t := strings.ToLower(strings.TrimSpace(target))
+	if t == "" {
+		t = "stt"
+	}
+	switch t {
+	case "stt", "tts", "all":
+	default:
+		return false, fmt.Errorf("invalid unload target %q (expected stt, tts, or all)", target)
+	}
+
+	if m.Status() != StatusReady {
+		return true, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	uCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	var errs []error
+	if t == "stt" || t == "all" {
+		if uErr := m.unloadModelEndpoint(uCtx, "/stt/unload"); uErr != nil {
+			errs = append(errs, uErr)
+		} else {
+			m.clearUsageIdle(usageSTT)
+		}
+	}
+	if t == "tts" || t == "all" {
+		if uErr := m.unloadModelEndpoint(uCtx, "/tts/unload"); uErr != nil {
+			errs = append(errs, uErr)
+		} else {
+			m.clearUsageIdle(usageTTS)
+		}
+	}
+	if len(errs) > 0 {
+		return false, errors.Join(errs...)
+	}
+	return false, nil
+}
+
+func (m *Manager) unloadModelEndpoint(ctx context.Context, path string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	uCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(uCtx, http.MethodPost, m.baseURL+path, nil)
+	if err != nil {
+		return err
+	}
+	m.applyAuth(req)
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		m.markSleepingIfUnhealthy()
+		return fmt.Errorf("%w: %s: %v", ErrUnavailable, path, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			m.markSleeping()
+		}
+		return fmt.Errorf("%w: %s status %d", ErrUnavailable, path, resp.StatusCode)
+	}
 	return nil
 }
 
@@ -448,7 +564,7 @@ func (m *Manager) TranscribeWithOptions(
 		return TranscribeResponse{}, fmt.Errorf("%w: stt disabled", ErrUnavailable)
 	}
 	m.beginUse()
-	defer m.endUse()
+	defer m.endUse(usageSTT)
 	if err := m.ensureRunning(ctx); err != nil {
 		return TranscribeResponse{}, err
 	}
@@ -807,7 +923,7 @@ func (m *Manager) StreamSynthesizePCMWithMeta(
 		req.Speed = 1.0
 	}
 	m.beginUse()
-	defer m.endUse()
+	defer m.endUse(usageTTS)
 	if err := m.ensureRunning(ctx); err != nil {
 		return PCMStreamMeta{}, err
 	}
@@ -994,7 +1110,7 @@ func (m *Manager) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 		req.Speed = 1.0
 	}
 	m.beginUse()
-	defer m.endUse()
+	defer m.endUse(usageTTS)
 	if err := m.ensureRunning(ctx); err != nil {
 		return nil, err
 	}
@@ -1103,10 +1219,7 @@ func (m *Manager) CancelTarget(ctx context.Context, target string) {
 // Shutdown sends POST /shutdown to voice-engine and waits briefly for the subprocess to exit.
 func (m *Manager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
-	if m.idleTimer != nil {
-		m.idleTimer.Stop()
-		m.idleTimer = nil
-	}
+	m.resetIdleStateLocked()
 	cmd := m.cmd
 	exitCh := m.exitCh
 	wasActive := m.status != StatusSleeping || cmd != nil
@@ -1182,10 +1295,13 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 	// Fast path: check if already healthy AND authorized with our token.
 	ok, authMismatch, stalePID, _ := m.probeHealth(ctx)
 	if ok {
+		fallbackDur := m.ttsIdleDuration()
 		m.mu.Lock()
 		m.status = StatusReady
+		if m.inFlight == 0 {
+			m.rearmIdleTimerLocked(time.Now(), fallbackDur)
+		}
 		m.mu.Unlock()
-		m.touchIdleTimer()
 		return nil
 	}
 	if authMismatch {
@@ -1286,6 +1402,7 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 			close(done)
 			m.mu.Lock()
 			if m.cmd == c {
+				m.resetIdleStateLocked()
 				m.cmd = nil
 				m.exitCh = nil
 				m.status = StatusSleeping
@@ -1301,10 +1418,13 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 
 	for {
 		if ok, authMismatch, _, _ := m.probeHealth(ctx); ok {
+			fallbackDur := m.ttsIdleDuration()
 			m.mu.Lock()
 			m.status = StatusReady
+			if m.inFlight == 0 {
+				m.rearmIdleTimerLocked(time.Now(), fallbackDur)
+			}
 			m.mu.Unlock()
-			m.touchIdleTimer()
 			return nil
 		} else if authMismatch {
 			return fmt.Errorf("%w: voice-engine auth token mismatch (401)", ErrUnavailable)
@@ -1446,6 +1566,52 @@ func (m *Manager) markSleepingIfUnhealthy() {
 	}
 }
 
+func (m *Manager) ttsIdleDuration() time.Duration {
+	m.mu.Lock()
+	override := m.ttsIdleOverride
+	m.mu.Unlock()
+	if override > 0 {
+		return override
+	}
+	idleSec := 180
+	if m.cfgStore != nil {
+		idleSec = m.cfgStore.Get().TTSIdleUnloadSec
+	}
+	if idleSec < 1 {
+		idleSec = 180
+	}
+	return time.Duration(idleSec) * time.Second
+}
+
+func (m *Manager) sttIdleDuration() time.Duration {
+	m.mu.Lock()
+	override := m.sttIdleOverride
+	m.mu.Unlock()
+	if override > 0 {
+		return override
+	}
+	sttIdleSec := 300
+	if envSTT := strings.TrimSpace(os.Getenv("AGY_PET_STT_IDLE_UNLOAD_SEC")); envSTT != "" {
+		if parsed, err := strconv.Atoi(envSTT); err == nil && parsed >= 30 {
+			sttIdleSec = parsed
+		}
+	}
+	return time.Duration(sttIdleSec) * time.Second
+}
+
+func (m *Manager) resetIdleStateLocked() {
+	if m.idleTimer != nil {
+		m.idleTimer.Stop()
+		m.idleTimer = nil
+	}
+	m.idleTimerGen++
+	m.ttsActive = false
+	m.sttActive = false
+	m.ttsIdleDeadline = time.Time{}
+	m.sttIdleDeadline = time.Time{}
+	m.processIdleDeadline = time.Time{}
+}
+
 func (m *Manager) beginUse() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1454,47 +1620,166 @@ func (m *Manager) beginUse() {
 		m.idleTimer.Stop()
 		m.idleTimer = nil
 	}
+	m.idleTimerGen++
 }
 
-func (m *Manager) endUse() {
-	m.mu.Lock()
-	if m.inFlight > 0 {
-		m.inFlight--
-	}
-	stillBusy := m.inFlight > 0
-	m.mu.Unlock()
-	if !stillBusy {
-		m.touchIdleTimer()
-	}
-}
-
-func (m *Manager) touchIdleTimer() {
-	idleSec := 180
-	if m.cfgStore != nil {
-		idleSec = m.cfgStore.Get().TTSIdleUnloadSec
-	}
-	if idleSec < 1 {
-		idleSec = 180
-	}
-	d := time.Duration(idleSec) * time.Second
+func (m *Manager) endUse(kind usageKind) {
+	ttsDur := m.ttsIdleDuration()
+	sttDur := m.sttIdleDuration()
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.inFlight > 0 {
+		m.inFlight--
+	}
+	if m.closed || m.status != StatusReady {
+		return
+	}
+	now := time.Now()
+	switch kind {
+	case usageSTT:
+		m.sttActive = true
+		m.sttIdleDeadline = now.Add(sttDur)
+	default:
+		m.ttsActive = true
+		m.ttsIdleDeadline = now.Add(ttsDur)
+	}
+	m.processIdleDeadline = time.Time{}
+	if m.inFlight == 0 {
+		m.rearmIdleTimerLocked(now, ttsDur)
+	}
+}
+
+// touchSTTIdleTimer extends only the STT/process idle deadline (sttIdleUnloadSec, default 300s)
+// without extending ttsIdleDeadline, so TTS can still unload independently after ttsIdleUnloadSec.
+func (m *Manager) touchSTTIdleTimer() {
+	ttsDur := m.ttsIdleDuration()
+	sttDur := m.sttIdleDuration()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.status != StatusReady {
+		return
+	}
+	now := time.Now()
+	m.sttActive = true
+	m.sttIdleDeadline = now.Add(sttDur)
+	m.processIdleDeadline = time.Time{}
+	if m.inFlight == 0 {
+		m.rearmIdleTimerLocked(now, ttsDur)
+	}
+}
+
+func (m *Manager) clearUsageIdle(kind usageKind) {
+	fallbackDur := m.ttsIdleDuration()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.status != StatusReady {
+		return
+	}
+	now := time.Now()
+	switch kind {
+	case usageSTT:
+		m.sttActive = false
+		m.sttIdleDeadline = time.Time{}
+	default:
+		m.ttsActive = false
+		m.ttsIdleDeadline = time.Time{}
+	}
+	if !m.ttsActive && !m.sttActive {
+		m.processIdleDeadline = now.Add(fallbackDur)
+	}
+	if m.inFlight == 0 {
+		m.rearmIdleTimerLocked(now, fallbackDur)
+	}
+}
+
+func (m *Manager) rearmIdleTimerLocked(now time.Time, fallbackDur time.Duration) {
+	if m.idleTimer != nil {
+		m.idleTimer.Stop()
+		m.idleTimer = nil
+	}
 	if m.closed || m.inFlight > 0 || m.status != StatusReady {
 		return
 	}
-	if m.idleTimer != nil {
-		m.idleTimer.Stop()
-	}
-	m.idleTimer = time.AfterFunc(d, func() {
-		m.mu.Lock()
-		busy := m.inFlight > 0
-		m.mu.Unlock()
-		if busy {
+
+	var nextDeadline time.Time
+	consider := func(t time.Time) {
+		if t.IsZero() {
 			return
 		}
-		m.Shutdown(context.Background())
+		if nextDeadline.IsZero() || t.Before(nextDeadline) {
+			nextDeadline = t
+		}
+	}
+	if m.ttsActive {
+		consider(m.ttsIdleDeadline)
+	}
+	if m.sttActive {
+		consider(m.sttIdleDeadline)
+	}
+	if nextDeadline.IsZero() {
+		if m.processIdleDeadline.IsZero() {
+			m.processIdleDeadline = now.Add(fallbackDur)
+		}
+		nextDeadline = m.processIdleDeadline
+	}
+
+	wait := nextDeadline.Sub(now)
+	if wait < 0 {
+		wait = 0
+	}
+	m.idleTimerGen++
+	gen := m.idleTimerGen
+	m.idleTimer = time.AfterFunc(wait, func() {
+		m.onIdleTimerFired(gen)
 	})
+}
+
+func (m *Manager) onIdleTimerFired(gen uint64) {
+	fallbackDur := m.ttsIdleDuration()
+
+	m.mu.Lock()
+	if m.closed || m.idleTimerGen != gen || m.status != StatusReady || m.inFlight > 0 {
+		m.mu.Unlock()
+		return
+	}
+
+	now := time.Now()
+	ttsAlive := m.ttsActive && !m.ttsIdleDeadline.IsZero() && now.Before(m.ttsIdleDeadline)
+	sttAlive := m.sttActive && !m.sttIdleDeadline.IsZero() && now.Before(m.sttIdleDeadline)
+	fallbackAlive := !m.processIdleDeadline.IsZero() && now.Before(m.processIdleDeadline)
+
+	// Layer 1: TTS reached its idle timeout while STT is still keeping the subprocess alive.
+	if m.ttsActive && !ttsAlive && sttAlive {
+		m.ttsActive = false
+		m.ttsIdleDeadline = time.Time{}
+		m.rearmIdleTimerLocked(now, fallbackDur)
+		m.mu.Unlock()
+		_ = m.unloadModelEndpoint(context.Background(), "/tts/unload")
+		return
+	}
+
+	// Symmetric case: STT reached its idle timeout while TTS is still keeping the subprocess alive.
+	if m.sttActive && !sttAlive && ttsAlive {
+		m.sttActive = false
+		m.sttIdleDeadline = time.Time{}
+		m.rearmIdleTimerLocked(now, fallbackDur)
+		m.mu.Unlock()
+		_ = m.unloadModelEndpoint(context.Background(), "/stt/unload")
+		return
+	}
+
+	// Layer 2: All active model/process deadlines have elapsed -> shut down subprocess.
+	if !ttsAlive && !sttAlive && !fallbackAlive {
+		m.mu.Unlock()
+		m.Shutdown(context.Background())
+		return
+	}
+
+	m.rearmIdleTimerLocked(now, fallbackDur)
+	m.mu.Unlock()
 }
 
 // ScheduleIdleUnload overrides the idle timer duration (primarily for testing).
@@ -1507,7 +1792,15 @@ func (m *Manager) ScheduleIdleUnload(d time.Duration) {
 	if m.idleTimer != nil {
 		m.idleTimer.Stop()
 	}
+	m.idleTimerGen++
+	gen := m.idleTimerGen
 	m.idleTimer = time.AfterFunc(d, func() {
+		m.mu.Lock()
+		if m.closed || m.idleTimerGen != gen {
+			m.mu.Unlock()
+			return
+		}
+		m.mu.Unlock()
 		m.Shutdown(context.Background())
 	})
 }

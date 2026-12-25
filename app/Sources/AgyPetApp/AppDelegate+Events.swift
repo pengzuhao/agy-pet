@@ -195,6 +195,8 @@ extension AppDelegate {
                 self.exitChatMode(reason: "好哒，已退出连续聊天模式～ 想聊随时按 ⌥⌃Space 或点 💬 叫我哦✨")
             } else {
                 self.cancelVoiceCapture()
+                self.stopAllSpeech(clearBubbles: false)
+                self.bubbleController.endVoiceChatStage()
             }
         }
 
@@ -491,6 +493,27 @@ extension AppDelegate {
             }
             self.activeStreamingSpeechGen = evt.gen
             streamingGenMirror.set(evt.gen)
+            self.chatPostPlaybackWatchdogTask?.cancel()
+            self.chatPostPlaybackWatchdogTask = nil
+
+            // If an unsolicited streaming speech turn (e.g. completed background task report or
+            // delayed reply) starts while continuous chat is actively listening, pause mic capture
+            // cleanly and arm automatic post-playback resume so the chat stage NEVER gets stuck
+            // in `.speaking` after playback ends.
+            if self.isChatModeActive && self.chatModePhase == .listening && self.activeVoiceMode == nil && !self.isDictationRecording {
+                self.chatPausedForExternalAudio = true
+                self.chatModeSilenceTimer?.invalidate()
+                self.chatModeSilenceTimer = nil
+                self.chatTurnDetectTask?.cancel()
+                self.chatTurnDetectTask = nil
+                self.chatTurnDetectInFlight = false
+                if self.voiceRecognizer.isListening {
+                    self.voiceRecognizer.cancel(keepDuplexEngineRunning: true)
+                }
+                self.systemMonitor.isSelfRecordingVoice = false
+                self.setChatModePhase(.speaking)
+            }
+
             if let rawText = evt.text?.trimmingCharacters(in: .whitespacesAndNewlines), !rawText.isEmpty {
                 if self.activeStreamingSpeechText.isEmpty {
                     self.activeStreamingSpeechText = rawText
@@ -517,6 +540,9 @@ extension AppDelegate {
                 if self.chatModePhase == .thinking {
                     self.setChatModePhase(.speaking)
                 }
+            } else if self.isChatModeActive && self.chatModePhase != .speaking && self.activeVoiceMode == nil && !self.isDictationRecording {
+                self.chatPausedForExternalAudio = true
+                self.setChatModePhase(.speaking)
             }
             self.voiceEngine.beginStreamPlayback(
                 gen: evt.gen,
@@ -602,18 +628,32 @@ extension AppDelegate {
                 self.lastHandledZeroGenTurnDoneKey = zeroKey
                 self.lastHandledZeroGenTurnDoneAt = now
             }
-            guard self.isChatModeActive && self.chatAwaitingDaemonTurn else { return }
-            self.chatDaemonTurnDone = true
-            if done.hasAudio {
-                self.chatTurnHadAudio = true
+            // Ensure streaming playback drains cleanly even if an earlier WS `stream_tts_end`
+            // frame was dropped or reordered behind SSE `voice_turn_done`.
+            if self.voiceEngine.isActivePlayingGen(done.gen) {
+                self.voiceEngine.finishStreamPlayback(gen: done.gen)
             }
-            if done.route == "showcase" {
-                self.chatAwaitingDaemonTurn = false
-                self.chatModeTurnTimeoutTask?.cancel()
-                self.setChatModePhase(.paused)
-                return
+            self.chatPostPlaybackWatchdogTask?.cancel()
+            self.chatPostPlaybackWatchdogTask = nil
+
+            guard self.isChatModeActive else { return }
+            if self.chatAwaitingDaemonTurn {
+                self.chatDaemonTurnDone = true
+                if done.hasAudio {
+                    self.chatTurnHadAudio = true
+                }
+                if done.route == "showcase" {
+                    self.chatAwaitingDaemonTurn = false
+                    self.chatModeTurnTimeoutTask?.cancel()
+                    self.setChatModePhase(.paused)
+                    return
+                }
+                self.maybeResumeChatListeningAfterTurn()
+            } else {
+                // Non-awaited turn (e.g. background task report or delayed reply after stop/timeout):
+                // if audio already finished and chat stage is still parked in `.speaking`, resume listening.
+                self.maybeResumeChatListeningAfterTurn()
             }
-            self.maybeResumeChatListeningAfterTurn()
         }
 
         daemon.onQuota = { [weak self] quota in
