@@ -1224,6 +1224,65 @@ final class DaemonClient: @unchecked Sendable {
 
     // MARK: - Bidirectional Voice WebSocket (/ws/voice)
 
+    private enum VoiceWebSocketError: Error {
+        case invalidURL
+        case handshakeTimeout(TimeInterval)
+        case stopped
+    }
+
+    private final class VoiceWSHandshakeGate: @unchecked Sendable {
+        private enum State {
+            case pending
+            case completed
+            case timedOut
+        }
+        private let lock = NSLock()
+        private var state: State = .pending
+
+        func markCompleted() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard state == .pending else { return false }
+            state = .completed
+            return true
+        }
+
+        func markTimedOut() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard state == .pending else { return false }
+            state = .timedOut
+            return true
+        }
+
+        var isTimedOut: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return state == .timedOut
+        }
+    }
+
+    private var _voiceWSGeneration: UInt64 = 0
+    private var _voiceWSNotifiedConnected = false
+    private var _voiceWSHandshakeTimeoutSec: TimeInterval = 10.0
+    private var _voiceWSInitialBackoffSec: TimeInterval = 1.0
+    private var _voiceWSMaxBackoffSec: TimeInterval = 6.0
+
+    var voiceWSHandshakeTimeoutSec: TimeInterval {
+        get { stateLock.withLock { _voiceWSHandshakeTimeoutSec } }
+        set { stateLock.withLock { _voiceWSHandshakeTimeoutSec = max(0.05, newValue) } }
+    }
+
+    var voiceWSInitialBackoffSec: TimeInterval {
+        get { stateLock.withLock { _voiceWSInitialBackoffSec } }
+        set { stateLock.withLock { _voiceWSInitialBackoffSec = max(0.02, newValue) } }
+    }
+
+    var voiceWSMaxBackoffSec: TimeInterval {
+        get { stateLock.withLock { _voiceWSMaxBackoffSec } }
+        set { stateLock.withLock { _voiceWSMaxBackoffSec = max(0.05, newValue) } }
+    }
+
     private var voiceWebSocketURL: URL? {
         guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
         comps.scheme = (comps.scheme == "https") ? "wss" : "ws"
@@ -1231,106 +1290,283 @@ final class DaemonClient: @unchecked Sendable {
         return comps.url
     }
 
+    private static func sanitizeVoiceWSURLForLog(_ url: URL) -> String {
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return "/ws/voice"
+        }
+        comps.user = nil
+        comps.password = nil
+        comps.query = nil
+        comps.fragment = nil
+        return comps.string ?? "/ws/voice"
+    }
+
+    private static func describeVoiceWSError(_ error: Error) -> String {
+        if let wsErr = error as? VoiceWebSocketError {
+            switch wsErr {
+            case .invalidURL:
+                return "invalid_url"
+            case .handshakeTimeout(let sec):
+                return "handshake_timeout(\(String(format: "%.2f", sec))s)"
+            case .stopped:
+                return "stopped"
+            }
+        }
+        if error is CancellationError {
+            return "cancelled"
+        }
+        let nsErr = error as NSError
+        return "\(nsErr.domain)#\(nsErr.code)"
+    }
+
+    private static func describeFirstVoiceWSFrame(_ message: URLSessionWebSocketTask.Message) -> String {
+        switch message {
+        case .data(let data):
+            return "binary(\(data.count)B)"
+        case .string(let text):
+            if let rawData = text.data(using: .utf8),
+               let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any],
+               let rawType = (obj["type"] as? String) ?? (obj["event"] as? String) {
+                let norm = rawType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !norm.isEmpty {
+                    return "text(\(norm))"
+                }
+            }
+            return "text(\(text.count)c)"
+        @unknown default:
+            return "unknown"
+        }
+    }
+
+    @MainActor
+    private func notifyVoiceWSConnectedIfNeeded(_ connected: Bool, expectedGeneration: UInt64? = nil) {
+        let shouldFire: Bool = stateLock.withLock {
+            if connected {
+                if let gen = expectedGeneration, _voiceWSGeneration != gen { return false }
+                guard _voiceWSConnected, !_voiceWSNotifiedConnected else { return false }
+                _voiceWSNotifiedConnected = true
+                return true
+            } else {
+                guard !_voiceWSConnected, _voiceWSNotifiedConnected else { return false }
+                _voiceWSNotifiedConnected = false
+                return true
+            }
+        }
+        if shouldFire {
+            onVoiceWSConnectedChanged?(connected)
+        }
+    }
+
     func startVoiceWebSocket() {
-        let (oldLoop, oldWS): (Task<Void, Never>?, URLSessionWebSocketTask?) = stateLock.withLock {
+        let (oldLoop, oldWS, wasConnected, generation): (Task<Void, Never>?, URLSessionWebSocketTask?, Bool, UInt64) = stateLock.withLock {
             let l = _voiceWSLoopTask
             let w = _voiceWSTask
+            let prevConn = _voiceWSConnected
+            _voiceWSGeneration &+= 1
+            let gen = _voiceWSGeneration
             _voiceWSLoopTask = nil
             _voiceWSTask = nil
             _voiceWSConnected = false
-            return (l, w)
+            return (l, w, prevConn, gen)
         }
         oldLoop?.cancel()
         oldWS?.cancel(with: .normalClosure, reason: nil)
+        if wasConnected {
+            Task { @MainActor [weak self] in
+                self?.notifyVoiceWSConnectedIfNeeded(false)
+            }
+        }
 
         let loopTask = Task { [weak self] in
-            var backoffSec: Double = 1.0
-            while let self = self, !self.isStopped, !self.isShuttingDown, !Task.isCancelled {
+            guard let self = self else { return }
+            var backoffSec = self.voiceWSInitialBackoffSec
+            var attempt = 0
+            while !self.isStopped, !self.isShuttingDown, !Task.isCancelled {
+                let isCurrentGen = self.stateLock.withLock { self._voiceWSGeneration == generation }
+                if !isCurrentGen { break }
+
+                attempt += 1
+                var disconnectReason = "eof"
                 do {
-                    try await self.runVoiceWebSocketOnce {
-                        backoffSec = 1.0
+                    try await self.runVoiceWebSocketOnce(generation: generation) {
+                        backoffSec = self.voiceWSInitialBackoffSec
+                        attempt = 0
                     }
                 } catch {
-                    // Expected when daemon restarts or doesn't yet expose /ws/voice
+                    disconnectReason = Self.describeVoiceWSError(error)
                 }
-                let wasConnected = self.stateLock.withLock { () -> Bool in
+
+                let (wasConnectedNow, stillCurrent): (Bool, Bool) = self.stateLock.withLock {
+                    guard self._voiceWSGeneration == generation else {
+                        return (false, false)
+                    }
                     let prev = self._voiceWSConnected
                     self._voiceWSConnected = false
                     self._voiceWSTask = nil
-                    return prev
+                    return (prev, true)
                 }
-                if wasConnected {
-                    await MainActor.run { [weak self] in
-                        self?.onVoiceWSConnectedChanged?(false)
-                    }
+                if !stillCurrent { break }
+
+                let stopping = self.isStopped || self.isShuttingDown || Task.isCancelled
+                if wasConnectedNow {
+                    VoiceDiagnostics.log("voice_ws", fields: "action=disconnected wasConnected=true reason=\(disconnectReason)")
+                    await self.notifyVoiceWSConnectedIfNeeded(false)
+                } else if !stopping {
+                    VoiceDiagnostics.log("voice_ws", fields: "action=connect_failed attempt=\(attempt) reason=\(disconnectReason)")
                 }
-                if self.isStopped || self.isShuttingDown || Task.isCancelled { break }
-                try? await Task.sleep(nanoseconds: UInt64(backoffSec * 1_000_000_000))
-                backoffSec = min(backoffSec * 1.7, 6.0)
+
+                if stopping { break }
+
+                let delay = backoffSec
+                let maxBackoff = self.voiceWSMaxBackoffSec
+                VoiceDiagnostics.log("voice_ws", fields: "action=retry_backoff attempt=\(attempt) backoffSec=\(String(format: "%.2f", delay))")
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                } catch {
+                    break
+                }
+                backoffSec = min(backoffSec * 1.7, maxBackoff)
             }
         }
         stateLock.withLock {
-            _voiceWSLoopTask = loopTask
+            if _voiceWSGeneration == generation {
+                _voiceWSLoopTask = loopTask
+            } else {
+                loopTask.cancel()
+            }
         }
     }
 
     func stopVoiceWebSocket() {
-        let (oldLoop, oldWS): (Task<Void, Never>?, URLSessionWebSocketTask?) = stateLock.withLock {
+        let (oldLoop, oldWS, wasConnected): (Task<Void, Never>?, URLSessionWebSocketTask?, Bool) = stateLock.withLock {
             let l = _voiceWSLoopTask
             let w = _voiceWSTask
+            let prevConn = _voiceWSConnected
+            _voiceWSGeneration &+= 1
             _voiceWSLoopTask = nil
             _voiceWSTask = nil
             _voiceWSConnected = false
-            return (l, w)
+            return (l, w, prevConn)
         }
         oldLoop?.cancel()
         oldWS?.cancel(with: .goingAway, reason: nil)
-    }
-
-    private func runVoiceWebSocketOnce(onConnected: () -> Void) async throws {
-        guard let wsURL = voiceWebSocketURL else { return }
-        var req = URLRequest(url: wsURL)
-        req.timeoutInterval = 15
-        DaemonAuthTokenStore.shared.applyAuth(to: &req, forceReload: true)
-        let wsTask = wsSession.webSocketTask(with: req)
-        stateLock.withLock {
-            self._voiceWSTask = wsTask
-        }
-        wsTask.resume()
-
-        // Verify handshake succeeds via an initial ping before announcing connected
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            wsTask.sendPing { error in
-                if let error = error {
-                    cont.resume(throwing: error)
-                } else {
-                    cont.resume(returning: ())
-                }
+        VoiceDiagnostics.log("voice_ws", fields: "action=stopped wasConnected=\(wasConnected)")
+        if wasConnected {
+            Task { @MainActor [weak self] in
+                self?.notifyVoiceWSConnectedIfNeeded(false)
             }
         }
+    }
 
-        onConnected()
-        stateLock.withLock { self._voiceWSConnected = true }
-        await MainActor.run { [weak self] in
-            self?.onVoiceWSConnectedChanged?(true)
+    private func runVoiceWebSocketOnce(generation: UInt64, onConnected: () -> Void) async throws {
+        guard let wsURL = voiceWebSocketURL else {
+            throw VoiceWebSocketError.invalidURL
+        }
+        let endpointDesc = Self.sanitizeVoiceWSURLForLog(wsURL)
+        let handshakeTimeoutSec = voiceWSHandshakeTimeoutSec
+
+        var req = URLRequest(url: wsURL)
+        // Use a generous HTTP request timeout so idle WebSocket connections across
+        // periodic RFC 6455 Ping/Pong keepalives are not prematurely terminated;
+        // bounded handshake completion is enforced explicitly by `handshakeTimer` below.
+        req.timeoutInterval = max(60, handshakeTimeoutSec + 10)
+        DaemonAuthTokenStore.shared.applyAuth(to: &req, forceReload: true)
+
+        let wsTask = wsSession.webSocketTask(with: req)
+        let registered: Bool = stateLock.withLock {
+            guard !self._isStopped, !self._isShuttingDown, self._voiceWSGeneration == generation else {
+                return false
+            }
+            self._voiceWSTask = wsTask
+            return true
+        }
+        guard registered else {
+            wsTask.cancel(with: .goingAway, reason: nil)
+            throw VoiceWebSocketError.stopped
+        }
+
+        VoiceDiagnostics.log("voice_ws", fields: "action=connecting endpoint=\(endpointDesc) handshakeTimeoutSec=\(String(format: "%.2f", handshakeTimeoutSec))")
+        let connectStart = Date()
+        let handshakeGate = VoiceWSHandshakeGate()
+
+        wsTask.resume()
+
+        // Bounded handshake / first-frame timeout: if the server never completes the upgrade
+        // or stalls without sending its initial frame (e.g. `hello`), cancel wsTask so receive()
+        // unblocks cleanly and the reconnect loop never hangs forever.
+        let timeoutNs = UInt64(handshakeTimeoutSec * 1_000_000_000)
+        let handshakeTimer = Task { [weak wsTask] in
+            do {
+                try await Task.sleep(nanoseconds: timeoutNs)
+            } catch {
+                return
+            }
+            if handshakeGate.markTimedOut() {
+                VoiceDiagnostics.log("voice_ws", fields: "action=handshake_timeout endpoint=\(endpointDesc) timeoutSec=\(String(format: "%.2f", handshakeTimeoutSec))")
+                wsTask?.cancel(with: .goingAway, reason: nil)
+            }
         }
 
         defer {
+            handshakeTimer.cancel()
             wsTask.cancel(with: .normalClosure, reason: nil)
+            stateLock.withLock {
+                if self._voiceWSTask === wsTask {
+                    self._voiceWSTask = nil
+                }
+            }
         }
 
-        while !isStopped && !isShuttingDown && !Task.isCancelled {
-            let message = try await wsTask.receive()
-            switch message {
-            case .data(let binaryData):
-                if !binaryData.isEmpty {
-                    onVoiceStreamPCMChunk?(binaryData)
+        // Enter wsTask.receive() immediately after resume() (never block on sendPing() first):
+        // on macOS URLSessionWebSocketTask, a server-initiated `hello` frame arriving before
+        // receive() is active stalls sendPing() and suppresses automatic Pong replies.
+        try await withTaskCancellationHandler {
+            while !isStopped && !isShuttingDown && !Task.isCancelled {
+                let message: URLSessionWebSocketTask.Message
+                do {
+                    message = try await wsTask.receive()
+                } catch {
+                    if handshakeGate.isTimedOut {
+                        throw VoiceWebSocketError.handshakeTimeout(handshakeTimeoutSec)
+                    }
+                    throw error
                 }
-            case .string(let text):
-                await handleVoiceWSControlText(text)
-            @unknown default:
-                break
+
+                if handshakeGate.markCompleted() {
+                    handshakeTimer.cancel()
+                    let handshakeMs = max(0, Int(Date().timeIntervalSince(connectStart) * 1000.0))
+                    let firstFrameDesc = Self.describeFirstVoiceWSFrame(message)
+                    let stillActive: Bool = stateLock.withLock {
+                        guard !self._isStopped, !self._isShuttingDown,
+                              self._voiceWSGeneration == generation,
+                              self._voiceWSTask === wsTask else {
+                            return false
+                        }
+                        self._voiceWSConnected = true
+                        return true
+                    }
+                    guard stillActive else {
+                        throw VoiceWebSocketError.stopped
+                    }
+                    onConnected()
+                    VoiceDiagnostics.log("voice_ws", fields: "action=connected endpoint=\(endpointDesc) firstFrame=\(firstFrameDesc) handshakeMs=\(handshakeMs)")
+                    await notifyVoiceWSConnectedIfNeeded(true, expectedGeneration: generation)
+                }
+
+                switch message {
+                case .data(let binaryData):
+                    if !binaryData.isEmpty {
+                        onVoiceStreamPCMChunk?(binaryData)
+                    }
+                case .string(let text):
+                    await handleVoiceWSControlText(text)
+                @unknown default:
+                    break
+                }
             }
+        } onCancel: {
+            handshakeTimer.cancel()
+            wsTask.cancel(with: .goingAway, reason: nil)
         }
     }
 
