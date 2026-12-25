@@ -28,7 +28,10 @@ func (s *Server) handleListAgents(w http.ResponseWriter, _ *http.Request) {
 		if aid == "" {
 			if idx := strings.Index(sess.ConversationID, ":"); idx > 0 {
 				aid = agents.NormalizeAgentID(sess.ConversationID[:idx])
-			} else {
+			} else if strings.HasSuffix(sess.ConversationID, "-session") {
+				aid = agents.NormalizeAgentID(strings.TrimSuffix(sess.ConversationID, "-session"))
+			}
+			if aid == "" || aid == "auto" {
 				aid = agents.AgentAGY
 			}
 		}
@@ -90,12 +93,12 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 
 	switch ev.Event {
 	case "UserPromptSubmit":
-		s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, "", ev.Prompt, "thinking")
+		s.deps.Machine.UpsertSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ModelName, ev.Cwd, "", ev.Prompt, "thinking")
 		s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 0, "status", 0)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	case "PreToolUse":
-		s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
+		s.deps.Machine.UpsertSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
 		tc := normalizedEventToToolCall(ev)
 		isRisky, riskSummary, riskCmd := approval.IsHighRisk(tc, cfg)
 		if cfg.ApprovalEnabled && isRisky {
@@ -119,8 +122,8 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			}
 			reqObj := s.deps.Approvals.CreateWithAgent(ev.AgentID, ev.AgentName, ev.ToolName, summary, cmdStr, ev.ConversationID, timeoutSec)
 			bubbleLine := tagPrefix + p.PickLineForUser("approval", cfg.UserNickname)
-			s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, summary)
-			s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
+			s.deps.Machine.SetSessionApprovalWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ToolName, summary)
+			s.deps.Machine.SetPendingApprovals(s.deps.Approvals.List())
 			s.deps.Machine.SetApproval(&reqObj, bubbleLine)
 			s.deps.Hub.Broadcast("approval_request", reqObj)
 			s.emitCueForVoice(model.CueAlert, cfg.VoiceID, "", model.EmotionWorried, true)
@@ -130,14 +133,29 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 				RequestID: reqObj.RequestID,
 				Decision:  decision,
 			})
-			s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
-			s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
-			if decision == "allow" {
-				s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
-			} else if decision == "deny" {
-				s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "thinking")
-			} else {
-				s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, tagPrefix+"等待确认")
+			// Update the session BEFORE broadcasting approval/FSM state, and use SetStateFromHook
+			// so StateApproval is never overwritten while another approval remains pending.
+			switch decision {
+			case "allow":
+				s.deps.Machine.UpsertSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
+			case "deny":
+				s.deps.Machine.UpsertSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ModelName, ev.Cwd, ev.ToolName, "", "thinking")
+			default:
+				s.deps.Machine.SetSessionApprovalWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ToolName, tagPrefix+"等待确认")
+			}
+			remainingReqs := s.deps.Approvals.List()
+			s.deps.Machine.SetPendingApprovals(remainingReqs)
+			nextApr := s.deps.Approvals.Current()
+			s.deps.Machine.SetApproval(nextApr, "")
+			if nextApr == nil {
+				switch decision {
+				case "allow":
+					s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
+				case "deny":
+					s.deps.Machine.SetStateFromHook(model.StateIdle, tagPrefix+"已拦截该高风险操作！", model.EmotionTsundere, 4000, "status", 0)
+				default:
+					s.deps.Machine.SetStateFromHook(model.StateApproval, "", model.EmotionNeutral, 3000, "status", 0)
+				}
 			}
 			reason := ""
 			if decision == "deny" {
@@ -154,7 +172,7 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, "allow", ""))
 
 	case "PostToolUse":
-		s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
+		s.deps.Machine.UpsertSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
 		s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
@@ -165,7 +183,7 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 		}
 		rawSummary := strings.TrimSpace(ev.Summary)
 		shortSummary := agy.CleanForSpeech(rawSummary, 110)
-		remaining := s.deps.Machine.CompleteSession(ev.ConversationID, tagPrefix+shortSummary, status)
+		remaining := s.deps.Machine.CompleteSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.Cwd, tagPrefix+shortSummary, status)
 
 		reportLine := tagPrefix + p.FormatTaskReportForUser(ev.IsError, false, shortSummary, cfg.UserNickname)
 		nextState := model.StateHappy
@@ -205,7 +223,7 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			if reason == "" {
 				reason = tagPrefix + "等待审批确认"
 			}
-			s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, reason)
+			s.deps.Machine.SetSessionApprovalWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ToolName, reason)
 			s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
 		}
 		if msg != "" {
@@ -322,7 +340,8 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 	case agents.AgentClaude, agents.AgentCodex, agents.AgentCursor:
 		convID = fmt.Sprintf("%s:voice-%d", chosen, time.Now().UnixMilli())
 		route = chosen + "_cli"
-		s.deps.Machine.UpsertSession(convID, chosen, "", "", text, "working")
+		chosenName := agents.DisplayName(chosen)
+		s.deps.Machine.UpsertSessionWithAgent(convID, chosen, chosenName, chosen, "", "", text, "working")
 		go func(agentID, cid, prompt string) {
 			res, runErr := agents.RunHeadlessCLITask(s.closeCtx, agentID, prompt, "")
 			status := "done"
@@ -336,7 +355,7 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 			}
 			rawSummary := summary
 			shortSummary := agy.CleanForSpeech(rawSummary, 80)
-			s.deps.Machine.CompleteSession(cid, fmt.Sprintf("[%s] %s", res.AgentName, shortSummary), status)
+			s.deps.Machine.CompleteSessionWithAgent(cid, agentID, firstNonEmpty(res.AgentName, agents.DisplayName(agentID)), "", fmt.Sprintf("[%s] %s", res.AgentName, shortSummary), status)
 			curCfg := s.deps.ConfigStore.Get()
 			curP := personas.MustGet(curCfg.PersonaID)
 			line := fmt.Sprintf("[%s] %s", res.AgentName, curP.FormatTaskReportForUser(isErr, true, shortSummary, curCfg.UserNickname))

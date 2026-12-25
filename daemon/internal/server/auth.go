@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -190,6 +191,61 @@ func isAllowedOrigin(origin string) bool {
 	}
 }
 
+// isAllowedHost validates the HTTP Host header against loopback addresses only
+// (127.0.0.1[:port], localhost[:port], [::1][:port], or empty in in-memory tests)
+// to block DNS rebinding attacks against the local daemon.
+func isAllowedHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return true
+	}
+	if strings.ContainsAny(host, " \t\r\n@/\\?#") {
+		return false
+	}
+	isValidPort := func(port string) bool {
+		if port == "" {
+			return false
+		}
+		n, err := strconv.Atoi(port)
+		return err == nil && n >= 1 && n <= 65535
+	}
+	if strings.HasPrefix(host, "[") {
+		if strings.HasSuffix(host, "]") {
+			return host == "[::1]"
+		}
+		h, p, err := net.SplitHostPort(host)
+		return err == nil && h == "::1" && isValidPort(p)
+	}
+	if host == "::1" {
+		return true
+	}
+	if strings.Contains(host, ":") {
+		h, p, err := net.SplitHostPort(host)
+		if err != nil || !isValidPort(p) {
+			return false
+		}
+		hl := strings.ToLower(h)
+		return hl == "127.0.0.1" || hl == "localhost"
+	}
+	hl := strings.ToLower(host)
+	return hl == "127.0.0.1" || hl == "localhost"
+}
+
+// isPublicPackAssetRequest reports whether the request is a public read-only static asset
+// fetch under /packs/* (e.g. pack.json, preview.png, thumbs, videos, 3D models) which
+// MCP App sandboxed iframes (Origin: null / IDE webview origins) must be able to load.
+func isPublicPackAssetRequest(method, path string) bool {
+	if !strings.HasPrefix(path, "/packs/") {
+		return false
+	}
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
 func isMCPPath(path string) bool {
 	return path == "/mcp" || strings.HasPrefix(path, "/mcp/")
 }
@@ -219,7 +275,7 @@ func requiresAuth(method, path string) (required bool, allowQueryParam bool) {
 	switch path {
 	case "/ws/voice", "/api/events":
 		return true, true
-	case "/api/config", "/api/voice/providers":
+	case "/api/config", "/api/voice/providers", "/api/triage", "/api/state":
 		return true, false
 	}
 	if strings.HasPrefix(path, "/api/") {

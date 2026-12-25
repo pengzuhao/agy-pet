@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
@@ -74,8 +75,10 @@ type Machine struct {
 	bubble               *model.Bubble
 	approval             *model.ApprovalRequest
 	pendingApprovalCount int
+	pendingHookReqs      []model.ApprovalRequest
 	quota                *model.QuotaInfo
 	sessions             map[string]*model.ActiveSession
+	sessionCwds          map[string]string
 	completedTasks       []model.CompletedTask
 	recentlyCompleted    map[string]time.Time
 
@@ -123,6 +126,7 @@ func NewMachine(cfgStore *config.Store, hub *sse.Hub, opts Options) *Machine {
 		now:      nowFn,
 		petState:            model.StateIdle,
 		sessions:            make(map[string]*model.ActiveSession),
+		sessionCwds:         make(map[string]string),
 		recentlyCompleted:   make(map[string]time.Time),
 		lastSystemAt:        make(map[string]time.Time),
 		systemSnoozeUntil:   make(map[string]time.Time),
@@ -412,6 +416,9 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 	if m.pendingApprovalCount > pendingApprovals {
 		pendingApprovals = m.pendingApprovalCount
 	}
+	if len(m.pendingHookReqs) > pendingApprovals {
+		pendingApprovals = len(m.pendingHookReqs)
+	}
 	if m.approval != nil && pendingApprovals == 0 {
 		pendingApprovals = 1
 	}
@@ -447,6 +454,7 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 		}
 	}
 	m.completedTasks = keepCompleted
+	m.pruneOrphanCwdsLocked()
 	completedCopy := append([]model.CompletedTask{}, keepCompleted...)
 	return model.StateSnapshot{
 		State:             m.petState,
@@ -456,7 +464,7 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 		ActiveSessions:    sessions,
 		PendingApprovals:  pendingApprovals,
 		CompletedTasks:    completedCopy,
-		Config:            m.cfgStore.Get(),
+		Config:            config.SanitizeForClient(m.cfgStore.Get()),
 		MoodScore:         m.currentMoodScoreLocked(now),
 		SystemSnapshot:    sysSnapCopy,
 		SnoozedCategories: m.activeSnoozedCategoriesLocked(now),
@@ -466,8 +474,43 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 	}
 }
 
+func (m *Machine) pruneOrphanCwdsLocked() {
+	if len(m.sessionCwds) == 0 {
+		return
+	}
+	live := make(map[string]bool, len(m.sessions)+len(m.completedTasks))
+	for id := range m.sessions {
+		live[id] = true
+	}
+	for _, ct := range m.completedTasks {
+		if ct.ConversationID != "" {
+			live[ct.ConversationID] = true
+		}
+	}
+	for id := range m.sessionCwds {
+		if !live[id] {
+			delete(m.sessionCwds, id)
+		}
+	}
+}
+
+func (m *Machine) isHookApprovalConvLocked(convID string) bool {
+	if convID == "" {
+		return false
+	}
+	if m.approval != nil && m.approval.ConversationID == convID {
+		return true
+	}
+	for _, req := range m.pendingHookReqs {
+		if req.ConversationID == convID {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Machine) hasPendingApprovalLocked() bool {
-	if m.approval != nil || m.pendingApprovalCount > 0 {
+	if m.approval != nil || m.pendingApprovalCount > 0 || len(m.pendingHookReqs) > 0 {
 		return true
 	}
 	for _, s := range m.sessions {
@@ -660,20 +703,124 @@ func (m *Machine) SetPendingApprovalCount(n int) {
 	m.hub.Broadcast("state", snap)
 }
 
+// SetPendingApprovals updates the full list of suspended hook approval requests
+// so reconciliation and snapshots account for ALL concurrent hook-blocked sessions.
+func (m *Machine) SetPendingApprovals(reqs []model.ApprovalRequest) {
+	m.mu.Lock()
+	changed := len(m.pendingHookReqs) != len(reqs) || m.pendingApprovalCount != len(reqs)
+	if !changed {
+		for i := range reqs {
+			if m.pendingHookReqs[i].RequestID != reqs[i].RequestID || m.pendingHookReqs[i].ConversationID != reqs[i].ConversationID {
+				changed = true
+				break
+			}
+		}
+	}
+	if len(reqs) == 0 {
+		m.pendingHookReqs = nil
+	} else {
+		m.pendingHookReqs = append([]model.ApprovalRequest(nil), reqs...)
+	}
+	m.pendingApprovalCount = len(reqs)
+	if !changed {
+		m.mu.Unlock()
+		return
+	}
+	snap := m.snapshotLocked()
+	m.mu.Unlock()
+	m.hub.Broadcast("state", snap)
+}
+
+// SessionCwd returns the last known workspace/cwd for a conversation (including recently completed tasks).
+func (m *Machine) SessionCwd(convID string) string {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.sessions[convID]; ok && strings.TrimSpace(s.Cwd) != "" {
+		return strings.TrimSpace(s.Cwd)
+	}
+	return strings.TrimSpace(m.sessionCwds[convID])
+}
+
+func inferAgentIdentityFromConvID(convID string) (string, string) {
+	id := strings.TrimSpace(convID)
+	if id == "" {
+		return "", ""
+	}
+	var rawPrefix string
+	if idx := strings.Index(id, ":"); idx > 0 {
+		rawPrefix = strings.TrimSpace(id[:idx])
+	} else if strings.HasSuffix(id, "-session") {
+		rawPrefix = strings.TrimSpace(strings.TrimSuffix(id, "-session"))
+	}
+	if rawPrefix == "" {
+		return "", ""
+	}
+	norm := agents.NormalizeAgentID(rawPrefix)
+	switch norm {
+	case agents.AgentAGY, agents.AgentClaude, agents.AgentCodex, agents.AgentCursor, agents.AgentWorkBuddy, agents.AgentDSH, agents.AgentGeneric:
+		return norm, agents.DisplayName(norm)
+	default:
+		return "", ""
+	}
+}
+
+func resolveSessionAgent(explicitID, explicitName, convID string) (string, string) {
+	id := strings.TrimSpace(explicitID)
+	name := strings.TrimSpace(explicitName)
+	if id != "" {
+		norm := agents.NormalizeAgentID(id)
+		if norm != "" && norm != "auto" {
+			if name == "" {
+				name = agents.DisplayName(norm)
+			}
+			return norm, name
+		}
+	}
+	inferredID, inferredName := inferAgentIdentityFromConvID(convID)
+	if inferredID != "" {
+		if name == "" {
+			name = inferredName
+		}
+		return inferredID, name
+	}
+	return "", name
+}
+
 // SetSessionApproval marks an active session as waiting for user approval (or clears approval summary).
 func (m *Machine) SetSessionApproval(convID, toolName, summary string) {
+	m.SetSessionApprovalWithAgent(convID, "", "", toolName, summary)
+}
+
+// SetSessionApprovalWithAgent marks an active session as waiting for user approval while
+// populating AgentID/AgentName and preserving any previously recorded Cwd.
+func (m *Machine) SetSessionApprovalWithAgent(convID, agentID, agentName, toolName, summary string) {
 	if convID == "" {
 		return
 	}
 	now := m.now()
+	resolvedID, resolvedName := resolveSessionAgent(agentID, agentName, convID)
 	m.mu.Lock()
 	s, ok := m.sessions[convID]
 	if !ok {
 		s = &model.ActiveSession{
 			ConversationID: convID,
+			Cwd:            m.sessionCwds[convID],
 			StartedAt:      now,
 		}
 		m.sessions[convID] = s
+	}
+	if resolvedID != "" {
+		s.AgentID = resolvedID
+	}
+	if resolvedName != "" {
+		s.AgentName = resolvedName
+	}
+	if s.Cwd == "" && m.sessionCwds[convID] != "" {
+		s.Cwd = m.sessionCwds[convID]
 	}
 	if toolName != "" {
 		s.LastTool = toolName
@@ -700,26 +847,42 @@ func (m *Machine) removeFromCompletedLocked(convID string) {
 	m.completedTasks = kept
 }
 
-// UpsertSession records or updates an active AGY session from hook payloads.
+// UpsertSession records or updates an active session from hook payloads, inferring agent identity when possible.
 func (m *Machine) UpsertSession(convID, modelName, cwd, lastTool, lastUserInput, status string) {
+	m.UpsertSessionWithAgent(convID, "", "", modelName, cwd, lastTool, lastUserInput, status)
+}
+
+// UpsertSessionWithAgent records or updates an active session with explicit AgentID/AgentName and Cwd preservation.
+func (m *Machine) UpsertSessionWithAgent(convID, agentID, agentName, modelName, cwd, lastTool, lastUserInput, status string) {
 	if convID == "" {
 		return
 	}
 	now := m.now()
+	resolvedID, resolvedName := resolveSessionAgent(agentID, agentName, convID)
 	m.mu.Lock()
 	s, ok := m.sessions[convID]
 	if !ok {
 		s = &model.ActiveSession{
 			ConversationID: convID,
+			Cwd:            m.sessionCwds[convID],
 			StartedAt:      now,
 		}
 		m.sessions[convID] = s
 	}
+	if resolvedID != "" {
+		s.AgentID = resolvedID
+	}
+	if resolvedName != "" {
+		s.AgentName = resolvedName
+	}
 	if modelName != "" {
 		s.ModelName = modelName
 	}
-	if cwd != "" {
-		s.Cwd = cwd
+	if trimmedCwd := strings.TrimSpace(cwd); trimmedCwd != "" {
+		s.Cwd = trimmedCwd
+		m.sessionCwds[convID] = trimmedCwd
+	} else if s.Cwd == "" && m.sessionCwds[convID] != "" {
+		s.Cwd = m.sessionCwds[convID]
 	}
 	if lastTool != "" {
 		s.LastTool = lastTool
@@ -854,7 +1017,7 @@ func (m *Machine) ReconcileSessionsDetailed(
 				s.UpdatedAt = now
 				m.removeFromCompletedLocked(id)
 				newSig := s.LastTool + "|" + s.ApprovalSummary
-				if (!wasApproval || newSig != prevSig) && (m.approval == nil || m.approval.ConversationID != id) {
+				if (!wasApproval || newSig != prevSig) && !m.isHookApprovalConvLocked(id) {
 					newApprovals = append(newApprovals, *s)
 				}
 				continue
@@ -865,7 +1028,7 @@ func (m *Machine) ReconcileSessionsDetailed(
 				// Confirmed actively running by LS: keep heartbeat fresh.
 				// If it was previously marked approval via transcript/IDE (not suspended in approval manager),
 				// and LS+transcript no longer indicates approval, transition cleanly back to working.
-				if s.Status == "approval" && (m.approval == nil || m.approval.ConversationID != id) {
+				if s.Status == "approval" && !m.isHookApprovalConvLocked(id) {
 					s.Status = "working"
 					s.ApprovalSummary = ""
 					changed = true
@@ -880,6 +1043,11 @@ func (m *Machine) ReconcileSessionsDetailed(
 				}
 				continue
 			case "RUN_STATE_IDLE":
+				// Never prematurely mark a session done while it is suspended on any active hook approval.
+				if m.isHookApprovalConvLocked(id) {
+					s.UpdatedAt = now
+					continue
+				}
 				// Guard against transient hook-before-LS race: a brand-new session updated by
 				// SessionStart/PreInvocation within the last 4s may still show RUN_STATE_IDLE
 				// in ListConversations before LS flips to RUN_STATE_RUNNING.
@@ -887,6 +1055,17 @@ func (m *Machine) ReconcileSessionsDetailed(
 					continue
 				}
 				// LS reports finished AND transcript confirms not waiting on approval.
+				if strings.TrimSpace(s.Cwd) != "" {
+					m.sessionCwds[id] = strings.TrimSpace(s.Cwd)
+				}
+				agentID := s.AgentID
+				agentName := s.AgentName
+				if agentID == "" {
+					agentID = agents.AgentAGY
+				}
+				if agentName == "" {
+					agentName = agents.DisplayName(agentID)
+				}
 				delete(m.sessions, id)
 				m.recentlyCompleted[id] = now
 				changed = true
@@ -915,6 +1094,8 @@ func (m *Machine) ReconcileSessionsDetailed(
 				m.removeFromCompletedLocked(id)
 				m.completedTasks = append(m.completedTasks, model.CompletedTask{
 					ConversationID: id,
+					AgentID:        agentID,
+					AgentName:      agentName,
 					Summary:        summary,
 					Status:         "done",
 					CompletedAt:    now,
@@ -933,8 +1114,8 @@ func (m *Machine) ReconcileSessionsDetailed(
 		}
 
 		// Not in LS map (e.g., subagent or non-AGY agent): prune finished AGY transcripts immediately,
-		// otherwise enforce unified TTL pruning.
-		if isOrphanTerminal != nil && (s.AgentID == "" || s.AgentID == "agy") && isOrphanTerminal(id) {
+		// otherwise enforce unified TTL pruning. Never orphan-prune a hook-blocked session.
+		if isOrphanTerminal != nil && !m.isHookApprovalConvLocked(id) && (s.AgentID == "" || s.AgentID == agents.AgentAGY) && isOrphanTerminal(id) {
 			delete(m.sessions, id)
 			m.recentlyCompleted[id] = now
 			changed = true
@@ -991,7 +1172,7 @@ func (m *Machine) ReconcileSessionsDetailed(
 			m.sessions[id] = sess
 			m.removeFromCompletedLocked(id)
 			changed = true
-			if ls.PendingApproval && (m.approval == nil || m.approval.ConversationID != id) {
+			if ls.PendingApproval && !m.isHookApprovalConvLocked(id) {
 				newApprovals = append(newApprovals, *sess)
 			}
 		}
@@ -1078,18 +1259,34 @@ func (m *Machine) CancelSession(convID string) (remainingActive int) {
 	return remainingActive
 }
 
-// CompleteSession removes an active AGY session and appends a summary entry to CompletedTasks
-// so the multi-task badge can display "⚡N · ✓M" and "✓ 全部完成".
+// CompleteSession removes an active session and appends a summary entry to CompletedTasks
+// while preserving agent identity and workspace Cwd for triage visibility.
 func (m *Machine) CompleteSession(convID, summary, status string) (remainingActive int) {
+	return m.CompleteSessionWithAgent(convID, "", "", "", summary, status)
+}
+
+// CompleteSessionWithAgent removes an active session, recording explicit or inherited AgentID/AgentName
+// and preserving Cwd for triage errored/done items.
+func (m *Machine) CompleteSessionWithAgent(convID, agentID, agentName, cwd, summary, status string) (remainingActive int) {
 	if convID == "" {
 		return 0
 	}
 	now := m.now()
+	resolvedID, resolvedName := resolveSessionAgent(agentID, agentName, convID)
 	m.mu.Lock()
 	var durSec int
 	if existing, ok := m.sessions[convID]; ok {
 		if strings.TrimSpace(summary) == "" {
 			summary = strings.TrimSpace(existing.LastUserInput)
+		}
+		if resolvedID == "" && existing.AgentID != "" {
+			resolvedID = existing.AgentID
+		}
+		if resolvedName == "" && existing.AgentName != "" {
+			resolvedName = existing.AgentName
+		}
+		if strings.TrimSpace(existing.Cwd) != "" {
+			m.sessionCwds[convID] = strings.TrimSpace(existing.Cwd)
 		}
 		if !existing.StartedAt.IsZero() {
 			durSec = int(now.Sub(existing.StartedAt).Seconds())
@@ -1098,6 +1295,12 @@ func (m *Machine) CompleteSession(convID, summary, status string) (remainingActi
 			}
 		}
 		delete(m.sessions, convID)
+	}
+	if trimmedCwd := strings.TrimSpace(cwd); trimmedCwd != "" {
+		m.sessionCwds[convID] = trimmedCwd
+	}
+	if resolvedID != "" && resolvedName == "" {
+		resolvedName = agents.DisplayName(resolvedID)
 	}
 	summary = strings.TrimSpace(summary)
 	if summary == "" {
@@ -1118,6 +1321,8 @@ func (m *Machine) CompleteSession(convID, summary, status string) (remainingActi
 	}
 	filtered = append(filtered, model.CompletedTask{
 		ConversationID: convID,
+		AgentID:        resolvedID,
+		AgentName:      resolvedName,
 		Summary:        summary,
 		Status:         status,
 		CompletedAt:    now,
@@ -1333,12 +1538,13 @@ func (m *Machine) Interact(action, appName string, count int) InteractResult {
 	}
 }
 
-// BroadcastConfig notifies subscribers after config changes.
+// BroadcastConfig notifies subscribers after config changes with all API keys sanitized.
 func (m *Machine) BroadcastConfig(cfg model.Config) {
+	safeCfg := config.SanitizeForClient(cfg)
 	m.mu.Lock()
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
-	m.hub.Broadcast("config", cfg)
+	m.hub.Broadcast("config", safeCfg)
 	m.hub.Broadcast("state", snap)
 }
 

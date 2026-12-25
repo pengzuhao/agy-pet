@@ -249,7 +249,7 @@ func (s *Server) handleImport3DPack(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if updated, uErr := s.deps.ConfigStore.Update(patch); uErr == nil {
-			s.deps.Machine.BroadcastConfig(updated)
+			s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(updated))
 		}
 	}
 
@@ -331,7 +331,7 @@ func (s *Server) handleImportGeneralPack(w http.ResponseWriter, r *http.Request)
 	if activate {
 		packID := imported.ID
 		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{PackID: &packID}); uErr == nil {
-			s.deps.Machine.BroadcastConfig(updated)
+			s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(updated))
 		}
 	}
 
@@ -360,7 +360,7 @@ func (s *Server) handleDeletePack(w http.ResponseWriter, r *http.Request) {
 	if s.deps.ConfigStore.Get().PackID == id {
 		fallback := s.deps.PackLoader.ResolveValidPackID("")
 		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{PackID: &fallback}); uErr == nil {
-			s.deps.Machine.BroadcastConfig(updated)
+			s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(updated))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deletedId": id})

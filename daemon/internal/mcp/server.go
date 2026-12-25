@@ -71,6 +71,8 @@ type Options struct {
 	ConfigStore      *config.Store
 	DaemonURL        string
 	Mode             string // "embedded" (in-process HTTP /mcp) or "stdio"
+	AuthToken        string
+	AuthTokenPath    string
 	PackLoader       *packs.Loader
 	HTTPClient       *http.Client
 	GOOS             string
@@ -90,6 +92,8 @@ type Server struct {
 	daemonOrigin     string
 	mode             string
 	goos             string
+	authToken        string
+	authTokenPath    string
 	httpClient       *http.Client
 	cfgStore         *config.Store
 	packLoader       *packs.Loader
@@ -172,6 +176,8 @@ func New(opts Options) (*Server, error) {
 		daemonOrigin:     daemonOrigin,
 		mode:             mode,
 		goos:             goos,
+		authToken:        strings.TrimSpace(opts.AuthToken),
+		authTokenPath:    strings.TrimSpace(opts.AuthTokenPath),
 		httpClient:       client,
 		cfgStore:         cfgStore,
 		packLoader:       packLoader,
@@ -960,6 +966,9 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 		lsReconnectHint = lsReconnectHintText
 	}
 
+	// Always sanitize config before exposing in MCP payloads (covers offline & fallback paths).
+	cfg = config.SanitizeForClient(cfg)
+
 	payload := panelStatePayload{
 		DaemonOnline:         online,
 		DaemonURL:            s.daemonURL,
@@ -1585,6 +1594,7 @@ func (s *Server) syncLSContextFromEnv(ctx context.Context) bool {
 	if proj := strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID")); proj != "" {
 		req.Header.Set("X-AGY-Project-Id", proj)
 	}
+	s.attachAuthHeader(req)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return false
@@ -1679,11 +1689,66 @@ func (s *Server) updateConfig(ctx context.Context, patch model.ConfigPatch) (mod
 	return localUpdated, false, nil
 }
 
+func (s *Server) resolveDaemonAuthToken() string {
+	if s.authToken != "" {
+		return s.authToken
+	}
+	candidates := make([]string, 0, 5)
+	addCandidate := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		for _, prev := range candidates {
+			if prev == p {
+				return
+			}
+		}
+		candidates = append(candidates, p)
+	}
+	addCandidate(s.authTokenPath)
+	addCandidate(os.Getenv("AGY_PET_AUTH_TOKEN_PATH"))
+	if envDataDir := strings.TrimSpace(os.Getenv("AGY_PET_DATA_DIR")); envDataDir != "" {
+		addCandidate(filepath.Join(envDataDir, "auth.token"))
+	}
+	if s.dataDir != "" {
+		addCandidate(filepath.Join(s.dataDir, "auth.token"))
+	}
+	if s.cfgStore != nil && strings.TrimSpace(s.cfgStore.Path()) != "" {
+		addCandidate(filepath.Join(filepath.Dir(s.cfgStore.Path()), "auth.token"))
+	}
+	addCandidate(filepath.Join(filepath.Dir(config.DefaultPath()), "auth.token"))
+
+	for _, p := range candidates {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if tok := strings.TrimSpace(string(data)); tok != "" {
+			return tok
+		}
+	}
+	return ""
+}
+
+func (s *Server) attachAuthHeader(req *http.Request) {
+	if req == nil {
+		return
+	}
+	if strings.TrimSpace(req.Header.Get("Authorization")) != "" || strings.TrimSpace(req.Header.Get("X-AgyPet-Token")) != "" {
+		return
+	}
+	if tok := s.resolveDaemonAuthToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+}
+
 func (s *Server) getJSON(ctx context.Context, path string, dst any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.daemonURL+path, nil)
 	if err != nil {
 		return 0, err
 	}
+	s.attachAuthHeader(req)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return 0, err
@@ -1707,6 +1772,7 @@ func (s *Server) postJSON(ctx context.Context, path string, body any, dst any) (
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	s.attachAuthHeader(req)
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return 0, err

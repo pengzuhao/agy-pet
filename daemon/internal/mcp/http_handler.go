@@ -18,8 +18,14 @@ const (
 	mcpSessionHeader    = "Mcp-Session-Id"
 )
 
+var (
+	maxHTTPSessions = 256
+	httpSessionTTL  = 6 * time.Hour
+)
+
 type mcpHTTPSession struct {
 	createdAt time.Time
+	lastSeen  time.Time
 	sseChans  map[chan []byte]struct{}
 }
 
@@ -41,34 +47,103 @@ func (s *Server) sessionStore() *httpSessionStore {
 	return actual.(*httpSessionStore)
 }
 
+func (s *Server) closeSSEChans(chans []chan []byte) {
+	if len(chans) == 0 {
+		return
+	}
+	s.sseMu.Lock()
+	for _, ch := range chans {
+		if _, exists := s.sseSubs[ch]; exists {
+			delete(s.sseSubs, ch)
+			close(ch)
+		}
+	}
+	s.sseMu.Unlock()
+}
+
+func (s *Server) pruneHTTPSessionsLocked(store *httpSessionStore, now time.Time, capLimit int) []chan []byte {
+	var evictedChans []chan []byte
+	if httpSessionTTL > 0 {
+		for id, sess := range store.sessions {
+			if now.Sub(sess.lastSeen) > httpSessionTTL {
+				for ch := range sess.sseChans {
+					evictedChans = append(evictedChans, ch)
+				}
+				clear(sess.sseChans)
+				delete(store.sessions, id)
+			}
+		}
+	}
+	if capLimit > 0 {
+		for len(store.sessions) > capLimit {
+			var oldestID string
+			var oldestSess *mcpHTTPSession
+			for id, sess := range store.sessions {
+				if oldestSess == nil ||
+					sess.lastSeen.Before(oldestSess.lastSeen) ||
+					(sess.lastSeen.Equal(oldestSess.lastSeen) && id < oldestID) {
+					oldestID = id
+					oldestSess = sess
+				}
+			}
+			if oldestSess == nil {
+				break
+			}
+			for ch := range oldestSess.sseChans {
+				evictedChans = append(evictedChans, ch)
+			}
+			clear(oldestSess.sseChans)
+			delete(store.sessions, oldestID)
+		}
+	}
+	return evictedChans
+}
+
 func (s *Server) registerHTTPSession(sessionID string) {
+	now := time.Now()
 	store := s.sessionStore()
 	store.mu.Lock()
+	capBeforeInsert := maxHTTPSessions - 1
+	if capBeforeInsert < 0 {
+		capBeforeInsert = 0
+	}
+	evicted := s.pruneHTTPSessionsLocked(store, now, capBeforeInsert)
 	store.sessions[sessionID] = &mcpHTTPSession{
-		createdAt: time.Now(),
+		createdAt: now,
+		lastSeen:  now,
 		sseChans:  make(map[chan []byte]struct{}),
 	}
 	store.mu.Unlock()
+	s.closeSSEChans(evicted)
 }
 
 func (s *Server) hasHTTPSession(sessionID string) bool {
+	now := time.Now()
 	store := s.sessionStore()
 	store.mu.Lock()
-	_, ok := store.sessions[sessionID]
+	evicted := s.pruneHTTPSessionsLocked(store, now, 0)
+	sess, ok := store.sessions[sessionID]
+	if ok {
+		sess.lastSeen = now
+	}
 	store.mu.Unlock()
+	s.closeSSEChans(evicted)
 	return ok
 }
 
 func (s *Server) attachSSEToSession(sessionID string, ch chan []byte) bool {
+	now := time.Now()
 	store := s.sessionStore()
 	store.mu.Lock()
-	defer store.mu.Unlock()
+	evicted := s.pruneHTTPSessionsLocked(store, now, 0)
 	sess, ok := store.sessions[sessionID]
-	if !ok {
-		return false
+	if ok {
+		sess.lastSeen = now
+		sess.sseChans[ch] = struct{}{}
 	}
-	sess.sseChans[ch] = struct{}{}
-	return true
+	store.mu.Unlock()
+	s.closeSSEChans(evicted)
+	return ok
 }
 
 func (s *Server) detachSSEFromSession(sessionID string, ch chan []byte) {
@@ -76,6 +151,7 @@ func (s *Server) detachSSEFromSession(sessionID string, ch chan []byte) {
 	store.mu.Lock()
 	if sess, ok := store.sessions[sessionID]; ok {
 		delete(sess.sseChans, ch)
+		sess.lastSeen = time.Now()
 	}
 	store.mu.Unlock()
 }
@@ -96,16 +172,7 @@ func (s *Server) evictHTTPSession(sessionID string) bool {
 	clear(sess.sseChans)
 	store.mu.Unlock()
 
-	if len(chans) > 0 {
-		s.sseMu.Lock()
-		for _, ch := range chans {
-			if _, exists := s.sseSubs[ch]; exists {
-				delete(s.sseSubs, ch)
-				close(ch)
-			}
-		}
-		s.sseMu.Unlock()
-	}
+	s.closeSSEChans(chans)
 	return true
 }
 
@@ -215,7 +282,7 @@ func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
 		}
 		responses := make([]json.RawMessage, 0, len(items))
 		for _, item := range items {
-			if sessionID == "" && isInitializeMessage(item) {
+			if (sessionID == "" || !s.hasHTTPSession(sessionID)) && isInitializeMessage(item) {
 				sessionID = newMCPSessionID()
 				s.registerHTTPSession(sessionID)
 			}

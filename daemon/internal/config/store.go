@@ -128,23 +128,125 @@ func (s *Store) load() error {
 		next.SceneBackground = false
 	}
 	sanitized := sanitizeLoadedConfig(&next)
+	if healLoadedConfig(&next) {
+		sanitized = true
+	}
 	if err := validateAndNormalize(&next); err != nil {
-		// Fall back to defaults on invalid persisted IDs rather than failing startup.
-		if !IsValidPackID(next.PackID) {
-			next.PackID = model.DefaultConfig().PackID
-		}
-		if !personas.Valid(next.PersonaID) {
-			next.PersonaID = model.DefaultConfig().PersonaID
-		}
-		if !voices.Valid(next.VoiceID) {
-			next.VoiceID = model.DefaultConfig().VoiceID
-		}
+		// Last-resort fallback: reset any remaining invalid fields individually and re-normalize
+		// so downstream normalization never gets skipped.
+		healLoadedConfig(&next)
+		_ = validateAndNormalize(&next)
+		sanitized = true
 	}
 	s.cfg = next
 	if isLegacyConfig || sanitized {
 		_ = writeAtomic(s.path, next)
 	}
 	return nil
+}
+
+// MaskAPIKey safely masks a secret API key for UI/client exposure without leaking plaintext.
+func MaskAPIKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 8 {
+		return "****"
+	}
+	return s[:3] + "****" + s[len(s)-4:]
+}
+
+// SanitizeForClient returns a deep-copied model.Config with all secret API keys masked
+// so SSE snapshots, REST responses, and MCP payloads never leak plaintext credentials.
+func SanitizeForClient(cfg model.Config) model.Config {
+	cfg = cloneConfig(cfg)
+	cfg.VoiceProviders.Volcengine.APIKey = MaskAPIKey(cfg.VoiceProviders.Volcengine.APIKey)
+	cfg.VoiceProviders.DashScope.APIKey = MaskAPIKey(cfg.VoiceProviders.DashScope.APIKey)
+	cfg.VoiceProviders.Deepgram.APIKey = MaskAPIKey(cfg.VoiceProviders.Deepgram.APIKey)
+	cfg.VoiceProviders.OpenAICompatible.APIKey = MaskAPIKey(cfg.VoiceProviders.OpenAICompatible.APIKey)
+	cfg.DirectLLM.APIKey = MaskAPIKey(cfg.DirectLLM.APIKey)
+	return cfg
+}
+
+// healLoadedConfig repairs invalid persisted fields individually so validateAndNormalize
+// can always run to completion without skipping downstream normalization.
+func healLoadedConfig(cfg *model.Config) bool {
+	def := model.DefaultConfig()
+	changed := false
+
+	cfg.PackID = strings.TrimSpace(cfg.PackID)
+	if !IsValidPackID(cfg.PackID) {
+		cfg.PackID = def.PackID
+		changed = true
+	}
+	cfg.RuntimeMode = model.NormalizeRuntimeMode(cfg.RuntimeMode)
+	if !model.ValidRuntimeMode(cfg.RuntimeMode) {
+		cfg.RuntimeMode = def.RuntimeMode
+		changed = true
+	}
+	if !personas.Valid(cfg.PersonaID) {
+		cfg.PersonaID = def.PersonaID
+		changed = true
+	}
+	cfg.VoiceID = voices.ResolveVoiceID(cfg.VoiceID)
+	if !voices.Valid(cfg.VoiceID) {
+		cfg.VoiceID = def.VoiceID
+		changed = true
+	}
+	cfg.ChatterLevel = strings.ToLower(strings.TrimSpace(cfg.ChatterLevel))
+	if cfg.ChatterLevel == "" || !model.ValidChatterLevel(cfg.ChatterLevel) {
+		cfg.ChatterLevel = def.ChatterLevel
+		changed = true
+	}
+	cfg.VoiceVerbosity = strings.ToLower(strings.TrimSpace(cfg.VoiceVerbosity))
+	if cfg.VoiceVerbosity == "" || !model.ValidVoiceVerbosity(cfg.VoiceVerbosity) {
+		cfg.VoiceVerbosity = def.VoiceVerbosity
+		changed = true
+	}
+	cfg.VoiceProviders.STTProvider = strings.ToLower(strings.TrimSpace(cfg.VoiceProviders.STTProvider))
+	if cfg.VoiceProviders.STTProvider == "" || !model.ValidVoiceSTTProvider(cfg.VoiceProviders.STTProvider) {
+		cfg.VoiceProviders.STTProvider = model.VoiceProviderLocal
+		changed = true
+	}
+	cfg.VoiceProviders.TTSProvider = strings.ToLower(strings.TrimSpace(cfg.VoiceProviders.TTSProvider))
+	if cfg.VoiceProviders.TTSProvider == "" || !model.ValidVoiceTTSProvider(cfg.VoiceProviders.TTSProvider) {
+		cfg.VoiceProviders.TTSProvider = model.VoiceProviderLocal
+		changed = true
+	}
+	cfg.TaskReportMode = strings.TrimSpace(cfg.TaskReportMode)
+	if cfg.TaskReportMode == "" || !model.ValidTaskReportMode(cfg.TaskReportMode) {
+		cfg.TaskReportMode = def.TaskReportMode
+		changed = true
+	}
+	cfg.STTBackend = strings.ToLower(strings.TrimSpace(cfg.STTBackend))
+	if cfg.STTBackend == "" || !model.ValidSTTBackend(cfg.STTBackend) {
+		cfg.STTBackend = def.STTBackend
+		changed = true
+	}
+
+	for packID := range cfg.PackIdleMotions {
+		if !IsValidPackID(strings.TrimSpace(packID)) {
+			delete(cfg.PackIdleMotions, packID)
+			changed = true
+		}
+	}
+	for packID := range cfg.PackClipSpeeds {
+		if !IsValidPackID(strings.TrimSpace(packID)) {
+			delete(cfg.PackClipSpeeds, packID)
+			changed = true
+		}
+	}
+	for _, m := range []map[string][]string{cfg.PackSignatureClips, cfg.PackWorkMotions, cfg.PackBusyMotions} {
+		for packID := range m {
+			if !IsValidPackID(strings.TrimSpace(packID)) {
+				delete(m, packID)
+				changed = true
+			}
+		}
+	}
+
+	return changed
 }
 
 func applyPatch(cfg *model.Config, p model.ConfigPatch) {

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
 	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
@@ -26,6 +27,9 @@ const (
 
 type reconcileTracker struct {
 	mu                  sync.Mutex
+	reconcileRunMu      sync.Mutex
+	reconcileCoalesceMu sync.Mutex
+	reconcileScheduled  bool
 	inspectConvsFn      func() (map[string]agy.LocalConvState, bool)
 	inspectConvFn       func(string) (agy.LocalConvState, bool)
 	inspectTranscriptFn func(string) agy.TranscriptTailState
@@ -308,9 +312,49 @@ func (s *Server) sessionReconcileLoop() {
 	}
 }
 
+// triggerReconcileAsync coalesces bursts of hook/LS reconcile requests into a single serialized background pass.
+func (s *Server) triggerReconcileAsync() {
+	if s.deps.Machine == nil || s.closeCtx.Err() != nil {
+		return
+	}
+	tr := s.getReconcileTracker()
+	tr.reconcileCoalesceMu.Lock()
+	if tr.reconcileScheduled {
+		tr.reconcileCoalesceMu.Unlock()
+		return
+	}
+	tr.reconcileScheduled = true
+	tr.reconcileCoalesceMu.Unlock()
+
+	go func() {
+		for {
+			tr.reconcileCoalesceMu.Lock()
+			tr.reconcileScheduled = false
+			tr.reconcileCoalesceMu.Unlock()
+			if s.closeCtx.Err() != nil {
+				return
+			}
+			s.reconcileSessionsOnce()
+			tr.reconcileCoalesceMu.Lock()
+			again := tr.reconcileScheduled
+			tr.reconcileCoalesceMu.Unlock()
+			if !again {
+				return
+			}
+		}
+	}()
+}
+
 func (s *Server) reconcileSessionsOnce() {
 	if s.deps.Machine == nil {
 		return
+	}
+	tr := s.getReconcileTracker()
+	tr.reconcileRunMu.Lock()
+	defer tr.reconcileRunMu.Unlock()
+
+	if s.deps.Approvals != nil {
+		s.deps.Machine.SetPendingApprovals(s.deps.Approvals.List())
 	}
 	lsMap := map[string]state.LSConvState{}
 	now := time.Now()
@@ -537,12 +581,19 @@ func (s *Server) notifyNewIDEApprovals(newApprovals []model.ActiveSession) {
 		}
 	}
 
+	hookPendingConvs := make(map[string]bool)
+	if s.deps.Approvals != nil {
+		for _, req := range s.deps.Approvals.List() {
+			if cid := strings.TrimSpace(req.ConversationID); cid != "" {
+				hookPendingConvs[cid] = true
+			}
+		}
+	}
+
 	var toNotify []model.ActiveSession
 	for _, sess := range newApprovals {
-		if s.deps.Approvals != nil {
-			if cur := s.deps.Approvals.Current(); cur != nil && cur.ConversationID == sess.ConversationID {
-				continue
-			}
+		if hookPendingConvs[strings.TrimSpace(sess.ConversationID)] {
+			continue
 		}
 		sig := sess.LastTool + "|" + sess.ApprovalSummary
 		if tr.notifiedApprovals[sess.ConversationID] == sig {
@@ -609,7 +660,7 @@ func (s *Server) handleLSConnect(w http.ResponseWriter, r *http.Request) {
 	if changed {
 		log.Printf("LS context synced via /api/ls/connect: %s", s.deps.Dispatcher.LSContextSummary())
 		s.notifyReconcileActivity()
-		go s.reconcileSessionsOnce()
+		s.triggerReconcileAsync()
 	}
 	s.broadcastLSStatusIfChanged()
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -629,7 +680,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		r.Header.Get("X-AGY-Project-Id"),
 	) {
 		log.Printf("LS context updated from hook %s: %s", event, s.deps.Dispatcher.LSContextSummary())
-		go s.reconcileSessionsOnce()
+		s.triggerReconcileAsync()
 	}
 	s.broadcastLSStatusIfChanged()
 
@@ -664,10 +715,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
 
+	agyName := agents.DisplayName(agents.AgentAGY)
+
 	switch event {
 	case "SessionStart":
 		s.deps.Machine.ClearRecentlyCompleted(payload.ConversationID)
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
+		s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
 		bubble := ""
 		if !isSubagent {
 			bubble = p.PickLineForUser("session_start", cfg.UserNickname)
@@ -677,7 +730,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	case "PreInvocation":
 		s.deps.Machine.ClearRecentlyCompleted(payload.ConversationID)
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
+		s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
 		bubble := ""
 		if !isSubagent && payload.InvocationNum == 0 {
 			bubble = p.PickLineForUser("thinking", cfg.UserNickname)
@@ -699,11 +752,11 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 			return
 		}
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
+		s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
 
 		if !cfg.ApprovalEnabled {
 			if needsIDEApproval, reason, _ := approval.NeedsUserApproval(payload.ToolCall, cfg); needsIDEApproval {
-				s.deps.Machine.SetSessionApproval(payload.ConversationID, toolName, reason)
+				s.deps.Machine.SetSessionApprovalWithAgent(payload.ConversationID, agents.AgentAGY, agyName, toolName, reason)
 				s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
 			} else {
 				s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
@@ -715,7 +768,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		highRisk, summary, cmdStr := approval.IsHighRisk(payload.ToolCall, cfg)
 		if !highRisk {
 			if needsIDEApproval, reason, _ := approval.NeedsUserApproval(payload.ToolCall, cfg); needsIDEApproval {
-				s.deps.Machine.SetSessionApproval(payload.ConversationID, toolName, reason)
+				s.deps.Machine.SetSessionApprovalWithAgent(payload.ConversationID, agents.AgentAGY, agyName, toolName, reason)
 				s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
 			} else {
 				s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
@@ -729,9 +782,9 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		if timeoutSec <= 0 {
 			timeoutSec = 30
 		}
-		req := s.deps.Approvals.Create(toolName, summary, cmdStr, payload.ConversationID, timeoutSec)
-		s.deps.Machine.SetSessionApproval(payload.ConversationID, toolName, summary)
-		s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
+		req := s.deps.Approvals.CreateWithAgent(agents.AgentAGY, agyName, toolName, summary, cmdStr, payload.ConversationID, timeoutSec)
+		s.deps.Machine.SetSessionApprovalWithAgent(payload.ConversationID, agents.AgentAGY, agyName, toolName, summary)
+		s.deps.Machine.SetPendingApprovals(s.deps.Approvals.List())
 		s.deps.Machine.SetApproval(&req, p.PickLineForUser("approval", cfg.UserNickname))
 		s.broadcastEvent("approval_request", req)
 		s.emitCue(model.CueAlert, "", model.EmotionWorried, true)
@@ -742,17 +795,29 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			RequestID: req.RequestID,
 			Decision:  decision,
 		})
-		s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
-		s.deps.Machine.SetApproval(s.deps.Approvals.Current(), "")
 
+		// Update the resolved session BEFORE updating approval/FSM state so snapshots never show stale approval status,
+		// and use SetStateFromHook so StateApproval is never overwritten while another hook/IDE approval remains pending.
 		switch decision {
 		case "allow":
-			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
-			s.deps.Machine.SetState(model.StateWorking, p.PickLineForUser("working", cfg.UserNickname), p.EmotionForState(model.StateWorking), 4000, "status", 0)
+			s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
+			remainingReqs := s.deps.Approvals.List()
+			s.deps.Machine.SetPendingApprovals(remainingReqs)
+			nextApr := s.deps.Approvals.Current()
+			s.deps.Machine.SetApproval(nextApr, "")
+			if nextApr == nil {
+				s.deps.Machine.SetStateFromHook(model.StateWorking, p.PickLineForUser("working", cfg.UserNickname), p.EmotionForState(model.StateWorking), 4000, "status", 0)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 		case "deny":
-			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, effectiveInput, "thinking")
-			s.deps.Machine.SetState(model.StateIdle, "已拦截该高风险操作！", model.EmotionTsundere, 4000, "status", 0)
+			s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, toolName, effectiveInput, "thinking")
+			remainingReqs := s.deps.Approvals.List()
+			s.deps.Machine.SetPendingApprovals(remainingReqs)
+			nextApr := s.deps.Approvals.Current()
+			s.deps.Machine.SetApproval(nextApr, "")
+			if nextApr == nil {
+				s.deps.Machine.SetStateFromHook(model.StateIdle, "已拦截该高风险操作！", model.EmotionTsundere, 4000, "status", 0)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"decision": "deny",
 				"reason":   "Denied by user via AGY-Pet",
@@ -763,8 +828,14 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 				reason = "Approval timed out in AGY-Pet; falling back to IDE confirmation"
 			}
 			// Keep session marked as approval while IDE displays its confirmation dialog.
-			s.deps.Machine.SetSessionApproval(payload.ConversationID, toolName, "等待 IDE 确认")
-			s.deps.Machine.SetState(model.StateApproval, "", model.EmotionNeutral, 3000, "status", 0)
+			s.deps.Machine.SetSessionApprovalWithAgent(payload.ConversationID, agents.AgentAGY, agyName, toolName, "等待 IDE 确认")
+			remainingReqs := s.deps.Approvals.List()
+			s.deps.Machine.SetPendingApprovals(remainingReqs)
+			nextApr := s.deps.Approvals.Current()
+			s.deps.Machine.SetApproval(nextApr, "")
+			if nextApr == nil {
+				s.deps.Machine.SetStateFromHook(model.StateApproval, "", model.EmotionNeutral, 3000, "status", 0)
+			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"decision": "ask",
 				"reason":   reason,
@@ -784,7 +855,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		}
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
+		s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
 		if payload.Error != "" {
 			errBubble := ""
 			if !isSubagent {
@@ -804,7 +875,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		}
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
+		s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
 		snap := s.deps.Machine.Snapshot()
 		if snap.State != model.StateError && snap.State != model.StateApproval {
 			s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
@@ -813,7 +884,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	case "Stop":
 		if payload.ContinuationActive {
-			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
+			s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
 			s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
@@ -848,7 +919,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 				stopSummary = subagentTitle
 			}
 		}
-		remaining := s.deps.Machine.CompleteSession(payload.ConversationID, stopSummary, statusLabel)
+		remaining := s.deps.Machine.CompleteSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.Cwd, stopSummary, statusLabel)
 		if isErr {
 			s.deps.Machine.SetStateFromHook(model.StateError, "", p.EmotionForState(model.StateError), 0, "error", 6*time.Second)
 		} else if remaining > 0 {
@@ -897,7 +968,7 @@ func (s *Server) trackDispatchedTask(convID, prompt, route string) {
 	}
 	s.dispatchMu.Unlock()
 
-	s.deps.Machine.UpsertSession(convID, "", "", "dispatch", prompt, "working")
+	s.deps.Machine.UpsertSessionWithAgent(convID, agents.AgentAGY, agents.DisplayName(agents.AgentAGY), "", "", "dispatch", prompt, "working")
 	s.notifyReconcileActivity()
 
 	if route == "dispatch_app" && s.deps.Dispatcher != nil && s.deps.Dispatcher.LSConnected() && s.closeCtx.Err() == nil {
@@ -944,7 +1015,7 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 					return
 				}
 				transcriptPath := agy.FindTranscriptPath(convID)
-				s.deps.Machine.CompleteSession(convID, prompt, "done")
+				s.deps.Machine.CompleteSessionWithAgent(convID, agents.AgentAGY, agents.DisplayName(agents.AgentAGY), "", prompt, "done")
 				s.announceTaskCompletion(convID, transcriptPath, prompt, "NO_TOOL_CALL", "", "")
 				return
 			}
@@ -1001,7 +1072,7 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 			if transcriptPath == "" {
 				transcriptPath = agy.FindTranscriptPath(convID)
 			}
-			s.deps.Machine.CompleteSession(convID, prompt, "done")
+			s.deps.Machine.CompleteSessionWithAgent(convID, agents.AgentAGY, agents.DisplayName(agents.AgentAGY), "", prompt, "done")
 			s.announceTaskCompletion(convID, transcriptPath, prompt, "NO_TOOL_CALL", "", summary)
 			return
 		case "RUN_STATE_CANCELLING":

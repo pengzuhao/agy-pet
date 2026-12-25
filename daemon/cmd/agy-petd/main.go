@@ -47,26 +47,30 @@ func main() {
 
 	ensureStandardPATH()
 
+	explicitConfigFlag := false
+	explicitConfig := ""
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			explicitConfigFlag = true
+			explicitConfig = *configPath
+		}
+	})
+
 	if *mcpMode {
 		log.SetOutput(os.Stderr)
-		explicitConfig := ""
-		flag.Visit(func(f *flag.Flag) {
-			if f.Name == "config" {
-				explicitConfig = *configPath
-			}
-		})
 		mcpCfgDir := filepath.Dir(*configPath)
 		if strings.TrimSpace(*dataDir) != "" && explicitConfig == "" {
 			mcpCfgDir = strings.TrimSpace(*dataDir)
 		}
-		mcpTokenPath := filepath.Join(mcpCfgDir, server.AuthTokenFileName)
+		mcpTokenPath := resolveAuthTokenPath(*configPath, explicitConfigFlag, *dataDir)
 		mcpSrv, err := mcp.New(mcp.Options{
-			RepoRoot:   *repoRoot,
-			DataDir:    *dataDir,
-			ConfigPath: explicitConfig,
-			DaemonURL:  *daemonURL,
-			Mode:       "stdio",
-			PackLoader: packs.NewRuntimeLoader(*repoRoot, *packsDir, filepath.Join(mcpCfgDir, "packs")),
+			RepoRoot:      *repoRoot,
+			DataDir:       *dataDir,
+			ConfigPath:    explicitConfig,
+			DaemonURL:     *daemonURL,
+			Mode:          "stdio",
+			AuthTokenPath: mcpTokenPath,
+			PackLoader:    packs.NewRuntimeLoader(*repoRoot, *packsDir, filepath.Join(mcpCfgDir, "packs")),
 			HTTPClient: newDaemonAuthHTTPClient(func() string {
 				if tok, err := server.LoadAuthToken(mcpTokenPath); err == nil && tok != "" {
 					return tok
@@ -166,7 +170,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("generate auth token: %v", err)
 	}
-	authTokenPath := filepath.Join(cfgDir, server.AuthTokenFileName)
+	authTokenPath := resolveAuthTokenPath(*configPath, explicitConfigFlag, *dataDir)
 
 	var restartFn func()
 	if *parentPID > 0 {
@@ -178,6 +182,8 @@ func main() {
 		ConfigStore:      cfgStore,
 		DaemonURL:        embeddedDaemonURL,
 		Mode:             "embedded",
+		AuthToken:        authToken,
+		AuthTokenPath:    authTokenPath,
 		PackLoader:       packLoader,
 		HTTPClient:       newDaemonAuthHTTPClient(func() string { return authToken }),
 		OnRequestRestart: restartFn,
@@ -258,6 +264,7 @@ func main() {
 			embeddedMCP.Close()
 			hub.Close()
 			srv.Close()
+			audioCache.Close()
 			ttsMgr.Close()
 			companion.Close()
 			machine.Close()
@@ -279,6 +286,24 @@ func main() {
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
 	_ = httpServer.Close()
+}
+
+// resolveAuthTokenPath aligns daemon and MCP auth.token resolution with server.DefaultAuthTokenPath():
+// AGY_PET_AUTH_TOKEN_PATH > AGY_PET_DATA_DIR/auth.token > explicit -config dir/auth.token > -data-dir/auth.token > DefaultAuthTokenPath().
+func resolveAuthTokenPath(configPath string, explicitConfig bool, dataDir string) string {
+	if explicit := strings.TrimSpace(os.Getenv("AGY_PET_AUTH_TOKEN_PATH")); explicit != "" {
+		return explicit
+	}
+	if envDataDir := strings.TrimSpace(os.Getenv("AGY_PET_DATA_DIR")); envDataDir != "" {
+		return filepath.Join(envDataDir, server.AuthTokenFileName)
+	}
+	if explicitConfig && strings.TrimSpace(configPath) != "" {
+		return filepath.Join(filepath.Dir(configPath), server.AuthTokenFileName)
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		return filepath.Join(strings.TrimSpace(dataDir), server.AuthTokenFileName)
+	}
+	return server.DefaultAuthTokenPath()
 }
 
 type authRoundTripper struct {
