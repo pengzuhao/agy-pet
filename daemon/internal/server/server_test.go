@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2808,5 +2809,62 @@ func TestWatchDispatchedAppTaskWaitsWhileApprovalOrPendingToolActive(t *testing.
 		case <-deadline:
 			t.Fatal("timed out waiting for watchDispatchedAppTask completion after approval cleared")
 		}
+	}
+}
+
+func TestReconcileAnnotationReadClearsUnreadCompletedTaskAndCapsIdleInterval(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	var annMu sync.Mutex
+	annotations := map[string]agy.AnnotationState{
+		"conv-unread-1": {Exists: true, LastUserViewTime: time.Now().Add(-5 * time.Minute)},
+	}
+	h.srv.setLocalInspectorsForTest(
+		func() (map[string]agy.LocalConvState, bool) {
+			return map[string]agy.LocalConvState{}, true
+		},
+		func(id string) (agy.LocalConvState, bool) {
+			return agy.LocalConvState{}, false
+		},
+		func(id string) agy.TranscriptTailState {
+			return agy.TranscriptTailState{}
+		},
+	)
+	h.srv.setAnnotationInspectorForTest(func(id string) agy.AnnotationState {
+		annMu.Lock()
+		defer annMu.Unlock()
+		return annotations[id]
+	})
+
+	// Complete an AGY root session: should stay in CompletedTasks while LastUserViewTime < CompletedAt.
+	h.machine.CompleteSessionWithAgent("conv-unread-1", "agy", "Antigravity", "/repo", "排查告警完成", "done")
+	h.srv.reconcileSessionsOnce()
+
+	if snap := h.machine.Snapshot(); len(snap.CompletedTasks) != 1 || snap.CompletedTasks[0].ConversationID != "conv-unread-1" {
+		t.Fatalf("expected unread AGY task to persist after reconcile, got %+v", snap.CompletedTasks)
+	}
+
+	// While unread AGY task exists and idle, nextReconcileInterval must cap at <= 3s for prompt read sync.
+	tr := h.srv.getReconcileTracker()
+	if got := h.srv.nextReconcileInterval(tr, 10*time.Second, time.Now().Add(time.Minute)); got > defaultReconcileUnreadInterval {
+		t.Fatalf("expected idle reconcile interval capped at %v while unread AGY task exists, got %v", defaultReconcileUnreadInterval, got)
+	}
+
+	// Simulate user opening the conversation in IDE (blue dot clears -> LastUserViewTime updates >= CompletedAt).
+	annMu.Lock()
+	annotations["conv-unread-1"] = agy.AnnotationState{
+		Exists:           true,
+		LastUserViewTime: time.Now().Add(2 * time.Second),
+	}
+	annMu.Unlock()
+
+	h.srv.reconcileSessionsOnce()
+	if snap := h.machine.Snapshot(); len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected AGY task cleared after IDE LastUserViewTime updated, got %+v", snap.CompletedTasks)
+	}
+
+	// Once cleared, idle reconcile interval can back off normally to 15s.
+	if got := h.srv.nextReconcileInterval(tr, 10*time.Second, time.Now().Add(time.Minute)); got != defaultReconcileMaxIdleInterval {
+		t.Fatalf("expected idle reconcile interval to resume backing off to %v after clear, got %v", defaultReconcileMaxIdleInterval, got)
 	}
 }

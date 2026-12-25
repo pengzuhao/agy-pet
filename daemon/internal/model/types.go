@@ -732,7 +732,7 @@ type QuotaInfo struct {
 	Items     []QuotaItem `json:"items"`
 }
 
-// CompletedTask records a recently finished agent task for multi-task progress badge visibility.
+// CompletedTask records a finished agent task kept visible until read/acknowledged.
 type CompletedTask struct {
 	ConversationID string    `json:"conversationId"`
 	AgentID        string    `json:"agentId,omitempty"`
@@ -741,6 +741,7 @@ type CompletedTask struct {
 	Status         string    `json:"status"` // done | error
 	CompletedAt    time.Time `json:"completedAt"`
 	DurationSec    int       `json:"durationSec,omitempty"`
+	IsSubagent     bool      `json:"isSubagent,omitempty"`
 }
 
 // ActiveSession tracks an active AI agent conversation reported via hooks or webhooks.

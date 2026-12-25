@@ -21,6 +21,7 @@ import (
 
 const (
 	defaultReconcileFastInterval    = 2500 * time.Millisecond
+	defaultReconcileUnreadInterval  = 3 * time.Second
 	defaultReconcileMaxIdleInterval = 15 * time.Second
 	defaultReconcileActivityWindow  = 15 * time.Second
 )
@@ -33,6 +34,7 @@ type reconcileTracker struct {
 	inspectConvsFn      func() (map[string]agy.LocalConvState, bool)
 	inspectConvFn       func(string) (agy.LocalConvState, bool)
 	inspectTranscriptFn func(string) agy.TranscriptTailState
+	inspectAnnotationFn func(string) agy.AnnotationState
 	notifiedApprovals   map[string]string
 	wakeCh              chan struct{}
 	lastActivityAt      time.Time
@@ -138,6 +140,18 @@ func (s *Server) hasActiveReconcileWork() bool {
 	return false
 }
 
+func (s *Server) hasUnreadAGYCompletedTasks() bool {
+	if s.deps.Machine == nil {
+		return false
+	}
+	for _, ct := range s.deps.Machine.Snapshot().CompletedTasks {
+		if !ct.IsSubagent && (ct.AgentID == "" || ct.AgentID == agents.AgentAGY) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) nextReconcileInterval(tr *reconcileTracker, prev time.Duration, now time.Time) time.Duration {
 	tr.mu.Lock()
 	fast := tr.fastInterval
@@ -145,6 +159,14 @@ func (s *Server) nextReconcileInterval(tr *reconcileTracker, prev time.Duration,
 	window := tr.activityWindow
 	lastAct := tr.lastActivityAt
 	tr.mu.Unlock()
+	// While unread Antigravity completed tasks exist, cap idle polling at 3s so opening
+	// the conversation in the IDE clears the pet badge promptly without busy-spinning.
+	if s.hasUnreadAGYCompletedTasks() && maxIdle > defaultReconcileUnreadInterval {
+		maxIdle = defaultReconcileUnreadInterval
+		if maxIdle < fast {
+			maxIdle = fast
+		}
+	}
 	return computeAdaptiveReconcileInterval(prev, fast, maxIdle, window, now, lastAct, s.hasActiveReconcileWork())
 }
 
@@ -187,6 +209,24 @@ func (s *Server) inspectLocalConversation(convID string) (agy.LocalConvState, bo
 		return fn(convID)
 	}
 	return agy.InspectLocalConversation(convID)
+}
+
+func (s *Server) setAnnotationInspectorForTest(fn func(string) agy.AnnotationState) {
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	tr.inspectAnnotationFn = fn
+	tr.mu.Unlock()
+}
+
+func (s *Server) inspectAnnotation(convID string) agy.AnnotationState {
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	fn := tr.inspectAnnotationFn
+	tr.mu.Unlock()
+	if fn != nil {
+		return fn(convID)
+	}
+	return agy.InspectConversationAnnotation(convID)
 }
 
 func (s *Server) inspectTranscript(convID string) agy.TranscriptTailState {
@@ -429,10 +469,18 @@ func (s *Server) reconcileSessionsOnce() {
 		lsMap[id] = st
 	}
 
-	// Track currently active session IDs so we only inspect transcripts when needed.
-	activeIDs := make(map[string]bool)
-	for _, sess := range s.deps.Machine.Snapshot().ActiveSessions {
+	// Track currently active session IDs and unread completed AGY tasks so we inspect
+	// transcripts and annotations only when needed.
+	snapBefore := s.deps.Machine.Snapshot()
+	activeIDs := make(map[string]bool, len(snapBefore.ActiveSessions))
+	for _, sess := range snapBefore.ActiveSessions {
 		activeIDs[sess.ConversationID] = true
+	}
+	unreadAGYIDs := make(map[string]bool)
+	for _, ct := range snapBefore.CompletedTasks {
+		if !ct.IsSubagent && (ct.AgentID == "" || ct.AgentID == agents.AgentAGY) {
+			unreadAGYIDs[ct.ConversationID] = true
+		}
 	}
 
 	// Enrich approvals and apply transcript heuristics / passive-wait filtering (including subagents).
@@ -522,6 +570,36 @@ func (s *Server) reconcileSessionsOnce() {
 			}
 			lsMap[id] = st
 		}
+	}
+
+	// Attach Antigravity read/archive state (annotations/<id>.pbtxt) for tracked unread
+	// completed tasks and root conversations transitioning to IDLE so viewed/archived
+	// conversations clear from the pet task badge automatically.
+	for id := range unreadAGYIDs {
+		ann := s.inspectAnnotation(id)
+		if !ann.Exists {
+			continue
+		}
+		st := lsMap[id]
+		st.Archived = ann.Archived
+		st.LastUserViewTime = ann.LastUserViewTime
+		lsMap[id] = st
+	}
+	for id := range activeIDs {
+		if unreadAGYIDs[id] {
+			continue
+		}
+		st, ok := lsMap[id]
+		if !ok || st.IsSubagent || st.PendingApproval || st.RunState != "RUN_STATE_IDLE" {
+			continue
+		}
+		ann := s.inspectAnnotation(id)
+		if !ann.Exists {
+			continue
+		}
+		st.Archived = ann.Archived
+		st.LastUserViewTime = ann.LastUserViewTime
+		lsMap[id] = st
 	}
 
 	var isOwn func(string) bool
@@ -919,7 +997,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 				stopSummary = subagentTitle
 			}
 		}
-		remaining := s.deps.Machine.CompleteSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.Cwd, stopSummary, statusLabel)
+		var remaining int
+		if isSubagent {
+			remaining = s.deps.Machine.CompleteSubagentSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.Cwd, stopSummary, statusLabel)
+		} else {
+			remaining = s.deps.Machine.CompleteSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.Cwd, stopSummary, statusLabel)
+		}
 		if isErr {
 			s.deps.Machine.SetStateFromHook(model.StateError, "", p.EmotionForState(model.StateError), 0, "error", 6*time.Second)
 		} else if remaining > 0 {

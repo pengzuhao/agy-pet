@@ -374,7 +374,8 @@ func TestSessionCountsDeduplicationApprovalAndReconcile(t *testing.T) {
 		t.Fatalf("expected 2 active sessions (1 running + 1 approval), got %d", len(snap.ActiveSessions))
 	}
 
-	// 5. After 65s with active sessions, old completedTasks (conv-2) age out cleanly while running/approval remain.
+	// 5. After 65s with active sessions, unread root completedTasks (conv-2) MUST persist
+	//    until viewed in IDE (LastUserViewTime >= CompletedAt) or archived.
 	curTime = curTime.Add(65 * time.Second)
 	changed = m.ReconcileSessions(map[string]LSConvState{
 		"conv-1": {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
@@ -386,12 +387,31 @@ func TestSessionCountsDeduplicationApprovalAndReconcile(t *testing.T) {
 			ApprovalSummary: "Remove duplicate legacy Antigravity mcp_config.json",
 		},
 	}, nil)
+	if changed {
+		t.Fatal("expected unread completedTasks to persist past 60s")
+	}
+	snap = m.Snapshot()
+	if len(snap.CompletedTasks) != 1 || snap.CompletedTasks[0].ConversationID != "conv-2" {
+		t.Fatalf("expected unread conv-2 to stay in completedTasks, got %+v", snap.CompletedTasks)
+	}
+	// Once IDE records LastUserViewTime >= CompletedAt, conv-2 clears automatically.
+	changed = m.ReconcileSessions(map[string]LSConvState{
+		"conv-1": {RunState: "RUN_STATE_RUNNING", Title: "task 1"},
+		"conv-2": {RunState: "RUN_STATE_IDLE", LastUserViewTime: curTime},
+		"conv-3": {
+			RunState:        "RUN_STATE_IDLE",
+			Title:           "remove duplicate legacy mcp_config.json",
+			PendingApproval: true,
+			ApprovalTool:    "run_command",
+			ApprovalSummary: "Remove duplicate legacy Antigravity mcp_config.json",
+		},
+	}, nil)
 	if !changed {
-		t.Fatal("expected ReconcileSessions to prune expired completedTasks after 60s")
+		t.Fatal("expected ReconcileSessions to clear conv-2 once viewed in IDE")
 	}
 	snap = m.Snapshot()
 	if len(snap.CompletedTasks) != 0 {
-		t.Fatalf("expected completedTasks to age out after 60s, got %+v", snap.CompletedTasks)
+		t.Fatalf("expected viewed conv-2 cleared from completedTasks, got %+v", snap.CompletedTasks)
 	}
 	if snap.PendingApprovals != 1 {
 		t.Fatalf("expected conv-3 approval to stay pinned, got %d", snap.PendingApprovals)
@@ -825,5 +845,80 @@ func TestConfigStoreHealsInvalidFieldsWithoutSkippingNormalization(t *testing.T)
 	}
 	if got.PackIdleMotions["dafeiyu"].Pin != "eat_gobble" {
 		t.Fatalf("expected valid PackIdleMotions entry preserved: %+v", got.PackIdleMotions)
+	}
+}
+
+func TestCompletedTasksUnreadPersistenceAndReadSync(t *testing.T) {
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+
+	cfgStore, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	defer hub.Close()
+	m := NewMachine(cfgStore, hub, Options{
+		IdleFallbackDelay: 30 * time.Millisecond,
+		SleepAfterIdle:    time.Hour,
+		NowFunc:           nowFn,
+	})
+	defer m.Close()
+
+	// 1. Complete an AGY root task, a Claude Code task, and an AGY subagent task.
+	m.UpsertSessionWithAgent("agy-root-1", "agy", "Antigravity", "", "/repo", "run_command", "部署集群", "working")
+	m.UpsertSessionWithAgent("agy-root-2", "agy", "Antigravity", "", "/repo", "edit_file", "修登录 bug", "working")
+	m.UpsertSessionWithAgent("claude-1", "claude", "Claude Code", "", "/repo", "bash", "跑单测", "working")
+	m.UpsertSessionWithAgent("agy-sub-1", "agy", "Antigravity", "", "/repo", "", "子任务 · 调研", "working")
+
+	completedAt := curTime
+	m.CompleteSessionWithAgent("agy-root-1", "agy", "Antigravity", "/repo", "部署集群", "done")
+	m.CompleteSessionWithAgent("agy-root-2", "agy", "Antigravity", "/repo", "修登录 bug", "done")
+	m.CompleteSessionWithAgent("claude-1", "claude", "Claude Code", "/repo", "跑单测", "done")
+	m.CompleteSubagentSessionWithAgent("agy-sub-1", "agy", "Antigravity", "/repo", "子任务 · 调研", "done")
+
+	// 2. Advance 10 minutes while completely idle:
+	//    - Subagent task ages out cleanly (>20s idle window) so it never lingers unread forever.
+	//    - Both AGY root tasks and the Claude Code task persist indefinitely while unread!
+	curTime = curTime.Add(10 * time.Minute)
+	changed := m.ReconcileSessions(map[string]LSConvState{
+		// Viewed BEFORE completion -> still unread!
+		"agy-root-1": {LastUserViewTime: completedAt.Add(-2 * time.Second)},
+		// Empty annotation (zero LastUserViewTime) -> still unread!
+		"agy-root-2": {},
+	}, nil)
+	if !changed {
+		t.Fatal("expected subagent task to age out on reconcile")
+	}
+	snap := m.Snapshot()
+	if len(snap.CompletedTasks) != 3 {
+		t.Fatalf("expected 3 unread root tasks (2 AGY + 1 Claude) after 10m, got %+v", snap.CompletedTasks)
+	}
+
+	// 3. User opens agy-root-1 in IDE (LastUserViewTime >= CompletedAt) and archives agy-root-2:
+	//    both AGY tasks clear automatically while Claude Code task persists until manual ack.
+	changed = m.ReconcileSessions(map[string]LSConvState{
+		"agy-root-1": {LastUserViewTime: completedAt.Add(5 * time.Second)},
+		"agy-root-2": {Archived: true},
+		// Even if an unrelated LS entry exists with claude-1 ID, non-AGY tasks ignore AGY read timestamps.
+		"claude-1": {LastUserViewTime: curTime, Archived: true},
+	}, nil)
+	if !changed {
+		t.Fatal("expected viewed/archived AGY tasks to clear automatically")
+	}
+	snap = m.Snapshot()
+	if len(snap.CompletedTasks) != 1 || snap.CompletedTasks[0].ConversationID != "claude-1" {
+		t.Fatalf("expected only unread claude-1 remaining, got %+v", snap.CompletedTasks)
+	}
+
+	// 4. Manual AckCompletedTasks clears remaining non-AGY unread tasks.
+	m.AckCompletedTasks()
+	if snap = m.Snapshot(); len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected all completedTasks cleared after manual ack, got %+v", snap.CompletedTasks)
 	}
 }

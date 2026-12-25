@@ -436,22 +436,24 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 		sysSnapCopy = &cp
 	}
 	// Prune completed tasks:
-	// - While concurrent tasks or approvals are active: keep each completed entry for 60s
-	//   so progress like "⚡1 · 🛡️1 · ✓1" reflects current activity without piling up old history.
-	// - When completely idle: keep for up to 20s (frontend fades out gracefully at 15s and acks).
+	// - Never double-count a conversation that is currently active.
+	// - Subagent tasks have no IDE unread dot, so they keep the short rolling window (60s active / 20s idle).
+	// - Root tasks (Antigravity / Claude Code / Cursor / etc.) stay visible until read in IDE,
+	//   archived, resumed with new activity, or manually acknowledged by the user.
 	keepCompleted := make([]model.CompletedTask, 0, len(m.completedTasks))
-	maxAge := 60 * time.Second
+	subagentMaxAge := 60 * time.Second
 	if len(sessions) == 0 && pendingApprovals == 0 {
-		maxAge = 20 * time.Second
+		subagentMaxAge = 20 * time.Second
 	}
 	for _, ct := range m.completedTasks {
 		// Never double-count a conversation that is currently active.
 		if _, active := m.sessions[ct.ConversationID]; active {
 			continue
 		}
-		if now.Sub(ct.CompletedAt) <= maxAge {
-			keepCompleted = append(keepCompleted, ct)
+		if ct.IsSubagent && now.Sub(ct.CompletedAt) > subagentMaxAge {
+			continue
 		}
+		keepCompleted = append(keepCompleted, ct)
 	}
 	m.completedTasks = keepCompleted
 	m.pruneOrphanCwdsLocked()
@@ -945,6 +947,23 @@ type LSConvState struct {
 	TranscriptTerminal bool
 	TranscriptCanceled bool
 	IsSubagent         bool
+	Archived           bool
+	LastUserViewTime   time.Time
+}
+
+const maxCompletedTasks = 20
+
+func isCompletedTaskRead(ct model.CompletedTask, ls LSConvState) bool {
+	if ct.AgentID != "" && ct.AgentID != agents.AgentAGY {
+		return false
+	}
+	if ls.Archived {
+		return true
+	}
+	if !ls.LastUserViewTime.IsZero() && !ls.LastUserViewTime.Before(ct.CompletedAt) {
+		return true
+	}
+	return false
 }
 
 // ReconcileResult describes changes and newly discovered IDE approval sessions from a reconcile tick.
@@ -1100,9 +1119,10 @@ func (m *Machine) ReconcileSessionsDetailed(
 					Status:         "done",
 					CompletedAt:    now,
 					DurationSec:    durSec,
+					IsSubagent:     ls.IsSubagent,
 				})
-				if len(m.completedTasks) > 8 {
-					m.completedTasks = m.completedTasks[len(m.completedTasks)-8:]
+				if len(m.completedTasks) > maxCompletedTasks {
+					m.completedTasks = m.completedTasks[len(m.completedTasks)-maxCompletedTasks:]
 				}
 				continue
 			case "RUN_STATE_CANCELLING":
@@ -1178,21 +1198,29 @@ func (m *Machine) ReconcileSessionsDetailed(
 		}
 	}
 
-	// 3. Also prune expired completedTasks on tick so idle/rolling counts broadcast cleanly when they age out.
+	// 3. Reconcile completedTasks:
+	// - Remove entries that became active again.
+	// - Age out subagent entries after the short rolling window (no IDE unread dot).
+	// - Clear Antigravity root entries once viewed in IDE (last_user_view_time >= completedAt) or archived.
 	beforeDone := len(m.completedTasks)
 	if beforeDone > 0 {
-		maxAge := 60 * time.Second
+		subagentMaxAge := 60 * time.Second
 		if len(m.sessions) == 0 && !m.hasPendingApprovalLocked() {
-			maxAge = 20 * time.Second
+			subagentMaxAge = 20 * time.Second
 		}
 		kept := m.completedTasks[:0]
 		for _, ct := range m.completedTasks {
 			if _, active := m.sessions[ct.ConversationID]; active {
 				continue
 			}
-			if now.Sub(ct.CompletedAt) <= maxAge {
-				kept = append(kept, ct)
+			if ct.IsSubagent {
+				if now.Sub(ct.CompletedAt) > subagentMaxAge {
+					continue
+				}
+			} else if ls, ok := lsStates[ct.ConversationID]; ok && isCompletedTaskRead(ct, ls) {
+				continue
 			}
+			kept = append(kept, ct)
 		}
 		m.completedTasks = kept
 		if len(m.completedTasks) != beforeDone {
@@ -1268,6 +1296,16 @@ func (m *Machine) CompleteSession(convID, summary, status string) (remainingActi
 // CompleteSessionWithAgent removes an active session, recording explicit or inherited AgentID/AgentName
 // and preserving Cwd for triage errored/done items.
 func (m *Machine) CompleteSessionWithAgent(convID, agentID, agentName, cwd, summary, status string) (remainingActive int) {
+	return m.completeSessionInternal(convID, agentID, agentName, cwd, summary, status, false)
+}
+
+// CompleteSubagentSessionWithAgent removes an active subagent session and records it in CompletedTasks
+// with IsSubagent=true so it ages out after the short rolling window instead of lingering unread forever.
+func (m *Machine) CompleteSubagentSessionWithAgent(convID, agentID, agentName, cwd, summary, status string) (remainingActive int) {
+	return m.completeSessionInternal(convID, agentID, agentName, cwd, summary, status, true)
+}
+
+func (m *Machine) completeSessionInternal(convID, agentID, agentName, cwd, summary, status string, isSubagent bool) (remainingActive int) {
 	if convID == "" {
 		return 0
 	}
@@ -1327,9 +1365,10 @@ func (m *Machine) CompleteSessionWithAgent(convID, agentID, agentName, cwd, summ
 		Status:         status,
 		CompletedAt:    now,
 		DurationSec:    durSec,
+		IsSubagent:     isSubagent,
 	})
-	if len(filtered) > 8 {
-		filtered = filtered[len(filtered)-8:]
+	if len(filtered) > maxCompletedTasks {
+		filtered = filtered[len(filtered)-maxCompletedTasks:]
 	}
 	m.completedTasks = filtered
 	m.recentlyCompleted[convID] = now

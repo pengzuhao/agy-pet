@@ -11,7 +11,6 @@ public partial class BubbleWindow : Window
 {
     private readonly DispatcherTimer _speechDismissTimer;
     private readonly DispatcherTimer _toastDismissTimer;
-    private readonly DispatcherTimer _taskDoneFadeTimer;
     private readonly DispatcherTimer _approvalTimer;
 
     private ApprovalRequest? _activeApproval;
@@ -23,7 +22,7 @@ public partial class BubbleWindow : Window
     private string _bubblePosition = "smart_vertical";
     private bool _petEdgeHidden;
     private bool _petVisible = true;
-    private bool _hasDoneTasksOnly;
+    private bool _hasCompletedTasks;
     private bool _isHovering;
     private int _lastSpeechTtlMs = 5000;
     private string _lastBubbleId = string.Empty;
@@ -52,19 +51,6 @@ public partial class BubbleWindow : Window
             _toastDismissTimer.Stop();
             ToastBorder.Visibility = Visibility.Collapsed;
             SyncWindowVisibility();
-        };
-
-        _taskDoneFadeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
-        _taskDoneFadeTimer.Tick += (_, _) =>
-        {
-            _taskDoneFadeTimer.Stop();
-            if (_hasDoneTasksOnly)
-            {
-                TaskPillBorder.Visibility = Visibility.Collapsed;
-                _hasDoneTasksOnly = false;
-                AckTasksRequested?.Invoke();
-                SyncWindowVisibility();
-            }
         };
 
         _approvalTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -124,9 +110,6 @@ public partial class BubbleWindow : Window
 
     public void UpdateTaskStatus(List<ActiveSession>? activeSessions, int pendingApprovals, List<CompletedTask>? completedTasks)
     {
-        _taskDoneFadeTimer.Stop();
-        _hasDoneTasksOnly = false;
-
         var active = activeSessions ?? new List<ActiveSession>();
         var done = completedTasks ?? new List<CompletedTask>();
 
@@ -137,6 +120,7 @@ public partial class BubbleWindow : Window
         int errorCount = done.Count(d => string.Equals(d.Status, "error", StringComparison.OrdinalIgnoreCase));
         int successDoneCount = done.Count - errorCount;
         int doneCount = done.Count;
+        _hasCompletedTasks = doneCount > 0;
 
         if (running == 0 && approvalCount == 0 && doneCount == 0)
         {
@@ -175,30 +159,24 @@ public partial class BubbleWindow : Window
         }
         else if (errorCount > 0 && successDoneCount > 0)
         {
-            _hasDoneTasksOnly = true;
             TaskPillText.Text = $"✓ {successDoneCount} · ⚠️ {errorCount}";
             TaskPillBorder.Background = new SolidColorBrush(Color.FromArgb(0xEC, 0x78, 0x35, 0x0F));
             TaskPillBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x99, 0xFB, 0xBF, 0x24));
-            _taskDoneFadeTimer.Start();
         }
         else if (errorCount > 0)
         {
-            _hasDoneTasksOnly = true;
             TaskPillText.Text = errorCount == 1 ? "⚠️ 任务异常" : $"⚠️ {errorCount} 项异常";
             TaskPillBorder.Background = new SolidColorBrush(Color.FromArgb(0xEC, 0x7F, 0x1D, 0x1D));
             TaskPillBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x99, 0xFB, 0x71, 0x85));
-            _taskDoneFadeTimer.Start();
         }
         else
         {
-            _hasDoneTasksOnly = true;
-            TaskPillText.Text = doneCount > 1 ? $"✓ {doneCount} 项完成" : "✓ 全部完成";
+            TaskPillText.Text = $"✓ {doneCount} 项未读";
             TaskPillBorder.Background = new SolidColorBrush(Color.FromArgb(0xEC, 0x06, 0x4E, 0x3B));
             TaskPillBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x99, 0x6E, 0xE7, 0xB7));
-            _taskDoneFadeTimer.Start();
         }
 
-        var tipLines = new List<string> { $"进行中 {running} · 审批中 {approvalCount} · 已完成 {doneCount}" };
+        var tipLines = new List<string> { $"进行中 {running} · 审批中 {approvalCount} · 未读完成 {doneCount}" };
         var shownApprovals = approvalSessions.Take(6).ToList();
         foreach (var s in shownApprovals)
         {
@@ -226,7 +204,7 @@ public partial class BubbleWindow : Window
             tipLines.Add($"⚡ …及其他 {remainingRunning} 项");
         }
 
-        var shownDone = done.Skip(Math.Max(0, done.Count - 3)).Reverse().ToList();
+        var shownDone = done.Skip(Math.Max(0, done.Count - 6)).Reverse().ToList();
         foreach (var d in shownDone)
         {
             var icon = string.Equals(d.Status, "error", StringComparison.OrdinalIgnoreCase) ? "⚠️" : "✓";
@@ -240,6 +218,10 @@ public partial class BubbleWindow : Window
         if (remainingDone > 0)
         {
             tipLines.Add($"…及其他 {remainingDone} 项");
+        }
+        if (doneCount > 0)
+        {
+            tipLines.Add("点击标为已读");
         }
         TaskPillBorder.ToolTip = string.Join("\n", tipLines);
 
@@ -537,13 +519,10 @@ public partial class BubbleWindow : Window
 
     private void TaskPill_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (_hasDoneTasksOnly)
+        if (_hasCompletedTasks)
         {
-            _taskDoneFadeTimer.Stop();
-            _hasDoneTasksOnly = false;
-            TaskPillBorder.Visibility = Visibility.Collapsed;
+            _hasCompletedTasks = false;
             AckTasksRequested?.Invoke();
-            SyncWindowVisibility();
         }
     }
 }
