@@ -386,6 +386,26 @@ func ValidSTTBackend(backend string) bool {
 	}
 }
 
+// SpeakerLockMode controls the strictness of per-session first-speaker verification.
+const (
+	SpeakerLockModeRelaxed  = "relaxed"
+	SpeakerLockModeBalanced = "balanced"
+	SpeakerLockModeStrict   = "strict"
+)
+
+// NormalizeSpeakerLockMode canonicalizes speakerLockMode to relaxed | balanced | strict,
+// defaulting to "balanced" on invalid or empty values.
+func NormalizeSpeakerLockMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case SpeakerLockModeRelaxed:
+		return SpeakerLockModeRelaxed
+	case SpeakerLockModeStrict:
+		return SpeakerLockModeStrict
+	default:
+		return SpeakerLockModeBalanced
+	}
+}
+
 // DefaultSTTHotwords returns the SSOT bilingual developer vocabulary for ASR biasing.
 func DefaultSTTHotwords() []string {
 	return voice.DefaultHotwords()
@@ -440,6 +460,9 @@ type Config struct {
 	STTHotwords            []string `json:"sttHotwords"`
 	STTSilenceTimeoutSec   float64  `json:"sttSilenceTimeoutSec"`
 	STTFinalizeTimeoutSec  float64  `json:"sttFinalizeTimeoutSec"`
+	SpeakerLockEnabled     bool     `json:"speakerLockEnabled"`
+	SpeakerLockMode        string   `json:"speakerLockMode"`
+	NeuralVADEnabled       bool     `json:"neuralVadEnabled"`
 	TaskReportMode         string   `json:"taskReportMode"`
 	JealousyEnabled      bool     `json:"jealousyEnabled"`
 	JealousyCooldownSec  int      `json:"jealousyCooldownSec"`
@@ -498,6 +521,9 @@ type ConfigPatch struct {
 	STTHotwords            *[]string `json:"sttHotwords,omitempty"`
 	STTSilenceTimeoutSec   *float64  `json:"sttSilenceTimeoutSec,omitempty"`
 	STTFinalizeTimeoutSec  *float64  `json:"sttFinalizeTimeoutSec,omitempty"`
+	SpeakerLockEnabled     *bool     `json:"speakerLockEnabled,omitempty"`
+	SpeakerLockMode        *string   `json:"speakerLockMode,omitempty"`
+	NeuralVADEnabled       *bool     `json:"neuralVadEnabled,omitempty"`
 	TaskReportMode         *string   `json:"taskReportMode,omitempty"`
 	JealousyEnabled        *bool     `json:"jealousyEnabled,omitempty"`
 	JealousyCooldownSec    *int      `json:"jealousyCooldownSec,omitempty"`
@@ -550,6 +576,9 @@ func DefaultConfig() Config {
 		STTHotwords:            DefaultSTTHotwords(),
 		STTSilenceTimeoutSec:   2.8,
 		STTFinalizeTimeoutSec:  1.2,
+		SpeakerLockEnabled:     true,
+		SpeakerLockMode:        SpeakerLockModeBalanced,
+		NeuralVADEnabled:       true,
 		TaskReportMode:         TaskReportDispatched,
 		JealousyEnabled:        true,
 		JealousyCooldownSec:    900,

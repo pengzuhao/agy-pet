@@ -527,6 +527,92 @@ func TestStoreLegacyRuntimeModeBackwardCompatLoad(t *testing.T) {
 	}
 }
 
+func TestStoreSpeakerLockAndNeuralVADDefaultsPatchAndLegacyCompat(t *testing.T) {
+	// 1. Fresh store defaults: speakerLockEnabled=true, speakerLockMode="balanced", neuralVadEnabled=true.
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	def := store.Get()
+	if !def.SpeakerLockEnabled || def.SpeakerLockMode != model.SpeakerLockModeBalanced || !def.NeuralVADEnabled {
+		t.Fatalf("unexpected speaker lock defaults: speakerLockEnabled=%v mode=%q neuralVadEnabled=%v",
+			def.SpeakerLockEnabled, def.SpeakerLockMode, def.NeuralVADEnabled)
+	}
+
+	// 2. Patch updates & persistence across reload.
+	lockOff := false
+	vadOff := false
+	strictMode := "STRICT"
+	updated, err := store.Update(model.ConfigPatch{
+		SpeakerLockEnabled: &lockOff,
+		SpeakerLockMode:    &strictMode,
+		NeuralVADEnabled:   &vadOff,
+	})
+	if err != nil {
+		t.Fatalf("Update speaker lock config failed: %v", err)
+	}
+	if updated.SpeakerLockEnabled || updated.SpeakerLockMode != model.SpeakerLockModeStrict || updated.NeuralVADEnabled {
+		t.Fatalf("unexpected updated speaker lock config: %+v", updated)
+	}
+	reloaded, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	got := reloaded.Get()
+	if got.SpeakerLockEnabled || got.SpeakerLockMode != model.SpeakerLockModeStrict || got.NeuralVADEnabled {
+		t.Fatalf("reloaded speaker lock config mismatch: %+v", got)
+	}
+
+	// 3. Invalid/empty speakerLockMode normalizes to "balanced" cleanly.
+	for _, rawMode := range []string{"", "   ", "ultra_strict", "unknown"} {
+		m := rawMode
+		norm, err := reloaded.Update(model.ConfigPatch{SpeakerLockMode: &m})
+		if err != nil {
+			t.Fatalf("Update with speakerLockMode=%q failed: %v", rawMode, err)
+		}
+		if norm.SpeakerLockMode != model.SpeakerLockModeBalanced {
+			t.Fatalf("expected speakerLockMode=%q normalized to balanced, got %q", rawMode, norm.SpeakerLockMode)
+		}
+	}
+	relaxed := "relaxed"
+	relCfg, err := reloaded.Update(model.ConfigPatch{SpeakerLockMode: &relaxed})
+	if err != nil || relCfg.SpeakerLockMode != model.SpeakerLockModeRelaxed {
+		t.Fatalf("expected relaxed mode, got %q err=%v", relCfg.SpeakerLockMode, err)
+	}
+
+	// 4. Backward compatibility: existing config.json WITHOUT these 3 keys MUST default to true / "balanced" / true.
+	legacyPath := filepath.Join(t.TempDir(), "legacy-config.json")
+	legacyRaw := `{"approvalEnabled":false,"packId":"dafeiyu","sttEnabled":true,"sttBackend":"qwen3_asr"}`
+	if err := os.WriteFile(legacyPath, []byte(legacyRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyStore, err := NewStore(legacyPath)
+	if err != nil {
+		t.Fatalf("NewStore legacy config failed: %v", err)
+	}
+	lc := legacyStore.Get()
+	if !lc.SpeakerLockEnabled || lc.SpeakerLockMode != model.SpeakerLockModeBalanced || !lc.NeuralVADEnabled {
+		t.Fatalf("legacy config missing speaker keys must default to true/balanced/true, got lock=%v mode=%q vad=%v",
+			lc.SpeakerLockEnabled, lc.SpeakerLockMode, lc.NeuralVADEnabled)
+	}
+
+	// 5. Persisted invalid speakerLockMode heals to "balanced" on load.
+	corruptPath := filepath.Join(t.TempDir(), "corrupt-lock-mode.json")
+	if err := os.WriteFile(corruptPath, []byte(`{"approvalEnabled":false,"speakerLockMode":"bogus","speakerLockEnabled":false,"neuralVadEnabled":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	corruptStore, err := NewStore(corruptPath)
+	if err != nil {
+		t.Fatalf("NewStore corrupt lock mode failed: %v", err)
+	}
+	cc := corruptStore.Get()
+	if cc.SpeakerLockMode != model.SpeakerLockModeBalanced || cc.SpeakerLockEnabled || cc.NeuralVADEnabled {
+		t.Fatalf("expected bogus speakerLockMode healed to balanced while preserving explicit false toggles, got lock=%v mode=%q vad=%v",
+			cc.SpeakerLockEnabled, cc.SpeakerLockMode, cc.NeuralVADEnabled)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		found := false

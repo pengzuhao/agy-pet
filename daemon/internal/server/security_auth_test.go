@@ -96,6 +96,7 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		{http.MethodGet, "/api/state", ""},
 		{http.MethodGet, "/api/triage", ""},
 		{http.MethodGet, "/api/voice/providers", ""},
+		{http.MethodGet, "/api/voice/speaker/status", ""},
 		{http.MethodGet, "/ws/voice", ""},
 		{http.MethodGet, "/api/events", ""},
 
@@ -121,6 +122,8 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		{http.MethodPost, "/api/voice/transcribe", `{}`},
 		{http.MethodPost, "/api/voice/dictation", `{}`},
 		{http.MethodPost, "/api/voice/turn-detect", `{}`},
+		{http.MethodPost, "/api/voice/speaker/reset", `{}`},
+		{http.MethodPost, "/api/voice/speaker/probe", `{}`},
 		{http.MethodPost, "/api/voice/providers/test", `{}`},
 		{http.MethodPost, "/api/voice/warmup", `{}`},
 		{http.MethodPost, "/api/voice/barge-in", `{}`},
@@ -184,7 +187,7 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 
 	// 3. Valid X-AgyPet-Token header and Authorization: Bearer succeed on sensitive GETs and POSTs.
 	for _, cli := range []*http.Client{h.client, xHeaderClient} {
-		for _, p := range []string{"/api/config", "/api/state", "/api/triage", "/api/voice/providers"} {
+		for _, p := range []string{"/api/config", "/api/state", "/api/triage", "/api/voice/providers", "/api/voice/speaker/status"} {
 			resp, err := cli.Get(h.baseURL + p)
 			if err != nil || resp.StatusCode != http.StatusOK {
 				t.Fatalf("authenticated GET %s failed: err=%v resp=%v", p, err, resp)
@@ -563,6 +566,12 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true,"text":"hello","backend":"qwen3_asr"}`))
 		case "/vad/turn_detect":
 			_, _ = w.Write([]byte(`{"complete":true,"probability":0.95,"recommended_wait_ms":0,"engine":"mock"}`))
+		case "/speaker/status":
+			_, _ = w.Write([]byte(`{"ok":true,"available":true,"lockState":"unlocked"}`))
+		case "/speaker/reset":
+			_, _ = w.Write([]byte(`{"ok":true,"lockState":"unlocked","reset":true}`))
+		case "/speaker/probe":
+			_, _ = w.Write([]byte(`{"ok":true,"available":true,"hasSpeech":true,"allowed":true,"filtered":false}`))
 		case "/voices":
 			_, _ = w.Write([]byte(`{"voices":[{"id":"mochi_moe","name":"Mochi"}]}`))
 		default:
@@ -597,6 +606,15 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 	if _, err := mgr.TurnDetect(ctx, nil, 16000, "hello"); err != nil {
 		t.Fatalf("TurnDetect: %v", err)
 	}
+	if _, err := mgr.SpeakerStatus(ctx, "s1"); err != nil {
+		t.Fatalf("SpeakerStatus: %v", err)
+	}
+	if _, err := mgr.SpeakerProbe(ctx, []byte{1, 2, 3, 4}, "audio/pcm", 16000, "s1", "balanced", false, true, true); err != nil {
+		t.Fatalf("SpeakerProbe: %v", err)
+	}
+	if _, err := mgr.SpeakerReset(ctx, "s1", "test"); err != nil {
+		t.Fatalf("SpeakerReset: %v", err)
+	}
 	if _, err := mgr.FetchVoices(ctx); err != nil {
 		t.Fatalf("FetchVoices: %v", err)
 	}
@@ -605,7 +623,7 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 	mgr.StopProcess(ctx)
 
 	wantAuth := "Bearer " + wantToken
-	for _, p := range []string{"/health", "/synthesize", "/synthesize/stream", "/stt/warmup", "/stt/keepalive", "/stt/transcribe", "/vad/turn_detect", "/voices", "/cancel", "/shutdown"} {
+	for _, p := range []string{"/health", "/synthesize", "/synthesize/stream", "/stt/warmup", "/stt/keepalive", "/stt/transcribe", "/vad/turn_detect", "/speaker/status", "/speaker/probe", "/speaker/reset", "/voices", "/cancel", "/shutdown"} {
 		mu.Lock()
 		got := seenPaths[p]
 		mu.Unlock()

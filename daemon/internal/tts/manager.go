@@ -42,18 +42,86 @@ type SynthesizeRequest struct {
 
 // TranscribeResponse matches voice-engine POST /stt/transcribe output (camelCase & snake_case compatible).
 type TranscribeResponse struct {
-	OK          bool    `json:"ok"`
-	Text        string  `json:"text"`
-	RawText     string  `json:"raw_text,omitempty"`
-	Backend     string  `json:"backend,omitempty"`
-	Engine      string  `json:"engine,omitempty"`
-	DurationSec float64 `json:"durationSec,omitempty"`
-	DurationMs  int     `json:"duration_ms,omitempty"`
-	TrimmedMs   int     `json:"trimmed_ms,omitempty"`
-	LatencyMs   int     `json:"latencyMs,omitempty"`
-	Language    string  `json:"language,omitempty"`
-	Emotion     string  `json:"emotion,omitempty"`
-	Degraded    bool    `json:"degraded,omitempty"`
+	OK                bool    `json:"ok"`
+	Text              string  `json:"text"`
+	RawText           string  `json:"raw_text,omitempty"`
+	Backend           string  `json:"backend,omitempty"`
+	Engine            string  `json:"engine,omitempty"`
+	DurationSec       float64 `json:"durationSec,omitempty"`
+	DurationMs        int     `json:"duration_ms,omitempty"`
+	TrimmedMs         int     `json:"trimmed_ms,omitempty"`
+	LatencyMs         int     `json:"latencyMs,omitempty"`
+	Language          string  `json:"language,omitempty"`
+	Emotion           string  `json:"emotion,omitempty"`
+	Degraded          bool    `json:"degraded,omitempty"`
+	Filtered          bool    `json:"filtered,omitempty"`
+	FilterReason      string  `json:"filterReason,omitempty"`
+	HasSpeech         *bool   `json:"hasSpeech,omitempty"`
+	SpeechSec         float64 `json:"speechSec,omitempty"`
+	SpeechRatio       float64 `json:"speechRatio,omitempty"`
+	SpeakerScore      float64 `json:"speakerScore,omitempty"`
+	Threshold         float64 `json:"threshold,omitempty"`
+	LockState         string  `json:"lockState,omitempty"`
+	EnrolledSpeechSec float64 `json:"enrolledSpeechSec,omitempty"`
+	RejectedStreak    int     `json:"rejectedStreak,omitempty"`
+}
+
+// TranscribeOptions configures a POST /stt/transcribe request to voice-engine.
+type TranscribeOptions struct {
+	Backend     string
+	Language    string
+	Hotwords    []string
+	PackID      string
+	SampleRate  int
+	ContentType string
+	SessionID   string
+	Source      string
+	NeuralVAD   bool
+	SpeakerLock bool
+	LockMode    string
+	AllowEnroll *bool
+}
+
+// SpeakerStatusResponse matches voice-engine GET /speaker/status output.
+type SpeakerStatusResponse struct {
+	OK                bool    `json:"ok"`
+	Available         bool    `json:"available"`
+	VADAvailable      bool    `json:"vadAvailable"`
+	SpeakerAvailable  bool    `json:"speakerAvailable"`
+	VADBackend        string  `json:"vadBackend,omitempty"`
+	SpeakerBackend    string  `json:"speakerBackend,omitempty"`
+	ModelLoaded       bool    `json:"modelLoaded"`
+	SessionID         string  `json:"sessionId,omitempty"`
+	LockState         string  `json:"lockState"`
+	EnrolledSpeechSec float64 `json:"enrolledSpeechSec"`
+	RejectedStreak    int     `json:"rejectedStreak"`
+	Mode              string  `json:"mode,omitempty"`
+}
+
+// SpeakerProbeResponse matches voice-engine POST /speaker/probe output.
+type SpeakerProbeResponse struct {
+	OK                bool    `json:"ok"`
+	Available         bool    `json:"available"`
+	HasSpeech         bool    `json:"hasSpeech"`
+	SpeechSec         float64 `json:"speechSec"`
+	SpeechRatio       float64 `json:"speechRatio"`
+	Allowed           bool    `json:"allowed"`
+	Filtered          bool    `json:"filtered"`
+	FilterReason      string  `json:"filterReason,omitempty"`
+	SpeakerScore      float64 `json:"speakerScore"`
+	Threshold         float64 `json:"threshold"`
+	LockState         string  `json:"lockState,omitempty"`
+	EnrolledSpeechSec float64 `json:"enrolledSpeechSec"`
+	RejectedStreak    int     `json:"rejectedStreak"`
+	LatencyMs         int     `json:"latencyMs"`
+}
+
+// SpeakerResetResponse matches voice-engine POST /speaker/reset output.
+type SpeakerResetResponse struct {
+	OK        bool   `json:"ok"`
+	SessionID string `json:"sessionId,omitempty"`
+	LockState string `json:"lockState"`
+	Reset     bool   `json:"reset"`
 }
 
 // PCMStreamMeta describes the raw PCM format returned by POST /synthesize/stream?format=pcm.
@@ -353,6 +421,26 @@ func (m *Manager) Transcribe(
 	packID string,
 	sampleRate ...int,
 ) (TranscribeResponse, error) {
+	sr := 16000
+	if len(sampleRate) > 0 && sampleRate[0] > 0 {
+		sr = sampleRate[0]
+	}
+	return m.TranscribeWithOptions(ctx, wavBytes, TranscribeOptions{
+		Backend:    backend,
+		Language:   language,
+		Hotwords:   hotwords,
+		PackID:     packID,
+		SampleRate: sr,
+	})
+}
+
+// TranscribeWithOptions sends raw WAV/PCM audio bytes to local voice-engine POST /stt/transcribe
+// with optional neural VAD and session speaker-lock parameters.
+func (m *Manager) TranscribeWithOptions(
+	ctx context.Context,
+	wavBytes []byte,
+	opts TranscribeOptions,
+) (TranscribeResponse, error) {
 	if len(wavBytes) == 0 {
 		return TranscribeResponse{}, errors.New("empty audio")
 	}
@@ -366,27 +454,48 @@ func (m *Manager) Transcribe(
 	}
 
 	q := url.Values{}
-	if b := strings.TrimSpace(backend); b != "" {
+	if b := strings.TrimSpace(opts.Backend); b != "" {
 		q.Set("backend", b)
 	}
-	if lang := strings.TrimSpace(language); lang != "" {
+	if lang := strings.TrimSpace(opts.Language); lang != "" {
 		q.Set("language", lang)
 	}
-	if pk := strings.TrimSpace(packID); pk != "" {
+	if pk := strings.TrimSpace(opts.PackID); pk != "" {
 		q.Set("pack_id", pk)
 	}
-	sr := 16000
-	if len(sampleRate) > 0 && sampleRate[0] > 0 {
-		sr = sampleRate[0]
+	sr := opts.SampleRate
+	if sr <= 0 {
+		sr = 16000
 	}
 	q.Set("sample_rate", strconv.Itoa(sr))
 	q.Set("trim_silence", "true")
-	if len(hotwords) > 0 {
-		capped := hotwords
+	if len(opts.Hotwords) > 0 {
+		capped := opts.Hotwords
 		if len(capped) > 15 {
 			capped = capped[:15]
 		}
 		q.Set("hotwords", strings.Join(capped, ","))
+	}
+
+	sid := strings.TrimSpace(opts.SessionID)
+	src := strings.TrimSpace(opts.Source)
+	lockMode := strings.TrimSpace(opts.LockMode)
+	if lockMode != "" {
+		lockMode = model.NormalizeSpeakerLockMode(lockMode)
+	}
+	if sid != "" {
+		q.Set("session_id", sid)
+	}
+	if src != "" {
+		q.Set("source", src)
+	}
+	q.Set("neural_vad", strconv.FormatBool(opts.NeuralVAD))
+	q.Set("speaker_lock", strconv.FormatBool(opts.SpeakerLock))
+	if lockMode != "" {
+		q.Set("lock_mode", lockMode)
+	}
+	if opts.AllowEnroll != nil {
+		q.Set("allow_enroll", strconv.FormatBool(*opts.AllowEnroll))
 	}
 
 	endpoint := m.baseURL + "/stt/transcribe"
@@ -396,6 +505,8 @@ func (m *Manager) Transcribe(
 	contentType := "application/octet-stream"
 	if len(wavBytes) >= 12 && string(wavBytes[:4]) == "RIFF" && string(wavBytes[8:12]) == "WAVE" {
 		contentType = "audio/wav"
+	} else if ct := strings.TrimSpace(opts.ContentType); ct != "" && !strings.HasPrefix(strings.ToLower(ct), "application/json") {
+		contentType = ct
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wavBytes))
@@ -403,6 +514,20 @@ func (m *Manager) Transcribe(
 		return TranscribeResponse{}, err
 	}
 	httpReq.Header.Set("Content-Type", contentType)
+	if sid != "" {
+		httpReq.Header.Set("X-STT-Session-Id", sid)
+	}
+	if src != "" {
+		httpReq.Header.Set("X-STT-Source", src)
+	}
+	httpReq.Header.Set("X-STT-Neural-Vad", strconv.FormatBool(opts.NeuralVAD))
+	httpReq.Header.Set("X-STT-Speaker-Lock", strconv.FormatBool(opts.SpeakerLock))
+	if lockMode != "" {
+		httpReq.Header.Set("X-STT-Lock-Mode", lockMode)
+	}
+	if opts.AllowEnroll != nil {
+		httpReq.Header.Set("X-STT-Allow-Enroll", strconv.FormatBool(*opts.AllowEnroll))
+	}
 	m.applyAuth(httpReq)
 
 	resp, err := m.httpClient.Do(httpReq)
@@ -422,36 +547,61 @@ func (m *Manager) Transcribe(
 		return TranscribeResponse{}, fmt.Errorf("%w: stt status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
 	var raw struct {
-		OK             *bool   `json:"ok"`
-		Text           string  `json:"text"`
-		RawText        string  `json:"raw_text"`
-		Backend        string  `json:"backend"`
-		Engine         string  `json:"engine"`
-		DurationSec    float64 `json:"durationSec"`
-		DurationMs     int     `json:"duration_ms"`
-		TrimmedMs      int     `json:"trimmed_ms"`
-		LatencyMs      int     `json:"latencyMs"`
-		LatencyMsSnake int     `json:"latency_ms"`
-		Language       string  `json:"language"`
-		Emotion        string  `json:"emotion"`
-		Degraded       bool    `json:"degraded"`
+		OK                *bool   `json:"ok"`
+		Text              string  `json:"text"`
+		RawText           string  `json:"raw_text"`
+		RawTextCamel      string  `json:"rawText"`
+		Backend           string  `json:"backend"`
+		Engine            string  `json:"engine"`
+		DurationSec       float64 `json:"durationSec"`
+		DurationMs        int     `json:"duration_ms"`
+		TrimmedMs         int     `json:"trimmed_ms"`
+		LatencyMs         int     `json:"latencyMs"`
+		LatencyMsSnake    int     `json:"latency_ms"`
+		Language          string  `json:"language"`
+		Emotion           string  `json:"emotion"`
+		Degraded          bool    `json:"degraded"`
+		Filtered          bool    `json:"filtered"`
+		FilterReason      string  `json:"filterReason"`
+		HasSpeech         *bool   `json:"hasSpeech"`
+		SpeechSec         float64 `json:"speechSec"`
+		SpeechRatio       float64 `json:"speechRatio"`
+		SpeakerScore      float64 `json:"speakerScore"`
+		Threshold         float64 `json:"threshold"`
+		LockState         string  `json:"lockState"`
+		EnrolledSpeechSec float64 `json:"enrolledSpeechSec"`
+		RejectedStreak    int     `json:"rejectedStreak"`
 	}
 	if err := json.Unmarshal(respBytes, &raw); err != nil {
 		return TranscribeResponse{}, err
 	}
+	rawText := raw.RawText
+	if rawText == "" {
+		rawText = raw.RawTextCamel
+	}
 	out := TranscribeResponse{
-		OK:          true,
-		Text:        raw.Text,
-		RawText:     raw.RawText,
-		Backend:     raw.Backend,
-		Engine:      raw.Engine,
-		DurationSec: raw.DurationSec,
-		DurationMs:  raw.DurationMs,
-		TrimmedMs:   raw.TrimmedMs,
-		LatencyMs:   raw.LatencyMs,
-		Language:    raw.Language,
-		Emotion:     raw.Emotion,
-		Degraded:    raw.Degraded,
+		OK:                true,
+		Text:              raw.Text,
+		RawText:           rawText,
+		Backend:           raw.Backend,
+		Engine:            raw.Engine,
+		DurationSec:       raw.DurationSec,
+		DurationMs:        raw.DurationMs,
+		TrimmedMs:         raw.TrimmedMs,
+		LatencyMs:         raw.LatencyMs,
+		Language:          raw.Language,
+		Emotion:           raw.Emotion,
+		Degraded:          raw.Degraded,
+		Filtered:          raw.Filtered,
+		FilterReason:      raw.FilterReason,
+		HasSpeech:         raw.HasSpeech,
+		SpeechSec:         raw.SpeechSec,
+		SpeechRatio:       raw.SpeechRatio,
+		SpeakerScore:      raw.SpeakerScore,
+		Threshold:         raw.Threshold,
+		LockState:         raw.LockState,
+		EnrolledSpeechSec: raw.EnrolledSpeechSec,
+		RejectedStreak:    raw.RejectedStreak,
 	}
 	if raw.OK != nil {
 		out.OK = *raw.OK
@@ -463,10 +613,10 @@ func (m *Manager) Transcribe(
 		out.Engine = out.Backend
 	}
 	if out.Backend == "" {
-		out.Backend = backend
-		out.Engine = backend
+		out.Backend = opts.Backend
+		out.Engine = opts.Backend
 	}
-	if out.RawText == "" {
+	if out.RawText == "" && !out.Filtered {
 		out.RawText = out.Text
 	}
 	if out.LatencyMs == 0 && raw.LatencyMsSnake > 0 {
@@ -477,6 +627,157 @@ func (m *Manager) Transcribe(
 	}
 	if out.DurationSec == 0 && out.DurationMs > 0 {
 		out.DurationSec = float64(out.DurationMs) / 1000.0
+	}
+	return out, nil
+}
+
+// SpeakerStatus queries voice-engine GET /speaker/status without cold-spawning the subprocess.
+func (m *Manager) SpeakerStatus(ctx context.Context, sessionID string) (SpeakerStatusResponse, error) {
+	if m.Status() != StatusReady {
+		return SpeakerStatusResponse{}, ErrUnavailable
+	}
+	endpoint := m.baseURL + "/speaker/status"
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		q := url.Values{}
+		q.Set("session_id", sid)
+		endpoint += "?" + q.Encode()
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return SpeakerStatusResponse{}, err
+	}
+	m.applyAuth(httpReq)
+	resp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		return SpeakerStatusResponse{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return SpeakerStatusResponse{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return SpeakerStatusResponse{}, fmt.Errorf("%w: speaker status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out SpeakerStatusResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return SpeakerStatusResponse{}, err
+	}
+	return out, nil
+}
+
+// SpeakerReset calls voice-engine POST /speaker/reset without cold-spawning the subprocess.
+func (m *Manager) SpeakerReset(ctx context.Context, sessionID, reason string) (SpeakerResetResponse, error) {
+	if m.Status() != StatusReady {
+		return SpeakerResetResponse{}, ErrUnavailable
+	}
+	bodyMap := map[string]string{}
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		bodyMap["session_id"] = sid
+	}
+	if rsn := strings.TrimSpace(reason); rsn != "" {
+		bodyMap["reason"] = rsn
+	}
+	payload, err := json.Marshal(bodyMap)
+	if err != nil {
+		return SpeakerResetResponse{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/speaker/reset", bytes.NewReader(payload))
+	if err != nil {
+		return SpeakerResetResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	m.applyAuth(httpReq)
+	resp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		return SpeakerResetResponse{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return SpeakerResetResponse{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return SpeakerResetResponse{}, fmt.Errorf("%w: speaker reset status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out SpeakerResetResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return SpeakerResetResponse{}, err
+	}
+	return out, nil
+}
+
+// SpeakerProbe calls voice-engine POST /speaker/probe without cold-spawning the subprocess.
+func (m *Manager) SpeakerProbe(
+	ctx context.Context,
+	audioBytes []byte,
+	contentType string,
+	sampleRate int,
+	sessionID string,
+	mode string,
+	allowEnroll bool,
+	neuralVAD bool,
+	speakerLock bool,
+) (SpeakerProbeResponse, error) {
+	if m.Status() != StatusReady {
+		return SpeakerProbeResponse{}, ErrUnavailable
+	}
+	if len(audioBytes) == 0 {
+		return SpeakerProbeResponse{}, errors.New("empty audio")
+	}
+	if sampleRate <= 0 {
+		sampleRate = 16000
+	}
+	normMode := model.NormalizeSpeakerLockMode(mode)
+	sid := strings.TrimSpace(sessionID)
+
+	q := url.Values{}
+	q.Set("sample_rate", strconv.Itoa(sampleRate))
+	if sid != "" {
+		q.Set("session_id", sid)
+	}
+	q.Set("mode", normMode)
+	q.Set("allow_enroll", strconv.FormatBool(allowEnroll))
+	q.Set("neural_vad", strconv.FormatBool(neuralVAD))
+	q.Set("speaker_lock", strconv.FormatBool(speakerLock))
+
+	ct := "audio/pcm"
+	if len(audioBytes) >= 12 && string(audioBytes[:4]) == "RIFF" && string(audioBytes[8:12]) == "WAVE" {
+		ct = "audio/wav"
+	} else if trimmed := strings.TrimSpace(contentType); trimmed != "" && !strings.HasPrefix(strings.ToLower(trimmed), "application/json") {
+		ct = trimmed
+	}
+
+	endpoint := m.baseURL + "/speaker/probe?" + q.Encode()
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(audioBytes))
+	if err != nil {
+		return SpeakerProbeResponse{}, err
+	}
+	httpReq.Header.Set("Content-Type", ct)
+	if sid != "" {
+		httpReq.Header.Set("X-STT-Session-Id", sid)
+	}
+	httpReq.Header.Set("X-STT-Lock-Mode", normMode)
+	httpReq.Header.Set("X-STT-Allow-Enroll", strconv.FormatBool(allowEnroll))
+	httpReq.Header.Set("X-STT-Neural-Vad", strconv.FormatBool(neuralVAD))
+	httpReq.Header.Set("X-STT-Speaker-Lock", strconv.FormatBool(speakerLock))
+	m.applyAuth(httpReq)
+
+	resp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		return SpeakerProbeResponse{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return SpeakerProbeResponse{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return SpeakerProbeResponse{}, fmt.Errorf("%w: speaker probe status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out SpeakerProbeResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return SpeakerProbeResponse{}, err
 	}
 	return out, nil
 }

@@ -379,3 +379,70 @@ func TestCloudSeparateSTTTTSModelsAndVolcengineHeadersAndAuthCheck(t *testing.T)
 			gotAccessKey, gotResourceID, gotUserUID, gotReqID)
 	}
 }
+
+func TestLocalProviderForwardsSpeakerGateOptionsAndResult(t *testing.T) {
+	var gotQuery string
+	var gotHeaders http.Header
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/stt/transcribe":
+			gotQuery = r.URL.RawQuery
+			gotHeaders = r.Header.Clone()
+			_, _ = w.Write([]byte(`{
+				"ok":true,"text":"","rawText":"","filtered":true,"filterReason":"non_speech",
+				"hasSpeech":false,"speechSec":0.05,"speechRatio":0.03,"speakerScore":0.0,
+				"threshold":0.45,"lockState":"probing","enrolledSpeechSec":0.0,"rejectedStreak":1,
+				"engine":"speaker_gate","backend":"qwen3_asr","latencyMs":19
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+	mgr := tts.NewManager(tts.Options{
+		BaseURL:      "http://local-gate.test",
+		HTTPClient:   client,
+		DisableSpawn: true,
+	})
+	defer mgr.Close()
+
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry(store, mgr, nil)
+	allowEnroll := true
+	res, err := reg.Transcribe(context.Background(), STTRequest{
+		Audio:       []byte("RIFF\x00\x00\x00\x00WAVE"),
+		Backend:     "qwen3_asr",
+		SessionID:   "vp-sess-1",
+		Source:      "chat",
+		NeuralVAD:   true,
+		SpeakerLock: true,
+		LockMode:    "relaxed",
+		AllowEnroll: &allowEnroll,
+	})
+	if err != nil {
+		t.Fatalf("Transcribe failed: %v", err)
+	}
+	for _, needle := range []string{"session_id=vp-sess-1", "source=chat", "neural_vad=true", "speaker_lock=true", "lock_mode=relaxed", "allow_enroll=true"} {
+		if !strings.Contains(gotQuery, needle) {
+			t.Fatalf("missing %q in local query %q", needle, gotQuery)
+		}
+	}
+	if gotHeaders.Get("X-STT-Session-Id") != "vp-sess-1" || gotHeaders.Get("X-STT-Source") != "chat" {
+		t.Fatalf("unexpected X-STT headers: %+v", gotHeaders)
+	}
+	if !res.Filtered || res.FilterReason != "non_speech" || res.HasSpeech == nil || *res.HasSpeech ||
+		res.SpeechSec != 0.05 || res.SpeechRatio != 0.03 || res.LockState != "probing" || res.RejectedStreak != 1 {
+		t.Fatalf("unexpected STTResult: %+v", res)
+	}
+}

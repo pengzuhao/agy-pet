@@ -224,6 +224,10 @@ func healLoadedConfig(cfg *model.Config) bool {
 		cfg.STTBackend = def.STTBackend
 		changed = true
 	}
+	if normLockMode := model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode); normLockMode != cfg.SpeakerLockMode {
+		cfg.SpeakerLockMode = normLockMode
+		changed = true
+	}
 
 	for packID := range cfg.PackIdleMotions {
 		if !IsValidPackID(strings.TrimSpace(packID)) {
@@ -436,6 +440,15 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	}
 	if p.STTFinalizeTimeoutSec != nil {
 		cfg.STTFinalizeTimeoutSec = *p.STTFinalizeTimeoutSec
+	}
+	if p.SpeakerLockEnabled != nil {
+		cfg.SpeakerLockEnabled = *p.SpeakerLockEnabled
+	}
+	if p.SpeakerLockMode != nil {
+		cfg.SpeakerLockMode = *p.SpeakerLockMode
+	}
+	if p.NeuralVADEnabled != nil {
+		cfg.NeuralVADEnabled = *p.NeuralVADEnabled
 	}
 	if p.TaskReportMode != nil {
 		cfg.TaskReportMode = *p.TaskReportMode
@@ -683,6 +696,7 @@ func validateAndNormalize(cfg *model.Config) error {
 	if cfg.STTFinalizeTimeoutSec > 3.0 {
 		cfg.STTFinalizeTimeoutSec = 3.0
 	}
+	cfg.SpeakerLockMode = model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode)
 	if cfg.JealousyCooldownSec < 0 {
 		cfg.JealousyCooldownSec = 0
 	}
