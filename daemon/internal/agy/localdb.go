@@ -76,6 +76,7 @@ var (
 	localDBMu           sync.Mutex
 	summariesCache      = make(map[string]*summariesCacheEntry)
 	stepApprovalCache   = make(map[string]stepApprovalCacheEntry)
+	parentsTableMissing = make(map[string]bool)
 	localDBExecCounter  atomic.Int64 // incremented per sqlite3 subprocess execution (for tests)
 )
 
@@ -388,7 +389,26 @@ const recentSummariesWithParentsSQL = `SELECT
 	hex(COALESCE(cs.raw_summary, X''))
 FROM conversation_summaries cs
 LEFT JOIN conversation_parents cp ON cs.conversation_id = cp.conversation_id
-WHERE cs.status = 'CASCADE_RUN_STATUS_RUNNING'
+WHERE (
+    cs.status = 'CASCADE_RUN_STATUS_RUNNING'
+    AND (
+      COALESCE(cs.last_modified_time, '') = ''
+      OR CASE
+           WHEN typeof(cs.last_modified_time) IN ('integer', 'real') THEN
+             datetime(
+               CASE
+                 WHEN cs.last_modified_time > 100000000000000000 THEN cs.last_modified_time / 1000000000
+                 WHEN cs.last_modified_time > 100000000000000 THEN cs.last_modified_time / 1000000
+                 WHEN cs.last_modified_time > 100000000000 THEN cs.last_modified_time / 1000
+                 ELSE cs.last_modified_time
+               END,
+               'unixepoch'
+             )
+           ELSE
+             datetime(cs.last_modified_time)
+         END >= datetime('now', '-24 hours')
+    )
+  )
    OR CASE
         WHEN typeof(cs.last_modified_time) IN ('integer', 'real') THEN
           datetime(
@@ -414,7 +434,26 @@ const recentSummariesNoParentsSQL = `SELECT
 	COALESCE(cs.parent_conversation_id, ''),
 	hex(COALESCE(cs.raw_summary, X''))
 FROM conversation_summaries cs
-WHERE cs.status = 'CASCADE_RUN_STATUS_RUNNING'
+WHERE (
+    cs.status = 'CASCADE_RUN_STATUS_RUNNING'
+    AND (
+      COALESCE(cs.last_modified_time, '') = ''
+      OR CASE
+           WHEN typeof(cs.last_modified_time) IN ('integer', 'real') THEN
+             datetime(
+               CASE
+                 WHEN cs.last_modified_time > 100000000000000000 THEN cs.last_modified_time / 1000000000
+                 WHEN cs.last_modified_time > 100000000000000 THEN cs.last_modified_time / 1000000
+                 WHEN cs.last_modified_time > 100000000000 THEN cs.last_modified_time / 1000
+                 ELSE cs.last_modified_time
+               END,
+               'unixepoch'
+             )
+           ELSE
+             datetime(cs.last_modified_time)
+         END >= datetime('now', '-24 hours')
+    )
+  )
    OR CASE
         WHEN typeof(cs.last_modified_time) IN ('integer', 'real') THEN
           datetime(
@@ -432,11 +471,42 @@ WHERE cs.status = 'CASCADE_RUN_STATUS_RUNNING'
 ORDER BY cs.last_modified_time DESC
 LIMIT 120;`
 
+func isNoParentsTableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "no such table") && strings.Contains(lower, "conversation_parents")
+}
+
+func isParentsTableMissing(summariesPath string) bool {
+	localDBMu.Lock()
+	missing := parentsTableMissing[summariesPath]
+	localDBMu.Unlock()
+	return missing
+}
+
+func markParentsTableMissing(summariesPath string) {
+	localDBMu.Lock()
+	if len(parentsTableMissing) >= localDBMaxCacheEntries {
+		parentsTableMissing = make(map[string]bool)
+	}
+	parentsTableMissing[summariesPath] = true
+	localDBMu.Unlock()
+}
+
 func queryConversationSummaries(summariesPath string, fp dbFingerprint) (map[string]LocalConvState, error) {
+	if isParentsTableMissing(summariesPath) {
+		raw, err := runSQLiteReadOnly(summariesPath, fp, recentSummariesNoParentsSQL)
+		if err != nil {
+			return nil, err
+		}
+		return parseSummaryRows(raw), nil
+	}
 	raw, err := runSQLiteReadOnly(summariesPath, fp, recentSummariesWithParentsSQL)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "no such table") &&
-			strings.Contains(strings.ToLower(err.Error()), "conversation_parents") {
+		if isNoParentsTableErr(err) {
+			markParentsTableMissing(summariesPath)
 			raw, err = runSQLiteReadOnly(summariesPath, fp, recentSummariesNoParentsSQL)
 		}
 		if err != nil {
@@ -451,7 +521,26 @@ func querySingleConversationSummary(summariesPath string, fp dbFingerprint, conv
 		return LocalConvState{}, false, true
 	}
 	// convID is strictly validated to [a-zA-Z0-9_-] above; safe as a single-quoted SQL literal.
-	query := fmt.Sprintf(`SELECT
+	fallbackQuery := fmt.Sprintf(`SELECT
+	cs.conversation_id,
+	hex(CAST(COALESCE(cs.title, '') AS BLOB)),
+	COALESCE(cs.status, ''),
+	COALESCE(cs.last_modified_time, ''),
+	COALESCE(cs.parent_conversation_id, ''),
+	hex(COALESCE(cs.raw_summary, X''))
+FROM conversation_summaries cs
+WHERE cs.conversation_id = '%s'
+LIMIT 1;`, convID)
+
+	parentsMissing := isParentsTableMissing(summariesPath)
+	var (
+		raw string
+		err error
+	)
+	if parentsMissing {
+		raw, err = runSQLiteReadOnly(summariesPath, fp, fallbackQuery)
+	} else {
+		query := fmt.Sprintf(`SELECT
 	cs.conversation_id,
 	hex(CAST(COALESCE(cs.title, '') AS BLOB)),
 	COALESCE(cs.status, ''),
@@ -462,42 +551,39 @@ FROM conversation_summaries cs
 LEFT JOIN conversation_parents cp ON cs.conversation_id = cp.conversation_id
 WHERE cs.conversation_id = '%s'
 LIMIT 1;`, convID)
-
-	raw, err := runSQLiteReadOnly(summariesPath, fp, query)
-	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "no such table") &&
-			strings.Contains(strings.ToLower(err.Error()), "conversation_parents") {
-			fallbackQuery := fmt.Sprintf(`SELECT
-	cs.conversation_id,
-	hex(CAST(COALESCE(cs.title, '') AS BLOB)),
-	COALESCE(cs.status, ''),
-	COALESCE(cs.last_modified_time, ''),
-	COALESCE(cs.parent_conversation_id, ''),
-	hex(COALESCE(cs.raw_summary, X''))
-FROM conversation_summaries cs
-WHERE cs.conversation_id = '%s'
-LIMIT 1;`, convID)
+		raw, err = runSQLiteReadOnly(summariesPath, fp, query)
+		if err != nil && isNoParentsTableErr(err) {
+			parentsMissing = true
+			markParentsTableMissing(summariesPath)
 			raw, err = runSQLiteReadOnly(summariesPath, fp, fallbackQuery)
 		}
-		if err != nil {
-			return LocalConvState{}, false, false
-		}
+	}
+	if err != nil {
+		return LocalConvState{}, false, false
 	}
 	rows := parseSummaryRows(raw)
 	if st, ok := rows[convID]; ok {
 		return st, true, true
 	}
 
+	if parentsMissing {
+		return LocalConvState{}, false, true
+	}
+
 	// If a brand-new subagent is registered in conversation_parents before its summary row flushes.
 	parentQuery := fmt.Sprintf(`SELECT COALESCE(parent_id, '') FROM conversation_parents WHERE conversation_id = '%s' LIMIT 1;`, convID)
 	parentRaw, err := runSQLiteReadOnly(summariesPath, fp, parentQuery)
-	if err == nil {
-		if parentID := strings.TrimSpace(parentRaw); parentID != "" {
-			return LocalConvState{
-				ID:                   convID,
-				ParentConversationID: parentID,
-			}, true, true
+	if err != nil {
+		if isNoParentsTableErr(err) {
+			markParentsTableMissing(summariesPath)
 		}
+		return LocalConvState{}, false, true
+	}
+	if parentID := strings.TrimSpace(parentRaw); parentID != "" {
+		return LocalConvState{
+			ID:                   convID,
+			ParentConversationID: parentID,
+		}, true, true
 	}
 	return LocalConvState{}, false, true
 }

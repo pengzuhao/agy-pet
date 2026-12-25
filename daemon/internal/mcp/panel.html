@@ -2116,19 +2116,93 @@
     return invokeStandaloneHTTP(name, args, okToast);
   }
 
+  // --- Standalone HTTP Auth Token Helpers ---
+  function resolveStandaloneToken() {
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      const fromQuery = (params.get('token') || '').trim();
+      if (fromQuery) {
+        try { window.sessionStorage.setItem('agypet_auth_token', fromQuery); } catch (_e) {}
+        return fromQuery;
+      }
+    } catch (_e) {}
+    if (typeof window.__AGYPET_AUTH_TOKEN__ === 'string' && window.__AGYPET_AUTH_TOKEN__.trim()) {
+      return window.__AGYPET_AUTH_TOKEN__.trim();
+    }
+    try {
+      const meta = document.querySelector('meta[name="agypet-token"]');
+      const metaVal = meta && meta.getAttribute('content') ? meta.getAttribute('content').trim() : '';
+      if (metaVal) return metaVal;
+    } catch (_e) {}
+    try {
+      const stored = (window.sessionStorage.getItem('agypet_auth_token') || '').trim();
+      if (stored) return stored;
+    } catch (_e) {}
+    return '';
+  }
+
+  let standaloneAuthToken = resolveStandaloneToken();
+
+  function setStandaloneToken(tok) {
+    standaloneAuthToken = String(tok || '').trim();
+    try {
+      if (standaloneAuthToken) {
+        window.sessionStorage.setItem('agypet_auth_token', standaloneAuthToken);
+      } else {
+        window.sessionStorage.removeItem('agypet_auth_token');
+      }
+    } catch (_e) {}
+  }
+
+  function standaloneHeaders(extra) {
+    const hdrs = Object.assign({}, extra || {});
+    if (standaloneAuthToken) {
+      hdrs.Authorization = `Bearer ${standaloneAuthToken}`;
+    }
+    return hdrs;
+  }
+
+  function buildAuthRequiredBanner(statusCode) {
+    return {
+      id: 'auth-required',
+      tone: 'err',
+      text: `本地服务要求 Bearer 访问令牌 (HTTP ${statusCode})。请通过 MCP 宿主打开面板，或点击输入 ~/.config/agy-pet/auth.token 中的令牌。`,
+      actions: [
+        { id: 'set-token', label: '🔑 输入访问令牌', primary: true },
+        { id: 'recheck', label: state.recheckBusy ? '检测中…' : '重新检测' }
+      ]
+    };
+  }
+
   async function invokeStandaloneHTTP(name, args, okToast) {
     const base = state.daemonUrl;
+    const authFail = (status) => {
+      const msg = `认证失败 (HTTP ${status})：请在 URL 参数 ?token= 或提示中输入本地 auth.token`;
+      setBanner(buildAuthRequiredBanner(status));
+      showToast(msg);
+      return { isError: true, content: [{ type: 'text', text: msg }] };
+    };
     try {
       if (name === 'pet_app_state') {
         const [hRes, sRes, pRes] = await Promise.all([
           fetch(`${base}/api/health`),
-          fetch(`${base}/api/state`),
+          fetch(`${base}/api/state`, { headers: standaloneHeaders() }),
           fetch(`${base}/api/packs`)
         ]);
+        if (sRes.status === 401 || sRes.status === 403) {
+          if (hRes.ok) {
+            state.daemonOnline = true;
+            renderAll(false);
+          }
+          return authFail(sRes.status);
+        }
         if (!hRes.ok || !sRes.ok) throw new Error('offline');
         const health = await hRes.json();
         const snap = await sRes.json();
         const packs = pRes.ok ? await pRes.json() : [];
+        if (state.banner && state.banner.id === 'auth-required') {
+          state.banner = null;
+        }
         const payload = {
           daemonOnline: true,
           daemonUrl: base,
@@ -2149,9 +2223,10 @@
       if (name === 'pet_app_update_config') {
         const r = await fetch(`${base}/api/config`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: standaloneHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(args || {})
         });
+        if (r.status === 401 || r.status === 403) return authFail(r.status);
         if (!r.ok) {
           return { isError: true, content: [{ type: 'text', text: `更新配置失败 (HTTP ${r.status})` }] };
         }
@@ -2164,9 +2239,10 @@
       if (name === 'pet_app_lifecycle') {
         const r = await fetch(`${base}/api/lifecycle`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: standaloneHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ action: args && args.action })
         });
+        if (r.status === 401 || r.status === 403) return authFail(r.status);
         const body = await r.json().catch(() => ({}));
         if (!r.ok || body.ok === false) {
           return { isError: true, content: [{ type: 'text', text: body.error || `操作失败 (HTTP ${r.status})` }], structuredContent: body };
@@ -2176,42 +2252,56 @@
       if (name === 'pet_switch_pack') {
         const r = await fetch(`${base}/api/config`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: standaloneHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ packId: args.packId })
         });
+        if (r.status === 401 || r.status === 403) return authFail(r.status);
         if (r.ok) {
           state.config = await r.json();
           renderAll(true);
           if (okToast) showToast(okToast);
         }
-        return { isError: !r.ok };
+        return { isError: !r.ok, content: r.ok ? [] : [{ type: 'text', text: `切换角色失败 (HTTP ${r.status})` }] };
       }
       if (name === 'pet_set_idle_motion') {
         const body = { packIdleMotions: { [args.packId]: { mode: args.mode, pin: args.pin || '', clips: args.clips || [] } } };
         const r = await fetch(`${base}/api/config`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: standaloneHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(body)
         });
+        if (r.status === 401 || r.status === 403) return authFail(r.status);
         if (r.ok) {
           state.config = await r.json();
           renderAll(true);
           if (okToast) showToast(okToast);
         }
-        return { isError: !r.ok };
+        return { isError: !r.ok, content: r.ok ? [] : [{ type: 'text', text: `更新动作模式失败 (HTTP ${r.status})` }] };
       }
       if (name === 'pet_play_motion') {
-        await fetch(`${base}/api/motion/play`, {
+        const r = await fetch(`${base}/api/motion/play`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: standaloneHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify(args)
         });
+        if (r.status === 401 || r.status === 403) return authFail(r.status);
+        if (!r.ok) {
+          return { isError: true, content: [{ type: 'text', text: `播放动作失败 (HTTP ${r.status})` }] };
+        }
         if (okToast) showToast(okToast);
         return { isError: false };
       }
       if (name === 'pet_toggle_showcase') {
         const ep = args.action === 'stop' ? '/api/showcase/stop' : '/api/showcase/start';
-        await fetch(`${base}${ep}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const r = await fetch(`${base}${ep}`, {
+          method: 'POST',
+          headers: standaloneHeaders({ 'Content-Type': 'application/json' }),
+          body: '{}'
+        });
+        if (r.status === 401 || r.status === 403) return authFail(r.status);
+        if (!r.ok) {
+          return { isError: true, content: [{ type: 'text', text: `切换演示失败 (HTTP ${r.status})` }] };
+        }
         await invokeStandaloneHTTP('pet_app_state', {});
         if (okToast) showToast(okToast);
         return { isError: false };
@@ -2599,6 +2689,14 @@
         }
       } catch (_e) {
         await copyText('/pet-connect', '已复制 /pet-connect');
+      }
+    } else if (act === 'set-token') {
+      const entered = typeof window.prompt === 'function'
+        ? window.prompt('请输入本地 AGY-Pet 访问令牌（位于 ~/.config/agy-pet/auth.token）：', standaloneAuthToken || '')
+        : '';
+      if (entered != null && entered.trim()) {
+        setStandaloneToken(entered.trim());
+        await handleRecheck();
       }
     } else if (act === 'recheck') {
       await handleRecheck();

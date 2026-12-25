@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/mcp"
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
 )
 
@@ -92,6 +93,8 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 	}{
 		// Sensitive GETs
 		{http.MethodGet, "/api/config", ""},
+		{http.MethodGet, "/api/state", ""},
+		{http.MethodGet, "/api/triage", ""},
 		{http.MethodGet, "/api/voice/providers", ""},
 		{http.MethodGet, "/ws/voice", ""},
 		{http.MethodGet, "/api/events", ""},
@@ -164,19 +167,24 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		}
 	}
 
-	// 2. ?token= query param MUST NOT work on REST routes like GET/POST /api/config.
-	for _, m := range []string{http.MethodGet, http.MethodPost} {
-		req, _ := http.NewRequest(m, h.baseURL+"/api/config?token="+h.srv.AuthToken(), strings.NewReader(`{}`))
+	// 2. ?token= query param MUST NOT work on REST routes like GET/POST /api/config, /api/state, /api/triage.
+	for _, tc := range [][2]string{
+		{http.MethodGet, "/api/config"},
+		{http.MethodPost, "/api/config"},
+		{http.MethodGet, "/api/state"},
+		{http.MethodGet, "/api/triage"},
+	} {
+		req, _ := http.NewRequest(tc[0], h.baseURL+tc[1]+"?token="+h.srv.AuthToken(), strings.NewReader(`{}`))
 		resp, err := unauthClient.Do(req)
 		if err != nil || resp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("%s /api/config?token=... must be rejected with 401, got err=%v resp=%v", m, err, resp)
+			t.Fatalf("%s %s?token=... must be rejected with 401, got err=%v resp=%v", tc[0], tc[1], err, resp)
 		}
 		resp.Body.Close()
 	}
 
 	// 3. Valid X-AgyPet-Token header and Authorization: Bearer succeed on sensitive GETs and POSTs.
 	for _, cli := range []*http.Client{h.client, xHeaderClient} {
-		for _, p := range []string{"/api/config", "/api/voice/providers"} {
+		for _, p := range []string{"/api/config", "/api/state", "/api/triage", "/api/voice/providers"} {
 			resp, err := cli.Get(h.baseURL + p)
 			if err != nil || resp.StatusCode != http.StatusOK {
 				t.Fatalf("authenticated GET %s failed: err=%v resp=%v", p, err, resp)
@@ -185,9 +193,10 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		}
 	}
 
-	// 4. Public read endpoints stay readable without token, but MUST reject Origin: null & foreign origins with 403.
-	publicGets := []string{"/api/health", "/packs/dafeiyu/pack.json", "/audio/meow.wav"}
-	for _, p := range publicGets {
+	// 4. Public read endpoints (/api/health, /audio/*) stay readable without token,
+	//    but MUST reject Origin: null & foreign origins with 403.
+	publicStrictGets := []string{"/api/health", "/audio/meow.wav"}
+	for _, p := range publicStrictGets {
 		resp, err := unauthClient.Get(h.baseURL + p)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("public GET %s without Origin failed: err=%v resp=%v", p, err, resp)
@@ -202,6 +211,149 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 				t.Fatalf("GET %s with Origin=%q expected 403, got err=%v resp=%v", p, badOrigin, err, respBad)
 			}
 			respBad.Body.Close()
+		}
+	}
+
+	// 5. Public read-only /packs/* assets MUST allow Origin: null and IDE webview origins
+	//    with ACAO: * so sandboxed MCP App panel.html iframes can load videos/manifests.
+	for _, orig := range []string{"", "null", "vscode-webview://0123456789abcdef", "http://127.0.0.1:17388"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			req, _ := http.NewRequest(method, h.baseURL+"/packs/dafeiyu/pack.json", nil)
+			if orig != "" {
+				req.Header.Set("Origin", orig)
+			}
+			resp, err := unauthClient.Do(req)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s /packs/dafeiyu/pack.json with Origin=%q failed: err=%v resp=%v", method, orig, err, resp)
+			}
+			if acao := resp.Header.Get("Access-Control-Allow-Origin"); acao != "*" {
+				t.Fatalf("%s /packs/dafeiyu/pack.json with Origin=%q expected ACAO=*, got %q", method, orig, acao)
+			}
+			resp.Body.Close()
+		}
+	}
+	// Mutating methods on /packs/* must still be rejected for untrusted origins.
+	reqPostPack, _ := http.NewRequest(http.MethodPost, h.baseURL+"/packs/dafeiyu/pack.json", strings.NewReader(`{}`))
+	reqPostPack.Header.Set("Origin", "null")
+	respPostPack, err := unauthClient.Do(reqPostPack)
+	if err != nil || respPostPack.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST /packs/* with Origin=null expected 403, got err=%v resp=%v", err, respPostPack)
+	}
+	respPostPack.Body.Close()
+}
+
+func TestSecurityDNSRebindingHostValidation(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	// Allowed loopback Hosts (plus empty Host for in-memory requests)
+	for _, host := range []string{
+		"",
+		"127.0.0.1",
+		"127.0.0.1:17388",
+		"localhost",
+		"LOCALHOST:17388",
+		"[::1]",
+		"[::1]:17388",
+		"::1",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17388/api/health", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("allowed Host %q expected 200, got %d (body=%s)", host, rec.Code, rec.Body.String())
+		}
+	}
+
+	// DNS rebinding / spoofed external Host headers MUST be rejected with 403 across all routes.
+	badHosts := []string{
+		"evil.example",
+		"evil.example:17388",
+		"127.0.0.1.evil.com:17388",
+		"localhost.evil.com:17388",
+		"127.0.0.1@evil.com:17388",
+		"127.0.0.1:99999",
+		"[::2]:17388",
+		"169.254.169.254:17388",
+	}
+	for _, host := range badHosts {
+		for _, path := range []string{"/api/health", "/api/state", "/api/triage", "/packs/dafeiyu/pack.json", "/mcp"} {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17388"+path, nil)
+			req.Host = host
+			req.Header.Set("Authorization", "Bearer "+h.srv.AuthToken())
+			rec := httptest.NewRecorder()
+			h.handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("Host=%q on %s expected 403, got %d (body=%s)", host, path, rec.Code, rec.Body.String())
+			}
+		}
+	}
+}
+
+func TestSecurityNoAPIKeyLeakageOverRESTAndSSE(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	secrets := []string{
+		"sk-volc-super-secret-key-1111",
+		"sk-dash-super-secret-key-2222",
+		"sk-dg-super-secret-key-3333",
+		"sk-oai-super-secret-key-4444",
+		"sk-llm-super-secret-key-5555",
+	}
+	if _, err := h.srv.deps.ConfigStore.Update(model.ConfigPatch{
+		VoiceProviders: &model.VoiceProvidersPatch{
+			Volcengine:       &model.VoiceProviderEndpointPatch{APIKey: &secrets[0]},
+			DashScope:        &model.VoiceProviderEndpointPatch{APIKey: &secrets[1]},
+			Deepgram:         &model.VoiceProviderEndpointPatch{APIKey: &secrets[2]},
+			OpenAICompatible: &model.VoiceProviderEndpointPatch{APIKey: &secrets[3]},
+		},
+		DirectLLM: &model.DirectLLMPatch{APIKey: &secrets[4]},
+	}); err != nil {
+		t.Fatalf("seed secrets failed: %v", err)
+	}
+
+	assertNoSecrets := func(label, body string) {
+		t.Helper()
+		for _, sec := range secrets {
+			if strings.Contains(body, sec) {
+				t.Fatalf("%s leaked plaintext secret %q in payload: %s", label, sec, body)
+			}
+		}
+		if !strings.Contains(body, "****") {
+			t.Fatalf("%s expected masked key markers (****), got: %s", label, body)
+		}
+	}
+
+	// 1. REST GET /api/config and GET /api/state
+	for _, ep := range []string{"/api/config", "/api/state"} {
+		resp, err := h.client.Get(h.baseURL + ep)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: err=%v resp=%v", ep, err, resp)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		assertNoSecrets("GET "+ep, string(raw))
+	}
+
+	// 2. SSE broadcasts (config, state, config_updated) via lifecycle restart (ParentPID == 0)
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	if _, err := h.srv.ExecuteLifecycle(context.Background(), "restart", "test_sanitize"); err != nil {
+		t.Fatalf("ExecuteLifecycle restart failed: %v", err)
+	}
+
+	seenTypes := map[string]bool{}
+	deadline := time.After(1 * time.Second)
+	for !(seenTypes["config"] && seenTypes["state"] && seenTypes["config_updated"]) {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "config" || ev.Type == "state" || ev.Type == "config_updated" {
+				assertNoSecrets("SSE "+ev.Type, string(ev.Data))
+				seenTypes[ev.Type] = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for SSE events; seen=%+v", seenTypes)
 		}
 	}
 }

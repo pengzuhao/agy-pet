@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
 
 func TestTriageAuthAndOriginEnforcement(t *testing.T) {
@@ -155,10 +157,13 @@ func TestTriagePriorityGroupingAndSanitization(t *testing.T) {
 		t.Fatalf("unexpected IDE approval summary: %q", second.Summary)
 	}
 
-	// Verify errored group with secret redaction & agent tag stripping
+	// Verify errored group with secret redaction, agent tag stripping, and preserved workspace
 	errItem := snap.Errored[0]
 	if errItem.Agent != "codex" || errItem.CanApprove {
 		t.Fatalf("unexpected errored item: %+v", errItem)
+	}
+	if errItem.Workspace != "/Users/dev/work/api" {
+		t.Fatalf("expected errored item to preserve workspace, got %q", errItem.Workspace)
 	}
 	if strings.Contains(errItem.Summary, "secret_token_xyz") || strings.HasPrefix(errItem.Summary, "[Codex") {
 		t.Fatalf("expected redacted/stripped error summary, got %q", errItem.Summary)
@@ -173,14 +178,156 @@ func TestTriagePriorityGroupingAndSanitization(t *testing.T) {
 		t.Fatalf("expected tool + title in working summary, got %q", workItem.Summary)
 	}
 
-	// Verify done group
+	// Verify done group preserves workspace
 	doneItem := snap.Done[0]
 	if doneItem.Agent != "agy" || doneItem.CanApprove || !strings.Contains(doneItem.Summary, "Updated README") {
 		t.Fatalf("unexpected done item: %+v", doneItem)
+	}
+	if doneItem.Workspace != "/Users/dev/work/docs" {
+		t.Fatalf("expected done item to preserve workspace, got %q", doneItem.Workspace)
 	}
 
 	// Verify generatedAt parses as RFC3339
 	if _, err := time.Parse(time.RFC3339, snap.GeneratedAt); err != nil {
 		t.Fatalf("invalid generatedAt %q: %v", snap.GeneratedAt, err)
+	}
+}
+
+func TestTriageConcurrentHookApprovalsAndApprovalPriority(t *testing.T) {
+	h := newTestHarness(t, nil)
+	approvalOn := true
+	if _, err := h.srv.deps.ConfigStore.Update(model.ConfigPatch{ApprovalEnabled: &approvalOn}); err != nil {
+		t.Fatalf("enable approvals: %v", err)
+	}
+
+	// Launch two concurrent PreToolUse hooks:
+	// 1) Claude Code hook omitting session_id -> conversationId becomes "claude-session" (no colon!)
+	// 2) Native AGY hook -> conversationId "agy-conv-2"
+	claudeDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17388/api/agents/claude/hook/PreToolUse",
+			strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"git push origin main"},"cwd":"/Users/dev/claude-repo"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+h.srv.AuthToken())
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		claudeDone <- rec.Code
+	}()
+
+	agyDone := make(chan int, 1)
+	go func() {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:17388/api/hooks/PreToolUse",
+			strings.NewReader(`{"conversationId":"agy-conv-2","cwd":"/Users/dev/agy-repo","toolCall":{"name":"run_command","args":{"CommandLine":"kubectl delete pod foo"}}}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+h.srv.AuthToken())
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		agyDone <- rec.Code
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for h.srv.deps.Approvals.PendingCount() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := h.srv.deps.Approvals.PendingCount(); got != 2 {
+		t.Fatalf("expected 2 concurrent pending approvals, got %d", got)
+	}
+
+	// GET /api/triage must expose BOTH concurrent hook approvals with canApprove: true
+	// and attribute "claude-session" to "claude" (NOT "agy").
+	reqTriage := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17388/api/triage", nil)
+	reqTriage.Header.Set("Authorization", "Bearer "+h.srv.AuthToken())
+	recTriage := httptest.NewRecorder()
+	h.handler.ServeHTTP(recTriage, reqTriage)
+	if recTriage.Code != http.StatusOK {
+		t.Fatalf("GET /api/triage failed: %d %s", recTriage.Code, recTriage.Body.String())
+	}
+	var snap TriageSnapshot
+	if err := json.Unmarshal(recTriage.Body.Bytes(), &snap); err != nil {
+		t.Fatalf("decode triage: %v", err)
+	}
+	if len(snap.NeedsYou) != 2 {
+		t.Fatalf("expected 2 concurrent canApprove items in needsYou, got %+v", snap.NeedsYou)
+	}
+	var claudeReqID, agyReqID string
+	for _, item := range snap.NeedsYou {
+		if !item.CanApprove || item.RequestID == "" {
+			t.Fatalf("expected canApprove=true with RequestID for %+v", item)
+		}
+		switch item.ConversationID {
+		case "claude-session":
+			if item.Agent != "claude" || item.Workspace != "/Users/dev/claude-repo" {
+				t.Fatalf("claude-session misattributed or lost workspace: %+v", item)
+			}
+			claudeReqID = item.RequestID
+		case "agy-conv-2":
+			if item.Agent != "agy" || item.Workspace != "/Users/dev/agy-repo" {
+				t.Fatalf("agy-conv-2 misattributed or lost workspace: %+v", item)
+			}
+			agyReqID = item.RequestID
+		default:
+			t.Fatalf("unexpected conversationId in needsYou: %+v", item)
+		}
+	}
+	if claudeReqID == "" || agyReqID == "" {
+		t.Fatalf("missing request IDs: claude=%q agy=%q", claudeReqID, agyReqID)
+	}
+
+	// Resolve Claude approval first: pet state MUST remain StateApproval while AGY approval is still pending!
+	if _, err := h.srv.deps.Approvals.Resolve(claudeReqID, "allow"); err != nil {
+		t.Fatalf("resolve claude approval: %v", err)
+	}
+	select {
+	case code := <-claudeDone:
+		if code != http.StatusOK {
+			t.Fatalf("claude hook expected 200, got %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for claude hook response")
+	}
+
+	midSnap := h.machine.Snapshot()
+	if midSnap.State != model.StateApproval || midSnap.PendingApprovals != 1 {
+		t.Fatalf("expected StateApproval & PendingApprovals=1 while second approval pending, got state=%s pending=%d", midSnap.State, midSnap.PendingApprovals)
+	}
+
+	// Resolve second (AGY) approval: pet state now transitions cleanly to StateWorking!
+	if _, err := h.srv.deps.Approvals.Resolve(agyReqID, "allow"); err != nil {
+		t.Fatalf("resolve agy approval: %v", err)
+	}
+	select {
+	case code := <-agyDone:
+		if code != http.StatusOK {
+			t.Fatalf("agy hook expected 200, got %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for agy hook response")
+	}
+
+	finalSnap := h.machine.Snapshot()
+	if finalSnap.State != model.StateWorking || finalSnap.PendingApprovals != 0 {
+		t.Fatalf("expected StateWorking & PendingApprovals=0 after all approvals resolved, got state=%s pending=%d", finalSnap.State, finalSnap.PendingApprovals)
+	}
+
+	// Verify notifyNewIDEApprovals suppresses duplicates across ALL concurrent pending hook approvals.
+	apr1 := h.srv.deps.Approvals.CreateWithAgent("agy", "Antigravity", "run_command", "cmd1", "git push", "conv-dup-1", 30)
+	apr2 := h.srv.deps.Approvals.CreateWithAgent("agy", "Antigravity", "run_command", "cmd2", "kubectl delete", "conv-dup-2", 30)
+	defer func() {
+		_, _ = h.srv.deps.Approvals.Resolve(apr1.RequestID, "allow")
+		_, _ = h.srv.deps.Approvals.Resolve(apr2.RequestID, "allow")
+	}()
+	h.machine.SetSessionApproval("conv-dup-1", "run_command", "cmd1")
+	h.machine.SetSessionApproval("conv-dup-2", "run_command", "cmd2")
+	h.srv.notifyNewIDEApprovals([]model.ActiveSession{
+		{ConversationID: "conv-dup-1", Status: "approval", LastTool: "run_command", ApprovalSummary: "cmd1"},
+		{ConversationID: "conv-dup-2", Status: "approval", LastTool: "run_command", ApprovalSummary: "cmd2"},
+	})
+	tr := h.srv.getReconcileTracker()
+	tr.mu.Lock()
+	notified1 := tr.notifiedApprovals["conv-dup-1"]
+	notified2 := tr.notifiedApprovals["conv-dup-2"]
+	tr.mu.Unlock()
+	if notified1 != "" || notified2 != "" {
+		t.Fatalf("expected both concurrent hook approvals suppressed in notifyNewIDEApprovals, got notified1=%q notified2=%q", notified1, notified2)
 	}
 }

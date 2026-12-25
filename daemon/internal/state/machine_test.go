@@ -2,6 +2,7 @@ package state
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -643,4 +644,186 @@ func TestApprovalPriorityReconcileFSMSyncSubagentAndTTL(t *testing.T) {
 
 func snapUnmarshal(raw []byte, dst *model.StateSnapshot) error {
 	return json.Unmarshal(raw, dst)
+}
+
+func TestSnapshotAndBroadcastConfigSanitizeAPIKeys(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secrets := []string{
+		"sk-volc-secret-9001",
+		"sk-dash-secret-9002",
+		"sk-deepgram-secret-9003",
+		"sk-oai-secret-9004",
+		"sk-directllm-secret-9005",
+	}
+	rawCfg, err := store.Update(model.ConfigPatch{
+		VoiceProviders: &model.VoiceProvidersPatch{
+			Volcengine:       &model.VoiceProviderEndpointPatch{APIKey: &secrets[0]},
+			DashScope:        &model.VoiceProviderEndpointPatch{APIKey: &secrets[1]},
+			Deepgram:         &model.VoiceProviderEndpointPatch{APIKey: &secrets[2]},
+			OpenAICompatible: &model.VoiceProviderEndpointPatch{APIKey: &secrets[3]},
+		},
+		DirectLLM: &model.DirectLLMPatch{APIKey: &secrets[4]},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hub := sse.NewHub()
+	defer hub.Close()
+	m := NewMachine(store, hub, Options{
+		IdleFallbackDelay: time.Hour,
+		SleepAfterIdle:    time.Hour,
+	})
+	defer m.Close()
+
+	checkSanitized := func(label string, data []byte) {
+		t.Helper()
+		s := string(data)
+		for _, sec := range secrets {
+			if containsSub(s, sec) {
+				t.Fatalf("%s leaked plaintext secret %q: %s", label, sec, s)
+			}
+		}
+		if !containsSub(s, "****") {
+			t.Fatalf("%s missing masked key indicator: %s", label, s)
+		}
+	}
+
+	// 1. Direct Snapshot() must sanitize all API keys.
+	snapBytes, _ := json.Marshal(m.Snapshot())
+	checkSanitized("Snapshot()", snapBytes)
+
+	// 2. BroadcastConfig(rawCfg) must sanitize both SSE "config" and SSE "state" events even when caller passes rawCfg!
+	sseCh, unsub := hub.Subscribe()
+	defer unsub()
+	m.BroadcastConfig(rawCfg)
+
+	seen := map[string]bool{}
+	deadline := time.After(1 * time.Second)
+	for !(seen["config"] && seen["state"]) {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "config" || ev.Type == "state" {
+				checkSanitized("SSE "+ev.Type, ev.Data)
+				seen[ev.Type] = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for SSE config+state events; seen=%+v", seen)
+		}
+	}
+}
+
+func TestConcurrentHookApprovalsReconcileAndAgentIdentity(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	defer hub.Close()
+	m := NewMachine(store, hub, Options{
+		NowFunc: func() time.Time { return now },
+	})
+	defer m.Close()
+
+	// Two concurrent hook-blocked sessions: conv-a and conv-b.
+	// m.approval points only to conv-a, while pendingHookReqs tracks both.
+	m.UpsertSession("conv-a", "gemini", "/work/a", "run_command", "deploy a", "working")
+	m.UpsertSession("conv-b", "gemini", "/work/b", "run_command", "deploy b", "working")
+	m.SetSessionApproval("conv-a", "run_command", "git push a")
+	m.SetSessionApproval("conv-b", "run_command", "git push b")
+	aprA := model.ApprovalRequest{RequestID: "apr-a", ConversationID: "conv-a", ToolName: "run_command", Summary: "git push a", TimeoutSec: 30}
+	aprB := model.ApprovalRequest{RequestID: "apr-b", ConversationID: "conv-b", ToolName: "run_command", Summary: "git push b", TimeoutSec: 30}
+	m.SetPendingApprovals([]model.ApprovalRequest{aprA, aprB})
+	m.SetApproval(&aprA, "approve a")
+
+	// Also add a non-AGY session without a colon ("claude-session") with workspace Cwd.
+	m.UpsertSession("claude-session", "claude-sonnet", "/work/claude", "Bash", "fix tests", "working")
+
+	orphanChecked := map[string]bool{}
+	m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"conv-a": {RunState: "RUN_STATE_IDLE", Title: "deploy a"},
+		"conv-b": {RunState: "RUN_STATE_RUNNING", Title: "deploy b"},
+	}, nil, func(convID string) bool {
+		orphanChecked[convID] = true
+		return true
+	})
+
+	if orphanChecked["claude-session"] {
+		t.Fatal("non-AGY claude-session must NEVER hit AGY orphan terminal check")
+	}
+
+	snap := m.Snapshot()
+	if snap.State != model.StateApproval || snap.PendingApprovals != 2 {
+		t.Fatalf("expected StateApproval with PendingApprovals=2, got state=%s pending=%d", snap.State, snap.PendingApprovals)
+	}
+	byID := map[string]model.ActiveSession{}
+	for _, s := range snap.ActiveSessions {
+		byID[s.ConversationID] = s
+	}
+	if byID["conv-a"].Status != "approval" {
+		t.Fatalf("hook-blocked conv-a was prematurely completed or flipped: %+v", byID["conv-a"])
+	}
+	if byID["conv-b"].Status != "approval" {
+		t.Fatalf("concurrent hook-blocked conv-b was flipped away from approval: %+v", byID["conv-b"])
+	}
+	if byID["claude-session"].AgentID != "claude" || byID["claude-session"].AgentName != "Claude Code" {
+		t.Fatalf("expected claude-session AgentID=claude, got %+v", byID["claude-session"])
+	}
+
+	// Completing claude-session preserves AgentID/AgentName on CompletedTask and workspace via SessionCwd.
+	m.CompleteSession("claude-session", "fixed tests", "done")
+	snap = m.Snapshot()
+	if len(snap.CompletedTasks) != 1 || snap.CompletedTasks[0].AgentID != "claude" || snap.CompletedTasks[0].AgentName != "Claude Code" {
+		t.Fatalf("expected CompletedTask to preserve claude agent identity, got %+v", snap.CompletedTasks)
+	}
+	if gotCwd := m.SessionCwd("claude-session"); gotCwd != "/work/claude" {
+		t.Fatalf("expected preserved SessionCwd=/work/claude, got %q", gotCwd)
+	}
+}
+
+func TestConfigStoreHealsInvalidFieldsWithoutSkippingNormalization(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	raw := `{
+		"approvalEnabled": false,
+		"personaId": "deleted_custom_persona",
+		"voiceId": "deleted_voice",
+		"chatterLevel": "invalid_level",
+		"voiceVerbosity": "invalid_verb",
+		"sttBackend": "invalid_stt",
+		"taskReportMode": "invalid_mode",
+		"scale": 5.0,
+		"topPillMode": "bogus",
+		"voiceProviders": {"sttProvider": "bogus", "ttsProvider": "bogus"},
+		"packIdleMotions": {"../evil": {"mode": "pinned", "pin": "idle"}, "dafeiyu": {"mode": "pinned", "pin": "eat_gobble"}}
+	}`
+	if err := os.WriteFile(cfgPath, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	got := store.Get()
+	if got.PersonaID != model.DefaultConfig().PersonaID {
+		t.Fatalf("expected healed PersonaID, got %q", got.PersonaID)
+	}
+	if got.Scale != 2.0 {
+		t.Fatalf("expected downstream Scale normalization (clamped to 2.0), got %v", got.Scale)
+	}
+	if got.TopPillMode != "abnormal" {
+		t.Fatalf("expected downstream TopPillMode normalization to abnormal, got %q", got.TopPillMode)
+	}
+	if got.VoiceProviders.STTProvider != model.VoiceProviderLocal || got.VoiceProviders.TTSProvider != model.VoiceProviderLocal {
+		t.Fatalf("expected healed VoiceProviders, got %+v", got.VoiceProviders)
+	}
+	if _, badExists := got.PackIdleMotions["../evil"]; badExists {
+		t.Fatalf("expected invalid packId stripped from PackIdleMotions: %+v", got.PackIdleMotions)
+	}
+	if got.PackIdleMotions["dafeiyu"].Pin != "eat_gobble" {
+		t.Fatalf("expected valid PackIdleMotions entry preserved: %+v", got.PackIdleMotions)
+	}
 }

@@ -262,7 +262,7 @@ func newTestHarness(t *testing.T, compBackend agy.CompanionBackend) *testHarness
 		srv:        s,
 		handler:    handler,
 		client:     inMemAuthClient(handler, s.AuthToken()),
-		baseURL:    "http://agy-pet.local",
+		baseURL:    "http://127.0.0.1:17388",
 		hub:        hub,
 		machine:    machine,
 		companion:  companion,
@@ -1551,8 +1551,8 @@ func TestImport3DEndpointJSONAndMultipartAndStatic3DMimeCORS(t *testing.T) {
 		if !strings.HasPrefix(ct, wantMimePrefix) {
 			t.Fatalf("GET %s Content-Type=%q, want prefix %q", urlPath, ct, wantMimePrefix)
 		}
-		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:17388" {
-			t.Fatalf("GET %s expected echoed loopback Origin, got %q", urlPath, got)
+		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+			t.Fatalf("GET %s expected ACAO *, got %q", urlPath, got)
 		}
 	}
 	checkAsset("/packs/_animations/vrma/relax.vrma", "model/gltf-binary")
@@ -1893,7 +1893,7 @@ func TestCORSStrictLoopbackAndForbiddenExternalOrNullOrigins(t *testing.T) {
 	endpoints := [][2]string{
 		{http.MethodGet, "/api/state"},
 		{http.MethodGet, "/api/packs"},
-		{http.MethodGet, "/packs/dafeiyu/pack.json"},
+		{http.MethodGet, "/audio/meow.wav"},
 		{http.MethodPost, "/api/config"},
 		{http.MethodPost, "/api/voice/input"},
 		{http.MethodPost, "/api/approval/apr-deadbeef"},

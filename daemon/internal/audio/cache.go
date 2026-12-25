@@ -49,8 +49,11 @@ type Cache struct {
 	lastCueVariant map[string]string
 	seq            atomic.Uint64
 
-	diskWriteCh   chan diskWriteJob
-	diskWorkerOne sync.Once
+	diskStateMu  sync.Mutex
+	diskWriteCh  chan diskWriteJob
+	diskStarted  bool
+	diskClosed   bool
+	diskWorkerWG sync.WaitGroup
 }
 
 // DefaultDiskCacheDir resolves the L1 TTS disk cache directory.
@@ -137,26 +140,52 @@ func NewCache(maxSize int, repoRoot string) *Cache {
 	}
 }
 
-func (c *Cache) ensureDiskWorker() {
-	c.diskWorkerOne.Do(func() {
-		go func() {
-			for job := range c.diskWriteCh {
-				if job.done != nil {
-					close(job.done)
-					continue
-				}
-				c.writeDiskEntry(job.dir, job.maxBytes, job.cacheKey, job.wav)
+func (c *Cache) ensureDiskWorkerLocked() {
+	if c.diskStarted || c.diskClosed {
+		return
+	}
+	c.diskStarted = true
+	c.diskWorkerWG.Add(1)
+	go func() {
+		defer c.diskWorkerWG.Done()
+		for job := range c.diskWriteCh {
+			if job.done != nil {
+				close(job.done)
+				continue
 			}
-		}()
-	})
+			c.writeDiskEntry(job.dir, job.maxBytes, job.cacheKey, job.wav)
+		}
+	}()
 }
 
 // FlushDisk waits until all queued asynchronous L1 disk writes and LRU sweeps have completed.
 func (c *Cache) FlushDisk() {
-	c.ensureDiskWorker()
+	c.diskStateMu.Lock()
+	if c.diskClosed {
+		c.diskStateMu.Unlock()
+		return
+	}
+	c.ensureDiskWorkerLocked()
 	done := make(chan struct{})
 	c.diskWriteCh <- diskWriteJob{done: done}
+	c.diskStateMu.Unlock()
 	<-done
+}
+
+// Close flushes queued disk writes and terminates the background disk worker goroutine cleanly.
+func (c *Cache) Close() {
+	c.diskStateMu.Lock()
+	if c.diskClosed {
+		c.diskStateMu.Unlock()
+		return
+	}
+	c.diskClosed = true
+	started := c.diskStarted
+	close(c.diskWriteCh)
+	c.diskStateMu.Unlock()
+	if started {
+		c.diskWorkerWG.Wait()
+	}
 }
 
 // SetDiskCache configures (or disables when dir=="") the L1 disk cache directory and byte cap.
@@ -197,17 +226,21 @@ func (c *Cache) PutTTS(cacheKey string, wav []byte) string {
 		if diskDir != "" && len(wav) > 0 {
 			wavCopy := make([]byte, len(wav))
 			copy(wavCopy, wav)
-			c.ensureDiskWorker()
-			select {
-			case c.diskWriteCh <- diskWriteJob{
-				dir:      diskDir,
-				maxBytes: diskMax,
-				cacheKey: cacheKey,
-				wav:      wavCopy,
-			}:
-			default:
-				// Queue saturated: drop disk write rather than blocking live audio playback.
+			c.diskStateMu.Lock()
+			if !c.diskClosed {
+				c.ensureDiskWorkerLocked()
+				select {
+				case c.diskWriteCh <- diskWriteJob{
+					dir:      diskDir,
+					maxBytes: diskMax,
+					cacheKey: cacheKey,
+					wav:      wavCopy,
+				}:
+				default:
+					// Queue saturated: drop disk write rather than blocking live audio playback.
+				}
 			}
+			c.diskStateMu.Unlock()
 		}
 	}
 	return id

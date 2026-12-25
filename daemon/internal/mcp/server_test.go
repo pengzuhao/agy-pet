@@ -913,3 +913,141 @@ func TestPetStatusIncludesTaskAndApprovalCounts(t *testing.T) {
 		t.Fatalf("expected 3 activeSessions, got %v", sc["activeSessions"])
 	}
 }
+
+func TestMCPAuthTokenAndOfflineSanitization(t *testing.T) {
+	repo := createTestRepo(t)
+	dataDir := t.TempDir()
+	tokenFile := filepath.Join(dataDir, "auth.token")
+	const wantTok = "mcp-test-bearer-token-abcdef0123456789"
+	if err := os.WriteFile(tokenFile, []byte(wantTok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Offline MCP payload MUST sanitize all API keys from config.json.
+	offlineSrv, err := New(Options{
+		RepoRoot:  repo,
+		DataDir:   dataDir,
+		DaemonURL: "http://127.0.0.1:1",
+	})
+	if err != nil {
+		t.Fatalf("New offline: %v", err)
+	}
+	sec1 := "sk-offline-volc-secret-1111"
+	sec2 := "sk-offline-llm-secret-2222"
+	if _, err := offlineSrv.cfgStore.Update(model.ConfigPatch{
+		VoiceProviders: &model.VoiceProvidersPatch{
+			Volcengine: &model.VoiceProviderEndpointPatch{APIKey: &sec1},
+		},
+		DirectLLM: &model.DirectLLMPatch{APIKey: &sec2},
+	}); err != nil {
+		t.Fatalf("seed offline secrets: %v", err)
+	}
+	rawOffline := offlineSrv.HandleRaw(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_app_state","arguments":{}}}`))
+	if strings.Contains(string(rawOffline), sec1) || strings.Contains(string(rawOffline), sec2) {
+		t.Fatalf("offline MCP payload leaked plaintext API key: %s", string(rawOffline))
+	}
+	if !strings.Contains(string(rawOffline), "****") {
+		t.Fatalf("expected masked API key in offline MCP payload: %s", string(rawOffline))
+	}
+
+	// 2. Online MCP fetchState MUST attach Bearer token from auth.token when calling /api/state.
+	var gotStateAuth string
+	mockHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/health":
+			_ = json.NewEncoder(w).Encode(model.HealthResponse{OK: true, Version: model.Version, LSConnected: true})
+		case "/api/state":
+			gotStateAuth = r.Header.Get("Authorization")
+			if gotStateAuth != "Bearer "+wantTok {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(model.StateSnapshot{State: model.StateWorking, Config: model.DefaultConfig()})
+		case "/api/packs":
+			_ = json.NewEncoder(w).Encode([]model.PackManifest{{ID: "dafeiyu", Name: "大肥鱼"}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	onlineSrv, err := New(Options{
+		RepoRoot:      repo,
+		DataDir:       dataDir,
+		AuthTokenPath: tokenFile,
+		DaemonURL:     DefaultDaemonURL,
+		HTTPClient:    inMemClient(mockHandler),
+	})
+	if err != nil {
+		t.Fatalf("New online: %v", err)
+	}
+	rawOnline := onlineSrv.HandleRaw(context.Background(), []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pet_status","arguments":{}}}`))
+	sc := decodeRPC(t, rawOnline)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if gotStateAuth != "Bearer "+wantTok {
+		t.Fatalf("expected Authorization: Bearer %s on /api/state, got %q", wantTok, gotStateAuth)
+	}
+	if sc["state"] != string(model.StateWorking) {
+		t.Fatalf("expected state=working from authenticated /api/state, got %+v", sc)
+	}
+}
+
+func TestStreamableHTTPSessionCapTTLAndBatchStaleInit(t *testing.T) {
+	repo := createTestRepo(t)
+	srv, err := New(Options{
+		RepoRoot:  repo,
+		DataDir:   t.TempDir(),
+		DaemonURL: "http://127.0.0.1:1",
+		Mode:      "embedded",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Batch initialize with stale Mcp-Session-Id must mint & register a fresh session ID.
+	batchBody := `[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}},{"jsonrpc":"2.0","id":2,"method":"ping"}]`
+	reqBatch := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(batchBody))
+	reqBatch.Header.Set("Mcp-Session-Id", "stale-dead-session-id")
+	recBatch := httptest.NewRecorder()
+	srv.ServeHTTP(recBatch, reqBatch)
+	if recBatch.Code != http.StatusOK {
+		t.Fatalf("batch initialize with stale session expected 200, got %d: %s", recBatch.Code, recBatch.Body.String())
+	}
+	freshSID := recBatch.Header().Get("Mcp-Session-Id")
+	if freshSID == "" || freshSID == "stale-dead-session-id" {
+		t.Fatalf("expected fresh Mcp-Session-Id replacing stale ID, got %q", freshSID)
+	}
+	if !srv.hasHTTPSession(freshSID) {
+		t.Fatalf("fresh batch session ID %q was not registered", freshSID)
+	}
+
+	// 2. Cap enforcement evicts oldest sessions cleanly.
+	origCap, origTTL := maxHTTPSessions, httpSessionTTL
+	defer func() {
+		maxHTTPSessions = origCap
+		httpSessionTTL = origTTL
+	}()
+	maxHTTPSessions = 3
+	httpSessionTTL = time.Hour
+
+	sids := make([]string, 0, 4)
+	for i := 0; i < 4; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		sids = append(sids, rec.Header().Get("Mcp-Session-Id"))
+		time.Sleep(2 * time.Millisecond)
+	}
+	if srv.hasHTTPSession(sids[0]) {
+		t.Fatalf("expected oldest session %s evicted when exceeding maxHTTPSessions=%d", sids[0], maxHTTPSessions)
+	}
+	if !srv.hasHTTPSession(sids[3]) {
+		t.Fatalf("expected newest session %s retained", sids[3])
+	}
+
+	// 3. TTL expiration evicts expired sessions.
+	httpSessionTTL = 5 * time.Millisecond
+	time.Sleep(15 * time.Millisecond)
+	if srv.hasHTTPSession(sids[3]) {
+		t.Fatalf("expected session %s expired after TTL", sids[3])
+	}
+}

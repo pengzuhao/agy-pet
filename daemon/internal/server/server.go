@@ -116,7 +116,11 @@ func New(deps Dependencies) *Server {
 	}
 	authTokenPath := strings.TrimSpace(deps.AuthTokenPath)
 	if authTokenPath == "" {
-		if deps.ConfigStore != nil && strings.TrimSpace(deps.ConfigStore.Path()) != "" {
+		if explicit := strings.TrimSpace(os.Getenv("AGY_PET_AUTH_TOKEN_PATH")); explicit != "" {
+			authTokenPath = explicit
+		} else if dataDir := strings.TrimSpace(os.Getenv("AGY_PET_DATA_DIR")); dataDir != "" {
+			authTokenPath = filepath.Join(dataDir, AuthTokenFileName)
+		} else if deps.ConfigStore != nil && strings.TrimSpace(deps.ConfigStore.Path()) != "" {
 			authTokenPath = filepath.Join(filepath.Dir(deps.ConfigStore.Path()), AuthTokenFileName)
 		} else {
 			authTokenPath = DefaultAuthTokenPath()
@@ -190,14 +194,24 @@ func (s *Server) Close() {
 	if s.voiceWS != nil {
 		s.voiceWS.Close()
 	}
+	if s.deps.AudioCache != nil {
+		s.deps.AudioCache.Close()
+	}
 	CleanupAuthTokenIfMatches(s.authTokenPath, s.authToken)
 }
 
-// Handler returns the root http.Handler with strict trusted-origin CORS enforcement
-// (rejecting "null" and all external origins with 403) and timing-safe Bearer token auth
-// on all mutating and sensitive endpoints.
+// Handler returns the root http.Handler with loopback Host validation (DNS rebinding defense),
+// strict trusted-origin CORS enforcement (rejecting "null" and all external origins with 403
+// on all API/WS/audio/MCP endpoints while allowing public read-only /packs/* assets for MCP App
+// webviews), and timing-safe Bearer token auth on all mutating and sensitive endpoints.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Block DNS rebinding by allowing only loopback Host headers on every route.
+		if !isAllowedHost(r.Host) {
+			writeError(w, http.StatusForbidden, "forbidden host")
+			return
+		}
+
 		// /mcp is reserved for native IDE Streamable HTTP MCP clients: reject ANY browser
 		// Origin (including "null" and loopback) or Sec-Fetch-Site header immediately.
 		if isMCPPath(r.URL.Path) {
@@ -205,6 +219,22 @@ func (s *Server) Handler() http.Handler {
 				writeError(w, http.StatusForbidden, "forbidden origin")
 				return
 			}
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+
+		// Public read-only pack assets (/packs/*) must load inside sandboxed MCP App iframes
+		// (Origin: null or IDE webview origins). Set ACAO: * ONLY here, never on /api/*, /ws/*, /audio/*, or /mcp.
+		if isPublicPackAssetRequest(r.Method, r.URL.Path) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Range, Accept")
+			w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type")
+			w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -230,7 +260,7 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 
-		if reqAuth, allowQuery := requiresAuth(r.Method, r.URL.Path); reqAuth || r.URL.Path == "/api/triage" {
+		if reqAuth, allowQuery := requiresAuth(r.Method, r.URL.Path); reqAuth {
 			got := extractRequestToken(r, allowQuery)
 			if !tokensEqual(got, s.authToken) {
 				w.Header().Set("WWW-Authenticate", `Bearer realm="agy-petd"`)
@@ -423,10 +453,11 @@ func (s *Server) ExecuteLifecycle(_ context.Context, action, reason string) (map
 		if s.deps.Companion != nil {
 			go s.deps.Companion.Close()
 		}
+		safeCfg := sanitizeConfigForClient(cfg)
 		if s.deps.Machine != nil {
-			s.deps.Machine.BroadcastConfig(cfg)
+			s.deps.Machine.BroadcastConfig(safeCfg)
 		}
-		s.broadcastEvent("config_updated", cfg)
+		s.broadcastEvent("config_updated", safeCfg)
 		if broadcaster, ok := s.deps.MCPHandler.(interface{ BroadcastListChanged() }); ok {
 			broadcaster.BroadcastListChanged()
 		}
@@ -471,7 +502,7 @@ func (s *Server) ExecuteLifecycle(_ context.Context, action, reason string) (map
 		if !cfg.PetWindowEnabled {
 			enable := true
 			if updated, err := s.deps.ConfigStore.Update(model.ConfigPatch{PetWindowEnabled: &enable}); err == nil && s.deps.Machine != nil {
-				s.deps.Machine.BroadcastConfig(updated)
+				s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(updated))
 			}
 		}
 		s.broadcastEvent("lifecycle", map[string]any{
@@ -522,7 +553,7 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		packCount = len(s.deps.PackLoader.List())
 	}
 	if s.deps.Machine != nil {
-		s.deps.Machine.BroadcastConfig(cfg)
+		s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(cfg))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
@@ -551,12 +582,7 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 }
 
 func sanitizeConfigForClient(cfg model.Config) model.Config {
-	cfg.VoiceProviders.Volcengine.APIKey = voiceprovider.MaskAPIKey(cfg.VoiceProviders.Volcengine.APIKey)
-	cfg.VoiceProviders.DashScope.APIKey = voiceprovider.MaskAPIKey(cfg.VoiceProviders.DashScope.APIKey)
-	cfg.VoiceProviders.Deepgram.APIKey = voiceprovider.MaskAPIKey(cfg.VoiceProviders.Deepgram.APIKey)
-	cfg.VoiceProviders.OpenAICompatible.APIKey = voiceprovider.MaskAPIKey(cfg.VoiceProviders.OpenAICompatible.APIKey)
-	cfg.DirectLLM.APIKey = voiceprovider.MaskAPIKey(cfg.DirectLLM.APIKey)
-	return cfg
+	return config.SanitizeForClient(cfg)
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
@@ -708,7 +734,7 @@ func (s *Server) handleImportPersona(w http.ResponseWriter, r *http.Request) {
 	if activate {
 		pid := imported.ID
 		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{PersonaID: &pid}); uErr == nil {
-			s.deps.Machine.BroadcastConfig(updated)
+			s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(updated))
 		}
 	}
 
@@ -733,7 +759,7 @@ func (s *Server) handleDeletePersona(w http.ResponseWriter, r *http.Request) {
 	if s.deps.ConfigStore.Get().PersonaID == id {
 		fallback := "tsundere_cat"
 		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{PersonaID: &fallback}); uErr == nil {
-			s.deps.Machine.BroadcastConfig(updated)
+			s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(updated))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deletedId": id})

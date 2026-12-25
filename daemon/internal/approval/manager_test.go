@@ -197,3 +197,39 @@ func TestNeedsUserApprovalOnlyForUnconditionalPrompts(t *testing.T) {
 		}
 	}
 }
+
+func TestListDeterministicFIFOAndCurrent(t *testing.T) {
+	mgr := NewManager()
+	if got := mgr.List(); len(got) != 0 {
+		t.Fatalf("expected empty List() initially, got %+v", got)
+	}
+
+	r1 := mgr.CreateWithAgent("claude", "Claude Code", "Bash", "cmd 1", "git push", "claude:1", 30)
+	r2 := mgr.CreateWithAgent("agy", "Antigravity", "run_command", "cmd 2", "kubectl delete", "agy-2", 30)
+	r3 := mgr.CreateWithAgent("cursor", "Cursor", "shell", "cmd 3", "rm -rf /", "cursor:3", 30)
+
+	for i := 0; i < 10; i++ {
+		list := mgr.List()
+		if len(list) != 3 {
+			t.Fatalf("expected 3 items, got %d", len(list))
+		}
+		if list[0].RequestID != r1.RequestID || list[1].RequestID != r2.RequestID || list[2].RequestID != r3.RequestID {
+			t.Fatalf("non-deterministic or non-FIFO List() on iter %d: %+v", i, list)
+		}
+		cur := mgr.Current()
+		if cur == nil || cur.RequestID != r1.RequestID {
+			t.Fatalf("expected Current() to deterministically return oldest %s, got %+v", r1.RequestID, cur)
+		}
+	}
+
+	if _, err := mgr.Resolve(r1.RequestID, "allow"); err != nil {
+		t.Fatalf("resolve r1: %v", err)
+	}
+	list := mgr.List()
+	if len(list) != 2 || list[0].RequestID != r2.RequestID || list[1].RequestID != r3.RequestID {
+		t.Fatalf("expected [r2 r3] after resolving r1, got %+v", list)
+	}
+	if cur := mgr.Current(); cur == nil || cur.RequestID != r2.RequestID {
+		t.Fatalf("expected Current()=%s after resolving r1, got %+v", r2.RequestID, cur)
+	}
+}

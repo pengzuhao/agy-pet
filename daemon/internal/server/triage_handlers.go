@@ -276,6 +276,10 @@ func (s *Server) buildTriageSnapshot(now time.Time) TriageSnapshot {
 		if itemID == "" {
 			itemID = fmt.Sprintf("task-%d", idx+1)
 		}
+		workspace := ""
+		if s.deps.Machine != nil && cid != "" {
+			workspace = s.deps.Machine.SessionCwd(cid)
+		}
 
 		st := strings.ToLower(strings.TrimSpace(ct.Status))
 		if st == "error" || st == "failed" {
@@ -294,7 +298,7 @@ func (s *Server) buildTriageSnapshot(now time.Time) TriageSnapshot {
 				AgentName:      agentName,
 				Title:          title,
 				Summary:        cleanSummary,
-				Workspace:      "",
+				Workspace:      workspace,
 				AgeSec:         ageSec,
 				CanApprove:     false,
 				Status:         "errored",
@@ -315,7 +319,7 @@ func (s *Server) buildTriageSnapshot(now time.Time) TriageSnapshot {
 			AgentName:      agentName,
 			Title:          title,
 			Summary:        cleanSummary,
-			Workspace:      "",
+			Workspace:      workspace,
 			AgeSec:         ageSec,
 			CanApprove:     false,
 			Status:         "done",
@@ -386,8 +390,17 @@ func resolveTriageAgent(agentID, agentName, convID, modelName, taggedText string
 	}
 
 	// 2. Namespaced conversation ID prefix (e.g. "claude:sess-1", "cursor:turn-2")
+	//    or default agent session ID (e.g. "claude-session", "cursor-session").
 	if idx := strings.Index(convID, ":"); idx > 0 {
 		prefix := strings.TrimSpace(convID[:idx])
+		if prefix != "" {
+			norm := agents.NormalizeAgentID(prefix)
+			if norm != "auto" {
+				return norm, resolveTriageAgentDisplayName(norm, explicitName)
+			}
+		}
+	} else if strings.HasSuffix(convID, "-session") {
+		prefix := strings.TrimSpace(strings.TrimSuffix(convID, "-session"))
 		if prefix != "" {
 			norm := agents.NormalizeAgentID(prefix)
 			if norm != "auto" {

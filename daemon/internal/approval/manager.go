@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -23,11 +24,13 @@ type pendingEntry struct {
 	req     model.ApprovalRequest
 	ch      chan string
 	waiting bool
+	seq     uint64
 }
 
 // Manager evaluates high-risk PreToolUse calls and suspends them until resolved or timed out.
 type Manager struct {
 	mu       sync.Mutex
+	nextSeq  uint64
 	pending  map[string]*pendingEntry
 	resolved map[string]string
 }
@@ -250,9 +253,11 @@ func (m *Manager) CreateWithAgent(agentID, agentName, toolName, summary, command
 		ConversationID: conversationID,
 	}
 	m.mu.Lock()
+	m.nextSeq++
 	m.pending[id] = &pendingEntry{
 		req: req,
 		ch:  make(chan string, 1),
+		seq: m.nextSeq,
 	}
 	m.mu.Unlock()
 	return req
@@ -320,15 +325,45 @@ func (m *Manager) Resolve(requestID, decision string) (model.ApprovalRequest, er
 	return entry.req, nil
 }
 
-// Current returns one currently pending approval request (if any) for state snapshots.
+// List returns all currently pending approval requests in deterministic FIFO creation order.
+func (m *Manager) List() []model.ApprovalRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.pending) == 0 {
+		return nil
+	}
+	entries := make([]*pendingEntry, 0, len(m.pending))
+	for _, entry := range m.pending {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].seq != entries[j].seq {
+			return entries[i].seq < entries[j].seq
+		}
+		return entries[i].req.RequestID < entries[j].req.RequestID
+	})
+	out := make([]model.ApprovalRequest, len(entries))
+	for i, e := range entries {
+		out[i] = e.req
+	}
+	return out
+}
+
+// Current returns the oldest currently pending approval request (if any) deterministically for state snapshots.
 func (m *Manager) Current() *model.ApprovalRequest {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var oldest *pendingEntry
 	for _, entry := range m.pending {
-		cp := entry.req
-		return &cp
+		if oldest == nil || entry.seq < oldest.seq || (entry.seq == oldest.seq && entry.req.RequestID < oldest.req.RequestID) {
+			oldest = entry
+		}
 	}
-	return nil
+	if oldest == nil {
+		return nil
+	}
+	cp := oldest.req
+	return &cp
 }
 
 // PendingCount returns the number of currently suspended approval requests.
