@@ -844,7 +844,7 @@ func (m *Machine) ReconcileSessionsDetailed(
 					s.ApprovalSummary = ls.ApprovalSummary
 					changed = true
 				}
-				if s.LastUserInput == "" {
+				if s.LastUserInput == "" || (ls.IsSubagent && s.LastUserInput == "子任务" && ls.Title != "" && ls.Title != "子任务") {
 					if ls.Title != "" {
 						s.LastUserInput = ls.Title
 					} else if ls.Summary != "" {
@@ -860,14 +860,6 @@ func (m *Machine) ReconcileSessionsDetailed(
 				continue
 			}
 
-			// Subagents are only tracked while awaiting user approval; once resolved, remove
-			// cleanly without adding them to completedTasks.
-			if ls.IsSubagent {
-				delete(m.sessions, id)
-				changed = true
-				continue
-			}
-
 			switch ls.RunState {
 			case "RUN_STATE_RUNNING":
 				// Confirmed actively running by LS: keep heartbeat fresh.
@@ -879,7 +871,7 @@ func (m *Machine) ReconcileSessionsDetailed(
 					changed = true
 				}
 				s.UpdatedAt = now
-				if s.LastUserInput == "" {
+				if s.LastUserInput == "" || (ls.IsSubagent && s.LastUserInput == "子任务" && ls.Title != "" && ls.Title != "子任务") {
 					if ls.Title != "" {
 						s.LastUserInput = ls.Title
 					} else if ls.Summary != "" {
@@ -891,7 +883,7 @@ func (m *Machine) ReconcileSessionsDetailed(
 				// Guard against transient hook-before-LS race: a brand-new session updated by
 				// SessionStart/PreInvocation within the last 4s may still show RUN_STATE_IDLE
 				// in ListConversations before LS flips to RUN_STATE_RUNNING.
-				if !ls.TranscriptTerminal && !ls.TranscriptCanceled && !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < 4*time.Second {
+				if !ls.TranscriptTerminal && !ls.TranscriptCanceled && s.Status != "approval" && !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) < 4*time.Second {
 					continue
 				}
 				// LS reports finished AND transcript confirms not waiting on approval.
@@ -958,12 +950,8 @@ func (m *Machine) ReconcileSessionsDetailed(
 		}
 	}
 
-	// 2. Discover running OR approval-waiting Antigravity conversations (even across daemon restarts!).
+	// 2. Discover running OR approval-waiting Antigravity conversations (including subagents, even across daemon restarts!).
 	for id, ls := range lsStates {
-		// Never surface non-approval subagents as top-level running tasks.
-		if ls.IsSubagent && !ls.PendingApproval {
-			continue
-		}
 		if !ls.PendingApproval && ls.RunState != "RUN_STATE_RUNNING" {
 			continue
 		}

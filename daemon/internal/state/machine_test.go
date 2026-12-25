@@ -472,18 +472,38 @@ func TestApprovalPriorityReconcileFSMSyncSubagentAndTTL(t *testing.T) {
 	})
 	defer m.Close()
 
-	// 1. Subagent running without approval must NOT be surfaced; main task running transitions idle -> working.
+	// 1. Running subagents ARE tracked alongside main tasks; running tasks transition idle -> working.
 	res := m.ReconcileSessionsDetailed(map[string]LSConvState{
 		"main-1": {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
-		"sub-1":  {RunState: "RUN_STATE_RUNNING", Title: "Swarm worker", IsSubagent: true},
+		"sub-1":  {RunState: "RUN_STATE_RUNNING", Title: "子任务 · Main task", IsSubagent: true},
 	}, nil, nil)
 	if !res.Changed || len(res.NewApprovals) != 0 {
 		t.Fatalf("expected changed=true newApprovals=0, got %+v", res)
 	}
 	snap := m.Snapshot()
-	if snap.State != model.StateWorking || len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "main-1" {
-		t.Fatalf("expected working with only main-1, got state=%s sessions=%+v", snap.State, snap.ActiveSessions)
+	if snap.State != model.StateWorking || len(snap.ActiveSessions) != 2 {
+		t.Fatalf("expected working with main-1 and sub-1, got state=%s sessions=%+v", snap.State, snap.ActiveSessions)
 	}
+
+	// 1b. Finished subagent (RUN_STATE_IDLE + TranscriptTerminal) transitions cleanly to completedTasks immediately;
+	//     passive/canceled subagent (TranscriptCanceled) is removed without adding to completedTasks.
+	res = m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1": {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
+		"sub-1":  {RunState: "RUN_STATE_IDLE", Title: "子任务 · Main task", IsSubagent: true, TranscriptTerminal: true},
+	}, nil, nil)
+	if !res.Changed {
+		t.Fatal("expected change when sub-1 completes")
+	}
+	snap = m.Snapshot()
+	if snap.State != model.StateWorking || len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "main-1" {
+		t.Fatalf("expected only main-1 active after sub-1 completed, got state=%s sessions=%+v", snap.State, snap.ActiveSessions)
+	}
+	if len(snap.CompletedTasks) != 1 || snap.CompletedTasks[0].ConversationID != "sub-1" || snap.CompletedTasks[0].Summary != "子任务 · Main task" {
+		t.Fatalf("expected sub-1 in completedTasks with enriched title, got %+v", snap.CompletedTasks)
+	}
+
+	// Clear completedTasks before checking approval & subagent approval lifecycle.
+	m.AckCompletedTasks()
 
 	// 2. Approval detected under RUN_STATE_RUNNING transitions pet to StateApproval and reports NewApprovals once.
 	res = m.ReconcileSessionsDetailed(map[string]LSConvState{
@@ -549,39 +569,56 @@ func TestApprovalPriorityReconcileFSMSyncSubagentAndTTL(t *testing.T) {
 		t.Fatalf("expected StateSpeaking preserved during reconcile, got %s", st)
 	}
 
-	// 5. Subagent with WaitingForApproval IS surfaced as approval, and cleanly removed without completedTasks once resolved.
+	// 5. Subagent with WaitingForApproval IS surfaced as approval, and transitions cleanly to CompletedTasks once finished.
 	m.SetState(model.StateWorking, "", model.EmotionNeutral, 0, "status", 0)
 	resSub := m.ReconcileSessionsDetailed(map[string]LSConvState{
 		"main-1": {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
-		"sub-1": {
+		"sub-2": {
 			RunState:        "RUN_STATE_RUNNING",
-			Title:           "Swarm worker",
+			Title:           "子任务 · Swarm worker",
 			IsSubagent:      true,
 			PendingApproval: true,
 			ApprovalTool:    "run_command",
 			ApprovalSummary: "子任务等待审批: rm -rf tmp",
 		},
 	}, nil, nil)
-	if !resSub.Changed || len(resSub.NewApprovals) != 1 || resSub.NewApprovals[0].ConversationID != "sub-1" {
+	if !resSub.Changed || len(resSub.NewApprovals) != 1 || resSub.NewApprovals[0].ConversationID != "sub-2" {
 		t.Fatalf("expected subagent approval surfaced, got %+v", resSub)
 	}
 	snap = m.Snapshot()
-	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
-		t.Fatalf("expected StateApproval & PendingApprovals=1 for subagent, got state=%s pending=%d", snap.State, snap.PendingApprovals)
+	if snap.State != model.StateApproval || snap.PendingApprovals != 1 || len(snap.ActiveSessions) != 2 {
+		t.Fatalf("expected StateApproval & PendingApprovals=1 & 2 active for subagent, got state=%s pending=%d active=%d",
+			snap.State, snap.PendingApprovals, len(snap.ActiveSessions))
 	}
 
-	// Resolve subagent approval -> removed without adding to CompletedTasks, pet returns to StateWorking for main-1.
+	// Resolve subagent approval and mark finished -> transitions to CompletedTasks, pet returns to StateWorking for main-1.
 	resSubDone := m.ReconcileSessionsDetailed(map[string]LSConvState{
 		"main-1": {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
-		"sub-1":  {RunState: "RUN_STATE_IDLE", Title: "Swarm worker", IsSubagent: true},
+		"sub-2":  {RunState: "RUN_STATE_IDLE", Title: "子任务 · Swarm worker", IsSubagent: true},
 	}, nil, nil)
 	if !resSubDone.Changed {
 		t.Fatal("expected change when subagent approval resolves")
 	}
 	snap = m.Snapshot()
-	if snap.State != model.StateWorking || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 0 {
-		t.Fatalf("expected subagent cleanly removed without completedTasks, got state=%s pending=%d active=%d done=%d",
-			snap.State, snap.PendingApprovals, len(snap.ActiveSessions), len(snap.CompletedTasks))
+	if snap.State != model.StateWorking || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 1 || snap.CompletedTasks[0].ConversationID != "sub-2" {
+		t.Fatalf("expected sub-2 moved to completedTasks and pet back to StateWorking, got state=%s pending=%d active=%d done=%+v",
+			snap.State, snap.PendingApprovals, len(snap.ActiveSessions), snap.CompletedTasks)
+	}
+
+	// Passive/canceled subagent (e.g. swarm_wait) is NOT added to activeSessions or completedTasks.
+	m.AckCompletedTasks()
+	m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1":   {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
+		"sub-park": {RunState: "RUN_STATE_RUNNING", Title: "子任务 · Parked", IsSubagent: true},
+	}, nil, nil)
+	m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1":   {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
+		"sub-park": {RunState: "RUN_STATE_IDLE", Title: "子任务 · Parked", IsSubagent: true, TranscriptCanceled: true},
+	}, nil, nil)
+	snap = m.Snapshot()
+	if len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected swarm_wait/canceled subagent excluded from active & completed, got active=%+v done=%+v",
+			snap.ActiveSessions, snap.CompletedTasks)
 	}
 
 	// 6. Unified approvalSessionTTL (12h) vs workingSessionTTL (4m) for orphan sessions.

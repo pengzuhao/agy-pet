@@ -96,14 +96,44 @@ func (s *Server) inspectTranscript(convID string) agy.TranscriptTailState {
 	return agy.InspectConversationTranscript(convID)
 }
 
-func (s *Server) isSubagentConversation(convID string) bool {
+func formatSubagentTitle(title, parentTitle string) string {
+	title = strings.TrimSpace(title)
+	if title != "" {
+		if strings.HasPrefix(title, "子任务") {
+			return title
+		}
+		return "子任务 · " + title
+	}
+	parentTitle = strings.TrimSpace(parentTitle)
+	if parentTitle != "" {
+		if strings.HasPrefix(parentTitle, "子任务") {
+			return parentTitle
+		}
+		return "子任务 · " + parentTitle
+	}
+	return "子任务"
+}
+
+func (s *Server) subagentInfo(convID string) (bool, string) {
 	if strings.TrimSpace(convID) == "" {
-		return false
+		return false, ""
 	}
-	if loc, ok := s.inspectLocalConversation(convID); ok && strings.TrimSpace(loc.ParentConversationID) != "" {
-		return true
+	loc, ok := s.inspectLocalConversation(convID)
+	if !ok || strings.TrimSpace(loc.ParentConversationID) == "" {
+		return false, ""
 	}
-	return false
+	parentTitle := ""
+	if strings.TrimSpace(loc.Title) == "" {
+		if ploc, ok := s.inspectLocalConversation(strings.TrimSpace(loc.ParentConversationID)); ok {
+			parentTitle = strings.TrimSpace(ploc.Title)
+		}
+	}
+	return true, formatSubagentTitle(loc.Title, parentTitle)
+}
+
+func (s *Server) isSubagentConversation(convID string) bool {
+	isSub, _ := s.subagentInfo(convID)
+	return isSub
 }
 
 func mapLocalStatusToRunState(status string) string {
@@ -186,13 +216,37 @@ func (s *Server) reconcileSessionsOnce() {
 		}
 	}
 
+	// Enrich subagent titles cleanly so tooltips distinguish subagents from root tasks.
+	for id, st := range lsMap {
+		if !st.IsSubagent {
+			continue
+		}
+		parentTitle := ""
+		if strings.TrimSpace(st.Title) == "" && localOK {
+			if loc, ok := localConvs[id]; ok {
+				parentID := strings.TrimSpace(loc.ParentConversationID)
+				if parentID != "" {
+					if ploc, ok := localConvs[parentID]; ok && strings.TrimSpace(ploc.Title) != "" {
+						parentTitle = strings.TrimSpace(ploc.Title)
+					} else if pls, ok := lsMap[parentID]; ok && strings.TrimSpace(pls.Title) != "" {
+						parentTitle = strings.TrimSpace(pls.Title)
+					} else if ploc, ok := s.inspectLocalConversation(parentID); ok && strings.TrimSpace(ploc.Title) != "" {
+						parentTitle = strings.TrimSpace(ploc.Title)
+					}
+				}
+			}
+		}
+		st.Title = formatSubagentTitle(st.Title, parentTitle)
+		lsMap[id] = st
+	}
+
 	// Track currently active session IDs so we only inspect transcripts when needed.
 	activeIDs := make(map[string]bool)
 	for _, sess := range s.deps.Machine.Snapshot().ActiveSessions {
 		activeIDs[sess.ConversationID] = true
 	}
 
-	// Enrich approvals and apply transcript heuristics / passive-wait filtering.
+	// Enrich approvals and apply transcript heuristics / passive-wait filtering (including subagents).
 	for id, st := range lsMap {
 		if st.PendingApproval {
 			tail := s.inspectTranscript(id)
@@ -213,11 +267,6 @@ func (s *Server) reconcileSessionsOnce() {
 				st.ApprovalSummary = "子任务等待审批: " + st.ApprovalSummary
 			}
 			lsMap[id] = st
-			continue
-		}
-
-		// Non-approval subagents are filtered out by ReconcileSessionsDetailed; skip transcript I/O.
-		if st.IsSubagent {
 			continue
 		}
 
@@ -249,6 +298,12 @@ func (s *Server) reconcileSessionsOnce() {
 					}
 				}
 			}
+			if st.PendingApproval && st.IsSubagent && !strings.HasPrefix(st.ApprovalSummary, "子任务等待审批") {
+				if strings.TrimSpace(st.ApprovalSummary) == "" {
+					st.ApprovalSummary = "等待 IDE 确认"
+				}
+				st.ApprovalSummary = "子任务等待审批: " + st.ApprovalSummary
+			}
 			lsMap[id] = st
 			continue
 		}
@@ -271,6 +326,9 @@ func (s *Server) reconcileSessionsOnce() {
 					if strings.TrimSpace(st.ApprovalSummary) == "" {
 						st.ApprovalSummary = "等待 IDE 确认"
 					}
+					if st.IsSubagent && !strings.HasPrefix(st.ApprovalSummary, "子任务等待审批") {
+						st.ApprovalSummary = "子任务等待审批: " + st.ApprovalSummary
+					}
 				}
 			}
 			lsMap[id] = st
@@ -289,14 +347,14 @@ func (s *Server) reconcileSessionsOnce() {
 				if loc.WaitingForApproval {
 					return false
 				}
-				if loc.Status == "CASCADE_RUN_STATUS_IDLE" || strings.TrimSpace(loc.ParentConversationID) != "" {
+				if loc.Status == "CASCADE_RUN_STATUS_IDLE" {
 					return true
 				}
 			} else if loc, ok := s.inspectLocalConversation(convID); ok {
 				if loc.WaitingForApproval {
 					return false
 				}
-				if loc.Status == "CASCADE_RUN_STATUS_IDLE" || strings.TrimSpace(loc.ParentConversationID) != "" {
+				if loc.Status == "CASCADE_RUN_STATUS_IDLE" {
 					return true
 				}
 			}
@@ -448,16 +506,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Subagent / Swarm worker filter: do not add child conversations to activeSessions,
-	// completedTasks, or trigger completion announcements/TTS.
-	// (If a subagent blocks on an IDE approval dialog, reconcileSessionsOnce surfaces it.)
-	if s.isSubagentConversation(payload.ConversationID) {
-		if event == "PreToolUse" {
-			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
-		} else {
-			writeJSON(w, http.StatusOK, map[string]any{})
-		}
-		return
+	// Track subagent conversations in activeSessions / completedTasks just like root tasks,
+	// enriching empty titles from local DB while keeping bubbles quiet and skipping TTS on Stop.
+	isSubagent, subagentTitle := s.subagentInfo(payload.ConversationID)
+	effectiveInput := strings.TrimSpace(payload.LastUserInput)
+	if isSubagent && effectiveInput == "" {
+		effectiveInput = subagentTitle
 	}
 
 	cfg := s.deps.ConfigStore.Get()
@@ -466,15 +520,19 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	switch event {
 	case "SessionStart":
 		s.deps.Machine.ClearRecentlyCompleted(payload.ConversationID)
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
-		s.deps.Machine.SetStateFromHook(model.StateThinking, p.PickLineForUser("session_start", cfg.UserNickname), p.EmotionForState(model.StateThinking), 5000, "status", 0)
+		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
+		bubble := ""
+		if !isSubagent {
+			bubble = p.PickLineForUser("session_start", cfg.UserNickname)
+		}
+		s.deps.Machine.SetStateFromHook(model.StateThinking, bubble, p.EmotionForState(model.StateThinking), 5000, "status", 0)
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	case "PreInvocation":
 		s.deps.Machine.ClearRecentlyCompleted(payload.ConversationID)
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
+		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
 		bubble := ""
-		if payload.InvocationNum == 0 {
+		if !isSubagent && payload.InvocationNum == 0 {
 			bubble = p.PickLineForUser("thinking", cfg.UserNickname)
 		}
 		s.deps.Machine.SetStateFromHook(model.StateThinking, bubble, p.EmotionForState(model.StateThinking), 5000, "status", 0)
@@ -494,7 +552,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 			return
 		}
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
+		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
 
 		if !cfg.ApprovalEnabled {
 			if needsIDEApproval, reason, _ := approval.NeedsUserApproval(payload.ToolCall, cfg); needsIDEApproval {
@@ -542,11 +600,11 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 		switch decision {
 		case "allow":
-			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
+			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
 			s.deps.Machine.SetState(model.StateWorking, p.PickLineForUser("working", cfg.UserNickname), p.EmotionForState(model.StateWorking), 4000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 		case "deny":
-			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "thinking")
+			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, effectiveInput, "thinking")
 			s.deps.Machine.SetState(model.StateIdle, "已拦截该高风险操作！", model.EmotionTsundere, 4000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"decision": "deny",
@@ -579,10 +637,16 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		}
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
+		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
 		if payload.Error != "" {
-			s.deps.Machine.SetStateFromHook(model.StateError, p.PickLineForUser("error", cfg.UserNickname), p.EmotionForState(model.StateError), 5000, "error", 6*time.Second)
-			s.emitCue(model.CueError, "", model.EmotionWorried, false)
+			errBubble := ""
+			if !isSubagent {
+				errBubble = p.PickLineForUser("error", cfg.UserNickname)
+			}
+			s.deps.Machine.SetStateFromHook(model.StateError, errBubble, p.EmotionForState(model.StateError), 5000, "error", 6*time.Second)
+			if !isSubagent {
+				s.emitCue(model.CueError, "", model.EmotionWorried, false)
+			}
 		} else {
 			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 3000, "status", 0)
 		}
@@ -593,7 +657,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
 		}
-		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
+		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
 		snap := s.deps.Machine.Snapshot()
 		if snap.State != model.StateError && snap.State != model.StateApproval {
 			s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
@@ -602,7 +666,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	case "Stop":
 		if payload.ContinuationActive {
-			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", payload.LastUserInput, "thinking")
+			s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
 			s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
 			writeJSON(w, http.StatusOK, map[string]any{})
 			return
@@ -624,7 +688,20 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		if isErr {
 			statusLabel = "error"
 		}
-		remaining := s.deps.Machine.CompleteSession(payload.ConversationID, payload.LastUserInput, statusLabel)
+		stopSummary := strings.TrimSpace(payload.LastUserInput)
+		if stopSummary == "" && isSubagent {
+			existingInput := ""
+			for _, sess := range s.deps.Machine.Snapshot().ActiveSessions {
+				if sess.ConversationID == payload.ConversationID {
+					existingInput = strings.TrimSpace(sess.LastUserInput)
+					break
+				}
+			}
+			if existingInput == "" || (existingInput == "子任务" && subagentTitle != "子任务") {
+				stopSummary = subagentTitle
+			}
+		}
+		remaining := s.deps.Machine.CompleteSession(payload.ConversationID, stopSummary, statusLabel)
 		if isErr {
 			s.deps.Machine.SetStateFromHook(model.StateError, "", p.EmotionForState(model.StateError), 0, "error", 6*time.Second)
 		} else if remaining > 0 {
@@ -635,13 +712,17 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		}
 		// Actively read final transcript summary & announce result via voice + bubble asynchronously
 		// so the Stop hook always returns {} in <5ms without blocking AGY.
-		safeTranscriptPath := ""
-		if strings.TrimSpace(payload.TranscriptPath) != "" {
-			if validPath, err := agy.ValidateTranscriptPath(payload.TranscriptPath); err == nil {
-				safeTranscriptPath = validPath
+		// Skip Companion Brain voice announcements for subagents so parallel swarm completions do not
+		// overload Companion Brain / TTS with concurrent summarization calls.
+		if !isSubagent {
+			safeTranscriptPath := ""
+			if strings.TrimSpace(payload.TranscriptPath) != "" {
+				if validPath, err := agy.ValidateTranscriptPath(payload.TranscriptPath); err == nil {
+					safeTranscriptPath = validPath
+				}
 			}
+			go s.announceTaskCompletion(payload.ConversationID, safeTranscriptPath, payload.LastUserInput, payload.TerminationReason, payload.Error, "")
 		}
-		go s.announceTaskCompletion(payload.ConversationID, safeTranscriptPath, payload.LastUserInput, payload.TerminationReason, payload.Error, "")
 		writeJSON(w, http.StatusOK, map[string]any{})
 
 	default:
