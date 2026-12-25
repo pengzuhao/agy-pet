@@ -859,6 +859,69 @@ class TestFastAPIEndpoints(unittest.TestCase):
         )
         self.assertEqual(code3, 400)
 
+        # 4) JSON audio_base64 raw PCM16 without sample_rate + silence_ms
+        code4, _, body4 = call_asgi(
+            self.app,
+            "POST",
+            "/vad/turn_detect",
+            body=json.dumps(
+                {
+                    "audio_base64": base64.b64encode(pcm_bytes).decode("ascii"),
+                    "partial_text": "帮我看一下状态",
+                    "silence_ms": 1300,
+                }
+            ).encode("utf-8"),
+            headers={"content-type": "application/json"},
+        )
+        self.assertEqual(code4, 200)
+        res4 = json.loads(body4.decode("utf-8"))
+        self.assertTrue(res4["complete"])
+
+    def test_host_loopback_check_and_health_token_mismatch(self) -> None:
+        token = "stale-check-token-12345"
+        authed_app = server.create_app(self.engine, auth_token=token)
+
+        # Non-loopback Host header (DNS rebinding) -> 403
+        c_host, _, _ = call_asgi(
+            authed_app,
+            "GET",
+            "/health",
+            headers={"host": "evil.example.com:17389"},
+        )
+        self.assertEqual(c_host, 403)
+
+        # Unauthenticated /health still returns 200 with authRequired=True
+        c_unauth, _, b_unauth = call_asgi(authed_app, "GET", "/health")
+        self.assertEqual(c_unauth, 200)
+        self.assertTrue(json.loads(b_unauth.decode("utf-8"))["authRequired"])
+
+        # Mismatched Bearer token on /health immediately returns 401 (prevents stale worker deadlock)
+        c_bad, _, _ = call_asgi(
+            authed_app,
+            "GET",
+            "/health",
+            headers={"authorization": "Bearer stale-wrong-token"},
+        )
+        self.assertEqual(c_bad, 401)
+
+        # Matching Bearer token on /health and /auth/check returns 200
+        c_ok, _, _ = call_asgi(
+            authed_app,
+            "GET",
+            "/health",
+            headers={"authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(c_ok, 200)
+        c_check_bad, _, _ = call_asgi(authed_app, "GET", "/auth/check")
+        self.assertEqual(c_check_bad, 401)
+        c_check_ok, _, _ = call_asgi(
+            authed_app,
+            "GET",
+            "/auth/check",
+            headers={"authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(c_check_ok, 200)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

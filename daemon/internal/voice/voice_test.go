@@ -112,4 +112,38 @@ func TestNormalizeForSpeech(t *testing.T) {
 	if res := NormalizeForSpeech(onlyCode); res == "" || strings.Contains(res, "print(123)") {
 		t.Fatalf("unexpected code-only normalization: %q", res)
 	}
+
+	// Duplicate/mixed punctuation preserves sentence-ending periods (。。 / ，。 / 。， -> 。)
+	cases := map[string]string{
+		"完成了。。下一步继续": "完成了。下一步继续",
+		"完成了，。下一步继续": "完成了。下一步继续",
+		"完成了。，下一步继续": "完成了。下一步继续",
+		"先看这里，，再看那里": "先看这里，再看那里",
+	}
+	for in, want := range cases {
+		if actual := NormalizeForSpeech(in); actual != want {
+			t.Errorf("NormalizeForSpeech(%q) = %q, want %q", in, actual, want)
+		}
+	}
+}
+
+func TestHomophoneGroupsHaveNoDuplicatesAndMatchMergedTerms(t *testing.T) {
+	seen := make(map[rune]string)
+	for _, grp := range zhHomophoneGroups {
+		for _, r := range grp {
+			if prev, dup := seen[r]; dup {
+				t.Fatalf("duplicate rune %q across homophone groups %q and %q", string(r), prev, grp)
+			}
+			seen[r] = grp
+		}
+	}
+
+	got1, n1 := CorrectTranscript("帮我检查配制", []string{"配置"})
+	if n1 == 0 || got1 != "帮我检查配置" {
+		t.Fatalf("expected 配制 -> 配置 via merged group, got %q (n=%d)", got1, n1)
+	}
+	got2, n2 := CorrectTranscript("重新构健项目", []string{"构建"})
+	if n2 == 0 || got2 != "重新构建项目" {
+		t.Fatalf("expected 构健 -> 构建 via merged group, got %q (n=%d)", got2, n2)
+	}
 }

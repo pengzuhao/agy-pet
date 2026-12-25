@@ -4,6 +4,7 @@ package tts
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -18,6 +19,13 @@ func configureSubprocessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: createNewProcessGroup,
 	}
+}
+
+func terminateOrphanPID(pid int) {
+	if pid <= 1 || pid == os.Getpid() {
+		return
+	}
+	_ = exec.Command("taskkill", "/T", "/F", "/PID", fmt.Sprintf("%d", pid)).Run()
 }
 
 func terminateSubprocessGroup(cmd *exec.Cmd, exitCh <-chan struct{}) {

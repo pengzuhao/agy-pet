@@ -16,9 +16,10 @@ import (
 // ProviderRegistry coordinates local-first STT/TTS routing with optional commercial cloud providers
 // and automatic fallback to local when cloud calls fail.
 type ProviderRegistry struct {
-	cfgStore   *config.Store
-	local      *LocalProvider
-	httpClient *http.Client
+	cfgStore     *config.Store
+	local        *LocalProvider
+	httpClient   *http.Client
+	urlValidator func(string) error
 }
 
 // NewRegistry creates a ProviderRegistry defaulting to local MLX voice-engine.
@@ -29,13 +30,26 @@ func NewRegistry(cfgStore *config.Store, ttsMgr *tts.Manager, httpClient *http.C
 // NewRegistryWithLocalFunc creates a ProviderRegistry whose local provider resolves *tts.Manager dynamically.
 func NewRegistryWithLocalFunc(cfgStore *config.Store, ttsMgrFn func() *tts.Manager, httpClient *http.Client) *ProviderRegistry {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 20 * time.Second}
+		httpClient = newSafeCloudHTTPClient()
 	}
 	return &ProviderRegistry{
-		cfgStore:   cfgStore,
-		local:      NewLocalProviderFunc(ttsMgrFn),
-		httpClient: httpClient,
+		cfgStore:     cfgStore,
+		local:        NewLocalProviderFunc(ttsMgrFn),
+		httpClient:   httpClient,
+		urlValidator: ValidateCloudBaseURL,
 	}
+}
+
+// SetURLValidator overrides cloud URL validation (for unit tests using httptest).
+func (r *ProviderRegistry) SetURLValidator(fn func(string) error) {
+	if r == nil {
+		return
+	}
+	if fn == nil {
+		r.urlValidator = ValidateCloudBaseURL
+		return
+	}
+	r.urlValidator = fn
 }
 
 func (r *ProviderRegistry) currentProvidersConfig() model.VoiceProvidersConfig {
@@ -77,7 +91,7 @@ func (r *ProviderRegistry) Transcribe(ctx context.Context, req STTRequest) (STTR
 		}
 		return STTResult{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, vp.STTProvider)
 	}
-	cloud := newCloudProvider(vp.STTProvider, vp.CloudEnabled, ep, r.httpClient)
+	cloud := newCloudProviderWithValidator(vp.STTProvider, vp.CloudEnabled, ep, r.httpClient, r.urlValidator)
 	res, err := cloud.Transcribe(ctx, req)
 	if err == nil {
 		return res, nil
@@ -109,7 +123,7 @@ func (r *ProviderRegistry) Synthesize(ctx context.Context, req TTSRequest) (TTSR
 		}
 		return TTSResult{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, vp.TTSProvider)
 	}
-	cloud := newCloudProvider(vp.TTSProvider, vp.CloudEnabled, ep, r.httpClient)
+	cloud := newCloudProviderWithValidator(vp.TTSProvider, vp.CloudEnabled, ep, r.httpClient, r.urlValidator)
 	res, err := cloud.Synthesize(ctx, req)
 	if err == nil {
 		return res, nil
@@ -128,22 +142,28 @@ func (r *ProviderRegistry) Synthesize(ctx context.Context, req TTSRequest) (TTSR
 
 // StreamSynthesizePCM streams raw PCM chunks from the active TTS provider with local fallback.
 func (r *ProviderRegistry) StreamSynthesizePCM(ctx context.Context, req TTSRequest, onChunk func([]byte) error) (PCMStreamMeta, error) {
+	return r.StreamSynthesizePCMWithMeta(ctx, req, nil, onChunk)
+}
+
+// StreamSynthesizePCMWithMeta streams raw PCM chunks and invokes onMeta with actual audio format
+// metadata immediately before the first audio chunk (falling back to local cleanly when cloud fails).
+func (r *ProviderRegistry) StreamSynthesizePCMWithMeta(ctx context.Context, req TTSRequest, onMeta func(PCMStreamMeta), onChunk func([]byte) error) (PCMStreamMeta, error) {
 	vp := r.currentProvidersConfig()
 	if !vp.CloudEnabled || vp.TTSProvider == "" || vp.TTSProvider == model.VoiceProviderLocal {
-		return r.local.StreamSynthesizePCM(ctx, req, onChunk)
+		return r.local.StreamSynthesizePCMWithMeta(ctx, req, onMeta, onChunk)
 	}
 	ep, ok := r.resolveCloudEndpoint(vp, vp.TTSProvider)
 	if !ok {
 		if vp.FallbackToLocal {
-			meta, err := r.local.StreamSynthesizePCM(ctx, req, onChunk)
+			meta, err := r.local.StreamSynthesizePCMWithMeta(ctx, req, onMeta, onChunk)
 			meta.Degraded = true
 			return meta, err
 		}
 		return PCMStreamMeta{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, vp.TTSProvider)
 	}
-	cloud := newCloudProvider(vp.TTSProvider, vp.CloudEnabled, ep, r.httpClient)
+	cloud := newCloudProviderWithValidator(vp.TTSProvider, vp.CloudEnabled, ep, r.httpClient, r.urlValidator)
 	emitted := false
-	meta, err := cloud.StreamSynthesizePCM(ctx, req, func(chunk []byte) error {
+	meta, err := cloud.StreamSynthesizePCMWithMeta(ctx, req, onMeta, func(chunk []byte) error {
 		emitted = true
 		if onChunk != nil {
 			return onChunk(chunk)
@@ -157,7 +177,7 @@ func (r *ProviderRegistry) StreamSynthesizePCM(ctx context.Context, req TTSReque
 	if emitted || !vp.FallbackToLocal {
 		return meta, err
 	}
-	fbMeta, fbErr := r.local.StreamSynthesizePCM(ctx, req, onChunk)
+	fbMeta, fbErr := r.local.StreamSynthesizePCMWithMeta(ctx, req, onMeta, onChunk)
 	if fbErr != nil {
 		return PCMStreamMeta{}, fmt.Errorf("cloud stream tts (%s) failed: %v; local fallback failed: %w", vp.TTSProvider, err, fbErr)
 	}
@@ -196,6 +216,8 @@ func (r *ProviderRegistry) ListStatuses() ProvidersOverview {
 			BaseURL:      ep.BaseURL,
 			AppID:        ep.AppID,
 			Model:        ep.Model,
+			STTModel:     ep.STTModel,
+			TTSModel:     ep.TTSModel,
 			VoiceID:      ep.VoiceID,
 		}
 	}
@@ -261,6 +283,6 @@ func (r *ProviderRegistry) TestProvider(ctx context.Context, providerID, capabil
 			Error:      fmt.Sprintf("%v: %s", ErrUnsupportedProvider, id),
 		}
 	}
-	cloud := newCloudProvider(id, vp.CloudEnabled, ep, r.httpClient)
+	cloud := newCloudProviderWithValidator(id, vp.CloudEnabled, ep, r.httpClient, r.urlValidator)
 	return cloud.TestConnectivity(ctx, capName)
 }

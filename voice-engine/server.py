@@ -1984,8 +1984,8 @@ class VoiceEngine:
         voice_id: str,
         emotion: str,
         speed: float,
-    ) -> tuple[str, str, dict[str, Any], str, dict[str, Any], float]:
-        self.ensure_tts_loaded()
+    ) -> tuple[BaseTTSBackend, str, str, dict[str, Any], str, dict[str, Any], float]:
+        backend = self.ensure_tts_loaded()
 
         cleaned = sanitize_tts_text(text)
         if not cleaned:
@@ -1996,7 +1996,7 @@ class VoiceEngine:
         voice_cfg = self.get_voice_cfg(resolved_voice_id)
         emotion_cfg = self.emotions_by_id[resolved_emotion]
         clamped_speed = max(0.6, min(1.8, float(speed)))
-        return cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed
+        return backend, cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed
 
     def synthesize_wav(
         self,
@@ -2016,11 +2016,9 @@ class VoiceEngine:
 
         self.begin_tts_use()
         try:
-            cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = (
+            backend, cleaned, resolved_voice_id, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = (
                 self.prepare_request(text, voice_id, emotion, speed)
             )
-            backend = self.active_backend
-            assert backend is not None
 
             t0 = time.perf_counter()
             ttfb_ms = 0
@@ -2065,6 +2063,37 @@ class VoiceEngine:
             self.end_tts_use()
 
 
+def _is_loopback_host_header(host_header: str) -> bool:
+    raw = (host_header or "").strip().lower()
+    if not raw:
+        return True
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end < 0:
+            return False
+        hostname = raw[1:end]
+        rest = raw[end + 1 :]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return False
+    else:
+        parts = raw.rsplit(":", 1)
+        if len(parts) == 2 and parts[1].isdigit():
+            hostname = parts[0]
+        else:
+            hostname = raw
+    return hostname in ("127.0.0.1", "localhost", "::1", "testserver")
+
+
+def _extract_request_bearer_token(request: Request) -> str:
+    got_token = ""
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if len(auth_hdr) > 7 and auth_hdr[:7].lower() == "bearer ":
+        got_token = auth_hdr[7:].strip()
+    if not got_token:
+        got_token = (request.headers.get("x-agypet-token") or "").strip()
+    return got_token
+
+
 def create_app(
     engine: VoiceEngine,
     shutdown_callback: Any | None = None,
@@ -2074,26 +2103,49 @@ def create_app(
     expected_token = (
         auth_token if auth_token is not None else os.environ.get("AGYPET_VOICE_TOKEN", "")
     ).strip()
+    if not expected_token and os.environ.get("AGYPET_VOICE_ALLOW_NO_AUTH", "").strip() != "1":
+        logger.warning(
+            "AGYPET_VOICE_TOKEN is empty; voice-engine HTTP Bearer auth is disabled "
+            "(set AGYPET_VOICE_TOKEN in production or AGYPET_VOICE_ALLOW_NO_AUTH=1 for local dev/tests)."
+        )
 
     @app.middleware("http")
     async def reject_browser_origins_and_enforce_auth(request: Request, call_next: Any) -> Any:
         # voice-engine is an internal loopback worker called only by agy-petd, never browsers.
         if (request.headers.get("origin") or "").strip():
             return JSONResponse({"ok": False, "error": "cross-origin requests forbidden"}, status_code=403)
-        if expected_token and not (request.method == "GET" and request.url.path == "/health"):
-            got_token = ""
-            auth_hdr = (request.headers.get("authorization") or "").strip()
-            if len(auth_hdr) > 7 and auth_hdr[:7].lower() == "bearer ":
-                got_token = auth_hdr[7:].strip()
-            if not got_token:
-                got_token = (request.headers.get("x-agypet-token") or "").strip()
-            if not got_token or not hmac.compare_digest(got_token, expected_token):
-                return JSONResponse(
-                    {"ok": False, "error": "unauthorized"},
-                    status_code=401,
-                    headers={"WWW-Authenticate": 'Bearer realm="agy-pet-voice-engine"'},
-                )
+        if not _is_loopback_host_header(request.headers.get("host") or ""):
+            return JSONResponse({"ok": False, "error": "non-loopback host forbidden"}, status_code=403)
+        if expected_token:
+            got_token = _extract_request_bearer_token(request)
+            is_health = request.method == "GET" and request.url.path == "/health"
+            if is_health:
+                # Keep unauthenticated /health readable for probes, but reject mismatched tokens
+                # immediately so a restarted daemon detects a stale worker instead of deadlocking.
+                if got_token and not hmac.compare_digest(got_token, expected_token):
+                    return JSONResponse(
+                        {"ok": False, "error": "unauthorized"},
+                        status_code=401,
+                        headers={"WWW-Authenticate": 'Bearer realm="agy-pet-voice-engine"'},
+                    )
+            else:
+                if not got_token or not hmac.compare_digest(got_token, expected_token):
+                    return JSONResponse(
+                        {"ok": False, "error": "unauthorized"},
+                        status_code=401,
+                        headers={"WWW-Authenticate": 'Bearer realm="agy-pet-voice-engine"'},
+                    )
         return await call_next(request)
+
+    @app.get("/auth/check")
+    def auth_check() -> JSONResponse:
+        return JSONResponse(
+            {
+                "ok": True,
+                "pid": os.getpid(),
+                "authRequired": bool(expected_token),
+            }
+        )
 
     @app.get("/health")
     def health() -> JSONResponse:
@@ -2119,6 +2171,7 @@ def create_app(
             {
                 "ok": bool(model_loaded or engine.has_usable_backend()),
                 "pid": os.getpid(),
+                "authRequired": bool(expected_token),
                 "lazy": engine.lazy,
                 "backend": backend_name,
                 "modelMode": model_mode,
@@ -2357,6 +2410,7 @@ def create_app(
         request: Request,
         sample_rate: int | None = Query(default=None),
         partial_text: str = Query(default=""),
+        silence_ms: int | None = Query(default=None),
     ) -> JSONResponse:
         content_type = (request.headers.get("content-type") or "").lower()
         req_sample_rate: int | None = sample_rate
@@ -2371,6 +2425,15 @@ def create_app(
                     req_sample_rate = int(raw_sr)
                 except ValueError as exc:
                     raise HTTPException(status_code=400, detail="invalid sample_rate header") from exc
+
+        req_silence_ms: int | None = silence_ms
+        if req_silence_ms is None:
+            raw_sm = (request.headers.get("x-silence-ms") or "").strip()
+            if raw_sm:
+                try:
+                    req_silence_ms = int(raw_sm)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="invalid silence_ms header") from exc
 
         req_partial_text = partial_text or (
             request.headers.get("x-partial-text") or ""
@@ -2396,7 +2459,12 @@ def create_app(
                 raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
             if not isinstance(payload, dict):
                 raise HTTPException(status_code=400, detail="json object expected")
-            b64 = str(payload.get("audio_b64") or payload.get("audioBase64") or "").strip()
+            b64 = str(
+                payload.get("audio_base64")
+                or payload.get("audio_b64")
+                or payload.get("audioBase64")
+                or ""
+            ).strip()
             if b64:
                 try:
                     audio_bytes = base64.b64decode(b64)
@@ -2408,12 +2476,31 @@ def create_app(
                     req_sample_rate = int(sr_val)
                 except (TypeError, ValueError) as exc:
                     raise HTTPException(status_code=400, detail="invalid sample_rate") from exc
+            sm_val = payload.get("silence_ms") if "silence_ms" in payload else payload.get("silenceMs")
+            if sm_val is not None:
+                try:
+                    req_silence_ms = int(sm_val)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="invalid silence_ms") from exc
             if "partial_text" in payload:
                 req_partial_text = str(payload.get("partial_text") or "")
             elif "partialText" in payload:
                 req_partial_text = str(payload.get("partialText") or "")
-            if audio_bytes and req_sample_rate is not None:
-                input_format = "pcm16"
+            req_fmt = str(payload.get("format") or payload.get("audio_format") or "").strip().lower()
+            if audio_bytes:
+                is_wav = len(audio_bytes) >= 12 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE"
+                if req_fmt in ("wav", "audio/wav"):
+                    input_format = "wav"
+                elif req_fmt in ("pcm", "pcm16", "raw"):
+                    input_format = "pcm16"
+                    if req_sample_rate is None:
+                        req_sample_rate = 16000
+                elif is_wav:
+                    input_format = "wav"
+                else:
+                    input_format = "pcm16"
+                    if req_sample_rate is None:
+                        req_sample_rate = 16000
         else:
             audio_bytes = raw_body if raw_body else None
             if "audio/wav" in content_type or "audio/x-wav" in content_type:
@@ -2428,6 +2515,7 @@ def create_app(
                 sample_rate=req_sample_rate,
                 input_format=input_format,
                 partial_text=req_partial_text,
+                silence_ms=req_silence_ms,
             )
             return JSONResponse(res)
         except ValueError as exc:
@@ -2563,29 +2651,6 @@ def create_app(
 
         stream_fmt = format or req.streamFormat or "wav"
         engine.begin_tts_use()
-        try:
-            cleaned, resolved_voice, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = (
-                await asyncio.to_thread(
-                    engine.prepare_request,
-                    req.text,
-                    req.voiceId,
-                    req.emotion,
-                    req.speed,
-                )
-            )
-        except ValueError as exc:
-            engine.end_tts_use()
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
-            engine.end_tts_use()
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-        backend = engine.active_backend
-        assert backend is not None
-        backend_name = backend.name
-        gain_db = float(emotion_cfg.get("gainDb", 0.0))
-
-        local_cancel = threading.Event()
         released_use = False
 
         def _release_use() -> None:
@@ -2594,19 +2659,81 @@ def create_app(
                 released_use = True
                 engine.end_tts_use()
 
+        try:
+            (
+                backend,
+                cleaned,
+                resolved_voice,
+                voice_cfg,
+                resolved_emotion,
+                emotion_cfg,
+                clamped_speed,
+            ) = await asyncio.to_thread(
+                engine.prepare_request,
+                req.text,
+                req.voiceId,
+                req.emotion,
+                req.speed,
+            )
+        except ValueError as exc:
+            _release_use()
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            _release_use()
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+        backend_name = backend.name
+        gain_db = float(emotion_cfg.get("gainDb", 0.0))
+
+        local_cancel = threading.Event()
+
         def is_cancelled() -> bool:
             return local_cancel.is_set() or engine.cancel_generation() != req_gen
 
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=32)
 
-        def _safe_enqueue(item: tuple[str, Any]) -> None:
-            if loop.is_closed():
-                return
+        async def _try_put(item: tuple[str, Any]) -> bool:
             try:
-                loop.call_soon_threadsafe(queue.put_nowait, item)
-            except RuntimeError:
-                pass
+                await asyncio.wait_for(queue.put(item), timeout=0.1)
+                return True
+            except asyncio.TimeoutError:
+                return False
+
+        async def _force_put(item: tuple[str, Any]) -> bool:
+            try:
+                queue.put_nowait(item)
+                return True
+            except asyncio.QueueFull:
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                try:
+                    queue.put_nowait(item)
+                    return True
+                except asyncio.QueueFull:
+                    return False
+
+        def _safe_enqueue(item: tuple[str, Any], terminal: bool = False) -> bool:
+            if loop.is_closed():
+                return False
+            while not loop.is_closed():
+                if not terminal and is_cancelled():
+                    return False
+                try:
+                    fut = asyncio.run_coroutine_threadsafe(_try_put(item), loop)
+                    if fut.result(timeout=0.5):
+                        return True
+                except Exception:
+                    return False
+                if terminal:
+                    try:
+                        fut_force = asyncio.run_coroutine_threadsafe(_force_put(item), loop)
+                        return bool(fut_force.result(timeout=0.5))
+                    except Exception:
+                        return False
+            return False
 
         def _producer() -> None:
             try:
@@ -2636,17 +2763,22 @@ def create_app(
                         raise SynthesisCancelledError("cancelled before pcm enqueue")
                     pcm_bytes = _float_to_pcm16_bytes(conditioned)
                     if pcm_bytes:
-                        _safe_enqueue(("chunk", (pcm_bytes, out_sr)))
-                _safe_enqueue(("done", None))
+                        if not _safe_enqueue(("chunk", (pcm_bytes, out_sr))):
+                            raise SynthesisCancelledError("cancelled while enqueueing pcm chunk")
+                _safe_enqueue(("done", None), terminal=True)
             except SynthesisCancelledError as exc:
-                _safe_enqueue(("cancelled", exc))
+                _safe_enqueue(("cancelled", exc), terminal=True)
             except Exception as exc:
-                _safe_enqueue(("error", exc))
+                _safe_enqueue(("error", exc), terminal=True)
             finally:
                 _release_use()
 
         worker = threading.Thread(target=_producer, name="tts-stream-worker", daemon=True)
-        worker.start()
+        try:
+            worker.start()
+        except Exception as exc:
+            _release_use()
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
         # Wait for the first playable chunk so TTFB is real and pre-first-byte errors return proper status codes
         first_chunk_bytes: bytes | None = None
@@ -2799,6 +2931,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if not _is_loopback_host_header(args.host) and not os.environ.get("AGYPET_VOICE_TOKEN", "").strip():
+        logger.error("Refusing to bind non-loopback host %r without AGYPET_VOICE_TOKEN", args.host)
+        return 2
     engine = VoiceEngine(
         voices_file=args.voices_file.resolve(),
         models_dir=args.model_dir.resolve(),

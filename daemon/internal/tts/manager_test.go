@@ -334,3 +334,120 @@ func TestBinarySTTStreamPCMKeepaliveAndTurnDetect(t *testing.T) {
 		t.Fatalf("expected cancel target tts, got %q", cancelTarget)
 	}
 }
+
+func TestEnsureRunningDetectsStale401AndForwardsSilenceMsAndStreamMeta(t *testing.T) {
+	// 1. Stale voice-engine returning 401 on /health or /auth/check must NOT mark StatusReady.
+	staleHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			if r.Header.Get("Authorization") != "Bearer old-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"authRequired":true}`))
+		default:
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+	})
+	staleClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			staleHandler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+	staleMgr := NewManager(Options{
+		BaseURL:      "http://stale-worker.local",
+		HTTPClient:   staleClient,
+		DisableSpawn: true,
+		AuthToken:    "new-token",
+	})
+	defer staleMgr.Close()
+	if err := staleMgr.Warmup(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected 401 auth mismatch error, got %v", err)
+	}
+	if staleMgr.Status() != StatusSleeping {
+		t.Fatalf("expected sleeping on stale 401 mismatch, got %s", staleMgr.Status())
+	}
+
+	// 2. StreamSynthesizePCMWithMeta emits actual format headers BEFORE first chunk AND TurnDetect forwards silence_ms.
+	var gotBinarySilence string
+	var gotJSONSilence int
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true,"authRequired":true}`))
+		case "/auth/check":
+			if r.Header.Get("Authorization") != "Bearer good-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/synthesize/stream":
+			w.Header().Set("X-Audio-Sample-Rate", "16000")
+			w.Header().Set("X-Audio-Channels", "2")
+			w.Header().Set("X-Audio-Bits", "16")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte{0x11, 0x22, 0x33, 0x44})
+		case "/vad/turn_detect":
+			if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+				var body struct {
+					SilenceMs int `json:"silence_ms"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				gotJSONSilence = body.SilenceMs
+			} else {
+				gotBinarySilence = r.URL.Query().Get("silence_ms")
+			}
+			_, _ = w.Write([]byte(`{"complete":true,"probability":0.9,"recommended_wait_ms":0,"engine":"heuristic"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	okClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			okHandler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+	mgr := NewManager(Options{
+		BaseURL:      "http://good-worker.local",
+		HTTPClient:   okClient,
+		DisableSpawn: true,
+		AuthToken:    "good-token",
+	})
+	defer mgr.Close()
+
+	var order []string
+	var seenMeta PCMStreamMeta
+	_, err := mgr.StreamSynthesizePCMWithMeta(context.Background(), SynthesizeRequest{Text: "hi"}, func(m PCMStreamMeta) {
+		order = append(order, "meta")
+		seenMeta = m
+	}, func(chunk []byte) error {
+		order = append(order, "chunk")
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamSynthesizePCMWithMeta failed: %v", err)
+	}
+	if len(order) < 2 || order[0] != "meta" || order[1] != "chunk" {
+		t.Fatalf("expected onMeta before onChunk, got order=%v", order)
+	}
+	if seenMeta.SampleRate != 16000 || seenMeta.Channels != 2 || seenMeta.Bits != 16 {
+		t.Fatalf("unexpected streamed meta: %+v", seenMeta)
+	}
+
+	if _, err := mgr.TurnDetect(context.Background(), []byte{1, 2, 3, 4}, 16000, "你好", 1250); err != nil {
+		t.Fatalf("binary TurnDetect failed: %v", err)
+	}
+	if gotBinarySilence != "1250" {
+		t.Fatalf("expected binary silence_ms=1250, got %q", gotBinarySilence)
+	}
+	if _, err := mgr.TurnDetect(context.Background(), nil, 16000, "你好", 980); err != nil {
+		t.Fatalf("json TurnDetect failed: %v", err)
+	}
+	if gotJSONSilence != 980 {
+		t.Fatalf("expected json silence_ms=980, got %d", gotJSONSilence)
+	}
+}

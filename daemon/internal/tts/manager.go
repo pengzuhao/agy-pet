@@ -305,6 +305,9 @@ func (m *Manager) WarmupSTT(ctx context.Context, backend string) error {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			m.markSleeping()
+		}
 		return fmt.Errorf("%w: stt warmup status %d", ErrUnavailable, resp.StatusCode)
 	}
 	return nil
@@ -348,6 +351,7 @@ func (m *Manager) Transcribe(
 	language string,
 	hotwords []string,
 	packID string,
+	sampleRate ...int,
 ) (TranscribeResponse, error) {
 	if len(wavBytes) == 0 {
 		return TranscribeResponse{}, errors.New("empty audio")
@@ -371,7 +375,11 @@ func (m *Manager) Transcribe(
 	if pk := strings.TrimSpace(packID); pk != "" {
 		q.Set("pack_id", pk)
 	}
-	q.Set("sample_rate", "16000")
+	sr := 16000
+	if len(sampleRate) > 0 && sampleRate[0] > 0 {
+		sr = sampleRate[0]
+	}
+	q.Set("sample_rate", strconv.Itoa(sr))
 	q.Set("trim_silence", "true")
 	if len(hotwords) > 0 {
 		capped := hotwords
@@ -408,6 +416,9 @@ func (m *Manager) Transcribe(
 		return TranscribeResponse{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			m.markSleeping()
+		}
 		return TranscribeResponse{}, fmt.Errorf("%w: stt status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
 	var raw struct {
@@ -477,6 +488,17 @@ func (m *Manager) StreamSynthesizePCM(
 	req SynthesizeRequest,
 	onChunk func(chunk []byte) error,
 ) (PCMStreamMeta, error) {
+	return m.StreamSynthesizePCMWithMeta(ctx, req, nil, onChunk)
+}
+
+// StreamSynthesizePCMWithMeta streams raw PCM chunks and invokes onMeta once with the
+// response's actual audio format headers immediately before the first audio chunk.
+func (m *Manager) StreamSynthesizePCMWithMeta(
+	ctx context.Context,
+	req SynthesizeRequest,
+	onMeta func(meta PCMStreamMeta),
+	onChunk func(chunk []byte) error,
+) (PCMStreamMeta, error) {
 	if m.cfgStore != nil && !m.cfgStore.Get().TTSEnabled {
 		return PCMStreamMeta{}, fmt.Errorf("%w: tts disabled", ErrUnavailable)
 	}
@@ -512,6 +534,9 @@ func (m *Manager) StreamSynthesizePCM(
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			m.markSleeping()
+		}
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return PCMStreamMeta{}, fmt.Errorf("%w: stream status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
@@ -525,6 +550,7 @@ func (m *Manager) StreamSynthesizePCM(
 	buf := make([]byte, 4096)
 	var carry byte
 	hasCarry := false
+	metaSent := false
 	bytesPerSample := meta.Bits / 8
 	if bytesPerSample < 1 {
 		bytesPerSample = 2
@@ -553,6 +579,12 @@ func (m *Manager) StreamSynthesizePCM(
 				chunk = chunk[:len(chunk)-1]
 			}
 			if len(chunk) > 0 {
+				if !metaSent {
+					metaSent = true
+					if onMeta != nil {
+						onMeta(meta)
+					}
+				}
 				totalBytes += len(chunk)
 				if onChunk != nil {
 					if cbErr := onChunk(chunk); cbErr != nil {
@@ -576,12 +608,16 @@ func (m *Manager) StreamSynthesizePCM(
 
 // TurnDetect calls voice-engine POST /vad/turn_detect for semantic + prosodic end-of-turn detection.
 // It never cold-spawns voice-engine so callers can immediately fall back to local heuristics if sleeping.
-func (m *Manager) TurnDetect(ctx context.Context, audioPCM []byte, sampleRate int, partialText string) (TurnDetectResponse, error) {
+func (m *Manager) TurnDetect(ctx context.Context, audioPCM []byte, sampleRate int, partialText string, silenceMs ...int) (TurnDetectResponse, error) {
 	if m.Status() != StatusReady {
 		return TurnDetectResponse{}, ErrUnavailable
 	}
 	if sampleRate <= 0 {
 		sampleRate = 16000
+	}
+	reqSilenceMs := 0
+	if len(silenceMs) > 0 && silenceMs[0] > 0 {
+		reqSilenceMs = silenceMs[0]
 	}
 
 	var httpReq *http.Request
@@ -592,6 +628,9 @@ func (m *Manager) TurnDetect(ctx context.Context, audioPCM []byte, sampleRate in
 		if strings.TrimSpace(partialText) != "" {
 			q.Set("partial_text", strings.TrimSpace(partialText))
 		}
+		if reqSilenceMs > 0 {
+			q.Set("silence_ms", strconv.Itoa(reqSilenceMs))
+		}
 		endpoint := m.baseURL + "/vad/turn_detect?" + q.Encode()
 		httpReq, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(audioPCM))
 		if err != nil {
@@ -599,10 +638,14 @@ func (m *Manager) TurnDetect(ctx context.Context, audioPCM []byte, sampleRate in
 		}
 		httpReq.Header.Set("Content-Type", "application/octet-stream")
 	} else {
-		payload, mErr := json.Marshal(map[string]any{
+		bodyMap := map[string]any{
 			"sample_rate":  sampleRate,
 			"partial_text": strings.TrimSpace(partialText),
-		})
+		}
+		if reqSilenceMs > 0 {
+			bodyMap["silence_ms"] = reqSilenceMs
+		}
+		payload, mErr := json.Marshal(bodyMap)
 		if mErr != nil {
 			return TurnDetectResponse{}, mErr
 		}
@@ -674,6 +717,9 @@ func (m *Manager) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			m.markSleeping()
+		}
 		return nil, fmt.Errorf("%w: status %d", ErrUnavailable, resp.StatusCode)
 	}
 	wav, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
@@ -832,13 +878,24 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 			return fmt.Errorf("%w: voice engine disabled", ErrUnavailable)
 		}
 	}
-	// Fast path: check if already healthy.
-	if m.checkHealth(ctx) {
+	// Fast path: check if already healthy AND authorized with our token.
+	ok, authMismatch, stalePID, _ := m.probeHealth(ctx)
+	if ok {
 		m.mu.Lock()
 		m.status = StatusReady
 		m.mu.Unlock()
 		m.touchIdleTimer()
 		return nil
+	}
+	if authMismatch {
+		m.mu.Lock()
+		disableSpawn := m.disableSpawn
+		m.status = StatusSleeping
+		m.mu.Unlock()
+		if disableSpawn {
+			return fmt.Errorf("%w: voice-engine auth token mismatch (401)", ErrUnavailable)
+		}
+		m.terminateStaleWorker(ctx, stalePID)
 	}
 
 	m.mu.Lock()
@@ -942,12 +999,14 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		if m.checkHealth(ctx) {
+		if ok, authMismatch, _, _ := m.probeHealth(ctx); ok {
 			m.mu.Lock()
 			m.status = StatusReady
 			m.mu.Unlock()
 			m.touchIdleTimer()
 			return nil
+		} else if authMismatch {
+			return fmt.Errorf("%w: voice-engine auth token mismatch (401)", ErrUnavailable)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: timed out waiting for voice-engine health", ErrUnavailable)
@@ -961,28 +1020,128 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 }
 
 func (m *Manager) checkHealth(ctx context.Context) bool {
-	hCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	ok, _, _, _ := m.probeHealth(ctx)
+	return ok
+}
+
+func (m *Manager) probeHealth(ctx context.Context) (ok bool, authMismatch bool, pid int, authRequired bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	req, err := http.NewRequestWithContext(hCtx, http.MethodGet, m.baseURL+"/health", nil)
 	if err != nil {
-		return false
+		return false, false, 0, false
 	}
 	m.applyAuth(req)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return false
+		return false, false, 0, false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return false, true, 0, true
+	}
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return false, false, 0, false
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	var payload struct {
+		PID          int  `json:"pid"`
+		AuthRequired bool `json:"authRequired"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	if payload.AuthRequired && m.authToken != "" {
+		aCtx, aCancel := context.WithTimeout(ctx, 400*time.Millisecond)
+		defer aCancel()
+		if aReq, err := http.NewRequestWithContext(aCtx, http.MethodGet, m.baseURL+"/auth/check", nil); err == nil {
+			m.applyAuth(aReq)
+			if aResp, err := m.httpClient.Do(aReq); err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(aResp.Body, 4096))
+				aResp.Body.Close()
+				if aResp.StatusCode == http.StatusUnauthorized {
+					return false, true, payload.PID, true
+				}
+			}
+		}
+	}
+	return true, false, payload.PID, payload.AuthRequired
+}
+
+func (m *Manager) probeUnauthedHealthPID(ctx context.Context) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(hCtx, http.MethodGet, m.baseURL+"/health", nil)
+	if err != nil {
+		return 0
+	}
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	var payload struct {
+		PID int `json:"pid"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	return payload.PID
+}
+
+func (m *Manager) terminateStaleWorker(ctx context.Context, knownPID int) {
+	m.mu.Lock()
+	cmd := m.cmd
+	exitCh := m.exitCh
+	m.cmd = nil
+	m.exitCh = nil
+	m.status = StatusSleeping
+	m.mu.Unlock()
+
+	if cmd != nil && cmd.Process != nil {
+		terminateSubprocessGroup(cmd, exitCh)
+	} else {
+		pid := knownPID
+		if pid <= 1 {
+			pid = m.probeUnauthedHealthPID(ctx)
+		}
+		if pid > 1 && pid != os.Getpid() {
+			terminateOrphanPID(pid)
+		}
+	}
+
+	// Wait briefly for the stale worker to release its TCP port before respawning.
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if m.probeUnauthedHealthPID(ctx) == 0 {
+			ok, authMismatch, _, _ := m.probeHealth(ctx)
+			if !ok && !authMismatch {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (m *Manager) markSleeping() {
+	m.mu.Lock()
+	if m.status == StatusReady {
+		m.status = StatusSleeping
+	}
+	m.mu.Unlock()
 }
 
 func (m *Manager) markSleepingIfUnhealthy() {
 	if !m.checkHealth(context.Background()) {
-		m.mu.Lock()
-		if m.status == StatusReady {
-			m.status = StatusSleeping
-		}
-		m.mu.Unlock()
+		m.markSleeping()
 	}
 }
 

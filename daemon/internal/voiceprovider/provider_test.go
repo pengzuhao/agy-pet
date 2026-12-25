@@ -213,3 +213,169 @@ func TestCloudEnabledSuccessAndFallbackToLocalOnFailure(t *testing.T) {
 		t.Fatal("expected error when cloud fails and fallbackToLocal=false")
 	}
 }
+
+func TestCloudSSRFProtectionRedirectDisableAndErrorRedaction(t *testing.T) {
+	blockedURLs := []string{
+		"http://127.0.0.1:8080/v1",
+		"http://localhost:17388/v1",
+		"http://10.0.0.1/v1",
+		"http://172.16.5.4/v1",
+		"http://192.168.1.10/v1",
+		"http://169.254.169.254/latest/meta-data",
+		"http://[::1]:8080/v1",
+		"http://[::ffff:127.0.0.1]/v1",
+		"https://metadata.google.internal/v1",
+		"https://user:pass@api.openai.com/v1",
+		"ftp://api.openai.com/v1",
+	}
+	for _, u := range blockedURLs {
+		if err := ValidateCloudBaseURL(u); err == nil {
+			t.Errorf("expected ValidateCloudBaseURL(%q) to fail SSRF check", u)
+		}
+	}
+	if err := ValidateCloudBaseURL("https://api.openai.com/v1"); err != nil {
+		t.Fatalf("expected public https URL to pass, got %v", err)
+	}
+
+	// Verify redirects are disabled (no auth header forwarding) & error snippets redact API key.
+	secret := "sk-live-do-not-leak-5566"
+	var redirectFollowed atomic.Bool
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			if req.URL.Host == "evil.example.com" {
+				redirectFollowed.Store(true)
+			}
+			if strings.HasSuffix(req.URL.Path, "/models") {
+				rec.Header().Set("Location", "https://evil.example.com/steal")
+				rec.WriteHeader(http.StatusFound)
+				return rec.Result(), nil
+			}
+			rec.WriteHeader(http.StatusBadRequest)
+			_, _ = rec.WriteString(`{"error":"bad model with key ` + secret + `"}`)
+			return rec.Result(), nil
+		}),
+	}
+
+	cp := newCloudProvider(model.VoiceProviderOpenAICompatible, true, model.VoiceProviderEndpointConfig{
+		Enabled:  true,
+		BaseURL:  "https://api.openai.com/v1",
+		APIKey:   secret,
+		STTModel: "gpt-4o-mini-transcribe",
+		TTSModel: "gpt-4o-mini-tts",
+	}, client)
+
+	tRes := cp.TestConnectivity(context.Background(), "both")
+	if tRes.OK || redirectFollowed.Load() {
+		t.Fatalf("expected redirect to be rejected without following, got %+v followed=%v", tRes, redirectFollowed.Load())
+	}
+
+	_, err := cp.Synthesize(context.Background(), TTSRequest{Text: "hello"})
+	if err == nil || !strings.Contains(err.Error(), "bad model") || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected readable redacted upstream error snippet, got %v", err)
+	}
+}
+
+func TestCloudSeparateSTTTTSModelsAndVolcengineHeadersAndAuthCheck(t *testing.T) {
+	var gotOpenAISTTModel, gotOpenAITTSModel string
+	oaClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/audio/transcriptions"):
+				_ = req.ParseMultipartForm(1 << 20)
+				gotOpenAISTTModel = req.FormValue("model")
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString(`{"text":"ok","language":"en"}`)
+			case strings.HasSuffix(req.URL.Path, "/audio/speech"):
+				var body map[string]any
+				_ = json.NewDecoder(req.Body).Decode(&body)
+				gotOpenAITTSModel, _ = body["model"].(string)
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString("RIFF-WAV")
+			default:
+				http.NotFound(rec, req)
+			}
+			return rec.Result(), nil
+		}),
+	}
+	oa := newCloudProvider(model.VoiceProviderOpenAICompatible, true, model.VoiceProviderEndpointConfig{
+		Enabled:  true,
+		BaseURL:  "https://api.openai.com/v1",
+		APIKey:   "sk-test-1234",
+		Model:    "legacy-model",
+		STTModel: "gpt-4o-mini-transcribe",
+		TTSModel: "gpt-4o-mini-tts",
+	}, oaClient)
+
+	if _, err := oa.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}}); err != nil {
+		t.Fatalf("OpenAI STT failed: %v", err)
+	}
+	if _, err := oa.Synthesize(context.Background(), TTSRequest{Text: "hi"}); err != nil {
+		t.Fatalf("OpenAI TTS failed: %v", err)
+	}
+	if gotOpenAISTTModel != "gpt-4o-mini-transcribe" || gotOpenAITTSModel != "gpt-4o-mini-tts" {
+		t.Fatalf("model collision not fixed: stt=%q tts=%q", gotOpenAISTTModel, gotOpenAITTSModel)
+	}
+
+	// Volcengine headers, payload fields (user.uid, request.reqid), and strict TestConnectivity auth check.
+	var volcMode atomic.Int32 // 0 = 200 code 3001 auth err, 1 = 400 bad req, 2 = 200 code 3000 ok
+	var gotAccessKey, gotResourceID, gotUserUID, gotReqID string
+	volcClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			gotAccessKey = req.Header.Get("X-Api-Access-Key")
+			if rid := req.Header.Get("X-Api-Resource-Id"); rid != "" {
+				gotResourceID = rid
+			}
+			var payload map[string]any
+			_ = json.NewDecoder(req.Body).Decode(&payload)
+			if u, ok := payload["user"].(map[string]any); ok {
+				gotUserUID, _ = u["uid"].(string)
+			}
+			if rObj, ok := payload["request"].(map[string]any); ok {
+				gotReqID, _ = rObj["reqid"].(string)
+			}
+			switch volcMode.Load() {
+			case 0:
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString(`{"code":3001,"message":"invalid token"}`)
+			case 1:
+				rec.WriteHeader(http.StatusBadRequest)
+				_, _ = rec.WriteString(`{"code":3001,"message":"bad request"}`)
+			default:
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString(`{"code":3000,"result":{"text":"火山识别成功"}}`)
+			}
+			return rec.Result(), nil
+		}),
+	}
+	volc := newCloudProvider(model.VoiceProviderVolcengine, true, model.VoiceProviderEndpointConfig{
+		Enabled:  true,
+		BaseURL:  "https://openspeech.bytedance.com",
+		APIKey:   "volc-secret-key",
+		AppID:    "app-123",
+		STTModel: "volc.bigasr.auc_turbo",
+		TTSModel: "volcano_tts",
+	}, volcClient)
+
+	volcMode.Store(0)
+	if res := volc.TestConnectivity(context.Background(), "both"); res.OK || !strings.Contains(res.Error, "authentication failed") {
+		t.Fatalf("expected Volcengine code 3001 auth error to fail TestConnectivity, got %+v", res)
+	}
+	volcMode.Store(1)
+	if res := volc.TestConnectivity(context.Background(), "both"); res.OK {
+		t.Fatalf("expected Volcengine HTTP 400 to fail TestConnectivity, got %+v", res)
+	}
+	volcMode.Store(2)
+	if res := volc.TestConnectivity(context.Background(), "both"); !res.OK {
+		t.Fatalf("expected Volcengine code 3000 to pass TestConnectivity, got %+v", res)
+	}
+	if _, err := volc.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}}); err != nil {
+		t.Fatalf("Volcengine Transcribe failed: %v", err)
+	}
+	if gotAccessKey != "volc-secret-key" || gotResourceID != "volc.bigasr.auc_turbo" || gotUserUID == "" || gotReqID == "" {
+		t.Fatalf("missing required Volcengine headers/payload: accessKey=%q resourceID=%q uid=%q reqid=%q",
+			gotAccessKey, gotResourceID, gotUserUID, gotReqID)
+	}
+}

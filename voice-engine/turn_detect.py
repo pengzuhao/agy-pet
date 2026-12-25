@@ -412,6 +412,7 @@ class TurnDetector:
         sample_rate: int | None = None,
         input_format: str = "auto",
         partial_text: str = "",
+        silence_ms: int | None = None,
     ) -> dict[str, Any]:
         """Estimate whether the user's turn is complete.
 
@@ -476,6 +477,8 @@ class TurnDetector:
 
         if has_audio and has_speech:
             trailing_ms = acoustic["trailing_silence_ms"]
+            if silence_ms is not None and silence_ms > 0:
+                trailing_ms = max(trailing_ms, float(silence_ms))
             decay = acoustic["tail_decay_ratio"]
 
             if trailing_ms >= 1100.0:
@@ -494,12 +497,23 @@ class TurnDetector:
                 prob -= 0.08
         elif has_audio and not has_speech and clean_text:
             # Audio chunk is all pause after user already spoke partial_text
-            if acoustic["duration_ms"] >= 600.0 and sem_tag not in (
+            effective_pause_ms = acoustic["duration_ms"]
+            if silence_ms is not None and silence_ms > 0:
+                effective_pause_ms = max(effective_pause_ms, float(silence_ms))
+            if effective_pause_ms >= 600.0 and sem_tag not in (
                 "incomplete_punct",
                 "en_incomplete_tail",
                 "zh_incomplete_tail",
             ):
                 prob += 0.12
+        elif not has_audio and clean_text and silence_ms is not None and silence_ms > 0:
+            if sem_tag not in ("incomplete_punct", "en_incomplete_tail", "zh_incomplete_tail"):
+                if silence_ms >= 1100:
+                    prob += 0.22
+                elif silence_ms >= 650:
+                    prob += 0.12
+                elif silence_ms >= 350:
+                    prob += 0.04
 
         prob = max(0.0, min(1.0, prob))
         complete = prob >= 0.55

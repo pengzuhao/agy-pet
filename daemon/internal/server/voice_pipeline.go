@@ -26,7 +26,7 @@ func (s *Server) enqueueSentence(ctx context.Context, gen uint64, ch chan<- stri
 		return
 	}
 	snap := s.deps.Machine.Snapshot()
-	if snap.State != model.StateSpeaking {
+	if snap.State != model.StateSpeaking && snap.State != model.StateApproval && snap.PendingApprovals == 0 && snap.Approval == nil {
 		s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
 	}
 	select {
@@ -69,10 +69,37 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 		audioDoneAt = audioDoneAt.Add(d)
 	}
 
-	// Fast path: when full-duplex WS audio clients are connected, stream raw 24kHz PCM16 frames directly over /ws/voice.
+	// Fast path: when full-duplex WS audio clients are connected, stream raw PCM16 frames directly over /ws/voice.
+	// Emit stream_tts_end ONCE per turn (after all sentences finish, or via defer on cancel/interrupt).
 	if s.voiceWS != nil && s.voiceWS.HasClients() && s.deps.VoiceProviders != nil {
+		turnStreamStarted := false
+		turnPCMBytes := 0
+		turnEndEmitted := false
+		degradedEmitted := false
+		emitTurnStreamEnd := func(interrupted bool) {
+			if !turnStreamStarted || turnEndEmitted {
+				return
+			}
+			turnEndEmitted = true
+			payload := map[string]any{
+				"type":  "stream_tts_end",
+				"gen":   gen,
+				"bytes": turnPCMBytes,
+			}
+			if interrupted {
+				payload["interrupted"] = true
+			}
+			s.voiceWS.BroadcastJSON(payload)
+		}
+		defer func() {
+			if turnStreamStarted && !turnEndEmitted {
+				emitTurnStreamEnd(ctx.Err() != nil || s.voiceGen.Load() != gen)
+			}
+		}()
+
 		for sentence := range sentences {
 			if ctx.Err() != nil || s.voiceGen.Load() != gen {
+				emitTurnStreamEnd(true)
 				return
 			}
 			cfg := s.deps.ConfigStore.Get()
@@ -85,63 +112,84 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				spoken = sentence
 			}
 			sentStart := false
-			totalPCMBytes := 0
-			meta, streamErr := s.deps.VoiceProviders.StreamSynthesizePCM(ctx, voiceprovider.TTSRequest{
+			sentencePCMBytes := 0
+			streamSampleRate := 24000
+			streamChannels := 1
+			streamBits := 16
+			emitStart := func() {
+				if sentStart {
+					return
+				}
+				sentStart = true
+				turnStreamStarted = true
+				s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+				s.voiceWS.BroadcastJSON(map[string]any{
+					"type":        "stream_tts_start",
+					"id":          nextVoiceEventID("tts"),
+					"gen":         gen,
+					"sample_rate": streamSampleRate,
+					"channels":    streamChannels,
+					"bits":        streamBits,
+					"text":        sentence,
+					"emotion":     emotion,
+					"voice_id":    voiceID,
+					"kind":        bubbleKind,
+					"interrupt":   first,
+				})
+			}
+			meta, streamErr := s.deps.VoiceProviders.StreamSynthesizePCMWithMeta(ctx, voiceprovider.TTSRequest{
 				Text:    spoken,
 				VoiceID: voiceID,
 				Emotion: string(emotion),
 				Speed:   speed,
+			}, func(m voiceprovider.PCMStreamMeta) {
+				if m.SampleRate > 0 {
+					streamSampleRate = m.SampleRate
+				}
+				if m.Channels > 0 {
+					streamChannels = m.Channels
+				}
+				if m.Bits > 0 {
+					streamBits = m.Bits
+				}
 			}, func(chunk []byte) error {
 				if ctx.Err() != nil || s.voiceGen.Load() != gen {
 					return context.Canceled
 				}
-				if !sentStart {
-					sentStart = true
-					s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
-					s.voiceWS.BroadcastJSON(map[string]any{
-						"type":        "stream_tts_start",
-						"gen":         gen,
-						"sample_rate": 24000,
-						"channels":    1,
-						"bits":        16,
-						"text":        sentence,
-						"emotion":     emotion,
-						"voice_id":    voiceID,
-						"interrupt":   first,
-					})
-				}
-				totalPCMBytes += len(chunk)
+				emitStart()
+				sentencePCMBytes += len(chunk)
+				turnPCMBytes += len(chunk)
 				s.voiceWS.BroadcastPCM(chunk)
 				return nil
 			})
 			if streamErr == nil && sentStart {
-				s.voiceWS.BroadcastJSON(map[string]any{
-					"type":  "stream_tts_end",
-					"gen":   gen,
-					"bytes": totalPCMBytes,
-				})
-				if meta.Degraded {
-					s.broadcastVoiceDegraded("tts_cloud_fallback", "cloud", "local")
+				if meta.Degraded && !degradedEmitted {
+					degradedEmitted = true
+					s.emitVoiceDegraded("tts_cloud_fallback", "cloud", model.VoiceProviderLocal, gen)
 				}
 				sr := meta.SampleRate
 				if sr <= 0 {
-					sr = 24000
+					sr = streamSampleRate
 				}
 				ch := meta.Channels
 				if ch <= 0 {
-					ch = 1
+					ch = streamChannels
 				}
 				bps := meta.Bits / 8
 				if bps <= 0 {
+					bps = streamBits / 8
+				}
+				if bps <= 0 {
 					bps = 2
 				}
-				dur := time.Duration(float64(totalPCMBytes)/float64(sr*ch*bps)*float64(time.Second)) + 200*time.Millisecond
+				dur := time.Duration(float64(sentencePCMBytes)/float64(sr*ch*bps)*float64(time.Second)) + 200*time.Millisecond
 				recordHold(dur)
 				emittedAudio = true
 				first = false
 				continue
 			}
 			if ctx.Err() != nil || s.voiceGen.Load() != gen {
+				emitTurnStreamEnd(true)
 				return
 			}
 			// Streaming failed before audio output: fall back seamlessly to cached WAV SSE delivery.
@@ -172,6 +220,8 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				first = false
 			}
 		}
+		// All sentences finished streaming for this turn: emit stream_tts_end ONCE.
+		emitTurnStreamEnd(false)
 	} else {
 		type synthResult struct {
 			sentence string
@@ -249,28 +299,30 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 	}
 
 	if showcaseFlag != nil && showcaseFlag.Load() {
-		if !s.waitForAudioDone(ctx, gen, audioDoneAt, 5*time.Second) {
+		if !s.waitForAudioDone(ctx, gen, audioDoneAt, 15*time.Second) {
 			return
 		}
 		if ctx.Err() == nil && s.voiceGen.Load() == gen {
 			s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
-			s.emitVoiceTurnDone(gen, emittedAudio, "showcase")
+			s.finishVoiceTurn(gen)
+			s.emitVoiceTurnDoneEvent(gen, emittedAudio, "showcase")
 		}
 		return
 	}
 
 	// Wait for queued audio playback to finish before leaving StateSpeaking so lip-sync
-	// and speaking animation stay aligned with client playback (bounded & cancelable on barge-in).
+	// and speaking animation stay aligned with client playback (bounded to 90s for long L2 turns & cancelable on barge-in).
 	if emittedAudio && !audioDoneAt.IsZero() {
-		if !s.waitForAudioDone(ctx, gen, audioDoneAt, 12*time.Second) {
+		if !s.waitForAudioDone(ctx, gen, audioDoneAt, 90*time.Second) {
 			return
 		}
 	}
 
-	// Return cleanly from speaking to finalState (if set) or idle/working after playback finishes.
+	// Return cleanly from speaking to finalState (if set) or idle/working after playback finishes,
+	// never overwriting an active approval prompt.
 	if ctx.Err() == nil && s.voiceGen.Load() == gen {
 		snap := s.deps.Machine.Snapshot()
-		if snap.State == model.StateSpeaking {
+		if snap.State == model.StateSpeaking && snap.PendingApprovals == 0 && snap.Approval == nil {
 			if finalState != "" {
 				s.deps.Machine.SetState(finalState, "", emotion, 0, "", finalFallback)
 			} else if len(snap.ActiveSessions) > 0 {
@@ -279,7 +331,8 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				s.deps.Machine.SetState(model.StateIdle, "", model.EmotionNeutral, 0, "", 0)
 			}
 		}
-		s.emitVoiceTurnDone(gen, emittedAudio, "chat")
+		s.finishVoiceTurn(gen)
+		s.emitVoiceTurnDoneEvent(gen, emittedAudio, "chat")
 	}
 }
 
@@ -426,10 +479,13 @@ func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emo
 			return "", 0, false
 		}
 	}
+	storeKey := cacheKey
 	if degraded {
-		s.broadcastVoiceDegraded("tts_cloud_fallback", providerID, model.VoiceProviderLocal)
+		s.emitVoiceDegraded("tts_cloud_fallback", providerID, model.VoiceProviderLocal, s.voiceGen.Load())
+		// Never store local fallback audio under the cloud provider cache key.
+		storeKey = buildTTSCacheKey(voiceID, emotion, speed, model.VoiceProviderLocal, spoken)
 	}
-	id := s.deps.AudioCache.PutTTS(cacheKey, wav)
+	id := s.deps.AudioCache.PutTTS(storeKey, wav)
 	return id, wavPlaybackDuration(wav), true
 }
 
@@ -483,7 +539,8 @@ func (s *Server) runVoiceShowcase(ctx context.Context, gen uint64, cfg model.Con
 		return
 	}
 	s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
-	s.emitVoiceTurnDone(gen, audioHold > 0, "showcase")
+	s.finishVoiceTurn(gen)
+	s.emitVoiceTurnDoneEvent(gen, audioHold > 0, "showcase")
 }
 
 func (s *Server) cuePlaybackDuration(cue model.Cue, voiceID string) time.Duration {
@@ -513,9 +570,18 @@ func wavPlaybackDuration(wav []byte) time.Duration {
 		if chunkID == "fmt " && chunkSize >= 16 && dataStart+12 <= len(wav) {
 			byteRate = binary.LittleEndian.Uint32(wav[dataStart+8 : dataStart+12])
 		} else if chunkID == "data" {
-			dataSize = chunkSize
+			remaining := uint32(len(wav) - dataStart)
+			if chunkSize == 0 || chunkSize > remaining {
+				dataSize = remaining
+			} else {
+				dataSize = chunkSize
+			}
+			break
 		}
 		step := int(chunkSize)
+		if step < 0 || dataStart+step > len(wav) {
+			break
+		}
 		if step%2 == 1 {
 			step++
 		}
@@ -525,8 +591,8 @@ func wavPlaybackDuration(wav []byte) time.Duration {
 		return 0
 	}
 	dur := time.Duration(float64(dataSize) / float64(byteRate) * float64(time.Second))
-	if dur > 6*time.Second {
-		return 6 * time.Second
+	if dur > 60*time.Second {
+		return 60 * time.Second
 	}
 	return dur
 }
@@ -549,6 +615,8 @@ func (s *Server) beginVoiceTurn() (context.Context, uint64) {
 	s.voiceCancel = cancel
 	s.voiceMu.Unlock()
 
+	s.clearPlayedProgress(0)
+
 	if hadActive && s.deps.TTS != nil {
 		cancelCtx, c := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		s.deps.TTS.Cancel(cancelCtx)
@@ -557,7 +625,16 @@ func (s *Server) beginVoiceTurn() (context.Context, uint64) {
 	return ctx, gen
 }
 
-func (s *Server) cancelVoiceTurn() {
+func (s *Server) finishVoiceTurn(gen uint64) {
+	s.voiceMu.Lock()
+	if s.voiceGen.Load() == gen {
+		s.voiceCancel = nil
+	}
+	s.voiceMu.Unlock()
+	s.clearPlayedProgress(gen)
+}
+
+func (s *Server) cancelVoiceTurn() bool {
 	s.voiceMu.Lock()
 	hadActive := s.voiceCancel != nil
 	if s.voiceCancel != nil {
@@ -572,6 +649,7 @@ func (s *Server) cancelVoiceTurn() {
 		s.deps.TTS.Cancel(cancelCtx)
 		c()
 	}
+	return hadActive
 }
 
 func (s *Server) isReportSpeaking() bool {
@@ -637,7 +715,9 @@ func (s *Server) speakTaskReport(
 	ttsCtx, cancel := context.WithTimeout(turnCtx, 45*time.Second)
 	defer cancel()
 
-	s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
+	if snap := s.deps.Machine.Snapshot(); snap.State != model.StateApproval && snap.PendingApprovals == 0 && snap.Approval == nil {
+		s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
+	}
 
 	clauses := agy.SplitSpeechClauses(reportText, 40)
 	if len(clauses) == 0 {

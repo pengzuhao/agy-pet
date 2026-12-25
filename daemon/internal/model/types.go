@@ -250,22 +250,26 @@ func ValidVoiceTTSProvider(id string) bool {
 
 // VoiceProviderEndpointConfig configures one optional commercial/cloud voice provider.
 type VoiceProviderEndpointConfig struct {
-	Enabled bool   `json:"enabled"`
-	BaseURL string `json:"baseUrl,omitempty"`
-	APIKey  string `json:"apiKey,omitempty"`
-	AppID   string `json:"appId,omitempty"`
-	Model   string `json:"model,omitempty"`
-	VoiceID string `json:"voiceId,omitempty"`
+	Enabled  bool   `json:"enabled"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+	APIKey   string `json:"apiKey,omitempty"`
+	AppID    string `json:"appId,omitempty"`
+	Model    string `json:"model,omitempty"`
+	STTModel string `json:"sttModel,omitempty"`
+	TTSModel string `json:"ttsModel,omitempty"`
+	VoiceID  string `json:"voiceId,omitempty"`
 }
 
 // VoiceProviderEndpointPatch supports partial updates without accidentally wiping saved API keys.
 type VoiceProviderEndpointPatch struct {
-	Enabled *bool   `json:"enabled,omitempty"`
-	BaseURL *string `json:"baseUrl,omitempty"`
-	APIKey  *string `json:"apiKey,omitempty"`
-	AppID   *string `json:"appId,omitempty"`
-	Model   *string `json:"model,omitempty"`
-	VoiceID *string `json:"voiceId,omitempty"`
+	Enabled  *bool   `json:"enabled,omitempty"`
+	BaseURL  *string `json:"baseUrl,omitempty"`
+	APIKey   *string `json:"apiKey,omitempty"`
+	AppID    *string `json:"appId,omitempty"`
+	Model    *string `json:"model,omitempty"`
+	STTModel *string `json:"sttModel,omitempty"`
+	TTSModel *string `json:"ttsModel,omitempty"`
+	VoiceID  *string `json:"voiceId,omitempty"`
 }
 
 // VoiceProvidersConfig configures local-first STT/TTS routing and optional commercial cloud providers.
@@ -301,24 +305,31 @@ func DefaultVoiceProvidersConfig() VoiceProvidersConfig {
 		TTSProvider:     VoiceProviderLocal,
 		FallbackToLocal: true,
 		Volcengine: VoiceProviderEndpointConfig{
-			Enabled: false,
-			BaseURL: "https://openspeech.bytedance.com",
-			Model:   "volc.bigasr.auc_turbo",
+			Enabled:  false,
+			BaseURL:  "https://openspeech.bytedance.com",
+			Model:    "volc.bigasr.auc_turbo",
+			STTModel: "volc.bigasr.auc_turbo",
+			TTSModel: "volcano_tts",
 		},
 		DashScope: VoiceProviderEndpointConfig{
-			Enabled: false,
-			BaseURL: "https://dashscope.aliyuncs.com/api/v1",
-			Model:   "cosyvoice-v3.5-flash",
+			Enabled:  false,
+			BaseURL:  "https://dashscope.aliyuncs.com/api/v1",
+			Model:    "cosyvoice-v3.5-flash",
+			STTModel: "paraformer-realtime-v2",
+			TTSModel: "cosyvoice-v3.5-flash",
 		},
 		Deepgram: VoiceProviderEndpointConfig{
-			Enabled: false,
-			BaseURL: "https://api.deepgram.com/v1",
-			Model:   "nova-3",
+			Enabled:  false,
+			BaseURL:  "https://api.deepgram.com/v1",
+			Model:    "nova-3",
+			STTModel: "nova-3",
 		},
 		OpenAICompatible: VoiceProviderEndpointConfig{
-			Enabled: false,
-			BaseURL: "https://api.openai.com/v1",
-			Model:   "gpt-4o-mini-transcribe",
+			Enabled:  false,
+			BaseURL:  "https://api.openai.com/v1",
+			Model:    "gpt-4o-mini-transcribe",
+			STTModel: "gpt-4o-mini-transcribe",
+			TTSModel: "gpt-4o-mini-tts",
 		},
 	}
 }
@@ -664,11 +675,14 @@ type AudioPlayEvent struct {
 
 // AudioStopEvent is broadcast via SSE to halt playback immediately.
 type AudioStopEvent struct {
-	Reason string `json:"reason"`
+	EventID string `json:"eventId,omitempty"`
+	Gen     uint64 `json:"gen,omitempty"`
+	Reason  string `json:"reason"`
 }
 
 // VoiceTurnDoneEvent is broadcast via SSE and WS when a companion voice turn finishes.
 type VoiceTurnDoneEvent struct {
+	EventID  string `json:"eventId,omitempty"`
 	Gen      uint64 `json:"gen"`
 	HasAudio bool   `json:"hasAudio"`
 	Route    string `json:"route"`

@@ -3,6 +3,7 @@
 package tts
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -13,6 +14,17 @@ func configureSubprocessGroup(cmd *exec.Cmd) {
 		return
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+func terminateOrphanPID(pid int) {
+	if pid <= 1 || pid == os.Getpid() {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+	time.Sleep(250 * time.Millisecond)
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
 func terminateSubprocessGroup(cmd *exec.Cmd, exitCh <-chan struct{}) {

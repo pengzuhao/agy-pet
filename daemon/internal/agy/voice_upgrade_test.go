@@ -4,6 +4,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -294,5 +297,100 @@ func TestDirectLLMBackendDisabledByDefaultAndStreamCancel(t *testing.T) {
 	})
 	if err == nil || partial.String() != "开始" {
 		t.Fatalf("expected context cancellation after first delta, got err=%v partial=%q", err, partial.String())
+	}
+}
+
+func TestDirectLLMURLValidationAndClientTimeout(t *testing.T) {
+	badURLs := []string{
+		"",
+		"file:///etc/passwd",
+		"ftp://api.example.com/v1",
+		"http://169.254.169.254/latest/meta-data",
+		"http://metadata.google.internal/v1",
+		"https://user:pass@api.example.com/v1",
+		"https://api.example.com/v1?x=1",
+	}
+	for _, u := range badURLs {
+		d := NewDirectLLMBackend(func() model.DirectLLMConfig {
+			return model.DirectLLMConfig{Enabled: true, BaseURL: u, APIKey: "sk-123"}
+		}, nil)
+		if d.Enabled() {
+			t.Errorf("expected invalid DirectLLM URL %q to report Enabled()==false", u)
+		}
+		if _, err := d.SendTurn(context.Background(), "hi", nil); err == nil {
+			t.Errorf("expected invalid DirectLLM URL %q to fail SendTurn", u)
+		}
+	}
+
+	ok := NewDirectLLMBackend(func() model.DirectLLMConfig {
+		return model.DirectLLMConfig{Enabled: true, BaseURL: "https://api.example.com/v1", APIKey: "sk-123"}
+	}, nil)
+	if ok.client == nil || ok.client.Timeout <= 0 {
+		t.Fatalf("expected DirectLLM default client to enforce overall timeout, got %+v", ok.client)
+	}
+}
+
+func TestCompanionRecordMemoryTurnNoDuplicateOnBargeInRace(t *testing.T) {
+	var bargeTriggered atomic.Bool
+	var cb *CompanionBrain
+	cb = NewCompanionBrainWithBackend(&funcBackend{
+		send: func(ctx context.Context, _ string, onDelta func(string)) (string, error) {
+			onDelta("这是完整的回复内容")
+			// Simulate barge-in racing right before ChatWithContext calls recordMemoryTurn!
+			if !bargeTriggered.Swap(true) {
+				cb.TruncateLastAssistantTurn(4, 500, "这是完整")
+			}
+			return "conv-race", nil
+		},
+	})
+	defer cb.Close()
+
+	if _, err := cb.Chat(context.Background(), "persona", "", "测试竞态", nil, nil); err != nil {
+		t.Fatalf("Chat returned unexpected err: %v", err)
+	}
+	turns := cb.MemoryTurns()
+	if len(turns) != 1 {
+		t.Fatalf("expected exactly 1 memory turn (no duplicate on barge-in race), got %d: %+v", len(turns), turns)
+	}
+	if !strings.Contains(turns[0].Assistant, "[interrupted]") {
+		t.Fatalf("expected interrupted turn preserved, got %+v", turns[0])
+	}
+}
+
+type funcBackend struct {
+	send func(ctx context.Context, prompt string, onDelta func(string)) (string, error)
+}
+
+func (f *funcBackend) SendTurn(ctx context.Context, prompt string, onDelta func(string)) (string, error) {
+	return f.send(ctx, prompt, onDelta)
+}
+func (f *funcBackend) Close() {}
+
+func TestPersistentAGYProcessReapsOnBargeInWithFullBuffer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test is unix-only")
+	}
+	script := filepath.Join(t.TempDir(), "fake-agy.sh")
+	// Read one line from stdin, emit 120 NDJSON deltas (exceeding 64-line linesCh buffer), then sleep.
+	src := "#!/bin/sh\nread line\ni=0\nwhile [ $i -lt 120 ]; do\n  echo '{\"event\":\"step_update\",\"step_update\":{\"step_type\":\"agent_response\",\"text_delta\":\"x\"}}'\n  i=$((i+1))\ndone\nsleep 10\n"
+	if err := os.WriteFile(script, []byte(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proc := newPersistentAGYProcess(script, nil)
+	defer proc.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	_, err := proc.SendTurn(ctx, "hello", func(delta string) {
+		// Cancel immediately after first delta while child continues flooding >64 lines!
+		cancel()
+	})
+	if err == nil {
+		t.Fatal("expected context canceled error")
+	}
+
+	// Verify stopCh unblocked reader goroutine cleanly and process was detached (no hang/zombie).
+	time.Sleep(150 * time.Millisecond)
+	if proc.isRunning() {
+		t.Fatal("expected persistentAGYProcess to detach and tear down cleanly after barge-in")
 	}
 }
