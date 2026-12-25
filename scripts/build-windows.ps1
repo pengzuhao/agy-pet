@@ -139,6 +139,7 @@ New-Item -ItemType Directory -Force -Path $VoiceDst | Out-Null
 $AllowedVoiceFiles = @(
   "server.py",
   "stt.py",
+  "turn_detect.py",
   "voices.json",
   "pyproject.toml",
   "uv.lock",

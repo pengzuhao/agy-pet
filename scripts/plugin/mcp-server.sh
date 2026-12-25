@@ -43,11 +43,26 @@ find_existing_binary() {
     "${DESK_PAW_DAEMON_BIN:-}"
     "${AGY_PETD_BIN:-}"
     "$(command -v agy-petd 2>/dev/null || true)"
+    "$(command -v agy-petd.exe 2>/dev/null || true)"
+    "${PLUGIN_ROOT}/daemon/bin/agy-petd"
+    "${PLUGIN_ROOT}/daemon/bin/agy-petd.exe"
+    "${SCRIPT_DIR}/../../daemon/bin/agy-petd"
+    "${SCRIPT_DIR}/../../daemon/bin/agy-petd.exe"
     "${HOME}/.agy-pet/daemon/bin/agy-petd"
+    "${HOME}/.agy-pet/daemon/bin/agy-petd.exe"
     "${HOME}/.local/bin/agy-petd"
+    "${HOME}/.local/bin/agy-petd.exe"
     "/Applications/AgyPet.app/Contents/Helpers/agy-petd"
     "${DATA_DIR}/bin/agy-petd"
+    "${DATA_DIR}/bin/agy-petd.exe"
   )
+  if [[ -n "${LOCALAPPDATA:-}" ]]; then
+    local localappdata_unix="${LOCALAPPDATA}"
+    if command -v cygpath >/dev/null 2>&1; then
+      localappdata_unix="$(cygpath -u "${LOCALAPPDATA}" 2>/dev/null || printf '%s' "${LOCALAPPDATA}")"
+    fi
+    candidates+=("${localappdata_unix%/}/AgyPet/bin/agy-petd.exe")
+  fi
   local candidate
   for candidate in "${candidates[@]}"; do
     if [[ -n "${candidate}" && -x "${candidate}" ]]; then
@@ -160,9 +175,10 @@ verify_downloaded_sha256() {
 }
 
 download_binary() {
-  local os arch asset_names url dest_dir dest_bin tmp_bin
+  local os arch bin_ext asset_names url dest_dir dest_bin tmp_bin
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   arch="$(uname -m)"
+  bin_ext=""
 
   case "${arch}" in
     arm64|aarch64) arch="arm64" ;;
@@ -180,6 +196,10 @@ download_binary() {
     linux)
       asset_names=("agy-petd-linux-${arch}")
       ;;
+    mingw*|msys*|cygwin*)
+      bin_ext=".exe"
+      asset_names=("agy-petd-windows-${arch}.exe" "agy-petd-win-${arch}.exe")
+      ;;
     *)
       log "unsupported OS for automatic binary download: ${os}"
       return 1
@@ -192,7 +212,7 @@ download_binary() {
   fi
 
   dest_dir="${DATA_DIR}/bin"
-  dest_bin="${dest_dir}/agy-petd"
+  dest_bin="${dest_dir}/agy-petd${bin_ext}"
   DOWNLOAD_LOCK_DIR="${dest_dir}/.download.lock"
   mkdir -p "${dest_dir}"
 
@@ -275,6 +295,10 @@ REPO_ROOT="${DESK_PAW_REPO_ROOT:-}"
 if [[ -z "${REPO_ROOT}" ]]; then
   if [[ -d "${HOME}/.agy-pet/packs" ]]; then
     REPO_ROOT="${HOME}/.agy-pet"
+  elif [[ -d "${PLUGIN_ROOT}/packs" ]]; then
+    REPO_ROOT="${PLUGIN_ROOT}"
+  elif [[ -d "${SCRIPT_DIR}/../../packs" ]]; then
+    REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
   else
     REPO_ROOT="${DATA_DIR}"
   fi
