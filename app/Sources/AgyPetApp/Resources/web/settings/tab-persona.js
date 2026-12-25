@@ -738,6 +738,8 @@
       title: '火山引擎（Seed-ASR / Seed TTS）',
       defaultBaseUrl: 'https://openspeech.bytedance.com',
       defaultModel: 'volc.bigasr.auc_turbo',
+      defaultSttModel: 'volc.bigasr.auc_turbo',
+      defaultTtsModel: '',
       requiresAppId: true,
       appIdLabel: 'App ID（火山引擎必填）',
       appIdPlaceholder: '填写火山语音控制台 App ID',
@@ -750,6 +752,8 @@
       title: '阿里云百炼（Paraformer / CosyVoice v3.5-flash）',
       defaultBaseUrl: 'https://dashscope.aliyuncs.com/api/v1',
       defaultModel: 'cosyvoice-v3.5-flash',
+      defaultSttModel: 'paraformer-realtime-v2',
+      defaultTtsModel: 'cosyvoice-v3.5-flash',
       requiresAppId: false,
       appIdLabel: 'App ID / Workspace（可选）',
       appIdPlaceholder: '可选，默认留空即可',
@@ -762,6 +766,8 @@
       title: 'Deepgram（Nova-3 STT）',
       defaultBaseUrl: 'https://api.deepgram.com/v1',
       defaultModel: 'nova-3',
+      defaultSttModel: 'nova-3',
+      defaultTtsModel: '',
       requiresAppId: false,
       appIdLabel: 'App ID / Project（可选）',
       appIdPlaceholder: '可选，默认留空即可',
@@ -774,6 +780,8 @@
       title: 'OpenAI-Compatible（自定义云端网关）',
       defaultBaseUrl: 'https://api.openai.com/v1',
       defaultModel: 'gpt-4o-mini-transcribe',
+      defaultSttModel: 'gpt-4o-mini-transcribe',
+      defaultTtsModel: 'gpt-4o-mini-tts',
       requiresAppId: false,
       appIdLabel: 'App ID / Org ID（可选）',
       appIdPlaceholder: '可选，兼容自定义网关时按需填写',
@@ -798,6 +806,9 @@
   const cpAppId = document.getElementById('cp-app-id');
   const cpBaseUrl = document.getElementById('cp-base-url');
   const cpModel = document.getElementById('cp-model');
+  const cpSttModel = document.getElementById('cp-stt-model');
+  const cpTtsModel = document.getElementById('cp-tts-model');
+  const cpTtsModelHint = document.getElementById('cp-tts-model-hint');
   const cpVoiceIdHint = document.getElementById('cp-voice-id-hint');
   const cpVoiceId = document.getElementById('cp-voice-id');
   const btnCpSave = document.getElementById('btn-cp-save');
@@ -862,6 +873,8 @@
       base_url: meta.defaultBaseUrl,
       app_id: '',
       model: meta.defaultModel,
+      stt_model: meta.defaultSttModel || '',
+      tts_model: meta.defaultTtsModel || '',
       voice_id: ''
     };
   }
@@ -869,6 +882,8 @@
   function populateCloudForm(providerId) {
     const meta = CLOUD_PROVIDER_META[providerId] || CLOUD_PROVIDER_META.volcengine;
     const entry = getProviderStatusEntry(meta.id);
+    const cfgVp = (state.config && state.config.voiceProviders) || null;
+    const cfgEp = cfgVp && cfgVp[meta.patchKey];
 
     if (cpActiveTitle) cpActiveTitle.textContent = meta.title;
     if (cpActiveBadge) {
@@ -883,8 +898,6 @@
 
     if (swCpProviderEnabled) {
       // entry.enabled from backend is (cloud_enabled && ep.enabled); also reflect local config if cloud is off.
-      const cfgVp = (state.config && state.config.voiceProviders) || null;
-      const cfgEp = cfgVp && cfgVp[meta.patchKey];
       swCpProviderEnabled.checked = cfgEp ? !!cfgEp.enabled : !!entry.enabled;
     }
 
@@ -921,7 +934,25 @@
     }
     if (cpModel) {
       cpModel.placeholder = meta.defaultModel;
-      cpModel.value = entry.model || meta.defaultModel;
+      cpModel.value = entry.model || (cfgEp && cfgEp.model) || meta.defaultModel;
+    }
+    if (cpSttModel) {
+      const resolvedSttModel = entry.stt_model || entry.sttModel || (cfgEp && cfgEp.sttModel) || '';
+      cpSttModel.placeholder = meta.defaultSttModel
+        ? `可选（推荐：${meta.defaultSttModel}）`
+        : '可选，留空沿用默认 Model';
+      cpSttModel.value = resolvedSttModel;
+    }
+    if (cpTtsModel) {
+      const resolvedTtsModel = entry.tts_model || entry.ttsModel || (cfgEp && cfgEp.ttsModel) || '';
+      cpTtsModel.disabled = !meta.supportsTts;
+      cpTtsModel.placeholder = meta.supportsTts
+        ? (meta.defaultTtsModel ? `可选（推荐：${meta.defaultTtsModel}）` : '可选，留空沿用默认 Model')
+        : 'Deepgram 仅支持 STT 语音识别';
+      cpTtsModel.value = meta.supportsTts ? resolvedTtsModel : '';
+    }
+    if (cpTtsModelHint) {
+      cpTtsModelHint.textContent = meta.supportsTts ? '留空沿用 Model' : '仅支持 STT';
     }
     if (cpVoiceId) {
       cpVoiceId.value = entry.voice_id || '';
@@ -998,6 +1029,8 @@
     const appId = cpAppId ? cpAppId.value.trim() : '';
     const baseUrl = (cpBaseUrl ? cpBaseUrl.value.trim() : '') || meta.defaultBaseUrl;
     const modelName = (cpModel ? cpModel.value.trim() : '') || meta.defaultModel;
+    const sttModel = cpSttModel ? cpSttModel.value.trim() : null;
+    const ttsModel = (cpTtsModel && meta.supportsTts) ? cpTtsModel.value.trim() : null;
     const voiceId = (cpVoiceId && meta.supportsTts) ? cpVoiceId.value.trim() : '';
 
     // Auto-enable this provider if the user just entered a new API key and didn't explicitly disable it.
@@ -1014,6 +1047,13 @@
       model: modelName,
       voiceId
     };
+    // Optional sttModel/ttsModel fields: include only when inputs exist while staying 100% compatible with model.
+    if (sttModel !== null) {
+      endpointPatch.sttModel = sttModel;
+    }
+    if (ttsModel !== null) {
+      endpointPatch.ttsModel = ttsModel;
+    }
     // Critical: omit apiKey when input is blank so an existing saved key is NEVER overwritten!
     if (rawKey.length > 0) {
       endpointPatch.apiKey = rawKey;
@@ -1100,7 +1140,7 @@
     });
   }
 
-  [cpApiKey, cpAppId, cpBaseUrl, cpModel, cpVoiceId, swCpProviderEnabled].forEach((el) => {
+  [cpApiKey, cpAppId, cpBaseUrl, cpModel, cpSttModel, cpTtsModel, cpVoiceId, swCpProviderEnabled].forEach((el) => {
     if (!el) return;
     const evName = el.type === 'checkbox' ? 'change' : 'input';
     el.addEventListener(evName, () => {

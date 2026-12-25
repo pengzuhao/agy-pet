@@ -14,6 +14,44 @@ public static class DaemonJson
     };
 }
 
+public static class RuntimeModeHelper
+{
+    public static string Normalize(string? raw)
+    {
+        var v = (raw ?? string.Empty).Trim().ToLowerInvariant();
+        return v switch
+        {
+            "eco" => "eco",
+            "minimal" or "lite" or "quiet_lite" or "no-voice" => "minimal",
+            "custom" => "custom",
+            "super" or "full" or "pro" or "" => "super",
+            _ => "super"
+        };
+    }
+
+    public static bool IsVoiceDisabledMode(string? raw)
+    {
+        var norm = Normalize(raw);
+        return norm == "minimal" || norm == "eco";
+    }
+
+    public static string FormatShortLabel(string? raw) => Normalize(raw) switch
+    {
+        "eco" => "极省模式",
+        "minimal" => "极简模式",
+        "custom" => "自定义模式",
+        _ => "超级模式"
+    };
+
+    public static string FormatMenuTitle(string? raw) => Normalize(raw) switch
+    {
+        "eco" => "运行模式：🌿 极省模式",
+        "minimal" => "运行模式：🪶 极简模式",
+        "custom" => "运行模式：🎛️ 自定义模式",
+        _ => "运行模式：🚀 超级模式"
+    };
+}
+
 public sealed class HealthResponse
 {
     [JsonPropertyName("ok")]
@@ -22,14 +60,104 @@ public sealed class HealthResponse
     [JsonPropertyName("version")]
     public string Version { get; set; } = string.Empty;
 
+    [JsonPropertyName("pid")]
+    public int Pid { get; set; }
+
+    [JsonPropertyName("parentPid")]
+    public int ParentPid { get; set; }
+
+    [JsonPropertyName("exePath")]
+    public string ExePath { get; set; } = string.Empty;
+
     [JsonPropertyName("lsConnected")]
     public bool LsConnected { get; set; }
 
     [JsonPropertyName("ttsStatus")]
     public string TtsStatus { get; set; } = "sleeping";
 
+    [JsonPropertyName("sttStatus")]
+    public string SttStatus { get; set; } = "sleeping";
+
+    [JsonPropertyName("companionStatus")]
+    public string CompanionStatus { get; set; } = "sleeping";
+
     [JsonPropertyName("runtimeMode")]
     public string RuntimeMode { get; set; } = "super";
+
+    [JsonPropertyName("petWindowEnabled")]
+    public bool PetWindowEnabled { get; set; } = true;
+
+    [JsonPropertyName("systemMonitorEnabled")]
+    public bool SystemMonitorEnabled { get; set; } = true;
+}
+
+public sealed class VoiceProviderEndpointConfig
+{
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; }
+
+    [JsonPropertyName("baseUrl")]
+    public string BaseUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("apiKey")]
+    public string? ApiKey { get; set; }
+
+    [JsonPropertyName("appId")]
+    public string AppId { get; set; } = string.Empty;
+
+    [JsonPropertyName("model")]
+    public string Model { get; set; } = string.Empty;
+
+    [JsonPropertyName("sttModel")]
+    public string? SttModel { get; set; }
+
+    [JsonPropertyName("ttsModel")]
+    public string? TtsModel { get; set; }
+
+    [JsonPropertyName("voiceId")]
+    public string VoiceId { get; set; } = string.Empty;
+}
+
+public sealed class VoiceProvidersConfig
+{
+    [JsonPropertyName("cloudEnabled")]
+    public bool CloudEnabled { get; set; }
+
+    [JsonPropertyName("sttProvider")]
+    public string SttProvider { get; set; } = "local";
+
+    [JsonPropertyName("ttsProvider")]
+    public string TtsProvider { get; set; } = "local";
+
+    [JsonPropertyName("fallbackToLocal")]
+    public bool FallbackToLocal { get; set; } = true;
+
+    [JsonPropertyName("volcengine")]
+    public VoiceProviderEndpointConfig? Volcengine { get; set; }
+
+    [JsonPropertyName("dashscope")]
+    public VoiceProviderEndpointConfig? Dashscope { get; set; }
+
+    [JsonPropertyName("deepgram")]
+    public VoiceProviderEndpointConfig? Deepgram { get; set; }
+
+    [JsonPropertyName("openaiCompatible")]
+    public VoiceProviderEndpointConfig? OpenAiCompatible { get; set; }
+}
+
+public sealed class DirectLlmConfig
+{
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; }
+
+    [JsonPropertyName("baseUrl")]
+    public string BaseUrl { get; set; } = string.Empty;
+
+    [JsonPropertyName("apiKey")]
+    public string? ApiKey { get; set; }
+
+    [JsonPropertyName("model")]
+    public string Model { get; set; } = string.Empty;
 }
 
 public sealed class PackIdleMotionConfig
@@ -51,6 +179,9 @@ public sealed class AppConfig
 
     [JsonPropertyName("runtimeMode")]
     public string RuntimeMode { get; set; } = "super";
+
+    [JsonPropertyName("petWindowEnabled")]
+    public bool PetWindowEnabled { get; set; } = true;
 
     [JsonPropertyName("packIdleMotions")]
     public Dictionary<string, PackIdleMotionConfig>? PackIdleMotions { get; set; }
@@ -91,11 +222,26 @@ public sealed class AppConfig
     [JsonPropertyName("chatterLevel")]
     public string ChatterLevel { get; set; } = "normal";
 
+    [JsonPropertyName("voiceVerbosity")]
+    public string VoiceVerbosity { get; set; } = "auto";
+
+    [JsonPropertyName("voiceProviders")]
+    public VoiceProvidersConfig? VoiceProviders { get; set; }
+
+    [JsonPropertyName("directLlm")]
+    public DirectLlmConfig? DirectLlm { get; set; }
+
     [JsonPropertyName("autoMatchPackPersona")]
     public bool AutoMatchPackPersona { get; set; } = true;
 
     [JsonPropertyName("ttsEnabled")]
     public bool TtsEnabled { get; set; } = true;
+
+    [JsonPropertyName("sttEnabled")]
+    public bool SttEnabled { get; set; } = true;
+
+    [JsonPropertyName("companionEnabled")]
+    public bool CompanionEnabled { get; set; } = true;
 
     [JsonPropertyName("ttsIdleUnloadSec")]
     public int TtsIdleUnloadSec { get; set; } = 180;
@@ -291,6 +437,78 @@ public sealed class MotionPlayEvent
 
     [JsonPropertyName("packId")]
     public string PackId { get; set; } = string.Empty;
+}
+
+public sealed class LifecycleEvent
+{
+    [JsonPropertyName("action")]
+    public string Action { get; set; } = string.Empty;
+
+    [JsonPropertyName("reason")]
+    public string Reason { get; set; } = string.Empty;
+}
+
+public sealed class VoiceDetailCardEvent
+{
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    [JsonPropertyName("gen")]
+    public ulong Gen { get; set; }
+
+    [JsonPropertyName("level")]
+    public string Level { get; set; } = string.Empty;
+
+    [JsonPropertyName("title")]
+    public string Title { get; set; } = string.Empty;
+
+    [JsonPropertyName("voice_summary")]
+    public string VoiceSummary { get; set; } = string.Empty;
+
+    [JsonPropertyName("markdown_body")]
+    public string MarkdownBody { get; set; } = string.Empty;
+
+    [JsonPropertyName("timestamp")]
+    public string Timestamp { get; set; } = string.Empty;
+}
+
+public sealed class VoiceDegradedEvent
+{
+    [JsonPropertyName("gen")]
+    public ulong Gen { get; set; }
+
+    [JsonPropertyName("reason")]
+    public string Reason { get; set; } = string.Empty;
+
+    [JsonPropertyName("engine")]
+    public string Engine { get; set; } = string.Empty;
+
+    [JsonPropertyName("provider")]
+    public string Provider { get; set; } = string.Empty;
+
+    [JsonPropertyName("fallback")]
+    public string Fallback { get; set; } = string.Empty;
+
+    [JsonPropertyName("message")]
+    public string Message { get; set; } = string.Empty;
+}
+
+public sealed class VoiceTurnDoneEvent
+{
+    [JsonPropertyName("gen")]
+    public ulong Gen { get; set; }
+
+    [JsonPropertyName("hasAudio")]
+    public bool HasAudio { get; set; }
+
+    [JsonPropertyName("route")]
+    public string Route { get; set; } = string.Empty;
+
+    [JsonPropertyName("level")]
+    public string Level { get; set; } = string.Empty;
+
+    [JsonPropertyName("degraded")]
+    public bool Degraded { get; set; }
 }
 
 public sealed class QuotaItem
@@ -748,8 +966,20 @@ public sealed class VoiceRuntimeStatus
     [JsonPropertyName("diskUsageMB")]
     public double DiskUsageMB { get; set; }
 
+    [JsonPropertyName("modelsDiskUsageMB")]
+    public double ModelsDiskUsageMB { get; set; }
+
     [JsonPropertyName("usingDevVenv")]
     public bool UsingDevVenv { get; set; }
+
+    [JsonPropertyName("processStatus")]
+    public string ProcessStatus { get; set; } = "sleeping";
+
+    [JsonPropertyName("processPid")]
+    public int ProcessPid { get; set; }
+
+    [JsonPropertyName("processMemMB")]
+    public double ProcessMemMB { get; set; }
 }
 
 public sealed class ApiActionResult
