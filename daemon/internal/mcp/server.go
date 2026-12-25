@@ -33,6 +33,18 @@ import (
 //go:embed panel.html
 var panelHTML string
 
+//go:embed stage-video.js
+var stageVideoJS string
+
+const stageVideoPlaceholder = "/*__STAGE_VIDEO_JS__*/"
+
+func renderPanelHTML(raw string) string {
+	if strings.Contains(raw, stageVideoPlaceholder) {
+		return strings.Replace(raw, stageVideoPlaceholder, stageVideoJS, 1)
+	}
+	return raw
+}
+
 // ComputeHTMLHash returns the 12-char lowercase SHA-256 hex prefix of html.
 func ComputeHTMLHash(html string) string {
 	if html == "" {
@@ -384,10 +396,10 @@ func (s *Server) resourceDefinitions() []map[string]any {
 func (s *Server) currentPanelHTML() string {
 	if customPath := strings.TrimSpace(os.Getenv("AGY_PET_PANEL_HTML")); customPath != "" {
 		if data, err := os.ReadFile(customPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
-			return string(data)
+			return renderPanelHTML(string(data))
 		}
 	}
-	return panelHTML
+	return renderPanelHTML(panelHTML)
 }
 
 func (s *Server) currentRuntimeInfo() *runtimeInfo {
@@ -746,6 +758,7 @@ type packSummary struct {
 	DailyIdlePool []string               `json:"dailyIdlePool,omitempty"`
 	MotionCatalog []model.PackMotionItem `json:"motionCatalog,omitempty"`
 	Videos        map[string]string      `json:"videos,omitempty"`
+	ClipAlign     json.RawMessage        `json:"clipAlign,omitempty"`
 }
 
 type idleMotionSummary struct {
@@ -887,6 +900,9 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 	var current *packSummary
 	for _, p := range rawPacks {
 		sum := summarizePack(p)
+		if ca := s.readPackClipAlign(p.ID); len(ca) > 0 {
+			sum.ClipAlign = ca
+		}
 		summaries = append(summaries, sum)
 		if p.ID == cfg.PackID {
 			cp := sum
@@ -975,6 +991,31 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 		}
 	}
 	return payload
+}
+
+func (s *Server) readPackClipAlign(packID string) json.RawMessage {
+	if s.packLoader == nil || strings.TrimSpace(packID) == "" {
+		return nil
+	}
+	absPath, err := s.packLoader.ResolveAsset(packID, "pack.json")
+	if err != nil {
+		return nil
+	}
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil
+	}
+	var partial struct {
+		ClipAlign json.RawMessage `json:"clipAlign"`
+	}
+	if err := json.Unmarshal(data, &partial); err != nil {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(partial.ClipAlign)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return trimmed
 }
 
 func (s *Server) readOfflinePreviewDataURL(packID string) string {

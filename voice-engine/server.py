@@ -34,6 +34,7 @@ import argparse
 import asyncio
 import base64
 import gc
+import hmac
 import io
 import json
 import logging
@@ -2064,14 +2065,34 @@ class VoiceEngine:
             self.end_tts_use()
 
 
-def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> FastAPI:
+def create_app(
+    engine: VoiceEngine,
+    shutdown_callback: Any | None = None,
+    auth_token: str | None = None,
+) -> FastAPI:
     app = FastAPI(title="AGY-Pet Voice Engine", version="2.0.0")
+    expected_token = (
+        auth_token if auth_token is not None else os.environ.get("AGYPET_VOICE_TOKEN", "")
+    ).strip()
 
     @app.middleware("http")
-    async def reject_browser_origins(request: Request, call_next: Any) -> Any:
+    async def reject_browser_origins_and_enforce_auth(request: Request, call_next: Any) -> Any:
         # voice-engine is an internal loopback worker called only by agy-petd, never browsers.
         if (request.headers.get("origin") or "").strip():
             return JSONResponse({"ok": False, "error": "cross-origin requests forbidden"}, status_code=403)
+        if expected_token and not (request.method == "GET" and request.url.path == "/health"):
+            got_token = ""
+            auth_hdr = (request.headers.get("authorization") or "").strip()
+            if len(auth_hdr) > 7 and auth_hdr[:7].lower() == "bearer ":
+                got_token = auth_hdr[7:].strip()
+            if not got_token:
+                got_token = (request.headers.get("x-agypet-token") or "").strip()
+            if not got_token or not hmac.compare_digest(got_token, expected_token):
+                return JSONResponse(
+                    {"ok": False, "error": "unauthorized"},
+                    status_code=401,
+                    headers={"WWW-Authenticate": 'Bearer realm="agy-pet-voice-engine"'},
+                )
         return await call_next(request)
 
     @app.get("/health")

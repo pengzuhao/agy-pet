@@ -3,6 +3,8 @@ package tts
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +80,7 @@ type Options struct {
 	HTTPClient   *http.Client
 	StartTimeout time.Duration // default 15s
 	DisableSpawn bool          // true when external server is already managed or in unit tests
+	AuthToken    string        // optional per-run voice-engine Bearer token (auto-generated when empty)
 }
 
 // Manager lazily starts the Python voice-engine subprocess on demand, synthesizes speech,
@@ -92,6 +95,7 @@ type Manager struct {
 	streamClient *http.Client
 	startTimeout time.Duration
 	disableSpawn bool
+	authToken    string
 
 	status    string
 	cmd       *exec.Cmd
@@ -127,6 +131,13 @@ func NewManager(opts Options) *Manager {
 	if rt == nil {
 		rt = NewRuntimeManager(RuntimeManagerOptions{RepoRoot: opts.RepoRoot})
 	}
+	authToken := strings.TrimSpace(opts.AuthToken)
+	if authToken == "" {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err == nil {
+			authToken = hex.EncodeToString(raw[:])
+		}
+	}
 	return &Manager{
 		baseURL:      baseURL,
 		repoRoot:     opts.RepoRoot,
@@ -136,7 +147,19 @@ func NewManager(opts Options) *Manager {
 		streamClient: streamClient,
 		startTimeout: startTimeout,
 		disableSpawn: opts.DisableSpawn,
+		authToken:    authToken,
 		status:       StatusSleeping,
+	}
+}
+
+// AuthToken returns the per-run Bearer token shared with the managed voice-engine subprocess.
+func (m *Manager) AuthToken() string {
+	return m.authToken
+}
+
+func (m *Manager) applyAuth(req *http.Request) {
+	if m != nil && m.authToken != "" && req != nil {
+		req.Header.Set("Authorization", "Bearer "+m.authToken)
 	}
 }
 
@@ -218,6 +241,7 @@ func (m *Manager) probeHealthMetrics(ctx context.Context) (rssMB float64, metalA
 	if err != nil {
 		return 0, 0, 0, false
 	}
+	m.applyAuth(req)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
 		return 0, 0, 0, false
@@ -272,6 +296,7 @@ func (m *Manager) WarmupSTT(ctx context.Context, backend string) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	m.applyAuth(req)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
 		m.markSleepingIfUnhealthy()
@@ -300,6 +325,7 @@ func (m *Manager) KeepaliveSTT(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	m.applyAuth(req)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -369,6 +395,7 @@ func (m *Manager) Transcribe(
 		return TranscribeResponse{}, err
 	}
 	httpReq.Header.Set("Content-Type", contentType)
+	m.applyAuth(httpReq)
 
 	resp, err := m.httpClient.Do(httpReq)
 	if err != nil {
@@ -471,6 +498,7 @@ func (m *Manager) StreamSynthesizePCM(
 		return PCMStreamMeta{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	m.applyAuth(httpReq)
 
 	client := m.streamClient
 	if client == nil {
@@ -585,6 +613,7 @@ func (m *Manager) TurnDetect(ctx context.Context, audioPCM []byte, sampleRate in
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
 
+	m.applyAuth(httpReq)
 	resp, err := m.httpClient.Do(httpReq)
 	if err != nil {
 		return TurnDetectResponse{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -635,6 +664,7 @@ func (m *Manager) Synthesize(ctx context.Context, req SynthesizeRequest) ([]byte
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	m.applyAuth(httpReq)
 
 	resp, err := m.httpClient.Do(httpReq)
 	if err != nil {
@@ -665,6 +695,7 @@ func (m *Manager) FetchVoices(ctx context.Context) ([]model.VoicePreset, error) 
 	if err != nil {
 		return nil, err
 	}
+	m.applyAuth(req)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -715,6 +746,7 @@ func (m *Manager) CancelTarget(ctx context.Context, target string) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	m.applyAuth(req)
 	if resp, err := m.httpClient.Do(req); err == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
@@ -743,6 +775,7 @@ func (m *Manager) Shutdown(ctx context.Context) {
 	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, m.baseURL+"/shutdown", nil); err == nil {
+		m.applyAuth(req)
 		if resp, err := m.httpClient.Do(req); err == nil {
 			resp.Body.Close()
 		}
@@ -775,6 +808,7 @@ func (m *Manager) StopProcess(ctx context.Context) {
 		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		if req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, m.baseURL+"/shutdown", nil); err == nil {
+			m.applyAuth(req)
 			if resp, err := m.httpClient.Do(req); err == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
@@ -869,12 +903,15 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 		cmd := exec.Command(pyBin, args...)
 		cmd.Dir = voiceEngineDir
 		configureSubprocessGroup(cmd)
+		env := append([]string(nil), os.Environ()...)
+		if m.authToken != "" {
+			env = setEnv(env, "AGYPET_VOICE_TOKEN", m.authToken)
+		}
 		if useManaged && m.runtime != nil {
-			env := append([]string(nil), os.Environ()...)
 			env = setEnv(env, "AGY_PET_MODELS_DIR", m.runtime.ModelsDir())
 			env = setEnv(env, "AGY_PET_VOICE_DATA_DIR", m.runtime.VoiceDataDir())
-			cmd.Env = env
 		}
+		cmd.Env = env
 		if err := cmd.Start(); err != nil {
 			m.status = StatusSleeping
 			m.mu.Unlock()
@@ -930,6 +967,7 @@ func (m *Manager) checkHealth(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
+	m.applyAuth(req)
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
 		return false

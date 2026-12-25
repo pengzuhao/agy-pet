@@ -44,6 +44,24 @@ func inMemClient(h http.Handler) *http.Client {
 	}
 }
 
+func inMemAuthClient(h http.Handler, token string) *http.Client {
+	return &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			clone := req.Clone(req.Context())
+			if token != "" && clone.Header.Get("Authorization") == "" && clone.Header.Get(AuthTokenHeader) == "" {
+				clone.Header.Set("Authorization", "Bearer "+token)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, clone)
+			resp := rec.Result()
+			if resp.Body == nil {
+				resp.Body = io.NopCloser(strings.NewReader(""))
+			}
+			return resp, nil
+		}),
+	}
+}
+
 type stubCompanion struct {
 	convID      string
 	chunks      []string
@@ -243,7 +261,7 @@ func newTestHarness(t *testing.T, compBackend agy.CompanionBackend) *testHarness
 	return &testHarness{
 		srv:        s,
 		handler:    handler,
-		client:     inMemClient(handler),
+		client:     inMemAuthClient(handler, s.AuthToken()),
 		baseURL:    "http://agy-pet.local",
 		hub:        hub,
 		machine:    machine,
@@ -1809,17 +1827,18 @@ testMutedSpeak:
 	}
 }
 
-func TestCORSStrictLoopbackNullAndForbiddenExternalOrigins(t *testing.T) {
+func TestCORSStrictLoopbackAndForbiddenExternalOrNullOrigins(t *testing.T) {
 	h := newTestHarness(t, nil)
 
-	// 1) Allowed origins: loopback (127.0.0.1, localhost, [::1]) and null (file:// WKWebView).
+	// 1) Allowed origins: explicit app schemes (agypet://app, https://agypet.local) and loopback HTTP.
 	allowedOrigins := []string{
+		"agypet://app",
+		"https://agypet.local",
 		"http://127.0.0.1:17388",
 		"http://127.0.0.1",
 		"http://localhost:3000",
 		"http://localhost",
 		"http://[::1]:17388",
-		"null",
 	}
 	for _, orig := range allowedOrigins {
 		req, _ := http.NewRequest(http.MethodGet, h.baseURL+"/api/state", nil)
@@ -1856,8 +1875,14 @@ func TestCORSStrictLoopbackNullAndForbiddenExternalOrigins(t *testing.T) {
 	}
 	respNoOrigin.Body.Close()
 
-	// 3) External browser origins MUST receive 403 Forbidden on state, write, approval, and file endpoints.
+	// 3) "null", file://, and external browser origins MUST receive 403 Forbidden on all endpoints.
 	blockedOrigins := []string{
+		"null",
+		"NULL",
+		"file://",
+		"file:///Users/test/settings.html",
+		"agypet://evil",
+		"https://agypet.local.evil.com",
 		"https://evil.example.com",
 		"http://evil.example.com",
 		"http://localhost.evil.com",

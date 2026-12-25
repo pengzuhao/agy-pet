@@ -1,9 +1,12 @@
 (function() {
   const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPet;
   const isWindowsPlatform = window.__AGY_PET_PLATFORM__ === 'windows';
+  const defaultDaemonOrigin = (window.location && window.location.protocol === 'agypet:')
+    ? 'agypet://app'
+    : 'http://127.0.0.1:17388';
   const initialDaemonUrl = (typeof window.__AGY_PET_DAEMON_URL__ === 'string' && window.__AGY_PET_DAEMON_URL__.trim())
     ? window.__AGY_PET_DAEMON_URL__.trim().replace(/\/+$/, '')
-    : 'http://127.0.0.1:17388';
+    : defaultDaemonOrigin;
 
   function postNative(payload) {
     if (bridge) {
@@ -15,7 +18,7 @@
     const injected = (typeof window.__AGY_PET_DAEMON_URL__ === 'string' && window.__AGY_PET_DAEMON_URL__.trim())
       ? window.__AGY_PET_DAEMON_URL__.trim()
       : '';
-    return (injected || state.baseUrl || initialDaemonUrl || 'http://127.0.0.1:17388').replace(/\/+$/, '');
+    return (injected || state.baseUrl || initialDaemonUrl || defaultDaemonOrigin).replace(/\/+$/, '');
   }
 
   const state = {
@@ -146,7 +149,7 @@
     const trimmed = raw.trim();
     if (!trimmed) return '';
     let candidate = '';
-    if (/^https?:\/\//i.test(trimmed)) {
+    if (/^(https?|agypet):\/\//i.test(trimmed)) {
       candidate = trimmed;
     } else if (trimmed.startsWith('/')) {
       candidate = `${base}${trimmed}`;
@@ -157,6 +160,9 @@
     }
     try {
       const parsed = new URL(candidate);
+      if (parsed.protocol === 'agypet:') {
+        return parsed.hostname === 'app' ? parsed.href : '';
+      }
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
       return parsed.href;
     } catch {

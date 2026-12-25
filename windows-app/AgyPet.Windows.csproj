@@ -38,4 +38,8 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="..\daemon\internal\mcp\stage-video.js" Link="Resources\stage-video.js" LogicalName="AgyPet.Windows.Resources.stage-video.js" />
+  </ItemGroup>
+
 </Project>

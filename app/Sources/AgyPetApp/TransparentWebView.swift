@@ -49,6 +49,305 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
+// MARK: - Custom Scheme Handler (agypet://app — zero file://, zero Origin: null)
+
+@MainActor
+final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
+    nonisolated static let scheme = "agypet"
+    nonisolated static let host = "app"
+    nonisolated static let origin = "agypet://app"
+
+    private let daemonBaseURL: URL
+    private let proxySession: URLSession
+    private var activeTasks: [ObjectIdentifier: (schemeTask: WKURLSchemeTask, dataTask: URLSessionDataTask)] = [:]
+
+    init(daemonBaseURL: URL = URL(string: "http://127.0.0.1:17388")!) {
+        self.daemonBaseURL = daemonBaseURL
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 60
+        cfg.timeoutIntervalForResource = 300
+        cfg.waitsForConnectivity = false
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.proxySession = URLSession(configuration: cfg)
+        super.init()
+    }
+
+    deinit {
+        proxySession.invalidateAndCancel()
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        let taskID = ObjectIdentifier(urlSchemeTask as AnyObject)
+
+        guard let url = urlSchemeTask.request.url else {
+            finishError(urlSchemeTask, status: 400, message: "missing request url")
+            return
+        }
+        guard url.scheme?.lowercased() == Self.scheme,
+              url.host?.lowercased() == Self.host else {
+            finishError(urlSchemeTask, status: 403, message: "forbidden origin")
+            return
+        }
+
+        let path = url.path
+        if Self.isProxyPath(path) {
+            proxyToDaemon(urlSchemeTask: urlSchemeTask, taskID: taskID, origURL: url, retryOn401: true)
+            return
+        }
+
+        serveBundledAsset(urlSchemeTask: urlSchemeTask, origURL: url)
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
+        let taskID = ObjectIdentifier(urlSchemeTask as AnyObject)
+        if let entry = activeTasks.removeValue(forKey: taskID) {
+            entry.dataTask.cancel()
+        }
+    }
+
+    private static func isProxyPath(_ path: String) -> Bool {
+        return path == "/api" || path.hasPrefix("/api/")
+            || path == "/packs" || path.hasPrefix("/packs/")
+            || path == "/audio" || path.hasPrefix("/audio/")
+    }
+
+    private func proxyToDaemon(
+        urlSchemeTask: WKURLSchemeTask,
+        taskID: ObjectIdentifier,
+        origURL: URL,
+        retryOn401: Bool
+    ) {
+        guard var comps = URLComponents(url: daemonBaseURL, resolvingAgainstBaseURL: false) else {
+            activeTasks.removeValue(forKey: taskID)
+            finishError(urlSchemeTask, status: 502, message: "invalid daemon base url")
+            return
+        }
+        let rawPath = origURL.path.isEmpty ? "/" : origURL.path
+        comps.path = rawPath
+        comps.percentEncodedQuery = origURL.query
+        guard let targetURL = comps.url else {
+            activeTasks.removeValue(forKey: taskID)
+            finishError(urlSchemeTask, status: 400, message: "invalid proxy target url")
+            return
+        }
+
+        var req = URLRequest(url: targetURL)
+        req.httpMethod = urlSchemeTask.request.httpMethod ?? "GET"
+        req.timeoutInterval = 60
+        if let headers = urlSchemeTask.request.allHTTPHeaderFields {
+            for (key, value) in headers {
+                let lower = key.lowercased()
+                if lower == "host" || lower == "origin" || lower == "referer"
+                    || lower == "cookie" || lower == "authorization"
+                    || lower == "content-length" || lower == "connection"
+                    || lower == "transfer-encoding" {
+                    continue
+                }
+                req.setValue(value, forHTTPHeaderField: key)
+            }
+        }
+        if let body = urlSchemeTask.request.httpBody, !body.isEmpty {
+            req.httpBody = body
+        }
+        DaemonAuthTokenStore.shared.applyAuth(to: &req, forceReload: !retryOn401)
+
+        let dataTask = proxySession.dataTask(with: req) { [weak self] data, response, error in
+            let httpStatus = (response as? HTTPURLResponse)?.statusCode
+            let httpMime = response?.mimeType
+            let httpEncoding = response?.textEncodingName
+            var rawHeaders: [String: String] = [:]
+            if let fields = (response as? HTTPURLResponse)?.allHeaderFields {
+                for (k, v) in fields {
+                    rawHeaders[String(describing: k)] = String(describing: v)
+                }
+            }
+            let hasError = (error != nil)
+            let errCopy = error
+            Task { @MainActor [weak self] in
+                self?.handleProxyCompletion(
+                    taskID: taskID,
+                    origURL: origURL,
+                    data: data,
+                    statusCode: httpStatus,
+                    rawHeaders: rawHeaders,
+                    mimeType: httpMime,
+                    textEncodingName: httpEncoding,
+                    error: hasError ? errCopy : nil,
+                    retryOn401: retryOn401
+                )
+            }
+        }
+
+        activeTasks[taskID] = (schemeTask: urlSchemeTask, dataTask: dataTask)
+        dataTask.resume()
+    }
+
+    private func handleProxyCompletion(
+        taskID: ObjectIdentifier,
+        origURL: URL,
+        data: Data?,
+        statusCode: Int?,
+        rawHeaders: [String: String],
+        mimeType: String?,
+        textEncodingName: String?,
+        error: Error?,
+        retryOn401: Bool
+    ) {
+        // If webView(_:stop:) already removed this task, never touch urlSchemeTask again.
+        guard let entry = activeTasks[taskID] else {
+            return
+        }
+        let urlSchemeTask = entry.schemeTask
+
+        if statusCode == 401, retryOn401 {
+            proxyToDaemon(urlSchemeTask: urlSchemeTask, taskID: taskID, origURL: origURL, retryOn401: false)
+            return
+        }
+
+        activeTasks.removeValue(forKey: taskID)
+
+        if let error = error {
+            let body = Data("{\"ok\":false,\"error\":\"daemon unreachable\"}".utf8)
+            let headers: [String: String] = [
+                "Content-Type": "application/json; charset=utf-8",
+                "Content-Length": "\(body.count)",
+                "Cache-Control": "no-store",
+                "Access-Control-Allow-Origin": Self.origin
+            ]
+            if let resp = HTTPURLResponse(url: origURL, statusCode: 502, httpVersion: "HTTP/1.1", headerFields: headers) {
+                urlSchemeTask.didReceive(resp)
+                urlSchemeTask.didReceive(body)
+                urlSchemeTask.didFinish()
+            } else {
+                urlSchemeTask.didFailWithError(error)
+            }
+            return
+        }
+
+        let code = statusCode ?? 200
+        let payload = data ?? Data()
+        var outHeaders: [String: String] = [:]
+        for (key, value) in rawHeaders {
+            let lower = key.lowercased()
+            if lower == "transfer-encoding" || lower == "connection"
+                || lower == "keep-alive" || lower == "upgrade"
+                || lower == "access-control-allow-origin"
+                || lower == "access-control-expose-headers"
+                || lower == "content-encoding" {
+                continue
+            }
+            outHeaders[key] = value
+        }
+        if outHeaders["Content-Length"] == nil && outHeaders["content-length"] == nil {
+            outHeaders["Content-Length"] = "\(payload.count)"
+        }
+        outHeaders["Access-Control-Allow-Origin"] = Self.origin
+        outHeaders["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges, Content-Type"
+
+        let outResp = HTTPURLResponse(
+            url: origURL,
+            statusCode: code,
+            httpVersion: "HTTP/1.1",
+            headerFields: outHeaders
+        ) ?? URLResponse(url: origURL, mimeType: mimeType, expectedContentLength: payload.count, textEncodingName: textEncodingName)
+
+        urlSchemeTask.didReceive(outResp)
+        if !payload.isEmpty {
+            urlSchemeTask.didReceive(payload)
+        }
+        urlSchemeTask.didFinish()
+    }
+
+    private func serveBundledAsset(urlSchemeTask: WKURLSchemeTask, origURL: URL) {
+        var rel = origURL.path
+        while rel.hasPrefix("/") {
+            rel.removeFirst()
+        }
+        if rel.isEmpty {
+            rel = "settings.html"
+        }
+        guard Self.isSafeRelativePath(rel), let webRoot = WebResources.webRootURL() else {
+            finishError(urlSchemeTask, status: 403, message: "forbidden asset path")
+            return
+        }
+
+        let stdRoot = webRoot.standardizedFileURL
+        let fileURL = stdRoot.appendingPathComponent(rel).standardizedFileURL
+        let rootPrefix = stdRoot.path.hasSuffix("/") ? stdRoot.path : stdRoot.path + "/"
+        guard fileURL.path.hasPrefix(rootPrefix) else {
+            finishError(urlSchemeTask, status: 403, message: "path traversal forbidden")
+            return
+        }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir),
+              !isDir.boolValue,
+              let data = try? Data(contentsOf: fileURL) else {
+            finishError(urlSchemeTask, status: 404, message: "asset not found")
+            return
+        }
+
+        let mime = Self.mimeType(forPathExtension: fileURL.pathExtension)
+        let headers: [String: String] = [
+            "Content-Type": mime,
+            "Content-Length": "\(data.count)",
+            "Cache-Control": "no-cache"
+        ]
+        let resp = HTTPURLResponse(url: origURL, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
+            ?? URLResponse(url: origURL, mimeType: mime, expectedContentLength: data.count, textEncodingName: "utf-8")
+        urlSchemeTask.didReceive(resp)
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+
+    private func finishError(_ urlSchemeTask: WKURLSchemeTask, status: Int, message: String) {
+        let body = Data("{\"ok\":false,\"error\":\"\(message)\"}".utf8)
+        let headers: [String: String] = [
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": "\(body.count)",
+            "Cache-Control": "no-store"
+        ]
+        let url = urlSchemeTask.request.url ?? URL(string: "\(Self.origin)/")!
+        if let resp = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers) {
+            urlSchemeTask.didReceive(resp)
+            urlSchemeTask.didReceive(body)
+            urlSchemeTask.didFinish()
+        } else {
+            urlSchemeTask.didFailWithError(URLError(.noPermissionsToReadFile))
+        }
+    }
+
+    private static func isSafeRelativePath(_ rel: String) -> Bool {
+        guard !rel.isEmpty, !rel.contains("\\"), !rel.contains("\0") else { return false }
+        for seg in rel.split(separator: "/", omittingEmptySubsequences: false) {
+            if seg.isEmpty || seg == "." || seg == ".." {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func mimeType(forPathExtension ext: String) -> String {
+        switch ext.lowercased() {
+        case "html", "htm": return "text/html; charset=utf-8"
+        case "js", "mjs": return "application/javascript; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "json": return "application/json; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "woff2": return "font/woff2"
+        case "woff": return "font/woff"
+        case "mp4": return "video/mp4"
+        case "webm": return "video/webm"
+        case "wav": return "audio/wav"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
 // MARK: - Transparent WKWebView
 
 class TransparentWKWebView: WKWebView {
@@ -63,14 +362,17 @@ class TransparentWKWebView: WKWebView {
 
     private static var didPurgeStaleDiskCache = false
 
-    static func makeConfiguration(messageHandler: @escaping (String, Any) -> Void) -> WKWebViewConfiguration {
+    static func makeConfiguration(
+        daemonBaseURL: URL = URL(string: "http://127.0.0.1:17388")!,
+        messageHandler: @escaping (String, Any) -> Void
+    ) -> WKWebViewConfiguration {
         if !didPurgeStaleDiskCache {
             didPurgeStaleDiskCache = true
             let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
             WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {}
         }
         let config = WKWebViewConfiguration()
-        config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        config.setURLSchemeHandler(AgyPetSchemeHandler(daemonBaseURL: daemonBaseURL), forURLScheme: AgyPetSchemeHandler.scheme)
         config.mediaTypesRequiringUserActionForPlayback = []
         let controller = WKUserContentController()
         let proxy = WeakScriptMessageHandler(handler: messageHandler)
@@ -84,11 +386,12 @@ class TransparentWKWebView: WKWebView {
         frame: NSRect,
         opaqueBackground: Bool = false,
         enableHoverTracking: Bool = true,
+        daemonBaseURL: URL = URL(string: "http://127.0.0.1:17388")!,
         messageHandler: @escaping (String, Any) -> Void
     ) {
         self.opaqueBackground = opaqueBackground
         self.enableHoverTracking = enableHoverTracking
-        let config = Self.makeConfiguration(messageHandler: messageHandler)
+        let config = Self.makeConfiguration(daemonBaseURL: daemonBaseURL, messageHandler: messageHandler)
         super.init(frame: frame, configuration: config)
         setValue(opaqueBackground, forKey: "drawsBackground")
         underPageBackgroundColor = opaqueBackground
@@ -258,6 +561,21 @@ final class PetInteractiveWebView: TransparentWKWebView {
 // MARK: - Resource Locator
 
 enum WebResources {
+    static func appURL(forPage filename: String) -> URL {
+        let clean = filename.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return URL(string: "\(AgyPetSchemeHandler.origin)/\(clean)")!
+    }
+
+    static func webRootURL() -> URL? {
+        if let settingsURL = url(forPage: "settings.html") {
+            return settingsURL.deletingLastPathComponent()
+        }
+        if let petURL = url(forPage: "pet.html") {
+            return petURL.deletingLastPathComponent()
+        }
+        return nil
+    }
+
     static func url(forPage filename: String) -> URL? {
         let fm = FileManager.default
 

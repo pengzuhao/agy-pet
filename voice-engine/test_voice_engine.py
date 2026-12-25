@@ -557,6 +557,42 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["idleUnloadSec"], 300)
 
+    def test_bearer_auth_enforced_when_token_configured(self) -> None:
+        token = "unit-test-voice-token-abcdef"
+        prev = os.environ.get("AGYPET_VOICE_TOKEN")
+        os.environ["AGYPET_VOICE_TOKEN"] = token
+        try:
+            authed_app = server.create_app(self.engine)
+        finally:
+            if prev is None:
+                os.environ.pop("AGYPET_VOICE_TOKEN", None)
+            else:
+                os.environ["AGYPET_VOICE_TOKEN"] = prev
+
+        # GET /health stays readable without token, but still rejects Origin: null with 403.
+        c_health, _, _ = call_asgi(authed_app, "GET", "/health")
+        self.assertEqual(c_health, 200)
+        c_origin, _, _ = call_asgi(authed_app, "GET", "/health", headers={"origin": "null"})
+        self.assertEqual(c_origin, 403)
+
+        # Protected endpoints reject missing and wrong tokens with 401.
+        for method, path in (
+            ("GET", "/voices"),
+            ("POST", "/stt/keepalive"),
+            ("POST", "/cancel"),
+            ("POST", "/shutdown"),
+        ):
+            c_missing, _, _ = call_asgi(authed_app, method, path)
+            self.assertEqual(c_missing, 401, f"{method} {path} missing token")
+            c_wrong, _, _ = call_asgi(
+                authed_app, method, path, headers={"authorization": "Bearer wrong-token"}
+            )
+            self.assertEqual(c_wrong, 401, f"{method} {path} wrong token")
+            c_ok, _, _ = call_asgi(
+                authed_app, method, path, headers={"authorization": f"Bearer {token}"}
+            )
+            self.assertEqual(c_ok, 200, f"{method} {path} valid token")
+
     def test_cancel_endpoint_targets_and_validation(self) -> None:
         # Target = tts
         c1, _, b1 = call_asgi(

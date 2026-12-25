@@ -115,7 +115,7 @@ func TestVoiceWebSocketStreamingPCMDetailCardAndBargeIn(t *testing.T) {
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
 	wsKey := "dGhlIHNhbXBsZSBub25jZQ=="
-	reqStr := fmt.Sprintf("GET /ws/voice HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:17388\r\n\r\n", addr, wsKey)
+	reqStr := fmt.Sprintf("GET /ws/voice HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:17388\r\n\r\n", addr, h.srv.AuthToken(), wsKey)
 	if _, err := conn.Write([]byte(reqStr)); err != nil {
 		t.Fatalf("write ws handshake: %v", err)
 	}
@@ -153,7 +153,10 @@ func TestVoiceWebSocketStreamingPCMDetailCardAndBargeIn(t *testing.T) {
 	defer unsub()
 
 	// Trigger L3 voice input -> expect stream_tts_start, binary PCM frame, detail_card, and voice_turn_done on WS!
-	respIn, err := ts.Client().Post(ts.URL+"/api/voice/input", "application/json", strings.NewReader(`{"text":"展开说说怎么排查超时","mode":"auto"}`))
+	reqIn, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/voice/input", strings.NewReader(`{"text":"展开说说怎么排查超时","mode":"auto"}`))
+	reqIn.Header.Set("Content-Type", "application/json")
+	reqIn.Header.Set("Authorization", "Bearer "+h.srv.AuthToken())
+	respIn, err := ts.Client().Do(reqIn)
 	if err != nil || respIn.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/voice/input failed: err=%v resp=%v", err, respIn)
 	}

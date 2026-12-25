@@ -1100,6 +1100,7 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
+/*__STAGE_VIDEO_JS__*/
 (() => {
   'use strict';
 
@@ -1343,186 +1344,37 @@
     }
   }
 
-  // --- 24fps Stacked-Alpha WebGL Transparent Pet Stage ---
-  class StackedAlphaStage {
-    constructor(canvas) {
-      this.canvas = canvas;
-      this.gl = null;
-      this.prog = null;
-      this.tex = null;
-      this.vid = null;
-      this.rafId = 0;
-      this.lastDrawMs = 0;
-      this.frameIntervalMs = 1000 / 24;
-      this.currentUrl = '';
-      this.active = false;
-      this.hasFrame = false;
-      this.onEnded = null;
-      this.onError = null;
-      this.onPlaying = null;
+  // --- 24fps Stacked-Alpha WebGL2 Transparent Pet Stage (shared stage-video.js) ---
+  const packClipAlignCache = new Map();
+
+  function hydratePackClipAlign(pack) {
+    if (!pack || !pack.id) {
+      stage.setClipAlign(null);
+      return;
     }
-
-    _initGL() {
-      if (this.gl) return true;
-      const gl = this.canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true })
-        || this.canvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: true });
-      if (!gl) return false;
-      this.gl = gl;
-
-      const vs = `
-        attribute vec2 aPos;
-        varying vec2 vUv;
-        void main() {
-          vUv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);
-          gl_Position = vec4(aPos, 0.0, 1.0);
+    if (pack.clipAlign && typeof pack.clipAlign === 'object') {
+      packClipAlignCache.set(pack.id, pack.clipAlign);
+      stage.setClipAlign(pack.clipAlign);
+      return;
+    }
+    if (packClipAlignCache.has(pack.id)) {
+      stage.setClipAlign(packClipAlignCache.get(pack.id));
+      return;
+    }
+    stage.setClipAlign(null);
+    if (!state.daemonOnline || !state.daemonUrl) return;
+    const expectedId = pack.id;
+    fetch(`${state.daemonUrl}/packs/${encodeURIComponent(expectedId)}/pack.json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((m) => {
+        const align = m && m.clipAlign && typeof m.clipAlign === 'object' ? m.clipAlign : null;
+        packClipAlignCache.set(expectedId, align);
+        const active = currentPack();
+        if (active && active.id === expectedId) {
+          stage.setClipAlign(align);
         }
-      `;
-      const fs = `
-        precision mediump float;
-        varying vec2 vUv;
-        uniform sampler2D uTex;
-        void main() {
-          vec3 rgb = texture2D(uTex, vec2(vUv.x, vUv.y * 0.5)).rgb;
-          float a = texture2D(uTex, vec2(vUv.x, 0.5 + vUv.y * 0.5)).r;
-          a = smoothstep(0.02, 0.98, a);
-          gl_FragColor = vec4(rgb * a, a);
-        }
-      `;
-      const compile = (type, src) => {
-        const s = gl.createShader(type);
-        gl.shaderSource(s, src);
-        gl.compileShader(s);
-        return s;
-      };
-      const prog = gl.createProgram();
-      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vs));
-      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fs));
-      gl.linkProgram(prog);
-      this.prog = prog;
-      this.aPos = gl.getAttribLocation(prog, 'aPos');
-      this.uTex = gl.getUniformLocation(prog, 'uTex');
-
-      const buf = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-      this.buf = buf;
-
-      const tex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
-      this.tex = tex;
-
-      const vid = document.createElement('video');
-      vid.muted = true;
-      vid.playsInline = true;
-      vid.crossOrigin = 'anonymous';
-      vid.preload = 'auto';
-      vid.addEventListener('ended', () => {
-        if (typeof this.onEnded === 'function') this.onEnded();
-      });
-      vid.addEventListener('error', () => {
-        if (this.currentUrl && typeof this.onError === 'function') this.onError();
-      });
-      vid.addEventListener('playing', () => {
-        this.hasFrame = true;
-        if (typeof this.onPlaying === 'function') this.onPlaying();
-      });
-      this.vid = vid;
-      return true;
-    }
-
-    play(url, loop) {
-      if (!url) {
-        this.stop();
-        return false;
-      }
-      if (!this._initGL()) return false;
-      this.vid.loop = !!loop;
-      if (this.currentUrl !== url) {
-        this.currentUrl = url;
-        this.hasFrame = false;
-        this.vid.src = url;
-        this.vid.load();
-      }
-      this.vid.play().catch(() => {});
-      this.active = true;
-      this._startLoop();
-      return true;
-    }
-
-    stop() {
-      this.active = false;
-      this.currentUrl = '';
-      this.hasFrame = false;
-      if (this.rafId) {
-        cancelAnimationFrame(this.rafId);
-        this.rafId = 0;
-      }
-      if (this.vid) {
-        try {
-          this.vid.pause();
-          this.vid.removeAttribute('src');
-          this.vid.load();
-        } catch (_e) {}
-      }
-      if (this.gl) {
-        this.gl.clearColor(0, 0, 0, 0);
-        this.gl.clear(this.gl.COLOR_BUFFER_BIT);
-      }
-    }
-
-    _startLoop() {
-      if (this.rafId) return;
-      const tick = (now) => {
-        if (!this.active) {
-          this.rafId = 0;
-          return;
-        }
-        this.rafId = requestAnimationFrame(tick);
-        if (now - this.lastDrawMs < this.frameIntervalMs) return;
-        this.lastDrawMs = now;
-        this._draw();
-      };
-      this.rafId = requestAnimationFrame(tick);
-    }
-
-    _draw() {
-      const gl = this.gl;
-      const vid = this.vid;
-      if (!gl || !vid || vid.readyState < 2 || vid.videoWidth <= 0) return;
-
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const rect = this.canvas.getBoundingClientRect();
-      const targetW = Math.max(120, Math.min(512, Math.floor((rect.width || 196) * dpr)));
-      const targetH = Math.max(120, Math.min(512, Math.floor((rect.height || 196) * dpr)));
-      if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
-        this.canvas.width = targetW;
-        this.canvas.height = targetH;
-      }
-
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-
-      gl.useProgram(this.prog);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.buf);
-      gl.enableVertexAttribArray(this.aPos);
-      gl.vertexAttribPointer(this.aPos, 2, gl.FLOAT, false, 0, 0);
-
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.tex);
-      try {
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vid);
-      } catch (_e) {
-        return;
-      }
-      gl.uniform1i(this.uTex, 0);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
+      })
+      .catch(() => {});
   }
 
   // --- Helpers for Runtime Modes & Services ---
@@ -1677,7 +1529,11 @@
   };
 
   const bridge = new MCPAppBridge();
-  const stage = new StackedAlphaStage(els.stageCanvas);
+  const stage = new window.AgyPetStageVideo.StackedAlphaRenderer(els.stageCanvas, {
+    minSize: 120,
+    maxSize: 512,
+    fadeDurationMs: 220
+  });
 
   function showToast(msg) {
     if (!msg) return;
@@ -1861,7 +1717,9 @@
       els.stageOfflineImg.classList.add('hidden');
       els.stageEmblem.classList.add('hidden');
       els.stageBadge.textContent = `WebGL · 24fps · ${resolved}`;
-      stage.play(url, loop);
+      hydratePackClipAlign(pack);
+      stage.setSleeping(state.petState === 'sleeping' && !state.showcaseActive && !oneShot);
+      stage.play(url, { clip: resolved, loop: !!loop, forceReplay: !!oneShot });
     } else {
       renderStageStaticFallback(pack);
     }
@@ -1976,6 +1834,7 @@
 
     const pack = currentPack();
     const packChanged = !pack || pack.id !== prevPackId || prevOnline !== state.daemonOnline;
+    stage.setSleeping(state.petState === 'sleeping' && !state.showcaseActive && !state.playingOneShot);
     renderAll(packChanged);
   }
 

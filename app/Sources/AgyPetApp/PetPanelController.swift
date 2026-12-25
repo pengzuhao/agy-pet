@@ -55,8 +55,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastMotionSpeed: String = "lively"
     private var lastDaemonBaseURL: String = "http://127.0.0.1:17388"
 
+    private struct PendingJSCall {
+        let script: String
+        let arguments: [String: Any]
+    }
+
     private var isWebLoaded = false
-    private var pendingJS: [String] = []
+    private var pendingJS: [PendingJSCall] = []
     private var isHovering = false
     private(set) var isHoveringQuotaButton = false
     private var isBusyKeepingVisible = false
@@ -320,7 +325,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         lastPointerPushAt = now
         lastPointerNX = nx
         lastPointerNY = ny
-        evalJS("window.agyPet && window.agyPet.setPointer(\(String(format: "%.3f", nx)), \(String(format: "%.3f", ny)))")
+        callPetMethod("setPointer", args: [Double(nx), Double(ny)])
     }
 
     private func wireMetalViewCallbacks() {
@@ -385,7 +390,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
         if webView == nil {
             let size = panel.contentView?.bounds.size ?? panel.frame.size
-            let wv = PetInteractiveWebView(frame: NSRect(origin: .zero, size: size)) { [weak self] name, body in
+            let daemonURL = URL(string: baseURL) ?? URL(string: "http://127.0.0.1:17388")!
+            let wv = PetInteractiveWebView(frame: NSRect(origin: .zero, size: size), daemonBaseURL: daemonURL) { [weak self] name, body in
                 Task { @MainActor [weak self] in
                     self?.handleJSMessage(name: name, body: body)
                 }
@@ -402,8 +408,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             wv.frame = NSRect(origin: .zero, size: panel.frame.size)
             panel.contentView = wv
             if isWebLoaded {
-                if let payload = JSONBridge.dictToJSONString(["packId": packId, "baseUrl": baseURL]) {
-                    evalJS("window.agyPet && window.agyPet.loadPack(\(payload))")
+                if let payload = JSONBridge.dictToJSONString(["packId": packId, "baseUrl": AgyPetSchemeHandler.origin]) {
+                    callPetMethodJSON("loadPack", jsonString: payload)
                 }
             }
         }
@@ -487,7 +493,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
                 metalView.setEdgeDocked(true, edge: edge, peekingHidden: false)
                 metalView.setEdgeRailSlide(edge: edge, pullProgress: 0, showPeelHint: false)
             } else {
-                evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+                callPetMethod("setPeeking", args: [false])
             }
             setBehavior(.none, facing: edge == .left ? 1 : -1)
             return
@@ -496,9 +502,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         railDragEdge = .none
         railDragScreen = nil
         if !isUsingMetal {
-            evalJS("window.agyPet && window.agyPet.setDragging(true)")
-            evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
-            evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+            callPetMethod("setDragging", args: [true])
+            callPetMethod("setPeekSide", args: ["none"])
+            callPetMethod("setPeeking", args: [false])
         }
         setBehavior(.dragged, facing: facing)
     }
@@ -522,9 +528,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             metalView.setEdgeRailSlide(edge: .none, pullProgress: 0, showPeelHint: false)
             metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
         } else {
-            evalJS("window.agyPet && window.agyPet.setDragging(true)")
-            evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
-            evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+            callPetMethod("setDragging", args: [true])
+            callPetMethod("setPeekSide", args: ["none"])
+            callPetMethod("setPeeking", args: [false])
         }
         onEdgeDockedChanged?(false)
         setBehavior(.dragged, facing: facing)
@@ -618,8 +624,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         panel.setFrameOrigin(clamped)
         updateEdgeDwellDuringDrag(for: panel.frame)
         if !isUsingMetal {
-            evalJS("window.agyPet && window.agyPet.setDragVelocity(\(String(format: "%.1f", smoothedDragVx)))")
-            evalJS("window.agyPet && window.agyPet.onDragDelta(\(String(format: "%.2f", dx)), \(String(format: "%.2f", -dy)))")
+            callPetMethod("setDragVelocity", args: [Double(smoothedDragVx)])
+            callPetMethod("onDragDelta", args: [Double(dx), Double(-dy)])
         }
         onFrameChanged?(panel.frame)
     }
@@ -667,8 +673,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
 
         if !isUsingMetal {
-            evalJS("window.agyPet && window.agyPet.setDragging(false)")
-            evalJS("window.agyPet && window.agyPet.setDragVelocity(0)")
+            callPetMethod("setDragging", args: [false])
+            callPetMethod("setDragVelocity", args: [0.0])
         }
 
         // Releasing before holding at the edge for 2.0s never enters edge-dock mode:
@@ -716,7 +722,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         isHovering = hovering
         onPetHoverChanged?(hovering)
         if !isUsingMetal {
-            evalJS("window.agyPet && window.agyPet.setHover(\(hovering ? "true" : "false"))")
+            callPetMethod("setHover", args: [hovering])
         }
         if hovering {
             hidePeekTimer?.invalidate()
@@ -751,13 +757,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         wv.onHoverChanged = { [weak self] hovering in self?.handleHoverChanged(hovering) }
         wv.onPointerMoved = { [weak self] nx, ny in
             guard let self = self, !self.isUsingMetal else { return }
-            self.evalJS("window.agyPet && window.agyPet.setPointer(\(String(format: "%.3f", nx)), \(String(format: "%.3f", ny)))")
+            self.callPetMethod("setPointer", args: [Double(nx), Double(ny)])
         }
     }
 
     private func loadHTML() {
-        if let url = WebResources.url(forPage: "pet.html"), let wv = webView {
-            wv.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        if let wv = webView {
+            wv.load(URLRequest(url: WebResources.appURL(forPage: "pet.html")))
         }
     }
 
@@ -769,7 +775,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.setBehavior(next, facing: self.facing)
         } else {
-            evalJS("window.agyPet && window.agyPet.setBehavior('\(next.rawValue)', \(self.facing))")
+            callPetMethod("setBehavior", args: [next.rawValue, self.facing])
         }
     }
 
@@ -844,7 +850,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         let clamped = max(0.0, min(1.5, ratio))
         if !force && abs(clamped - lastPushedSpeedRatio) < 0.04 { return }
         lastPushedSpeedRatio = clamped
-        evalJS("window.agyPet && window.agyPet.setPatrolSpeed(\(String(format: "%.3f", clamped)))")
+        callPetMethod("setPatrolSpeed", args: [Double(clamped)])
     }
 
     private func beginAutonomousPatrol() {
@@ -1048,7 +1054,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
                 fallHasBounced = true
                 fallVy = abs(fallVy) * archetypeBounceFactor()
                 fallVx *= 0.5
-                evalJS("window.agyPet && window.agyPet.setBehavior('landed', \(facing))")
+                callPetMethod("setBehavior", args: ["landed", facing])
                 return
             }
 
@@ -1149,7 +1155,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             if isUsingMetal {
                 metalView.setRenderPaused(false)
             } else {
-                evalJS("window.agyPet && window.agyPet.setRenderPaused && window.agyPet.setRenderPaused(false)")
+                callPetMethod("setRenderPaused", args: [false])
             }
             panel.orderFrontRegardless()
             onFrameChanged?(panel.frame)
@@ -1164,7 +1170,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             if isUsingMetal {
                 metalView.setRenderPaused(true)
             } else {
-                evalJS("window.agyPet && window.agyPet.setRenderPaused && window.agyPet.setRenderPaused(true)")
+                callPetMethod("setRenderPaused", args: [true])
             }
             panel.orderOut(nil)
         }
@@ -1214,7 +1220,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             panel.setFrame(newFrame, display: true)
         }
         if force || !scaleUnchanged {
-            evalJS("window.agyPet && window.agyPet.setScale(\(clamped))")
+            callPetMethod("setScale", args: [clamped])
         }
         if frameChanged || force {
             onFrameChanged?(panel.frame)
@@ -1307,7 +1313,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
                 dict["emotion"] = emotion
             }
             if let payload = JSONBridge.dictToJSONString(dict) {
-                evalJS("window.agyPet && window.agyPet.setState(\(payload))")
+                callPetMethodJSON("setState", jsonString: payload)
             }
         }
 
@@ -1332,7 +1338,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.setShowcase(active)
         } else {
-            evalJS("window.agyPet && window.agyPet.setShowcase(\(active ? "true" : "false"))")
+            callPetMethod("setShowcase", args: [active])
         }
         if active {
             pausePatrol()
@@ -1355,7 +1361,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             "active": active,
             "phase": phase.rawValue
         ]) {
-            evalJS("window.agyPet && window.agyPet.setChatMode(\(json))")
+            callPetMethodJSON("setChatMode", jsonString: json)
         }
         if active {
             pausePatrol()
@@ -1371,14 +1377,14 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     func setSpeakingAmplitude(_ amplitude: Double) {
         guard !isUsingMetal else { return }
         let clamped = max(0.0, min(1.0, amplitude))
-        evalJS("window.agyPet && window.agyPet.setAmplitude(\(String(format: "%.3f", clamped)))")
+        callPetMethod("setAmplitude", args: [clamped])
     }
 
     func triggerBurstEffect(_ kind: String) {
         if isUsingMetal {
             metalView.triggerBurstEffect(kind)
         } else if let payload = JSONBridge.dictToJSONString(["kind": kind]) {
-            evalJS("window.agyPet && window.agyPet.triggerEffect(\(payload))")
+            callPetMethodJSON("triggerEffect", jsonString: payload)
         }
     }
 
@@ -1391,7 +1397,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             "sceneBackground": sceneBackground,
             "autonomousLife": autonomousLife
         ]) {
-            evalJS("window.agyPet && window.agyPet.setSceneOptions(\(payload))")
+            callPetMethodJSON("setSceneOptions", jsonString: payload)
         }
     }
 
@@ -1401,7 +1407,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.setChatterLevel(normalized)
         } else if let payload = JSONBridge.dictToJSONString(["chatterLevel": normalized]) {
-            evalJS("window.agyPet && window.agyPet.setChatterLevel(\(payload))")
+            callPetMethodJSON("setChatterLevel", jsonString: payload)
         }
     }
 
@@ -1423,7 +1429,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             dict["idleThoughts"] = arr
         }
         if let payload = JSONBridge.dictToJSONString(dict) {
-            evalJS("window.agyPet && window.agyPet.setPackMeta(\(payload))")
+            callPetMethodJSON("setPackMeta", jsonString: payload)
         }
     }
 
@@ -1431,7 +1437,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.cycleNextDailyScene()
         } else {
-            evalJS("window.agyPet && window.agyPet.nextScene()")
+            callPetMethod("nextScene")
         }
     }
 
@@ -1440,7 +1446,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.setQuotaButtonActive(active)
         } else {
-            evalJS("window.agyPet && window.agyPet.setQuotaActive(\(active ? "true" : "false"))")
+            callPetMethod("setQuotaActive", args: [active])
         }
     }
 
@@ -1449,7 +1455,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.setSpeechActive(active)
         } else {
-            evalJS("window.agyPet && window.agyPet.setSpeechActive(\(active ? "true" : "false"))")
+            callPetMethod("setSpeechActive", args: [active])
         }
     }
 
@@ -1474,7 +1480,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
                "manualMood": self.lastManualMood,
                "metrics": metricsObj
            ]) {
-            evalJS("window.agyPet && window.agyPet.setSystemState(\(payload))")
+            callPetMethodJSON("setSystemState", jsonString: payload)
         }
         setPeripherals(
             headphones: metrics.headphonesConnected,
@@ -1491,7 +1497,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.setFxLevel(normalized)
         } else if let payload = JSONBridge.dictToJSONString(["fxLevel": normalized]) {
-            evalJS("window.agyPet && window.agyPet.setFxLevel(\(payload))")
+            callPetMethodJSON("setFxLevel", jsonString: payload)
         }
     }
 
@@ -1534,7 +1540,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
               let payload = JSONBridge.dictToJSONString(["active": aObj, "pendingApprovals": pendingApprovals, "completed": cObj]) else {
             return
         }
-        evalJS("window.agyPet && window.agyPet.setTasksState(\(payload))")
+        callPetMethodJSON("setTasksState", jsonString: payload)
     }
 
     func playMotionClip(_ clip: String, label: String? = nil) {
@@ -1550,7 +1556,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if isUsingMetal {
             metalView.playMotionClip(clip, label: label)
         } else if let payload = JSONBridge.dictToJSONString(["clip": clip, "label": label ?? clip]) {
-            evalJS("window.agyPet && window.agyPet.playMotionClip(\(payload))")
+            callPetMethodJSON("playMotionClip", jsonString: payload)
         }
     }
 
@@ -1590,7 +1596,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             "headphones": headphones,
             "externalDisplay": externalDisplay
         ]) {
-            evalJS("window.agyPet?.setPeripherals?.(\(payload))")
+            callPetMethodJSON("setPeripherals", jsonString: payload)
         }
     }
 
@@ -1694,8 +1700,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             if isUsingMetal {
                 metalView.cancelActiveDrag()
             } else {
-                evalJS("window.agyPet && window.agyPet.setDragging(false)")
-                evalJS("window.agyPet && window.agyPet.setDragVelocity(0)")
+                callPetMethod("setDragging", args: [false])
+                callPetMethod("setDragVelocity", args: [0.0])
             }
             commitEdgeDock(edge: edge)
         }
@@ -1734,8 +1740,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             metalView.setEdgeDocked(true, edge: edge, peekingHidden: true)
             metalView.playEdgeHangSwing(edge: edge, style: .dock)
         } else {
-            evalJS("window.agyPet && window.agyPet.setPeekSide('\(edge.rawValue)')")
-            evalJS("window.agyPet && window.agyPet.setPeeking(true)")
+            callPetMethod("setPeekSide", args: [edge.rawValue])
+            callPetMethod("setPeeking", args: [true])
         }
         animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y), duration: 0.26)
         setBehavior(edge == .left ? .peekLeft : .peekRight, facing: edge == .left ? 1 : -1)
@@ -1755,8 +1761,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             metalView.setEdgeDocked(true, edge: edge, peekingHidden: true)
             metalView.playEdgeHangSwing(edge: edge, style: .dock)
         } else {
-            evalJS("window.agyPet && window.agyPet.setPeekSide('\(edge.rawValue)')")
-            evalJS("window.agyPet && window.agyPet.setPeeking(true)")
+            callPetMethod("setPeekSide", args: [edge.rawValue])
+            callPetMethod("setPeeking", args: [true])
         }
         animateOrigin(to: NSPoint(x: targetX, y: vf.minY), duration: 0.26)
         setBehavior(edge == .left ? .peekLeft : .peekRight, facing: edge == .left ? 1 : -1)
@@ -1798,7 +1804,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             metalView.setEdgeDocked(true, edge: dockedEdge, peekingHidden: true)
             metalView.playEdgeHangSwing(edge: dockedEdge, style: .resnap)
         } else {
-            evalJS("window.agyPet && window.agyPet.setPeeking(true)")
+            callPetMethod("setPeeking", args: [true])
         }
         animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y), duration: 0.28)
         setBehavior(dockedEdge == .left ? .peekLeft : .peekRight, facing: dockedEdge == .left ? 1 : -1)
@@ -1836,7 +1842,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
                 metalView.setEdgeRailSlide(edge: .none, pullProgress: 0, showPeelHint: false)
                 metalView.setEdgeDocked(false, edge: .none, peekingHidden: false)
             } else {
-                evalJS("window.agyPet && window.agyPet.setPeekSide('none')")
+                callPetMethod("setPeekSide", args: ["none"])
             }
             onEdgeDockedChanged?(false)
         } else if isUsingMetal {
@@ -1852,7 +1858,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
         animateOrigin(to: NSPoint(x: targetX, y: frame.origin.y), duration: 0.30)
         if !isUsingMetal {
-            evalJS("window.agyPet && window.agyPet.setPeeking(false)")
+            callPetMethod("setPeeking", args: [false])
         }
         setBehavior(.none, facing: edge == .left ? 1 : -1)
         if undock {
@@ -2557,13 +2563,23 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func evalJS(_ script: String) {
+    private func callJS(_ script: String, arguments: [String: Any] = [:]) {
         guard !isUsingMetal else { return }
         guard isWebLoaded, let wv = webView else {
-            pendingJS.append(script)
+            pendingJS.append(PendingJSCall(script: script, arguments: arguments))
             return
         }
-        wv.evaluateJavaScript(script, completionHandler: nil)
+        wv.callAsyncJavaScript(script, arguments: arguments, in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func callPetMethod(_ method: String, args: [Any] = []) {
+        let js = "const fn = window.agyPet && window.agyPet[method]; if (typeof fn === 'function') { fn(...args); }"
+        callJS(js, arguments: ["method": method, "args": args])
+    }
+
+    private func callPetMethodJSON(_ method: String, jsonString: String) {
+        let js = "try { const fn = window.agyPet && window.agyPet[method]; if (typeof fn === 'function') { fn(JSON.parse(raw)); } } catch {}"
+        callJS(js, arguments: ["method": method, "raw": jsonString])
     }
 
     // MARK: - WKNavigationDelegate
@@ -2573,16 +2589,16 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         isWebLoaded = true
         let queued = pendingJS
         pendingJS.removeAll()
-        for js in queued {
-            webView.evaluateJavaScript(js, completionHandler: nil)
+        for call in queued {
+            webView.callAsyncJavaScript(call.script, arguments: call.arguments, in: nil, in: .page, completionHandler: nil)
         }
-        evalJS("window.agyPet && window.agyPet.setScale(\(scale))")
+        callPetMethod("setScale", args: [scale])
         setSceneOptions(sceneBackground: sceneBackgroundEnabled, autonomousLife: autonomousLifeEnabled)
         setChatterLevel(chatterLevel)
         setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts)
         setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
-        if let payload = JSONBridge.dictToJSONString(["packId": packId, "baseUrl": lastDaemonBaseURL]) {
-            evalJS("window.agyPet && window.agyPet.loadPack(\(payload))")
+        if let payload = JSONBridge.dictToJSONString(["packId": packId, "baseUrl": AgyPetSchemeHandler.origin]) {
+            callPetMethodJSON("loadPack", jsonString: payload)
         }
         setState(currentState)
         setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
@@ -2593,7 +2609,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         setSpeechActive(lastSpeechActive)
         setQuotaButtonActive(lastQuotaActive)
         if !isVisible {
-            evalJS("window.agyPet && window.agyPet.setRenderPaused && window.agyPet.setRenderPaused(true)")
+            callPetMethod("setRenderPaused", args: [true])
         } else {
             scheduleNextPatrol(delayRange: 4.5...9.0)
         }
