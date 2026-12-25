@@ -137,9 +137,11 @@ func NewMachine(cfgStore *config.Store, hub *sse.Hub, opts Options) *Machine {
 }
 
 const (
-	moodMinScore      = -3
-	moodMaxScore      = 5
-	moodDecayInterval = 10 * time.Minute
+	moodMinScore       = -3
+	moodMaxScore       = 5
+	moodDecayInterval  = 10 * time.Minute
+	workingSessionTTL  = 4 * time.Minute
+	approvalSessionTTL = 12 * time.Hour
 )
 
 // MoodScore returns the current mood score (-3..+5) after applying time-based regression toward 0.
@@ -387,9 +389,9 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 	now := m.now()
 	// Prune stale sessions that missed Stop/disconnect events so counts never drift.
 	for id, s := range m.sessions {
-		ttl := 4 * time.Minute
+		ttl := workingSessionTTL
 		if s.Status == "approval" {
-			ttl = 12 * time.Hour
+			ttl = approvalSessionTTL
 		}
 		if !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > ttl {
 			delete(m.sessions, id)
@@ -464,8 +466,20 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 	}
 }
 
+func (m *Machine) hasPendingApprovalLocked() bool {
+	if m.approval != nil || m.pendingApprovalCount > 0 {
+		return true
+	}
+	for _, s := range m.sessions {
+		if s.Status == "approval" {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Machine) isBusyLocked() bool {
-	if len(m.sessions) > 0 || m.approval != nil {
+	if len(m.sessions) > 0 || m.hasPendingApprovalLocked() {
 		return true
 	}
 	switch m.petState {
@@ -494,6 +508,38 @@ func (m *Machine) setStateInternal(st model.PetState, bubbleText string, emotion
 	if preserveShowcase && m.showcaseActive {
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
+		m.hub.Broadcast("state", snap)
+		return
+	}
+	// Approval priority: while any approval is pending, background hooks MUST NOT
+	// overwrite pet state away from StateApproval to thinking/working/idle/happy.
+	// Allow StateApproval and StateError.
+	if preserveShowcase && m.hasPendingApprovalLocked() && st != model.StateApproval && st != model.StateError {
+		if m.petState != model.StateApproval && m.petState != model.StateSpeaking {
+			m.petState = model.StateApproval
+			m.cancelFallbackLocked()
+			m.cancelSleepTimerLocked()
+		}
+		var bub *model.Bubble
+		if bubbleText != "" && (m.bubble == nil || m.bubble.Kind != "approval") {
+			if emotion == "" {
+				p := personas.MustGet(m.cfgStore.Get().PersonaID)
+				emotion = p.EmotionForState(st)
+			}
+			if ttlMs <= 0 {
+				ttlMs = 5000
+			}
+			if kind == "" {
+				kind = "status"
+			}
+			m.bubble = m.newBubbleLocked(bubbleText, emotion, ttlMs, kind)
+		}
+		snap := m.snapshotLocked()
+		bub = snap.Bubble
+		m.mu.Unlock()
+		if bubbleText != "" && bub != nil && bub.Kind != "approval" {
+			m.hub.Broadcast("bubble", bub)
+		}
 		m.hub.Broadcast("state", snap)
 		return
 	}
@@ -723,8 +769,9 @@ func (m *Machine) ClearRecentlyCompleted(convID string) {
 	m.mu.Unlock()
 }
 
-// LSConvState represents a live conversation state snapshot reconciled from Antigravity LS
-// plus transcript tail inspection (which catches IDE-side pending approvals where LS reports IDLE).
+// LSConvState represents a live conversation state snapshot reconciled from Antigravity LS,
+// local state DB, and transcript tail inspection (catching IDE-side pending approvals even
+// under RUN_STATE_RUNNING or when LS is disconnected).
 type LSConvState struct {
 	RunState           string
 	Title              string
@@ -734,6 +781,13 @@ type LSConvState struct {
 	ApprovalSummary    string
 	TranscriptTerminal bool
 	TranscriptCanceled bool
+	IsSubagent         bool
+}
+
+// ReconcileResult describes changes and newly discovered IDE approval sessions from a reconcile tick.
+type ReconcileResult struct {
+	Changed      bool
+	NewApprovals []model.ActiveSession
 }
 
 // ReconcileSessions aligns tracked sessions with live Antigravity LS states and prunes stale entries.
@@ -749,9 +803,20 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 	isOwnConv func(string) bool,
 	isOrphanTerminal func(convID string) bool,
 ) bool {
+	return m.ReconcileSessionsDetailed(lsStates, isOwnConv, isOrphanTerminal).Changed
+}
+
+// ReconcileSessionsDetailed performs session reconciliation, syncs pet FSM state priority,
+// and returns newly detected approval sessions so callers can emit one-shot alerts.
+func (m *Machine) ReconcileSessionsDetailed(
+	lsStates map[string]LSConvState,
+	isOwnConv func(string) bool,
+	isOrphanTerminal func(convID string) bool,
+) ReconcileResult {
 	now := m.now()
 	m.mu.Lock()
 	changed := false
+	var newApprovals []model.ActiveSession
 
 	// Clean expired entries from recentlyCompleted map.
 	for id, t := range m.recentlyCompleted {
@@ -760,12 +825,14 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 		}
 	}
 
-	// 1. Reconcile existing tracked sessions against live LS + transcript states.
+	// 1. Reconcile existing tracked sessions against live LS + local DB + transcript states.
 	for id, s := range m.sessions {
 		if ls, found := lsStates[id]; found {
-			// Approval-blocked conversations take precedence even when LS reports RUN_STATE_IDLE!
+			// Approval-blocked conversations take precedence even when LS reports RUN_STATE_IDLE or RUNNING!
 			if ls.PendingApproval {
-				if s.Status != "approval" {
+				wasApproval := s.Status == "approval"
+				prevSig := s.LastTool + "|" + s.ApprovalSummary
+				if !wasApproval {
 					s.Status = "approval"
 					changed = true
 				}
@@ -786,6 +853,18 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 				}
 				s.UpdatedAt = now
 				m.removeFromCompletedLocked(id)
+				newSig := s.LastTool + "|" + s.ApprovalSummary
+				if (!wasApproval || newSig != prevSig) && (m.approval == nil || m.approval.ConversationID != id) {
+					newApprovals = append(newApprovals, *s)
+				}
+				continue
+			}
+
+			// Subagents are only tracked while awaiting user approval; once resolved, remove
+			// cleanly without adding them to completedTasks.
+			if ls.IsSubagent {
+				delete(m.sessions, id)
+				changed = true
 				continue
 			}
 
@@ -862,16 +941,16 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 		}
 
 		// Not in LS map (e.g., subagent or non-AGY agent): prune finished AGY transcripts immediately,
-		// otherwise enforce tight TTL pruning.
+		// otherwise enforce unified TTL pruning.
 		if isOrphanTerminal != nil && (s.AgentID == "" || s.AgentID == "agy") && isOrphanTerminal(id) {
 			delete(m.sessions, id)
 			m.recentlyCompleted[id] = now
 			changed = true
 			continue
 		}
-		ttl := 4 * time.Minute
+		ttl := workingSessionTTL
 		if s.Status == "approval" {
-			ttl = 20 * time.Minute
+			ttl = approvalSessionTTL
 		}
 		if !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > ttl {
 			delete(m.sessions, id)
@@ -881,6 +960,10 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 
 	// 2. Discover running OR approval-waiting Antigravity conversations (even across daemon restarts!).
 	for id, ls := range lsStates {
+		// Never surface non-approval subagents as top-level running tasks.
+		if ls.IsSubagent && !ls.PendingApproval {
+			continue
+		}
 		if !ls.PendingApproval && ls.RunState != "RUN_STATE_RUNNING" {
 			continue
 		}
@@ -906,7 +989,7 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 				approvalSummary = ls.ApprovalSummary
 				lastTool = ls.ApprovalTool
 			}
-			m.sessions[id] = &model.ActiveSession{
+			sess := &model.ActiveSession{
 				ConversationID:  id,
 				AgentID:         "agy",
 				AgentName:       "Antigravity",
@@ -917,8 +1000,12 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 				StartedAt:       now,
 				UpdatedAt:       now,
 			}
+			m.sessions[id] = sess
 			m.removeFromCompletedLocked(id)
 			changed = true
+			if ls.PendingApproval && (m.approval == nil || m.approval.ConversationID != id) {
+				newApprovals = append(newApprovals, *sess)
+			}
 		}
 	}
 
@@ -926,7 +1013,7 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 	beforeDone := len(m.completedTasks)
 	if beforeDone > 0 {
 		maxAge := 60 * time.Second
-		if len(m.sessions) == 0 && m.pendingApprovalCount == 0 && m.approval == nil {
+		if len(m.sessions) == 0 && !m.hasPendingApprovalLocked() {
 			maxAge = 20 * time.Second
 		}
 		kept := m.completedTasks[:0]
@@ -944,20 +1031,35 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 		}
 	}
 
-	// 4. Sync pet FSM when all sessions clear while pet was still working/thinking/approval.
-	if changed && len(m.sessions) == 0 && m.approval == nil && (m.petState == model.StateWorking || m.petState == model.StateThinking || m.petState == model.StateApproval) {
+	// 4. Reconcile-driven pet FSM sync with strict approval priority.
+	hasApproval := m.hasPendingApprovalLocked()
+	if hasApproval {
+		if !m.showcaseActive && m.petState != model.StateApproval && m.petState != model.StateSpeaking {
+			m.petState = model.StateApproval
+			m.cancelFallbackLocked()
+			m.cancelSleepTimerLocked()
+			changed = true
+		}
+	} else if len(m.sessions) > 0 {
+		if !m.showcaseActive && (m.petState == model.StateIdle || m.petState == model.StateSleeping || m.petState == model.StateApproval) {
+			m.petState = model.StateWorking
+			m.cancelSleepTimerLocked()
+			changed = true
+		}
+	} else if !m.showcaseActive && (m.petState == model.StateWorking || m.petState == model.StateThinking || m.petState == model.StateApproval) {
 		m.petState = model.StateIdle
 		m.resetSleepTimerLocked()
+		changed = true
 	}
 
 	if !changed {
 		m.mu.Unlock()
-		return false
+		return ReconcileResult{Changed: false, NewApprovals: newApprovals}
 	}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
 	m.hub.Broadcast("state", snap)
-	return true
+	return ReconcileResult{Changed: true, NewApprovals: newApprovals}
 }
 
 // RemoveSession removes a completed AGY session without recording it in CompletedTasks.
@@ -1275,7 +1377,9 @@ func (m *Machine) scheduleFallbackLocked(d time.Duration, expectedState model.Pe
 			m.mu.Unlock()
 			return
 		}
-		if len(m.sessions) > 0 {
+		if m.hasPendingApprovalLocked() {
+			m.petState = model.StateApproval
+		} else if len(m.sessions) > 0 {
 			m.petState = model.StateWorking
 		} else {
 			m.petState = model.StateIdle
@@ -1303,7 +1407,7 @@ func (m *Machine) resetSleepTimerLocked() {
 	}
 	m.sleepTimer = time.AfterFunc(m.opts.SleepAfterIdle, func() {
 		m.mu.Lock()
-		if m.closed || m.petState != model.StateIdle || len(m.sessions) > 0 || m.approval != nil {
+		if m.closed || m.petState != model.StateIdle || len(m.sessions) > 0 || m.hasPendingApprovalLocked() {
 			m.mu.Unlock()
 			return
 		}
@@ -1369,7 +1473,7 @@ func (m *Machine) StartShowcase(opts ShowcaseOptions) ShowcaseResult {
 		m.mu.Unlock()
 		return ShowcaseResult{OK: false, Reason: "closed"}
 	}
-	if m.approval != nil {
+	if m.hasPendingApprovalLocked() {
 		st := m.petState
 		m.mu.Unlock()
 		return ShowcaseResult{OK: true, State: st, Suppressed: true, Reason: "approval_pending"}
@@ -1462,7 +1566,9 @@ func (m *Machine) StopShowcase() (model.StateSnapshot, bool) {
 		return snap, false
 	}
 	m.stopShowcaseLocked()
-	if len(m.sessions) > 0 {
+	if m.hasPendingApprovalLocked() {
+		m.petState = model.StateApproval
+	} else if len(m.sessions) > 0 {
 		m.petState = model.StateWorking
 	} else {
 		m.petState = model.StateIdle
@@ -1572,7 +1678,10 @@ func (m *Machine) finishShowcaseLocked() *model.Bubble {
 	cfg := m.cfgStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
 	var bub *model.Bubble
-	if len(m.sessions) > 0 {
+	if m.hasPendingApprovalLocked() {
+		m.petState = model.StateApproval
+		bub = m.newBubbleLocked("✨ 演示完毕，有操作正等待审批确认哦~", p.EmotionForState(model.StateApproval), 4200, "status")
+	} else if len(m.sessions) > 0 {
 		m.petState = model.StateWorking
 		bub = m.newBubbleLocked("✨ 全套表情动作演示完毕，继续帮你盯着任务进度中~", p.EmotionForState(model.StateWorking), 4200, "status")
 	} else {

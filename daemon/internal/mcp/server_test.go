@@ -850,3 +850,66 @@ func TestStreamableHTTPTransportAndEmbeddedLifecycle(t *testing.T) {
 		t.Fatalf("expected 204 on DELETE /mcp, got %d", recDel.Code)
 	}
 }
+
+func TestPetStatusIncludesTaskAndApprovalCounts(t *testing.T) {
+	repo := createTestRepo(t)
+	now := time.Now().UTC()
+
+	mockHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
+			_ = json.NewEncoder(w).Encode(model.HealthResponse{
+				OK:          true,
+				Version:     model.Version,
+				LSConnected: true,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
+			_ = json.NewEncoder(w).Encode(model.StateSnapshot{
+				State:            model.StateApproval,
+				PendingApprovals: 1,
+				ActiveSessions: []model.ActiveSession{
+					{ConversationID: "run-1", Status: "working", LastUserInput: "Refactor daemon", StartedAt: now, UpdatedAt: now},
+					{ConversationID: "run-2", Status: "thinking", LastUserInput: "Check tests", StartedAt: now, UpdatedAt: now},
+					{ConversationID: "apr-1", Status: "approval", LastTool: "run_command", ApprovalSummary: "git push origin main", StartedAt: now, UpdatedAt: now},
+				},
+				CompletedTasks: []model.CompletedTask{
+					{ConversationID: "done-1", Summary: "Fixed build", Status: "done", CompletedAt: now},
+				},
+				Config: model.DefaultConfig(),
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/packs":
+			_ = json.NewEncoder(w).Encode([]model.PackManifest{
+				{ID: "dafeiyu", Name: "大肥鱼", SelfName: "大肥鱼", Engine: "video"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	srv, err := New(Options{
+		RepoRoot:   repo,
+		DataDir:    t.TempDir(),
+		DaemonURL:  DefaultDaemonURL,
+		HTTPClient: inMemClient(mockHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	raw := srv.HandleRaw(context.Background(), []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_status","arguments":{}}}`))
+	sc := decodeRPC(t, raw)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if int(sc["runningTasks"].(float64)) != 2 {
+		t.Fatalf("expected runningTasks=2, got %v", sc["runningTasks"])
+	}
+	if int(sc["pendingApprovals"].(float64)) != 1 {
+		t.Fatalf("expected pendingApprovals=1, got %v", sc["pendingApprovals"])
+	}
+	if int(sc["completedTasks"].(float64)) != 1 {
+		t.Fatalf("expected completedTasks=1, got %v", sc["completedTasks"])
+	}
+	sessions, ok := sc["activeSessions"].([]any)
+	if !ok || len(sessions) != 3 {
+		t.Fatalf("expected 3 activeSessions, got %v", sc["activeSessions"])
+	}
+}
