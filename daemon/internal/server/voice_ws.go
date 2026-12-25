@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -203,17 +204,21 @@ type wsOutboundFrame struct {
 type voiceWSClient struct {
 	conn      net.Conn
 	hub       *voiceWSHub
-	sendCh    chan wsOutboundFrame
+	sendMu    sync.Mutex
+	sendBuf   [wsClientSendQueue]wsOutboundFrame
+	sendHead  int
+	sendCount int
+	sendWake  chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
 }
 
 func newVoiceWSClient(conn net.Conn, hub *voiceWSHub) *voiceWSClient {
 	return &voiceWSClient{
-		conn:   conn,
-		hub:    hub,
-		sendCh: make(chan wsOutboundFrame, wsClientSendQueue),
-		done:   make(chan struct{}),
+		conn:     conn,
+		hub:      hub,
+		sendWake: make(chan struct{}, 1),
+		done:     make(chan struct{}),
 	}
 }
 
@@ -228,15 +233,78 @@ func (c *voiceWSClient) enqueue(opcode byte, payload []byte) bool {
 		cp = make([]byte, len(payload))
 		copy(cp, payload)
 	}
+
+	c.sendMu.Lock()
 	select {
-	case c.sendCh <- wsOutboundFrame{opcode: opcode, payload: cp}:
-		return true
 	case <-c.done:
+		c.sendMu.Unlock()
 		return false
 	default:
+	}
+	if c.sendCount >= len(c.sendBuf) {
+		c.sendMu.Unlock()
 		// Outbound buffer full (slow/stalled client): signal eviction so other clients never block.
 		return false
 	}
+	tail := (c.sendHead + c.sendCount) % len(c.sendBuf)
+	c.sendBuf[tail] = wsOutboundFrame{opcode: opcode, payload: cp}
+	c.sendCount++
+	c.sendMu.Unlock()
+
+	select {
+	case c.sendWake <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+func (c *voiceWSClient) popNext() (wsOutboundFrame, bool) {
+	c.sendMu.Lock()
+	if c.sendCount == 0 {
+		c.sendMu.Unlock()
+		return wsOutboundFrame{}, false
+	}
+	frame := c.sendBuf[c.sendHead]
+	c.sendBuf[c.sendHead] = wsOutboundFrame{}
+	c.sendHead = (c.sendHead + 1) % len(c.sendBuf)
+	c.sendCount--
+	if c.sendCount == 0 {
+		c.sendHead = 0
+	}
+	c.sendMu.Unlock()
+	return frame, true
+}
+
+// dropPendingPCM removes all queued binary PCM frames while preserving non-binary
+// control frames (text JSON events, ping/pong, close) in exact FIFO order.
+func (c *voiceWSClient) dropPendingPCM() int {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+
+	if c.sendCount == 0 {
+		return 0
+	}
+	n := len(c.sendBuf)
+	writePos := c.sendHead
+	kept := 0
+	dropped := 0
+	for i := 0; i < c.sendCount; i++ {
+		readPos := (c.sendHead + i) % n
+		frame := c.sendBuf[readPos]
+		c.sendBuf[readPos] = wsOutboundFrame{}
+		if frame.opcode == wsOpBinary {
+			dropped++
+			continue
+		}
+		c.sendBuf[writePos] = frame
+		writePos = (writePos + 1) % n
+		kept++
+	}
+	c.sendCount = kept
+	if c.sendCount == 0 {
+		c.sendHead = 0
+	}
+	return dropped
 }
 
 func (c *voiceWSClient) runWriter(pingInterval time.Duration) {
@@ -247,10 +315,16 @@ func (c *voiceWSClient) runWriter(pingInterval time.Duration) {
 	defer ticker.Stop()
 
 	for {
-		select {
-		case <-c.done:
-			return
-		case frame := <-c.sendCh:
+		for {
+			select {
+			case <-c.done:
+				return
+			default:
+			}
+			frame, ok := c.popNext()
+			if !ok {
+				break
+			}
 			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			if err := WriteWSFrame(c.conn, frame.opcode, frame.payload, false, [4]byte{}); err != nil {
 				if c.hub != nil {
@@ -260,6 +334,12 @@ func (c *voiceWSClient) runWriter(pingInterval time.Duration) {
 				}
 				return
 			}
+		}
+
+		select {
+		case <-c.done:
+			return
+		case <-c.sendWake:
 		case <-ticker.C:
 			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			if err := WriteWSFrame(c.conn, wsOpPing, nil, false, [4]byte{}); err != nil {
@@ -278,6 +358,14 @@ func (c *voiceWSClient) close() {
 	c.closeOnce.Do(func() {
 		close(c.done)
 		_ = c.conn.Close()
+		c.sendMu.Lock()
+		n := len(c.sendBuf)
+		for i := 0; i < c.sendCount; i++ {
+			c.sendBuf[(c.sendHead+i)%n] = wsOutboundFrame{}
+		}
+		c.sendHead = 0
+		c.sendCount = 0
+		c.sendMu.Unlock()
 	})
 }
 
@@ -324,19 +412,57 @@ func (h *voiceWSHub) heartbeatTimings() (pingInterval, pongWait time.Duration) {
 func (h *voiceWSHub) add(c *voiceWSClient) {
 	h.mu.Lock()
 	h.clients[c] = struct{}{}
+	count := len(h.clients)
 	pingInterval := h.pingInterval
 	h.mu.Unlock()
 	if pingInterval <= 0 {
 		pingInterval = wsDefaultPingPeriod
 	}
+	log.Printf("voice ws: client connected (clients=%d)", count)
 	go c.runWriter(pingInterval)
 }
 
 func (h *voiceWSHub) remove(c *voiceWSClient) {
 	h.mu.Lock()
-	delete(h.clients, c)
+	_, existed := h.clients[c]
+	if existed {
+		delete(h.clients, c)
+	}
+	count := len(h.clients)
 	h.mu.Unlock()
 	c.close()
+	if existed {
+		log.Printf("voice ws: client disconnected (clients=%d)", count)
+	}
+}
+
+// DropPendingPCM flushes queued binary PCM frames from all connected WS clients
+// while preserving non-binary control frames, returning total dropped frames.
+func (h *voiceWSHub) DropPendingPCM() int {
+	if h == nil {
+		return 0
+	}
+	h.mu.RLock()
+	if len(h.clients) == 0 {
+		h.mu.RUnlock()
+		return 0
+	}
+	targets := make([]*voiceWSClient, 0, len(h.clients))
+	for c := range h.clients {
+		targets = append(targets, c)
+	}
+	h.mu.RUnlock()
+
+	dropped := 0
+	for _, c := range targets {
+		dropped += c.dropPendingPCM()
+	}
+	return dropped
+}
+
+// FlushBinaryFrames flushes queued binary PCM frames from all connected WS clients.
+func (h *voiceWSHub) FlushBinaryFrames() int {
+	return h.DropPendingPCM()
 }
 
 func (h *voiceWSHub) HasClients() bool {
@@ -386,13 +512,21 @@ func (h *voiceWSHub) broadcastFrame(opcode byte, payload []byte) {
 		}
 	}
 	if len(slow) > 0 {
+		evicted := 0
 		h.mu.Lock()
 		for _, c := range slow {
-			delete(h.clients, c)
+			if _, existed := h.clients[c]; existed {
+				delete(h.clients, c)
+				evicted++
+			}
 		}
+		count := len(h.clients)
 		h.mu.Unlock()
 		for _, c := range slow {
 			c.close()
+		}
+		if evicted > 0 {
+			log.Printf("voice ws: evicted slow clients=%d (clients=%d)", evicted, count)
 		}
 	}
 }
@@ -411,10 +545,17 @@ func (h *voiceWSHub) Close() {
 	for _, c := range targets {
 		c.close()
 	}
+	if len(targets) > 0 {
+		log.Printf("voice ws: hub closed (disconnected=%d)", len(targets))
+	}
 }
 
 // Deduplicated dual-transport voice event emitters (shared monotonic eventId + gen across SSE & /ws/voice).
-func (s *Server) emitVoiceAudioStop(reason string, gen uint64) {
+func (s *Server) emitVoiceAudioStop(reason string, gen uint64) int {
+	droppedPCM := 0
+	if s.voiceWS != nil {
+		droppedPCM = s.voiceWS.DropPendingPCM()
+	}
 	eventID := nextVoiceEventID("stop")
 	s.broadcastEvent("audio_stop", model.AudioStopEvent{
 		EventID: eventID,
@@ -430,6 +571,7 @@ func (s *Server) emitVoiceAudioStop(reason string, gen uint64) {
 			"reason":   reason,
 		})
 	}
+	return droppedPCM
 }
 
 func (s *Server) emitVoiceDetailCard(card model.VoiceDetailCardEvent) {
@@ -604,6 +746,8 @@ func (s *Server) serveVoiceWSConn(conn net.Conn, reader *bufio.Reader) {
 			}
 			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 			case "abort":
+				log.Printf("voice ws: received abort (gen=%d playedMs=%d spokenChars=%d hasPartialText=%v)",
+					msg.Gen, msg.PlayedMs, msg.SpokenChars, strings.TrimSpace(msg.PartialSpokenText) != "")
 				s.performBargeIn(msg.Gen, msg.PlayedMs, msg.SpokenChars, msg.PartialSpokenText)
 			case "played_progress":
 				s.recordPlayedProgress(msg.Gen, msg.PlayedMs, msg.SpokenChars, msg.PartialSpokenText)

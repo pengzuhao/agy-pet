@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -831,4 +833,520 @@ func TestVoiceInputGenApprovalGuardDictationPCM16TurnDetectSilenceAndDegradedCac
 	if gotTurnSilence != 1350 {
 		t.Fatalf("expected silence_ms=1350 forwarded to voice-engine, got %d", gotTurnSilence)
 	}
+}
+
+func TestVoiceWSBargeInFlushesPendingPCMAndPreservesControlFrames(t *testing.T) {
+	t.Run("DropsQueuedPCMAndKeepsControlFramesOnWSAbort", func(t *testing.T) {
+		h := newTestHarness(t, nil)
+
+		serverConn, clientConn := net.Pipe()
+		defer clientConn.Close()
+		go h.srv.serveVoiceWSConn(serverConn, nil)
+
+		br := bufio.NewReader(clientConn)
+		_ = clientConn.SetDeadline(time.Now().Add(5 * time.Second))
+		op, hello, err := ReadWSFrame(br, wsMaxPayloadBytes)
+		if err != nil || op != wsOpText || !strings.Contains(string(hello), `"type":"hello"`) {
+			t.Fatalf("expected hello frame, got op=%d payload=%q err=%v", op, string(hello), err)
+		}
+
+		// Grab the registered client to observe its queue state deterministically.
+		h.srv.voiceWS.mu.RLock()
+		var wsClient *voiceWSClient
+		for c := range h.srv.voiceWS.clients {
+			wsClient = c
+		}
+		h.srv.voiceWS.mu.RUnlock()
+		if wsClient == nil {
+			t.Fatal("expected registered voiceWSClient")
+		}
+
+		clientQueueLen := func() int {
+			wsClient.sendMu.Lock()
+			defer wsClient.sendMu.Unlock()
+			return wsClient.sendCount
+		}
+
+		turnCtx, turnGen := h.srv.beginVoiceTurn()
+
+		// Send an initial text frame: because net.Pipe() is synchronous and clientConn
+		// is not reading yet, runWriter pops this frame and blocks on WriteWSFrame.
+		h.srv.voiceWS.BroadcastJSON(map[string]any{
+			"type": "stream_tts_start",
+			"gen":  turnGen,
+		})
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && clientQueueLen() > 0 {
+			time.Sleep(2 * time.Millisecond)
+		}
+		if clientQueueLen() != 0 {
+			t.Fatalf("expected initial frame to be in-flight in runWriter, queueLen=%d", clientQueueLen())
+		}
+
+		// Enqueue 10 binary PCM frames, 1 critical control frame, and 10 more binary PCM frames.
+		// All 21 frames remain queued in sendBuf while runWriter is blocked on stream_tts_start.
+		for i := 0; i < 10; i++ {
+			h.srv.voiceWS.BroadcastPCM([]byte{0xAA, byte(i), 0xBB, 0xCC})
+		}
+		h.srv.voiceWS.BroadcastJSON(map[string]any{
+			"type":  "detail_card",
+			"id":    "card-preserved",
+			"gen":   turnGen,
+			"title": "Preserved Control Frame",
+		})
+		for i := 10; i < 20; i++ {
+			h.srv.voiceWS.BroadcastPCM([]byte{0xDD, byte(i), 0xEE, 0xFF})
+		}
+		if got := clientQueueLen(); got != 21 {
+			t.Fatalf("expected 21 queued frames before abort, got %d", got)
+		}
+
+		// Send uplink WS abort frame from client: serveVoiceWSConn reads it concurrently
+		// with runWriter, invokes performBargeIn -> DropPendingPCM -> BroadcastJSON(audio_stop).
+		abortPayload := fmt.Sprintf(`{"type":"abort","gen":%d,"played_ms":380,"spoken_chars":5}`, turnGen)
+		if err := WriteWSFrame(clientConn, wsOpText, []byte(abortPayload), true, [4]byte{1, 3, 5, 7}); err != nil {
+			t.Fatalf("WriteWSFrame abort failed: %v", err)
+		}
+
+		// Wait until abort has cancelled the turn and compacted the queue down to [detail_card, audio_stop].
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if turnCtx.Err() != nil && clientQueueLen() == 2 {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if turnCtx.Err() == nil {
+			t.Fatal("expected turnCtx to be cancelled by WS abort")
+		}
+		if got := clientQueueLen(); got != 2 {
+			t.Fatalf("expected 20 PCM frames dropped leaving [detail_card, audio_stop], got queueLen=%d", got)
+		}
+
+		// Now drain client frames and verify ZERO queued PCM frames leaked and control order is intact.
+		var textTypes []string
+		pcmReceived := 0
+		var stopMsg map[string]any
+		for {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("ReadWSFrame failed: %v (types=%v pcm=%d)", err, textTypes, pcmReceived)
+			}
+			if op == wsOpBinary {
+				pcmReceived++
+				continue
+			}
+			if op != wsOpText {
+				continue
+			}
+			var msg map[string]any
+			if err := json.Unmarshal(payload, &msg); err != nil {
+				t.Fatalf("unmarshal text frame: %v", err)
+			}
+			typ, _ := msg["type"].(string)
+			textTypes = append(textTypes, typ)
+			if typ == "audio_stop" {
+				stopMsg = msg
+				break
+			}
+		}
+
+		if pcmReceived != 0 {
+			t.Fatalf("expected 0 stale binary PCM frames after barge-in flush, got %d", pcmReceived)
+		}
+		wantOrder := []string{"stream_tts_start", "detail_card", "audio_stop"}
+		if strings.Join(textTypes, ",") != strings.Join(wantOrder, ",") {
+			t.Fatalf("control frame order mismatch: got %v, want %v", textTypes, wantOrder)
+		}
+		if gotGen, _ := stopMsg["gen"].(float64); uint64(gotGen) != turnGen {
+			t.Fatalf("audio_stop gen = %v, want %d", stopMsg["gen"], turnGen)
+		}
+		if gotReason, _ := stopMsg["reason"].(string); gotReason != "barge_in" {
+			t.Fatalf("audio_stop reason = %q, want %q", gotReason, "barge_in")
+		}
+	})
+
+	t.Run("InterruptsStreamingPipelineWithInterruptedTrue", func(t *testing.T) {
+		h := newTestHarness(t, nil)
+
+		releaseSecondChunk := make(chan struct{})
+		defer close(releaseSecondChunk)
+		streamingRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/health":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				}, nil
+			case "/synthesize/stream":
+				pr, pw := io.Pipe()
+				go func() {
+					defer pw.Close()
+					_, _ = pw.Write([]byte{0x11, 0x22, 0x33, 0x44})
+					select {
+					case <-r.Context().Done():
+						return
+					case <-releaseSecondChunk:
+						_, _ = pw.Write([]byte{0x99, 0x88, 0x77, 0x66})
+					}
+				}()
+				hdr := make(http.Header)
+				hdr.Set("X-Audio-Sample-Rate", "24000")
+				hdr.Set("X-Audio-Channels", "1")
+				hdr.Set("X-Audio-Bits", "16")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     hdr,
+					Body:       pr,
+				}, nil
+			case "/cancel", "/shutdown":
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"ok":true}`)),
+				}, nil
+			default:
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("not found")),
+				}, nil
+			}
+		})
+		ttsClient := &http.Client{Transport: streamingRT}
+
+		h.ttsMgr.Close()
+		h.ttsMgr = tts.NewManager(tts.Options{
+			BaseURL:      "http://mock-ws-bargein-stream.local",
+			RepoRoot:     h.repoRoot,
+			CfgStore:     h.srv.deps.ConfigStore,
+			HTTPClient:   ttsClient,
+			DisableSpawn: true,
+		})
+		h.srv.deps.TTS = h.ttsMgr
+		h.srv.deps.VoiceProviders = voiceprovider.NewRegistry(h.srv.deps.ConfigStore, h.ttsMgr, nil)
+
+		serverConn, clientConn := net.Pipe()
+		defer clientConn.Close()
+		go h.srv.serveVoiceWSConn(serverConn, nil)
+
+		br := bufio.NewReader(clientConn)
+		_ = clientConn.SetDeadline(time.Now().Add(5 * time.Second))
+		if op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes); err != nil || op != wsOpText || !strings.Contains(string(payload), `"type":"hello"`) {
+			t.Fatalf("expected hello frame, got op=%d payload=%q err=%v", op, string(payload), err)
+		}
+
+		turnCtx, turnGen := h.srv.beginVoiceTurn()
+		sentCh := make(chan string, 2)
+		sentCh <- "第一段正在播报中。"
+		sentCh <- "第二段不应该被播出来。"
+		// Keep sentCh open briefly to verify consumeSpeechQueue wakes promptly on ctx cancel.
+		doneQueue := make(chan struct{})
+		go func() {
+			defer close(doneQueue)
+			h.srv.consumeSpeechQueue(turnCtx, turnGen, sentCh, "neko_sweet", model.EmotionHappy, nil)
+		}()
+
+		// Wait until first PCM chunk arrives, then immediately trigger barge-in.
+		gotFirstPCM := false
+		for !gotFirstPCM {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("waiting for first PCM chunk failed: %v", err)
+			}
+			if op == wsOpBinary && len(payload) == 4 && payload[0] == 0x11 {
+				gotFirstPCM = true
+			}
+		}
+
+		h.srv.performBargeIn(turnGen, 150, 2, "")
+
+		gotStop := false
+		gotEndInterrupted := false
+		for !(gotStop && gotEndInterrupted) {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("waiting for audio_stop + stream_tts_end failed (stop=%v end=%v): %v", gotStop, gotEndInterrupted, err)
+			}
+			if op == wsOpBinary {
+				if len(payload) > 0 && payload[0] == 0x99 {
+					t.Fatal("received stale second PCM chunk after barge-in")
+				}
+				continue
+			}
+			if op != wsOpText {
+				continue
+			}
+			var msg map[string]any
+			if err := json.Unmarshal(payload, &msg); err != nil {
+				continue
+			}
+			switch msg["type"] {
+			case "audio_stop":
+				if g, _ := msg["gen"].(float64); uint64(g) == turnGen && msg["reason"] == "barge_in" {
+					gotStop = true
+				}
+			case "stream_tts_end":
+				if g, _ := msg["gen"].(float64); uint64(g) == turnGen {
+					interrupted, _ := msg["interrupted"].(bool)
+					if !interrupted {
+						t.Fatalf("expected stream_tts_end interrupted=true on barge-in, got %+v", msg)
+					}
+					gotEndInterrupted = true
+				}
+			}
+		}
+
+		select {
+		case <-doneQueue:
+		case <-time.After(2 * time.Second):
+			t.Fatal("consumeSpeechQueue did not exit promptly after barge-in")
+		}
+		close(sentCh)
+	})
+}
+
+func TestVoiceWSConcurrentFlushDisconnectAndStaleGenAbort(t *testing.T) {
+	t.Run("ConcurrentBroadcastFlushAndDisconnectNoRaceOrDeadlock", func(t *testing.T) {
+		h := newTestHarness(t, nil)
+
+		const clientCount = 6
+		clientConns := make([]net.Conn, 0, clientCount)
+		for i := 0; i < clientCount; i++ {
+			srvConn, cliConn := net.Pipe()
+			clientConns = append(clientConns, cliConn)
+			go h.srv.serveVoiceWSConn(srvConn, nil)
+
+			// Half of the clients drain frames continuously; the other half stall to exercise slow-client eviction + disconnect races.
+			if i%2 == 0 {
+				go func(c net.Conn) {
+					br := bufio.NewReader(c)
+					for {
+						if _, _, err := ReadWSFrame(br, wsMaxPayloadBytes); err != nil {
+							return
+						}
+					}
+				}(cliConn)
+			}
+		}
+
+		// Give goroutines a moment to register clients.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && !h.srv.voiceWS.HasClients() {
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		var wg sync.WaitGroup
+		// Concurrent PCM broadcasters
+		for w := 0; w < 4; w++ {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				chunk := []byte{byte(id), 0x01, 0x02, 0x03, 0x04, 0x05}
+				for i := 0; i < 120; i++ {
+					h.srv.voiceWS.BroadcastPCM(chunk)
+					if i%15 == 0 {
+						h.srv.voiceWS.BroadcastJSON(map[string]any{"type": "keepalive_ack", "seq": i})
+					}
+				}
+			}(w)
+		}
+
+		// Concurrent FlushBinaryFrames / DropPendingPCM callers
+		for f := 0; f < 3; f++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 100; i++ {
+					_ = h.srv.voiceWS.FlushBinaryFrames()
+					_ = h.srv.voiceWS.DropPendingPCM()
+				}
+			}()
+		}
+
+		// Disconnect clients mid-flight
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i, c := range clientConns {
+				if i%2 == 0 {
+					time.Sleep(5 * time.Millisecond)
+				}
+				_ = c.Close()
+			}
+		}()
+
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("deadlock detected during concurrent BroadcastPCM + FlushBinaryFrames + disconnect")
+		}
+
+		deadline = time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && h.srv.voiceWS.HasClients() {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if h.srv.voiceWS.HasClients() {
+			t.Fatal("expected HasClients() == false after all clients disconnected")
+		}
+	})
+
+	t.Run("StaleGenAbortDoesNotBreakNewTurnPCMStreaming", func(t *testing.T) {
+		h := newTestHarness(t, nil)
+
+		serverConn, clientConn := net.Pipe()
+		defer clientConn.Close()
+		go h.srv.serveVoiceWSConn(serverConn, nil)
+
+		br := bufio.NewReader(clientConn)
+		_ = clientConn.SetDeadline(time.Now().Add(5 * time.Second))
+		if op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes); err != nil || op != wsOpText || !strings.Contains(string(payload), `"type":"hello"`) {
+			t.Fatalf("expected hello frame, got op=%d payload=%q err=%v", op, string(payload), err)
+		}
+
+		// Turn 1: start and abort normally.
+		turn1Ctx, gen1 := h.srv.beginVoiceTurn()
+		h.srv.performBargeIn(gen1, 200, 3, "")
+		if turn1Ctx.Err() == nil {
+			t.Fatal("expected turn 1 context cancelled")
+		}
+		op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+		if err != nil || op != wsOpText || !strings.Contains(string(payload), `"type":"audio_stop"`) {
+			t.Fatalf("expected audio_stop for gen1, got op=%d payload=%q err=%v", op, string(payload), err)
+		}
+
+		// Turn 2: start a newer turn (gen2 > gen1).
+		turn2Ctx, gen2 := h.srv.beginVoiceTurn()
+		if gen2 <= gen1 {
+			t.Fatalf("expected gen2 (%d) > gen1 (%d)", gen2, gen1)
+		}
+
+		// Fire a stale-gen abort for gen1 both directly and via WS uplink.
+		if truncated := h.srv.performBargeIn(gen1, 500, 10, "stale"); truncated {
+			t.Fatal("expected stale-gen performBargeIn to return false")
+		}
+		staleAbort := fmt.Sprintf(`{"type":"abort","gen":%d,"played_ms":500}`, gen1)
+		if err := WriteWSFrame(clientConn, wsOpText, []byte(staleAbort), true, [4]byte{9, 8, 7, 6}); err != nil {
+			t.Fatalf("write stale WS abort failed: %v", err)
+		}
+		// Give serveVoiceWSConn a brief window to process the stale WS abort frame.
+		time.Sleep(30 * time.Millisecond)
+
+		if turn2Ctx.Err() != nil {
+			t.Fatal("stale-gen abort must NOT cancel newer turn 2")
+		}
+		if gotGen := h.srv.voiceGen.Load(); gotGen != gen2 {
+			t.Fatalf("stale-gen abort mutated voiceGen: got %d, want %d", gotGen, gen2)
+		}
+
+		// Subsequent new-turn PCM streaming must continue cleanly without spurious audio_stop.
+		wantPCM := []byte{0x42, 0x43, 0x44, 0x45}
+		h.srv.voiceWS.BroadcastJSON(map[string]any{"type": "stream_tts_start", "gen": gen2})
+		h.srv.voiceWS.BroadcastPCM(wantPCM)
+		h.srv.voiceWS.BroadcastJSON(map[string]any{"type": "stream_tts_end", "gen": gen2, "bytes": len(wantPCM)})
+
+		gotStart := false
+		gotPCM := false
+		gotEnd := false
+		for !(gotStart && gotPCM && gotEnd) {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("reading turn 2 frames failed: %v", err)
+			}
+			if op == wsOpBinary {
+				if bytes.Equal(payload, wantPCM) {
+					gotPCM = true
+				}
+				continue
+			}
+			if op != wsOpText {
+				continue
+			}
+			var msg map[string]any
+			_ = json.Unmarshal(payload, &msg)
+			switch msg["type"] {
+			case "audio_stop":
+				t.Fatalf("unexpected audio_stop during active turn 2 after stale gen1 abort: %+v", msg)
+			case "stream_tts_start":
+				gotStart = true
+			case "stream_tts_end":
+				gotEnd = true
+			}
+		}
+
+		// Valid abort on gen2 should still work normally.
+		h.srv.performBargeIn(gen2, 100, 2, "")
+		if turn2Ctx.Err() == nil {
+			t.Fatal("expected valid gen2 abort to cancel turn 2")
+		}
+		op, payload, err = ReadWSFrame(br, wsMaxPayloadBytes)
+		if err != nil || op != wsOpText || !strings.Contains(string(payload), `"type":"audio_stop"`) {
+			t.Fatalf("expected audio_stop for gen2, got op=%d payload=%q err=%v", op, string(payload), err)
+		}
+	})
+
+	t.Run("RingBufferWrapAroundPreservesControlFIFO", func(t *testing.T) {
+		srvConn, cliConn := net.Pipe()
+		defer srvConn.Close()
+		defer cliConn.Close()
+
+		c := newVoiceWSClient(srvConn, nil)
+		// Advance sendHead near the end of the ring buffer to force wrap-around.
+		for i := 0; i < wsClientSendQueue-2; i++ {
+			if !c.enqueue(wsOpBinary, []byte{byte(i)}) {
+				t.Fatalf("enqueue %d failed", i)
+			}
+			if _, ok := c.popNext(); !ok {
+				t.Fatalf("popNext %d failed", i)
+			}
+		}
+		// Resetting on empty puts head back to 0, so leave 1 item in queue to keep head near tail.
+		for i := 0; i < wsClientSendQueue-2; i++ {
+			c.enqueue(wsOpBinary, []byte{0x01})
+			if i > 0 {
+				c.popNext()
+			}
+		}
+		// Now sendHead == wsClientSendQueue-3, sendCount == 1 (binary).
+		// Enqueue wrapped sequence: text("ctrl-1"), binary, pong("p1"), binary, text("ctrl-2").
+		c.enqueue(wsOpText, []byte("ctrl-1"))
+		c.enqueue(wsOpBinary, []byte{0xAA, 0xBB})
+		c.enqueue(wsOpPong, []byte("p1"))
+		c.enqueue(wsOpBinary, []byte{0xCC, 0xDD})
+		c.enqueue(wsOpText, []byte("ctrl-2"))
+
+		dropped := c.dropPendingPCM()
+		if dropped != 3 {
+			t.Fatalf("dropPendingPCM = %d, want 3", dropped)
+		}
+
+		type wantFrame struct {
+			op      byte
+			payload string
+		}
+		want := []wantFrame{
+			{wsOpText, "ctrl-1"},
+			{wsOpPong, "p1"},
+			{wsOpText, "ctrl-2"},
+		}
+		for i, w := range want {
+			f, ok := c.popNext()
+			if !ok {
+				t.Fatalf("missing preserved frame %d", i)
+			}
+			if f.opcode != w.op || string(f.payload) != w.payload {
+				t.Fatalf("frame %d = (op=%d payload=%q), want (op=%d payload=%q)", i, f.opcode, string(f.payload), w.op, w.payload)
+			}
+		}
+		if _, ok := c.popNext(); ok {
+			t.Fatal("expected queue to be empty after draining preserved control frames")
+		}
+	})
 }
