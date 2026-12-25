@@ -1,14 +1,47 @@
 (function() {
   const core = window.__agySettings;
-  const { state, bridge, postNative, escapeHtml, emotionSamples, modules } = core;
+  const { state, postNative, escapeHtml, emotionSamples, modules } = core;
 
-  // Personas & Personalization Capsules
+  // Save toast helper
+  const voiceSaveToast = document.getElementById('voice-save-toast');
+  let voiceToastTimer = null;
+  function flashVoiceToast(msg) {
+    if (!voiceSaveToast) return;
+    voiceSaveToast.textContent = msg || '设置已实时生效';
+    voiceSaveToast.classList.add('is-visible');
+    if (voiceToastTimer) clearTimeout(voiceToastTimer);
+    voiceToastTimer = setTimeout(() => {
+      voiceSaveToast.classList.remove('is-visible');
+    }, 1800);
+  }
+
+  // Personas & Personalization Capsules (Decoupled ChatterLevel vs VoiceVerbosity)
   const presetNicks = ['', '主人', '老板', '哥们'];
   const nickCustomInput = document.getElementById('nick-custom-input');
   const nickCustomSave = document.getElementById('nick-custom-save');
   const nickPill = document.getElementById('nick-pill');
   const chatterPill = document.getElementById('chatter-pill');
+  const verbosityPill = document.getElementById('verbosity-pill');
   const swAutoMatchPack = document.getElementById('sw-auto-match-pack');
+
+  const CHATTER_LABELS = {
+    quiet: '安静 · 55–80s',
+    normal: '适中 · 22–38s',
+    lively: '活跃 · 12–22s'
+  };
+
+  const VERBOSITY_LABELS = {
+    auto: '智能自动 · L0–L3',
+    concise: '极简 · L0/L1',
+    balanced: '精讲 · L1/L2',
+    text_only: '仅看文字 · 静默卡片'
+  };
+
+  function normalizeVoiceVerbosity(raw) {
+    const v = String(raw || 'auto').trim().toLowerCase();
+    if (v === 'concise' || v === 'balanced' || v === 'text_only' || v === 'auto') return v;
+    return 'auto';
+  }
 
   function syncPersonaPrefs() {
     const nick = String(state.config.userNickname || '').trim();
@@ -22,10 +55,18 @@
     }
 
     const chatter = state.config.chatterLevel || 'normal';
-    const chatterLabels = { quiet: '安静 · 55-80s', normal: '适中 · 22-38s', lively: '爱唠嗑 · 12-22s' };
-    if (chatterPill) chatterPill.textContent = chatterLabels[chatter] || chatterLabels.normal;
+    if (chatterPill) chatterPill.textContent = CHATTER_LABELS[chatter] || CHATTER_LABELS.normal;
     document.querySelectorAll('#chatter-capsules .capsule-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-chatter') === chatter);
+    });
+
+    const verbosity = normalizeVoiceVerbosity(state.config.voiceVerbosity);
+    state.config.voiceVerbosity = verbosity;
+    if (verbosityPill) verbosityPill.textContent = VERBOSITY_LABELS[verbosity] || VERBOSITY_LABELS.auto;
+    document.querySelectorAll('#verbosity-capsules .capsule-btn').forEach((btn) => {
+      const active = btn.getAttribute('data-verbosity') === verbosity;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-checked', active ? 'true' : 'false');
     });
 
     if (swAutoMatchPack) {
@@ -38,7 +79,8 @@
       const nick = btn.getAttribute('data-nick') || '';
       state.config.userNickname = nick;
       syncPersonaPrefs();
-      postNative({ type: 'updateConfig', patch: { userNickname: nick } });
+      core.saveConfigPatch({ userNickname: nick });
+      flashVoiceToast('称呼方式已更新');
     });
   });
 
@@ -47,7 +89,8 @@
     const nick = nickCustomInput.value.trim().slice(0, 12);
     state.config.userNickname = nick;
     syncPersonaPrefs();
-    postNative({ type: 'updateConfig', patch: { userNickname: nick } });
+    core.saveConfigPatch({ userNickname: nick });
+    flashVoiceToast('称呼方式已更新');
   }
   if (nickCustomSave) nickCustomSave.addEventListener('click', commitCustomNickname);
   if (nickCustomInput) {
@@ -64,14 +107,25 @@
       const level = btn.getAttribute('data-chatter') || 'normal';
       state.config.chatterLevel = level;
       syncPersonaPrefs();
-      postNative({ type: 'updateConfig', patch: { chatterLevel: level } });
+      core.saveConfigPatch({ chatterLevel: level });
+      flashVoiceToast('待机搭话频率已更新（不影响聊天输出量）');
+    });
+  });
+
+  document.querySelectorAll('#verbosity-capsules .capsule-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const verbosity = normalizeVoiceVerbosity(btn.getAttribute('data-verbosity'));
+      state.config.voiceVerbosity = verbosity;
+      syncPersonaPrefs();
+      core.saveConfigPatch({ voiceVerbosity: verbosity });
+      flashVoiceToast('聊天输出量档位已实时生效');
     });
   });
 
   if (swAutoMatchPack) {
     swAutoMatchPack.onchange = () => {
       state.config.autoMatchPackPersona = swAutoMatchPack.checked;
-      postNative({ type: 'updateConfig', patch: { autoMatchPackPersona: swAutoMatchPack.checked } });
+      core.saveConfigPatch({ autoMatchPackPersona: swAutoMatchPack.checked });
     };
   }
 
@@ -113,7 +167,7 @@
         const id = card.getAttribute('data-persona');
         state.config.personaId = id;
         renderPersonas();
-        postNative({ type: 'updateConfig', patch: { personaId: id } });
+        core.saveConfigPatch({ personaId: id });
       };
     });
 
@@ -122,7 +176,7 @@
         ev.stopPropagation();
         const id = btn.getAttribute('data-del-persona');
         if (!id) return;
-        const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+        const base = core.getDaemonBaseUrl();
         try {
           const resp = await fetch(`${base}/api/personas/${encodeURIComponent(id)}`, { method: 'DELETE' });
           if (resp.ok) {
@@ -186,9 +240,10 @@
         const voiceObj = state.voices.find((x) => x.id === id);
         const sample = voiceObj && (voiceObj.sampleText || voiceObj.defaultSample);
         if (sample) {
-          document.getElementById('audition-text').value = sample;
+          const auditionInput = document.getElementById('audition-text');
+          if (auditionInput) auditionInput.value = sample;
         }
-        postNative({ type: 'updateConfig', patch: { voiceId: id } });
+        core.saveConfigPatch({ voiceId: id });
       };
     });
 
@@ -197,7 +252,7 @@
         ev.stopPropagation();
         const id = btn.getAttribute('data-del-voice');
         if (!id) return;
-        const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+        const base = core.getDaemonBaseUrl();
         try {
           const resp = await fetch(`${base}/api/voices/${encodeURIComponent(id)}`, { method: 'DELETE' });
           if (resp.ok) {
@@ -238,7 +293,7 @@
   const btnDlPersonaTpl = document.getElementById('btn-dl-persona-tpl');
   if (btnDlPersonaTpl) {
     btnDlPersonaTpl.addEventListener('click', async () => {
-      const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+      const base = core.getDaemonBaseUrl();
       try {
         const resp = await fetch(`${base}/api/personas/template`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -274,7 +329,7 @@
         setPersonaImportStatus('⚠️ 请至少填写「性格名称」和「核心性格设定 System Prompt」', 'err');
         return;
       }
-      const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+      const base = core.getDaemonBaseUrl();
       btnSaveCustomPersona.disabled = true;
       setPersonaImportStatus('✨ 正在保存自定义性格…');
       try {
@@ -311,7 +366,7 @@
     const fd = new FormData();
     fd.append('file', file);
     fd.append('activate', 'true');
-    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    const base = core.getDaemonBaseUrl();
     setPersonaImportStatus(`✨ 正在导入性格：${file.name}…`);
     try {
       const resp = await fetch(`${base}/api/personas/import`, { method: 'POST', body: fd });
@@ -375,7 +430,7 @@
     fd.append('speed', String(opts.speed || 1.0));
     fd.append('archetype', opts.archetype || 'moe');
     fd.append('activate', 'true');
-    const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
+    const base = core.getDaemonBaseUrl();
     setVoiceImportStatus(`✨ 正在导入参考音色：${file.name}…`);
     try {
       const resp = await fetch(`${base}/api/voices/import`, { method: 'POST', body: fd });
@@ -394,7 +449,7 @@
   if (voiceImportCard) {
     let vd = 0;
     voiceImportCard.addEventListener('dragenter', (ev) => { ev.preventDefault(); ev.stopPropagation(); vd += 1; voiceImportCard.classList.add('drag-over'); });
-    voiceImportCard.addEventListener('dragover', (ev) => { ev.preventDefault(); ev.stopPropagation(); voiceImportCard.classList.add('drag-over'); });
+    voiceImportCard.addEventListener('dragover', (ev) => { ev.preventDefault(); ev.stopPropagation(); vd += 1; voiceImportCard.classList.add('drag-over'); });
     voiceImportCard.addEventListener('dragleave', (ev) => { ev.preventDefault(); ev.stopPropagation(); vd = Math.max(0, vd - 1); if (vd === 0) voiceImportCard.classList.remove('drag-over'); });
     voiceImportCard.addEventListener('drop', (ev) => {
       ev.preventDefault(); ev.stopPropagation(); vd = 0; voiceImportCard.classList.remove('drag-over');
@@ -402,46 +457,246 @@
     });
   }
 
+  // Real-time Emotion Audition
   const emotionSelect = document.getElementById('audition-emotion');
-  emotionSelect.addEventListener('change', () => {
-    const sample = emotionSamples[emotionSelect.value];
-    if (sample) document.getElementById('audition-text').value = sample;
-  });
+  if (emotionSelect) {
+    emotionSelect.addEventListener('change', () => {
+      const sample = emotionSamples[emotionSelect.value];
+      const auditionInput = document.getElementById('audition-text');
+      if (sample && auditionInput) auditionInput.value = sample;
+    });
+  }
 
   const auditionBtn = document.getElementById('audition-btn');
   const auditionMsg = document.getElementById('audition-msg');
-  auditionBtn.addEventListener('click', () => {
-    const text = document.getElementById('audition-text').value.trim() || '主人，随时可以叫我哦~';
-    auditionBtn.disabled = true;
-    auditionMsg.textContent = '✨ 正在请求本地语音引擎合成试听…';
-    postNative({
-      type: 'audition',
-      voiceId: state.config.voiceId,
-      emotion: emotionSelect.value,
-      text
+  if (auditionBtn) {
+    auditionBtn.addEventListener('click', () => {
+      const auditionInput = document.getElementById('audition-text');
+      const text = (auditionInput ? auditionInput.value.trim() : '') || '主人，随时可以叫我哦~';
+      auditionBtn.disabled = true;
+      if (auditionMsg) auditionMsg.textContent = '✨ 正在请求本地语音引擎合成试听…';
+      postNative({
+        type: 'audition',
+        voiceId: state.config.voiceId,
+        emotion: emotionSelect ? emotionSelect.value : 'tsundere',
+        text
+      });
     });
-  });
+  }
 
-
-  // Voice & STT Switches
+  // =========================================================================
+  // Local Voice Engine Primary Zone (TTS, STT, Silence, SSOT Hotwords Tags)
+  // =========================================================================
   const swTts = document.getElementById('sw-tts');
   const selSTTBackend = document.getElementById('sel-stt-backend');
-  const inpSTTHotwords = document.getElementById('inp-stt-hotwords');
   const sttSilenceSlider = document.getElementById('stt-silence-slider');
   const sttSilencePill = document.getElementById('stt-silence-pill');
+  const voiceLocalBadge = document.getElementById('voice-local-badge');
+  const voiceLocalSttChip = document.getElementById('voice-local-stt-chip');
+  const voiceLocalTtsChip = document.getElementById('voice-local-tts-chip');
+
+  const sttHotwordsCount = document.getElementById('stt-hotwords-count');
+  const sttHotwordsTags = document.getElementById('stt-hotwords-tags');
+  const sttHotwordInput = document.getElementById('stt-hotword-input');
+  const btnSttHotwordAdd = document.getElementById('btn-stt-hotword-add');
+  const btnSttHotwordsExpand = document.getElementById('btn-stt-hotwords-expand');
+  const btnSttHotwordsReset = document.getElementById('btn-stt-hotwords-reset');
+
+  const DEFAULT_SSOT_HOTWORDS = [
+    'Antigravity', 'AGY-Pet', '大肥鱼', 'DeepSeek',
+    'Claude', 'Gemini', 'GPT', 'Qwen', 'Qwen3',
+    'Kubernetes', 'K8s', 'Docker', 'GitHub', 'API', 'MCP',
+    'Swift', 'Go', 'Python', 'MLX', 'Daemon', 'Cursor',
+    'PR', 'CPU', 'RAM', 'SSE', 'Pod', 'Bug', 'Commit', 'Deploy',
+    'Grok', 'Grok 娘', 'Claude 大小姐', 'Gemini 娘', 'GPT 大小姐', 'G姐',
+    '千问娘', '美女豆姐', '豆姐', '憨批豆包', '豆包',
+    '阿虾', 'OpenClaw', '禅豚大师', '小麦机'
+  ];
+  const DEFAULT_HOTWORD_SET = new Set(DEFAULT_SSOT_HOTWORDS.map((w) => w.toLowerCase()));
+  const HOTWORDS_COLLAPSED_LIMIT = 18;
+  let hotwordsExpanded = false;
+
+  function getHotwordsList() {
+    if (!Array.isArray(state.config.sttHotwords)) return [];
+    return state.config.sttHotwords.map((w) => String(w || '').trim()).filter(Boolean);
+  }
+
+  function renderHotwordsTags() {
+    if (!sttHotwordsTags) return;
+    const words = getHotwordsList();
+    const customWords = [];
+    const builtinWords = [];
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (DEFAULT_HOTWORD_SET.has(w.toLowerCase())) {
+        builtinWords.push({ text: w, isCustom: false });
+      } else {
+        customWords.push({ text: w, isCustom: true });
+      }
+    }
+    const ordered = customWords.concat(builtinWords);
+
+    if (sttHotwordsCount) {
+      if (words.length <= 15) {
+        sttHotwordsCount.textContent = `${words.length} / 15 词 · 全量注入`;
+      } else {
+        const customHint = customWords.length > 0 ? `（含 ${customWords.length} 个优先专词）` : '';
+        sttHotwordsCount.textContent = `已存 ${words.length} 词 · 动态精选 ≤15${customHint}`;
+      }
+    }
+
+    if (ordered.length === 0) {
+      sttHotwordsTags.innerHTML = '<span class="voice-hw-empty">暂无专词，输入常用项目名、技术栈或昵称后回车即可添加。</span>';
+      if (btnSttHotwordsExpand) btnSttHotwordsExpand.style.display = 'none';
+      return;
+    }
+
+    const needFold = ordered.length > HOTWORDS_COLLAPSED_LIMIT;
+    const visible = (needFold && !hotwordsExpanded) ? ordered.slice(0, HOTWORDS_COLLAPSED_LIMIT) : ordered;
+
+    sttHotwordsTags.innerHTML = visible.map((item) => {
+      const cls = item.isCustom ? 'voice-hw-tag is-custom' : 'voice-hw-tag';
+      const title = item.isCustom ? '个人新增专词（优先注入前 15 词）' : 'SSOT 默认词库';
+      return `<span class="${cls}" title="${title}"><span>${escapeHtml(item.text)}</span><button type="button" class="voice-hw-del" data-del-hotword="${escapeHtml(item.text)}" aria-label="删除 ${escapeHtml(item.text)}">×</button></span>`;
+    }).join('');
+
+    if (btnSttHotwordsExpand) {
+      if (needFold) {
+        btnSttHotwordsExpand.style.display = '';
+        btnSttHotwordsExpand.textContent = hotwordsExpanded
+          ? '收起词库'
+          : `展开全部 (${ordered.length})`;
+      } else {
+        btnSttHotwordsExpand.style.display = 'none';
+      }
+    }
+
+    sttHotwordsTags.querySelectorAll('[data-del-hotword]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-del-hotword');
+        if (!target) return;
+        const next = getHotwordsList().filter((w) => w !== target);
+        state.config.sttHotwords = next;
+        renderHotwordsTags();
+        core.saveConfigPatch({ sttHotwords: next });
+        flashVoiceToast(`已移除专词「${target}」`);
+      });
+    });
+  }
+
+  function addHotwordsFromInput() {
+    if (!sttHotwordInput) return;
+    const raw = sttHotwordInput.value.trim();
+    if (!raw) return;
+    const incoming = raw.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+    if (incoming.length === 0) return;
+
+    const current = getHotwordsList();
+    const seen = new Set(current.map((w) => w.toLowerCase()));
+    const added = [];
+    for (let i = 0; i < incoming.length; i++) {
+      const term = incoming[i].slice(0, 32);
+      const key = term.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        added.push(term);
+      }
+    }
+    sttHotwordInput.value = '';
+    if (added.length === 0) {
+      flashVoiceToast('该专词已在专词本中');
+      return;
+    }
+    // Prepend new custom terms so they always get top priority in dynamic top-15 selection.
+    const next = added.concat(current).slice(0, 64);
+    state.config.sttHotwords = next;
+    renderHotwordsTags();
+    core.saveConfigPatch({ sttHotwords: next });
+    flashVoiceToast(added.length === 1 ? `已添加专词「${added[0]}」` : `已添加 ${added.length} 个专词`);
+  }
+
+  if (btnSttHotwordAdd) {
+    btnSttHotwordAdd.addEventListener('click', addHotwordsFromInput);
+  }
+  if (sttHotwordInput) {
+    sttHotwordInput.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        addHotwordsFromInput();
+      }
+    });
+  }
+  if (btnSttHotwordsExpand) {
+    btnSttHotwordsExpand.addEventListener('click', () => {
+      hotwordsExpanded = !hotwordsExpanded;
+      renderHotwordsTags();
+    });
+  }
+  if (btnSttHotwordsReset) {
+    btnSttHotwordsReset.addEventListener('click', () => {
+      const next = DEFAULT_SSOT_HOTWORDS.slice();
+      state.config.sttHotwords = next;
+      renderHotwordsTags();
+      core.saveConfigPatch({ sttHotwords: next });
+      flashVoiceToast('已恢复默认 SSOT 专词库');
+    });
+  }
+
+  function syncLocalVoiceBadge() {
+    const rt = state.voiceRuntime || {};
+    const h = state.health || {};
+    const vp = state.voiceProviders || null;
+    const isWin = !!core.isWindowsPlatform;
+    const engineBrand = isWin ? 'ONNX' : 'MLX';
+    const procStatus = String(rt.processStatus || h.ttsStatus || '').toLowerCase();
+    const running = procStatus === 'ready' || procStatus === 'running';
+    const cloudActive = !!(vp && vp.cloud_enabled && (
+      (vp.stt_provider && vp.stt_provider !== 'local') ||
+      (vp.tts_provider && vp.tts_provider !== 'local')
+    ));
+
+    if (voiceLocalBadge) {
+      voiceLocalBadge.classList.remove('is-success', 'is-warn');
+      if (cloudActive) {
+        voiceLocalBadge.textContent = `本地 ${engineBrand} 兜底就绪 · 云端按需路由中`;
+        voiceLocalBadge.classList.add('is-warn');
+      } else if (running) {
+        voiceLocalBadge.textContent = `本地 ${engineBrand} 运行中 · 0 费用隐私离线`;
+        voiceLocalBadge.classList.add('is-success');
+      } else {
+        voiceLocalBadge.textContent = `本地 ${engineBrand} 运行 · 0 费用隐私离线`;
+        voiceLocalBadge.classList.add('is-success');
+      }
+    }
+
+    if (voiceLocalSttChip) {
+      const b = state.config.sttBackend || 'qwen3_asr';
+      if (b === 'sensevoice') {
+        voiceLocalSttChip.textContent = 'STT · SenseVoiceSmall（静音修剪 + 300s 保活）';
+      } else if (b === 'apple') {
+        voiceLocalSttChip.textContent = 'STT · macOS 系统原生识别';
+      } else {
+        voiceLocalSttChip.textContent = 'STT · Qwen3-ASR（静音修剪 + 300s 保活）';
+      }
+    }
+    if (voiceLocalTtsChip) {
+      voiceLocalTtsChip.textContent = state.config.ttsEnabled
+        ? 'TTS · Qwen3-TTS（24kHz PCM 流式）'
+        : 'TTS · 已静音（本地模型保留）';
+    }
+  }
 
   function syncSwitches() {
+    syncPersonaPrefs();
     if (swTts) swTts.checked = !!state.config.ttsEnabled;
     if (selSTTBackend) selSTTBackend.value = state.config.sttBackend || 'qwen3_asr';
-    if (inpSTTHotwords && document.activeElement !== inpSTTHotwords) {
-      const hw = Array.isArray(state.config.sttHotwords) ? state.config.sttHotwords : [];
-      inpSTTHotwords.value = hw.join(', ');
-    }
     if (sttSilenceSlider) {
       const sec = Math.min(8.0, Math.max(1.0, Number(state.config.sttSilenceTimeoutSec) || 2.8));
       sttSilenceSlider.value = sec.toFixed(1);
       if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
     }
+    renderHotwordsTags();
+    syncLocalVoiceBadge();
   }
 
   if (swTts) swTts.onchange = () => {
@@ -449,17 +704,14 @@
     state.config.runtimeMode = core.deriveRuntimeMode(state.config);
     core.syncAllSwitches();
     if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
-    postNative({ type: 'updateConfig', patch: { ttsEnabled: swTts.checked } });
+    core.saveConfigPatch({ ttsEnabled: swTts.checked });
+    syncLocalVoiceBadge();
   };
   if (selSTTBackend) selSTTBackend.onchange = () => {
     state.config.sttBackend = selSTTBackend.value;
-    postNative({ type: 'updateConfig', patch: { sttBackend: selSTTBackend.value } });
-  };
-  if (inpSTTHotwords) inpSTTHotwords.onchange = () => {
-    const words = inpSTTHotwords.value.split(/[,，\n]+/).map((w) => w.trim()).filter(Boolean).slice(0, 64);
-    state.config.sttHotwords = words;
-    inpSTTHotwords.value = words.join(', ');
-    postNative({ type: 'updateConfig', patch: { sttHotwords: words } });
+    syncLocalVoiceBadge();
+    core.saveConfigPatch({ sttBackend: selSTTBackend.value });
+    flashVoiceToast('本地识别后端已更新');
   };
   if (sttSilenceSlider) {
     sttSilenceSlider.oninput = () => {
@@ -470,17 +722,533 @@
       const sec = Math.min(8.0, Math.max(1.0, parseFloat(sttSilenceSlider.value) || 2.8));
       state.config.sttSilenceTimeoutSec = sec;
       if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
-      postNative({ type: 'updateConfig', patch: { sttSilenceTimeoutSec: sec } });
+      core.saveConfigPatch({ sttSilenceTimeoutSec: sec });
+      flashVoiceToast(`断句等待已设为 ${sec.toFixed(1)}s`);
     };
   }
+
+  // =========================================================================
+  // 5.3 Commercial Cloud Provider Optional Extension (Collapsed & OFF Default)
+  // =========================================================================
+  const CLOUD_PROVIDER_META = {
+    volcengine: {
+      id: 'volcengine',
+      patchKey: 'volcengine',
+      shortName: '火山引擎',
+      title: '火山引擎（Seed-ASR / Seed TTS）',
+      defaultBaseUrl: 'https://openspeech.bytedance.com',
+      defaultModel: 'volc.bigasr.auc_turbo',
+      requiresAppId: true,
+      appIdLabel: 'App ID（火山引擎必填）',
+      appIdPlaceholder: '填写火山语音控制台 App ID',
+      supportsTts: true
+    },
+    dashscope: {
+      id: 'dashscope',
+      patchKey: 'dashscope',
+      shortName: '阿里云百炼',
+      title: '阿里云百炼（Paraformer / CosyVoice v3.5-flash）',
+      defaultBaseUrl: 'https://dashscope.aliyuncs.com/api/v1',
+      defaultModel: 'cosyvoice-v3.5-flash',
+      requiresAppId: false,
+      appIdLabel: 'App ID / Workspace（可选）',
+      appIdPlaceholder: '可选，默认留空即可',
+      supportsTts: true
+    },
+    deepgram: {
+      id: 'deepgram',
+      patchKey: 'deepgram',
+      shortName: 'Deepgram',
+      title: 'Deepgram（Nova-3 STT）',
+      defaultBaseUrl: 'https://api.deepgram.com/v1',
+      defaultModel: 'nova-3',
+      requiresAppId: false,
+      appIdLabel: 'App ID / Project（可选）',
+      appIdPlaceholder: '可选，默认留空即可',
+      supportsTts: false
+    },
+    openai_compatible: {
+      id: 'openai_compatible',
+      patchKey: 'openaiCompatible',
+      shortName: 'OpenAI-Compatible',
+      title: 'OpenAI-Compatible（自定义云端网关）',
+      defaultBaseUrl: 'https://api.openai.com/v1',
+      defaultModel: 'gpt-4o-mini-transcribe',
+      requiresAppId: false,
+      appIdLabel: 'App ID / Org ID（可选）',
+      appIdPlaceholder: '可选，兼容自定义网关时按需填写',
+      supportsTts: true
+    }
+  };
+
+  const cloudFoldBtn = document.getElementById('cloud-provider-fold-btn');
+  const cloudBody = document.getElementById('cloud-provider-body');
+  const cloudStateLabel = document.getElementById('cloud-provider-state-label');
+  const swCloudEnabled = document.getElementById('sw-cloud-enabled');
+  const cloudProviderGrid = document.getElementById('cloud-provider-grid');
+
+  const cpActiveTitle = document.getElementById('cp-active-provider-title');
+  const cpActiveBadge = document.getElementById('cp-active-provider-badge');
+  const swCpProviderEnabled = document.getElementById('sw-cp-provider-enabled');
+  const cpApiKeyMaskBadge = document.getElementById('cp-api-key-mask-badge');
+  const btnCpClearKey = document.getElementById('btn-cp-clear-key');
+  const cpApiKey = document.getElementById('cp-api-key');
+  const btnCpToggleKey = document.getElementById('btn-cp-toggle-key');
+  const cpAppIdLabel = document.getElementById('cp-app-id-label');
+  const cpAppId = document.getElementById('cp-app-id');
+  const cpBaseUrl = document.getElementById('cp-base-url');
+  const cpModel = document.getElementById('cp-model');
+  const cpVoiceIdHint = document.getElementById('cp-voice-id-hint');
+  const cpVoiceId = document.getElementById('cp-voice-id');
+  const btnCpSave = document.getElementById('btn-cp-save');
+  const cpSaveStatus = document.getElementById('cp-save-status');
+
+  const selCpSttProvider = document.getElementById('sel-cp-stt-provider');
+  const selCpTtsProvider = document.getElementById('sel-cp-tts-provider');
+  const swCpFallbackLocal = document.getElementById('sw-cp-fallback-local');
+  const btnCpTest = document.getElementById('btn-cp-test');
+  const cpTestResult = document.getElementById('cp-test-result');
+
+  let cloudExpanded = false;
+  let activeCloudProviderId = 'volcengine';
+  let cloudFormDirty = false;
+  let cloudSaveBusy = false;
+  let cloudTestBusy = false;
+
+  function syncCloudFoldUI() {
+    if (cloudBody) cloudBody.style.display = cloudExpanded ? '' : 'none';
+    if (cloudFoldBtn) cloudFoldBtn.setAttribute('aria-expanded', cloudExpanded ? 'true' : 'false');
+  }
+
+  function setCloudSaveStatus(msg, tone) {
+    if (!cpSaveStatus) return;
+    cpSaveStatus.textContent = msg || '';
+    cpSaveStatus.classList.remove('is-ok', 'is-err');
+    if (tone === 'ok') cpSaveStatus.classList.add('is-ok');
+    else if (tone === 'err') cpSaveStatus.classList.add('is-err');
+  }
+
+  function setCloudTestResult(html, tone) {
+    if (!cpTestResult) return;
+    if (!html) {
+      cpTestResult.style.display = 'none';
+      cpTestResult.innerHTML = '';
+      cpTestResult.className = 'cloud-test-result';
+      return;
+    }
+    cpTestResult.style.display = '';
+    cpTestResult.className = `cloud-test-result ${tone ? 'is-' + tone : ''}`.trim();
+    cpTestResult.innerHTML = html;
+  }
+
+  function getProviderStatusEntry(providerId) {
+    const vp = state.voiceProviders;
+    if (vp && Array.isArray(vp.providers)) {
+      const found = vp.providers.find((p) => p && p.id === providerId);
+      if (found) return found;
+    }
+    const meta = CLOUD_PROVIDER_META[providerId] || CLOUD_PROVIDER_META.volcengine;
+    return {
+      id: meta.id,
+      name: meta.title,
+      type: 'cloud',
+      capabilities: meta.supportsTts ? ['stt', 'tts'] : ['stt'],
+      enabled: false,
+      configured: false,
+      active_stt: false,
+      active_tts: false,
+      has_key: false,
+      api_key_mask: '',
+      base_url: meta.defaultBaseUrl,
+      app_id: '',
+      model: meta.defaultModel,
+      voice_id: ''
+    };
+  }
+
+  function populateCloudForm(providerId) {
+    const meta = CLOUD_PROVIDER_META[providerId] || CLOUD_PROVIDER_META.volcengine;
+    const entry = getProviderStatusEntry(meta.id);
+
+    if (cpActiveTitle) cpActiveTitle.textContent = meta.title;
+    if (cpActiveBadge) {
+      if (entry.configured) {
+        cpActiveBadge.textContent = entry.enabled ? '已配置 · 已启用' : '已配置';
+      } else if (entry.has_key) {
+        cpActiveBadge.textContent = meta.requiresAppId && !entry.app_id ? '缺少 App ID' : '已存 Key';
+      } else {
+        cpActiveBadge.textContent = '未配置';
+      }
+    }
+
+    if (swCpProviderEnabled) {
+      // entry.enabled from backend is (cloud_enabled && ep.enabled); also reflect local config if cloud is off.
+      const cfgVp = (state.config && state.config.voiceProviders) || null;
+      const cfgEp = cfgVp && cfgVp[meta.patchKey];
+      swCpProviderEnabled.checked = cfgEp ? !!cfgEp.enabled : !!entry.enabled;
+    }
+
+    if (cpApiKey) {
+      cpApiKey.value = '';
+      cpApiKey.type = 'password';
+      cpApiKey.placeholder = entry.has_key
+        ? `已安全存储（${entry.api_key_mask || '****'}），留空保存不覆盖原 Key`
+        : `输入 ${meta.shortName} API Key…`;
+    }
+    if (btnCpToggleKey) btnCpToggleKey.textContent = '显示';
+
+    if (cpApiKeyMaskBadge) {
+      if (entry.has_key) {
+        cpApiKeyMaskBadge.style.display = '';
+        cpApiKeyMaskBadge.textContent = `已存储：${entry.api_key_mask || '****'}`;
+      } else {
+        cpApiKeyMaskBadge.style.display = 'none';
+        cpApiKeyMaskBadge.textContent = '';
+      }
+    }
+    if (btnCpClearKey) {
+      btnCpClearKey.style.display = entry.has_key ? '' : 'none';
+    }
+
+    if (cpAppIdLabel) cpAppIdLabel.textContent = meta.appIdLabel;
+    if (cpAppId) {
+      cpAppId.placeholder = meta.appIdPlaceholder;
+      cpAppId.value = entry.app_id || '';
+    }
+    if (cpBaseUrl) {
+      cpBaseUrl.placeholder = meta.defaultBaseUrl;
+      cpBaseUrl.value = entry.base_url || meta.defaultBaseUrl;
+    }
+    if (cpModel) {
+      cpModel.placeholder = meta.defaultModel;
+      cpModel.value = entry.model || meta.defaultModel;
+    }
+    if (cpVoiceId) {
+      cpVoiceId.value = entry.voice_id || '';
+      cpVoiceId.disabled = !meta.supportsTts;
+      cpVoiceId.placeholder = meta.supportsTts
+        ? '可选，留空使用服务端默认音色'
+        : 'Deepgram 仅支持 STT 语音识别';
+    }
+    if (cpVoiceIdHint) {
+      cpVoiceIdHint.textContent = meta.supportsTts ? '可选' : '仅支持 STT';
+    }
+
+    cloudFormDirty = false;
+  }
+
+  function renderVoiceProviders(overview, fetchErrMsg) {
+    const vp = overview || state.voiceProviders || {
+      cloud_enabled: false,
+      stt_provider: 'local',
+      tts_provider: 'local',
+      fallback_to_local: true,
+      providers: []
+    };
+
+    const cloudOn = !!vp.cloud_enabled;
+    if (swCloudEnabled) swCloudEnabled.checked = cloudOn;
+    if (cloudStateLabel) {
+      cloudStateLabel.textContent = cloudOn ? '已开启' : '已关闭';
+      cloudStateLabel.classList.toggle('is-on', cloudOn);
+    }
+    if (selCpSttProvider) selCpSttProvider.value = vp.stt_provider || 'local';
+    if (selCpTtsProvider) selCpTtsProvider.value = vp.tts_provider || 'local';
+    if (swCpFallbackLocal) swCpFallbackLocal.checked = vp.fallback_to_local !== false;
+
+    if (cloudProviderGrid) {
+      cloudProviderGrid.querySelectorAll('[data-cloud-provider]').forEach((card) => {
+        const pid = card.getAttribute('data-cloud-provider');
+        card.classList.toggle('selected', pid === activeCloudProviderId);
+        const badge = card.querySelector(`[data-prov-badge="${pid}"]`);
+        if (!badge) return;
+        const entry = getProviderStatusEntry(pid);
+        badge.classList.remove('is-configured', 'is-partial');
+        if (entry.configured) {
+          const roles = [];
+          if (entry.active_stt) roles.push('STT');
+          if (entry.active_tts) roles.push('TTS');
+          badge.textContent = roles.length > 0 ? roles.join('+') : '已配置';
+          badge.classList.add('is-configured');
+        } else if (entry.has_key) {
+          badge.textContent = '待补全';
+          badge.classList.add('is-partial');
+        } else {
+          badge.textContent = '未配置';
+        }
+      });
+    }
+
+    if (!cloudFormDirty) {
+      populateCloudForm(activeCloudProviderId);
+    }
+
+    if (fetchErrMsg) {
+      setCloudSaveStatus(`⚠️ 状态同步失败：${fetchErrMsg}`, 'err');
+    }
+    syncLocalVoiceBadge();
+  }
+
+  async function saveActiveCloudProvider(opts) {
+    const options = opts || {};
+    const meta = CLOUD_PROVIDER_META[activeCloudProviderId] || CLOUD_PROVIDER_META.volcengine;
+    const entry = getProviderStatusEntry(meta.id);
+
+    const rawKey = cpApiKey ? cpApiKey.value.trim() : '';
+    const appId = cpAppId ? cpAppId.value.trim() : '';
+    const baseUrl = (cpBaseUrl ? cpBaseUrl.value.trim() : '') || meta.defaultBaseUrl;
+    const modelName = (cpModel ? cpModel.value.trim() : '') || meta.defaultModel;
+    const voiceId = (cpVoiceId && meta.supportsTts) ? cpVoiceId.value.trim() : '';
+
+    // Auto-enable this provider if the user just entered a new API key and didn't explicitly disable it.
+    let providerEnabled = swCpProviderEnabled ? !!swCpProviderEnabled.checked : false;
+    if (rawKey && !providerEnabled && !options.respectDisabled) {
+      providerEnabled = true;
+      if (swCpProviderEnabled) swCpProviderEnabled.checked = true;
+    }
+
+    const endpointPatch = {
+      enabled: providerEnabled,
+      baseUrl,
+      appId,
+      model: modelName,
+      voiceId
+    };
+    // Critical: omit apiKey when input is blank so an existing saved key is NEVER overwritten!
+    if (rawKey.length > 0) {
+      endpointPatch.apiKey = rawKey;
+    }
+
+    cloudSaveBusy = true;
+    if (btnCpSave) {
+      btnCpSave.disabled = true;
+      btnCpSave.textContent = '保存中…';
+    }
+    setCloudSaveStatus(`正在保存 ${meta.shortName} 配置…`, '');
+
+    const res = await core.saveConfigPatch({
+      voiceProviders: {
+        [meta.patchKey]: endpointPatch
+      }
+    }, { directHttp: true });
+
+    cloudSaveBusy = false;
+    if (btnCpSave) {
+      btnCpSave.disabled = false;
+      btnCpSave.textContent = '保存凭证与端点';
+    }
+
+    if (!res.ok) {
+      setCloudSaveStatus(`⚠️ 保存失败（HTTP ${res.status || 'ERR'}）：${res.error || '未知错误'}`, 'err');
+      return false;
+    }
+
+    cloudFormDirty = false;
+    await core.fetchVoiceProviders();
+    const refreshed = getProviderStatusEntry(meta.id);
+    const keyHint = rawKey
+      ? `（Key 已脱敏存储：${refreshed.api_key_mask || '****'}）`
+      : (entry.has_key ? '（已保留原有 Key）' : '');
+    setCloudSaveStatus(`✓ 已保存 ${meta.shortName} 配置${keyHint}`, 'ok');
+    flashVoiceToast(`${meta.shortName} 配置已保存`);
+    return true;
+  }
+
+  if (cloudFoldBtn) {
+    cloudFoldBtn.addEventListener('click', () => {
+      cloudExpanded = !cloudExpanded;
+      syncCloudFoldUI();
+      if (cloudExpanded && !state.voiceProviders) {
+        core.fetchVoiceProviders();
+      }
+    });
+  }
+
+  if (swCloudEnabled) {
+    swCloudEnabled.addEventListener('change', async () => {
+      const enabled = !!swCloudEnabled.checked;
+      if (enabled && !cloudExpanded) {
+        cloudExpanded = true;
+        syncCloudFoldUI();
+      }
+      setCloudTestResult('', '');
+      const res = await core.saveConfigPatch({
+        voiceProviders: { cloudEnabled: enabled }
+      }, { directHttp: true });
+      if (!res.ok) {
+        swCloudEnabled.checked = !enabled;
+        setCloudSaveStatus(`⚠️ 切换云端总开关失败：${res.error || '未知错误'}`, 'err');
+        return;
+      }
+      await core.fetchVoiceProviders();
+      setCloudSaveStatus(enabled ? '已开启商业云端扩展（支持失败自动降级本地）' : '已关闭云端扩展，恢复纯本地零费用模式', 'ok');
+      flashVoiceToast(enabled ? '商业云端扩展已开启' : '已恢复纯本地零费用模式');
+    });
+  }
+
+  if (cloudProviderGrid) {
+    cloudProviderGrid.querySelectorAll('[data-cloud-provider]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const pid = card.getAttribute('data-cloud-provider');
+        if (!pid || !CLOUD_PROVIDER_META[pid]) return;
+        activeCloudProviderId = pid;
+        cloudFormDirty = false;
+        setCloudSaveStatus('', '');
+        setCloudTestResult('', '');
+        renderVoiceProviders(state.voiceProviders);
+      });
+    });
+  }
+
+  [cpApiKey, cpAppId, cpBaseUrl, cpModel, cpVoiceId, swCpProviderEnabled].forEach((el) => {
+    if (!el) return;
+    const evName = el.type === 'checkbox' ? 'change' : 'input';
+    el.addEventListener(evName, () => {
+      cloudFormDirty = true;
+    });
+  });
+
+  if (btnCpToggleKey && cpApiKey) {
+    btnCpToggleKey.addEventListener('click', () => {
+      const hidden = cpApiKey.type === 'password';
+      cpApiKey.type = hidden ? 'text' : 'password';
+      btnCpToggleKey.textContent = hidden ? '隐藏' : '显示';
+    });
+  }
+
+  if (btnCpClearKey) {
+    btnCpClearKey.addEventListener('click', async () => {
+      const meta = CLOUD_PROVIDER_META[activeCloudProviderId] || CLOUD_PROVIDER_META.volcengine;
+      btnCpClearKey.disabled = true;
+      setCloudSaveStatus(`正在清除 ${meta.shortName} 已存 API Key…`, '');
+      const res = await core.saveConfigPatch({
+        voiceProviders: {
+          [meta.patchKey]: { apiKey: '' }
+        }
+      }, { directHttp: true });
+      btnCpClearKey.disabled = false;
+      if (!res.ok) {
+        setCloudSaveStatus(`⚠️ 清除 Key 失败：${res.error || '未知错误'}`, 'err');
+        return;
+      }
+      cloudFormDirty = false;
+      await core.fetchVoiceProviders();
+      setCloudSaveStatus(`✓ 已清除 ${meta.shortName} 的已存 API Key`, 'ok');
+    });
+  }
+
+  if (btnCpSave) {
+    btnCpSave.addEventListener('click', () => {
+      if (cloudSaveBusy) return;
+      saveActiveCloudProvider();
+    });
+  }
+
+  if (selCpSttProvider) {
+    selCpSttProvider.addEventListener('change', async () => {
+      const val = selCpSttProvider.value || 'local';
+      const res = await core.saveConfigPatch({
+        voiceProviders: { sttProvider: val }
+      }, { directHttp: true });
+      if (!res.ok) {
+        setCloudSaveStatus(`⚠️ 更新 STT 路由失败：${res.error || '未知错误'}`, 'err');
+        await core.fetchVoiceProviders();
+        return;
+      }
+      await core.fetchVoiceProviders();
+      flashVoiceToast('STT 路由绑定已更新');
+    });
+  }
+
+  if (selCpTtsProvider) {
+    selCpTtsProvider.addEventListener('change', async () => {
+      const val = selCpTtsProvider.value || 'local';
+      const res = await core.saveConfigPatch({
+        voiceProviders: { ttsProvider: val }
+      }, { directHttp: true });
+      if (!res.ok) {
+        setCloudSaveStatus(`⚠️ 更新 TTS 路由失败：${res.error || '未知错误'}`, 'err');
+        await core.fetchVoiceProviders();
+        return;
+      }
+      await core.fetchVoiceProviders();
+      flashVoiceToast(val === 'local' ? 'TTS 已保持本地（完整保留角色克隆音色）' : 'TTS 路由绑定已更新');
+    });
+  }
+
+  if (swCpFallbackLocal) {
+    swCpFallbackLocal.addEventListener('change', async () => {
+      const val = !!swCpFallbackLocal.checked;
+      const res = await core.saveConfigPatch({
+        voiceProviders: { fallbackToLocal: val }
+      }, { directHttp: true });
+      if (!res.ok) {
+        swCpFallbackLocal.checked = !val;
+        setCloudSaveStatus(`⚠️ 更新失败降级策略失败：${res.error || '未知错误'}`, 'err');
+        return;
+      }
+      await core.fetchVoiceProviders();
+      flashVoiceToast(val ? '已开启失败自动降级本地' : '已关闭失败自动降级本地');
+    });
+  }
+
+  if (btnCpTest) {
+    btnCpTest.addEventListener('click', async () => {
+      if (cloudTestBusy) return;
+      const meta = CLOUD_PROVIDER_META[activeCloudProviderId] || CLOUD_PROVIDER_META.volcengine;
+      const capability = meta.supportsTts ? 'both' : 'stt';
+
+      if (cloudFormDirty) {
+        const saved = await saveActiveCloudProvider();
+        if (!saved) {
+          setCloudTestResult(
+            `<strong>✗ 保存配置失败，未发起连通测试</strong><br/>请先修正上方错误后重试。`,
+            'err'
+          );
+          return;
+        }
+      }
+
+      cloudTestBusy = true;
+      btnCpTest.disabled = true;
+      btnCpTest.textContent = '探测中…';
+      setCloudTestResult(`正在调用 <code>POST /api/voice/providers/test</code> 验证 ${escapeHtml(meta.shortName)} 连通性…`, 'busy');
+
+      const res = await core.testVoiceProvider(meta.id, capability);
+
+      cloudTestBusy = false;
+      btnCpTest.disabled = false;
+      btnCpTest.textContent = '测试连通性';
+
+      if (res.ok) {
+        const latency = (res.data && typeof res.data.latency_ms === 'number') ? `${res.data.latency_ms} ms` : '--';
+        const msg = (res.data && res.data.message) ? ` · ${escapeHtml(res.data.message)}` : '';
+        setCloudTestResult(
+          `<strong>✓ 连通性测试通过（HTTP ${res.status} · ${escapeHtml(latency)}）</strong><br/>服务商：${escapeHtml(meta.shortName)}（<code>${escapeHtml(meta.id)}</code>）${msg}`,
+          'ok'
+        );
+      } else {
+        const statusTag = res.status ? `HTTP ${res.status}` : '网络错误';
+        const errText = escapeHtml(res.error || (res.data && res.data.error) || '连通性测试失败');
+        setCloudTestResult(
+          `<strong>✗ 连通性测试失败（${escapeHtml(statusTag)}）</strong><br/>服务商：${escapeHtml(meta.shortName)}（<code>${escapeHtml(meta.id)}</code>）<br/>错误信息：${errText}`,
+          'err'
+        );
+      }
+    });
+  }
+
+  syncCloudFoldUI();
 
   modules.persona = {
     renderPersonas,
     renderVoices,
     syncSwitches,
+    syncLocalVoiceBadge,
+    renderVoiceProviders,
     onAuditionDone({ ok, message }) {
-      auditionBtn.disabled = false;
-      auditionMsg.textContent = (ok ? '🎵 ' : '⚠️ ') + (message || '');
+      if (auditionBtn) auditionBtn.disabled = false;
+      if (auditionMsg) auditionMsg.textContent = (ok ? '🎵 ' : '⚠️ ') + (message || '');
     },
     onCustomImportResult({ kind, ok, message }) {
       if (kind === 'voice') {

@@ -5,13 +5,18 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let daemon = DaemonClient()
     lazy var audioManager = AudioManager(daemon: daemon)
+    let voiceEngine = VoiceSessionEngine()
     let voiceRecognizer = VoiceRecognizer(localeIdentifier: "zh-CN")
+    let dictationInjector = DictationInjector()
     let hotkeyManager = HotkeyManager()
     let appWatcher = AppWatcher()
     let systemMonitor = SystemMonitor()
 
     let petController = PetPanelController()
     let bubbleController = BubblePanelController()
+    let voiceCapsuleController = VoiceCapsulePanelController()
+    let detailCardController = VoiceDetailCardPanelController()
+    let transcriptDrawerController = VoiceTranscriptDrawerPanelController()
     let settingsController = SettingsWindowController()
     let statusBarController = StatusBarController()
 
@@ -80,6 +85,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var chatAwaitingDaemonTurn: Bool = false
     var chatDaemonTurnDone: Bool = false
     var chatTurnHadAudio: Bool = false
+    var chatModeWasPausedBeforePTT: Bool = false
+
+    // Voice v2: turn generation guards, semantic turn detection, full-duplex streaming & dictation state
+    var activeVoiceTurnGen: UInt64 = 0
+    var lastCompletedVoiceTurnGen: UInt64 = 0
+    var lastSTTRefineSuccessAt: Date = .distantPast
+    var chatTurnDetectInFlight: Bool = false
+    var chatTurnDetectLastText: String = ""
+    var chatTurnDetectRecommendedWaitSec: TimeInterval?
+    var chatTurnDetectTask: Task<Void, Never>?
+    var chatSTTKeepaliveTask: Task<Void, Never>?
+    var activeStreamingSpeechText: String = ""
+    var activeStreamingSpeechGen: UInt64 = 0
+
+    // Short-Input Dictation state
+    var dictationState: DictationSessionState = .idle
+    var dictationTarget: DictationRouteTarget = .typeAtCursor
+    var dictationContext: DictationContext?
+    var isDictationRecording: Bool = false
+
+    // Transcript history, L3 Detail Card & Provider status
+    var voiceTranscriptHistory: [VoiceTranscriptEntry] = []
+    var latestDetailCard: VoiceDetailCard?
+    var detailCardCache: [String: VoiceDetailCard] = [:]
+    var voiceProviderStatus: VoiceProviderStatus?
+    var lastChatBargeInContext: (spoken: String, unspoken: String, percent: Int)?
+
+    // UI-ready callbacks for Voice v2 (keeps BubblePanel*.swift decoupled until UI prototype is approved)
+    var onDictationStateChanged: ((DictationSessionState) -> Void)?
+    var onVoiceDetailCardReceived: ((VoiceDetailCard) -> Void)?
+    var onVoiceTranscriptUpdated: (([VoiceTranscriptEntry]) -> Void)?
+    var onVoiceDegraded: ((Bool, String?) -> Void)?
+    var onAudioTopologyChanged: ((VoiceSessionEngine.AudioTopology, Bool) -> Void)?
+    var onMicGuardStateChanged: ((VoiceSessionEngine.MicGuardState, String) -> Void)?
+
+    // Thread-safe meeting flag bridge for VoiceSessionEngine Mic Guard
+    private let meetingFlagLock = NSLock()
+    private nonisolated(unsafe) var _meetingGuardFlag: Bool = false
+
+    func updateVoiceEngineMeetingFlag(_ inMeeting: Bool) {
+        meetingFlagLock.withLock { _meetingGuardFlag = inMeeting }
+    }
+
+    nonisolated func readVoiceEngineMeetingFlag() -> Bool {
+        meetingFlagLock.withLock { _meetingGuardFlag }
+    }
 
     var activePack: PackInfo? {
         packs.first(where: { $0.id == config.packId })
@@ -99,6 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pack = activePack
         let selfName = pack?.resolvedSelfName ?? "桌面伴侣"
         bubbleController.setCharacterIdentity(selfName: selfName, emoji: pack?.emoji)
+        voiceCapsuleController.setCharacterIdentity(selfName: selfName, emoji: pack?.emoji)
+        detailCardController.setCharacterIdentity(selfName: selfName)
+        transcriptDrawerController.setCharacterIdentity(selfName: selfName)
         petController.setPackMeta(selfName: selfName, idleThoughts: pack?.idleThoughts)
     }
 

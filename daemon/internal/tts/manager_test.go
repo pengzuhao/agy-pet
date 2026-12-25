@@ -1,14 +1,17 @@
 package tts
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -212,5 +215,122 @@ func TestShutdownConcurrentWithReaperNoRace(t *testing.T) {
 
 	if mgr.Status() != StatusSleeping {
 		t.Fatalf("expected sleeping after shutdown, got %s", mgr.Status())
+	}
+}
+
+func TestBinarySTTStreamPCMKeepaliveAndTurnDetect(t *testing.T) {
+	var gotContentType string
+	var gotRawBody []byte
+	var gotQuery string
+	var keepaliveHits atomic.Int32
+	var cancelTarget string
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/stt/transcribe":
+			gotContentType = r.Header.Get("Content-Type")
+			gotQuery = r.URL.RawQuery
+			gotRawBody, _ = io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"text":"hello k8s","raw_text":"hello k8s","engine":"qwen3_asr","duration_ms":1200,"trimmed_ms":300,"latency_ms":95,"language":"Chinese"}`))
+		case "/stt/keepalive":
+			keepaliveHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/synthesize/stream":
+			if r.URL.Query().Get("format") != "pcm" {
+				http.Error(w, "expected format=pcm", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("X-Audio-Sample-Rate", "24000")
+			w.Header().Set("X-Audio-Channels", "1")
+			w.Header().Set("X-Audio-Bits", "16")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06})
+		case "/vad/turn_detect":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"complete":true,"probability":0.91,"recommended_wait_ms":0,"engine":"heuristic"}`))
+		case "/cancel":
+			var req struct {
+				Target string `json:"target"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			cancelTarget = req.Target
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+
+	mgr := NewManager(Options{
+		BaseURL:      "http://mock-tts.local",
+		HTTPClient:   client,
+		DisableSpawn: true,
+	})
+	defer mgr.Close()
+
+	// 1. Binary direct WAV upload (no double Base64)
+	wav := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), []byte{1, 2, 3, 4}...)
+	res, err := mgr.Transcribe(context.Background(), wav, "qwen3_asr", "auto", []string{"K8s", "Docker"}, "dafeiyu")
+	if err != nil {
+		t.Fatalf("Transcribe failed: %v", err)
+	}
+	if gotContentType != "audio/wav" || !bytes.Equal(gotRawBody, wav) {
+		t.Fatalf("expected raw binary audio/wav body, got ct=%q len=%d", gotContentType, len(gotRawBody))
+	}
+	if !strings.Contains(gotQuery, "backend=qwen3_asr") || !strings.Contains(gotQuery, "trim_silence=true") {
+		t.Fatalf("unexpected query params: %s", gotQuery)
+	}
+	if !res.OK || res.Text != "hello k8s" || res.TrimmedMs != 300 || res.LatencyMs != 95 || res.Engine != "qwen3_asr" {
+		t.Fatalf("unexpected TranscribeResponse: %+v", res)
+	}
+
+	// 2. KeepaliveSTT
+	if err := mgr.KeepaliveSTT(context.Background()); err != nil || keepaliveHits.Load() != 1 {
+		t.Fatalf("KeepaliveSTT failed: err=%v hits=%d", err, keepaliveHits.Load())
+	}
+
+	// 3. StreamSynthesizePCM
+	var pcmBuf bytes.Buffer
+	meta, err := mgr.StreamSynthesizePCM(context.Background(), SynthesizeRequest{
+		Text:    "测试流式语音",
+		VoiceID: "neko_sweet",
+		Emotion: "happy",
+		Speed:   1.1,
+	}, func(chunk []byte) error {
+		pcmBuf.Write(chunk)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamSynthesizePCM failed: %v", err)
+	}
+	if meta.SampleRate != 24000 || meta.Channels != 1 || meta.Bits != 16 || pcmBuf.Len() != 6 {
+		t.Fatalf("unexpected PCM stream meta=%+v len=%d", meta, pcmBuf.Len())
+	}
+
+	// 4. TurnDetect
+	td, err := mgr.TurnDetect(context.Background(), []byte{0, 1, 2, 3}, 16000, "你好呀")
+	if err != nil {
+		t.Fatalf("TurnDetect failed: %v", err)
+	}
+	if !td.Complete || td.Probability < 0.9 || td.Engine != "heuristic" {
+		t.Fatalf("unexpected TurnDetectResponse: %+v", td)
+	}
+
+	// 5. CancelTarget
+	mgr.CancelTarget(context.Background(), "tts")
+	if cancelTarget != "tts" {
+		t.Fatalf("expected cancel target tts, got %q", cancelTarget)
 	}
 }

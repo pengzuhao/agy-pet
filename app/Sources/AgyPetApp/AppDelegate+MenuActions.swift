@@ -69,6 +69,17 @@ extension AppDelegate {
             self?.applyConfigPatch(["sttBackend": backend])
         }
 
+        statusBarController.onSelectVoiceVerbosity = { [weak self] verbosity in
+            guard let self = self else { return }
+            let normalized = VoiceVerbosity.normalize(verbosity)
+            self.applyConfigPatch(["voiceVerbosity": normalized.rawValue])
+            self.bubbleController.showToast("🎙️ 语音输出量档位已切至：\(normalized.displayLabel)", duration: 2.2)
+        }
+
+        statusBarController.onToggleTranscriptDrawer = { [weak self] in
+            self?.toggleTranscriptDrawer()
+        }
+
         statusBarController.onShowQuota = { [weak self] in
             self?.triggerShowQuota()
         }
@@ -489,17 +500,64 @@ extension AppDelegate {
             }
         }
 
-        settingsController.onUninstallVoiceRuntimeRequested = { [weak self] removeModels in
+        settingsController.onStopVoiceProcessRequested = { [weak self] in
             guard let self = self else { return }
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                if let status = await self.daemon.uninstallVoiceRuntime(removeModels: removeModels) {
+                if let status = await self.daemon.stopVoiceProcess() {
                     self.settingsController.updateVoiceRuntimeStatus(status)
                     await self.syncAllFromDaemon()
                 } else {
                     self.settingsController.updateVoiceRuntimeStatus(VoiceRuntimeStatus(
                         state: "error",
-                        error: "清理语音运行时失败，请确认本地 agy-petd 正在运行"
+                        error: "停止语音进程失败，请确认本地 agy-petd 正在运行"
+                    ))
+                }
+            }
+        }
+
+        settingsController.onWarmupVoiceProcessRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                let ok = await self.daemon.warmupVoiceProcess()
+                if !ok {
+                    if let status = await self.daemon.fetchVoiceRuntime() {
+                        self.settingsController.updateVoiceRuntimeStatus(status)
+                    }
+                    await self.syncAllFromDaemon()
+                    return
+                }
+                if let status = await self.daemon.fetchVoiceRuntime() {
+                    self.settingsController.updateVoiceRuntimeStatus(status)
+                }
+                await self.syncAllFromDaemon()
+                // Poll a few times while MLX/ONNX process warms up so PID/memory chip updates automatically.
+                for delayMs in [900, 2200, 4500] {
+                    try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                    guard let st = await self.daemon.fetchVoiceRuntime() else { break }
+                    self.settingsController.updateVoiceRuntimeStatus(st)
+                    await self.syncAllFromDaemon()
+                    if st.processStatus == "running" {
+                        break
+                    }
+                }
+            }
+        }
+
+        settingsController.onUninstallVoiceRuntimeRequested = { [weak self] removeModels, keepRuntime in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                if let status = await self.daemon.uninstallVoiceRuntime(removeModels: removeModels, keepRuntime: keepRuntime) {
+                    self.settingsController.updateVoiceRuntimeStatus(status)
+                    await self.syncAllFromDaemon()
+                } else {
+                    self.settingsController.updateVoiceRuntimeStatus(VoiceRuntimeStatus(
+                        state: "error",
+                        error: keepRuntime
+                            ? "清理模型缓存失败，请确认本地 agy-petd 正在运行"
+                            : "清理语音运行时失败，请确认本地 agy-petd 正在运行"
                     ))
                 }
             }

@@ -94,8 +94,10 @@ func TestL1DiskCachePersistenceLatencyAndLRUEviction(t *testing.T) {
 	c1 := NewCache(2, "")
 	c1.SetDiskCache(diskDir, 60) // fits 2 files (54 bytes), forces eviction on 3rd
 	c1.PutTTS(key1, payload1)
+	c1.FlushDisk()
 	time.Sleep(15 * time.Millisecond)
 	c1.PutTTS(key2, payload2)
+	c1.FlushDisk()
 
 	// 2) Cold Cache instance #2 (empty L0 memory) hits L1 disk in <15ms and updates LRU mtime of key1
 	c2 := NewCache(4, "")
@@ -119,6 +121,7 @@ func TestL1DiskCachePersistenceLatencyAndLRUEviction(t *testing.T) {
 	// 3) Put key3 -> total would exceed 60 bytes -> key2 (least recently used!) must be evicted, key1 survives!
 	time.Sleep(15 * time.Millisecond)
 	c2.PutTTS(key3, payload3)
+	c2.FlushDisk()
 
 	c3 := NewCache(4, "")
 	c3.SetDiskCache(diskDir, 60)

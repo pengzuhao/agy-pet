@@ -513,7 +513,7 @@
     const raw = (Array.isArray(pack.dailyIdlePool) ? pack.dailyIdlePool : [])
       .filter((id) => catalog.some((m) => m.id === id));
     if (raw.length > 0) return raw;
-    return catalog.filter((m) => m.category === 'signature').map((m) => m.id);
+    return catalog.map((m) => m.id);
   }
 
   function hasCustomSignaturePool(packId) {
@@ -1168,7 +1168,7 @@
         ? `多选轮播模式：已勾选 ${savedClips.length}/${catalog.length} 个动作，每个动作播完后平滑切换下一个`
         : '多选轮播模式：点击下方动作缩略图逐个勾选 / 取消勾选，或用上方快捷按钮批量选择';
     } else {
-      subText = '智能默认：待机自动穿插「招牌」动作；点卡片或 ▶ 可按当前倍速播放/暂停，点左上角「招牌」可自定义招牌列表';
+      subText = '智能默认：待机自动轮播全部动作；点卡片或 ▶ 可按当前倍速播放/暂停，点左上角「招牌」可自定义默认轮播范围';
     }
 
     const cardsSig = `${targetPack.id}|${catalog.map((m) => m.id).join(',')}`;

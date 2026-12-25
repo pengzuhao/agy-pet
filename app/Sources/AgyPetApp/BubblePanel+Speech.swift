@@ -15,6 +15,18 @@ extension BubblePanelController {
         let trimmed = bubble.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard !isListening else { return }
+        if isShowingVoiceChatStage {
+            // While full-duplex 6-state chat stage is active, route speech updates into the stage's Speaking text
+            // instead of knocking down the 6-state stage!
+            if bubble.kind == "speech" || bubble.kind == "speech_sync" || bubble.kind == "chat" {
+                if case let .speaking(_, progress) = activeVoiceChatStage {
+                    showVoiceChatStage(.speaking(text: trimmed, progress: progress))
+                } else {
+                    showVoiceChatStage(.speaking(text: trimmed, progress: 0.08))
+                }
+            }
+            return
+        }
         if activeApproval != nil { return } // Don't cover an active approval card
 
         clearQuotaState()
@@ -479,7 +491,7 @@ extension BubblePanelController {
 
     func showToast(_ text: String, duration: TimeInterval = 1.6, forceShow: Bool = false) {
         if isSpeechBubbleMutedForEdgeDock && !forceShow { return }
-        guard !isListening, activeApproval == nil else { return }
+        guard !isListening, !isShowingVoiceChatStage, activeApproval == nil else { return }
         bubbleStack.removeAll()
         renderedBubbleIDs.removeAll()
         clearQuotaState()
@@ -552,6 +564,37 @@ extension BubblePanelController {
     }
 
     func updateListeningTranscript(_ text: String) {
+        if case let .voiceChatStage(stage) = activeContent {
+            switch stage {
+            case .listening:
+                activeContent = .voiceChatStage(.listening(transcript: text))
+            case .waitMore:
+                activeContent = .voiceChatStage(.waitMore(transcript: text))
+            case let .interrupted(spoken, unspoken, pct, _):
+                activeContent = .voiceChatStage(.interrupted(spokenPrefix: spoken, unspokenSuffix: unspoken, percent: pct, newTranscript: text))
+            default:
+                break
+            }
+            if let label = chatStageTranscriptLabel {
+                let s = CGFloat(bubbleScale)
+                if text.isEmpty {
+                    label.font = NSFont.systemFont(ofSize: 12.0 * s, weight: .regular)
+                    label.textColor = BubblePalette.textMuted
+                    label.stringValue = "直接开口说话即可，停顿片刻自动发送（随时开口可打断）"
+                } else {
+                    label.font = NSFont.systemFont(ofSize: 13.0 * s, weight: .regular)
+                    label.textColor = BubblePalette.toastText
+                    label.stringValue = text
+                }
+                label.invalidateIntrinsicContentSize()
+                updateDesiredSizeFromLayout()
+                if isVisible && !isSuppressed {
+                    reposition()
+                }
+            }
+            return
+        }
+
         guard isListening else { return }
         if case let .listening(mode, _, chatMode) = activeContent {
             activeContent = .listening(mode: mode, transcript: text, chatMode: chatMode)
@@ -577,8 +620,12 @@ extension BubblePanelController {
     }
 
     func updateListeningLevel(_ level: Double) {
-        guard isListening else { return }
         let clamped = max(0.0, min(1.0, level))
+        if isShowingVoiceChatStage {
+            chatStageWaveformView?.updateLevel(clamped)
+            return
+        }
+        guard isListening else { return }
         listeningWaveformView?.updateLevel(clamped)
     }
 
@@ -587,11 +634,536 @@ extension BubblePanelController {
         isListening = false
         listeningWaveformView = nil
         listeningTranscriptLabel = nil
+        if isShowingVoiceChatStage {
+            return
+        }
         if let approval = activeApproval {
             showApproval(approval)
         } else {
             hidePanel()
         }
+    }
+
+    // MARK: - Mode 3B: Full-Duplex 6-State Voice Chat Stage (Scheme B Companion Studio)
+
+    func showVoiceChatStage(_ state: VoiceChatStageState) {
+        guard activeApproval == nil else { return }
+        let wasAlreadyStage = isShowingVoiceChatStage
+        isListening = false
+        listeningChatMode = true
+        bubbleStack.removeAll()
+        renderedBubbleIDs.removeAll()
+        clearQuotaState()
+        stopModeTimers()
+        dismissTimer?.invalidate()
+        dismissTimer = nil
+
+        activeContent = .voiceChatStage(state)
+        renderVoiceChatStage(state, animatePopIn: !wasAlreadyStage)
+        presentPanel()
+    }
+
+    func endVoiceChatStage() {
+        guard isShowingVoiceChatStage else { return }
+        clearLiveRefs()
+        if let approval = activeApproval {
+            showApproval(approval)
+        } else {
+            hidePanel()
+        }
+    }
+
+    func updateChatSpeakingProgress(_ progress: Double) {
+        guard case let .voiceChatStage(.speaking(text, _)) = activeContent else { return }
+        let clamped = max(0.02, min(1.0, progress))
+        activeContent = .voiceChatStage(.speaking(text: text, progress: clamped))
+        if let track = chatStageProgressBarTrack,
+           let widthC = chatStageProgressBarWidthConstraint {
+            let trackW = max(120, track.bounds.width)
+            widthC.constant = max(8, (trackW * CGFloat(clamped)).rounded())
+        }
+        if let pctLabel = chatStageProgressPercentLabel {
+            pctLabel.stringValue = "\(Int((clamped * 100.0).rounded()))%"
+        }
+    }
+
+    func updateMicGuardBanner(state: VoiceSessionEngine.MicGuardState, reason: String) {
+        switch state {
+        case .suspendedForMeeting, .suspendedForLock:
+            let msg = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            micGuardBannerText = msg.isEmpty ? "会议/锁屏自动挂麦 · 已释放麦克风并静音播报" : msg
+        case .active, .lowPowerWatch, .hibernated:
+            micGuardBannerText = nil
+        }
+        if case let .voiceChatStage(stage) = activeContent {
+            renderVoiceChatStage(stage, animatePopIn: false)
+            reposition()
+        }
+    }
+
+    func updateDegradedBadge(degraded: Bool, reason: String?) {
+        if degraded {
+            let cleaned = (reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            sttDegradedReason = cleaned.isEmpty ? "本地精转降级 · 当前使用系统离线识别" : cleaned
+        } else {
+            sttDegradedReason = nil
+        }
+        if case let .voiceChatStage(stage) = activeContent {
+            renderVoiceChatStage(stage, animatePopIn: false)
+            reposition()
+        } else if case let .listening(mode, transcript, chatMode) = activeContent {
+            renderListening(mode: mode, transcript: transcript, chatMode: chatMode, animatePopIn: false)
+            reposition()
+        }
+    }
+
+    func renderVoiceChatStage(_ state: VoiceChatStageState, animatePopIn: Bool) {
+        clearLiveRefs()
+        let s = CGFloat(bubbleScale)
+        let cardWidth = (348.0 * s).rounded()
+        let padH = (15.0 * s).rounded()
+        let padV = (13.0 * s).rounded()
+        let closeSize = (20.0 * s).rounded()
+        let innerWidth = max(120, cardWidth - padH * 2)
+
+        // Scheme B warm 22px rounded Companion Studio card
+        let cardStyle: GlassCardView.Style
+        let badgeText: String
+        let badgeStyle: BubbleBadgeView.Style
+        let dotColor: NSColor
+        let statusTitle: String
+        let showAmberBreathe: Bool
+
+        switch state {
+        case .idle:
+            cardStyle = .normal
+            badgeText = "待命 · 连续聊天"
+            badgeStyle = .happy
+            dotColor = BubblePalette.textMuted
+            statusTitle = "随时开口就能聊"
+            showAmberBreathe = false
+        case .listening:
+            cardStyle = .reportSuccess
+            badgeText = "聆听中 · 全双工"
+            badgeStyle = .report
+            dotColor = BubblePalette.emeraldLight
+            statusTitle = "正在认真听你说…"
+            showAmberBreathe = false
+        case .waitMore:
+            cardStyle = .approval
+            badgeText = "等你续说 · 防抢话"
+            badgeStyle = .worried
+            dotColor = BubblePalette.amber
+            statusTitle = "不着急，等你把话说完…"
+            showAmberBreathe = true
+        case .thinking:
+            cardStyle = .normal
+            badgeText = "思考中 · 组织回复"
+            badgeStyle = .happy
+            dotColor = BubblePalette.accentLav
+            statusTitle = "嗯，我想想…"
+            showAmberBreathe = false
+        case .speaking:
+            cardStyle = .speakingActive
+            badgeText = "播报中 · 随时开口可打断"
+            badgeStyle = .dispatch
+            dotColor = BubblePalette.accentPink
+            statusTitle = "\(characterSelfName)正在说"
+            showAmberBreathe = false
+        case let .interrupted(_, _, pct, _):
+            cardStyle = .reportSuccess
+            badgeText = "已打断 (\(pct)%) · 聆听中"
+            badgeStyle = .report
+            dotColor = BubblePalette.emeraldLight
+            statusTitle = "好的我停下了，你说！"
+            showAmberBreathe = false
+        }
+
+        let card = GlassCardView(style: cardStyle, cornerRadius: (22.0 * s).rounded())
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.widthAnchor.constraint(equalToConstant: cardWidth).isActive = true
+
+        if showAmberBreathe {
+            let breathe = CABasicAnimation(keyPath: "opacity")
+            breathe.fromValue = 0.86
+            breathe.toValue = 1.0
+            breathe.duration = 1.35
+            breathe.autoreverses = true
+            breathe.repeatCount = .infinity
+            breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            card.layer?.add(breathe, forKey: "waitMoreAmberBreathe")
+        }
+
+        // 1. Header Row: Badge + Close/Exit button
+        let badge = BubbleBadgeView(text: badgeText, style: badgeStyle, scale: s, pulsingDotColor: dotColor)
+        let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s))
+        closeBtn.toolTip = "退出连续聊天模式（⌥⌃Space）"
+        closeBtn.onClick = { [weak self] in
+            self?.onListeningCancelRequested?()
+        }
+
+        let headerRow = NSStackView(views: [badge, makeSpacer(), closeBtn])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 8
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        var bodyViews: [NSView] = [headerRow]
+
+        // 2. Optional Meeting / Lock Auto-Mute Banner
+        if let guardText = micGuardBannerText, !guardText.isEmpty {
+            let guardBanner = makeStageBannerBox(
+                text: "🔇 会议/锁屏自动挂麦：\(guardText)",
+                bgColor: NSColor(srgbRed: 0.388, green: 0.400, blue: 0.945, alpha: 0.24),
+                borderColor: NSColor(srgbRed: 0.506, green: 0.549, blue: 0.973, alpha: 0.52),
+                textColor: NSColor(srgbRed: 0.910, green: 0.925, blue: 1.0, alpha: 1.0),
+                maxWidth: innerWidth - 20,
+                scale: s
+            )
+            bodyViews.append(guardBanner)
+        }
+
+        // 3. Optional Explicit Local STT Degradation Badge (never silent!)
+        if let degReason = sttDegradedReason, !degReason.isEmpty {
+            let degBanner = makeStageBannerBox(
+                text: "⚠️ 本地精转降级：\(degReason)",
+                bgColor: NSColor(srgbRed: 0.961, green: 0.620, blue: 0.043, alpha: 0.22),
+                borderColor: NSColor(srgbRed: 0.992, green: 0.878, blue: 0.278, alpha: 0.52),
+                textColor: NSColor(srgbRed: 1.0, green: 0.945, blue: 0.780, alpha: 1.0),
+                maxWidth: innerWidth - 20,
+                scale: s
+            )
+            bodyViews.append(degBanner)
+        }
+
+        // 4. Title Line
+        let titleField = WrappingLabel(
+            text: statusTitle,
+            font: NSFont.systemFont(ofSize: 13.0 * s, weight: .semibold),
+            color: BubblePalette.textMain,
+            maxWidth: innerWidth
+        )
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+        bodyViews.append(titleField)
+
+        // 5. State-Specific Interactive Stage Content
+        switch state {
+        case .idle:
+            let sub = WrappingLabel(
+                text: "轻监听待命中，直接开口就能聊；播报中随时开口即可打断。",
+                font: NSFont.systemFont(ofSize: 12.0 * s, weight: .regular),
+                color: BubblePalette.textSub,
+                maxWidth: innerWidth
+            )
+            sub.translatesAutoresizingMaskIntoConstraints = false
+            bodyViews.append(sub)
+
+        case let .listening(transcript):
+            let wave = ListeningWaveformView(scale: s, tintColors: [
+                BubblePalette.emeraldLight.cgColor,
+                BubblePalette.emerald.cgColor,
+                BubblePalette.skyBlue.cgColor
+            ])
+            wave.translatesAutoresizingMaskIntoConstraints = false
+            wave.heightAnchor.constraint(equalToConstant: (26.0 * s).rounded()).isActive = true
+            chatStageWaveformView = wave
+            bodyViews.append(wave)
+
+            let box = makeTranscriptInsetBox(
+                text: transcript,
+                placeholder: "直接开口说话即可，停顿片刻自动发送…",
+                maxWidth: innerWidth,
+                scale: s
+            )
+            bodyViews.append(box)
+            bodyViews.append(makeManualFallbackControlRow(scale: s, showSpaceWait: true))
+
+        case let .waitMore(transcript):
+            let wave = ListeningWaveformView(scale: s, tintColors: [
+                BubblePalette.yellowBright.cgColor,
+                BubblePalette.amber.cgColor,
+                BubblePalette.accentGold.cgColor
+            ])
+            wave.translatesAutoresizingMaskIntoConstraints = false
+            wave.heightAnchor.constraint(equalToConstant: (22.0 * s).rounded()).isActive = true
+            wave.updateLevel(0.18)
+            chatStageWaveformView = wave
+            bodyViews.append(wave)
+
+            let box = makeTranscriptInsetBox(
+                text: transcript,
+                placeholder: "不着急，等你把话说完…",
+                maxWidth: innerWidth,
+                scale: s
+            )
+            bodyViews.append(box)
+            bodyViews.append(makeManualFallbackControlRow(scale: s, showSpaceWait: true))
+
+        case let .thinking(hint):
+            let text = hint.isEmpty ? "正在并行组织回复与首句语音，随时开口可改口…" : hint
+            let box = makeTranscriptInsetBox(
+                text: text,
+                placeholder: text,
+                maxWidth: innerWidth,
+                scale: s
+            )
+            bodyViews.append(box)
+
+        case let .speaking(text, progress):
+            let speechBox = makeTranscriptInsetBox(
+                text: text.isEmpty ? "正在语音播报中…" : text,
+                placeholder: "正在语音播报中…",
+                maxWidth: innerWidth,
+                scale: s
+            )
+            bodyViews.append(speechBox)
+
+            // Playback progress bar + "随时开口可打断" hint + Stop button
+            let clamped = max(0.02, min(1.0, progress))
+            let hintLabel = NSTextField(labelWithString: "🎙️ 随时开口可打断")
+            hintLabel.font = NSFont.systemFont(ofSize: 11.0 * s, weight: .medium)
+            hintLabel.textColor = BubblePalette.textSub
+            hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            let pctLabel = NSTextField(labelWithString: "\(Int((clamped * 100.0).rounded()))%")
+            pctLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0 * s, weight: .semibold)
+            pctLabel.textColor = BubblePalette.accentPink
+            pctLabel.translatesAutoresizingMaskIntoConstraints = false
+            chatStageProgressPercentLabel = pctLabel
+
+            let stopBtn = BubblePillButton(icon: nil, title: "停止播报", scale: s)
+            stopBtn.onClick = { [weak self] in
+                self?.onStopSpeechRequested?()
+            }
+
+            let metaRow = NSStackView(views: [hintLabel, makeSpacer(), pctLabel, stopBtn])
+            metaRow.orientation = .horizontal
+            metaRow.alignment = .centerY
+            metaRow.spacing = 6
+            metaRow.translatesAutoresizingMaskIntoConstraints = false
+
+            let track = NSView()
+            track.wantsLayer = true
+            track.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.14).cgColor
+            track.layer?.cornerRadius = 3.0
+            track.translatesAutoresizingMaskIntoConstraints = false
+            chatStageProgressBarTrack = track
+
+            let fill = GradientFillView()
+            fill.wantsLayer = true
+            fill.layer?.cornerRadius = 3.0
+            fill.layer?.masksToBounds = true
+            fill.setColors([BubblePalette.accentPink.cgColor, BubblePalette.accentLav.cgColor])
+            fill.translatesAutoresizingMaskIntoConstraints = false
+            chatStageProgressBarFill = fill
+            track.addSubview(fill)
+
+            let fillWidthC = fill.widthAnchor.constraint(equalToConstant: max(10, (innerWidth * CGFloat(clamped)).rounded()))
+            chatStageProgressBarWidthConstraint = fillWidthC
+            NSLayoutConstraint.activate([
+                track.heightAnchor.constraint(equalToConstant: 6.0),
+                fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
+                fill.topAnchor.constraint(equalTo: track.topAnchor),
+                fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
+                fillWidthC
+            ])
+
+            bodyViews.append(metaRow)
+            bodyViews.append(track)
+
+        case let .interrupted(spokenPrefix, unspokenSuffix, percent, newTranscript):
+            // Warm Scheme B Bookmark Card showing truncated spoken vs folded unspoken text
+            let bookmarkBox = NSView()
+            bookmarkBox.wantsLayer = true
+            bookmarkBox.layer?.backgroundColor = NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 0.15).cgColor
+            bookmarkBox.layer?.borderColor = NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 0.44).cgColor
+            bookmarkBox.layer?.borderWidth = 1.0
+            bookmarkBox.layer?.cornerRadius = (14.0 * s).rounded()
+            bookmarkBox.translatesAutoresizingMaskIntoConstraints = false
+
+            let bmHeader = WrappingLabel(
+                text: "🔖 已停下听你说 · 刚才未说完部分已折入回顾抽屉（已播 \(percent)%）",
+                font: NSFont.systemFont(ofSize: 11.2 * s, weight: .semibold),
+                color: BubblePalette.approvalSummary,
+                maxWidth: innerWidth - 20
+            )
+            bmHeader.translatesAutoresizingMaskIntoConstraints = false
+
+            let excerptPreview: String
+            if !spokenPrefix.isEmpty {
+                let shortSpoken = spokenPrefix.count > 26 ? String(spokenPrefix.prefix(26)) + "…" : spokenPrefix
+                let shortUnspoken = unspokenSuffix.count > 26 ? String(unspokenSuffix.prefix(26)) + "…" : unspokenSuffix
+                excerptPreview = "已说到：\(shortSpoken)" + (shortUnspoken.isEmpty ? "" : "  ｜未播：\(shortUnspoken)")
+            } else {
+                excerptPreview = "未说完内容已自动保存在回顾抽屉，可随时点击「接着说完」。"
+            }
+
+            let bmBody = WrappingLabel(
+                text: excerptPreview,
+                font: NSFont.systemFont(ofSize: 11.0 * s, weight: .regular),
+                color: BubblePalette.textSub,
+                maxWidth: innerWidth - 20
+            )
+            bmBody.translatesAutoresizingMaskIntoConstraints = false
+
+            let openDrawerBtn = BubblePillButton(icon: nil, title: "打开回顾抽屉 →", scale: s)
+            openDrawerBtn.setHighlightedState(true)
+            openDrawerBtn.onClick = { [weak self] in
+                self?.onOpenTranscriptDrawerRequested?()
+            }
+
+            let bmStack = NSStackView(views: [bmHeader, bmBody, openDrawerBtn])
+            bmStack.orientation = .vertical
+            bmStack.alignment = .leading
+            bmStack.spacing = 5
+            bmStack.translatesAutoresizingMaskIntoConstraints = false
+            bookmarkBox.addSubview(bmStack)
+            NSLayoutConstraint.activate([
+                bmStack.leadingAnchor.constraint(equalTo: bookmarkBox.leadingAnchor, constant: 10),
+                bmStack.trailingAnchor.constraint(equalTo: bookmarkBox.trailingAnchor, constant: -10),
+                bmStack.topAnchor.constraint(equalTo: bookmarkBox.topAnchor, constant: 8),
+                bmStack.bottomAnchor.constraint(equalTo: bookmarkBox.bottomAnchor, constant: -8)
+            ])
+            bodyViews.append(bookmarkBox)
+
+            // Active emerald waveform + live transcript for the new interrupting utterance
+            let wave = ListeningWaveformView(scale: s, tintColors: [
+                BubblePalette.emeraldLight.cgColor,
+                BubblePalette.emerald.cgColor,
+                BubblePalette.skyBlue.cgColor
+            ])
+            wave.translatesAutoresizingMaskIntoConstraints = false
+            wave.heightAnchor.constraint(equalToConstant: (22.0 * s).rounded()).isActive = true
+            chatStageWaveformView = wave
+            bodyViews.append(wave)
+
+            let box = makeTranscriptInsetBox(
+                text: newTranscript,
+                placeholder: "正在聆听你的新插话…",
+                maxWidth: innerWidth,
+                scale: s
+            )
+            bodyViews.append(box)
+            bodyViews.append(makeManualFallbackControlRow(scale: s, showSpaceWait: true))
+        }
+
+        let bodyStack = NSStackView(views: bodyViews)
+        bodyStack.orientation = .vertical
+        bodyStack.alignment = .leading
+        bodyStack.spacing = (8.0 * s).rounded()
+        bodyStack.translatesAutoresizingMaskIntoConstraints = false
+
+        card.bodyView.addSubview(bodyStack)
+        NSLayoutConstraint.activate([
+            bodyStack.leadingAnchor.constraint(equalTo: card.bodyView.leadingAnchor, constant: padH),
+            bodyStack.trailingAnchor.constraint(equalTo: card.bodyView.trailingAnchor, constant: -padH),
+            bodyStack.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: padV),
+            bodyStack.bottomAnchor.constraint(equalTo: card.bodyView.bottomAnchor, constant: -padV)
+        ])
+        for v in bodyViews {
+            v.widthAnchor.constraint(equalTo: bodyStack.widthAnchor).isActive = true
+        }
+
+        rootView.setContentView(card, tailEnabled: true, tailAnchorCards: [card])
+        updateDesiredSizeFromLayout()
+        if animatePopIn {
+            card.playPopIn()
+        }
+    }
+
+    private func makeStageBannerBox(
+        text: String,
+        bgColor: NSColor,
+        borderColor: NSColor,
+        textColor: NSColor,
+        maxWidth: CGFloat,
+        scale s: CGFloat
+    ) -> NSView {
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.backgroundColor = bgColor.cgColor
+        box.layer?.borderColor = borderColor.cgColor
+        box.layer?.borderWidth = 1.0
+        box.layer?.cornerRadius = (10.0 * s).rounded()
+        box.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = WrappingLabel(text: text, font: NSFont.systemFont(ofSize: 11.0 * s, weight: .semibold), color: textColor, maxWidth: max(80, maxWidth))
+        label.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 9),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -9),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6)
+        ])
+        return box
+    }
+
+    private func makeTranscriptInsetBox(text: String, placeholder: String, maxWidth: CGFloat, scale s: CGFloat) -> NSView {
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.backgroundColor = BubblePalette.insetDarkBg.cgColor
+        box.layer?.borderColor = BubblePalette.insetBorder.cgColor
+        box.layer?.borderWidth = 1.0
+        box.layer?.cornerRadius = (12.0 * s).rounded()
+        box.translatesAutoresizingMaskIntoConstraints = false
+
+        let padH = (10.0 * s).rounded()
+        let padV = (7.5 * s).rounded()
+        let isEmpty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let label = WrappingLabel(
+            text: isEmpty ? placeholder : text,
+            font: NSFont.systemFont(ofSize: (isEmpty ? 12.0 : 13.0) * s, weight: .regular),
+            color: isEmpty ? BubblePalette.textMuted : BubblePalette.toastText,
+            maxWidth: max(80, maxWidth - padH * 2)
+        )
+        label.translatesAutoresizingMaskIntoConstraints = false
+        chatStageTranscriptLabel = label
+
+        box.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: padH),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -padH),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: padV),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -padV)
+        ])
+        return box
+    }
+
+    private func makeManualFallbackControlRow(scale s: CGFloat, showSpaceWait: Bool) -> NSView {
+        let commitBtn = BubblePillButton(icon: nil, title: "Enter 说完了", scale: s)
+        commitBtn.setHighlightedState(true)
+        commitBtn.toolTip = "立即结束等待并发送当前语音内容"
+        commitBtn.onClick = { [weak self] in
+            self?.onManualCommitUtteranceRequested?()
+        }
+
+        var items: [NSView] = [commitBtn]
+        if showSpaceWait {
+            let waitBtn = BubblePillButton(icon: nil, title: "Space 继续说", scale: s)
+            waitBtn.toolTip = "延长等待时间，防止停顿思考时被抢话"
+            waitBtn.onClick = { [weak self] in
+                self?.onManualExtendWaitRequested?()
+            }
+            items.append(waitBtn)
+        }
+        items.append(makeSpacer())
+
+        let drawerBtn = BubblePillButton(icon: nil, title: "回顾抽屉", scale: s)
+        drawerBtn.toolTip = "打开语音对话回顾抽屉"
+        drawerBtn.onClick = { [weak self] in
+            self?.onOpenTranscriptDrawerRequested?()
+        }
+        items.append(drawerBtn)
+
+        let row = NSStackView(views: items)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.alphaValue = isHoveringBubble ? 1.0 : 0.88
+        row.translatesAutoresizingMaskIntoConstraints = false
+        chatStageFallbackControlsRow = row
+        return row
     }
 
     func renderListening(mode: VoiceHotkeyMode, transcript: String, chatMode: Bool, animatePopIn: Bool) {
@@ -666,7 +1238,22 @@ extension BubblePanelController {
             transcriptLabel.bottomAnchor.constraint(equalTo: transcriptBox.bottomAnchor, constant: -boxPadV)
         ])
 
-        let bodyStack = NSStackView(views: [headerRow, waveform, transcriptBox])
+        let bodyViews: [NSView]
+        if let degReason = sttDegradedReason, !degReason.isEmpty {
+            let degBanner = makeStageBannerBox(
+                text: "⚠️ 本地精转降级：\(degReason)",
+                bgColor: NSColor(srgbRed: 0.961, green: 0.620, blue: 0.043, alpha: 0.22),
+                borderColor: NSColor(srgbRed: 0.992, green: 0.878, blue: 0.278, alpha: 0.52),
+                textColor: NSColor(srgbRed: 1.0, green: 0.945, blue: 0.780, alpha: 1.0),
+                maxWidth: max(80, cardWidth - padH * 2 - 20),
+                scale: s
+            )
+            bodyViews = [headerRow, degBanner, waveform, transcriptBox]
+        } else {
+            bodyViews = [headerRow, waveform, transcriptBox]
+        }
+
+        let bodyStack = NSStackView(views: bodyViews)
         bodyStack.orientation = .vertical
         bodyStack.alignment = .leading
         bodyStack.spacing = (8.0 * s).rounded()
@@ -684,6 +1271,9 @@ extension BubblePanelController {
             waveform.heightAnchor.constraint(equalToConstant: (28.0 * s).rounded()),
             transcriptBox.widthAnchor.constraint(equalTo: bodyStack.widthAnchor)
         ])
+        for v in bodyViews where v !== headerRow && v !== waveform && v !== transcriptBox {
+            v.widthAnchor.constraint(equalTo: bodyStack.widthAnchor).isActive = true
+        }
 
         rootView.setContentView(card, tailEnabled: true, tailAnchorCards: [card])
         updateDesiredSizeFromLayout()
@@ -705,20 +1295,22 @@ final class ListeningWaveformView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init(scale s: CGFloat) {
+    init(scale s: CGFloat, tintColors: [CGColor]? = nil) {
         self.barWidth = max(3.0, (4.0 * s).rounded())
         self.barGap = max(2.5, (3.5 * s).rounded())
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
+        let resolvedColors = tintColors ?? [
+            BubblePalette.accentGold.cgColor,
+            BubblePalette.accentPink.cgColor,
+            BubblePalette.accentLav.cgColor
+        ]
+
         for _ in 0..<barCount {
             let lyr = CAGradientLayer()
-            lyr.colors = [
-                BubblePalette.accentGold.cgColor,
-                BubblePalette.accentPink.cgColor,
-                BubblePalette.accentLav.cgColor
-            ]
+            lyr.colors = resolvedColors
             lyr.startPoint = CGPoint(x: 0.5, y: 0.0)
             lyr.endPoint = CGPoint(x: 0.5, y: 1.0)
             lyr.cornerRadius = barWidth / 2.0

@@ -50,19 +50,23 @@ var (
 
 // VoiceRuntimeStatus matches the HTTP/SSE JSON contract for managed voice runtime state.
 type VoiceRuntimeStatus struct {
-	Installed       bool   `json:"installed"`
-	Ready           bool   `json:"ready"`
-	State           string `json:"state"` // "idle" | "installing" | "ready" | "error"
-	Step            string `json:"step"`
-	Progress        int    `json:"progress"`
-	Message         string `json:"message"`
-	Error           string `json:"error"`
-	PlatformBackend string `json:"platformBackend"` // "mlx" on darwin/arm64, "onnx" elsewhere
-	DataDir         string `json:"dataDir"`
-	VenvPath        string `json:"venvPath"`
-	ModelsDir       string `json:"modelsDir"`
-	DiskUsageMB     int64  `json:"diskUsageMB"`
-	UsingDevVenv    bool   `json:"usingDevVenv"`
+	Installed         bool   `json:"installed"`
+	Ready             bool   `json:"ready"`
+	State             string `json:"state"` // "idle" | "installing" | "ready" | "error"
+	Step              string `json:"step"`
+	Progress          int    `json:"progress"`
+	Message           string `json:"message"`
+	Error             string `json:"error"`
+	PlatformBackend   string `json:"platformBackend"` // "mlx" on darwin/arm64, "onnx" elsewhere
+	DataDir           string `json:"dataDir"`
+	VenvPath          string `json:"venvPath"`
+	ModelsDir         string `json:"modelsDir"`
+	DiskUsageMB       int64  `json:"diskUsageMB"`
+	ModelsDiskUsageMB int64  `json:"modelsDiskUsageMB"`
+	UsingDevVenv      bool   `json:"usingDevVenv"`
+	ProcessStatus     string `json:"processStatus,omitempty"` // "running" | "starting" | "sleeping"
+	ProcessPID        int    `json:"processPid,omitempty"`
+	ProcessMemMB      int64  `json:"processMemMB,omitempty"`
 }
 
 // SetupOptions controls RuntimeManager.Setup behavior.
@@ -75,6 +79,7 @@ type SetupOptions struct {
 // UninstallOptions controls RuntimeManager.Uninstall behavior.
 type UninstallOptions struct {
 	RemoveModels bool `json:"removeModels"`
+	KeepRuntime  bool `json:"keepRuntime,omitempty"`
 }
 
 // CommandRunnerFunc executes external commands (injectable for deterministic testing).
@@ -112,6 +117,7 @@ type RuntimeManager struct {
 	lastErr    string
 
 	diskUsageMB         int64
+	modelsDiskUsageMB   int64
 	diskUsageTime       time.Time
 	diskUsageRefreshing bool
 }
@@ -363,21 +369,22 @@ func (rm *RuntimeManager) Status() VoiceRuntimeStatus {
 	lastErr := rm.lastErr
 	rm.mu.Unlock()
 
-	diskMB := rm.cachedDiskUsageMB()
+	diskMB, modelsMB := rm.cachedDiskUsageMB()
 	managedVenv := rm.VenvDir()
 	managedModels := rm.ModelsDir()
 
 	base := VoiceRuntimeStatus{
-		State:           state,
-		Step:            step,
-		Progress:        progress,
-		Message:         message,
-		Error:           lastErr,
-		PlatformBackend: PlatformBackend(),
-		DataDir:         rm.dataDir,
-		VenvPath:        managedVenv,
-		ModelsDir:       managedModels,
-		DiskUsageMB:     diskMB,
+		State:             state,
+		Step:              step,
+		Progress:          progress,
+		Message:           message,
+		Error:             lastErr,
+		PlatformBackend:   PlatformBackend(),
+		DataDir:           rm.dataDir,
+		VenvPath:          managedVenv,
+		ModelsDir:         managedModels,
+		DiskUsageMB:       diskMB,
+		ModelsDiskUsageMB: modelsMB,
 	}
 
 	if installing {
@@ -616,8 +623,8 @@ func (rm *RuntimeManager) runSetupLocked(
 	return nil
 }
 
-// Uninstall removes <DataDir>/runtime (and <DataDir>/models when RemoveModels is true),
-// strictly validating every target stays inside <DataDir>.
+// Uninstall removes <DataDir>/runtime (unless KeepRuntime is true) and <DataDir>/models
+// (when RemoveModels is true), strictly validating every target stays inside <DataDir>.
 func (rm *RuntimeManager) Uninstall(ctx context.Context, opts UninstallOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -632,7 +639,7 @@ func (rm *RuntimeManager) Uninstall(ctx context.Context, opts UninstallOptions) 
 	rm.mu.Unlock()
 
 	defer func() {
-		rm.invalidateDiskUsageCache()
+		rm.refreshDiskUsageSync()
 		rm.mu.Lock()
 		rm.installing = false
 		rm.state = RuntimeStateIdle
@@ -643,8 +650,10 @@ func (rm *RuntimeManager) Uninstall(ctx context.Context, opts UninstallOptions) 
 		rm.mu.Unlock()
 	}()
 
-	if err := safeRemoveUnder(rm.dataDir, rm.RuntimeDir()); err != nil {
-		return err
+	if !opts.KeepRuntime {
+		if err := safeRemoveUnder(rm.dataDir, rm.RuntimeDir()); err != nil {
+			return err
+		}
 	}
 	if opts.RemoveModels {
 		if err := safeRemoveUnder(rm.dataDir, rm.ModelsDir()); err != nil {
@@ -1012,9 +1021,10 @@ func validateWithinBase(base, target string) error {
 	return nil
 }
 
-func (rm *RuntimeManager) cachedDiskUsageMB() int64 {
+func (rm *RuntimeManager) cachedDiskUsageMB() (int64, int64) {
 	rm.mu.Lock()
 	mb := rm.diskUsageMB
+	modelsMB := rm.modelsDiskUsageMB
 	stale := rm.diskUsageTime.IsZero() || time.Since(rm.diskUsageTime) >= diskUsageCacheTTL
 	shouldRefresh := stale && !rm.diskUsageRefreshing
 	if shouldRefresh {
@@ -1025,15 +1035,31 @@ func (rm *RuntimeManager) cachedDiskUsageMB() int64 {
 	if shouldRefresh {
 		go rm.refreshDiskUsageAsync()
 	}
-	return mb
+	return mb, modelsMB
+}
+
+func (rm *RuntimeManager) computeDiskUsageMB() (int64, int64) {
+	runtimeBytes := dirSizeBytes(rm.RuntimeDir())
+	modelsBytes := dirSizeBytes(rm.ModelsDir())
+	return (runtimeBytes + modelsBytes) / (1024 * 1024), modelsBytes / (1024 * 1024)
+}
+
+func (rm *RuntimeManager) refreshDiskUsageSync() {
+	mb, modelsMB := rm.computeDiskUsageMB()
+	rm.mu.Lock()
+	rm.diskUsageMB = mb
+	rm.modelsDiskUsageMB = modelsMB
+	rm.diskUsageTime = time.Now()
+	rm.diskUsageRefreshing = false
+	rm.mu.Unlock()
 }
 
 func (rm *RuntimeManager) refreshDiskUsageAsync() {
-	totalBytes := dirSizeBytes(rm.RuntimeDir()) + dirSizeBytes(rm.ModelsDir())
-	mb := totalBytes / (1024 * 1024)
+	mb, modelsMB := rm.computeDiskUsageMB()
 
 	rm.mu.Lock()
 	rm.diskUsageMB = mb
+	rm.modelsDiskUsageMB = modelsMB
 	rm.diskUsageTime = time.Now()
 	rm.diskUsageRefreshing = false
 	rm.mu.Unlock()

@@ -458,16 +458,722 @@ struct VoiceInputResponse: Codable {
     let ok: Bool
     let route: String?
     let conversationId: String?
+    let gen: UInt64?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, route, conversationId, gen
+    }
+
+    init(ok: Bool, route: String? = nil, conversationId: String? = nil, gen: UInt64? = nil) {
+        self.ok = ok
+        self.route = route
+        self.conversationId = conversationId
+        self.gen = gen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? false
+        self.route = try? c.decode(String.self, forKey: .route)
+        self.conversationId = try? c.decode(String.self, forKey: .conversationId)
+        self.gen = try? c.decode(UInt64.self, forKey: .gen)
+    }
 }
 
 struct VoiceTranscribeResponse: Codable {
     let ok: Bool
     let text: String
+    let rawText: String?
     let backend: String?
+    let engine: String?
     let durationSec: Double?
+    let trimmedMs: Int?
     let latencyMs: Int?
     let language: String?
     let emotion: String?
+    let degraded: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case ok, text, rawText, raw_text, backend, engine
+        case durationSec, duration_sec, durationMs, duration_ms
+        case trimmedMs, trimmed_ms, latencyMs, latency_ms
+        case language, emotion, degraded
+    }
+
+    init(
+        ok: Bool,
+        text: String,
+        rawText: String? = nil,
+        backend: String? = nil,
+        engine: String? = nil,
+        durationSec: Double? = nil,
+        trimmedMs: Int? = nil,
+        latencyMs: Int? = nil,
+        language: String? = nil,
+        emotion: String? = nil,
+        degraded: Bool = false
+    ) {
+        self.ok = ok
+        self.text = text
+        self.rawText = rawText
+        self.backend = backend
+        self.engine = engine
+        self.durationSec = durationSec
+        self.trimmedMs = trimmedMs
+        self.latencyMs = latencyMs
+        self.language = language
+        self.emotion = emotion
+        self.degraded = degraded
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? !self.text.isEmpty
+        self.rawText = (try? c.decode(String.self, forKey: .rawText))
+            ?? (try? c.decode(String.self, forKey: .raw_text))
+        self.backend = try? c.decode(String.self, forKey: .backend)
+        self.engine = (try? c.decode(String.self, forKey: .engine)) ?? self.backend
+        if let d = try? c.decode(Double.self, forKey: .durationSec) {
+            self.durationSec = d
+        } else if let d = try? c.decode(Double.self, forKey: .duration_sec) {
+            self.durationSec = d
+        } else if let ms = try? c.decode(Int.self, forKey: .durationMs) {
+            self.durationSec = Double(ms) / 1000.0
+        } else if let ms = try? c.decode(Int.self, forKey: .duration_ms) {
+            self.durationSec = Double(ms) / 1000.0
+        } else {
+            self.durationSec = nil
+        }
+        self.trimmedMs = (try? c.decode(Int.self, forKey: .trimmedMs))
+            ?? (try? c.decode(Int.self, forKey: .trimmed_ms))
+        self.latencyMs = (try? c.decode(Int.self, forKey: .latencyMs))
+            ?? (try? c.decode(Int.self, forKey: .latency_ms))
+        self.language = try? c.decode(String.self, forKey: .language)
+        self.emotion = try? c.decode(String.self, forKey: .emotion)
+        self.degraded = (try? c.decode(Bool.self, forKey: .degraded)) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ok, forKey: .ok)
+        try c.encode(text, forKey: .text)
+        try c.encodeIfPresent(rawText, forKey: .rawText)
+        try c.encodeIfPresent(backend, forKey: .backend)
+        try c.encodeIfPresent(engine, forKey: .engine)
+        try c.encodeIfPresent(durationSec, forKey: .durationSec)
+        try c.encodeIfPresent(trimmedMs, forKey: .trimmedMs)
+        try c.encodeIfPresent(latencyMs, forKey: .latencyMs)
+        try c.encodeIfPresent(language, forKey: .language)
+        try c.encodeIfPresent(emotion, forKey: .emotion)
+        try c.encode(degraded, forKey: .degraded)
+    }
+}
+
+// MARK: - Voice v2 Full-Duplex, L0-L3 Detail Card, Providers, Transcript & Dictation Models
+
+enum VoiceVerbosity: String, Codable, CaseIterable, Sendable {
+    case auto = "auto"
+    case concise = "concise"
+    case balanced = "balanced"
+    case textOnly = "text_only"
+
+    var displayLabel: String {
+        switch self {
+        case .auto: return "智能自动（L0–L3）"
+        case .concise: return "极简口语（≤L1）"
+        case .balanced: return "结构精讲（L1–L2）"
+        case .textOnly: return "仅看文字（静音）"
+        }
+    }
+
+    static func normalize(_ raw: String?) -> VoiceVerbosity {
+        switch (raw ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "concise", "short", "brief", "l0", "l1": return .concise
+        case "balanced", "detail", "detailed", "l2": return .balanced
+        case "text_only", "textonly", "silent", "card": return .textOnly
+        default: return .auto
+        }
+    }
+}
+
+struct VoiceDetailCard: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let gen: UInt64
+    let level: String           // L0 | L1 | L2 | L3
+    let title: String
+    let voiceSummary: String
+    let markdownBody: String
+    let timestamp: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, gen, level, title
+        case voiceSummary, voice_summary
+        case markdownBody, markdown_body
+        case timestamp
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        gen: UInt64 = 0,
+        level: String = "L3",
+        title: String = "",
+        voiceSummary: String = "",
+        markdownBody: String = "",
+        timestamp: String = ""
+    ) {
+        self.id = id
+        self.gen = gen
+        self.level = level
+        self.title = title
+        self.voiceSummary = voiceSummary
+        self.markdownBody = markdownBody
+        self.timestamp = timestamp
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.gen = (try? c.decode(UInt64.self, forKey: .gen)) ?? 0
+        self.level = (try? c.decode(String.self, forKey: .level)) ?? "L3"
+        self.title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        self.voiceSummary = (try? c.decode(String.self, forKey: .voiceSummary))
+            ?? (try? c.decode(String.self, forKey: .voice_summary)) ?? ""
+        self.markdownBody = (try? c.decode(String.self, forKey: .markdownBody))
+            ?? (try? c.decode(String.self, forKey: .markdown_body)) ?? ""
+        self.timestamp = (try? c.decode(String.self, forKey: .timestamp)) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(gen, forKey: .gen)
+        try c.encode(level, forKey: .level)
+        try c.encode(title, forKey: .title)
+        try c.encode(voiceSummary, forKey: .voiceSummary)
+        try c.encode(markdownBody, forKey: .markdownBody)
+        try c.encode(timestamp, forKey: .timestamp)
+    }
+}
+
+struct VoiceProviderItem: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let kind: String            // local | cloud
+    let enabled: Bool
+    let configured: Bool
+    let hasKey: Bool
+    let maskedKey: String
+    let baseURL: String
+    let model: String
+    let voiceId: String
+    let status: String
+    let error: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, kind, type, enabled, configured
+        case hasKey, has_key
+        case maskedKey, masked_key, apiKeyMask, api_key_mask
+        case baseURL, base_url
+        case model
+        case voiceId, voice_id
+        case status, error
+    }
+
+    init(
+        id: String,
+        name: String,
+        kind: String = "local",
+        enabled: Bool = false,
+        configured: Bool = false,
+        hasKey: Bool = false,
+        maskedKey: String = "",
+        baseURL: String = "",
+        model: String = "",
+        voiceId: String = "",
+        status: String = "idle",
+        error: String = ""
+    ) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.enabled = enabled
+        self.configured = configured
+        self.hasKey = hasKey
+        self.maskedKey = maskedKey
+        self.baseURL = baseURL
+        self.model = model
+        self.voiceId = voiceId
+        self.status = status
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        self.name = (try? c.decode(String.self, forKey: .name)) ?? self.id
+        self.kind = (try? c.decode(String.self, forKey: .kind))
+            ?? (try? c.decode(String.self, forKey: .type))
+            ?? (self.id == "local" ? "local" : "cloud")
+        self.enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? false
+        self.configured = (try? c.decode(Bool.self, forKey: .configured)) ?? false
+        self.hasKey = (try? c.decode(Bool.self, forKey: .hasKey))
+            ?? (try? c.decode(Bool.self, forKey: .has_key)) ?? false
+        self.maskedKey = (try? c.decode(String.self, forKey: .maskedKey))
+            ?? (try? c.decode(String.self, forKey: .masked_key))
+            ?? (try? c.decode(String.self, forKey: .apiKeyMask))
+            ?? (try? c.decode(String.self, forKey: .api_key_mask)) ?? ""
+        self.baseURL = (try? c.decode(String.self, forKey: .baseURL))
+            ?? (try? c.decode(String.self, forKey: .base_url)) ?? ""
+        self.model = (try? c.decode(String.self, forKey: .model)) ?? ""
+        self.voiceId = (try? c.decode(String.self, forKey: .voiceId))
+            ?? (try? c.decode(String.self, forKey: .voice_id)) ?? ""
+        self.status = (try? c.decode(String.self, forKey: .status)) ?? "idle"
+        self.error = (try? c.decode(String.self, forKey: .error)) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(configured, forKey: .configured)
+        try c.encode(hasKey, forKey: .hasKey)
+        try c.encode(maskedKey, forKey: .maskedKey)
+        try c.encode(baseURL, forKey: .baseURL)
+        try c.encode(model, forKey: .model)
+        try c.encode(voiceId, forKey: .voiceId)
+        try c.encode(status, forKey: .status)
+        try c.encode(error, forKey: .error)
+    }
+}
+
+struct VoiceProviderStatus: Codable, Equatable, Sendable {
+    let cloudEnabled: Bool
+    let sttProvider: String
+    let ttsProvider: String
+    let fallbackToLocal: Bool
+    let providers: [VoiceProviderItem]
+
+    enum CodingKeys: String, CodingKey {
+        case cloudEnabled, cloud_enabled
+        case sttProvider, stt_provider
+        case ttsProvider, tts_provider
+        case fallbackToLocal, fallback_to_local
+        case providers
+    }
+
+    init(
+        cloudEnabled: Bool = false,
+        sttProvider: String = "local",
+        ttsProvider: String = "local",
+        fallbackToLocal: Bool = true,
+        providers: [VoiceProviderItem] = []
+    ) {
+        self.cloudEnabled = cloudEnabled
+        self.sttProvider = sttProvider
+        self.ttsProvider = ttsProvider
+        self.fallbackToLocal = fallbackToLocal
+        self.providers = providers
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.cloudEnabled = (try? c.decode(Bool.self, forKey: .cloudEnabled))
+            ?? (try? c.decode(Bool.self, forKey: .cloud_enabled)) ?? false
+        self.sttProvider = (try? c.decode(String.self, forKey: .sttProvider))
+            ?? (try? c.decode(String.self, forKey: .stt_provider)) ?? "local"
+        self.ttsProvider = (try? c.decode(String.self, forKey: .ttsProvider))
+            ?? (try? c.decode(String.self, forKey: .tts_provider)) ?? "local"
+        self.fallbackToLocal = (try? c.decode(Bool.self, forKey: .fallbackToLocal))
+            ?? (try? c.decode(Bool.self, forKey: .fallback_to_local)) ?? true
+        if let arr = try? c.decode([VoiceProviderItem].self, forKey: .providers) {
+            self.providers = arr
+        } else if let map = try? c.decode([String: VoiceProviderItem].self, forKey: .providers) {
+            self.providers = map.values.sorted { $0.id < $1.id }
+        } else {
+            self.providers = []
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(cloudEnabled, forKey: .cloudEnabled)
+        try c.encode(sttProvider, forKey: .sttProvider)
+        try c.encode(ttsProvider, forKey: .ttsProvider)
+        try c.encode(fallbackToLocal, forKey: .fallbackToLocal)
+        try c.encode(providers, forKey: .providers)
+    }
+}
+
+struct VoiceTranscriptEntry: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let gen: UInt64
+    let role: String            // user | assistant
+    var text: String
+    var spokenText: String
+    var unspokenText: String
+    var interrupted: Bool
+    var playedMs: Int
+    var level: String?
+    var degraded: Bool
+    var engine: String?
+    var cardId: String?
+    let timestamp: Date
+
+    init(
+        id: String = UUID().uuidString,
+        gen: UInt64 = 0,
+        role: String,
+        text: String,
+        spokenText: String? = nil,
+        unspokenText: String = "",
+        interrupted: Bool = false,
+        playedMs: Int = 0,
+        level: String? = nil,
+        degraded: Bool = false,
+        engine: String? = nil,
+        cardId: String? = nil,
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.gen = gen
+        self.role = role
+        self.text = text
+        self.spokenText = spokenText ?? text
+        self.unspokenText = unspokenText
+        self.interrupted = interrupted
+        self.playedMs = playedMs
+        self.level = level
+        self.degraded = degraded
+        self.engine = engine
+        self.cardId = cardId
+        self.timestamp = timestamp
+    }
+}
+
+enum DictationRouteTarget: String, Codable, CaseIterable, Sendable {
+    case typeAtCursor = "type"
+    case askPet = "ask_pet"
+    case dispatch = "dispatch"
+
+    var label: String {
+        switch self {
+        case .typeAtCursor: return "打字上屏"
+        case .askPet: return "问桌宠"
+        case .dispatch: return "派发任务"
+        }
+    }
+
+    func next() -> DictationRouteTarget {
+        switch self {
+        case .typeAtCursor: return .askPet
+        case .askPet: return .dispatch
+        case .dispatch: return .typeAtCursor
+        }
+    }
+}
+
+struct DictationHistoryEntry: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let text: String
+    let rawText: String
+    let activeApp: String
+    let activeBundleID: String
+    let windowTitle: String
+    let target: DictationRouteTarget
+    let injectedAt: Date
+    let degraded: Bool
+    let engine: String?
+
+    init(
+        id: String = UUID().uuidString,
+        text: String,
+        rawText: String = "",
+        activeApp: String = "",
+        activeBundleID: String = "",
+        windowTitle: String = "",
+        target: DictationRouteTarget = .typeAtCursor,
+        injectedAt: Date = Date(),
+        degraded: Bool = false,
+        engine: String? = nil
+    ) {
+        self.id = id
+        self.text = text
+        self.rawText = rawText.isEmpty ? text : rawText
+        self.activeApp = activeApp
+        self.activeBundleID = activeBundleID
+        self.windowTitle = windowTitle
+        self.target = target
+        self.injectedAt = injectedAt
+        self.degraded = degraded
+        self.engine = engine
+    }
+}
+
+enum DictationSessionState: Equatable, Sendable {
+    case idle
+    case recording(locked: Bool, target: DictationRouteTarget, draft: String)
+    case refining(draft: String, target: DictationRouteTarget)
+    case injected(entry: DictationHistoryEntry)
+    case blocked(reason: String)
+    case cancelled
+    case error(String)
+
+    var isActive: Bool {
+        switch self {
+        case .recording, .refining:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+struct VoiceTurnDetectResponse: Codable, Equatable, Sendable {
+    let complete: Bool
+    let probability: Double
+    let recommendedWaitMs: Int
+    let engine: String
+
+    enum CodingKeys: String, CodingKey {
+        case complete, probability
+        case recommendedWaitMs, recommended_wait_ms
+        case engine
+    }
+
+    init(complete: Bool, probability: Double, recommendedWaitMs: Int, engine: String = "heuristic") {
+        self.complete = complete
+        self.probability = probability
+        self.recommendedWaitMs = recommendedWaitMs
+        self.engine = engine
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.complete = (try? c.decode(Bool.self, forKey: .complete)) ?? false
+        self.probability = (try? c.decode(Double.self, forKey: .probability)) ?? 0.5
+        self.recommendedWaitMs = (try? c.decode(Int.self, forKey: .recommendedWaitMs))
+            ?? (try? c.decode(Int.self, forKey: .recommended_wait_ms)) ?? 900
+        self.engine = (try? c.decode(String.self, forKey: .engine)) ?? "heuristic"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(complete, forKey: .complete)
+        try c.encode(probability, forKey: .probability)
+        try c.encode(recommendedWaitMs, forKey: .recommendedWaitMs)
+        try c.encode(engine, forKey: .engine)
+    }
+}
+
+struct VoiceDictationResponse: Codable, Equatable, Sendable {
+    let ok: Bool
+    let text: String
+    let rawText: String
+    let intent: String
+    let degraded: Bool
+    let engine: String
+    let latencyMs: Int
+
+    enum CodingKeys: String, CodingKey {
+        case ok, text
+        case rawText, raw_text
+        case intent, degraded, engine
+        case latencyMs, latency_ms
+    }
+
+    init(
+        ok: Bool = true,
+        text: String,
+        rawText: String = "",
+        intent: String = "dictate",
+        degraded: Bool = false,
+        engine: String = "local",
+        latencyMs: Int = 0
+    ) {
+        self.ok = ok
+        self.text = text
+        self.rawText = rawText.isEmpty ? text : rawText
+        self.intent = intent
+        self.degraded = degraded
+        self.engine = engine
+        self.latencyMs = latencyMs
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? !self.text.isEmpty
+        self.rawText = (try? c.decode(String.self, forKey: .rawText))
+            ?? (try? c.decode(String.self, forKey: .raw_text)) ?? self.text
+        self.intent = (try? c.decode(String.self, forKey: .intent)) ?? "dictate"
+        self.degraded = (try? c.decode(Bool.self, forKey: .degraded)) ?? false
+        self.engine = (try? c.decode(String.self, forKey: .engine)) ?? "local"
+        self.latencyMs = (try? c.decode(Int.self, forKey: .latencyMs))
+            ?? (try? c.decode(Int.self, forKey: .latency_ms)) ?? 0
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ok, forKey: .ok)
+        try c.encode(text, forKey: .text)
+        try c.encode(rawText, forKey: .rawText)
+        try c.encode(intent, forKey: .intent)
+        try c.encode(degraded, forKey: .degraded)
+        try c.encode(engine, forKey: .engine)
+        try c.encode(latencyMs, forKey: .latencyMs)
+    }
+}
+
+struct StreamTTSStartEvent: Codable, Equatable, Sendable {
+    let id: String
+    let gen: UInt64
+    let sampleRate: Int
+    let channels: Int
+    let bits: Int
+    let text: String?
+    let emotion: String?
+    let level: String?
+    let kind: String?
+    let interrupt: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, gen
+        case sampleRate, sample_rate
+        case channels, bits, text, emotion, level, kind, interrupt
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        gen: UInt64 = 0,
+        sampleRate: Int = 24000,
+        channels: Int = 1,
+        bits: Int = 16,
+        text: String? = nil,
+        emotion: String? = nil,
+        level: String? = nil,
+        kind: String? = nil,
+        interrupt: Bool = true
+    ) {
+        self.id = id
+        self.gen = gen
+        self.sampleRate = sampleRate
+        self.channels = channels
+        self.bits = bits
+        self.text = text
+        self.emotion = emotion
+        self.level = level
+        self.kind = kind
+        self.interrupt = interrupt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.gen = (try? c.decode(UInt64.self, forKey: .gen)) ?? 0
+        self.sampleRate = (try? c.decode(Int.self, forKey: .sampleRate))
+            ?? (try? c.decode(Int.self, forKey: .sample_rate)) ?? 24000
+        self.channels = (try? c.decode(Int.self, forKey: .channels)) ?? 1
+        self.bits = (try? c.decode(Int.self, forKey: .bits)) ?? 16
+        self.text = try? c.decode(String.self, forKey: .text)
+        self.emotion = try? c.decode(String.self, forKey: .emotion)
+        self.level = try? c.decode(String.self, forKey: .level)
+        self.kind = try? c.decode(String.self, forKey: .kind)
+        self.interrupt = (try? c.decode(Bool.self, forKey: .interrupt)) ?? true
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(gen, forKey: .gen)
+        try c.encode(sampleRate, forKey: .sampleRate)
+        try c.encode(channels, forKey: .channels)
+        try c.encode(bits, forKey: .bits)
+        try c.encodeIfPresent(text, forKey: .text)
+        try c.encodeIfPresent(emotion, forKey: .emotion)
+        try c.encodeIfPresent(level, forKey: .level)
+        try c.encodeIfPresent(kind, forKey: .kind)
+        try c.encode(interrupt, forKey: .interrupt)
+    }
+}
+
+struct StreamTTSEndEvent: Codable, Equatable, Sendable {
+    let id: String
+    let gen: UInt64
+
+    init(id: String = "", gen: UInt64 = 0) {
+        self.id = id
+        self.gen = gen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? ""
+        self.gen = (try? c.decode(UInt64.self, forKey: .gen)) ?? 0
+    }
+}
+
+struct VoiceDegradedEvent: Codable, Equatable, Sendable {
+    let gen: UInt64
+    let reason: String
+    let engine: String
+    let provider: String
+    let fallback: String
+    let message: String
+
+    enum CodingKeys: String, CodingKey {
+        case gen, reason, engine, provider, fallback, message
+    }
+
+    init(
+        gen: UInt64 = 0,
+        reason: String = "",
+        engine: String = "",
+        provider: String = "",
+        fallback: String = "",
+        message: String = ""
+    ) {
+        self.gen = gen
+        self.reason = reason
+        self.engine = engine.isEmpty ? (fallback.isEmpty ? provider : fallback) : engine
+        self.provider = provider
+        self.fallback = fallback
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.gen = (try? c.decode(UInt64.self, forKey: .gen)) ?? 0
+        self.reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
+        self.provider = (try? c.decode(String.self, forKey: .provider)) ?? ""
+        self.fallback = (try? c.decode(String.self, forKey: .fallback)) ?? ""
+        let decodedEngine = (try? c.decode(String.self, forKey: .engine)) ?? ""
+        self.engine = !decodedEngine.isEmpty ? decodedEngine : (!self.fallback.isEmpty ? self.fallback : self.provider)
+        let decodedMsg = (try? c.decode(String.self, forKey: .message)) ?? ""
+        if !decodedMsg.isEmpty {
+            self.message = decodedMsg
+        } else if !self.provider.isEmpty && !self.fallback.isEmpty {
+            self.message = self.reason.isEmpty
+                ? "语音引擎已从 \(self.provider) 降级为 \(self.fallback)"
+                : "语音引擎已从 \(self.provider) 降级为 \(self.fallback)（\(self.reason)）"
+        } else if !self.reason.isEmpty {
+            self.message = self.reason
+        } else {
+            self.message = "本地语音引擎已降级"
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(gen, forKey: .gen)
+        try c.encode(reason, forKey: .reason)
+        try c.encode(engine, forKey: .engine)
+        try c.encode(provider, forKey: .provider)
+        try c.encode(fallback, forKey: .fallback)
+        try c.encode(message, forKey: .message)
+    }
 }
 
 struct VoiceRuntimeStatus: Codable, Equatable, Sendable {
@@ -483,11 +1189,16 @@ struct VoiceRuntimeStatus: Codable, Equatable, Sendable {
     let venvPath: String
     let modelsDir: String
     let diskUsageMB: Double
+    let modelsDiskUsageMB: Double
     let usingDevVenv: Bool
+    let processStatus: String   // running | starting | sleeping
+    let processPid: Int
+    let processMemMB: Double
 
     enum CodingKeys: String, CodingKey {
         case installed, ready, state, step, progress, message, error
-        case platformBackend, dataDir, venvPath, modelsDir, diskUsageMB, usingDevVenv
+        case platformBackend, dataDir, venvPath, modelsDir, diskUsageMB, modelsDiskUsageMB, usingDevVenv
+        case processStatus, processPid, processMemMB
     }
 
     init(
@@ -503,7 +1214,11 @@ struct VoiceRuntimeStatus: Codable, Equatable, Sendable {
         venvPath: String = "",
         modelsDir: String = "",
         diskUsageMB: Double = 0,
-        usingDevVenv: Bool = false
+        modelsDiskUsageMB: Double = 0,
+        usingDevVenv: Bool = false,
+        processStatus: String = "sleeping",
+        processPid: Int = 0,
+        processMemMB: Double = 0
     ) {
         self.installed = installed
         self.ready = ready
@@ -517,7 +1232,11 @@ struct VoiceRuntimeStatus: Codable, Equatable, Sendable {
         self.venvPath = venvPath
         self.modelsDir = modelsDir
         self.diskUsageMB = diskUsageMB
+        self.modelsDiskUsageMB = modelsDiskUsageMB
         self.usingDevVenv = usingDevVenv
+        self.processStatus = processStatus
+        self.processPid = processPid
+        self.processMemMB = processMemMB
     }
 
     init(from decoder: Decoder) throws {
@@ -546,7 +1265,23 @@ struct VoiceRuntimeStatus: Codable, Equatable, Sendable {
         } else {
             self.diskUsageMB = 0
         }
+        if let md = try? c.decode(Double.self, forKey: .modelsDiskUsageMB) {
+            self.modelsDiskUsageMB = md
+        } else if let mi = try? c.decode(Int.self, forKey: .modelsDiskUsageMB) {
+            self.modelsDiskUsageMB = Double(mi)
+        } else {
+            self.modelsDiskUsageMB = 0
+        }
         self.usingDevVenv = (try? c.decode(Bool.self, forKey: .usingDevVenv)) ?? false
+        self.processStatus = (try? c.decode(String.self, forKey: .processStatus)) ?? "sleeping"
+        self.processPid = (try? c.decode(Int.self, forKey: .processPid)) ?? 0
+        if let pm = try? c.decode(Double.self, forKey: .processMemMB) {
+            self.processMemMB = pm
+        } else if let pmi = try? c.decode(Int.self, forKey: .processMemMB) {
+            self.processMemMB = Double(pmi)
+        } else {
+            self.processMemMB = 0
+        }
     }
 }
 

@@ -72,7 +72,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onAgentMutationRequested: ((_ agentId: String, _ action: String) -> Void)?
     var onFetchVoiceRuntimeRequested: (() -> Void)?
     var onStartVoiceSetupRequested: ((_ downloadModels: Bool, _ mirror: String) -> Void)?
-    var onUninstallVoiceRuntimeRequested: ((_ removeModels: Bool) -> Void)?
+    var onStopVoiceProcessRequested: (() -> Void)?
+    var onWarmupVoiceProcessRequested: (() -> Void)?
+    var onUninstallVoiceRuntimeRequested: ((_ removeModels: Bool, _ keepRuntime: Bool) -> Void)?
 
     func show(tab: String? = nil) {
         idleTeardownTimer?.invalidate()
@@ -437,9 +439,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             let downloadModels = (dict["downloadModels"] as? Bool) ?? true
             let rawMirror = ((dict["mirror"] as? String) ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines)
             onStartVoiceSetupRequested?(downloadModels, rawMirror.isEmpty ? "auto" : rawMirror)
+        case "stopVoiceProcess":
+            onStopVoiceProcessRequested?()
+        case "warmupVoiceProcess":
+            onWarmupVoiceProcessRequested?()
         case "uninstallVoiceRuntime":
             let removeModels = (dict["removeModels"] as? Bool) ?? true
-            onUninstallVoiceRuntimeRequested?(removeModels)
+            let keepRuntime = (dict["keepRuntime"] as? Bool) ?? false
+            onUninstallVoiceRuntimeRequested?(removeModels, keepRuntime)
         case "pack3DImported":
             let packId = dict["packId"] as? String
             onPack3DImportedFromWeb?(packId)

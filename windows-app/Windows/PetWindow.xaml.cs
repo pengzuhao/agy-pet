@@ -1009,7 +1009,7 @@ public partial class PetWindow : Window
                 : currentPack.dailyIdlePool;
               if (Array.isArray(sigSrc) && sigSrc.length > 0) {
                 const f = sigSrc.filter((c) => videos[c]);
-                if (f.length > 0) pool = ['idle', ...f];
+                if (f.length > 0) pool = Array.from(new Set(f));
               }
             }
             if (idleBag.length === 0) {

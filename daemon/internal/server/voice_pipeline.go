@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -13,6 +16,8 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
+	"github.com/pengzuhao/agy-pet/daemon/internal/voice"
+	"github.com/pengzuhao/agy-pet/daemon/internal/voiceprovider"
 	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
 )
 
@@ -64,77 +69,179 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 		audioDoneAt = audioDoneAt.Add(d)
 	}
 
-	type synthResult struct {
-		sentence string
-		id       string
-		wavDur   time.Duration
-		ok       bool
-	}
-	// Parallel TTS prefetch pipeline: synthesizes sentence N+1 in MLX while sentence N is already playing!
-	prefetchCh := make(chan chan synthResult, 4)
-	go func() {
-		defer close(prefetchCh)
+	// Fast path: when full-duplex WS audio clients are connected, stream raw 24kHz PCM16 frames directly over /ws/voice.
+	if s.voiceWS != nil && s.voiceWS.HasClients() && s.deps.VoiceProviders != nil {
 		for sentence := range sentences {
 			if ctx.Err() != nil || s.voiceGen.Load() != gen {
 				return
 			}
-			resCh := make(chan synthResult, 1)
+			cfg := s.deps.ConfigStore.Get()
+			if !cfg.TTSEnabled {
+				s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
+				continue
+			}
+			spoken := voice.NormalizeForSpeech(sentence)
+			if spoken == "" {
+				spoken = sentence
+			}
+			sentStart := false
+			totalPCMBytes := 0
+			meta, streamErr := s.deps.VoiceProviders.StreamSynthesizePCM(ctx, voiceprovider.TTSRequest{
+				Text:    spoken,
+				VoiceID: voiceID,
+				Emotion: string(emotion),
+				Speed:   speed,
+			}, func(chunk []byte) error {
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					return context.Canceled
+				}
+				if !sentStart {
+					sentStart = true
+					s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+					s.voiceWS.BroadcastJSON(map[string]any{
+						"type":        "stream_tts_start",
+						"gen":         gen,
+						"sample_rate": 24000,
+						"channels":    1,
+						"bits":        16,
+						"text":        sentence,
+						"emotion":     emotion,
+						"voice_id":    voiceID,
+						"interrupt":   first,
+					})
+				}
+				totalPCMBytes += len(chunk)
+				s.voiceWS.BroadcastPCM(chunk)
+				return nil
+			})
+			if streamErr == nil && sentStart {
+				s.voiceWS.BroadcastJSON(map[string]any{
+					"type":  "stream_tts_end",
+					"gen":   gen,
+					"bytes": totalPCMBytes,
+				})
+				if meta.Degraded {
+					s.broadcastVoiceDegraded("tts_cloud_fallback", "cloud", "local")
+				}
+				sr := meta.SampleRate
+				if sr <= 0 {
+					sr = 24000
+				}
+				ch := meta.Channels
+				if ch <= 0 {
+					ch = 1
+				}
+				bps := meta.Bits / 8
+				if bps <= 0 {
+					bps = 2
+				}
+				dur := time.Duration(float64(totalPCMBytes)/float64(sr*ch*bps)*float64(time.Second)) + 200*time.Millisecond
+				recordHold(dur)
+				emittedAudio = true
+				first = false
+				continue
+			}
+			if ctx.Err() != nil || s.voiceGen.Load() != gen {
+				return
+			}
+			// Streaming failed before audio output: fall back seamlessly to cached WAV SSE delivery.
+			if id, wavDur, ok := s.synthesizeCached(ctx, sentence, voiceID, emotion, speed); ok {
+				if wavDur > 0 {
+					recordHold(wavDur + 200*time.Millisecond)
+				}
+				s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+				s.broadcastAudioPlay(model.AudioPlayEvent{
+					ID:        id,
+					URL:       "/audio/" + id + ".wav",
+					Text:      sentence,
+					Emotion:   emotion,
+					Kind:      bubbleKind,
+					Interrupt: first,
+				})
+				emittedAudio = true
+				first = false
+				continue
+			}
+			s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
+			if first {
+				s.emitCueForVoice(model.CuePet, voiceID, "", emotion, true)
+				emittedAudio = true
+				first = false
+			}
+		}
+	} else {
+		type synthResult struct {
+			sentence string
+			id       string
+			wavDur   time.Duration
+			ok       bool
+		}
+		// Parallel TTS prefetch pipeline: synthesizes sentence N+1 in MLX while sentence N is already playing!
+		prefetchCh := make(chan chan synthResult, 4)
+		go func() {
+			defer close(prefetchCh)
+			for sentence := range sentences {
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					return
+				}
+				resCh := make(chan synthResult, 1)
+				select {
+				case prefetchCh <- resCh:
+				case <-ctx.Done():
+					return
+				}
+				sentCopy := sentence
+				cfgSnap := s.deps.ConfigStore.Get()
+				if !cfgSnap.TTSEnabled {
+					resCh <- synthResult{sentence: sentCopy, ok: false}
+					continue
+				}
+				id, wavDur, ok := s.synthesizeCached(ctx, sentCopy, voiceID, emotion, speed)
+				resCh <- synthResult{sentence: sentCopy, id: id, wavDur: wavDur, ok: ok}
+			}
+		}()
+
+		for resCh := range prefetchCh {
+			var sr synthResult
 			select {
-			case prefetchCh <- resCh:
+			case sr = <-resCh:
 			case <-ctx.Done():
 				return
 			}
-			sentCopy := sentence
-			cfgSnap := s.deps.ConfigStore.Get()
-			if !cfgSnap.TTSEnabled {
-				resCh <- synthResult{sentence: sentCopy, ok: false}
+			if ctx.Err() != nil || s.voiceGen.Load() != gen {
+				return
+			}
+			sentence := sr.sentence
+			cfg := s.deps.ConfigStore.Get()
+			if cfg.TTSEnabled && sr.ok {
+				if sr.wavDur > 0 {
+					recordHold(sr.wavDur + 200*time.Millisecond)
+				}
+				// Tag bubble as speech_sync so audio-capable clients synchronize text display with actual audio playback.
+				s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+				s.broadcastAudioPlay(model.AudioPlayEvent{
+					ID:        sr.id,
+					URL:       "/audio/" + sr.id + ".wav",
+					Cue:       "",
+					Text:      sentence,
+					Emotion:   emotion,
+					Kind:      bubbleKind,
+					Interrupt: first,
+				})
+				emittedAudio = true
+				first = false
 				continue
 			}
-			id, wavDur, ok := s.synthesizeCached(ctx, sentCopy, voiceID, emotion, speed)
-			resCh <- synthResult{sentence: sentCopy, id: id, wavDur: wavDur, ok: ok}
-		}
-	}()
-
-	for resCh := range prefetchCh {
-		var sr synthResult
-		select {
-		case sr = <-resCh:
-		case <-ctx.Done():
-			return
-		}
-		if ctx.Err() != nil || s.voiceGen.Load() != gen {
-			return
-		}
-		sentence := sr.sentence
-		cfg := s.deps.ConfigStore.Get()
-		if cfg.TTSEnabled && sr.ok {
-			if sr.wavDur > 0 {
-				recordHold(sr.wavDur + 200*time.Millisecond)
+			// Silent mode (TTS disabled) or TTS unavailable fallback: show normal text bubble directly.
+			s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
+			if cfg.TTSEnabled && first {
+				if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
+					recordHold(cueDur + 150*time.Millisecond)
+				}
+				s.emitCueForVoice(model.CuePet, voiceID, "", emotion, true)
+				emittedAudio = true
+				first = false
 			}
-			// Tag bubble as speech_sync so audio-capable clients synchronize text display with actual audio playback.
-			s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
-			s.broadcastAudioPlay(model.AudioPlayEvent{
-				ID:        sr.id,
-				URL:       "/audio/" + sr.id + ".wav",
-				Cue:       "",
-				Text:      sentence,
-				Emotion:   emotion,
-				Kind:      bubbleKind,
-				Interrupt: first,
-			})
-			emittedAudio = true
-			first = false
-			continue
-		}
-		// Silent mode (TTS disabled) or TTS unavailable fallback: show normal text bubble directly.
-		s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
-		if cfg.TTSEnabled && first {
-			if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
-				recordHold(cueDur + 150*time.Millisecond)
-			}
-			s.emitCueForVoice(model.CuePet, voiceID, "", emotion, true)
-			emittedAudio = true
-			first = false
 		}
 	}
 
@@ -206,13 +313,47 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 	return false
 }
 
-func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {
+// buildTTSCacheKey incorporates voiceID, emotion, speed, custom reference audio fingerprint (mtime+size),
+// provider id, and normalized speech text so speed/voice-clone updates never hit stale cache entries.
+func buildTTSCacheKey(voiceID string, emotion model.Emotion, speed float64, providerID, text string) string {
 	voiceID = voices.ResolveVoiceID(voiceID)
-	cacheVer := "v3"
+	if speed <= 0 {
+		speed = 1.0
+	}
+	cacheVer := "v4"
 	if voiceID == "hanpi_doubao" {
 		cacheVer = "v6-shinchan-locked"
 	}
-	cacheKey := fmt.Sprintf("%s|%s|%s|%s", voiceID, emotion, text, cacheVer)
+	refSig := "builtin"
+	if preset, ok := voices.Get(voiceID); ok && preset.IsCustom && strings.TrimSpace(preset.RefAudio) != "" {
+		if info, err := os.Stat(preset.RefAudio); err == nil {
+			h := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d", preset.RefAudio, info.Size(), info.ModTime().UnixNano())))
+			refSig = hex.EncodeToString(h[:8])
+		}
+	}
+	if providerID == "" {
+		providerID = model.VoiceProviderLocal
+	}
+	return fmt.Sprintf("%s|%s|%.2f|%s|%s|%s|%s", voiceID, emotion, speed, refSig, providerID, text, cacheVer)
+}
+
+func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {
+	voiceID = voices.ResolveVoiceID(voiceID)
+	spoken := voice.NormalizeForSpeech(text)
+	if spoken == "" {
+		spoken = strings.TrimSpace(text)
+	}
+	if spoken == "" {
+		return "", 0, false
+	}
+	providerID := model.VoiceProviderLocal
+	if s.deps.ConfigStore != nil {
+		vp := s.deps.ConfigStore.Get().VoiceProviders
+		if vp.CloudEnabled && vp.TTSProvider != "" {
+			providerID = vp.TTSProvider
+		}
+	}
+	cacheKey := buildTTSCacheKey(voiceID, emotion, speed, providerID, spoken)
 	if id, ok := s.deps.AudioCache.GetTTS(cacheKey); ok {
 		var dur time.Duration
 		if wav, exists := s.deps.AudioCache.Get(id); exists {
@@ -220,14 +361,35 @@ func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emo
 		}
 		return id, dur, true
 	}
-	wav, err := s.deps.TTS.Synthesize(ctx, tts.SynthesizeRequest{
-		Text:    text,
-		VoiceID: voiceID,
-		Emotion: string(emotion),
-		Speed:   speed,
-	})
-	if err != nil || len(wav) == 0 {
-		return "", 0, false
+
+	var wav []byte
+	var degraded bool
+	if s.deps.VoiceProviders != nil {
+		res, err := s.deps.VoiceProviders.Synthesize(ctx, voiceprovider.TTSRequest{
+			Text:    spoken,
+			VoiceID: voiceID,
+			Emotion: string(emotion),
+			Speed:   speed,
+		})
+		if err != nil || len(res.WAV) == 0 {
+			return "", 0, false
+		}
+		wav = res.WAV
+		degraded = res.Degraded
+	} else {
+		var err error
+		wav, err = s.deps.TTS.Synthesize(ctx, tts.SynthesizeRequest{
+			Text:    spoken,
+			VoiceID: voiceID,
+			Emotion: string(emotion),
+			Speed:   speed,
+		})
+		if err != nil || len(wav) == 0 {
+			return "", 0, false
+		}
+	}
+	if degraded {
+		s.broadcastVoiceDegraded("tts_cloud_fallback", providerID, model.VoiceProviderLocal)
 	}
 	id := s.deps.AudioCache.PutTTS(cacheKey, wav)
 	return id, wavPlaybackDuration(wav), true

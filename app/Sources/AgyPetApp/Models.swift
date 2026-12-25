@@ -409,6 +409,7 @@ struct AppConfig: Codable, Equatable {
     var voiceId: String
     var userNickname: String
     var chatterLevel: String
+    var voiceVerbosity: String
     var autoMatchPackPersona: Bool
     var petWindowEnabled: Bool
     var ttsEnabled: Bool
@@ -817,6 +818,7 @@ struct AppConfig: Codable, Equatable {
         voiceId: "mochi_moe",
         userNickname: "",
         chatterLevel: "normal",
+        voiceVerbosity: VoiceVerbosity.auto.rawValue,
         autoMatchPackPersona: true,
         petWindowEnabled: true,
         ttsEnabled: true,
@@ -883,6 +885,7 @@ struct AppConfig: Codable, Equatable {
         voiceId: String,
         userNickname: String = "",
         chatterLevel: String = "normal",
+        voiceVerbosity: String = VoiceVerbosity.auto.rawValue,
         autoMatchPackPersona: Bool = true,
         petWindowEnabled: Bool = true,
         ttsEnabled: Bool,
@@ -934,6 +937,7 @@ struct AppConfig: Codable, Equatable {
         self.voiceId = Self.normalizeVoiceId(voiceId)
         self.userNickname = userNickname
         self.chatterLevel = Self.normalizeChatterLevel(chatterLevel)
+        self.voiceVerbosity = VoiceVerbosity.normalize(voiceVerbosity).rawValue
         self.autoMatchPackPersona = autoMatchPackPersona
         self.petWindowEnabled = petWindowEnabled
         self.ttsEnabled = ttsEnabled
@@ -994,6 +998,7 @@ struct AppConfig: Codable, Equatable {
         self.voiceId = Self.normalizeVoiceId((try? c.decode(String.self, forKey: .voiceId)) ?? d.voiceId)
         self.userNickname = (try? c.decode(String.self, forKey: .userNickname)) ?? d.userNickname
         self.chatterLevel = Self.normalizeChatterLevel((try? c.decode(String.self, forKey: .chatterLevel)) ?? d.chatterLevel)
+        self.voiceVerbosity = VoiceVerbosity.normalize(try? c.decode(String.self, forKey: .voiceVerbosity)).rawValue
         self.autoMatchPackPersona = (try? c.decode(Bool.self, forKey: .autoMatchPackPersona)) ?? d.autoMatchPackPersona
         let decodedPetWindow = try? c.decode(Bool.self, forKey: .petWindowEnabled)
         let decodedTTS = try? c.decode(Bool.self, forKey: .ttsEnabled)

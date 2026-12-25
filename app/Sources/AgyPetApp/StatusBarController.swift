@@ -17,6 +17,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var isLaunchAtLoginEnabled: Bool = false
     var isShowcaseActive: Bool = false
     var isChatModeActive: Bool = false
+    var isTranscriptDrawerVisible: Bool = false
+    var voiceTranscriptTurnCount: Int = 0
     var isSpeechActive: Bool = false
     var isSpeechPaused: Bool = false
     var runningTaskCount: Int = 0
@@ -34,6 +36,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onSelectRuntimeMode: ((String) -> Void)?
     var onSelectTaskReportMode: ((String) -> Void)?
     var onSelectSTTBackend: ((String) -> Void)?
+    var onSelectVoiceVerbosity: ((String) -> Void)?
+    var onToggleTranscriptDrawer: (() -> Void)?
     var onShowQuota: (() -> Void)?
     var onShowSystemMonitor: (() -> Void)?
     var onToggleShowcase: (() -> Void)?
@@ -263,7 +267,31 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 toolTip: "按住说话或点击触发一次语音对话（⇧⌥Space 直发任务）"
             ))
 
+            menu.addItem(buildVoiceVerbositySubmenu())
+
+            let drawerTitle = voiceTranscriptTurnCount > 0
+                ? "语音对话回顾抽屉（\(voiceTranscriptTurnCount)）"
+                : "语音对话回顾抽屉"
+            menu.addItem(makeItem(
+                title: drawerTitle,
+                symbol: "clock.arrow.circlepath",
+                action: #selector(handleToggleTranscriptDrawer),
+                state: isTranscriptDrawerVisible ? .on : .off,
+                toolTip: "查看本次会话语音记录、被打断未播内容与 L3 详情卡"
+            ))
+
             menu.addItem(.separator())
+        } else {
+            // Even when voice chat is disabled, allow inspecting existing session transcript if any
+            if voiceTranscriptTurnCount > 0 || isTranscriptDrawerVisible {
+                menu.addItem(makeItem(
+                    title: "语音对话回顾抽屉（\(voiceTranscriptTurnCount)）",
+                    symbol: "clock.arrow.circlepath",
+                    action: #selector(handleToggleTranscriptDrawer),
+                    state: isTranscriptDrawerVisible ? .on : .off
+                ))
+                menu.addItem(.separator())
+            }
         }
 
         // 4. High-Frequency Core Actions
@@ -351,6 +379,42 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             keyEquivalent: "q",
             modifiers: [.command]
         ))
+    }
+
+    // MARK: - Voice Verbosity Submenu (L0-L3)
+
+    private func buildVoiceVerbositySubmenu() -> NSMenuItem {
+        let current = VoiceVerbosity.normalize(currentConfig.voiceVerbosity)
+        let shortName: String
+        switch current {
+        case .auto: shortName = "智能自动"
+        case .concise: shortName = "极简"
+        case .balanced: shortName = "精讲"
+        case .textOnly: shortName = "仅看文字"
+        }
+        let parent = makeItem(
+            title: "语音输出量档位（\(shortName)）",
+            symbol: "text.alignleft"
+        )
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+        let options: [(VoiceVerbosity, String, String)] = [
+            (.auto, "智能自动（L0–L3 声画分离）", "简单问题简短答，复杂代码自动弹出 L3 详情卡"),
+            (.concise, "极简（≤L1 短口语）", "始终保持简短利落的一两句口播"),
+            (.balanced, "精讲（L1–L2 结构要点）", "按分点清晰讲解重点内容"),
+            (.textOnly, "仅看文字（静音卡片）", "静默不发声，仅在屏幕上展示文字与详情卡")
+        ]
+        for (lvl, title, tip) in options {
+            sub.addItem(makeItem(
+                title: title,
+                action: #selector(handleSelectVoiceVerbosity(_:)),
+                state: current == lvl ? .on : .off,
+                representedObject: lvl.rawValue,
+                toolTip: tip
+            ))
+        }
+        parent.submenu = sub
+        return parent
     }
 
     // MARK: - Plan 1 Lightweight Pack Switcher Submenu
@@ -692,11 +756,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
             // 1. Default smart mode
             sub.addItem(makeItem(
-                title: "智能默认（待机 + 随机招牌动作）",
+                title: "智能默认（轮播全部 \(totalCount) 个动作）",
                 symbol: "wand.and.stars",
                 action: #selector(handleSetIdleMotionDefault),
                 state: activeMode == "default" ? .on : .off,
-                toolTip: "待机时自动保持呼吸并随机穿插角色招牌动作"
+                toolTip: "待机时自动轮播该角色全部动作"
             ))
 
             // 2. Pin single motion submenu
@@ -959,6 +1023,16 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    @objc private func handleSelectVoiceVerbosity(_ sender: NSMenuItem) {
+        if let verbosity = sender.representedObject as? String {
+            onSelectVoiceVerbosity?(verbosity)
+        }
+    }
+
+    @objc private func handleToggleTranscriptDrawer() {
+        onToggleTranscriptDrawer?()
+    }
+
     @objc private func handleToggleChatMode() {
         onToggleChatMode?()
     }
@@ -1035,7 +1109,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
         let daily = (pack.dailyIdlePool ?? []).filter { catalogIds.contains($0) }
         if !daily.isEmpty { return daily }
-        return catalog.filter { $0.category == "signature" }.map { $0.id }
+        return catalog.map { $0.id }
     }
 
     @objc private func handleSelectDailyPoolCarousel() {

@@ -15,6 +15,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := s.deps.Machine.Snapshot()
+	snap.Config = sanitizeConfigForClient(snap.Config)
 	s.deps.Hub.ServeHTTP(w, r, snap)
 }
 
@@ -31,6 +32,41 @@ func (s *Server) broadcastAudioPlay(ev model.AudioPlayEvent) {
 
 func (s *Server) broadcastAudioStop(reason string) {
 	s.broadcastEvent("audio_stop", model.AudioStopEvent{Reason: reason})
+	if s.voiceWS != nil {
+		s.voiceWS.BroadcastJSON(map[string]any{
+			"type":   "audio_stop",
+			"reason": reason,
+		})
+	}
+}
+
+func (s *Server) broadcastDetailCard(card model.VoiceDetailCardEvent) {
+	s.broadcastEvent("voice_detail_card", card)
+	if s.voiceWS != nil {
+		s.voiceWS.BroadcastJSON(map[string]any{
+			"type":          "detail_card",
+			"id":            card.ID,
+			"gen":           card.Gen,
+			"level":         card.Level,
+			"title":         card.Title,
+			"voice_summary": card.VoiceSummary,
+			"markdown_body": card.MarkdownBody,
+			"timestamp":     card.Timestamp,
+		})
+	}
+}
+
+func (s *Server) broadcastVoiceDegraded(reason, provider, fallback string) {
+	payload := map[string]any{
+		"type":     "degraded",
+		"reason":   reason,
+		"provider": provider,
+		"fallback": fallback,
+	}
+	s.broadcastEvent("voice_degraded", payload)
+	if s.voiceWS != nil {
+		s.voiceWS.BroadcastJSON(payload)
+	}
 }
 
 func (s *Server) broadcastLSStatusIfChanged() {
@@ -54,6 +90,15 @@ func (s *Server) emitVoiceTurnDone(gen uint64, hasAudio bool, route string) {
 		HasAudio: hasAudio,
 		Route:    route,
 	})
+	if s.voiceWS != nil {
+		s.voiceWS.BroadcastJSON(map[string]any{
+			"type":      "voice_turn_done",
+			"gen":       gen,
+			"hasAudio":  hasAudio,
+			"has_audio": hasAudio,
+			"route":     route,
+		})
+	}
 }
 
 func (s *Server) emitCue(cue model.Cue, text string, emotion model.Emotion, interrupt bool) {

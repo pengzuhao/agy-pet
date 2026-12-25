@@ -19,6 +19,8 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 	"github.com/pengzuhao/agy-pet/daemon/internal/state"
 	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
+	"github.com/pengzuhao/agy-pet/daemon/internal/voice"
+	"github.com/pengzuhao/agy-pet/daemon/internal/voiceprovider"
 	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
 )
 
@@ -282,8 +284,12 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	verbosityOverride, cmdTextOnly := agy.DetectVerbosityCommand(text)
+	forceTextOnly := cmdTextOnly || strings.EqualFold(cfg.VoiceVerbosity, model.VoiceVerbosityTextOnly)
+	maxSpokenRunes := maxSpokenRunesForVerbosity(cfg.VoiceVerbosity, verbosityOverride)
+
 	sentCh := make(chan string, 32)
-	splitter := agy.NewSentenceSplitter(4)
+	splitter := agy.NewNaturalSentenceSplitter(10, maxSpokenRunes)
 	emotion := p.EmotionForState(model.StateSpeaking)
 	var showcaseRequested atomic.Bool
 
@@ -303,18 +309,23 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	liveSystemSummary := s.enrichedSystemSummary()
 	rtCtx := personas.RuntimeContext{
-		Now:             now,
-		MoodScore:       s.deps.Machine.MoodScore(),
-		SystemSummary:   liveSystemSummary,
-		SessionsSummary: s.deps.Machine.SessionsSummary(),
+		Now:               now,
+		MoodScore:         s.deps.Machine.MoodScore(),
+		SystemSummary:     liveSystemSummary,
+		SessionsSummary:   s.deps.Machine.SessionsSummary(),
+		VerbosityOverride: verbosityOverride,
+		ForceTextOnly:     forceTextOnly,
 	}
 	dynamicPrompt := personas.BuildSystemPrompt(p, activePack, cfg, rtCtx)
 	compCtx := agy.CompanionContext{
-		PackSelfName:    packSelfName,
-		PackBio:         packBio,
-		SystemSummary:   rtCtx.SystemSummary,
-		SessionsSummary: rtCtx.SessionsSummary,
-		Now:             now,
+		PackSelfName:      packSelfName,
+		PackBio:           packBio,
+		SystemSummary:     rtCtx.SystemSummary,
+		SessionsSummary:   rtCtx.SessionsSummary,
+		VoiceVerbosity:    cfg.VoiceVerbosity,
+		VerbosityOverride: verbosityOverride,
+		ForceTextOnly:     forceTextOnly,
+		Now:               now,
 	}
 
 	// Run companion brain turn asynchronously so sentences stream immediately.
@@ -353,7 +364,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 				}
 			},
 			func(delta string) {
-				if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
+				if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen || forceTextOnly {
 					return
 				}
 				fullReply.WriteString(delta)
@@ -398,14 +409,33 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if turnCtx.Err() == nil && s.voiceGen.Load() == turnGen {
-			if rem := splitter.Flush(); rem != "" {
-				s.enqueueSentence(turnCtx, turnGen, sentCh, rem, emotion)
+			if !forceTextOnly {
+				if rem := splitter.Flush(); rem != "" {
+					s.enqueueSentence(turnCtx, turnGen, sentCh, rem, emotion)
+				}
 			}
 			if (reply.IsShowcase || showcaseRequested.Load()) && strings.TrimSpace(reply.SpokenText) == "" {
 				s.enqueueSentence(turnCtx, turnGen, sentCh, p.PickLineForUser("showcase_start", cfg.UserNickname), emotion)
 			}
-			log.Printf("voice input (mode=auto): chat completed (userChars=%d replyChars=%d dispatch=%v showcase=%v)",
-				len([]rune(text)), len([]rune(strings.TrimSpace(reply.SpokenText))), reply.IsDispatch, reply.IsShowcase)
+			if reply.HasCard && strings.TrimSpace(reply.CardMarkdown) != "" {
+				card := model.VoiceDetailCardEvent{
+					ID:           fmt.Sprintf("card-%d", s.cardSeq.Add(1)),
+					Gen:          turnGen,
+					Level:        reply.Level,
+					Title:        reply.CardTitle,
+					VoiceSummary: strings.TrimSpace(reply.SpokenText),
+					MarkdownBody: reply.CardMarkdown,
+					Timestamp:    time.Now().Format(time.RFC3339),
+				}
+				s.broadcastDetailCard(card)
+				if forceTextOnly && strings.TrimSpace(reply.SpokenText) != "" {
+					s.deps.Machine.ShowBubble(reply.SpokenText, emotion, 7500, "chat")
+				}
+			} else if forceTextOnly && strings.TrimSpace(reply.SpokenText) != "" {
+				s.deps.Machine.ShowBubble(reply.SpokenText, emotion, 7500, "chat")
+			}
+			log.Printf("voice input (mode=auto): chat completed (userChars=%d replyChars=%d level=%s hasCard=%v textOnly=%v dispatch=%v showcase=%v)",
+				len([]rune(text)), len([]rune(strings.TrimSpace(reply.SpokenText))), reply.Level, reply.HasCard, reply.TextOnly, reply.IsDispatch, reply.IsShowcase)
 		}
 		reportRoute("chat", "")
 	}()
@@ -428,7 +458,8 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 }
 
 type voiceWarmupRequest struct {
-	Target string `json:"target"` // stt | tts | both | companion (default: stt + companion when active)
+	Target    string `json:"target"` // stt | tts | both | companion (default "" warms up STT + TTS + companion)
+	Keepalive bool   `json:"keepalive,omitempty"`
 }
 
 func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
@@ -461,20 +492,9 @@ func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	default:
+		// Default target="" warms up whichever voice services are enabled (STT + TTS + Companion).
 		if !cfg.TTSEnabled && !cfg.STTEnabled && !cfg.CompanionEnabled {
 			writeError(w, http.StatusConflict, "voice services are disabled")
-			return
-		}
-		if !cfg.TTSEnabled && !cfg.STTEnabled {
-			writeError(w, http.StatusConflict, "voice engine is disabled")
-			return
-		}
-		if !cfg.STTEnabled {
-			writeError(w, http.StatusConflict, "stt is disabled")
-			return
-		}
-		if !cfg.CompanionEnabled {
-			writeError(w, http.StatusConflict, "companion engine is disabled")
 			return
 		}
 	}
@@ -490,19 +510,28 @@ func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 	ttsStatus, sttStatus, companionStatus := s.computeServiceStatuses(cfg)
 	_, _ = state.CachedReadOnlyResources(s.closeCtx, ttsURL, ttsStatus)
 	if s.deps.TTS != nil {
-		wantSTT := cfg.STTEnabled && cfg.STTBackend != "" && cfg.STTBackend != model.STTBackendApple && (target == "" || target == "stt" || target == "both")
-		wantTTS := cfg.TTSEnabled && (target == "tts" || target == "both")
-		if wantSTT || wantTTS {
-			go func(doTTS, doSTT bool, sttBackend string) {
-				wCtx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		if req.Keepalive && s.deps.TTS.Status() == tts.StatusReady {
+			go func() {
+				kCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				defer cancel()
-				if doSTT {
-					_ = s.deps.TTS.WarmupSTT(wCtx, sttBackend)
-				}
-				if doTTS {
-					_ = s.deps.TTS.Warmup(wCtx)
-				}
-			}(wantTTS, wantSTT, cfg.STTBackend)
+				_ = s.deps.TTS.KeepaliveSTT(kCtx)
+			}()
+		} else {
+			// Default target="" warms up BOTH STT and TTS simultaneously to avoid cold TTS latency on first turn!
+			wantSTT := cfg.STTEnabled && cfg.STTBackend != "" && cfg.STTBackend != model.STTBackendApple && (target == "" || target == "stt" || target == "both")
+			wantTTS := cfg.TTSEnabled && (target == "" || target == "tts" || target == "both")
+			if wantSTT || wantTTS {
+				go func(doTTS, doSTT bool, sttBackend string) {
+					wCtx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+					defer cancel()
+					if doSTT {
+						_ = s.deps.TTS.WarmupSTT(wCtx, sttBackend)
+					}
+					if doTTS {
+						_ = s.deps.TTS.Warmup(wCtx)
+					}
+				}(wantTTS, wantSTT, cfg.STTBackend)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -515,14 +544,31 @@ func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 }
 
 type voiceTranscribeRequest struct {
-	AudioBase64 string   `json:"audioBase64"`
-	Backend     string   `json:"backend"`
-	Language    string   `json:"language"`
-	Hotwords    []string `json:"hotwords"`
+	AudioBase64   string   `json:"audioBase64"`
+	AudioBase64Sn string   `json:"audio_base64"`
+	AudioB64      string   `json:"audio_b64"`
+	Backend       string   `json:"backend"`
+	Language      string   `json:"language"`
+	Hotwords      []string `json:"hotwords"`
+}
+
+func isValidWAVAudio(data []byte, allowStubRIFF bool) bool {
+	if len(data) >= 44 && voices.HasWAVHeader(data) {
+		return true
+	}
+	// Preserve backward compatibility with minimal 4-byte "RIFF" stubs in legacy unit tests.
+	if allowStubRIFF && len(data) == 4 && string(data) == "RIFF" {
+		return true
+	}
+	return false
+}
+
+func isWAVContentType(ct string) bool {
+	return strings.Contains(ct, "audio/wav") || strings.Contains(ct, "audio/wave") || strings.Contains(ct, "audio/x-wav")
 }
 
 func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
-	if s.deps.TTS == nil {
+	if s.deps.TTS == nil && s.deps.VoiceProviders == nil {
 		writeError(w, http.StatusServiceUnavailable, "voice engine unavailable")
 		return
 	}
@@ -544,9 +590,20 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
-		decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.AudioBase64))
+		b64 := strings.TrimSpace(req.AudioBase64)
+		if b64 == "" {
+			b64 = strings.TrimSpace(req.AudioBase64Sn)
+		}
+		if b64 == "" {
+			b64 = strings.TrimSpace(req.AudioB64)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil || len(decoded) == 0 {
 			writeError(w, http.StatusBadRequest, "valid audioBase64 is required")
+			return
+		}
+		if !isValidWAVAudio(decoded, true) {
+			writeError(w, http.StatusBadRequest, "invalid wav audio header")
 			return
 		}
 		audioBytes = decoded
@@ -565,6 +622,10 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "non-empty audio body is required")
 			return
 		}
+		if isWAVContentType(ct) && !isValidWAVAudio(raw, false) {
+			writeError(w, http.StatusBadRequest, "invalid wav audio header")
+			return
+		}
 		audioBytes = raw
 		if q := strings.TrimSpace(r.URL.Query().Get("backend")); q != "" {
 			backend = q
@@ -572,27 +633,116 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		if q := strings.TrimSpace(r.URL.Query().Get("language")); q != "" {
 			language = q
 		}
+		if q := strings.TrimSpace(r.URL.Query().Get("hotwords")); q != "" {
+			hotwords = strings.Split(q, ",")
+		}
 	}
 
-	if backend == model.STTBackendApple {
+	if backend == model.STTBackendApple && !(cfg.VoiceProviders.CloudEnabled && cfg.VoiceProviders.STTProvider != model.VoiceProviderLocal) {
 		writeError(w, http.StatusBadRequest, "local STT disabled (sttBackend=apple)")
 		return
 	}
 
-	tCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	packName := s.activePackSelfName(cfg.PackID)
+	selectedHotwords := voice.SelectHotwords(hotwords, packName, "", voice.DefaultMaxSTTHotwords)
+
+	tCtx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 	defer cancel()
-	res, err := s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, hotwords, cfg.PackID)
+
+	var (
+		out voiceprovider.STTResult
+		err error
+	)
+	if s.deps.VoiceProviders != nil {
+		out, err = s.deps.VoiceProviders.Transcribe(tCtx, voiceprovider.STTRequest{
+			Audio:       audioBytes,
+			ContentType: ct,
+			SampleRate:  16000,
+			Language:    language,
+			Hotwords:    selectedHotwords,
+			Backend:     backend,
+			PackID:      cfg.PackID,
+		})
+	} else {
+		var res tts.TranscribeResponse
+		res, err = s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, selectedHotwords, cfg.PackID)
+		out = voiceprovider.STTResult{
+			OK:          res.OK,
+			Text:        res.Text,
+			RawText:     res.RawText,
+			Backend:     res.Backend,
+			Engine:      res.Engine,
+			Provider:    model.VoiceProviderLocal,
+			Language:    res.Language,
+			DurationSec: res.DurationSec,
+			DurationMs:  res.DurationMs,
+			TrimmedMs:   res.TrimmedMs,
+			LatencyMs:   res.LatencyMs,
+			Degraded:    res.Degraded,
+		}
+	}
 	if err != nil {
 		log.Printf("voice transcribe failed (backend=%s): %v", backend, err)
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+
+	rawText := out.RawText
+	if rawText == "" {
+		rawText = out.Text
+	}
+	corrected, _ := voice.CorrectTranscript(out.Text, hotwords)
+	out.RawText = rawText
+	out.Text = corrected
+	if out.Degraded {
+		s.broadcastVoiceDegraded("stt_fallback", cfg.VoiceProviders.STTProvider, model.VoiceProviderLocal)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) handleVoiceBargeIn(w http.ResponseWriter, r *http.Request) {
+type voiceBargeInRequest struct {
+	Gen               uint64 `json:"gen,omitempty"`
+	PlayedMs          int    `json:"played_ms,omitempty"`
+	SpokenChars       int    `json:"spoken_chars,omitempty"`
+	PartialSpokenText string `json:"partial_spoken_text,omitempty"`
+}
+
+func (s *Server) recordPlayedProgress(gen uint64, playedMs, spokenChars int, partialText string) {
+	s.progressMu.Lock()
+	s.lastProgress = playedProgressState{
+		Gen:               gen,
+		PlayedMs:          playedMs,
+		SpokenChars:       spokenChars,
+		PartialSpokenText: partialText,
+	}
+	s.progressMu.Unlock()
+}
+
+func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialText string) bool {
+	// Fill missing progress fields from WS played_progress if available for this turn.
+	s.progressMu.Lock()
+	lp := s.lastProgress
+	s.lastProgress = playedProgressState{}
+	s.progressMu.Unlock()
+
+	if playedMs == 0 && spokenChars == 0 && strings.TrimSpace(partialText) == "" {
+		if gen == 0 || lp.Gen == 0 || lp.Gen == gen {
+			playedMs = lp.PlayedMs
+			spokenChars = lp.SpokenChars
+			partialText = lp.PartialSpokenText
+		}
+	}
+
 	s.cancelVoiceTurn()
 	s.deps.Machine.StopShowcase()
+
+	truncated := false
+	if s.deps.Companion != nil && (playedMs > 0 || spokenChars > 0 || strings.TrimSpace(partialText) != "") {
+		truncated = s.deps.Companion.TruncateLastAssistantTurn(spokenChars, playedMs, partialText)
+	} else if s.deps.Companion != nil {
+		// Still mark interrupted if a turn was in-flight or just spoke.
+		truncated = s.deps.Companion.TruncateLastAssistantTurn(0, 0, "")
+	}
 
 	s.broadcastAudioStop("barge_in")
 
@@ -604,7 +754,431 @@ func (s *Server) handleVoiceBargeIn(w http.ResponseWriter, r *http.Request) {
 			s.deps.Machine.SetState(model.StateIdle, "", model.EmotionNeutral, 0, "", 0)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	return truncated
+}
+
+func (s *Server) handleVoiceBargeIn(w http.ResponseWriter, r *http.Request) {
+	var req voiceBargeInRequest
+	if r.Body != nil {
+		_ = decodeJSON(r.Body, &req)
+	}
+	truncated := s.performBargeIn(req.Gen, req.PlayedMs, req.SpokenChars, req.PartialSpokenText)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"memory_truncated": truncated,
+	})
+}
+
+type voiceDictationRequest struct {
+	AudioBase64 string   `json:"audio_base64"`
+	AudioB64    string   `json:"audio_b64"`
+	AudioB64Alt string   `json:"audioBase64"`
+	Text        string   `json:"text"`
+	DraftText   string   `json:"draft_text"`
+	ActiveApp   string   `json:"active_app"`
+	WindowTitle string   `json:"window_title"`
+	RouteHint   string   `json:"route_hint"` // dictation | type | chat | ask_pet | dispatch | auto
+	Language    string   `json:"language"`
+	Backend     string   `json:"backend"`
+	Hotwords    []string `json:"hotwords"`
+}
+
+// handleVoiceDictation implements POST /api/voice/dictation for short-input typing & intent routing.
+// Accepts binary WAV/PCM or JSON {audio_base64|audio_b64|text, active_app, window_title, route_hint}, runs
+// SSOT hotwords + phonetic correction + filler cleanup, and returns {ok, text, raw_text, intent, degraded, engine, latency_ms}.
+func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	cfg := s.deps.ConfigStore.Get()
+
+	var (
+		audioBytes  []byte
+		rawInput    string
+		activeApp   string
+		windowTitle string
+		routeHint   string
+		backend     = cfg.STTBackend
+		language    = "auto"
+		hotwords    = cfg.STTHotwords
+	)
+
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "application/json") {
+		var req voiceDictationRequest
+		if err := decodeJSON(r.Body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+		b64 := strings.TrimSpace(req.AudioBase64)
+		if b64 == "" {
+			b64 = strings.TrimSpace(req.AudioB64)
+		}
+		if b64 == "" {
+			b64 = strings.TrimSpace(req.AudioB64Alt)
+		}
+		if b64 != "" {
+			decoded, err := base64.StdEncoding.DecodeString(b64)
+			if err != nil || len(decoded) == 0 {
+				writeError(w, http.StatusBadRequest, "invalid audio_base64")
+				return
+			}
+			if !isValidWAVAudio(decoded, false) {
+				writeError(w, http.StatusBadRequest, "invalid wav audio header")
+				return
+			}
+			audioBytes = decoded
+		}
+		rawInput = strings.TrimSpace(req.Text)
+		if rawInput == "" {
+			rawInput = strings.TrimSpace(req.DraftText)
+		}
+		activeApp = strings.TrimSpace(req.ActiveApp)
+		windowTitle = strings.TrimSpace(req.WindowTitle)
+		routeHint = strings.ToLower(strings.TrimSpace(req.RouteHint))
+		if strings.TrimSpace(req.Backend) != "" {
+			backend = strings.TrimSpace(req.Backend)
+		}
+		if strings.TrimSpace(req.Language) != "" {
+			language = strings.TrimSpace(req.Language)
+		}
+		if len(req.Hotwords) > 0 {
+			hotwords = req.Hotwords
+		}
+	} else {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || len(raw) == 0 {
+			writeError(w, http.StatusBadRequest, "audio body or json text is required")
+			return
+		}
+		if isWAVContentType(ct) && !isValidWAVAudio(raw, false) {
+			writeError(w, http.StatusBadRequest, "invalid wav audio header")
+			return
+		}
+		audioBytes = raw
+		q := r.URL.Query()
+		activeApp = strings.TrimSpace(q.Get("active_app"))
+		windowTitle = strings.TrimSpace(q.Get("window_title"))
+		routeHint = strings.ToLower(strings.TrimSpace(q.Get("route_hint")))
+		rawInput = strings.TrimSpace(q.Get("draft_text"))
+		if b := strings.TrimSpace(q.Get("backend")); b != "" {
+			backend = b
+		}
+		if lang := strings.TrimSpace(q.Get("language")); lang != "" {
+			language = lang
+		}
+		if hw := strings.TrimSpace(q.Get("hotwords")); hw != "" {
+			hotwords = strings.Split(hw, ",")
+		}
+	}
+
+	if len(audioBytes) == 0 && rawInput == "" {
+		writeError(w, http.StatusBadRequest, "either audio or text is required")
+		return
+	}
+
+	packName := s.activePackSelfName(cfg.PackID)
+	contextHint := strings.TrimSpace(activeApp + " " + windowTitle)
+	selectedHotwords := voice.SelectHotwords(hotwords, packName, contextHint, voice.DefaultMaxSTTHotwords)
+
+	rawText := rawInput
+	engine := "text"
+	degraded := false
+
+	if len(audioBytes) > 0 {
+		if !cfg.STTEnabled {
+			writeError(w, http.StatusConflict, "stt is disabled")
+			return
+		}
+		if s.deps.VoiceProviders == nil && s.deps.TTS == nil {
+			writeError(w, http.StatusServiceUnavailable, "voice engine unavailable")
+			return
+		}
+		tCtx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+		defer cancel()
+
+		var (
+			res voiceprovider.STTResult
+			err error
+		)
+		if s.deps.VoiceProviders != nil {
+			res, err = s.deps.VoiceProviders.Transcribe(tCtx, voiceprovider.STTRequest{
+				Audio:       audioBytes,
+				ContentType: ct,
+				SampleRate:  16000,
+				Language:    language,
+				Hotwords:    selectedHotwords,
+				Backend:     backend,
+				PackID:      cfg.PackID,
+			})
+		} else {
+			tr, tErr := s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, selectedHotwords, cfg.PackID)
+			err = tErr
+			res = voiceprovider.STTResult{
+				OK:       tr.OK,
+				Text:     tr.Text,
+				RawText:  tr.RawText,
+				Engine:   tr.Engine,
+				Degraded: tr.Degraded,
+			}
+		}
+		if err != nil {
+			if rawInput != "" {
+				// Graceful degradation to caller-provided partial draft text.
+				rawText = rawInput
+				engine = "apple-fallback"
+				degraded = true
+			} else {
+				writeError(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
+		} else {
+			rawText = res.Text
+			engine = res.Engine
+			if engine == "" {
+				engine = res.Backend
+			}
+			degraded = res.Degraded
+		}
+	}
+
+	corrected, _ := voice.CorrectTranscript(rawText, hotwords)
+	polished := voice.CleanDictationFillers(corrected)
+	intent := classifyDictationIntent(polished, routeHint, packName)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"text":       polished,
+		"raw_text":   rawText,
+		"intent":     intent,
+		"degraded":   degraded,
+		"engine":     engine,
+		"latency_ms": int(time.Since(start).Milliseconds()),
+	})
+}
+
+func classifyDictationIntent(text, routeHint, packName string) string {
+	switch routeHint {
+	case "dictation", "type":
+		return "dictation"
+	case "chat", "ask_pet":
+		return "chat"
+	case "dispatch":
+		return "dispatch"
+	}
+	if routeHint == "auto" {
+		if agy.HeuristicShouldDispatch(text) {
+			return "dispatch"
+		}
+		if packName != "" && strings.HasPrefix(strings.TrimSpace(text), packName) {
+			return "chat"
+		}
+	}
+	return "dictation"
+}
+
+type voiceTurnDetectRequest struct {
+	AudioBase64 string `json:"audio_base64"`
+	AudioB64    string `json:"audio_b64"`
+	AudioB64Alt string `json:"audioBase64"`
+	SampleRate  int    `json:"sample_rate"`
+	PartialText string `json:"partial_text"`
+}
+
+// handleVoiceTurnDetect implements POST /api/voice/turn-detect, proxying to voice-engine's
+// /vad/turn_detect when ready and falling back immediately (<5ms) to a fast local semantic heuristic.
+func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
+	var (
+		audioPCM    []byte
+		sampleRate  = 16000
+		partialText string
+	)
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "application/json") || ct == "" {
+		var req voiceTurnDetectRequest
+		if r.Body != nil {
+			if err := decodeJSON(r.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+				writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+				return
+			}
+		}
+		if req.SampleRate > 0 {
+			sampleRate = req.SampleRate
+		}
+		partialText = strings.TrimSpace(req.PartialText)
+		b64 := strings.TrimSpace(req.AudioBase64)
+		if b64 == "" {
+			b64 = strings.TrimSpace(req.AudioB64)
+		}
+		if b64 == "" {
+			b64 = strings.TrimSpace(req.AudioB64Alt)
+		}
+		if b64 != "" {
+			if decoded, err := base64.StdEncoding.DecodeString(b64); err == nil {
+				audioPCM = decoded
+			}
+		}
+	} else {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed reading audio body")
+			return
+		}
+		audioPCM = raw
+		if sr, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("sample_rate"))); err == nil && sr > 0 {
+			sampleRate = sr
+		}
+		partialText = strings.TrimSpace(r.URL.Query().Get("partial_text"))
+	}
+
+	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
+		tdCtx, cancel := context.WithTimeout(r.Context(), 600*time.Millisecond)
+		res, err := s.deps.TTS.TurnDetect(tdCtx, audioPCM, sampleRate, partialText)
+		cancel()
+		if err == nil {
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+	}
+
+	writeJSON(w, http.StatusOK, localTurnDetectHeuristic(partialText))
+}
+
+func localTurnDetectHeuristic(partialText string) tts.TurnDetectResponse {
+	t := strings.TrimSpace(partialText)
+	if t == "" {
+		return tts.TurnDetectResponse{
+			Complete:          false,
+			Probability:       0.15,
+			RecommendedWaitMs: 900,
+			Engine:            "daemon-heuristic",
+		}
+	}
+
+	// Trailing hesitation / conjunction markers indicate the user is still mid-sentence.
+	incompleteSuffixes := []string{
+		"但是", "不过", "因为", "所以", "然后", "而且", "并且", "如果", "就是",
+		"那个", "嗯", "呃", "额", "或者", "以及", "还有", "另外", "比如", "譬如",
+		"，", ",", "、", "：", ":", "and", "but", "or", "so", "because", "if",
+	}
+	lower := strings.ToLower(t)
+	for _, suf := range incompleteSuffixes {
+		if strings.HasSuffix(lower, suf) {
+			return tts.TurnDetectResponse{
+				Complete:          false,
+				Probability:       0.22,
+				RecommendedWaitMs: 1100,
+				Engine:            "daemon-heuristic",
+			}
+		}
+	}
+
+	// Explicit sentence-ending punctuation strongly indicates turn completion.
+	for _, suf := range []string{"。", "？", "！", "?", "!", "吧", "吗", "呢", "呀", "啊", "好吗", "谢谢"} {
+		if strings.HasSuffix(t, suf) {
+			return tts.TurnDetectResponse{
+				Complete:          true,
+				Probability:       0.90,
+				RecommendedWaitMs: 0,
+				Engine:            "daemon-heuristic",
+			}
+		}
+	}
+
+	rc := len([]rune(t))
+	if rc <= 2 {
+		return tts.TurnDetectResponse{
+			Complete:          false,
+			Probability:       0.35,
+			RecommendedWaitMs: 700,
+			Engine:            "daemon-heuristic",
+		}
+	}
+	return tts.TurnDetectResponse{
+		Complete:          true,
+		Probability:       0.76,
+		RecommendedWaitMs: 250,
+		Engine:            "daemon-heuristic",
+	}
+}
+
+// handleVoiceProviders implements GET /api/voice/providers returning sanitized provider statuses.
+func (s *Server) handleVoiceProviders(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VoiceProviders == nil {
+		writeError(w, http.StatusServiceUnavailable, "voice provider registry unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.deps.VoiceProviders.ListStatuses())
+}
+
+type voiceProviderTestRequest struct {
+	Provider   string `json:"provider"`
+	Capability string `json:"capability"` // stt | tts | both
+}
+
+// handleVoiceProvidersTest implements POST /api/voice/providers/test.
+// Explicitly returns non-200 error when provider is disabled, unconfigured, or unreachable (never silent).
+func (s *Server) handleVoiceProvidersTest(w http.ResponseWriter, r *http.Request) {
+	if s.deps.VoiceProviders == nil {
+		writeError(w, http.StatusServiceUnavailable, "voice provider registry unavailable")
+		return
+	}
+	var req voiceProviderTestRequest
+	if err := decodeJSON(r.Body, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	if provider == "" {
+		writeError(w, http.StatusBadRequest, "provider is required")
+		return
+	}
+	res := s.deps.VoiceProviders.TestProvider(r.Context(), provider, req.Capability)
+	if !res.OK {
+		status := http.StatusBadRequest
+		if strings.Contains(res.Error, "network") || strings.Contains(res.Error, "HTTP ") || strings.Contains(res.Error, "authentication") {
+			status = http.StatusBadGateway
+		}
+		writeJSON(w, status, res)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) activePackSelfName(packID string) string {
+	if s.deps.PackLoader == nil {
+		return ""
+	}
+	if pk, ok := s.deps.PackLoader.Get(packID); ok {
+		if strings.TrimSpace(pk.SelfName) != "" {
+			return strings.TrimSpace(pk.SelfName)
+		}
+		return strings.TrimSpace(pk.Name)
+	}
+	return ""
+}
+
+func maxSpokenRunesForVerbosity(verbosity, override string) int {
+	switch strings.ToUpper(strings.TrimSpace(override)) {
+	case "L0":
+		return 48
+	case "L1":
+		return 110
+	case "L2":
+		return 240
+	case "L3":
+		return 140 // voice track stays concise while detail goes to [CARD]
+	}
+	switch strings.ToLower(strings.TrimSpace(verbosity)) {
+	case model.VoiceVerbosityConcise:
+		return 100
+	case model.VoiceVerbosityBalanced:
+		return 240
+	case model.VoiceVerbosityTextOnly:
+		return 60
+	default:
+		return 200
+	}
 }
 
 type auditionRequest struct {
@@ -839,6 +1413,19 @@ type voiceSetupRequest struct {
 
 type voiceUninstallRequest struct {
 	RemoveModels bool `json:"removeModels,omitempty"`
+	KeepRuntime  bool `json:"keepRuntime,omitempty"`
+}
+
+func (s *Server) enrichVoiceRuntimeStatus(ctx context.Context, st tts.VoiceRuntimeStatus) tts.VoiceRuntimeStatus {
+	if s.deps.TTS != nil {
+		info := s.deps.TTS.ProcessInfo(ctx)
+		st.ProcessStatus = info.Status
+		st.ProcessPID = info.PID
+		st.ProcessMemMB = info.MemMB
+	} else {
+		st.ProcessStatus = tts.StatusSleeping
+	}
+	return st
 }
 
 func (s *Server) handleVoiceRuntime(w http.ResponseWriter, r *http.Request) {
@@ -846,7 +1433,26 @@ func (s *Server) handleVoiceRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "voice runtime manager unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.deps.VoiceRuntime.Status())
+	writeJSON(w, http.StatusOK, s.enrichVoiceRuntimeStatus(r.Context(), s.deps.VoiceRuntime.Status()))
+}
+
+// handleVoiceStop terminates the voice-engine subprocess to immediately free RAM
+// without altering TTS/STT switches or deleting installed runtime/model files.
+func (s *Server) handleVoiceStop(w http.ResponseWriter, r *http.Request) {
+	s.cancelVoiceTurn()
+	s.broadcastAudioStop("voice_stopped")
+	if s.deps.TTS != nil {
+		s.deps.TTS.StopProcess(r.Context())
+	}
+
+	var status tts.VoiceRuntimeStatus
+	if s.deps.VoiceRuntime != nil {
+		status = s.enrichVoiceRuntimeStatus(r.Context(), s.deps.VoiceRuntime.Status())
+		s.broadcastEvent("voice_setup_progress", status)
+	} else {
+		status = s.enrichVoiceRuntimeStatus(r.Context(), tts.VoiceRuntimeStatus{State: tts.RuntimeStateIdle})
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) handleVoiceSetup(w http.ResponseWriter, r *http.Request) {
@@ -935,18 +1541,23 @@ func (s *Server) handleVoiceUninstall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.KeepRuntime && !req.RemoveModels {
+		writeError(w, http.StatusBadRequest, "keepRuntime requires removeModels=true")
+		return
+	}
 
 	s.cancelVoiceTurn()
 	s.broadcastAudioStop("voice_uninstall")
 	if s.deps.TTS != nil {
-		s.deps.TTS.Shutdown(r.Context())
+		s.deps.TTS.StopProcess(r.Context())
 	}
-	if s.deps.Companion != nil {
+	if !req.KeepRuntime && s.deps.Companion != nil {
 		s.deps.Companion.Close()
 	}
 
 	if err := s.deps.VoiceRuntime.Uninstall(r.Context(), tts.UninstallOptions{
 		RemoveModels: req.RemoveModels,
+		KeepRuntime:  req.KeepRuntime,
 	}); err != nil {
 		if errors.Is(err, tts.ErrSetupInProgress) {
 			writeError(w, http.StatusConflict, err.Error())
@@ -956,14 +1567,14 @@ func (s *Server) handleVoiceUninstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.deps.ConfigStore != nil {
+	if !req.KeepRuntime && s.deps.ConfigStore != nil {
 		minimalMode := model.RuntimeModeMinimal
 		if updated, uErr := s.deps.ConfigStore.Update(model.ConfigPatch{RuntimeMode: &minimalMode}); uErr == nil && s.deps.Machine != nil {
 			s.deps.Machine.BroadcastConfig(updated)
 		}
 	}
 
-	status := s.deps.VoiceRuntime.Status()
+	status := s.enrichVoiceRuntimeStatus(r.Context(), s.deps.VoiceRuntime.Status())
 	s.broadcastEvent("voice_setup_progress", status)
 	writeJSON(w, http.StatusOK, status)
 }

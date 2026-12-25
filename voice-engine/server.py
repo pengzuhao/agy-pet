@@ -61,7 +61,13 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from stt import DEFAULT_MLX_CACHE_LIMIT_MB, DEFAULT_STT_IDLE_UNLOAD_SEC, LocalSTTEngine
+from stt import (
+    DEFAULT_MLX_CACHE_LIMIT_MB,
+    DEFAULT_STT_IDLE_UNLOAD_SEC,
+    LocalSTTEngine,
+    STTCancelledError,
+)
+from turn_detect import TurnDetector
 
 DEFAULT_TTS_IDLE_UNLOAD_SEC = 180
 
@@ -312,6 +318,153 @@ def _build_streaming_wav_header(
         b"data",
         0xFFFFFFFF,
     )
+
+
+def _resample_mono_float(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    """Resample mono float32 waveform to dst_sr using polyphase filtering."""
+    x = np.asarray(samples, dtype=np.float32)
+    if x.size == 0 or src_sr <= 0 or dst_sr <= 0 or src_sr == dst_sr:
+        return x
+    from scipy.signal import resample_poly
+
+    g = math.gcd(int(src_sr), int(dst_sr))
+    up = int(dst_sr) // g
+    down = int(src_sr) // g
+    return resample_poly(x, up, down).astype(np.float32)
+
+
+def _time_stretch_wsola(
+    samples: np.ndarray,
+    speed: float,
+    sample_rate: int = OUTPUT_SAMPLE_RATE,
+) -> np.ndarray:
+    """Lightweight pure-NumPy pitch-preserving WSOLA time-scale modification.
+
+    Changes speech rate by `speed` (e.g. 1.25 = 25% faster / shorter, 0.8 = slower / longer)
+    without pitch distortion. Fast enough (<3ms/sec) for streaming 0.5s chunks.
+    """
+    x = np.asarray(samples, dtype=np.float32)
+    if x.ndim > 1:
+        x = x.mean(axis=-1)
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    spd = max(0.5, min(2.0, float(speed)))
+    if abs(spd - 1.0) <= 0.02 or x.size < 128 or sample_rate <= 0:
+        return x
+
+    # 28ms even window (e.g. 672 samples @ 24kHz) with 50% Hann overlap (exact COLA)
+    win_len = max(64, int(round(sample_rate * 0.028)) & ~1)
+    if x.size < win_len + 16:
+        win_len = max(32, (x.size // 4) * 2)
+    if win_len < 32 or x.size <= win_len:
+        return x
+
+    hs = win_len // 2
+    ha = float(hs) * spd
+    delta = max(1, min(hs // 2, int(round(sample_rate * 0.008))))
+    win = (0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(win_len, dtype=np.float32) / float(win_len)))).astype(
+        np.float32
+    )
+
+    est_out = max(win_len, int(round(x.size / spd)) + win_len)
+    out = np.zeros(est_out, dtype=np.float32)
+    norm = np.zeros(est_out, dtype=np.float32)
+
+    # Place first analysis frame
+    out[:win_len] += x[:win_len] * win
+    norm[:win_len] += win
+    prev_in = 0
+    max_in = x.size - win_len
+    last_out_end = win_len
+
+    k = 1
+    while True:
+        ideal_in = int(round(k * ha))
+        if ideal_in > max_in:
+            break
+        out_pos = k * hs
+        if out_pos + win_len > out.size:
+            pad_n = out_pos + win_len - out.size + win_len
+            out = np.pad(out, (0, pad_n))
+            norm = np.pad(norm, (0, pad_n))
+
+        ref_start = prev_in + hs
+        ref_end = ref_start + hs
+        if ref_end <= x.size:
+            ref = x[ref_start:ref_end]
+            s_min = max(0, ideal_in - delta)
+            s_max = min(max_in, ideal_in + delta)
+            if s_max > s_min:
+                search = x[s_min : s_max + hs]
+                corr = np.correlate(search, ref, mode="valid")
+                # Normalize by local RMS to prefer phase alignment over sheer amplitude
+                sq = search * search
+                csum = np.empty(sq.size + 1, dtype=np.float32)
+                csum[0] = 0.0
+                np.cumsum(sq, out=csum[1:])
+                cand_energy = np.maximum(csum[hs:] - csum[:-hs], 1e-8)
+                scores = corr / np.sqrt(cand_energy)
+                best_in = s_min + int(np.argmax(scores))
+            else:
+                best_in = s_min
+        else:
+            best_in = ideal_in
+
+        out[out_pos : out_pos + win_len] += x[best_in : best_in + win_len] * win
+        norm[out_pos : out_pos + win_len] += win
+        prev_in = best_in
+        last_out_end = out_pos + win_len
+        k += 1
+
+    target_len = max(1, min(last_out_end, int(round(x.size / spd))))
+    y = out[:target_len]
+    w_sum = norm[:target_len]
+    nz = w_sum > 1e-4
+    y[nz] /= w_sum[nz]
+    return np.clip(y, -1.0, 1.0).astype(np.float32)
+
+
+class _StreamingTimeStretcher:
+    """Stateful chunked wrapper around WSOLA with smooth cross-faded chunk boundaries."""
+
+    def __init__(self, speed: float, sample_rate: int = OUTPUT_SAMPLE_RATE) -> None:
+        self.speed = max(0.5, min(2.0, float(speed)))
+        self.sample_rate = int(sample_rate)
+        self.active = abs(self.speed - 1.0) > 0.02
+        self._fade_len = max(16, int(round(self.sample_rate * 0.008)))
+        self._carry: np.ndarray | None = None
+
+    def process(self, chunk: np.ndarray, sample_rate: int | None = None) -> np.ndarray:
+        x = np.asarray(chunk, dtype=np.float32)
+        if not self.active or x.size == 0:
+            return x
+        sr = int(sample_rate or self.sample_rate)
+        if sr != self.sample_rate:
+            self.sample_rate = sr
+            self._fade_len = max(16, int(round(sr * 0.008)))
+
+        stretched = _time_stretch_wsola(x, self.speed, sample_rate=sr)
+        if stretched.size == 0:
+            return stretched
+
+        if self._carry is not None and self._carry.size > 0:
+            ov = min(self._carry.size, stretched.size)
+            if ov > 1:
+                ramp = np.linspace(0.0, 1.0, ov, dtype=np.float32)
+                stretched = stretched.copy()
+                stretched[:ov] = self._carry[-ov:] * (1.0 - ramp) + stretched[:ov] * ramp
+            self._carry = None
+
+        if stretched.size > self._fade_len * 2:
+            self._carry = stretched[-self._fade_len :].copy()
+            return stretched[: -self._fade_len]
+        return stretched
+
+    def flush(self) -> np.ndarray:
+        if self._carry is not None and self._carry.size > 0:
+            rem = self._carry
+            self._carry = None
+            return rem
+        return np.zeros(0, dtype=np.float32)
 
 
 def _soft_limit_chunk(
@@ -1246,6 +1399,18 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                     gen = self._model.generate(**kwargs)
 
                 dsp_state: dict[str, Any] = {}
+                # Qwen3-TTS Base ICL (and generic fallback generate) ignores `speed` natively,
+                # so apply pitch-preserving WSOLA time-stretching whenever effective speed != 1.0.
+                voice_base_speed = float(voice_cfg.get("speed") or 1.0)
+                eff_speed = max(0.6, min(1.8, float(speed) * voice_base_speed))
+                use_wsola = (not is_voice_design) and abs(eff_speed - 1.0) > 0.02
+                stretcher = (
+                    _StreamingTimeStretcher(eff_speed, sample_rate=OUTPUT_SAMPLE_RATE)
+                    if use_wsola
+                    else None
+                )
+                last_sr = OUTPUT_SAMPLE_RATE
+
                 for result in gen:
                     if is_cancelled and is_cancelled():
                         raise SynthesisCancelledError("cancelled mid-generation")
@@ -1255,10 +1420,24 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                     if audio_chunk.size == 0:
                         continue
                     sr = int(getattr(result, "sample_rate", OUTPUT_SAMPLE_RATE))
+                    last_sr = sr
                     audio_chunk = apply_voice_character_dsp(audio_chunk, sr, voice_cfg, dsp_state=dsp_state)
+                    if stretcher is not None:
+                        audio_chunk = stretcher.process(audio_chunk, sample_rate=sr)
+                        if audio_chunk.size == 0:
+                            continue
+                    if is_cancelled and is_cancelled():
+                        raise SynthesisCancelledError("cancelled before chunk yield")
                     yield audio_chunk, sr
                     if is_cancelled and is_cancelled():
                         raise SynthesisCancelledError("cancelled after chunk yield")
+
+                if stretcher is not None:
+                    tail = stretcher.flush()
+                    if tail.size > 0:
+                        if is_cancelled and is_cancelled():
+                            raise SynthesisCancelledError("cancelled before stretch flush")
+                        yield tail, last_sr
             finally:
                 if gen is not None and hasattr(gen, "close"):
                     try:
@@ -1576,6 +1755,7 @@ class VoiceEngine:
             idle_unload_sec=stt_idle_unload_sec,
             num_threads=num_threads,
         )
+        self.turn_detector = TurnDetector(models_dir=models_dir)
         self.active_backend: BaseTTSBackend | None = None
         self._tts_state_lock = threading.Lock()
         self._tts_in_flight = 0
@@ -1625,15 +1805,33 @@ class VoiceEngine:
                     ref_p = Path(ref_audio).resolve()
                     if custom_dir not in ref_p.parents or not ref_p.is_file():
                         continue
+                    custom_speed = float(item.get("speed") or 1.0)
+                    kokoro_raw = item.get("kokoro") if isinstance(item.get("kokoro"), dict) else {}
+                    say_raw = (
+                        item.get("say")
+                        if isinstance(item.get("say"), dict)
+                        else item.get("macosSay")
+                        if isinstance(item.get("macosSay"), dict)
+                        else {}
+                    )
                     loaded[vid] = {
                         "id": vid,
                         "name": str(item.get("name") or vid),
-                        "speed": float(item.get("speed") or 1.0),
+                        "speed": custom_speed,
                         "seed": 1024 + (abs(hash(vid)) % 9000),
                         "refAudio": str(ref_p),
                         "refText": str(item.get("refText") or ""),
-                        "kokoro": {"voice": "zf_xiaobei", "speed": float(item.get("speed") or 1.0)},
-                        "macosSay": {"voice": "Tingting", "rate": 195},
+                        "kokoro": {
+                            "sid": int(kokoro_raw.get("sid", 3)),
+                            "baseSpeed": float(
+                                kokoro_raw.get("baseSpeed", kokoro_raw.get("speed", custom_speed))
+                            ),
+                        },
+                        "say": {
+                            "voice": str(say_raw.get("voice") or "Tingting"),
+                            "fallbackVoice": str(say_raw.get("fallbackVoice") or "Meijia"),
+                            "rate": int(say_raw.get("rate") or 195),
+                        },
                     }
         except Exception as exc:
             logger.warning("Failed to load custom voices manifest: %s", exc)
@@ -1899,6 +2097,7 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
         return JSONResponse(
             {
                 "ok": bool(model_loaded or engine.has_usable_backend()),
+                "pid": os.getpid(),
                 "lazy": engine.lazy,
                 "backend": backend_name,
                 "modelMode": model_mode,
@@ -1965,6 +2164,29 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
         await asyncio.to_thread(engine.stt.unload)
         return JSONResponse({"ok": True, **engine.stt.status()})
 
+    @app.post("/stt/keepalive")
+    async def stt_keepalive() -> JSONResponse:
+        res = engine.stt.touch()
+        return JSONResponse(res)
+
+    def _parse_bool_flag(raw: Any, default: bool = True) -> bool:
+        if raw is None or raw == "":
+            return default
+        if isinstance(raw, bool):
+            return raw
+        norm = str(raw).strip().lower()
+        if norm in ("0", "false", "no", "off"):
+            return False
+        if norm in ("1", "true", "yes", "on"):
+            return True
+        return default
+
+    def _parse_hotwords_str(raw: str) -> list[str] | None:
+        if not raw or not raw.strip():
+            return None
+        words = [w.strip() for w in raw.split(",") if w.strip()]
+        return words if words else None
+
     @app.post("/stt/transcribe")
     async def stt_transcribe(
         request: Request,
@@ -1972,14 +2194,44 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
         language: str = Query(default="auto"),
         hotwords: str = Query(default=""),
         packId: str = Query(default=""),
-    ) -> JSONResponse:
+        pack_id: str = Query(default=""),
+        sample_rate: int | None = Query(default=None),
+        trim_silence: bool | None = Query(default=None),
+        prompt: str = Query(default=""),
+    ) -> Response:
         content_type = (request.headers.get("content-type") or "").lower()
-        req_backend = backend
-        req_language = language
-        req_pack_id = packId
-        req_hotwords: list[str] | None = (
-            [w.strip() for w in hotwords.split(",") if w.strip()] if hotwords else None
+        req_backend = backend or (request.headers.get("x-stt-backend") or "auto")
+        req_language = (
+            language
+            if language != "auto"
+            else (request.headers.get("x-stt-language") or request.headers.get("x-language") or "auto")
         )
+        req_pack_id = packId or pack_id or (request.headers.get("x-stt-pack-id") or "")
+        req_prompt = prompt or (request.headers.get("x-stt-prompt") or "")
+
+        hdr_hw = request.headers.get("x-stt-hotwords") or request.headers.get("x-hotwords") or ""
+        req_hotwords: list[str] | None = _parse_hotwords_str(hotwords or hdr_hw)
+
+        req_sample_rate: int | None = sample_rate
+        if req_sample_rate is None:
+            raw_sr = (
+                request.headers.get("x-audio-sample-rate")
+                or request.headers.get("x-sample-rate")
+                or ""
+            ).strip()
+            if raw_sr:
+                try:
+                    req_sample_rate = int(raw_sr)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="invalid sample_rate header") from exc
+
+        if trim_silence is not None:
+            req_trim_silence = bool(trim_silence)
+        else:
+            req_trim_silence = _parse_bool_flag(
+                request.headers.get("x-stt-trim-silence") or request.headers.get("x-trim-silence"),
+                default=True,
+            )
 
         max_raw_bytes = 24 * 1024 * 1024
         cl_raw = (request.headers.get("content-length") or "").strip()
@@ -1999,6 +2251,7 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
             chunks.append(chunk)
         raw_body = b"".join(chunks)
 
+        input_format = "auto"
         if "application/json" in content_type:
             try:
                 payload = json.loads(raw_body.decode("utf-8"))
@@ -2006,9 +2259,9 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
                 raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
             if not isinstance(payload, dict):
                 raise HTTPException(status_code=400, detail="json object expected")
-            b64 = str(payload.get("audioBase64") or "").strip()
+            b64 = str(payload.get("audio_b64") or payload.get("audioBase64") or "").strip()
             if not b64:
-                raise HTTPException(status_code=400, detail="audioBase64 is required")
+                raise HTTPException(status_code=400, detail="audio_b64 or audioBase64 is required")
             try:
                 audio_bytes = base64.b64decode(b64)
             except Exception as exc:
@@ -2020,15 +2273,37 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
             hw = payload.get("hotwords")
             if isinstance(hw, list):
                 req_hotwords = [str(w).strip() for w in hw if str(w).strip()]
-            if payload.get("packId"):
-                req_pack_id = str(payload["packId"])
+            elif isinstance(hw, str):
+                req_hotwords = _parse_hotwords_str(hw)
+            if payload.get("packId") or payload.get("pack_id"):
+                req_pack_id = str(payload.get("packId") or payload.get("pack_id"))
+            if payload.get("prompt"):
+                req_prompt = str(payload["prompt"])
+            sr_val = payload.get("sample_rate") if "sample_rate" in payload else payload.get("sampleRate")
+            if sr_val is not None:
+                try:
+                    req_sample_rate = int(sr_val)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="invalid sample_rate") from exc
+            if "trim_silence" in payload:
+                req_trim_silence = _parse_bool_flag(payload["trim_silence"], default=True)
+            elif "trimSilence" in payload:
+                req_trim_silence = _parse_bool_flag(payload["trimSilence"], default=True)
         else:
             audio_bytes = raw_body
             if not audio_bytes:
                 raise HTTPException(status_code=400, detail="empty audio body")
+            if "audio/wav" in content_type or "audio/x-wav" in content_type or "audio/wave" in content_type:
+                input_format = "wav"
+            elif "audio/pcm" in content_type or "application/octet-stream" in content_type:
+                input_format = "pcm16"
 
         if len(audio_bytes) > 16 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="audio payload too large")
+
+        stt_cancel_gen = engine.stt.cancel_generation()
+        if await request.is_disconnected():
+            return Response(status_code=499)
 
         try:
             res = await asyncio.to_thread(
@@ -2038,13 +2313,106 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
                 req_language,
                 req_hotwords,
                 req_pack_id,
+                sample_rate=req_sample_rate,
+                input_format=input_format,
+                prompt=req_prompt,
+                trim_silence=req_trim_silence,
+                cancel_gen=stt_cancel_gen,
             )
             return JSONResponse(res)
+        except STTCancelledError:
+            return Response(status_code=499)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             logger.warning("STT unavailable: %s", exc)
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except Exception as exc:
             logger.exception("STT transcription failed: %s", exc)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.post("/vad/turn_detect")
+    async def vad_turn_detect(
+        request: Request,
+        sample_rate: int | None = Query(default=None),
+        partial_text: str = Query(default=""),
+    ) -> JSONResponse:
+        content_type = (request.headers.get("content-type") or "").lower()
+        req_sample_rate: int | None = sample_rate
+        if req_sample_rate is None:
+            raw_sr = (
+                request.headers.get("x-audio-sample-rate")
+                or request.headers.get("x-sample-rate")
+                or ""
+            ).strip()
+            if raw_sr:
+                try:
+                    req_sample_rate = int(raw_sr)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="invalid sample_rate header") from exc
+
+        req_partial_text = partial_text or (
+            request.headers.get("x-partial-text") or ""
+        )
+
+        max_raw_bytes = 8 * 1024 * 1024
+        chunks: list[bytes] = []
+        total_read = 0
+        async for chunk in request.stream():
+            total_read += len(chunk)
+            if total_read > max_raw_bytes:
+                raise HTTPException(status_code=413, detail="audio payload too large")
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
+
+        audio_bytes: bytes | None = None
+        input_format = "auto"
+
+        if "application/json" in content_type:
+            try:
+                payload = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=400, detail="json object expected")
+            b64 = str(payload.get("audio_b64") or payload.get("audioBase64") or "").strip()
+            if b64:
+                try:
+                    audio_bytes = base64.b64decode(b64)
+                except Exception as exc:
+                    raise HTTPException(status_code=400, detail=f"invalid base64: {exc}") from exc
+            sr_val = payload.get("sample_rate") if "sample_rate" in payload else payload.get("sampleRate")
+            if sr_val is not None:
+                try:
+                    req_sample_rate = int(sr_val)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="invalid sample_rate") from exc
+            if "partial_text" in payload:
+                req_partial_text = str(payload.get("partial_text") or "")
+            elif "partialText" in payload:
+                req_partial_text = str(payload.get("partialText") or "")
+            if audio_bytes and req_sample_rate is not None:
+                input_format = "pcm16"
+        else:
+            audio_bytes = raw_body if raw_body else None
+            if "audio/wav" in content_type or "audio/x-wav" in content_type:
+                input_format = "wav"
+            else:
+                input_format = "pcm16"
+
+        try:
+            res = await asyncio.to_thread(
+                engine.turn_detector.detect,
+                audio_bytes,
+                sample_rate=req_sample_rate,
+                input_format=input_format,
+                partial_text=req_partial_text,
+            )
+            return JSONResponse(res)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Turn detection failed: %s", exc)
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @app.get("/voices")
@@ -2064,10 +2432,52 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
         )
 
     @app.post("/cancel")
-    async def cancel_synthesis() -> JSONResponse:
-        gen = engine.bump_cancel()
-        logger.info("Cancelled in-flight/queued TTS synthesis (gen=%d)", gen)
-        return JSONResponse({"ok": True, "generation": gen})
+    async def cancel_synthesis(
+        request: Request,
+        target: str | None = Query(default=None),
+    ) -> JSONResponse:
+        cancel_target = (target or "").strip().lower()
+        body = await request.body()
+        if body:
+            try:
+                parsed = json.loads(body.decode("utf-8"))
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise HTTPException(status_code=400, detail="json object expected")
+            if parsed.get("target") is not None:
+                cancel_target = str(parsed["target"]).strip().lower()
+
+        if not cancel_target:
+            cancel_target = "all"
+        if cancel_target not in ("all", "tts", "stt"):
+            raise HTTPException(
+                status_code=400,
+                detail="target must be one of 'all', 'tts', or 'stt'",
+            )
+
+        tts_gen = engine.cancel_generation()
+        stt_gen = engine.stt.cancel_generation()
+        if cancel_target in ("all", "tts"):
+            tts_gen = engine.bump_cancel()
+        if cancel_target in ("all", "stt"):
+            stt_gen = engine.stt.bump_cancel()
+
+        logger.info(
+            "Cancelled in-flight/queued voice work (target=%s, tts_gen=%d, stt_gen=%d)",
+            cancel_target,
+            tts_gen,
+            stt_gen,
+        )
+        return JSONResponse(
+            {
+                "ok": True,
+                "target": cancel_target,
+                "generation": tts_gen,
+                "tts_generation": tts_gen,
+                "stt_generation": stt_gen,
+            }
+        )
 
     @app.post("/synthesize")
     async def synthesize(req: SynthesizeRequest, request: Request) -> Response:
@@ -2169,6 +2579,14 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
+        def _safe_enqueue(item: tuple[str, Any]) -> None:
+            if loop.is_closed():
+                return
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:
+                pass
+
         def _producer() -> None:
             try:
                 for idx, (chunk, chunk_sr) in enumerate(
@@ -2180,20 +2598,29 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
                         is_cancelled=is_cancelled,
                     )
                 ):
+                    if is_cancelled():
+                        raise SynthesisCancelledError("cancelled before chunk emission")
+                    out_sr = chunk_sr
+                    out_chunk = chunk
+                    if stream_fmt == "pcm" and out_sr != OUTPUT_SAMPLE_RATE:
+                        out_chunk = _resample_mono_float(out_chunk, out_sr, OUTPUT_SAMPLE_RATE)
+                        out_sr = OUTPUT_SAMPLE_RATE
                     conditioned = _soft_limit_chunk(
-                        chunk,
-                        chunk_sr,
+                        out_chunk,
+                        out_sr,
                         gain_db=gain_db,
                         apply_fade_in=(idx == 0),
                     )
+                    if is_cancelled():
+                        raise SynthesisCancelledError("cancelled before pcm enqueue")
                     pcm_bytes = _float_to_pcm16_bytes(conditioned)
                     if pcm_bytes:
-                        loop.call_soon_threadsafe(queue.put_nowait, ("chunk", (pcm_bytes, chunk_sr)))
-                loop.call_soon_threadsafe(queue.put_nowait, ("done", None))
+                        _safe_enqueue(("chunk", (pcm_bytes, out_sr)))
+                _safe_enqueue(("done", None))
             except SynthesisCancelledError as exc:
-                loop.call_soon_threadsafe(queue.put_nowait, ("cancelled", exc))
+                _safe_enqueue(("cancelled", exc))
             except Exception as exc:
-                loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+                _safe_enqueue(("error", exc))
             finally:
                 _release_use()
 
@@ -2226,6 +2653,9 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
 
         async def _body_iterator():
             try:
+                if await request.is_disconnected() or is_cancelled():
+                    local_cancel.set()
+                    return
                 if stream_fmt == "wav":
                     header = _build_streaming_wav_header(sample_rate=sample_rate)
                     yield header + (first_chunk_bytes or b"")
@@ -2242,6 +2672,9 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
                     except asyncio.TimeoutError:
                         continue
                     if kind == "chunk":
+                        if is_cancelled():
+                            local_cancel.set()
+                            break
                         pcm_bytes, _ = payload
                         yield pcm_bytes
                     elif kind in ("done", "cancelled"):
@@ -2266,6 +2699,9 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None) -> Fas
             "X-TTS-Channels": "1",
             "X-TTS-Bits-Per-Sample": "16",
             "X-TTS-Stream-Format": stream_fmt,
+            "X-Audio-Sample-Rate": str(sample_rate),
+            "X-Audio-Channels": "1",
+            "X-Audio-Bits": "16",
             "Cache-Control": "no-store",
         }
         return StreamingResponse(_body_iterator(), media_type=media_type, headers=headers)
@@ -2329,7 +2765,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--stt-idle-unload-sec",
         type=int,
         default=DEFAULT_STT_IDLE_UNLOAD_SEC,
-        help="Unload STT model after N seconds of inactivity (default: 60)",
+        help=f"Unload STT model after N seconds of inactivity (default: {DEFAULT_STT_IDLE_UNLOAD_SEC})",
     )
     parser.add_argument(
         "--parent-pid",

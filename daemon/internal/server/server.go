@@ -27,31 +27,40 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/sse"
 	"github.com/pengzuhao/agy-pet/daemon/internal/state"
 	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
+	"github.com/pengzuhao/agy-pet/daemon/internal/voiceprovider"
 	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
 )
 
 // Dependencies bundles all collaborators required by the HTTP server.
 type Dependencies struct {
-	ConfigStore  *config.Store
-	Hub          *sse.Hub
-	Machine      *state.Machine
-	Approvals    *approval.Manager
-	AudioCache   *audio.Cache
-	PackLoader   *packs.Loader
-	TTS          *tts.Manager
-	VoiceRuntime *tts.RuntimeManager
-	Dispatcher   *agy.Dispatcher
-	Companion    *agy.CompanionBrain
-	Quota        *agy.QuotaFetcher
-	MCPHandler   http.Handler
-	ParentPID    int
-	OnShutdown   func()
+	ConfigStore    *config.Store
+	Hub            *sse.Hub
+	Machine        *state.Machine
+	Approvals      *approval.Manager
+	AudioCache     *audio.Cache
+	PackLoader     *packs.Loader
+	TTS            *tts.Manager
+	VoiceRuntime   *tts.RuntimeManager
+	VoiceProviders *voiceprovider.ProviderRegistry
+	Dispatcher     *agy.Dispatcher
+	Companion      *agy.CompanionBrain
+	Quota          *agy.QuotaFetcher
+	MCPHandler     http.Handler
+	ParentPID      int
+	OnShutdown     func()
 }
 
 type dispatchedTask struct {
 	Prompt    string
 	Route     string
 	CreatedAt time.Time
+}
+
+type playedProgressState struct {
+	Gen               uint64
+	PlayedMs          int
+	SpokenChars       int
+	PartialSpokenText string
 }
 
 // Server exposes the full DESIGN.md section 4 HTTP & SSE API.
@@ -62,12 +71,17 @@ type Server struct {
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
 
+	voiceWS     *voiceWSHub
 	voiceMu     sync.Mutex
 	voiceCancel context.CancelFunc
 	voiceGen    atomic.Uint64
 	reportGen   atomic.Uint64
 	audioSeq    atomic.Uint64
+	cardSeq     atomic.Uint64
 	lastLSConn  atomic.Bool
+
+	progressMu   sync.Mutex
+	lastProgress playedProgressState
 
 	dispatchMu sync.Mutex
 	dispatched map[string]dispatchedTask
@@ -92,13 +106,24 @@ func New(deps Dependencies) *Server {
 		mux:               http.NewServeMux(),
 		closeCtx:          closeCtx,
 		closeCancel:       closeCancel,
+		voiceWS:           newVoiceWSHub(),
 		dispatched:        make(map[string]dispatchedTask),
 		reported:          make(map[string]time.Time),
 		watchPollInterval: 3 * time.Second,
 		watchStopGrace:    1500 * time.Millisecond,
 	}
+	if s.deps.VoiceProviders == nil {
+		s.deps.VoiceProviders = voiceprovider.NewRegistryWithLocalFunc(s.deps.ConfigStore, func() *tts.Manager {
+			return s.deps.TTS
+		}, nil)
+	}
 	if deps.Dispatcher != nil {
 		s.lastLSConn.Store(deps.Dispatcher.LSConnected())
+	}
+	if deps.Companion != nil && deps.ConfigStore != nil {
+		deps.Companion.SetDirectLLMBackend(agy.NewDirectLLMBackend(func() model.DirectLLMConfig {
+			return deps.ConfigStore.Get().DirectLLM
+		}, nil))
 	}
 	if deps.Dispatcher != nil && deps.Companion != nil {
 		deps.Companion.SetLSConnectedProvider(deps.Dispatcher.LSConnected)
@@ -123,6 +148,9 @@ func New(deps Dependencies) *Server {
 func (s *Server) Close() {
 	s.closeCancel()
 	s.cancelVoiceTurn()
+	if s.voiceWS != nil {
+		s.voiceWS.Close()
+	}
 }
 
 // isAllowedOrigin permits only local loopback browser origins (http://127.0.0.1*,
@@ -202,11 +230,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /audio/", s.handleAudioAsset)
 
 	// 4.3 Voice, Interaction, Approval, Quota
+	s.mux.HandleFunc("GET /ws/voice", s.handleVoiceWS)
 	s.mux.HandleFunc("GET /api/voice/runtime", s.handleVoiceRuntime)
 	s.mux.HandleFunc("POST /api/voice/setup", s.handleVoiceSetup)
+	s.mux.HandleFunc("POST /api/voice/stop", s.handleVoiceStop)
 	s.mux.HandleFunc("POST /api/voice/uninstall", s.handleVoiceUninstall)
 	s.mux.HandleFunc("POST /api/voice/input", s.handleVoiceInput)
 	s.mux.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
+	s.mux.HandleFunc("POST /api/voice/dictation", s.handleVoiceDictation)
+	s.mux.HandleFunc("POST /api/voice/turn-detect", s.handleVoiceTurnDetect)
+	s.mux.HandleFunc("GET /api/voice/providers", s.handleVoiceProviders)
+	s.mux.HandleFunc("POST /api/voice/providers/test", s.handleVoiceProvidersTest)
 	s.mux.HandleFunc("POST /api/voice/warmup", s.handleVoiceWarmup)
 	s.mux.HandleFunc("POST /api/voice/barge-in", s.handleVoiceBargeIn)
 	s.mux.HandleFunc("POST /api/voice/audition", s.handleVoiceAudition)
@@ -473,12 +507,23 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func sanitizeConfigForClient(cfg model.Config) model.Config {
+	cfg.VoiceProviders.Volcengine.APIKey = voiceprovider.MaskAPIKey(cfg.VoiceProviders.Volcengine.APIKey)
+	cfg.VoiceProviders.DashScope.APIKey = voiceprovider.MaskAPIKey(cfg.VoiceProviders.DashScope.APIKey)
+	cfg.VoiceProviders.Deepgram.APIKey = voiceprovider.MaskAPIKey(cfg.VoiceProviders.Deepgram.APIKey)
+	cfg.VoiceProviders.OpenAICompatible.APIKey = voiceprovider.MaskAPIKey(cfg.VoiceProviders.OpenAICompatible.APIKey)
+	cfg.DirectLLM.APIKey = voiceprovider.MaskAPIKey(cfg.DirectLLM.APIKey)
+	return cfg
+}
+
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.deps.Machine.Snapshot())
+	snap := s.deps.Machine.Snapshot()
+	snap.Config = sanitizeConfigForClient(snap.Config)
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.deps.ConfigStore.Get())
+	writeJSON(w, http.StatusOK, sanitizeConfigForClient(s.deps.ConfigStore.Get()))
 }
 
 func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
@@ -495,7 +540,8 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.deps.Machine.BroadcastConfig(updated)
+	safeUpdated := sanitizeConfigForClient(updated)
+	s.deps.Machine.BroadcastConfig(safeUpdated)
 	if !updated.TTSEnabled && !updated.STTEnabled {
 		if prev.TTSEnabled || prev.STTEnabled || (s.deps.TTS != nil && s.deps.TTS.Status() != tts.StatusSleeping) {
 			s.cancelVoiceTurn()
@@ -520,7 +566,7 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 		p := personas.MustGet(updated.PersonaID)
 		s.deps.Machine.ShowBubble(p.PickLineForUser("switch", updated.UserNickname), p.DefaultEmotion, 5000, "status")
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, safeUpdated)
 }
 
 func (s *Server) handlePersonas(w http.ResponseWriter, r *http.Request) {

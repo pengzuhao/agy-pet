@@ -44,15 +44,180 @@ type CompanionReply struct {
 	IsShowcase     bool
 	DispatchPrompt string
 	SpokenText     string
+	Level          string // L0 | L1 | L2 | L3
+	CardTitle      string
+	CardMarkdown   string
+	HasCard        bool
+	TextOnly       bool
 }
 
-// CompanionContext carries dynamic pack identity, live system status, and clock context into CompanionBrain.
+// CompanionContext carries dynamic pack identity, live system status, verbosity settings, and clock context into CompanionBrain.
 type CompanionContext struct {
-	PackSelfName    string
-	PackBio         string
-	SystemSummary   string
-	SessionsSummary string
-	Now             time.Time
+	PackSelfName      string
+	PackBio           string
+	SystemSummary     string
+	SessionsSummary   string
+	VoiceVerbosity    string // auto | concise | balanced | text_only
+	VerbosityOverride string // L0 | L1 | L2 | L3 (optional per-turn voice command override)
+	ForceTextOnly     bool
+	Now               time.Time
+}
+
+// DualTrackReply represents the parsed L0-L3 voice + optional detail card output.
+type DualTrackReply struct {
+	Level        string
+	VoiceText    string
+	CardTitle    string
+	CardMarkdown string
+	HasCard      bool
+}
+
+// DetectVerbosityCommand recognizes real-time user voice commands that override output verbosity for the current turn.
+// Examples:
+//   - "一句话" / "最简" -> ("L0", false)
+//   - "简短点" / "说重点" / "长话短说" -> ("L1", false)
+//   - "展开说说" / "详细讲讲" / "细说" -> ("L3", false)
+//   - "只看文字" / "别念了" / "静音回复" -> ("L3", true)
+func DetectVerbosityCommand(userText string) (levelOverride string, textOnly bool) {
+	lower := strings.ToLower(strings.TrimSpace(userText))
+	if lower == "" {
+		return "", false
+	}
+	textOnlyPhrases := []string{
+		"只看文字", "别念了", "不要念", "不用念", "静音回复", "文字发我", "发文字就行", "别读出来", "text only",
+	}
+	for _, p := range textOnlyPhrases {
+		if strings.Contains(lower, p) {
+			return "L3", true
+		}
+	}
+	l0Phrases := []string{"一句话", "最简短", "给个结论", "直接给结论"}
+	for _, p := range l0Phrases {
+		if strings.Contains(lower, p) {
+			return "L0", false
+		}
+	}
+	l1Phrases := []string{"简短点", "简短一点", "说重点", "长话短说", "简单说", "别啰嗦", "少说点", "concise"}
+	for _, p := range l1Phrases {
+		if strings.Contains(lower, p) {
+			return "L1", false
+		}
+	}
+	l3Phrases := []string{"展开说说", "详细讲讲", "详细说说", "详细一点", "细说", "展开讲", "多说点", "完整版", "给详细步骤", "detailed"}
+	for _, p := range l3Phrases {
+		if strings.Contains(lower, p) {
+			return "L3", false
+		}
+	}
+	l2Phrases := []string{"分点说", "结构化", "列几条", "条理说"}
+	for _, p := range l2Phrases {
+		if strings.Contains(lower, p) {
+			return "L2", false
+		}
+	}
+	return "", false
+}
+
+// ParseDualTrackReply parses structured [LEVEL:L0|L1|L2|L3] / [VOICE] / [CARD] replies
+// while remaining 100% backward-compatible with plain-text LLM replies.
+func ParseDualTrackReply(raw string) DualTrackReply {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if s == "" {
+		return DualTrackReply{Level: "L1"}
+	}
+
+	level := ""
+	rest := s
+	for _, lvl := range []string{"L0", "L1", "L2", "L3"} {
+		tag := "[LEVEL:" + lvl + "]"
+		if idx := strings.Index(strings.ToUpper(rest), tag); idx >= 0 {
+			level = lvl
+			rest = strings.TrimSpace(rest[:idx] + rest[idx+len(tag):])
+			break
+		}
+	}
+
+	voicePart := rest
+	cardPart := ""
+	hasCard := false
+
+	upperRest := strings.ToUpper(rest)
+	cardIdx := strings.Index(upperRest, "[CARD]")
+	if cardIdx >= 0 {
+		voicePart = strings.TrimSpace(rest[:cardIdx])
+		cardPart = strings.TrimSpace(rest[cardIdx+len("[CARD]"):])
+		hasCard = cardPart != ""
+	}
+
+	upperVoice := strings.ToUpper(voicePart)
+	if vIdx := strings.Index(upperVoice, "[VOICE]"); vIdx >= 0 {
+		voicePart = strings.TrimSpace(voicePart[vIdx+len("[VOICE]"):])
+	}
+
+	// Backward-compatible auto-upgrade: plain-text response with fenced code block splits into voice summary + L3 card.
+	if !hasCard && strings.Contains(voicePart, "```") {
+		cardPart = voicePart
+		hasCard = true
+		if level == "" {
+			level = "L3"
+		}
+		if before, _, ok := strings.Cut(voicePart, "```"); ok {
+			summary := strings.TrimSpace(before)
+			if summary == "" {
+				summary = "详细代码和说明已经整理到屏幕卡片里啦，你可以直接查看或复制。"
+			}
+			voicePart = summary
+		}
+	}
+
+	if level == "" {
+		if hasCard {
+			level = "L3"
+		} else {
+			rc := len([]rune(voicePart))
+			switch {
+			case rc <= 18:
+				level = "L0"
+			case rc <= 75:
+				level = "L1"
+			default:
+				level = "L2"
+			}
+		}
+	}
+
+	cardTitle := ""
+	if hasCard {
+		cardTitle = extractMarkdownTitle(cardPart)
+	}
+
+	return DualTrackReply{
+		Level:        level,
+		VoiceText:    strings.TrimSpace(voicePart),
+		CardTitle:    cardTitle,
+		CardMarkdown: cardPart,
+		HasCard:      hasCard,
+	}
+}
+
+func extractMarkdownTitle(md string) string {
+	for _, ln := range strings.Split(md, "\n") {
+		t := strings.TrimSpace(ln)
+		if t == "" || strings.HasPrefix(t, "```") {
+			continue
+		}
+		t = strings.TrimLeft(t, "#*-> ")
+		t = strings.Trim(t, "*` ")
+		if t == "" {
+			continue
+		}
+		rs := []rune(t)
+		if len(rs) > 36 {
+			return string(rs[:36]) + "…"
+		}
+		return t
+	}
+	return "详细回复"
 }
 
 // CompanionBackend abstracts a turn against the companion brain for easy unit testing.
@@ -73,14 +238,21 @@ type CompanionMemoryTurn struct {
 const maxCompanionMemoryTurns = 16
 
 // CompanionBrain maintains a persistent `agy --input-format stream-json --output-format stream-json`
-// process (with auto-restart, model fallback & idle management), persistent multi-turn conversation memory,
-// and tracks its own conversation IDs to prevent hook self-loops.
+// process (with auto-restart, model fallback & idle management), an independent summary backend so
+// background task summarization never blocks foreground voice chat, persistent multi-turn memory
+// with barge-in truncation, and tracks its own conversation IDs to prevent hook self-loops.
 type CompanionBrain struct {
 	mu               sync.Mutex
 	backend          CompanionBackend
+	summaryBackend   CompanionBackend
+	directLLM        *DirectLLMBackend
 	ownConvIDs       map[string]struct{}
 	memoryTurns      []CompanionMemoryTurn
 	memoryPath       string
+	inFlightUser     string
+	inFlightChar     string
+	inFlightTime     time.Time
+	inFlightRecorded bool
 	activeTurns      int
 	idleTimeout      time.Duration
 	idleTimer        *time.Timer
@@ -140,6 +312,22 @@ func (c *CompanionBrain) formatRecentMemoryBlock(maxTurns int) string {
 	return sb.String()
 }
 
+func (c *CompanionBrain) persistMemoryLocked() {
+	memPath := c.memoryPath
+	if memPath == "" || len(c.memoryTurns) == 0 {
+		return
+	}
+	snapshot := make([]CompanionMemoryTurn, len(c.memoryTurns))
+	copy(snapshot, c.memoryTurns)
+	if data, err := json.MarshalIndent(snapshot, "", "  "); err == nil {
+		_ = os.MkdirAll(filepath.Dir(memPath), 0o755)
+		tmp := memPath + ".tmp"
+		if err := os.WriteFile(tmp, data, 0o644); err == nil {
+			_ = os.Rename(tmp, memPath)
+		}
+	}
+}
+
 func (c *CompanionBrain) recordMemoryTurn(now time.Time, character, userText, assistantText string) {
 	u := strings.TrimSpace(userText)
 	a := strings.TrimSpace(assistantText)
@@ -156,23 +344,112 @@ func (c *CompanionBrain) recordMemoryTurn(now time.Time, character, userText, as
 	if len(c.memoryTurns) > maxCompanionMemoryTurns {
 		c.memoryTurns = append([]CompanionMemoryTurn(nil), c.memoryTurns[len(c.memoryTurns)-maxCompanionMemoryTurns:]...)
 	}
-	memPath := c.memoryPath
-	var snapshot []CompanionMemoryTurn
-	if memPath != "" {
-		snapshot = make([]CompanionMemoryTurn, len(c.memoryTurns))
-		copy(snapshot, c.memoryTurns)
-	}
+	c.inFlightRecorded = true
+	c.persistMemoryLocked()
 	c.mu.Unlock()
+}
 
-	if memPath != "" && len(snapshot) > 0 {
-		if data, err := json.MarshalIndent(snapshot, "", "  "); err == nil {
-			_ = os.MkdirAll(filepath.Dir(memPath), 0o755)
-			tmp := memPath + ".tmp"
-			if err := os.WriteFile(tmp, data, 0o644); err == nil {
-				_ = os.Rename(tmp, memPath)
-			}
+// MemoryTurns returns a snapshot of the rolling conversation memory (useful for inspection & tests).
+func (c *CompanionBrain) MemoryTurns() []CompanionMemoryTurn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]CompanionMemoryTurn, len(c.memoryTurns))
+	copy(out, c.memoryTurns)
+	return out
+}
+
+// TruncateLastAssistantTurn accurately truncates the most recent assistant reply in memoryTurns
+// on user barge-in and appends "[interrupted]" so subsequent turns remember only what was actually heard.
+// Handles both post-generation playback interruption and mid-stream interruption.
+func (c *CompanionBrain) TruncateLastAssistantTurn(spokenChars int, playedMs int, partialText string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	partial := strings.TrimSpace(partialText)
+
+	// Case 1: Barge-in happened mid-stream before recordMemoryTurn ran for the in-flight user utterance.
+	if !c.inFlightRecorded && strings.TrimSpace(c.inFlightUser) != "" {
+		if partial == "" {
+			partial = "（回复未说完即被打断）"
 		}
+		if !strings.HasSuffix(partial, "[interrupted]") {
+			partial = partial + " [interrupted]"
+		}
+		t := c.inFlightTime
+		if t.IsZero() {
+			t = time.Now()
+		}
+		c.memoryTurns = append(c.memoryTurns, CompanionMemoryTurn{
+			Time:      t.Format("15:04"),
+			Character: strings.TrimSpace(c.inFlightChar),
+			User:      strings.TrimSpace(c.inFlightUser),
+			Assistant: partial,
+		})
+		if len(c.memoryTurns) > maxCompanionMemoryTurns {
+			c.memoryTurns = append([]CompanionMemoryTurn(nil), c.memoryTurns[len(c.memoryTurns)-maxCompanionMemoryTurns:]...)
+		}
+		c.inFlightRecorded = true
+		c.persistMemoryLocked()
+		return true
 	}
+
+	if len(c.memoryTurns) == 0 {
+		return false
+	}
+	idx := len(c.memoryTurns) - 1
+	orig := strings.TrimSpace(strings.TrimSuffix(c.memoryTurns[idx].Assistant, "[interrupted]"))
+
+	var truncated string
+	switch {
+	case partial != "":
+		truncated = partial
+	case spokenChars > 0:
+		rs := []rune(orig)
+		if spokenChars < len(rs) {
+			truncated = strings.TrimSpace(string(rs[:spokenChars]))
+		} else {
+			truncated = orig
+		}
+	case playedMs > 0:
+		// Approximate spoken rate (~4.5 Chinese chars / second) when only playedMs is reported.
+		estChars := (playedMs * 45) / 10000
+		if estChars < 4 {
+			estChars = 4
+		}
+		rs := []rune(orig)
+		if estChars < len(rs) {
+			truncated = strings.TrimSpace(string(rs[:estChars]))
+		} else {
+			truncated = orig
+		}
+	default:
+		truncated = orig
+	}
+
+	if truncated == "" {
+		truncated = "（回复被打断）"
+	}
+	if !strings.HasSuffix(truncated, "[interrupted]") {
+		truncated += " [interrupted]"
+	}
+	c.memoryTurns[idx].Assistant = truncated
+	c.persistMemoryLocked()
+	return true
+}
+
+// SetSummaryBackend injects a dedicated backend for background task report summarization
+// so background summaries never contend with foreground voice chat.
+func (c *CompanionBrain) SetSummaryBackend(b CompanionBackend) {
+	c.mu.Lock()
+	c.summaryBackend = b
+	c.mu.Unlock()
+}
+
+// SetDirectLLMBackend configures an optional direct OpenAI-compatible streaming LLM channel.
+func (c *CompanionBrain) SetDirectLLMBackend(d *DirectLLMBackend) {
+	c.mu.Lock()
+	c.directLLM = d
+	c.mu.Unlock()
 }
 
 // SetLSConnectedProvider injects a live check for whether Antigravity Desktop App sidebar LS is connected.
@@ -189,7 +466,8 @@ func (c *CompanionBrain) SetDispatchInfoProvider(fn func() (lsConnected bool, pr
 	c.mu.Unlock()
 }
 
-// NewCompanionBrain creates a CompanionBrain backed by persistent agy flash_lite CLI.
+// NewCompanionBrain creates a CompanionBrain backed by persistent agy flash_lite CLI,
+// with a separate summaryBackend so background task summaries never block foreground voice chat.
 func NewCompanionBrain(agyBin string, idleTimeout time.Duration) *CompanionBrain {
 	if idleTimeout <= 0 {
 		idleTimeout = 10 * time.Minute
@@ -199,6 +477,7 @@ func NewCompanionBrain(agyBin string, idleTimeout time.Duration) *CompanionBrain
 		idleTimeout: idleTimeout,
 	}
 	cb.backend = newPersistentAGYProcess(agyBin, cb.RegisterOwnConversation)
+	cb.summaryBackend = newPersistentAGYProcess(agyBin, cb.RegisterOwnConversation)
 	return cb
 }
 
@@ -281,7 +560,18 @@ func (c *CompanionBrain) ChatWithContext(
 	if c.idleTimer != nil {
 		c.idleTimer.Stop()
 	}
-	backend := c.backend
+	var backend CompanionBackend = c.backend
+	if c.directLLM != nil && c.directLLM.Enabled() {
+		backend = c.directLLM
+	}
+	now := rtCtx.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	c.inFlightUser = strings.TrimSpace(userText)
+	c.inFlightChar = strings.TrimSpace(rtCtx.PackSelfName)
+	c.inFlightTime = now
+	c.inFlightRecorded = false
 	c.mu.Unlock()
 
 	defer func() {
@@ -292,6 +582,9 @@ func (c *CompanionBrain) ChatWithContext(
 				c.mu.Lock()
 				if c.activeTurns == 0 && !c.closed {
 					if proc, ok := c.backend.(*persistentAGYProcess); ok {
+						proc.stopLocked()
+					}
+					if proc, ok := c.summaryBackend.(*persistentAGYProcess); ok {
 						proc.stopLocked()
 					}
 				}
@@ -325,10 +618,7 @@ func (c *CompanionBrain) ChatWithContext(
 		}
 	}
 
-	now := rtCtx.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
+	// Note: now was initialized above while recording inFlightTime.
 	timePeriod := companionTimePeriod(now)
 	timeLine := fmt.Sprintf("现在是%s %02d:%02d（%04d-%02d-%02d）", timePeriod, now.Hour(), now.Minute(), now.Year(), now.Month(), now.Day())
 
@@ -381,16 +671,106 @@ func (c *CompanionBrain) ChatWithContext(
 		isDispatch     bool
 		isShowcase     bool
 		dispatchPrompt string
+		rawBody        strings.Builder
+		voiceStreamBuf strings.Builder
+		inCardSection  bool
 		spokenAll      strings.Builder
 	)
 
-	emitSpoken := func(s string) {
+	textOnly := rtCtx.ForceTextOnly || strings.EqualFold(strings.TrimSpace(rtCtx.VoiceVerbosity), "text_only")
+	if _, cmdTextOnly := DetectVerbosityCommand(userText); cmdTextOnly {
+		textOnly = true
+	}
+
+	// flushVoiceStream filters [LEVEL:Lx], [VOICE], and stops emitting to onTextDelta once [CARD] begins.
+	flushVoiceStream := func(final bool) {
+		if inCardSection {
+			voiceStreamBuf.Reset()
+			return
+		}
+		cur := voiceStreamBuf.String()
+		if cur == "" {
+			return
+		}
+
+		// Strip leading [LEVEL:Lx] / [VOICE] tags cleanly.
+		for {
+			trimmed := strings.TrimLeft(cur, " \t\r\n")
+			upper := strings.ToUpper(trimmed)
+			matchedTag := false
+			for _, tag := range []string{"[LEVEL:L0]", "[LEVEL:L1]", "[LEVEL:L2]", "[LEVEL:L3]", "[VOICE]"} {
+				if strings.HasPrefix(upper, tag) {
+					cur = strings.TrimLeft(trimmed[len(tag):], " \t\r\n")
+					matchedTag = true
+					break
+				}
+			}
+			if matchedTag {
+				continue
+			}
+			// If buffer starts with a partial prefix of a known leading tag and isn't final yet, hold briefly.
+			if !final && strings.HasPrefix(trimmed, "[") && len(trimmed) < len("[LEVEL:L3]") {
+				if strings.HasPrefix("[LEVEL:L0]", upper) ||
+					strings.HasPrefix("[LEVEL:L1]", upper) ||
+					strings.HasPrefix("[LEVEL:L2]", upper) ||
+					strings.HasPrefix("[LEVEL:L3]", upper) ||
+					strings.HasPrefix("[VOICE]", upper) ||
+					strings.HasPrefix("[CARD]", upper) {
+					voiceStreamBuf.Reset()
+					voiceStreamBuf.WriteString(cur)
+					return
+				}
+			}
+			break
+		}
+
+		// Detect [CARD] boundary anywhere in the stream so card Markdown is NEVER sent to TTS!
+		upper := strings.ToUpper(cur)
+		if idx := strings.Index(upper, "[CARD]"); idx >= 0 {
+			before := strings.TrimRight(cur[:idx], " \t\r\n")
+			if before != "" {
+				spokenAll.WriteString(before)
+				if !textOnly && onTextDelta != nil {
+					onTextDelta(before)
+				}
+			}
+			inCardSection = true
+			voiceStreamBuf.Reset()
+			return
+		}
+
+		// Hold trailing partial "[CARD" prefix across chunk boundaries until confirmed.
+		emitEnd := len(cur)
+		if !final {
+			if lastBracket := strings.LastIndex(cur, "["); lastBracket >= 0 && len(cur)-lastBracket < len("[CARD]") {
+				tailUpper := strings.ToUpper(cur[lastBracket:])
+				if strings.HasPrefix("[CARD]", tailUpper) || strings.HasPrefix("[VOICE]", tailUpper) || strings.HasPrefix("[LEVEL:", tailUpper) {
+					emitEnd = lastBracket
+				}
+			}
+		}
+
+		toEmit := cur[:emitEnd]
+		rem := cur[emitEnd:]
+		voiceStreamBuf.Reset()
+		voiceStreamBuf.WriteString(rem)
+
+		if toEmit != "" {
+			spokenAll.WriteString(toEmit)
+			if !textOnly && onTextDelta != nil {
+				onTextDelta(toEmit)
+			}
+		}
+	}
+
+	emitBody := func(s string) {
 		if s == "" {
 			return
 		}
-		spokenAll.WriteString(s)
-		if onTextDelta != nil {
-			onTextDelta(s)
+		rawBody.WriteString(s)
+		if !inCardSection {
+			voiceStreamBuf.WriteString(s)
+			flushVoiceStream(false)
 		}
 	}
 
@@ -437,7 +817,7 @@ func (c *CompanionBrain) ChatWithContext(
 				onRouteDecided("dispatch", dispatchPrompt)
 			}
 			if hasNL && strings.TrimSpace(after) != "" {
-				emitSpoken(strings.TrimLeft(after, " \t\r\n"))
+				emitBody(strings.TrimLeft(after, " \t\r\n"))
 			}
 			return
 		}
@@ -448,7 +828,7 @@ func (c *CompanionBrain) ChatWithContext(
 			if onRouteDecided != nil {
 				onRouteDecided("showcase", "")
 			}
-			emitSpoken(rest)
+			emitBody(rest)
 			return
 		}
 
@@ -457,14 +837,14 @@ func (c *CompanionBrain) ChatWithContext(
 			if onRouteDecided != nil {
 				onRouteDecided("chat", "")
 			}
-			emitSpoken(rest)
+			emitBody(rest)
 			return
 		}
 
 		if onRouteDecided != nil {
 			onRouteDecided("chat", "")
 		}
-		emitSpoken(trimmed)
+		emitBody(trimmed)
 	}
 
 	convID, err := backend.SendTurn(ctx, fullPrompt, func(delta string) {
@@ -473,7 +853,7 @@ func (c *CompanionBrain) ChatWithContext(
 			decideRoute(prefixBuf.String(), false)
 			return
 		}
-		emitSpoken(delta)
+		emitBody(delta)
 	})
 	if convID != "" {
 		c.RegisterOwnConversation(convID)
@@ -481,22 +861,36 @@ func (c *CompanionBrain) ChatWithContext(
 	if !routeDecided {
 		decideRoute(prefixBuf.String(), true)
 	}
-	spokenFinal := strings.TrimSpace(spokenAll.String())
-	if err != nil {
-		return CompanionReply{
-			IsDispatch:     isDispatch,
-			IsShowcase:     isShowcase,
-			DispatchPrompt: dispatchPrompt,
-			SpokenText:     spokenFinal,
-		}, err
+	flushVoiceStream(true)
+
+	parsed := ParseDualTrackReply(rawBody.String())
+	spokenFinal := strings.TrimSpace(parsed.VoiceText)
+	if spokenFinal == "" {
+		spokenFinal = strings.TrimSpace(spokenAll.String())
 	}
-	c.recordMemoryTurn(now, rtCtx.PackSelfName, userText, spokenFinal)
-	return CompanionReply{
+	if textOnly && !parsed.HasCard && spokenFinal != "" {
+		parsed.HasCard = true
+		parsed.CardMarkdown = spokenFinal
+		parsed.CardTitle = extractMarkdownTitle(spokenFinal)
+		parsed.Level = "L3"
+	}
+
+	reply := CompanionReply{
 		IsDispatch:     isDispatch,
 		IsShowcase:     isShowcase,
 		DispatchPrompt: dispatchPrompt,
 		SpokenText:     spokenFinal,
-	}, nil
+		Level:          parsed.Level,
+		CardTitle:      parsed.CardTitle,
+		CardMarkdown:   parsed.CardMarkdown,
+		HasCard:        parsed.HasCard,
+		TextOnly:       textOnly,
+	}
+	if err != nil {
+		return reply, err
+	}
+	c.recordMemoryTurn(now, rtCtx.PackSelfName, userText, spokenFinal)
+	return reply, nil
 }
 
 // SummarizeTaskReport converts a raw completed/failed agent reply into a short,
@@ -518,7 +912,12 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 	if c.idleTimer != nil {
 		c.idleTimer.Stop()
 	}
-	backend := c.backend
+	// Use dedicated summaryBackend when available so background task report summarization
+	// NEVER blocks foreground user voice chat on persistentAGYProcess.turnMu.
+	backend := c.summaryBackend
+	if backend == nil {
+		backend = c.backend
+	}
 	c.mu.Unlock()
 
 	defer func() {
@@ -529,6 +928,9 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 				c.mu.Lock()
 				if c.activeTurns == 0 && !c.closed {
 					if proc, ok := c.backend.(*persistentAGYProcess); ok {
+						proc.stopLocked()
+					}
+					if proc, ok := c.summaryBackend.(*persistentAGYProcess); ok {
 						proc.stopLocked()
 					}
 				}
@@ -667,9 +1069,13 @@ func (c *CompanionBrain) Close() {
 		c.idleTimer = nil
 	}
 	backend := c.backend
+	summaryBackend := c.summaryBackend
 	c.mu.Unlock()
 	if backend != nil {
 		backend.Close()
+	}
+	if summaryBackend != nil && summaryBackend != backend {
+		summaryBackend.Close()
 	}
 }
 
@@ -955,16 +1361,41 @@ func (p *persistentAGYProcess) isRunning() bool {
 
 func (p *persistentAGYProcess) stopLocked() {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.stdin != nil {
-		_ = p.stdin.Close()
-		p.stdin = nil
-	}
-	if p.cmd != nil && p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
-		p.cmd = nil
-	}
+	stdin := p.stdin
+	cmd := p.cmd
+	p.stdin = nil
+	p.cmd = nil
 	p.linesCh = nil
+	p.mu.Unlock()
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
+}
+
+// detachAndKillAsync detaches the current subprocess immediately and tears it down
+// in a background goroutine so barge-in never blocks the main turn loop.
+func (p *persistentAGYProcess) detachAndKillAsync() {
+	p.mu.Lock()
+	stdin := p.stdin
+	cmd := p.cmd
+	p.stdin = nil
+	p.cmd = nil
+	p.linesCh = nil
+	p.mu.Unlock()
+	if stdin == nil && cmd == nil {
+		return
+	}
+	go func() {
+		if stdin != nil {
+			_ = stdin.Close()
+		}
+		if cmd != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	}()
 }
 
 func (p *persistentAGYProcess) Close() {
@@ -1050,8 +1481,8 @@ func (p *persistentAGYProcess) sendTurnOnce(ctx context.Context, prompt string, 
 	for {
 		select {
 		case <-ctx.Done():
-			// Restart process on barge-in cancellation so next turn starts cleanly without stale output.
-			p.stopLocked()
+			// Detach and asynchronously reclaim process on barge-in cancellation so next turn starts immediately.
+			p.detachAndKillAsync()
 			return convID, ctx.Err()
 		case sl, ok := <-linesCh:
 			if !ok {

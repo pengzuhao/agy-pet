@@ -31,6 +31,7 @@
       voiceId: 'mochi_moe',
       userNickname: '',
       chatterLevel: 'normal',
+      voiceVerbosity: 'auto',
       autoMatchPackPersona: true,
       petWindowEnabled: true,
       ttsEnabled: true,
@@ -64,6 +65,7 @@
     health: null,
     metrics: null,
     voiceRuntime: null,
+    voiceProviders: null,
     appPrefs: { showInDock: true, launchAtLogin: false },
     baseUrl: initialDaemonUrl
   };
@@ -246,6 +248,8 @@
       if (modules.persona && modules.persona.renderPersonas) modules.persona.renderPersonas();
       if (modules.persona && modules.persona.renderVoices) modules.persona.renderVoices();
       if (modules.persona && modules.persona.syncSwitches) modules.persona.syncSwitches();
+      if (modules.persona && modules.persona.syncLocalVoiceBadge) modules.persona.syncLocalVoiceBadge();
+      if (modules.persona && modules.persona.renderVoiceProviders) modules.persona.renderVoiceProviders(state.voiceProviders);
       if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
     } else if (tab === 'agents') {
       if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
@@ -281,6 +285,7 @@
 
     const needsRender = dirtyTabs.has(tab) || (tab === 'security' && hotkeysDirty);
     const needsPostWork = (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error'))
+      || tab === 'voice'
       || tab === 'packs'
       || tab === 'security'
       || tab === 'agents';
@@ -293,6 +298,9 @@
       }
       if (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error')) {
         fetchVoiceRuntime();
+      }
+      if (tab === 'voice') {
+        fetchVoiceProviders();
       }
       if (tab === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
         modules.packs.fetchPackCatalog(false);
@@ -419,6 +427,9 @@
     if (modules.general && modules.general.renderVoiceRuntimeStatus) {
       modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
     }
+    if (modules.persona && modules.persona.syncLocalVoiceBadge) {
+      modules.persona.syncLocalVoiceBadge();
+    }
   }
 
   window.__applyVoiceRuntimeStatus = applyVoiceRuntimeStatus;
@@ -479,11 +490,64 @@
     }
   }
 
+  async function stopVoiceProcess() {
+    if (bridge) {
+      postNative({ type: 'stopVoiceProcess' });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      applyVoiceRuntimeStatus(data);
+    } catch (err) {
+      applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
+        state: 'error',
+        error: err && err.message ? err.message : '停止语音进程失败'
+      }));
+    }
+  }
+
+  async function warmupVoiceProcess() {
+    if (bridge) {
+      postNative({ type: 'warmupVoiceProcess' });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/warmup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: 'both' })
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      fetchVoiceRuntime();
+      setTimeout(() => fetchVoiceRuntime(), 1200);
+      setTimeout(() => fetchVoiceRuntime(), 3500);
+    } catch (err) {
+      applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
+        state: 'error',
+        error: err && err.message ? err.message : '预热语音进程失败'
+      }));
+    }
+  }
+
   async function uninstallVoiceRuntime(options) {
     const opts = options || {};
     const removeModels = typeof opts.removeModels === 'boolean' ? opts.removeModels : true;
+    const keepRuntime = !!opts.keepRuntime;
     if (bridge) {
-      postNative({ type: 'uninstallVoiceRuntime', removeModels });
+      postNative({ type: 'uninstallVoiceRuntime', removeModels, keepRuntime });
       return;
     }
     const base = getDaemonBaseUrl();
@@ -491,7 +555,7 @@
       const resp = await fetch(`${base}/api/voice/uninstall`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ removeModels })
+        body: JSON.stringify({ removeModels, keepRuntime })
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok && (!data || !data.state)) {
@@ -501,8 +565,111 @@
     } catch (err) {
       applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
         state: 'error',
-        error: err && err.message ? err.message : '清理语音运行时失败'
+        error: err && err.message ? err.message : (keepRuntime ? '清理模型缓存失败' : '清理语音运行时失败')
       }));
+    }
+  }
+
+  async function saveConfigPatch(patch, options) {
+    const opts = options || {};
+    const useDirectHttp = !!opts.directHttp || !bridge;
+    if (!useDirectHttp) {
+      postNative({ type: 'updateConfig', patch });
+      return { ok: true, bridged: true, status: 200 };
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch)
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) {
+        return {
+          ok: false,
+          status: resp.status,
+          error: (data && data.error) || `HTTP ${resp.status}`,
+          data
+        };
+      }
+      if (data && typeof data === 'object') {
+        state.config = Object.assign({}, state.config, data);
+        state.config.runtimeMode = normalizeRuntimeMode(state.config.runtimeMode);
+      }
+      return { ok: true, status: resp.status, data };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        error: (err && err.message) ? err.message : '无法连接本地 agy-petd'
+      };
+    }
+  }
+
+  async function fetchConfigStandalone() {
+    if (bridge) return;
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/config`, { method: 'GET' });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data && typeof data === 'object') {
+        state.config = Object.assign({}, state.config, data);
+        state.config.runtimeMode = normalizeRuntimeMode(state.config.runtimeMode);
+        state.connected = true;
+        renderAll();
+      }
+    } catch (e) {}
+  }
+
+  async function fetchVoiceProviders() {
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/providers`, { method: 'GET' });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      state.voiceProviders = data;
+      if (modules.persona && modules.persona.renderVoiceProviders) {
+        modules.persona.renderVoiceProviders(data);
+      }
+      return { ok: true, status: resp.status, data };
+    } catch (err) {
+      const errMsg = (err && err.message) ? err.message : '无法获取云端 Provider 状态';
+      if (modules.persona && modules.persona.renderVoiceProviders) {
+        modules.persona.renderVoiceProviders(state.voiceProviders, errMsg);
+      }
+      return { ok: false, status: 0, error: errMsg };
+    }
+  }
+
+  async function testVoiceProvider(provider, capability) {
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/providers/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: String(provider || '').trim(),
+          capability: String(capability || 'both').trim()
+        })
+      });
+      const data = await resp.json().catch(() => null);
+      const ok = resp.ok && !!(data && data.ok);
+      return {
+        ok,
+        status: resp.status,
+        data,
+        error: ok ? '' : ((data && data.error) || `HTTP ${resp.status}`)
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: (err && err.message) ? err.message : '网络请求失败，请确认本地 agy-petd 正在运行'
+      };
     }
   }
 
@@ -540,8 +707,13 @@
     getDaemonBaseUrl,
     fetchVoiceRuntime,
     startVoiceSetup,
+    stopVoiceProcess,
+    warmupVoiceProcess,
     uninstallVoiceRuntime,
     applyVoiceRuntimeStatus,
+    saveConfigPatch,
+    fetchVoiceProviders,
+    testVoiceProvider,
     state,
     emotionSamples,
     escapeHtml,
@@ -683,9 +855,12 @@
     if (bridge) {
       postNative({ type: 'ready' });
       fetchVoiceRuntime();
+      fetchVoiceProviders();
     } else {
       ensureVoiceRuntimeSSE();
+      fetchConfigStandalone();
       fetchVoiceRuntime();
+      fetchVoiceProviders();
     }
   }
   if (document.readyState === 'complete') {

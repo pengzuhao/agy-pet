@@ -16,11 +16,21 @@ final class BubblePanelController: NSObject {
         var isPaused: Bool
     }
 
+    enum VoiceChatStageState: Equatable {
+        case idle
+        case listening(transcript: String)
+        case waitMore(transcript: String)
+        case thinking(hint: String)
+        case speaking(text: String, progress: Double)
+        case interrupted(spokenPrefix: String, unspokenSuffix: String, percent: Int, newTranscript: String)
+    }
+
     enum ActiveContent {
         case none
         case bubbleStack
         case toast(text: String)
         case listening(mode: VoiceHotkeyMode, transcript: String, chatMode: Bool)
+        case voiceChatStage(VoiceChatStageState)
         case approval(ApprovalRequest)
         case quota(QuotaData, isRefreshing: Bool)
         case systemMonitor(SystemMetrics, isRefreshing: Bool)
@@ -82,6 +92,16 @@ final class BubblePanelController: NSObject {
     var isSuppressed = false
     var isSpeechBubbleMutedForEdgeDock = false
     var isListening = false
+    var isShowingVoiceChatStage: Bool {
+        if case .voiceChatStage = activeContent { return true }
+        return false
+    }
+    var activeVoiceChatStage: VoiceChatStageState? {
+        if case let .voiceChatStage(stage) = activeContent { return stage }
+        return nil
+    }
+    var micGuardBannerText: String?
+    var sttDegradedReason: String?
     var isShowingQuota = false
     var isQuotaPinned = false
     var isShowingSystem = false
@@ -118,6 +138,15 @@ final class BubblePanelController: NSObject {
     weak var listeningCardWidthConstraint: NSLayoutConstraint?
     var listeningChatMode: Bool = false
 
+    // Live subview references for 6-state Full-Duplex Voice Chat Stage
+    weak var chatStageTranscriptLabel: WrappingLabel?
+    weak var chatStageWaveformView: ListeningWaveformView?
+    weak var chatStageProgressBarTrack: NSView?
+    weak var chatStageProgressBarFill: NSView?
+    weak var chatStageProgressBarWidthConstraint: NSLayoutConstraint?
+    weak var chatStageProgressPercentLabel: NSTextField?
+    weak var chatStageFallbackControlsRow: NSView?
+
     weak var approvalCountdownLabel: NSTextField?
     weak var approvalProgressBar: GradientProgressBar?
 
@@ -135,6 +164,9 @@ final class BubblePanelController: NSObject {
     var onSystemMonitorCloseRequested: (() -> Void)?
     var onListeningCancelRequested: (() -> Void)?
     var onStopSpeechRequested: (() -> Void)?
+    var onManualCommitUtteranceRequested: (() -> Void)?
+    var onManualExtendWaitRequested: (() -> Void)?
+    var onOpenTranscriptDrawerRequested: (() -> Void)?
     var shouldIgnoreQuotaOutsideClick: (() -> Bool)?
     var onQuotaStateChanged: ((_ visible: Bool, _ pinned: Bool) -> Void)?
 
@@ -285,10 +317,16 @@ final class BubblePanelController: NSObject {
 
     private func handleHoverChanged(_ hovering: Bool) {
         isHoveringBubble = hovering
+        if let fallbackRow = chatStageFallbackControlsRow {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                fallbackRow.animator().alphaValue = hovering ? 1.0 : 0.84
+            }
+        }
         if hovering {
             quotaHoverHideTimer?.invalidate()
             quotaHoverHideTimer = nil
-            if !isShowingQuota && !isShowingSystem && !isListening && activeApproval == nil && !bubbleStack.isEmpty {
+            if !isShowingQuota && !isShowingSystem && !isListening && !isShowingVoiceChatStage && activeApproval == nil && !bubbleStack.isEmpty {
                 dismissTimer?.invalidate()
                 dismissTimer = nil
             }
@@ -379,6 +417,13 @@ final class BubblePanelController: NSObject {
         listeningWaveformView = nil
         listeningTranscriptLabel = nil
         listeningCardWidthConstraint = nil
+        chatStageTranscriptLabel = nil
+        chatStageWaveformView = nil
+        chatStageProgressBarTrack = nil
+        chatStageProgressBarFill = nil
+        chatStageProgressBarWidthConstraint = nil
+        chatStageProgressPercentLabel = nil
+        chatStageFallbackControlsRow = nil
         approvalCountdownLabel = nil
         approvalProgressBar = nil
         quotaCountdownBindings.removeAll()
@@ -397,6 +442,8 @@ final class BubblePanelController: NSObject {
             renderToast(text: text, animatePopIn: animatePopIn)
         case let .listening(mode, transcript, chatMode):
             renderListening(mode: mode, transcript: transcript, chatMode: chatMode, animatePopIn: animatePopIn)
+        case let .voiceChatStage(stage):
+            renderVoiceChatStage(stage, animatePopIn: animatePopIn)
         case let .approval(req):
             renderApproval(req, animatePopIn: animatePopIn)
         case let .quota(data, isRefreshing):
