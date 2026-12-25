@@ -67,7 +67,6 @@
   let pendingApprovalsCount = 0;
   let tasksStateHydrated = false;
   let seenCompletedTaskIds = new Set();
-  let taskDoneFadeTimer = null;
   let peripheralsState = { headphones: false, externalDisplay: false };
 
   let lastThoughtText = '';
@@ -183,8 +182,6 @@
 
   function updateTaskBadge() {
     if (!taskBadgeWrap || !taskBadge || !taskPopover) return;
-    clearTimeout(taskDoneFadeTimer);
-    taskDoneFadeTimer = null;
 
     const allActive = Array.isArray(activeTasksList) ? activeTasksList : [];
     const running = allActive.filter((s) => s.status !== 'approval');
@@ -206,13 +203,7 @@
 
     if (running.length === 0 && approvalCount === 0) {
       taskBadge.className = 'done-all';
-      taskBadge.innerHTML = done.length > 1 ? `✓ ${done.length}项完成` : '✓ 全部完成';
-      taskDoneFadeTimer = setTimeout(() => {
-        if (activeTasksList.length === 0 && (Number(pendingApprovalsCount) || 0) === 0) {
-          taskBadgeWrap.classList.remove('visible');
-          postNative({ type: 'ackTasks' });
-        }
-      }, 10000);
+      taskBadge.innerHTML = `✓ ${done.length}项未读`;
     } else if (running.length === 0 && done.length === 0) {
       taskBadge.className = 'running';
       taskBadge.style.background = 'rgba(146, 64, 14, 0.92)';
@@ -246,7 +237,7 @@
     const headParts = [];
     if (running.length > 0) headParts.push(`进行中 ${running.length}`);
     if (approvalCount > 0) headParts.push(`审批中 ${approvalCount}`);
-    if (done.length > 0) headParts.push(`已完成 ${done.length}`);
+    if (done.length > 0) headParts.push(`未读完成 ${done.length}`);
     const headLabel = headParts.join(' · ') || '任务状态';
     taskPopover.innerHTML = `<div class="tp-head"><span>${headLabel}</span>${done.length ? '<button class="tp-ack" id="tp-ack-btn">已读</button>' : ''}</div>${rows.join('')}`;
     const ackBtn = document.getElementById('tp-ack-btn');
@@ -2333,7 +2324,7 @@
   if (taskBadge) {
     taskBadge.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      if (activeTasksList.length === 0 && completedTasksList.length > 0) {
+      if (completedTasksList.length > 0) {
         completedTasksList = [];
         updateTaskBadge();
         postNative({ type: 'ackTasks' });

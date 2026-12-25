@@ -474,7 +474,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var manualPreviewClip: String = ""
     private var autonomousThoughtTimer: Timer?
     private var lastThoughtText: String = ""
-    private var taskDoneFadeTimer: Timer?
     private var flashHideTimer: Timer?
     private var ambientFxTimer: Timer?
 
@@ -560,8 +559,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         autonomousThoughtTimer = nil
         ambientFxTimer?.invalidate()
         ambientFxTimer = nil
-        taskDoneFadeTimer?.invalidate()
-        taskDoneFadeTimer = nil
         flashHideTimer?.invalidate()
         flashHideTimer = nil
         singleClickTimer?.invalidate()
@@ -1084,9 +1081,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     @objc private func handleMoodPillClick() { onSystemMonitorRequested?() }
     @objc private func handleTaskBadgeClick() {
-        let approvalCount = max(activeTasks.filter { $0.status == "approval" }.count, pendingApprovalCount)
-        let runningCount = activeTasks.filter { $0.status != "approval" }.count
-        if runningCount == 0 && approvalCount == 0 && !completedTasks.isEmpty {
+        if !completedTasks.isEmpty {
             completedTasks = []
             updateTaskBadge()
             onAckTasksRequested?()
@@ -2324,8 +2319,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func updateTaskBadge() {
-        taskDoneFadeTimer?.invalidate()
-        taskDoneFadeTimer = nil
         taskBadgeBtn.alphaValue = 1.0
 
         let runningTasks = activeTasks.filter { $0.status != "approval" }
@@ -2351,11 +2344,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             return
         }
 
-        // Strict display order: 进行中 (⚡) · 审批中 (🛡️) · 已完成 (✓) / 出错 (⚠️)
+        // Strict display order: 进行中 (⚡) · 审批中 (🛡️) · 未读完成 (✓) / 出错 (⚠️)
         // Retention policy:
         // - 进行中 & 审批中: persistent until resolved (never fade out)
-        // - 已完成/出错 (standalone): display 15s then smoothly fade out (0.5s) and auto-ack; click to dismiss early
-        // - 已完成/出错 (alongside active/approval): rolling 60s window enforced by daemon
+        // - 未读已完成/出错: persistent until viewed/archived in IDE (Antigravity annotations)
+        //   or manually acknowledged by clicking the task badge
         if runningCount == 0 && approvalCount == 0 {
             let txt: String
             if errorDoneCount > 0 && successDoneCount == 0 {
@@ -2371,34 +2364,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             } else {
                 txt = compactEdge
                     ? "✓\(successDoneCount)"
-                    : (successDoneCount > 1 ? "✓ \(successDoneCount)项完成" : "✓ 全部完成")
+                    : "✓ \(successDoneCount)项未读"
                 taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.38, blue: 0.28, alpha: 0.88).cgColor
                 taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.58).cgColor
             }
             setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
-            taskDoneFadeTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: false) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self = self,
-                          self.activeTasks.isEmpty,
-                          self.pendingApprovalCount == 0 else { return }
-                    NSAnimationContext.runAnimationGroup({ ctx in
-                        ctx.duration = 0.5
-                        self.taskBadgeBtn.animator().alphaValue = 0.0
-                    }, completionHandler: { [weak self] in
-                        Task { @MainActor [weak self] in
-                            guard let self = self,
-                                  self.activeTasks.isEmpty,
-                                  self.pendingApprovalCount == 0 else {
-                                self?.taskBadgeBtn.alphaValue = 1.0
-                                return
-                            }
-                            self.taskBadgeBtn.isHidden = true
-                            self.taskBadgeBtn.alphaValue = 1.0
-                            self.onAckTasksRequested?()
-                        }
-                    })
-                }
-            }
         } else if runningCount == 0 && doneCount == 0 {
             let txt = compactEdge ? "🛡️\(approvalCount)" : "🛡️ \(approvalCount)项待审批"
             setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
@@ -2421,8 +2391,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
         }
 
-        // Detailed hover tooltip: pending approvals first (never silently dropped), then running, then completed
-        var tipLines: [String] = ["进行中 \(runningCount) · 审批中 \(approvalCount) · 已完成 \(doneCount)"]
+        // Detailed hover tooltip: pending approvals first (never silently dropped), then running, then unread completed
+        var tipLines: [String] = ["进行中 \(runningCount) · 审批中 \(approvalCount) · 未读完成 \(doneCount)"]
 
         let maxApprovalsShown = 6
         let shownApprovals = Array(approvalTasks.prefix(maxApprovalsShown))
@@ -2451,7 +2421,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             tipLines.append("⚡ …及其他 \(remainingRunning) 项")
         }
 
-        let maxCompletedShown = 3
+        let maxCompletedShown = 6
         let shownCompleted = Array(completedTasks.suffix(maxCompletedShown).reversed())
         for d in shownCompleted {
             let icon = d.status == "error" ? "⚠️" : "✓"
@@ -2462,6 +2432,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let remainingCompleted = doneCount - shownCompleted.count
         if remainingCompleted > 0 {
             tipLines.append("…及其他 \(remainingCompleted) 项")
+        }
+        if doneCount > 0 {
+            tipLines.append("点击胶囊标为已读")
         }
 
         taskBadgeBtn.toolTip = tipLines.joined(separator: "\n")
