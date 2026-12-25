@@ -438,6 +438,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var workMotionsOverride: [String]? = nil
     private var busyMotionsPackId: String = ""
     private var busyMotionsOverride: [String]? = nil
+    private var motionPolicyPackId: String = ""
+    private var motionPolicy: PackMotionPolicy = .default
+    private var phaseSeqCursors: [String: Int] = [:]
     private struct ShuffleBagState {
         var sig: String
         var queue: [String]
@@ -466,6 +469,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var workRetryTimer: Timer?
     private var oneShotFallbackTimer: Timer?
     private var previewActive: Bool = false
+    private var manualPreviewLocked: Bool = false
+    private var manualPreviewPaused: Bool = false
+    private var manualPreviewClip: String = ""
     private var autonomousThoughtTimer: Timer?
     private var lastThoughtText: String = ""
     private var taskDoneFadeTimer: Timer?
@@ -1263,6 +1269,12 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 singleClickTimer?.invalidate()
                 singleClickTimer = nil
                 isDragging = true
+                if manualPreviewLocked {
+                    manualPreviewLocked = false
+                    manualPreviewPaused = false
+                    manualPreviewClip = ""
+                    previewActive = false
+                }
                 updateShadowAndPillVisibility()
                 syncSleepEnergyThrottle()
                 onDragBegan?()
@@ -1449,6 +1461,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         switchSeq += 1
         let mySeq = switchSeq
         isSwitchingPack = true
+        manualPreviewLocked = false
+        manualPreviewPaused = false
+        manualPreviewClip = ""
+        previewActive = false
         wakeFromSleepThrottle(resumeActivePlayback: false)
         clearTimers()
         taskEventActive = false
@@ -1556,6 +1572,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         self.currentClip = ""
         self.workPhase = ""
         self.workPhaseIdx = 0
+        self.phaseSeqCursors.removeAll()
+        self.manualPreviewLocked = false
+        self.manualPreviewPaused = false
+        self.manualPreviewClip = ""
+        self.previewActive = false
         self.taskEventActive = false
         self.pendingStateTransition = false
         self.pendingTaskEvent = nil
@@ -1686,6 +1707,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let was = isShowcase
         isShowcase = active
         if active {
+            manualPreviewLocked = false
+            manualPreviewPaused = false
+            manualPreviewClip = ""
+            previewActive = false
             wakeFromSleepThrottle(resumeActivePlayback: true)
         }
         if was && !active {
@@ -1853,6 +1878,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             taskEventActive = false
             pendingStateTransition = false
             pendingTaskEvent = nil
+            manualPreviewLocked = false
+            manualPreviewPaused = false
+            manualPreviewClip = ""
             previewActive = false
             if manifest != nil && !isSwitchingPack && !isShowcase {
                 let calmClip = resolveBestClip(["idle"], fallbackState: "idle", preferNonIdle: false)
@@ -1967,18 +1995,26 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let changed = (workMotionsPackId != packId || workMotionsOverride != clips)
         workMotionsPackId = packId
         workMotionsOverride = clips
+        if changed {
+            shuffleBags.removeValue(forKey: "\(self.packId):phase_working")
+            phaseSeqCursors.removeValue(forKey: "\(self.packId):phase_working")
+            if effectiveMotionPolicy().busyFollowWork {
+                shuffleBags.removeValue(forKey: "\(self.packId):phase_busy")
+                phaseSeqCursors.removeValue(forKey: "\(self.packId):phase_busy")
+            }
+        }
 
         if announce && (packId.isEmpty || packId == self.packId) {
             let total = max(manifest?.motionCatalog?.count ?? 0, clips?.count ?? 0)
             if let list = clips, !list.isEmpty {
-                flashChip("⚡ 任务执行轮播（\(list.count)/\(total)）")
+                flashChip(list.count == 1 ? "⚡ 任务中常驻 1 动作" : "⚡ 任务中自选（\(list.count)/\(total)）")
             } else {
-                flashChip("✨ 任务执行已恢复默认")
+                flashChip("✨ 任务中已恢复默认")
             }
         }
-        if changed && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !edgeDocked {
+        if changed && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !edgeDocked && !manualPreviewLocked {
             let activePhase = resolveWorkPhase(currentState)
-            if activePhase == "working" || workPhase == "working" || workPhase == "thinking" {
+            if activePhase == "working" || workPhase == "working" || workPhase == "thinking" || (effectiveMotionPolicy().busyFollowWork && (activePhase == "busy" || workPhase == "busy")) {
                 workPhaseIdx = 0
                 requestSmoothTransition()
             }
@@ -1989,16 +2025,20 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let changed = (busyMotionsPackId != packId || busyMotionsOverride != clips)
         busyMotionsPackId = packId
         busyMotionsOverride = clips
+        if changed {
+            shuffleBags.removeValue(forKey: "\(self.packId):phase_busy")
+            phaseSeqCursors.removeValue(forKey: "\(self.packId):phase_busy")
+        }
 
         if announce && (packId.isEmpty || packId == self.packId) {
             let total = max(manifest?.motionCatalog?.count ?? 0, clips?.count ?? 0)
             if let list = clips, !list.isEmpty {
-                flashChip("🔥 繁忙中轮播（\(list.count)/\(total)）")
+                flashChip(list.count == 1 ? "🔥 繁忙常驻 1 动作" : "🔥 繁忙自选（\(list.count)/\(total)）")
             } else {
-                flashChip("✨ 繁忙中已恢复默认")
+                flashChip("✨ 繁忙已恢复默认")
             }
         }
-        if changed && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !edgeDocked {
+        if changed && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !edgeDocked && !manualPreviewLocked {
             let activePhase = resolveWorkPhase(currentState)
             if activePhase == "busy" || workPhase == "busy" {
                 workPhaseIdx = 0
@@ -2028,6 +2068,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
         if changed {
             shuffleBags.removeValue(forKey: "\(self.packId):carousel")
+            shuffleBags.removeValue(forKey: "\(self.packId):idle")
+            phaseSeqCursors.removeValue(forKey: "\(self.packId):idle")
         }
 
         if announce && (packId.isEmpty || packId == self.packId) {
@@ -2036,13 +2078,17 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             if nextMode == "pinned", !nextPin.isEmpty {
                 flashChip("📌 常驻：\(labelFor(nextPin))")
             } else if nextMode == "carousel", !nextClips.isEmpty {
-                flashChip("🔁 随机轮播（\(nextClips.count)/\(max(nextClips.count, catalog.count))）")
+                if nextClips.count == 1 {
+                    flashChip("📌 常驻：\(labelFor(nextClips[0]))")
+                } else {
+                    flashChip("🔁 待机自选（\(nextClips.count)/\(max(nextClips.count, catalog.count))）")
+                }
             } else {
-                flashChip("✨ 已恢复智能随机轮播")
+                flashChip("✨ 待机已恢复默认")
             }
         }
 
-        if (changed || announce) && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !taskEventActive {
+        if (changed || announce) && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !taskEventActive && !manualPreviewLocked {
             if currentState == .idle && currentBehavior == .none {
                 previewActive = false
                 playIdleFromConfig(immediate: false, preferredFirst: addedClip)
@@ -2055,13 +2101,35 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
     }
 
+    func setMotionPolicy(_ policy: PackMotionPolicy, packId: String, announce: Bool) {
+        let changed = (motionPolicyPackId != packId || motionPolicy != policy)
+        motionPolicyPackId = packId
+        motionPolicy = policy
+        if changed {
+            let prefix = "\(self.packId):"
+            shuffleBags = shuffleBags.filter { !$0.key.hasPrefix(prefix) }
+            phaseSeqCursors = phaseSeqCursors.filter { !$0.key.hasPrefix(prefix) }
+        }
+        if announce && changed && (packId.isEmpty || packId == self.packId) {
+            flashChip("🎛️ 动作播放策略已更新")
+        }
+        if changed && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !edgeDocked && !manualPreviewLocked {
+            if currentState == .idle || currentState == .working || currentState == .thinking {
+                requestSmoothTransition()
+            }
+        }
+    }
+
     func playMotionClip(_ clip: String, label: String?) {
         let target = resolveBestClip([clip], fallbackState: clip, preferNonIdle: clip != "idle")
         guard !target.isEmpty else { return }
         // Immediately preempt any in-flight timers, smooth-transition deferral, or task events
-        // so clicking animations in Settings always responds right away without waiting for the previous clip.
+        // so clicking animations always responds right away without waiting for the previous clip.
         clearTimers()
         wakeFromSleepThrottle(resumeActivePlayback: false)
+        manualPreviewLocked = false
+        manualPreviewPaused = false
+        manualPreviewClip = ""
         taskEventActive = false
         pendingStateTransition = false
         pendingTaskEvent = nil
@@ -2074,6 +2142,87 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 self.executePendingOrResumeState()
             }
         }
+    }
+
+    /// Synced Settings-panel preview: immediately interrupts/pauses the current desktop motion
+    /// and loops the selected clip until paused or exited.
+    func playMotionPreview(_ clip: String, label: String?) {
+        let target = resolveBestClip([clip], fallbackState: clip, preferNonIdle: clip != "idle")
+        guard !target.isEmpty else { return }
+        clearTimers()
+        wakeFromSleepThrottle(resumeActivePlayback: false)
+        // Immediately stop any active desktop playback before switching into the selected clip.
+        slotA.player.pause()
+        slotB.player.pause()
+        taskEventActive = false
+        pendingStateTransition = false
+        pendingTaskEvent = nil
+        previewActive = true
+        manualPreviewLocked = true
+        manualPreviewPaused = false
+        manualPreviewClip = target
+        if let lbl = label, !lbl.isEmpty { flashChip("▶ 预览：\(lbl)") }
+        playClip(target, loop: true, immediate: false, forceReplay: true, fadeDuration: 0.08, onFinished: nil)
+    }
+
+    func pauseMotionPreview(label: String?) {
+        clearTimers()
+        manualPreviewLocked = true
+        manualPreviewPaused = true
+        previewActive = true
+        // If we are still waiting for the very first frame of a newly requested preview clip,
+        // let draw(in:) pull frame 0 and pause right after so we never freeze on the old/blank frame.
+        if !fadeWaitingForFrame {
+            slotA.player.pause()
+            slotB.player.pause()
+        }
+        if let lbl = label, !lbl.isEmpty {
+            flashChip("⏸ 已暂停：\(lbl)")
+        } else {
+            flashChip("⏸ 已暂停预览")
+        }
+    }
+
+    func resumeMotionPreview(clip: String?, label: String?) {
+        let requested = (clip ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !requested.isEmpty {
+            let target = resolveBestClip([requested], fallbackState: requested, preferNonIdle: requested != "idle")
+            if !target.isEmpty && (!manualPreviewLocked || manualPreviewClip != target || activeOrPendingSlotInfo() == nil) {
+                playMotionPreview(target, label: label)
+                return
+            }
+        }
+        guard let (slot, _) = activeOrPendingSlotInfo() else {
+            if !manualPreviewClip.isEmpty {
+                playMotionPreview(manualPreviewClip, label: label)
+            }
+            return
+        }
+        clearTimers()
+        wakeFromSleepThrottle(resumeActivePlayback: false)
+        manualPreviewLocked = true
+        manualPreviewPaused = false
+        previewActive = true
+        slot.loop = true
+        slot.onCycleFinished = nil
+        if !isRenderPausedByVisibility {
+            slot.player.rate = slot.playbackRate
+        }
+        if let lbl = label, !lbl.isEmpty {
+            flashChip("▶ 预览：\(lbl)")
+        }
+    }
+
+    func stopMotionPreview(announce: Bool) {
+        guard manualPreviewLocked || manualPreviewPaused || previewActive else { return }
+        manualPreviewLocked = false
+        manualPreviewPaused = false
+        manualPreviewClip = ""
+        previewActive = false
+        if announce {
+            flashChip("✨ 已恢复自动播放")
+        }
+        executePendingOrResumeState()
     }
 
     func cycleNextDailyScene() {
@@ -2653,11 +2802,97 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         return out
     }
 
+    private func effectiveMotionPolicy() -> PackMotionPolicy {
+        if !motionPolicyPackId.isEmpty && motionPolicyPackId != packId {
+            return .default
+        }
+        return motionPolicy
+    }
+
+    private func orderAndPace(for phase: String) -> (order: String, pace: String) {
+        let pol = effectiveMotionPolicy()
+        switch phase {
+        case "idle":
+            return (pol.idleOrder, pol.idlePace)
+        case "working":
+            return (pol.workOrder, pol.workPace)
+        case "busy":
+            if pol.busyFollowWork {
+                return (pol.workOrder, pol.workPace)
+            }
+            return (pol.busyOrder, pol.busyPace)
+        default:
+            return ("seq", "once")
+        }
+    }
+
+    private func pickNextClip(phaseKey: String, rawPool: [String], order: String, preferredFirst: String = "") -> String {
+        var unique: [String] = []
+        var seen = Set<String>()
+        for c in rawPool where videosMap[c] != nil && !seen.contains(c) {
+            seen.insert(c)
+            unique.append(c)
+        }
+        guard !unique.isEmpty else { return "" }
+        if unique.count == 1 { return unique[0] }
+
+        switch order {
+        case "seq":
+            let fullKey = "\(packId):\(phaseKey)"
+            if !preferredFirst.isEmpty, let idx = unique.firstIndex(of: preferredFirst) {
+                phaseSeqCursors[fullKey] = (idx + 1) % unique.count
+                return preferredFirst
+            }
+            let idx = (phaseSeqCursors[fullKey] ?? 0) % unique.count
+            phaseSeqCursors[fullKey] = (idx + 1) % unique.count
+            return unique[idx]
+        case "srswr":
+            if !preferredFirst.isEmpty && seen.contains(preferredFirst) {
+                return preferredFirst
+            }
+            return unique.randomElement() ?? unique[0]
+        default:
+            return drawFromShuffleBag(bagKey: phaseKey, rawPool: unique, preferredFirst: preferredFirst)
+        }
+    }
+
+    private func playClipWithPace(
+        _ clip: String,
+        pace: String,
+        immediate: Bool,
+        expectedPack: String,
+        onAllDone: @escaping @MainActor @Sendable () -> Void
+    ) {
+        let totalCycles = (pace == "relaxed") ? 2 : 1
+        func runCycle(_ remaining: Int, isFirst: Bool) {
+            playClip(clip, loop: false, immediate: isFirst ? immediate : false, forceReplay: true) { [weak self] in
+                guard let self = self, self.packId == expectedPack else { return }
+                if remaining > 1
+                    && !self.pendingStateTransition
+                    && self.pendingTaskEvent == nil
+                    && !self.manualPreviewLocked
+                    && !self.isShowcase
+                    && !self.isSwitchingPack
+                    && !self.taskEventActive
+                    && !self.isDragging
+                    && self.currentBehavior == .none {
+                    runCycle(remaining - 1, isFirst: false)
+                } else {
+                    onAllDone()
+                }
+            }
+        }
+        runCycle(totalCycles, isFirst: true)
+    }
+
     private func phaseClips(_ phase: String) -> [String] {
         if phase == "working" {
             let custom = customWorkClips()
             if !custom.isEmpty { return custom }
         } else if phase == "busy" {
+            if effectiveMotionPolicy().busyFollowWork {
+                return phaseClips("working")
+            }
             let custom = customBusyClips()
             if !custom.isEmpty { return custom }
         }
@@ -2720,7 +2955,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func resumeCurrentState(immediate: Bool) {
-        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive else { return }
+        guard manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !manualPreviewLocked else { return }
         if edgeDocked {
             clearTimers()
             workPhase = ""
@@ -2786,7 +3021,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     /// Defers state/phase/event transitions until the currently playing clip finishes its cycle,
     /// eliminating abrupt mid-motion cuts ("twitching") when rapid IDE hook events arrive.
     private func requestSmoothTransition() {
-        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !edgeDocked, currentBehavior != .patrol else { return }
+        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !edgeDocked, currentBehavior != .patrol, !manualPreviewLocked else { return }
         guard let (slot, idx) = activeOrPendingSlotInfo(), !currentClip.isEmpty, !isSlotCompletedOrStopped(slot) else {
             clearTimers()
             pendingStateTransition = false
@@ -2876,7 +3111,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func executePendingOrResumeState() {
         pendingStateTransition = false
-        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase else { return }
+        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !manualPreviewLocked else { return }
         if edgeDocked {
             previewActive = false
             resumeCurrentState(immediate: false)
@@ -2904,7 +3139,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private func playIdleFromConfig(immediate: Bool, preferredFirst: String = "") {
         clearTimers()
         workPhase = ""
-        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !edgeDocked, currentState == .idle else { return }
+        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !edgeDocked, !manualPreviewLocked, currentState == .idle else { return }
         if currentBehavior != .none {
             if currentBehavior != .patrol {
                 carouselTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
@@ -2916,61 +3151,41 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
         let pref = effectiveIdleMotion()
         let expectedPack = packId
+        let (order, pace) = orderAndPace(for: "idle")
 
         if pref.mode == "pinned" {
             playClip(pref.pin, loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
             return
         }
 
+        let pool: [String]
+        let phaseKey: String
         if pref.mode == "carousel" {
-            if pref.clips.count == 1 {
-                playClip(pref.clips[0], loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
+            pool = pref.clips
+            phaseKey = "idle_custom"
+        } else {
+            let daily = defaultDailyPool()
+            if daily.isEmpty {
+                let idleClip = resolveBestClip([], fallbackState: "idle", preferNonIdle: false)
+                if !idleClip.isEmpty { playClip(idleClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil) }
                 return
             }
-            let clip = drawFromShuffleBag(bagKey: "carousel", rawPool: pref.clips, preferredFirst: preferredFirst)
-            guard !clip.isEmpty else { return }
-            playClip(clip, loop: false, immediate: immediate, forceReplay: true) { [weak self] in
-                guard let self = self, self.packId == expectedPack else { return }
-                if self.pendingTaskEvent != nil || self.pendingStateTransition || self.currentState != .idle {
-                    self.executePendingOrResumeState()
-                    return
-                }
-                guard self.effectiveIdleMotion().mode == "carousel" else {
-                    self.playIdleFromConfig(immediate: false)
-                    return
-                }
-                if self.isSwitchingPack || self.isShowcase || self.taskEventActive || self.currentBehavior != .none || self.isDragging || self.speechActive || self.previewActive {
-                    self.carouselTimer?.invalidate()
-                    self.carouselTimer = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: false) { [weak self] _ in
-                        Task { @MainActor [weak self] in self?.executePendingOrResumeState() }
-                    }
-                    return
-                }
-                self.playIdleFromConfig(immediate: false)
-            }
+            pool = daily
+            phaseKey = "idle_default"
+        }
+
+        if pool.count == 1 {
+            playClip(pool[0], loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
             return
         }
 
-        // Smart default idle: smooth Fisher-Yates shuffle-bag rotation across all clips in defaultDailyPool()
-        let daily = defaultDailyPool()
-        let idleClip = resolveBestClip([], fallbackState: "idle", preferNonIdle: false)
-        if daily.isEmpty {
-            if !idleClip.isEmpty { playClip(idleClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil) }
-            return
-        }
-        if daily.count == 1 {
-            playClip(daily[0], loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
-            return
-        }
-
-        let advance: @MainActor @Sendable () -> Void = { [weak self] in
+        let clip = pickNextClip(phaseKey: phaseKey, rawPool: pool, order: order, preferredFirst: preferredFirst)
+        guard !clip.isEmpty else { return }
+        playClipWithPace(clip, pace: pace, immediate: immediate, expectedPack: expectedPack) { [weak self] in
             guard let self = self, self.packId == expectedPack else { return }
+            if self.manualPreviewLocked { return }
             if self.pendingTaskEvent != nil || self.pendingStateTransition || self.currentState != .idle {
                 self.executePendingOrResumeState()
-                return
-            }
-            guard self.effectiveIdleMotion().mode == "default" else {
-                self.playIdleFromConfig(immediate: false)
                 return
             }
             if self.isSwitchingPack || self.isShowcase || self.taskEventActive || self.currentBehavior != .none || self.isDragging || self.speechActive || self.previewActive {
@@ -2982,31 +3197,29 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
             self.playIdleFromConfig(immediate: false)
         }
-
-        let nextDaily = drawFromShuffleBag(bagKey: "default_daily", rawPool: daily, preferredFirst: preferredFirst)
-        guard !nextDaily.isEmpty else { return }
-        playClip(nextDaily, loop: false, immediate: immediate, forceReplay: true, onFinished: advance)
     }
 
     private func playWorkPhaseLoop(_ phase: String, immediate: Bool) {
         clearTimers()
-        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !edgeDocked, currentBehavior != .patrol else { return }
+        guard !isRenderPausedByVisibility, manifest != nil, !isSwitchingPack, !isShowcase, !taskEventActive, !edgeDocked, !manualPreviewLocked, currentBehavior != .patrol else { return }
         let list = phaseClips(phase)
         guard !list.isEmpty else { return }
         if workPhase != phase {
             workPhase = phase
-            workPhaseIdx = (list.count > 1 && list[0] == currentClip) ? 1 : 0
+            let fullKey = "\(packId):phase_\(phase)"
+            phaseSeqCursors[fullKey] = (list.count > 1 && list[0] == currentClip) ? 1 : 0
         }
         if list.count == 1 {
             playClip(list[0], loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
             return
         }
         let expectedPack = packId
-        let idx = workPhaseIdx % list.count
-        let clip = list[idx]
-        playClip(clip, loop: false, immediate: immediate, forceReplay: true) { [weak self] in
+        let (order, pace) = orderAndPace(for: phase)
+        let clip = pickNextClip(phaseKey: "phase_\(phase)", rawPool: list, order: order)
+        guard !clip.isEmpty else { return }
+        playClipWithPace(clip, pace: pace, immediate: immediate, expectedPack: expectedPack) { [weak self] in
             guard let self = self, self.packId == expectedPack else { return }
-            guard !self.isSwitchingPack, !self.isShowcase, !self.edgeDocked, self.currentBehavior != .patrol else { return }
+            guard !self.isSwitchingPack, !self.isShowcase, !self.edgeDocked, !self.manualPreviewLocked, self.currentBehavior != .patrol else { return }
             if let ev = self.pendingTaskEvent, !ev.isEmpty {
                 self.pendingTaskEvent = nil
                 self.pendingStateTransition = false
@@ -3032,16 +3245,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             if activePhase != phase {
                 self.workPhase = activePhase
                 let nextList = self.phaseClips(activePhase)
-                self.workPhaseIdx = (nextList.count > 1 && nextList[0] == self.currentClip) ? 1 : 0
+                self.phaseSeqCursors["\(self.packId):phase_\(activePhase)"] = (nextList.count > 1 && nextList[0] == self.currentClip) ? 1 : 0
                 self.playWorkPhaseLoop(activePhase, immediate: false)
                 return
             }
-            let latestList = self.phaseClips(phase)
-            if latestList.isEmpty {
-                self.resumeCurrentState(immediate: false)
-                return
-            }
-            self.workPhaseIdx = (idx + 1) % latestList.count
             self.playWorkPhaseLoop(phase, immediate: false)
         }
     }
@@ -3227,7 +3434,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                     let weakSlot = slot
                     weakSlot.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak weakSlot] _ in
                         Task { @MainActor [weak self, weak weakSlot] in
-                            guard let self = self, !self.isRenderPausedByVisibility, !self.isSleepThrottled, let s = weakSlot, s.token == token else { return }
+                            guard let self = self, !self.isRenderPausedByVisibility, !self.isSleepThrottled, !(self.manualPreviewLocked && self.manualPreviewPaused), let s = weakSlot, s.token == token else { return }
                             s.player.rate = s.playbackRate
                         }
                     }
@@ -3269,8 +3476,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         if isSleepThrottled {
             isSleepThrottled = false
         }
-        if !isRenderPausedByVisibility {
+        if !isRenderPausedByVisibility && !(manualPreviewLocked && manualPreviewPaused) {
             slot.player.playImmediately(atRate: slot.playbackRate)
+        } else if manualPreviewLocked && manualPreviewPaused {
+            slot.player.pause()
         }
         currentClip = slot.clipName
         if !isRenderPausedByVisibility, let fxSpec = stageFxMap[slot.clipName] {
@@ -3452,6 +3661,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                     fading = false
                     fadeT = 0
                     oldSlot.releaseMedia()
+                    if manualPreviewLocked && manualPreviewPaused {
+                        let newSlot = (activeSlot == 0) ? slotA : slotB
+                        newSlot.player.pause()
+                    }
                     if let cache = textureCache { CVMetalTextureCacheFlush(cache, 0) }
                     mtkView.preferredFramesPerSecond = preferredFPSForCurrentState()
                 }

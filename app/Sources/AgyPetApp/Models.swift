@@ -399,6 +399,7 @@ struct AppConfig: Codable, Equatable {
     var packIdleMotions: [String: PackIdleMotionConfig]
     var packWorkMotions: [String: [String]]
     var packBusyMotions: [String: [String]]
+    var packMotionPolicies: [String: PackMotionPolicy]
     var packClipSpeeds: [String: [String: Double]]
     var packSignatureClips: [String: [String]]
     var scale: Double
@@ -808,6 +809,7 @@ struct AppConfig: Codable, Equatable {
         packIdleMotions: [:],
         packWorkMotions: [:],
         packBusyMotions: [:],
+        packMotionPolicies: [:],
         packClipSpeeds: [:],
         packSignatureClips: [:],
         scale: 1.0,
@@ -875,6 +877,7 @@ struct AppConfig: Codable, Equatable {
         packIdleMotions: [String: PackIdleMotionConfig] = [:],
         packWorkMotions: [String: [String]] = [:],
         packBusyMotions: [String: [String]] = [:],
+        packMotionPolicies: [String: PackMotionPolicy] = [:],
         packClipSpeeds: [String: [String: Double]] = [:],
         packSignatureClips: [String: [String]] = [:],
         scale: Double,
@@ -927,6 +930,7 @@ struct AppConfig: Codable, Equatable {
         self.packIdleMotions = packIdleMotions
         self.packWorkMotions = packWorkMotions
         self.packBusyMotions = packBusyMotions
+        self.packMotionPolicies = packMotionPolicies
         self.packClipSpeeds = packClipSpeeds
         self.packSignatureClips = packSignatureClips
         self.scale = scale
@@ -983,6 +987,7 @@ struct AppConfig: Codable, Equatable {
         self.packIdleMotions = (try? c.decode([String: PackIdleMotionConfig].self, forKey: .packIdleMotions)) ?? [:]
         self.packWorkMotions = (try? c.decode([String: [String]].self, forKey: .packWorkMotions)) ?? [:]
         self.packBusyMotions = (try? c.decode([String: [String]].self, forKey: .packBusyMotions)) ?? [:]
+        self.packMotionPolicies = (try? c.decode([String: PackMotionPolicy].self, forKey: .packMotionPolicies)) ?? [:]
         self.packClipSpeeds = (try? c.decode([String: [String: Double]].self, forKey: .packClipSpeeds)) ?? [:]
         self.packSignatureClips = (try? c.decode([String: [String]].self, forKey: .packSignatureClips)) ?? [:]
         self.scale = ScalePreset.clamp((try? c.decode(Double.self, forKey: .scale)) ?? d.scale)
@@ -1071,6 +1076,10 @@ struct AppConfig: Codable, Equatable {
     func busyMotionsOverride(for packId: String) -> [String]? {
         guard let list = packBusyMotions[packId], !list.isEmpty else { return nil }
         return list
+    }
+
+    func motionPolicy(for packId: String) -> PackMotionPolicy {
+        return packMotionPolicies[packId] ?? .default
     }
 
     func clipSpeedOverrides(for packId: String) -> [String: Double] {

@@ -771,6 +771,7 @@ extension AppDelegate {
         announceIdleMotion: Bool = false,
         announceWorkMotion: Bool = false,
         announceBusyMotion: Bool = false,
+        announceMotionPolicy: Bool = false,
         forceAll: Bool = false
     ) {
         let prevConfig = self.config
@@ -812,6 +813,10 @@ extension AppDelegate {
         let nextBusyMotions = newConfig.busyMotionsOverride(for: newConfig.packId)
         if forceAll || packIdChanged || announceBusyMotion || prevConfig.busyMotionsOverride(for: oldPackId) != nextBusyMotions {
             petController.setBusyMotionsOverride(nextBusyMotions, packId: newConfig.packId, announce: announceBusyMotion)
+        }
+        let nextMotionPolicy = newConfig.motionPolicy(for: newConfig.packId)
+        if forceAll || packIdChanged || announceMotionPolicy || prevConfig.motionPolicy(for: oldPackId) != nextMotionPolicy {
+            petController.setMotionPolicy(nextMotionPolicy, packId: newConfig.packId, announce: announceMotionPolicy)
         }
         if forceAll || prevConfig.systemMonitorEnabled != newConfig.systemMonitorEnabled
             || prevConfig.topPillMode != newConfig.topPillMode
@@ -1139,13 +1144,41 @@ extension AppDelegate {
             next.packBusyMotions = updatedBusy
         }
 
+        var motionPolicyChangedForActivePack = false
+        if let rawPolicies = patch["packMotionPolicies"] as? [String: Any] {
+            var updatedPolicies = next.packMotionPolicies
+            for (pid, val) in rawPolicies {
+                guard let dict = val as? [String: Any] else { continue }
+                let existing = updatedPolicies[pid] ?? .default
+                let entry = PackMotionPolicy(
+                    idleOrder: (dict["idleOrder"] as? String) ?? existing.idleOrder,
+                    idlePace: (dict["idlePace"] as? String) ?? existing.idlePace,
+                    workOrder: (dict["workOrder"] as? String) ?? existing.workOrder,
+                    workPace: (dict["workPace"] as? String) ?? existing.workPace,
+                    busyOrder: (dict["busyOrder"] as? String) ?? existing.busyOrder,
+                    busyPace: (dict["busyPace"] as? String) ?? existing.busyPace,
+                    busyFollowWork: (dict["busyFollowWork"] as? Bool) ?? existing.busyFollowWork
+                )
+                if entry.isDefault {
+                    updatedPolicies.removeValue(forKey: pid)
+                } else {
+                    updatedPolicies[pid] = entry
+                }
+                if pid == next.packId {
+                    motionPolicyChangedForActivePack = true
+                }
+            }
+            next.packMotionPolicies = updatedPolicies
+        }
+
         applyConfigLocally(
             next,
             updatePack: packChanged,
             animatePackSwitch: packChanged,
             announceIdleMotion: idleMotionChangedForActivePack,
             announceWorkMotion: workMotionChangedForActivePack,
-            announceBusyMotion: busyMotionChangedForActivePack
+            announceBusyMotion: busyMotionChangedForActivePack,
+            announceMotionPolicy: motionPolicyChangedForActivePack
         )
 
         latestConfigPatchSeq &+= 1

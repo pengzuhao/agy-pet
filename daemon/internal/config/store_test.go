@@ -356,6 +356,43 @@ func TestStorePackIDValidation(t *testing.T) {
 		if _, err := store.Update(model.ConfigPatch{PackIdleMotions: &badMap}); err == nil {
 			t.Errorf("expected invalid packId %q in packIdleMotions to be rejected", bad)
 		}
+		badPolicy := map[string]model.PackMotionPolicy{
+			bad: {IdleOrder: "seq"},
+		}
+		if _, err := store.Update(model.ConfigPatch{PackMotionPolicies: &badPolicy}); err == nil {
+			t.Errorf("expected invalid packId %q in packMotionPolicies to be rejected", bad)
+		}
+	}
+
+	// Positive + normalization test for PackMotionPolicies
+	polPatch := map[string]model.PackMotionPolicy{
+		"dafeiyu": {
+			IdleOrder:      "seq",
+			IdlePace:       "relaxed",
+			WorkOrder:      "srswr",
+			WorkPace:       "invalid_pace",
+			BusyOrder:      "bad_order",
+			BusyFollowWork: true,
+		},
+	}
+	withPol, err := store.Update(model.ConfigPatch{PackMotionPolicies: &polPatch})
+	if err != nil {
+		t.Fatalf("Update PackMotionPolicies failed: %v", err)
+	}
+	gotPol := withPol.PackMotionPolicies["dafeiyu"]
+	if gotPol.IdleOrder != "seq" || gotPol.IdlePace != "relaxed" || gotPol.WorkOrder != "srswr" || gotPol.WorkPace != "once" || gotPol.BusyOrder != "seq" || !gotPol.BusyFollowWork {
+		t.Fatalf("unexpected normalized PackMotionPolicy: %+v", gotPol)
+	}
+	// Reset back to default removes the entry cleanly
+	resetPol := map[string]model.PackMotionPolicy{
+		"dafeiyu": {},
+	}
+	afterPolReset, err := store.Update(model.ConfigPatch{PackMotionPolicies: &resetPol})
+	if err != nil {
+		t.Fatalf("reset PackMotionPolicies failed: %v", err)
+	}
+	if _, exists := afterPolReset.PackMotionPolicies["dafeiyu"]; exists {
+		t.Fatalf("expected default PackMotionPolicy entry to be omitted, got %+v", afterPolReset.PackMotionPolicies)
 	}
 
 	goodID := "custom_pack-123"

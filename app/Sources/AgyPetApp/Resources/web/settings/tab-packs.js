@@ -190,8 +190,68 @@
 
   let expandedMotionPackId = null; // null follows active pack on first render; '' means user explicitly closed drawer
   let lastPackGridSig = '';
-  const motionUiModes = {}; // per-pack transient edit mode for idle: 'default' | 'pinned' | 'carousel'
-  const motionSceneTabs = {}; // per-pack active scene tab: 'idle' | 'working' | 'busy'
+  const motionSceneTabs = {}; // per-pack active editing scene row: 'idle' | 'working' | 'busy'
+  const motionSpeedModeVisible = {}; // per-pack speed stepper bar toggle (off by default to keep cards clean)
+
+  const MOTION_SCENES = [
+    { key: 'idle',    label: '待机',   sub: '0 个任务' },
+    { key: 'working', label: '任务中', sub: '1 个任务' },
+    { key: 'busy',    label: '繁忙',   sub: '2+ 个任务' }
+  ];
+
+  const MOTION_ORDERS = [
+    { key: 'seq',    label: '顺序',               short: '顺序' },
+    { key: 'srswor', label: '洗牌随机（不重复）', short: '洗牌随机' },
+    { key: 'srswr',  label: '完全随机（可重复）', short: '完全随机' }
+  ];
+
+  const MOTION_PACES = [
+    { key: 'once',    label: '播完即切' },
+    { key: 'relaxed', label: '舒缓停留' }
+  ];
+
+  function getPackMotionPolicy(packId) {
+    const rawMap = (state.config && state.config.packMotionPolicies && typeof state.config.packMotionPolicies === 'object')
+      ? state.config.packMotionPolicies : {};
+    const raw = (packId && rawMap[packId]) ? rawMap[packId] : {};
+    const normOrd = (v, fb) => (v === 'seq' || v === 'srswor' || v === 'srswr') ? v : fb;
+    return {
+      idleOrder: normOrd(raw.idleOrder, 'srswor'),
+      idlePace: raw.idlePace === 'relaxed' ? 'relaxed' : 'once',
+      workOrder: normOrd(raw.workOrder, 'seq'),
+      workPace: raw.workPace === 'relaxed' ? 'relaxed' : 'once',
+      busyOrder: normOrd(raw.busyOrder, 'seq'),
+      busyPace: raw.busyPace === 'relaxed' ? 'relaxed' : 'once',
+      busyFollowWork: !!raw.busyFollowWork
+    };
+  }
+
+  function isDefaultPackMotionPolicy(pol) {
+    return pol.idleOrder === 'srswor'
+      && pol.idlePace === 'once'
+      && pol.workOrder === 'seq'
+      && pol.workPace === 'once'
+      && pol.busyOrder === 'seq'
+      && pol.busyPace === 'once'
+      && !pol.busyFollowWork;
+  }
+
+  function savePackMotionPolicy(packId, patchObj) {
+    if (!packId) return;
+    const cur = getPackMotionPolicy(packId);
+    const merged = Object.assign({}, cur, patchObj || {});
+    const prevMap = (state.config && state.config.packMotionPolicies && typeof state.config.packMotionPolicies === 'object')
+      ? state.config.packMotionPolicies : {};
+    const nextMap = Object.assign({}, prevMap);
+    if (isDefaultPackMotionPolicy(merged)) {
+      delete nextMap[packId];
+    } else {
+      nextMap[packId] = merged;
+    }
+    state.config.packMotionPolicies = nextMap;
+    postNative({ type: 'updateConfig', patch: { packMotionPolicies: { [packId]: merged } } });
+    updatePackMotionUI();
+  }
 
   function getSortedPacks() {
     const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-violet', 'qwen-chan', 'grok-chan'];
@@ -262,44 +322,163 @@
     const savedClips = Array.isArray(saved.clips)
       ? saved.clips.filter((id) => catalog.some((m) => m.id === id))
       : [];
-    const effectiveSavedMode = (savedMode === 'carousel' && savedClips.length === 0) ? 'default' : savedMode;
-    const activeEditMode = motionUiModes[pack.id] || effectiveSavedMode;
-    const activeScene = motionSceneTabs[pack.id] || 'idle';
+    const idleCustomClips = (savedMode === 'pinned' && catalog.some((m) => m.id === saved.pin))
+      ? [saved.pin]
+      : (savedMode === 'carousel' ? savedClips : []);
+    const defaultIdleClips = getEffectiveSignaturePool(pack);
     const workClips = getPackPhaseClips(pack, 'packWorkMotions');
     const busyClips = getPackPhaseClips(pack, 'packBusyMotions');
     const defaultWorkClips = getDefaultPhasePool(pack, 'working');
     const defaultBusyClips = getDefaultPhasePool(pack, 'busy');
+    const policy = getPackMotionPolicy(pack.id);
+    const activeScene = motionSceneTabs[pack.id] || 'idle';
+
+    const scenes = {
+      idle: {
+        source: idleCustomClips.length > 0 ? 'custom' : 'default',
+        customClips: idleCustomClips,
+        defaultClips: defaultIdleClips,
+        effectiveClips: idleCustomClips.length > 0 ? idleCustomClips : defaultIdleClips,
+        order: policy.idleOrder,
+        pace: policy.idlePace,
+        followWorking: false
+      },
+      working: {
+        source: workClips.length > 0 ? 'custom' : 'default',
+        customClips: workClips,
+        defaultClips: defaultWorkClips,
+        effectiveClips: workClips.length > 0 ? workClips : defaultWorkClips,
+        order: policy.workOrder,
+        pace: policy.workPace,
+        followWorking: false
+      },
+      busy: {
+        source: policy.busyFollowWork ? 'follow' : (busyClips.length > 0 ? 'custom' : 'default'),
+        customClips: busyClips,
+        defaultClips: defaultBusyClips,
+        effectiveClips: policy.busyFollowWork
+          ? (workClips.length > 0 ? workClips : defaultWorkClips)
+          : (busyClips.length > 0 ? busyClips : defaultBusyClips),
+        order: policy.busyFollowWork ? policy.workOrder : policy.busyOrder,
+        pace: policy.busyFollowWork ? policy.workPace : policy.busyPace,
+        followWorking: policy.busyFollowWork
+      }
+    };
+
+    const hasAnyCustom = idleCustomClips.length > 0
+      || workClips.length > 0
+      || busyClips.length > 0
+      || !isDefaultPackMotionPolicy(policy)
+      || hasCustomSignaturePool(pack.id)
+      || catalog.some((m) => getCustomClipSpeed(pack.id, m.id) !== null);
+
     let badgeText = '暂无动作库';
     let badgeClass = '';
     if (catalog.length > 0) {
-      if (effectiveSavedMode === 'pinned') {
-        const pinName = catalog.find((m) => m.id === saved.pin)?.name || saved.pin;
-        badgeText = `📌 常驻：${pinName}`;
+      if (idleCustomClips.length === 1) {
+        const pinName = catalog.find((m) => m.id === idleCustomClips[0])?.name || idleCustomClips[0];
+        badgeText = `📌 待机常驻：${pinName}`;
         badgeClass = 'is-pinned';
-      } else if (effectiveSavedMode === 'carousel') {
-        badgeText = `🔁 轮播 ${savedClips.length}/${catalog.length}`;
+      } else if (idleCustomClips.length > 1) {
+        badgeText = `🔁 待机自选 ${idleCustomClips.length}/${catalog.length}`;
         badgeClass = 'is-carousel';
       } else {
-        badgeText = `✨ 智能默认 · ${catalog.length} 动作`;
+        badgeText = `✨ 默认 · ${catalog.length} 动作`;
       }
-      if (workClips.length > 0) badgeText += ` · ⚡${workClips.length}`;
-      if (busyClips.length > 0) badgeText += ` · 🔥${busyClips.length}`;
+      if (workClips.length > 0) badgeText += ` · 任务${workClips.length}`;
+      if (policy.busyFollowWork) badgeText += ' · 繁忙同任务';
+      else if (busyClips.length > 0) badgeText += ` · 繁忙${busyClips.length}`;
     }
     return {
       catalog,
       allMap,
       saved,
-      savedMode: effectiveSavedMode,
-      savedClips,
-      activeEditMode,
+      savedMode: idleCustomClips.length === 1 ? 'pinned' : (idleCustomClips.length > 1 ? 'carousel' : 'default'),
+      savedClips: idleCustomClips,
       activeScene,
       workClips,
       busyClips,
+      defaultIdleClips,
       defaultWorkClips,
       defaultBusyClips,
+      policy,
+      scenes,
+      hasAnyCustom,
       badgeText,
       badgeClass
     };
+  }
+
+  function saveSceneCustomClips(pack, sceneKey, clips) {
+    if (!pack) return;
+    const catalog = Array.isArray(pack.motionCatalog) ? pack.motionCatalog : [];
+    const seen = new Set();
+    const cleaned = (Array.isArray(clips) ? clips : []).filter((id) => {
+      if (!id || seen.has(id) || !catalog.some((m) => m.id === id)) return false;
+      seen.add(id);
+      return true;
+    });
+    if (sceneKey === 'idle') {
+      if (cleaned.length === 0) {
+        savePackMotionCfg(pack.id, { mode: 'default' });
+      } else if (cleaned.length === 1) {
+        savePackMotionCfg(pack.id, { mode: 'pinned', pin: cleaned[0], clips: cleaned });
+      } else {
+        savePackMotionCfg(pack.id, { mode: 'carousel', pin: '', clips: cleaned });
+      }
+      return;
+    }
+    if (sceneKey === 'working') {
+      savePackPhaseClips(pack.id, 'packWorkMotions', cleaned);
+      return;
+    }
+    if (sceneKey === 'busy') {
+      const pol = getPackMotionPolicy(pack.id);
+      if (pol.busyFollowWork) {
+        savePackMotionPolicy(pack.id, { busyFollowWork: false });
+      }
+      savePackPhaseClips(pack.id, 'packBusyMotions', cleaned);
+    }
+  }
+
+  function resetPackAllMotionSettings(pack) {
+    if (!pack) return;
+    const pid = pack.id;
+    const nextIdle = Object.assign({}, state.config.packIdleMotions || {});
+    delete nextIdle[pid];
+    const nextWork = Object.assign({}, state.config.packWorkMotions || {});
+    delete nextWork[pid];
+    const nextBusy = Object.assign({}, state.config.packBusyMotions || {});
+    delete nextBusy[pid];
+    const nextPol = Object.assign({}, state.config.packMotionPolicies || {});
+    delete nextPol[pid];
+    const nextSigs = Object.assign({}, state.config.packSignatureClips || {});
+    delete nextSigs[pid];
+    const nextSpd = Object.assign({}, state.config.packClipSpeeds || {});
+    delete nextSpd[pid];
+
+    state.config.packIdleMotions = nextIdle;
+    state.config.packWorkMotions = nextWork;
+    state.config.packBusyMotions = nextBusy;
+    state.config.packMotionPolicies = nextPol;
+    state.config.packSignatureClips = nextSigs;
+    state.config.packClipSpeeds = nextSpd;
+
+    postNative({
+      type: 'updateConfig',
+      patch: {
+        packIdleMotions: { [pid]: { mode: 'default' } },
+        packWorkMotions: { [pid]: [] },
+        packBusyMotions: { [pid]: [] },
+        packMotionPolicies: { [pid]: getPackMotionPolicy('') },
+        packSignatureClips: { [pid]: [] },
+        packClipSpeeds: { [pid]: {} }
+      }
+    });
+    updatePackMotionUI();
+    if (inlinePreview.packId === pid && inlinePreview.clip && inlinePreview.video) {
+      inlinePreview.video.playbackRate = getEffectivePlaybackRate(pack, inlinePreview.clip);
+    }
   }
 
   function savePackMotionCfg(packId, nextEntry) {
@@ -319,6 +498,7 @@
   function renderPacks() {
     const grid = document.getElementById('pack-grid');
     if (!grid) return;
+    ensurePackGridResizeObserver(grid);
     const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
     const sorted = getSortedPacks();
     if (expandedMotionPackId === null) {
@@ -612,8 +792,10 @@
   const inlinePreview = {
     packId: '',
     clip: '',
+    label: '',
     paused: false,
     hasFrame: false,
+    desktopSynced: false,
     reqId: '',
     cacheKey: '',
     video: null,
@@ -628,11 +810,39 @@
   };
   let previewReqSeq = 0;
 
-  function syncDesktopPetMotion(pack, clipId, label) {
+  function syncDesktopPetPlay(pack, clipId, label) {
     if (!pack || !clipId) return;
     if (pack.id === state.config.packId) {
+      inlinePreview.desktopSynced = true;
       postNative({
         type: 'playMotion',
+        clip: clipId,
+        label: label || clipId,
+        packId: pack.id
+      });
+    } else {
+      inlinePreview.desktopSynced = false;
+    }
+  }
+
+  function syncDesktopPetPause(pack, label) {
+    if (!pack) return;
+    if (pack.id === state.config.packId) {
+      inlinePreview.desktopSynced = true;
+      postNative({
+        type: 'pauseMotionPreview',
+        label: label || '',
+        packId: pack.id
+      });
+    }
+  }
+
+  function syncDesktopPetResume(pack, clipId, label) {
+    if (!pack || !clipId) return;
+    if (pack.id === state.config.packId) {
+      inlinePreview.desktopSynced = true;
+      postNative({
+        type: 'resumeMotionPreview',
         clip: clipId,
         label: label || clipId,
         packId: pack.id
@@ -643,19 +853,62 @@
   function updateInlineCardButtonState() {
     const drawer = document.getElementById('pack-motion-drawer');
     if (!drawer) return;
+    const drawerPackId = drawer.getAttribute('data-drawer-pack') || '';
+    const isActivePack = drawerPackId === state.config.packId;
+    const hasActivePreview = inlinePreview.packId === drawerPackId && !!inlinePreview.clip && (!!inlinePreview.video || !!inlinePreview.reqId);
+
     drawer.querySelectorAll('.motion-chip-btn').forEach((card) => {
       const c = card.getAttribute('data-clip');
-      const isThis = inlinePreview.packId === drawer.getAttribute('data-drawer-pack') && inlinePreview.clip === c && (!!inlinePreview.video || !!inlinePreview.reqId);
+      const isThis = hasActivePreview && inlinePreview.clip === c;
       // Only hide the static thumbnail AFTER the first decoded video frame has actually rendered (prevents blank white box)
       card.classList.toggle('is-video-active', isThis && inlinePreview.hasFrame);
+      card.classList.toggle('is-preview-playing', isThis && !inlinePreview.paused);
+      card.classList.toggle('is-preview-paused', isThis && inlinePreview.paused);
       const pbtn = card.querySelector('[data-play-toggle]');
       if (pbtn) {
         pbtn.classList.toggle('is-playing', isThis && !inlinePreview.paused);
         pbtn.classList.toggle('is-paused', isThis && inlinePreview.paused);
         pbtn.textContent = (isThis && !inlinePreview.paused) ? '⏸' : '▶';
-        pbtn.title = (isThis && !inlinePreview.paused) ? '暂停预览' : (isThis ? '继续按当前倍速播放' : '在卡片内按当前倍速播放预览');
+        pbtn.title = (isThis && !inlinePreview.paused)
+          ? (isActivePack ? '暂停播放（同步暂停桌面宠物）' : '暂停预览')
+          : (isThis
+            ? (isActivePack ? '继续播放（同步继续桌面宠物）' : '继续预览')
+            : (isActivePack ? '播放预览（桌面宠物将立即暂停当前动作并同步播放）' : '播放预览'));
       }
     });
+
+    const previewBar = drawer.querySelector('#motion-preview-bar');
+    if (previewBar) {
+      previewBar.classList.toggle('visible', hasActivePreview);
+      if (hasActivePreview) {
+        const statusEl = previewBar.querySelector('#motion-preview-status');
+        const toggleBtn = previewBar.querySelector('#btn-preview-toggle');
+        const exitBtn = previewBar.querySelector('#btn-preview-exit');
+        const clipTitle = inlinePreview.label || inlinePreview.clip;
+        if (statusEl) {
+          const icon = inlinePreview.paused ? '⏸' : '▶';
+          const stateText = inlinePreview.paused ? '已暂停' : '正在播放';
+          const syncText = isActivePack
+            ? (inlinePreview.paused ? '桌面宠物已同步暂停' : '桌面宠物已同步播放')
+            : '仅菜单内预览（切至该角色后与桌面同步）';
+          statusEl.innerHTML = `<span>${icon} ${stateText}：${escapeHtml(clipTitle)}</span><span class="motion-preview-bar-sub">· ${escapeHtml(syncText)}</span>`;
+        }
+        if (toggleBtn) {
+          toggleBtn.textContent = inlinePreview.paused ? '▶ 继续' : '⏸ 暂停';
+          toggleBtn.onclick = () => {
+            const pk = (state.packs || []).find((p) => p.id === drawerPackId);
+            if (pk && inlinePreview.clip && inlinePreview.cardEl) {
+              toggleCardPlayPause(pk, inlinePreview.clip, inlinePreview.label || inlinePreview.clip, inlinePreview.cardEl);
+            }
+          };
+        }
+        if (exitBtn) {
+          exitBtn.onclick = () => {
+            stopInlineVideoPreview({ notifyDesktop: true, announce: true });
+          };
+        }
+      }
+    }
   }
 
   function cancelPreviewFrameLoop() {
@@ -669,7 +922,10 @@
     }
   }
 
-  function stopInlineVideoPreview() {
+  function stopInlineVideoPreview(opts) {
+    const notifyDesktop = !(opts && opts.notifyDesktop === false);
+    const announce = !!(opts && opts.announce);
+    const shouldReleaseDesktop = notifyDesktop && inlinePreview.desktopSynced;
     cancelPreviewFrameLoop();
     if (inlinePreview.video) {
       try {
@@ -691,10 +947,15 @@
     inlinePreview.cardEl = null;
     inlinePreview.packId = '';
     inlinePreview.clip = '';
+    inlinePreview.label = '';
     inlinePreview.reqId = '';
     inlinePreview.cacheKey = '';
     inlinePreview.hasFrame = false;
     inlinePreview.paused = false;
+    inlinePreview.desktopSynced = false;
+    if (shouldReleaseDesktop) {
+      postNative({ type: 'stopMotionPreview', announce });
+    }
     updateInlineCardButtonState();
   }
 
@@ -912,21 +1173,26 @@
     };
     video.onerror = () => {
       if (inlinePreview.video !== video) return;
-      stopInlineVideoPreview();
+      stopInlineVideoPreview({ notifyDesktop: false });
       if (typeof showToast === 'function') showToast('该动作视频预览加载失败', true);
     };
-    video.play().catch(() => {});
-    scheduleNextFrame();
+    if (!inlinePreview.paused) {
+      video.play().catch(() => {});
+      scheduleNextFrame();
+    } else {
+      video.pause();
+    }
     updateInlineCardButtonState();
   }
 
-  function startInlineVideoPreview(pack, clipId, cardEl) {
+  function startInlineVideoPreview(pack, clipId, cardEl, label) {
     if (!pack || !clipId || !cardEl) return;
     const mediaEl = cardEl.querySelector('.motion-thumb-media');
     if (!mediaEl) return;
 
     // If same card already mounted, just sync rate and resume
     if (inlinePreview.packId === pack.id && inlinePreview.clip === clipId && inlinePreview.video) {
+      inlinePreview.label = label || inlinePreview.label || clipId;
       inlinePreview.video.playbackRate = getEffectivePlaybackRate(pack, clipId);
       if (inlinePreview.paused) {
         inlinePreview.paused = false;
@@ -937,12 +1203,14 @@
       return;
     }
 
-    stopInlineVideoPreview();
+    // Switching straight to a new clip: keep desktop preview locked seamlessly without bouncing back to idle
+    stopInlineVideoPreview({ notifyDesktop: false });
 
     const rel = resolveInlineVideoRel(pack, clipId);
     const cacheKey = `${pack.id}/${rel}`;
     inlinePreview.packId = pack.id;
     inlinePreview.clip = clipId;
+    inlinePreview.label = label || clipId;
     inlinePreview.paused = false;
     inlinePreview.hasFrame = false;
     inlinePreview.cacheKey = cacheKey;
@@ -979,7 +1247,7 @@
     const cacheKey = inlinePreview.cacheKey;
     const mediaEl = cardEl && cardEl.querySelector('.motion-thumb-media');
     if (!cardEl || !pack || !mediaEl || !b64) {
-      stopInlineVideoPreview();
+      stopInlineVideoPreview({ notifyDesktop: true });
       if (typeof showToast === 'function') showToast(errMsg || '动作视频加载失败', true);
       return;
     }
@@ -993,35 +1261,45 @@
       mountInlineVideoPlayback(pack, clipId, cardEl, mediaEl, blobUrl, true);
     }).catch(() => {
       if (inlinePreview.reqId === reqId) {
-        stopInlineVideoPreview();
+        stopInlineVideoPreview({ notifyDesktop: true });
         if (typeof showToast === 'function') showToast('动作视频解码失败', true);
       }
     });
   }
 
-  // Returns true if now playing (or loading to play), false if paused.
-  function toggleInlineVideoPreview(pack, clipId, cardEl) {
-    if (inlinePreview.packId === pack.id && inlinePreview.clip === clipId && inlinePreview.video) {
+  // Toggle play/pause on any motion card and synchronize 1:1 with the desktop pet.
+  function toggleCardPlayPause(pack, clipId, label, cardEl) {
+    if (!pack || !clipId || !cardEl) return false;
+    const isSame = inlinePreview.packId === pack.id && inlinePreview.clip === clipId && (!!inlinePreview.video || !!inlinePreview.reqId);
+    if (isSame) {
       if (inlinePreview.paused) {
         inlinePreview.paused = false;
-        inlinePreview.video.playbackRate = getEffectivePlaybackRate(pack, clipId);
-        inlinePreview.video.play().catch(() => {});
-        if (inlinePreview.resumeLoop) inlinePreview.resumeLoop();
+        inlinePreview.label = label || inlinePreview.label || clipId;
+        if (inlinePreview.video) {
+          inlinePreview.video.playbackRate = getEffectivePlaybackRate(pack, clipId);
+          inlinePreview.video.play().catch(() => {});
+          if (inlinePreview.resumeLoop) inlinePreview.resumeLoop();
+        }
+        syncDesktopPetResume(pack, clipId, inlinePreview.label);
         updateInlineCardButtonState();
         return true;
       } else {
         inlinePreview.paused = true;
         cancelPreviewFrameLoop();
-        inlinePreview.video.pause();
+        if (inlinePreview.video) {
+          inlinePreview.video.pause();
+        }
+        syncDesktopPetPause(pack, label || inlinePreview.label || clipId);
         updateInlineCardButtonState();
         return false;
       }
     }
-    startInlineVideoPreview(pack, clipId, cardEl);
+    startInlineVideoPreview(pack, clipId, cardEl, label);
+    syncDesktopPetPlay(pack, clipId, label);
     return true;
   }
 
-  function syncInlinePreviewSpeedFor(pack, clipId, autoStartCardEl) {
+  function syncInlinePreviewSpeedFor(pack, clipId, label, autoStartCardEl) {
     if (inlinePreview.packId === pack.id && inlinePreview.clip === clipId && inlinePreview.video) {
       inlinePreview.video.playbackRate = getEffectivePlaybackRate(pack, clipId);
       if (inlinePreview.paused) {
@@ -1033,7 +1311,7 @@
       return;
     }
     if (autoStartCardEl) {
-      startInlineVideoPreview(pack, clipId, autoStartCardEl);
+      startInlineVideoPreview(pack, clipId, autoStartCardEl, label);
     }
   }
 
@@ -1065,17 +1343,10 @@
       patch: { packClipSpeeds: { [pack.id]: { [clipId]: patchVal } } }
     });
     updatePackMotionUI();
-    syncInlinePreviewSpeedFor(pack, clipId, cardEl);
+    syncInlinePreviewSpeedFor(pack, clipId, label, cardEl);
 
     const finalSpd = isReset ? defSpd : rounded;
-    if (pack.id === state.config.packId) {
-      postNative({
-        type: 'playMotion',
-        clip: clipId,
-        label: `${label || clipId} (${finalSpd.toFixed(2)}×)`,
-        packId: pack.id
-      });
-    }
+    syncDesktopPetPlay(pack, clipId, `${label || clipId} (${finalSpd.toFixed(2)}×)`);
   }
 
   function resetAllClipSpeeds(pack) {
@@ -1094,10 +1365,130 @@
   }
 
   let lastDrawerCardsSig = '';
+  let observedPackGridEl = null;
+  let packGridResizeObserver = null;
+  let lastObservedGridWidth = 0;
+  let lastObservedGridCols = 0;
+  let drawerReanchorTimer = 0;
+
+  function getPackGridColumnCount(grid) {
+    if (!grid) return 0;
+    try {
+      const raw = (window.getComputedStyle(grid).gridTemplateColumns || '').trim();
+      if (raw && raw !== 'none' && !raw.includes('(')) {
+        const tracks = raw.split(/\s+/).filter(Boolean);
+        if (tracks.length > 0 && tracks.some((t) => parseFloat(t) > 0)) {
+          return tracks.length;
+        }
+      }
+    } catch {}
+    return 0;
+  }
+
+  function resolvePackDrawerAnchor(grid, cards, targetIdx) {
+    if (!cards || cards.length === 0 || targetIdx < 0 || targetIdx >= cards.length) {
+      return { cols: 0, rowEndIdx: -1 };
+    }
+    const cols = getPackGridColumnCount(grid);
+    if (cols > 0) {
+      const rowEndIdx = Math.min(cards.length - 1, Math.floor(targetIdx / cols) * cols + cols - 1);
+      return { cols, rowEndIdx };
+    }
+    // Fallback: compare cards[i].offsetTop to find the actual last card in targetIdx's visual row
+    if (cards[targetIdx].offsetWidth > 0) {
+      const targetTop = cards[targetIdx].offsetTop;
+      let rowStartIdx = targetIdx;
+      while (rowStartIdx > 0 && Math.abs(cards[rowStartIdx - 1].offsetTop - targetTop) <= 4) {
+        rowStartIdx--;
+      }
+      let rowEndIdx = targetIdx;
+      while (rowEndIdx + 1 < cards.length && Math.abs(cards[rowEndIdx + 1].offsetTop - targetTop) <= 4) {
+        rowEndIdx++;
+      }
+      return { cols: rowEndIdx - rowStartIdx + 1, rowEndIdx };
+    }
+    return { cols: 1, rowEndIdx: targetIdx };
+  }
+
+  function moveDrawerAfterAnchor(anchorCard, drawer) {
+    if (!anchorCard || !drawer) return false;
+    if (anchorCard.nextElementSibling === drawer) return false;
+    const wasPlaying = !!(inlinePreview.video && !inlinePreview.paused);
+    anchorCard.insertAdjacentElement('afterend', drawer);
+    // Re-inserting a DOM subtree containing <video> can auto-pause playback in WebKit; resume seamlessly.
+    if (wasPlaying && inlinePreview.video) {
+      if (inlinePreview.video.paused) {
+        inlinePreview.video.play().catch(() => {});
+      }
+      if (inlinePreview.resumeLoop) {
+        inlinePreview.resumeLoop();
+      }
+    }
+    return true;
+  }
+
+  function reanchorMotionDrawer() {
+    const grid = document.getElementById('pack-grid');
+    const drawer = document.getElementById('pack-motion-drawer');
+    if (!grid || !drawer || !expandedMotionPackId) return false;
+    const cards = Array.from(grid.querySelectorAll('.pack-card'));
+    if (cards.length === 0) return false;
+    const targetIdx = cards.findIndex((c) => c.getAttribute('data-pack') === expandedMotionPackId);
+    if (targetIdx < 0) return false;
+
+    const { cols, rowEndIdx } = resolvePackDrawerAnchor(grid, cards, targetIdx);
+    if (cols > 0) lastObservedGridCols = cols;
+    const anchorCard = cards[rowEndIdx];
+    return moveDrawerAfterAnchor(anchorCard, drawer);
+  }
+
+  function scheduleDrawerReanchor() {
+    if (drawerReanchorTimer) {
+      clearTimeout(drawerReanchorTimer);
+    }
+    drawerReanchorTimer = setTimeout(() => {
+      drawerReanchorTimer = 0;
+      reanchorMotionDrawer();
+    }, 50);
+  }
+
+  function ensurePackGridResizeObserver(grid) {
+    if (!grid || observedPackGridEl === grid) return;
+    if (packGridResizeObserver) {
+      try { packGridResizeObserver.disconnect(); } catch {}
+      packGridResizeObserver = null;
+    }
+    observedPackGridEl = grid;
+    lastObservedGridWidth = grid.clientWidth || 0;
+    lastObservedGridCols = getPackGridColumnCount(grid);
+    if (typeof ResizeObserver === 'function') {
+      packGridResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries && entries[0];
+        const nextWidth = entry && entry.contentRect ? entry.contentRect.width : (grid.clientWidth || 0);
+        const nextCols = getPackGridColumnCount(grid);
+        if (Math.abs(nextWidth - lastObservedGridWidth) >= 1 || (nextCols > 0 && nextCols !== lastObservedGridCols)) {
+          lastObservedGridWidth = nextWidth;
+          if (document.getElementById('pack-motion-drawer') && expandedMotionPackId) {
+            scheduleDrawerReanchor();
+          } else if (nextCols > 0) {
+            lastObservedGridCols = nextCols;
+          }
+        }
+      });
+      packGridResizeObserver.observe(grid);
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    if (document.getElementById('pack-motion-drawer') && expandedMotionPackId) {
+      scheduleDrawerReanchor();
+    }
+  });
 
   function renderMotionPreview() {
     const grid = document.getElementById('pack-grid');
     if (!grid) return;
+    ensurePackGridResizeObserver(grid);
     let drawer = document.getElementById('pack-motion-drawer');
     const sorted = getSortedPacks();
     const targetIdx = sorted.findIndex((p) => p.id === expandedMotionPackId);
@@ -1112,7 +1503,10 @@
     }
 
     const cards = Array.from(grid.querySelectorAll('.pack-card'));
-    const rowEndIdx = (targetIdx % 2 === 0 && targetIdx + 1 < cards.length) ? targetIdx + 1 : targetIdx;
+    const cardIdx = cards.findIndex((c) => c.getAttribute('data-pack') === targetPack.id);
+    const resolvedTargetIdx = cardIdx >= 0 ? cardIdx : targetIdx;
+    const { cols, rowEndIdx } = resolvePackDrawerAnchor(grid, cards, resolvedTargetIdx);
+    if (cols > 0) lastObservedGridCols = cols;
     const anchorCard = cards[rowEndIdx];
     if (!anchorCard) return;
 
@@ -1122,96 +1516,79 @@
       drawer.className = 'pack-motion-drawer';
       lastDrawerCardsSig = '';
     }
-    if (anchorCard.nextElementSibling !== drawer) {
-      anchorCard.insertAdjacentElement('afterend', drawer);
-    }
+    moveDrawerAfterAnchor(anchorCard, drawer);
 
     const {
       catalog,
-      saved,
-      savedMode,
-      savedClips,
-      activeEditMode,
       activeScene,
-      workClips,
-      busyClips,
-      defaultWorkClips,
-      defaultBusyClips
+      scenes,
+      hasAnyCustom
     } = ms;
     const isCurrentActivePack = targetPack.id === state.config.packId;
     const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
-    const dailyPool = getEffectiveSignaturePool(targetPack);
-    const customSigsActive = hasCustomSignaturePool(targetPack.id);
-
-    const idleBadge = savedMode === 'pinned'
-      ? `待机常驻：${catalog.find((m) => m.id === saved.pin)?.name || saved.pin}`
-      : (savedMode === 'carousel' ? `待机轮播 ${savedClips.length}/${catalog.length}` : '待机智能默认');
-    const badge = activeScene === 'working'
-      ? (workClips.length > 0 ? `任务执行轮播 ${workClips.length}/${catalog.length}` : `任务执行默认 ${defaultWorkClips.length} 动作`)
-      : (activeScene === 'busy'
-        ? (busyClips.length > 0 ? `繁忙轮播 ${busyClips.length}/${catalog.length}` : `繁忙默认 ${defaultBusyClips.length} 动作`)
-        : idleBadge);
-
-    let subText = '';
-    if (activeScene === 'working') {
-      subText = workClips.length > 0
-        ? `任务执行中（自选轮播）：已勾选 ${workClips.length}/${catalog.length} 个动作，单任务执行时按编号顺序轮播，每个动作完整播放完再切下一个`
-        : '任务执行中（默认）：单任务执行时使用角色默认动作，每个动作完整播放完再切下一个；点击下方任意卡片即可自选多个轮播动作';
-    } else if (activeScene === 'busy') {
-      subText = busyClips.length > 0
-        ? `繁忙中（自选轮播）：已勾选 ${busyClips.length}/${catalog.length} 个动作，同时运行 2 个及以上任务时按编号顺序轮播，每个动作完整播完再切下一个`
-        : '繁忙中（默认）：同时运行 2 个及以上任务时使用角色默认繁忙动作，每个动作完整播完再切下一个；点击下方任意卡片即可自选多个轮播动作';
-    } else if (activeEditMode === 'pinned') {
-      subText = '常驻模式：点击下方任意 1 个动作缩略图，该角色待机时将一直循环该动作';
-    } else if (activeEditMode === 'carousel') {
-      subText = savedClips.length > 0
-        ? `多选轮播模式：已勾选 ${savedClips.length}/${catalog.length} 个动作，每个动作播完后平滑切换下一个`
-        : '多选轮播模式：点击下方动作缩略图逐个勾选 / 取消勾选，或用上方快捷按钮批量选择';
-    } else {
-      subText = '智能默认：待机自动轮播全部动作；点卡片或 ▶ 可按当前倍速播放/暂停，点左上角「招牌」可自定义默认轮播范围';
-    }
+    const showSpeeds = !!motionSpeedModeVisible[targetPack.id];
 
     const cardsSig = `${targetPack.id}|${catalog.map((m) => m.id).join(',')}`;
     drawer.setAttribute('data-drawer-pack', targetPack.id);
 
     // Build drawer shell + thumbnail images only when switching target pack/catalog so toggling checkboxes never flickers thumbnails.
     if (cardsSig !== lastDrawerCardsSig || !drawer.querySelector('#motion-preview-grid')) {
-      stopInlineVideoPreview();
+      stopInlineVideoPreview({ notifyDesktop: true });
       lastDrawerCardsSig = cardsSig;
       drawer.innerHTML = `
         <div class="pack-drawer-head">
-          <div>
+          <div class="pack-drawer-meta" style="min-width:0; flex:1;">
             <div class="pack-drawer-badges">
               <span class="panel-label" id="motion-drawer-title" style="margin:0;"></span>
               <span class="pack-live-tag" id="motion-drawer-live"></span>
             </div>
             <div class="sw-sub" id="motion-drawer-sub" style="margin-top:3px;"></div>
           </div>
-          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-            <button type="button" class="secondary-btn" id="btn-motion-reset-sigs" style="padding:5px 10px; font-size:11.5px; display:none;">↺ 恢复默认招牌</button>
-            <button type="button" class="secondary-btn" id="btn-motion-reset-speeds" style="padding:5px 10px; font-size:11.5px; display:none;">↺ 恢复默认倍速</button>
+          <div class="pack-drawer-actions" style="display:flex; gap:6px; align-items:center; flex-wrap:nowrap; flex-shrink:0; white-space:nowrap;">
+            <button type="button" class="secondary-btn" id="btn-motion-speed-toggle" style="padding:5px 10px; font-size:11.5px;"></button>
+            <button type="button" class="secondary-btn" id="btn-motion-reset-all" style="padding:5px 10px; font-size:11.5px; display:none;">↺ 全部恢复默认</button>
             <button type="button" class="secondary-btn" id="btn-motion-theater" style="padding:5px 10px; font-size:11.5px;"></button>
             <button type="button" class="secondary-btn" id="btn-motion-close" style="padding:5px 10px; font-size:11.5px;">收起</button>
           </div>
         </div>
-        <div id="motion-scene-bar" class="motion-scene-bar"></div>
-        <div id="motion-mode-bar" style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px;"></div>
+        <div class="motion-strategy-wrap">
+          <table class="motion-strategy-table">
+            <thead>
+              <tr>
+                <th>触发状态</th>
+                <th>动作集</th>
+                <th>播放顺序</th>
+                <th>切换节奏</th>
+                <th style="text-align:right;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="motion-strategy-tbody"></tbody>
+          </table>
+        </div>
+        <div id="motion-editor-bar" class="motion-editor-bar"></div>
+        <div id="motion-preview-bar" class="motion-preview-bar">
+          <div class="motion-preview-bar-status" id="motion-preview-status"></div>
+          <div class="motion-editor-actions">
+            <button type="button" class="secondary-btn" id="btn-preview-toggle" style="padding:3.5px 9px; font-size:11px;">⏸ 暂停</button>
+            <button type="button" class="secondary-btn" id="btn-preview-exit" style="padding:3.5px 9px; font-size:11px;">退出预览 · 恢复自动</button>
+          </div>
+        </div>
         <div class="motion-thumb-grid" id="motion-preview-grid">
           ${catalog.map((m) => {
             const thumbSrc = sanitizePreviewUrl(`/packs/${encodeURIComponent(targetPack.id)}/thumbs/${encodeURIComponent(m.id)}.png`, base);
             const emoji = escapeHtml(m.emoji || '✨');
             return `
-              <div role="button" tabindex="0" class="motion-thumb-card motion-chip-btn" data-clip="${escapeHtml(m.id)}" data-label="${escapeHtml(m.name)}" data-sig="${m.category === 'signature' ? '1' : ''}">
+              <div role="button" tabindex="0" class="motion-thumb-card motion-chip-btn" data-clip="${escapeHtml(m.id)}" data-label="${escapeHtml(m.name)}">
                 <div class="motion-thumb-media">
                   <img class="motion-thumb-img" src="${escapeHtml(thumbSrc)}" loading="lazy" decoding="async" alt="${escapeHtml(m.name)}" data-fallback-emoji="${emoji}" />
                   <span class="motion-thumb-badge" data-clip-badge="${escapeHtml(m.id)}"></span>
                   <span class="motion-speed-dot" title="已自定义倍速"></span>
-                  <button type="button" class="motion-play-btn" data-play-toggle="${escapeHtml(m.id)}" title="按当前倍速播放/暂停预览">▶</button>
+                  <button type="button" class="motion-play-btn" data-play-toggle="${escapeHtml(m.id)}" title="播放/暂停预览（同步桌面宠物）">▶</button>
                 </div>
                 <div class="motion-thumb-label">${emoji} ${escapeHtml(m.name)}</div>
                 <div class="motion-speed-bar" data-speed-bar="${escapeHtml(m.id)}">
                   <button type="button" class="motion-speed-btn" data-speed-step="-0.1" title="放慢 0.1×">−</button>
-                  <button type="button" class="motion-speed-val" data-speed-reset="1" title="双击恢复默认倍速">1.00×</button>
+                  <button type="button" class="motion-speed-val" data-speed-reset="1" title="单击播放/暂停，双击恢复默认倍速">1.00×</button>
                   <button type="button" class="motion-speed-btn" data-speed-step="0.1" title="加快 0.1×">+</button>
                 </div>
               </div>
@@ -1232,9 +1609,14 @@
       });
     }
 
+    const previewGrid = drawer.querySelector('#motion-preview-grid');
+    if (previewGrid) {
+      previewGrid.classList.toggle('hide-speeds', !showSpeeds);
+    }
+
     const titleEl = drawer.querySelector('#motion-drawer-title');
     if (titleEl) {
-      titleEl.textContent = `🎬 ${targetPack.emoji || '✨'} ${targetPack.selfName || targetPack.name} · 共 ${catalog.length} 个动作（${badge}）`;
+      titleEl.textContent = `🎬 ${targetPack.emoji || '✨'} ${targetPack.selfName || targetPack.name} · 共 ${catalog.length} 个动作`;
     }
     const liveEl = drawer.querySelector('#motion-drawer-live');
     if (liveEl) {
@@ -1242,202 +1624,232 @@
       liveEl.className = `pack-live-tag ${isCurrentActivePack ? '' : 'preset'}`.trim();
     }
     const subEl = drawer.querySelector('#motion-drawer-sub');
-    if (subEl) subEl.textContent = subText;
-
-    const resetSigsBtn = drawer.querySelector('#btn-motion-reset-sigs');
-    if (resetSigsBtn) {
-      resetSigsBtn.style.display = (activeScene === 'idle' && customSigsActive) ? '' : 'none';
-      resetSigsBtn.textContent = `↺ 恢复默认招牌 (${dailyPool.length})`;
-      resetSigsBtn.onclick = () => resetSignaturePool(targetPack);
+    if (subEl) {
+      subEl.textContent = isCurrentActivePack
+        ? '点击卡片勾选/取消当前状态动作（只留 1 个自动常驻）；点右下角 ▶/⏸ 同步播放或暂停桌面宠物。'
+        : '点击卡片勾选/取消当前状态动作（只留 1 个自动常驻）；点右下角 ▶/⏸ 在卡片内预览播放。';
     }
 
     const customSpeedCount = catalog.filter((m) => getCustomClipSpeed(targetPack.id, m.id) !== null).length;
-    const resetSpeedsBtn = drawer.querySelector('#btn-motion-reset-speeds');
-    if (resetSpeedsBtn) {
-      resetSpeedsBtn.style.display = customSpeedCount > 0 ? '' : 'none';
-      resetSpeedsBtn.textContent = `↺ 恢复默认倍速 (${customSpeedCount})`;
-      resetSpeedsBtn.onclick = () => resetAllClipSpeeds(targetPack);
+    const speedToggleBtn = drawer.querySelector('#btn-motion-speed-toggle');
+    if (speedToggleBtn) {
+      speedToggleBtn.textContent = showSpeeds
+        ? '倍速微调：开'
+        : (customSpeedCount > 0 ? `倍速微调 (${customSpeedCount})` : '倍速微调：关');
+      speedToggleBtn.classList.toggle('active', showSpeeds);
+      speedToggleBtn.onclick = () => {
+        motionSpeedModeVisible[targetPack.id] = !motionSpeedModeVisible[targetPack.id];
+        updatePackMotionUI();
+      };
+    }
+
+    const resetAllBtn = drawer.querySelector('#btn-motion-reset-all');
+    if (resetAllBtn) {
+      resetAllBtn.style.display = hasAnyCustom ? '' : 'none';
+      resetAllBtn.onclick = () => resetPackAllMotionSettings(targetPack);
     }
 
     const theaterBtn = drawer.querySelector('#btn-motion-theater');
     if (theaterBtn) {
       theaterBtn.style.display = isCurrentActivePack ? '' : 'none';
       theaterBtn.textContent = state.showcaseActive ? '⏹️ 停止动作演示' : `🎭 演示全部 (${catalog.length})`;
-      theaterBtn.onclick = () => postNative({ type: 'toggleShowcase' });
+      theaterBtn.onclick = () => {
+        stopInlineVideoPreview({ notifyDesktop: false });
+        postNative({ type: 'toggleShowcase' });
+      };
     }
     const closeBtn = drawer.querySelector('#btn-motion-close');
     if (closeBtn) closeBtn.onclick = () => {
+      stopInlineVideoPreview({ notifyDesktop: true });
       expandedMotionPackId = '';
       updatePackMotionUI();
     };
 
-    const sceneBar = drawer.querySelector('#motion-scene-bar');
-    if (sceneBar) {
-      const idleTag = savedMode === 'pinned' ? '常驻' : (savedMode === 'carousel' ? `轮播 ${savedClips.length}` : '默认');
-      const workTag = workClips.length > 0 ? `自选 ${workClips.length}` : '默认';
-      const busyTag = busyClips.length > 0 ? `自选 ${busyClips.length}` : '默认';
-      sceneBar.innerHTML = `
-        <button type="button" class="motion-scene-tab ${activeScene === 'idle' ? 'active' : ''}" data-mscene="idle">
-          <span>🌿 待机时</span>
-          <span class="motion-scene-count ${savedMode !== 'default' ? 'is-custom' : ''}">${escapeHtml(idleTag)}</span>
-        </button>
-        <button type="button" class="motion-scene-tab ${activeScene === 'working' ? 'active' : ''}" data-mscene="working">
-          <span>⚡ 任务执行中</span>
-          <span class="motion-scene-count ${workClips.length > 0 ? 'is-custom' : ''}">${escapeHtml(workTag)}</span>
-        </button>
-        <button type="button" class="motion-scene-tab ${activeScene === 'busy' ? 'active' : ''}" data-mscene="busy">
-          <span>🔥 繁忙中（多任务）</span>
-          <span class="motion-scene-count ${busyClips.length > 0 ? 'is-custom' : ''}">${escapeHtml(busyTag)}</span>
-        </button>
-      `;
-      sceneBar.querySelectorAll('[data-mscene]').forEach((sb) => {
-        sb.onclick = () => {
-          const nextScene = sb.getAttribute('data-mscene') || 'idle';
-          motionSceneTabs[targetPack.id] = nextScene;
+    // --- Plan B: Render 3-State Strategy Overview Table ---
+    const tbody = drawer.querySelector('#motion-strategy-tbody');
+    if (tbody) {
+      tbody.innerHTML = MOTION_SCENES.map((sc) => {
+        const info = scenes[sc.key];
+        const isEditing = activeScene === sc.key;
+        const isSingle = info.effectiveClips.length === 1;
+        const isFollow = sc.key === 'busy' && info.followWorking;
+        const customCountLabel = info.source === 'custom' ? info.customClips.length : info.defaultClips.length;
+
+        const sourceOptionsHtml = `
+          <option value="default" ${info.source === 'default' ? 'selected' : ''}>默认推荐 (${info.defaultClips.length})</option>
+          <option value="custom" ${info.source === 'custom' ? 'selected' : ''}>自定义 (${customCountLabel})</option>
+          ${sc.key === 'busy' ? `<option value="follow" ${isFollow ? 'selected' : ''}>同「任务中」</option>` : ''}
+        `;
+
+        const orderCellHtml = isSingle
+          ? `<span class="motion-strategy-pin-pill">单动作常驻</span>`
+          : `<select class="motion-strategy-select" data-st-order="${sc.key}" ${isFollow ? 'disabled' : ''}>
+              ${MOTION_ORDERS.map((o) => `<option value="${o.key}" ${info.order === o.key ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+            </select>`;
+
+        const paceCellHtml = isSingle
+          ? `<span style="color:var(--text-muted);">—</span>`
+          : `<select class="motion-strategy-select" data-st-pace="${sc.key}" ${isFollow ? 'disabled' : ''}>
+              ${MOTION_PACES.map((p) => `<option value="${p.key}" ${info.pace === p.key ? 'selected' : ''}>${escapeHtml(p.label)}</option>`).join('')}
+            </select>`;
+
+        return `
+          <tr class="${isEditing ? 'is-editing' : ''}" data-st-row="${sc.key}">
+            <td>
+              <div class="motion-strategy-state">
+                <span class="motion-strategy-state-title">${escapeHtml(sc.label)}</span>
+                <span class="motion-strategy-state-sub">${escapeHtml(sc.sub)}</span>
+              </div>
+            </td>
+            <td>
+              <select class="motion-strategy-select" data-st-source="${sc.key}">
+                ${sourceOptionsHtml}
+              </select>
+            </td>
+            <td>${orderCellHtml}</td>
+            <td>${paceCellHtml}</td>
+            <td style="text-align:right;">
+              <button type="button" class="motion-strategy-edit-btn ${isEditing ? 'active' : ''}" data-st-edit="${sc.key}">
+                ${isEditing ? '正在挑选' : '挑选动作'}
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+
+      tbody.querySelectorAll('[data-st-row]').forEach((tr) => {
+        tr.onclick = (ev) => {
+          if (ev.target && ev.target.closest('select, button')) return;
+          const sk = tr.getAttribute('data-st-row') || 'idle';
+          if (motionSceneTabs[targetPack.id] !== sk) {
+            motionSceneTabs[targetPack.id] = sk;
+            updatePackMotionUI();
+          }
+        };
+      });
+
+      tbody.querySelectorAll('[data-st-edit]').forEach((btn) => {
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          const sk = btn.getAttribute('data-st-edit') || 'idle';
+          motionSceneTabs[targetPack.id] = sk;
           updatePackMotionUI();
+        };
+      });
+
+      tbody.querySelectorAll('[data-st-source]').forEach((sel) => {
+        sel.onchange = () => {
+          const sk = sel.getAttribute('data-st-source') || 'idle';
+          const val = sel.value;
+          motionSceneTabs[targetPack.id] = sk;
+          if (sk === 'busy' && val === 'follow') {
+            savePackMotionPolicy(targetPack.id, { busyFollowWork: true });
+            return;
+          }
+          if (sk === 'busy' && scenes.busy.followWorking) {
+            savePackMotionPolicy(targetPack.id, { busyFollowWork: false });
+          }
+          if (val === 'default') {
+            saveSceneCustomClips(targetPack, sk, []);
+          } else {
+            // Pre-fill custom pool from scene's default pool so user doesn't start from 0/N
+            const existing = scenes[sk].customClips;
+            const initial = existing.length > 0 ? existing : scenes[sk].defaultClips;
+            saveSceneCustomClips(targetPack, sk, initial.length > 0 ? initial : catalog.map((m) => m.id));
+          }
+        };
+      });
+
+      tbody.querySelectorAll('[data-st-order]').forEach((sel) => {
+        sel.onchange = () => {
+          const sk = sel.getAttribute('data-st-order') || 'idle';
+          const val = sel.value;
+          motionSceneTabs[targetPack.id] = sk;
+          const field = sk === 'working' ? 'workOrder' : (sk === 'busy' ? 'busyOrder' : 'idleOrder');
+          savePackMotionPolicy(targetPack.id, { [field]: val });
+        };
+      });
+
+      tbody.querySelectorAll('[data-st-pace]').forEach((sel) => {
+        sel.onchange = () => {
+          const sk = sel.getAttribute('data-st-pace') || 'idle';
+          const val = sel.value;
+          motionSceneTabs[targetPack.id] = sk;
+          const field = sk === 'working' ? 'workPace' : (sk === 'busy' ? 'busyPace' : 'idlePace');
+          savePackMotionPolicy(targetPack.id, { [field]: val });
         };
       });
     }
 
-    const modeBar = drawer.querySelector('#motion-mode-bar');
-    const isTaskScene = activeScene === 'working' || activeScene === 'busy';
-    const taskField = activeScene === 'busy' ? 'packBusyMotions' : 'packWorkMotions';
-    const taskClips = activeScene === 'busy' ? busyClips : workClips;
-    const taskDefaults = activeScene === 'busy' ? defaultBusyClips : defaultWorkClips;
+    // --- Active Scene Editor Bar ---
+    const activeInfo = scenes[activeScene] || scenes.idle;
+    const activeSceneMeta = MOTION_SCENES.find((s) => s.key === activeScene) || MOTION_SCENES[0];
+    const effectivePool = activeInfo.effectiveClips;
+    const isSinglePool = effectivePool.length === 1;
+    const showSeqNumbers = !isSinglePool && activeInfo.order === 'seq';
 
-    if (modeBar) {
-      if (isTaskScene) {
-        const hasCustomTask = taskClips.length > 0;
-        modeBar.innerHTML = `
-          <button type="button" class="capsule-btn ${!hasCustomTask ? 'active' : ''}" id="btn-tm-default" style="padding:4.5px 11px; font-size:11.5px;">✨ 默认动作 (${taskDefaults.length})</button>
-          <span class="capsule-btn ${hasCustomTask ? 'active' : ''}" style="padding:4.5px 11px; font-size:11.5px; cursor:default;">🔁 自选轮播 (${taskClips.length}/${catalog.length})</span>
-          <button type="button" class="secondary-btn" id="btn-tm-all" style="padding:4px 9px; font-size:11px;">全选 (${catalog.length})</button>
-          ${taskDefaults.length ? `<button type="button" class="secondary-btn" id="btn-tm-preset" style="padding:4px 9px; font-size:11px;">载入默认 (${taskDefaults.length})</button>` : ''}
-          <button type="button" class="secondary-btn" id="btn-tm-invert" style="padding:4px 9px; font-size:11px;">反选</button>
-          ${hasCustomTask ? `<button type="button" class="secondary-btn" id="btn-tm-clear" style="padding:4px 9px; font-size:11px;">恢复默认</button>` : ''}
-        `;
-        const defBtn = modeBar.querySelector('#btn-tm-default');
-        if (defBtn) defBtn.onclick = () => savePackPhaseClips(targetPack.id, taskField, []);
-        const allBtn = modeBar.querySelector('#btn-tm-all');
-        if (allBtn) allBtn.onclick = () => savePackPhaseClips(targetPack.id, taskField, catalog.map((m) => m.id));
-        const presetBtn = modeBar.querySelector('#btn-tm-preset');
-        if (presetBtn) presetBtn.onclick = () => savePackPhaseClips(targetPack.id, taskField, taskDefaults.slice());
-        const invertBtn = modeBar.querySelector('#btn-tm-invert');
-        if (invertBtn) invertBtn.onclick = () => {
-          const baseSet = hasCustomTask ? taskClips : [];
-          const nextClips = catalog.map((m) => m.id).filter((id) => !baseSet.includes(id));
-          savePackPhaseClips(targetPack.id, taskField, nextClips);
-        };
-        const clearBtn = modeBar.querySelector('#btn-tm-clear');
-        if (clearBtn) clearBtn.onclick = () => savePackPhaseClips(targetPack.id, taskField, []);
+    const editorBar = drawer.querySelector('#motion-editor-bar');
+    if (editorBar) {
+      let descHtml = '';
+      if (activeScene === 'busy' && activeInfo.followWorking) {
+        descHtml = `<span class="motion-editor-bar-title">正在查看「繁忙」</span> · 当前跟随「任务中」（${effectivePool.length}/${catalog.length}），直接点任意卡片即可转为独立自定义`;
+      } else if (isSinglePool) {
+        const onlyName = catalog.find((m) => m.id === effectivePool[0])?.name || effectivePool[0];
+        descHtml = `<span class="motion-editor-bar-title">正在编辑「${escapeHtml(activeSceneMeta.label)}」</span> · 已固定单动作常驻「${escapeHtml(onlyName)}」，再点其他卡片即可多选轮播`;
+      } else if (activeInfo.source === 'default') {
+        descHtml = `<span class="motion-editor-bar-title">正在编辑「${escapeHtml(activeSceneMeta.label)}」</span> · 默认推荐（${effectivePool.length}/${catalog.length}），直接点卡片可基于默认微调为自定义`;
       } else {
-        modeBar.innerHTML = `
-          <button type="button" class="capsule-btn ${activeEditMode === 'default' ? 'active' : ''}" data-mmode="default" style="padding:4.5px 11px; font-size:11.5px;">✨ 智能默认</button>
-          <button type="button" class="capsule-btn ${activeEditMode === 'pinned' ? 'active' : ''}" data-mmode="pinned" style="padding:4.5px 11px; font-size:11.5px;">📌 常驻单个</button>
-          <button type="button" class="capsule-btn ${activeEditMode === 'carousel' ? 'active' : ''}" data-mmode="carousel" style="padding:4.5px 11px; font-size:11.5px;">🔁 自选轮播 (${savedClips.length}/${catalog.length})</button>
-          ${activeEditMode === 'carousel' ? `
-            <button type="button" class="secondary-btn" id="btn-mm-all" style="padding:4px 9px; font-size:11px;">全选 (${catalog.length})</button>
-            ${dailyPool.length ? `<button type="button" class="secondary-btn" id="btn-mm-daily" style="padding:4px 9px; font-size:11px;">招牌 (${dailyPool.length})</button>` : ''}
-            <button type="button" class="secondary-btn" id="btn-mm-invert" style="padding:4px 9px; font-size:11px;">反选</button>
-            <button type="button" class="secondary-btn" id="btn-mm-clear" style="padding:4px 9px; font-size:11px;">清空恢复默认</button>
-          ` : ''}
-        `;
-
-        modeBar.querySelectorAll('[data-mmode]').forEach((b) => {
-          b.onclick = () => {
-            const m = b.getAttribute('data-mmode');
-            if (m === 'default') {
-              delete motionUiModes[targetPack.id];
-              savePackMotionCfg(targetPack.id, { mode: 'default' });
-            } else if (m === 'pinned') {
-              motionUiModes[targetPack.id] = 'pinned';
-              const pinId = (saved.pin && catalog.some((x) => x.id === saved.pin)) ? saved.pin : catalog[0].id;
-              savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: pinId, clips: savedClips });
-            } else if (m === 'carousel') {
-              motionUiModes[targetPack.id] = 'carousel';
-              if (savedClips.length > 0) {
-                savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: savedClips });
-              } else {
-                updatePackMotionUI();
-              }
-            }
-          };
-        });
-
-        const allBtn = modeBar.querySelector('#btn-mm-all');
-        if (allBtn) allBtn.onclick = () => {
-          motionUiModes[targetPack.id] = 'carousel';
-          savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: catalog.map((m) => m.id) });
-        };
-        const dailyBtn = modeBar.querySelector('#btn-mm-daily');
-        if (dailyBtn) dailyBtn.onclick = () => {
-          motionUiModes[targetPack.id] = 'carousel';
-          savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: dailyPool });
-        };
-        const invertBtn = modeBar.querySelector('#btn-mm-invert');
-        if (invertBtn) invertBtn.onclick = () => {
-          motionUiModes[targetPack.id] = 'carousel';
-          const nextClips = catalog.map((m) => m.id).filter((id) => !savedClips.includes(id));
-          if (nextClips.length === 0) {
-            delete motionUiModes[targetPack.id];
-            savePackMotionCfg(targetPack.id, { mode: 'default' });
-          } else {
-            savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: nextClips });
-          }
-        };
-        const clearBtn = modeBar.querySelector('#btn-mm-clear');
-        if (clearBtn) clearBtn.onclick = () => {
-          delete motionUiModes[targetPack.id];
-          savePackMotionCfg(targetPack.id, { mode: 'default' });
-        };
+        const ordHint = showSeqNumbers ? '角标数字即播放顺序' : '当前为随机播放';
+        descHtml = `<span class="motion-editor-bar-title">正在编辑「${escapeHtml(activeSceneMeta.label)}」</span> · 自定义（${effectivePool.length}/${catalog.length}），${ordHint}；只留 1 个自动常驻`;
       }
+
+      editorBar.innerHTML = `
+        <div>${descHtml}</div>
+        <div class="motion-editor-actions">
+          <button type="button" class="secondary-btn" id="btn-ed-all" style="padding:3.5px 8px; font-size:11px;">全选 (${catalog.length})</button>
+          <button type="button" class="secondary-btn" id="btn-ed-invert" style="padding:3.5px 8px; font-size:11px;">反选</button>
+          ${activeInfo.source === 'custom' ? `<button type="button" class="secondary-btn" id="btn-ed-reset" style="padding:3.5px 8px; font-size:11px;">恢复默认</button>` : ''}
+        </div>
+      `;
+
+      const edAll = editorBar.querySelector('#btn-ed-all');
+      if (edAll) edAll.onclick = () => saveSceneCustomClips(targetPack, activeScene, catalog.map((m) => m.id));
+      const edInvert = editorBar.querySelector('#btn-ed-invert');
+      if (edInvert) edInvert.onclick = () => {
+        const nextList = catalog.map((m) => m.id).filter((id) => !effectivePool.includes(id));
+        saveSceneCustomClips(targetPack, activeScene, nextList);
+      };
+      const edReset = editorBar.querySelector('#btn-ed-reset');
+      if (edReset) edReset.onclick = () => saveSceneCustomClips(targetPack, activeScene, []);
     }
 
+    // --- Update Each Motion Card ---
     drawer.querySelectorAll('.motion-chip-btn').forEach((btn) => {
       const clip = btn.getAttribute('data-clip');
       const label = btn.getAttribute('data-label') || clip;
-      const isSig = dailyPool.includes(clip);
-      const isPinned = !isTaskScene && savedMode === 'pinned' && saved.pin === clip;
-      const activeList = isTaskScene ? taskClips : savedClips;
-      const checkIdx = activeList.indexOf(clip);
-      const isChecked = checkIdx >= 0;
-      const isDefaultTaskClip = isTaskScene && taskClips.length === 0 && taskDefaults.includes(clip);
+      const poolIdx = effectivePool.indexOf(clip);
+      const isSelected = poolIdx >= 0;
 
-      btn.classList.toggle('is-pinned', !isTaskScene && activeEditMode === 'pinned' && isPinned);
-      btn.classList.toggle('is-checked', (isTaskScene || activeEditMode === 'carousel') && isChecked);
-      btn.classList.toggle('active', (!isTaskScene && activeEditMode === 'pinned' && isPinned) || ((isTaskScene || activeEditMode === 'carousel') && isChecked));
-      btn.classList.toggle('is-sig', isTaskScene ? isDefaultTaskClip : (isSig && !(activeEditMode === 'pinned' && isPinned) && !(activeEditMode === 'carousel' && isChecked)));
-      btn.classList.toggle('is-readonly', false);
+      btn.classList.toggle('is-pinned', isSelected && isSinglePool);
+      btn.classList.toggle('is-checked', isSelected && !isSinglePool);
+      btn.classList.toggle('active', isSelected);
+      btn.classList.toggle('is-readonly', !isSelected);
 
       const badgeEl = btn.querySelector('[data-clip-badge]');
       if (badgeEl) {
-        if (isTaskScene) {
-          badgeEl.className = 'motion-thumb-badge';
-          if (taskClips.length > 0) {
-            badgeEl.textContent = isChecked ? `✓ ${checkIdx + 1}` : '○';
+        badgeEl.className = 'motion-thumb-badge';
+        badgeEl.onclick = null;
+        badgeEl.title = '';
+        if (isSelected) {
+          if (isSinglePool) {
+            badgeEl.textContent = '常驻';
+          } else if (showSeqNumbers) {
+            badgeEl.textContent = String(poolIdx + 1);
           } else {
-            badgeEl.textContent = isDefaultTaskClip ? '默认' : '○';
+            badgeEl.textContent = '✓';
           }
-          badgeEl.onclick = null;
-          badgeEl.title = '';
-        } else if (activeEditMode === 'carousel') {
-          badgeEl.className = 'motion-thumb-badge';
-          badgeEl.textContent = isChecked ? `✓ ${checkIdx + 1}` : '○';
-          badgeEl.onclick = null;
-          badgeEl.title = '';
-        } else if (activeEditMode === 'pinned') {
-          badgeEl.className = 'motion-thumb-badge';
-          badgeEl.textContent = isPinned ? '常驻' : '';
-          badgeEl.onclick = null;
-          badgeEl.title = '';
         } else {
-          badgeEl.className = `motion-thumb-badge is-sig-toggle ${isSig ? 'is-sig-on' : 'is-sig-off'}`;
-          badgeEl.textContent = isSig ? '★ 招牌' : '☆ 招牌';
-          badgeEl.title = isSig ? '点击移出自定义招牌动作' : '点击设为自定义招牌动作';
-          badgeEl.onclick = (ev) => {
-            ev.stopPropagation();
-            toggleSignatureClip(targetPack, clip);
-          };
+          badgeEl.textContent = '';
         }
       }
 
@@ -1445,10 +1857,7 @@
       if (playBtn) {
         playBtn.onclick = (ev) => {
           ev.stopPropagation();
-          const playing = toggleInlineVideoPreview(targetPack, clip, btn);
-          if (playing) {
-            syncDesktopPetMotion(targetPack, clip, label);
-          }
+          toggleCardPlayPause(targetPack, clip, label, btn);
         };
       }
 
@@ -1465,10 +1874,7 @@
           : `默认倍速 ${defSpd.toFixed(2)}×（点 − / + 实时调速并预览）`;
         valBtn.onclick = (ev) => {
           ev.stopPropagation();
-          const playing = toggleInlineVideoPreview(targetPack, clip, btn);
-          if (playing) {
-            syncDesktopPetMotion(targetPack, clip, label);
-          }
+          toggleCardPlayPause(targetPack, clip, label, btn);
         };
         valBtn.ondblclick = (ev) => {
           ev.stopPropagation();
@@ -1484,43 +1890,20 @@
       });
 
       btn.onclick = (ev) => {
-        if (ev.target && ev.target.closest('.motion-speed-bar, .motion-play-btn, .is-sig-toggle')) return;
-        if (isTaskScene) {
-          const adding = !isChecked;
-          const nextClips = isChecked
-            ? taskClips.filter((c) => c !== clip)
-            : taskClips.concat([clip]);
-          savePackPhaseClips(targetPack.id, taskField, nextClips);
-          if (adding) {
-            startInlineVideoPreview(targetPack, clip, btn);
-            syncDesktopPetMotion(targetPack, clip, label);
-          }
-        } else if (activeEditMode === 'pinned') {
-          savePackMotionCfg(targetPack.id, { mode: 'pinned', pin: clip, clips: savedClips });
-          startInlineVideoPreview(targetPack, clip, btn);
-          syncDesktopPetMotion(targetPack, clip, label);
-        } else if (activeEditMode === 'carousel') {
-          const adding = !isChecked;
-          const nextClips = isChecked
-            ? savedClips.filter((c) => c !== clip)
-            : savedClips.concat([clip]);
-          if (nextClips.length === 0) {
-            delete motionUiModes[targetPack.id];
-            savePackMotionCfg(targetPack.id, { mode: 'default' });
+        if (ev.target && ev.target.closest('.motion-speed-bar, .motion-play-btn')) return;
+        const baseList = effectivePool.slice();
+        const idx = baseList.indexOf(clip);
+        if (idx >= 0) {
+          if (baseList.length <= 1) {
+            // Removing the last clip reverts cleanly back to default recommendation (never traps at 0/N)
+            saveSceneCustomClips(targetPack, activeScene, []);
           } else {
-            savePackMotionCfg(targetPack.id, { mode: 'carousel', pin: saved.pin || '', clips: nextClips });
-          }
-          if (adding) {
-            startInlineVideoPreview(targetPack, clip, btn);
-            syncDesktopPetMotion(targetPack, clip, label);
+            baseList.splice(idx, 1);
+            saveSceneCustomClips(targetPack, activeScene, baseList);
           }
         } else {
-          drawer.querySelectorAll('.motion-chip-btn').forEach((b) => b.classList.remove('active'));
-          btn.classList.add('active');
-          const playing = toggleInlineVideoPreview(targetPack, clip, btn);
-          if (playing) {
-            syncDesktopPetMotion(targetPack, clip, label);
-          }
+          baseList.push(clip);
+          saveSceneCustomClips(targetPack, activeScene, baseList);
         }
       };
     });
@@ -1762,6 +2145,7 @@
       renderPackCatalog();
     },
     renderMotionPreview,
+    reanchorMotionDrawer,
     stopInlineVideoPreview,
     onPreviewVideoData,
     fetchPackCatalog,
@@ -1777,7 +2161,6 @@
       const activeId = state.config.packId;
       if (activeId) {
         expandedMotionPackId = activeId;
-        motionUiModes[activeId] = 'carousel';
       }
       renderPacks();
       renderPackCatalog();

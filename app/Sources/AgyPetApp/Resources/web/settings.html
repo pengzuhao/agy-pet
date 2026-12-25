@@ -92,240 +92,246 @@
           </div>
         </div>
 
-        <div class="group-heading">
-          <span>核心服务开关（可独立微调）</span>
-          <span class="value-pill" id="services-summary-pill">5 / 5 已开启</span>
-        </div>
-        <div class="panel panel-flush" id="panel-service-toggles">
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">桌面悬浮动画 <span class="svc-status-chip" id="svc-status-pet">开启</span></div>
-              <div class="sw-sub">24fps Metal / WebView 角色渲染、互动特效与桌面巡逻；关闭后 0% GPU 占用</div>
+        <div class="settings-two-col">
+          <div class="settings-col">
+            <div class="group-heading">
+              <span>核心服务开关（可独立微调）</span>
+              <span class="value-pill" id="services-summary-pill">5 / 5 已开启</span>
             </div>
-            <label class="toggle"><input type="checkbox" id="sw-svc-pet-window" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">语音合成 TTS <span class="svc-status-chip" id="svc-status-tts">休眠</span></div>
-              <div class="sw-sub">本地情感语音播报与情绪试听；关闭后不加载发声模型</div>
-            </div>
-            <label class="toggle"><input type="checkbox" id="sw-svc-tts" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">语音识别 STT <span class="svc-status-chip" id="svc-status-stt">休眠</span></div>
-              <div class="sw-sub">按住说话与免唤醒连续聊天识别；与 TTS 同关时彻底停止语音子进程</div>
-            </div>
-            <label class="toggle"><input type="checkbox" id="sw-svc-stt" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">AI 伴侣引擎 <span class="svc-status-chip" id="svc-status-companion">休眠</span></div>
-              <div class="sw-sub">本地伴侣对话与语音意图路由；关闭后立即终止后台伴侣进程</div>
-            </div>
-            <label class="toggle"><input type="checkbox" id="sw-svc-companion" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">电脑状态感知 <span class="svc-status-chip" id="svc-status-sysmon">运行中</span></div>
-              <div class="sw-sub">CPU / 内存 / 电量 / 会议静音定时轮询；关闭后彻底停止定时器（0 CPU 唤醒）</div>
-            </div>
-            <label class="toggle"><input type="checkbox" id="sw-svc-sysmon" checked /><span class="toggle-track"></span></label>
-          </div>
-        </div>
-
-        <div class="group-heading">
-          <span>本地语音引擎</span>
-          <span class="voice-rt-badge is-idle" id="voice-rt-status-badge">检测中…</span>
-        </div>
-        <div class="panel panel-flush voice-rt-card" id="voice-runtime-card">
-          <div class="voice-rt-main">
-            <div class="voice-rt-head">
-              <div style="min-width:0;">
-                <div class="sw-title" id="voice-rt-title">离线语音运行时（独立 Python 3.12 · 零系统污染）</div>
-                <div class="sw-sub" id="voice-rt-subtitle">停止进程仅释放内存，不会删除已下载的本地模型；独立存放于应用数据目录，不修改系统 Python 或全局 PATH。</div>
+            <div class="panel panel-flush" id="panel-service-toggles">
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">桌面悬浮动画 <span class="svc-status-chip" id="svc-status-pet">开启</span></div>
+                  <div class="sw-sub">24fps Metal / WebView 角色渲染、互动特效与桌面巡逻；关闭后 0% GPU 占用</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-svc-pet-window" checked /><span class="toggle-track"></span></label>
               </div>
-              <button type="button" class="secondary-btn voice-rt-refresh-btn" id="btn-voice-rt-refresh" title="刷新进程与磁盘状态">刷新</button>
-            </div>
-
-            <div class="voice-rt-meta-row" id="voice-rt-meta-row">
-              <span class="voice-rt-chip" id="voice-rt-proc-chip"><span class="voice-rt-dot" id="voice-rt-proc-dot"></span><span id="voice-rt-proc-text">内存进程：检测中…</span></span>
-              <span class="voice-rt-chip" id="voice-rt-disk-chip">磁盘环境：检测中…</span>
-              <span class="voice-rt-chip is-accent" id="voice-rt-dev-chip" style="display:none;">开发模式 (.venv)</span>
-            </div>
-
-            <div class="voice-rt-progress-wrap" id="voice-rt-progress-wrap" style="display:none;">
-              <div class="voice-rt-progress-head">
-                <span class="voice-rt-step-label" id="voice-rt-step-label">准备中…</span>
-                <span class="voice-rt-pct" id="voice-rt-pct">0%</span>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">语音合成 TTS <span class="svc-status-chip" id="svc-status-tts">休眠</span></div>
+                  <div class="sw-sub">本地情感语音播报与情绪试听；关闭后不加载发声模型</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-svc-tts" checked /><span class="toggle-track"></span></label>
               </div>
-              <div class="voice-rt-progress-track">
-                <div class="voice-rt-progress-fill" id="voice-rt-progress-fill" style="width:0%;"></div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">语音识别 STT <span class="svc-status-chip" id="svc-status-stt">休眠</span></div>
+                  <div class="sw-sub">按住说话与免唤醒连续聊天识别；与 TTS 同关时彻底停止语音子进程</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-svc-stt" checked /><span class="toggle-track"></span></label>
               </div>
-              <div class="voice-rt-progress-msg" id="voice-rt-progress-msg"></div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">AI 伴侣引擎 <span class="svc-status-chip" id="svc-status-companion">休眠</span></div>
+                  <div class="sw-sub">本地伴侣对话与语音意图路由；关闭后立即终止后台伴侣进程</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-svc-companion" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">电脑状态感知 <span class="svc-status-chip" id="svc-status-sysmon">运行中</span></div>
+                  <div class="sw-sub">CPU / 内存 / 电量 / 会议静音定时轮询；关闭后彻底停止定时器（0 CPU 唤醒）</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-svc-sysmon" checked /><span class="toggle-track"></span></label>
+              </div>
             </div>
 
-            <div class="voice-rt-error-box" id="voice-rt-error-box" style="display:none;"></div>
-            <div class="voice-rt-feedback-box" id="voice-rt-feedback-box" style="display:none;"></div>
+            <div class="group-heading">
+              <span>本地语音引擎</span>
+              <span class="voice-rt-badge is-idle" id="voice-rt-status-badge">检测中…</span>
+            </div>
+            <div class="panel panel-flush voice-rt-card" id="voice-runtime-card">
+              <div class="voice-rt-main">
+                <div class="voice-rt-head">
+                  <div style="min-width:0;">
+                    <div class="sw-title" id="voice-rt-title">离线语音运行时（独立 Python 3.12 · 零系统污染）</div>
+                    <div class="sw-sub" id="voice-rt-subtitle">停止进程仅释放内存，不会删除已下载的本地模型；独立存放于应用数据目录，不修改系统 Python 或全局 PATH。</div>
+                  </div>
+                  <button type="button" class="secondary-btn voice-rt-refresh-btn" id="btn-voice-rt-refresh" title="刷新进程与磁盘状态">刷新</button>
+                </div>
 
-            <div class="voice-rt-actions" id="voice-rt-actions">
-              <div class="voice-rt-install-controls" id="voice-rt-install-controls">
-                <select id="voice-rt-mirror" class="select-input voice-rt-mirror-select" aria-label="镜像源">
-                  <option value="auto">镜像源：自动</option>
-                  <option value="china">镜像源：国内镜像</option>
+                <div class="voice-rt-meta-row" id="voice-rt-meta-row">
+                  <span class="voice-rt-chip" id="voice-rt-proc-chip"><span class="voice-rt-dot" id="voice-rt-proc-dot"></span><span id="voice-rt-proc-text">内存进程：检测中…</span></span>
+                  <span class="voice-rt-chip" id="voice-rt-disk-chip">磁盘环境：检测中…</span>
+                  <span class="voice-rt-chip is-accent" id="voice-rt-dev-chip" style="display:none;">开发模式 (.venv)</span>
+                </div>
+
+                <div class="voice-rt-progress-wrap" id="voice-rt-progress-wrap" style="display:none;">
+                  <div class="voice-rt-progress-head">
+                    <span class="voice-rt-step-label" id="voice-rt-step-label">准备中…</span>
+                    <span class="voice-rt-pct" id="voice-rt-pct">0%</span>
+                  </div>
+                  <div class="voice-rt-progress-track">
+                    <div class="voice-rt-progress-fill" id="voice-rt-progress-fill" style="width:0%;"></div>
+                  </div>
+                  <div class="voice-rt-progress-msg" id="voice-rt-progress-msg"></div>
+                </div>
+
+                <div class="voice-rt-error-box" id="voice-rt-error-box" style="display:none;"></div>
+                <div class="voice-rt-feedback-box" id="voice-rt-feedback-box" style="display:none;"></div>
+
+                <div class="voice-rt-actions" id="voice-rt-actions">
+                  <div class="voice-rt-install-controls" id="voice-rt-install-controls">
+                    <select id="voice-rt-mirror" class="select-input voice-rt-mirror-select" aria-label="镜像源">
+                      <option value="auto">镜像源：自动</option>
+                      <option value="china">镜像源：国内镜像</option>
+                    </select>
+                    <label class="voice-rt-checkbox">
+                      <input type="checkbox" id="voice-rt-download-models" checked />
+                      <span>同时下载默认模型</span>
+                    </label>
+                    <button type="button" class="primary-btn" id="btn-voice-rt-install">一键安装本地语音</button>
+                  </div>
+
+                  <div class="voice-rt-installed-controls" id="voice-rt-installed-controls" style="display:none;">
+                    <button type="button" class="secondary-btn" id="btn-voice-rt-stop-proc">进程已停止（0 内存）</button>
+                    <button type="button" class="secondary-btn" id="btn-voice-rt-toggle-voice">停用语音（保留模型）</button>
+                    <button type="button" class="secondary-btn voice-rt-warmup-btn" id="btn-voice-rt-warmup" style="display:none;">手动预热</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="voice-rt-danger-section" id="voice-rt-danger-section" style="display:none;">
+                <button type="button" class="voice-rt-fold-trigger" id="btn-voice-rt-fold" aria-expanded="false">
+                  <span id="voice-rt-fold-label">以后不用了？磁盘清理与卸载选项</span>
+                  <span class="voice-rt-fold-arrow" id="voice-rt-fold-arrow">展开 ▾</span>
+                </button>
+
+                <div class="voice-rt-fold-body" id="voice-rt-fold-body" style="display:none;">
+                  <div class="voice-rt-clean-row">
+                    <div style="min-width:0;">
+                      <div class="sw-title voice-rt-clean-title">仅清理模型缓存（保留 Python 环境）</div>
+                      <div class="sw-sub" id="voice-rt-clean-models-sub">释放已下载语音模型磁盘空间；下次开启语音仅需重新拉取模型。</div>
+                    </div>
+                    <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-voice-rt-clean-models">仅清模型</button>
+                  </div>
+
+                  <div class="voice-rt-clean-row is-bordered">
+                    <div style="min-width:0;">
+                      <div class="sw-title voice-rt-clean-title">彻底卸载运行时与模型</div>
+                      <div class="sw-sub">以后不再使用本地语音时执行；删除全部托管文件并切回轻量伴侣模式。</div>
+                    </div>
+                    <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-voice-rt-uninstall">彻底卸载…</button>
+                  </div>
+
+                  <div class="voice-rt-confirm-bar" id="voice-rt-confirm-bar" style="display:none;">
+                    <span class="voice-rt-confirm-text" id="voice-rt-confirm-text">确认删除托管 Python 运行时与已下载语音模型？</span>
+                    <div class="voice-rt-confirm-btns">
+                      <button type="button" class="secondary-btn" id="btn-voice-rt-cancel-uninstall">取消</button>
+                      <button type="button" class="primary-btn voice-rt-confirm-danger-btn" id="btn-voice-rt-confirm-uninstall">确认删除</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="voice-rt-dev-note" id="voice-rt-dev-note" style="display:none;">
+                当前正在使用开发仓库 <code>voice-engine/.venv</code>，不支持通过界面删除目录（上方仍可随时停止或预热进程）。
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-col">
+            <div class="group-heading"><span>尺寸与缩放</span></div>
+            <div class="panel">
+              <div class="panel-head" style="margin-bottom:4px;">
+                <span class="sw-title">人物大小（60% – 200%）</span>
+                <span class="value-pill" id="scale-pill">100% · 220×220 pt</span>
+              </div>
+              <input type="range" id="scale-slider" min="60" max="200" step="1" value="100" />
+              <div class="preset-row" id="scale-presets">
+                <button class="preset-btn" data-scale="0.75">S · 75%</button>
+                <button class="preset-btn active" data-scale="1.0">M · 100%</button>
+                <button class="preset-btn" data-scale="1.35">L · 135%</button>
+                <button class="preset-btn" data-scale="1.7">XL · 170%</button>
+              </div>
+
+              <div class="switch-row" style="margin-top:12px; padding-bottom:2px; flex-direction:column; align-items:stretch; gap:6px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                  <span class="sw-title">气泡与任务汇报文字大小（60% – 200%）</span>
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <div class="capsule-row" id="bubble-link-mode" style="display:flex; gap:4px;">
+                      <button type="button" class="capsule-btn active" data-bubble-link="linked" style="padding:3px 9px; font-size:11px;">🔗 等比例联动</button>
+                      <button type="button" class="capsule-btn" data-bubble-link="free" style="padding:3px 9px; font-size:11px;">🎛️ 独立调节</button>
+                    </div>
+                    <button type="button" class="ratio-reset-btn" id="btn-bubble-ratio-reset" style="display:none;" title="将气泡与人物恢复为 1:1 比例">重置 1:1</button>
+                    <span class="value-pill" id="bubble-scale-pill">100%</span>
+                  </div>
+                </div>
+                <input type="range" id="bubble-scale-slider" min="60" max="200" step="1" value="100" />
+                <div class="preset-row" id="bubble-scale-presets">
+                  <button type="button" class="preset-btn" data-bubble-scale="0.85">S · 85%</button>
+                  <button type="button" class="preset-btn active" data-bubble-scale="1.0">M · 100%</button>
+                  <button type="button" class="preset-btn" data-bubble-scale="1.25">L · 125%</button>
+                  <button type="button" class="preset-btn" data-bubble-scale="1.5">XL · 150%</button>
+                </div>
+                <div class="sw-sub" id="bubble-scale-hint">已锁定等比例（1:1）：缩放人物时气泡同步缩放；直接调整上方大小可自定义比例并保持联动。</div>
+              </div>
+            </div>
+
+            <div class="group-heading"><span>显示与动效</span></div>
+            <div class="panel panel-flush">
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">任务汇报与卡片停靠位置</div>
+                  <div class="sw-sub">碎碎念与日常聊天自动贴合头部 45° 斜上方并智能左右避边；任务汇报与卡片按此停靠</div>
+                </div>
+                <select id="sel-bubble-position" class="select-input">
+                  <option value="smart_vertical">智能上下（默认）</option>
+                  <option value="top">固定人物正上方</option>
+                  <option value="bottom">固定人物正下方</option>
+                  <option value="smart_side">智能左右侧边</option>
                 </select>
-                <label class="voice-rt-checkbox">
-                  <input type="checkbox" id="voice-rt-download-models" checked />
-                  <span>同时下载默认模型</span>
-                </label>
-                <button type="button" class="primary-btn" id="btn-voice-rt-install">一键安装本地语音</button>
               </div>
-
-              <div class="voice-rt-installed-controls" id="voice-rt-installed-controls" style="display:none;">
-                <button type="button" class="secondary-btn" id="btn-voice-rt-stop-proc">进程已停止（0 内存）</button>
-                <button type="button" class="secondary-btn" id="btn-voice-rt-toggle-voice">停用语音（保留模型）</button>
-                <button type="button" class="secondary-btn voice-rt-warmup-btn" id="btn-voice-rt-warmup" style="display:none;">手动预热</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="voice-rt-danger-section" id="voice-rt-danger-section" style="display:none;">
-            <button type="button" class="voice-rt-fold-trigger" id="btn-voice-rt-fold" aria-expanded="false">
-              <span id="voice-rt-fold-label">以后不用了？磁盘清理与卸载选项</span>
-              <span class="voice-rt-fold-arrow" id="voice-rt-fold-arrow">展开 ▾</span>
-            </button>
-
-            <div class="voice-rt-fold-body" id="voice-rt-fold-body" style="display:none;">
-              <div class="voice-rt-clean-row">
-                <div style="min-width:0;">
-                  <div class="sw-title voice-rt-clean-title">仅清理模型缓存（保留 Python 环境）</div>
-                  <div class="sw-sub" id="voice-rt-clean-models-sub">释放已下载语音模型磁盘空间；下次开启语音仅需重新拉取模型。</div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">身边互动特效</div>
+                  <div class="sw-sub">仅在摸头、点击或语音交互时呈现克制柔光粒子</div>
                 </div>
-                <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-voice-rt-clean-models">仅清模型</button>
+                <select id="sel-fx-level" class="select-input">
+                  <option value="minimal">克制互动（默认）</option>
+                  <option value="ambient">互动 + 轻氛围微尘</option>
+                  <option value="off">关闭全部特效</option>
+                </select>
               </div>
-
-              <div class="voice-rt-clean-row is-bordered">
-                <div style="min-width:0;">
-                  <div class="sw-title voice-rt-clean-title">彻底卸载运行时与模型</div>
-                  <div class="sw-sub">以后不再使用本地语音时执行；删除全部托管文件并切回轻量伴侣模式。</div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">整体动作节奏</div>
+                  <div class="sw-sub">叠加在每个动作的独立倍速之上，可在「角色与动作」单独微调每条动作</div>
                 </div>
-                <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-voice-rt-uninstall">彻底卸载…</button>
+                <select id="sel-motion-speed" class="select-input">
+                  <option value="calm">舒缓柔和（0.85×）</option>
+                  <option value="lively">灵动活力（默认）</option>
+                  <option value="fast">元气快节奏（1.18×）</option>
+                </select>
               </div>
+            </div>
 
-              <div class="voice-rt-confirm-bar" id="voice-rt-confirm-bar" style="display:none;">
-                <span class="voice-rt-confirm-text" id="voice-rt-confirm-text">确认删除托管 Python 运行时与已下载语音模型？</span>
-                <div class="voice-rt-confirm-btns">
-                  <button type="button" class="secondary-btn" id="btn-voice-rt-cancel-uninstall">取消</button>
-                  <button type="button" class="primary-btn voice-rt-confirm-danger-btn" id="btn-voice-rt-confirm-uninstall">确认删除</button>
+            <div class="group-heading" id="heading-app-lifecycle"><span>应用与程序坞</span></div>
+            <div class="panel panel-flush" id="panel-app-lifecycle">
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">在程序坞（Dock）显示图标</div>
+                  <div class="sw-sub">开启后常驻程序坞，支持固定、点击唤出及右键退出；关闭后隐藏程序坞图标，仅保留顶部菜单栏</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-show-in-dock" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">开机自动启动</div>
+                  <div class="sw-sub">登录 macOS 时自动启动 AGY-Pet（需将 AgyPet.app 放入「应用程序」文件夹）</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-launch-at-login" /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">应用启动与退出</div>
+                  <div class="sw-sub">直接从应用内重启或完全退出（同步关闭内置后台与语音服务）</div>
+                </div>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                  <button type="button" class="secondary-btn" id="btn-relaunch-app">重启 AGY-Pet</button>
+                  <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-quit-app">退出 AGY-Pet</button>
                 </div>
               </div>
-            </div>
-          </div>
-
-          <div class="voice-rt-dev-note" id="voice-rt-dev-note" style="display:none;">
-            当前正在使用开发仓库 <code>voice-engine/.venv</code>，不支持通过界面删除目录（上方仍可随时停止或预热进程）。
-          </div>
-        </div>
-
-        <div class="group-heading"><span>尺寸与缩放</span></div>
-        <div class="panel">
-          <div class="panel-head" style="margin-bottom:4px;">
-            <span class="sw-title">人物大小（60% – 200%）</span>
-            <span class="value-pill" id="scale-pill">100% · 220×220 pt</span>
-          </div>
-          <input type="range" id="scale-slider" min="60" max="200" step="1" value="100" />
-          <div class="preset-row" id="scale-presets">
-            <button class="preset-btn" data-scale="0.75">S · 75%</button>
-            <button class="preset-btn active" data-scale="1.0">M · 100%</button>
-            <button class="preset-btn" data-scale="1.35">L · 135%</button>
-            <button class="preset-btn" data-scale="1.7">XL · 170%</button>
-          </div>
-
-          <div class="switch-row" style="margin-top:12px; padding-bottom:2px; flex-direction:column; align-items:stretch; gap:6px;">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-              <span class="sw-title">气泡与任务汇报文字大小（60% – 200%）</span>
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                <div class="capsule-row" id="bubble-link-mode" style="display:flex; gap:4px;">
-                  <button type="button" class="capsule-btn active" data-bubble-link="linked" style="padding:3px 9px; font-size:11px;">🔗 等比例联动</button>
-                  <button type="button" class="capsule-btn" data-bubble-link="free" style="padding:3px 9px; font-size:11px;">🎛️ 独立调节</button>
-                </div>
-                <button type="button" class="ratio-reset-btn" id="btn-bubble-ratio-reset" style="display:none;" title="将气泡与人物恢复为 1:1 比例">重置 1:1</button>
-                <span class="value-pill" id="bubble-scale-pill">100%</span>
-              </div>
-            </div>
-            <input type="range" id="bubble-scale-slider" min="60" max="200" step="1" value="100" />
-            <div class="preset-row" id="bubble-scale-presets">
-              <button type="button" class="preset-btn" data-bubble-scale="0.85">S · 85%</button>
-              <button type="button" class="preset-btn active" data-bubble-scale="1.0">M · 100%</button>
-              <button type="button" class="preset-btn" data-bubble-scale="1.25">L · 125%</button>
-              <button type="button" class="preset-btn" data-bubble-scale="1.5">XL · 150%</button>
-            </div>
-            <div class="sw-sub" id="bubble-scale-hint">已锁定等比例（1:1）：缩放人物时气泡同步缩放；直接调整上方大小可自定义比例并保持联动。</div>
-          </div>
-        </div>
-
-        <div class="group-heading"><span>显示与动效</span></div>
-        <div class="panel panel-flush">
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">任务汇报与卡片停靠位置</div>
-              <div class="sw-sub">碎碎念与日常聊天自动贴合头部 45° 斜上方并智能左右避边；任务汇报与卡片按此停靠</div>
-            </div>
-            <select id="sel-bubble-position" class="select-input">
-              <option value="smart_vertical">智能上下（默认）</option>
-              <option value="top">固定人物正上方</option>
-              <option value="bottom">固定人物正下方</option>
-              <option value="smart_side">智能左右侧边</option>
-            </select>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">身边互动特效</div>
-              <div class="sw-sub">仅在摸头、点击或语音交互时呈现克制柔光粒子</div>
-            </div>
-            <select id="sel-fx-level" class="select-input">
-              <option value="minimal">克制互动（默认）</option>
-              <option value="ambient">互动 + 轻氛围微尘</option>
-              <option value="off">关闭全部特效</option>
-            </select>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">整体动作节奏</div>
-              <div class="sw-sub">叠加在每个动作的独立倍速之上，可在「角色与动作」单独微调每条动作</div>
-            </div>
-            <select id="sel-motion-speed" class="select-input">
-              <option value="calm">舒缓柔和（0.85×）</option>
-              <option value="lively">灵动活力（默认）</option>
-              <option value="fast">元气快节奏（1.18×）</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="group-heading" id="heading-app-lifecycle"><span>应用与程序坞</span></div>
-        <div class="panel panel-flush" id="panel-app-lifecycle">
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">在程序坞（Dock）显示图标</div>
-              <div class="sw-sub">开启后常驻程序坞，支持固定、点击唤出及右键退出；关闭后隐藏程序坞图标，仅保留顶部菜单栏</div>
-            </div>
-            <label class="toggle"><input type="checkbox" id="sw-show-in-dock" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">开机自动启动</div>
-              <div class="sw-sub">登录 macOS 时自动启动 AGY-Pet（需将 AgyPet.app 放入「应用程序」文件夹）</div>
-            </div>
-            <label class="toggle"><input type="checkbox" id="sw-launch-at-login" /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">应用启动与退出</div>
-              <div class="sw-sub">直接从应用内重启或完全退出（同步关闭内置后台与语音服务）</div>
-            </div>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" class="secondary-btn" id="btn-relaunch-app">重启 AGY-Pet</button>
-              <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-quit-app">退出 AGY-Pet</button>
             </div>
           </div>
         </div>
@@ -340,7 +346,7 @@
         <div class="sec-header">
           <div>
             <h1 class="sec-title">角色与动作</h1>
-            <p class="sec-desc">切换角色、配置常驻/自选轮播，并在动作卡片底部直接点 − / + 微调单动作倍速。</p>
+            <p class="sec-desc">按「待机 / 任务中 / 繁忙」一屏配置动作集、播放顺序与切换节奏，任意动作支持实时播放/暂停并与桌面宠物同步。</p>
           </div>
           <div class="sec-actions">
             <button type="button" class="secondary-btn" id="btn-toggle-pack-import">+ 导入素材</button>
@@ -527,66 +533,68 @@
           <span class="value-pill">ChatterLevel ≠ VoiceVerbosity</span>
         </div>
         <div class="panel voice-studio-card">
-          <div class="persona-pref-row">
-            <div class="persona-pref-head">
-              <div>
-                <div class="sw-title">称呼方式</div>
-                <div class="sw-sub">选「自动」会按当前性格自然称呼，也可自定义昵称</div>
+          <div class="voice-pref-top-grid">
+            <div class="voice-subcard">
+              <div class="persona-pref-head">
+                <div>
+                  <div class="sw-title">称呼方式</div>
+                  <div class="sw-sub">选「自动」会按当前性格自然称呼，也可自定义昵称</div>
+                </div>
+                <span class="value-pill" id="nick-pill">自动</span>
               </div>
-              <span class="value-pill" id="nick-pill">自动</span>
+              <div class="capsule-group" id="nick-capsules">
+                <button type="button" class="capsule-btn active" data-nick="">自动</button>
+                <button type="button" class="capsule-btn" data-nick="主人">主人</button>
+                <button type="button" class="capsule-btn" data-nick="老板">老板</button>
+                <button type="button" class="capsule-btn" data-nick="哥们">哥们</button>
+                <div class="nick-custom-wrap">
+                  <input type="text" id="nick-custom-input" maxlength="12" placeholder="自定义称呼…" />
+                  <button type="button" class="secondary-btn" id="nick-custom-save" style="padding:4px 9px; font-size:11.5px;">应用</button>
+                </div>
+              </div>
             </div>
-            <div class="capsule-group" id="nick-capsules">
-              <button type="button" class="capsule-btn active" data-nick="">自动</button>
-              <button type="button" class="capsule-btn" data-nick="主人">主人</button>
-              <button type="button" class="capsule-btn" data-nick="老板">老板</button>
-              <button type="button" class="capsule-btn" data-nick="哥们">哥们</button>
-              <div class="nick-custom-wrap">
-                <input type="text" id="nick-custom-input" maxlength="12" placeholder="自定义称呼…" />
-                <button type="button" class="secondary-btn" id="nick-custom-save" style="padding:4px 9px; font-size:11.5px;">应用</button>
+
+            <div class="voice-subcard voice-subcard-switch">
+              <div class="switch-row" style="border-top:none; padding:2px 0;">
+                <div>
+                  <div class="sw-title">切换角色时自动匹配推荐性格与声线</div>
+                  <div class="sw-sub">关闭后可自由混搭任意角色、性格与声线</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-auto-match-pack" checked />
+                  <span class="toggle-track"></span>
+                </label>
               </div>
             </div>
           </div>
 
-          <div class="persona-pref-row">
-            <div class="voice-decouple-grid">
-              <div class="voice-subcard">
-                <div class="persona-pref-head">
-                  <span class="sw-title">待机主动搭话频率</span>
-                  <span class="value-pill voice-pill-accent" id="chatter-pill">适中 · 22–38s</span>
-                </div>
-                <div class="sw-sub">仅控制空闲时桌宠主动冒泡碎碎念的间隔，不影响聊天回答篇幅。</div>
-                <div class="capsule-group" id="chatter-capsules">
-                  <button type="button" class="capsule-btn" data-chatter="quiet">安静（55–80s）</button>
-                  <button type="button" class="capsule-btn active" data-chatter="normal">适中（22–38s）</button>
-                  <button type="button" class="capsule-btn" data-chatter="lively">活跃（12–22s）</button>
-                </div>
+          <div class="voice-decouple-grid">
+            <div class="voice-subcard">
+              <div class="persona-pref-head">
+                <span class="sw-title">待机主动搭话频率</span>
+                <span class="value-pill voice-pill-accent" id="chatter-pill">适中 · 22–38s</span>
               </div>
-
-              <div class="voice-subcard">
-                <div class="persona-pref-head">
-                  <span class="sw-title">聊天输出量档位</span>
-                  <span class="value-pill voice-pill-accent" id="verbosity-pill">智能自动 · L0–L3</span>
-                </div>
-                <div class="sw-sub">控制语音对话口播篇幅与 L3 声画分离策略，互不干扰待机频率。</div>
-                <div class="capsule-group" id="verbosity-capsules" role="radiogroup" aria-label="聊天输出量档位">
-                  <button type="button" class="capsule-btn active" data-verbosity="auto">智能自动</button>
-                  <button type="button" class="capsule-btn" data-verbosity="concise">极简</button>
-                  <button type="button" class="capsule-btn" data-verbosity="balanced">精讲</button>
-                  <button type="button" class="capsule-btn" data-verbosity="text_only">仅看文字</button>
-                </div>
+              <div class="sw-sub">仅控制空闲时桌宠主动冒泡碎碎念的间隔，不影响聊天回答篇幅。</div>
+              <div class="capsule-group" id="chatter-capsules">
+                <button type="button" class="capsule-btn" data-chatter="quiet">安静（55–80s）</button>
+                <button type="button" class="capsule-btn active" data-chatter="normal">适中（22–38s）</button>
+                <button type="button" class="capsule-btn" data-chatter="lively">活跃（12–22s）</button>
               </div>
             </div>
-          </div>
 
-          <div class="switch-row" style="padding-bottom:2px;">
-            <div>
-              <div class="sw-title">切换角色时自动匹配推荐性格与声线</div>
-              <div class="sw-sub">关闭后可自由混搭任意角色、性格与声线</div>
+            <div class="voice-subcard">
+              <div class="persona-pref-head">
+                <span class="sw-title">聊天输出量档位</span>
+                <span class="value-pill voice-pill-accent" id="verbosity-pill">智能自动 · L0–L3</span>
+              </div>
+              <div class="sw-sub">控制语音对话口播篇幅与 L3 声画分离策略，互不干扰待机频率。</div>
+              <div class="capsule-group" id="verbosity-capsules" role="radiogroup" aria-label="聊天输出量档位">
+                <button type="button" class="capsule-btn active" data-verbosity="auto">智能自动</button>
+                <button type="button" class="capsule-btn" data-verbosity="concise">极简</button>
+                <button type="button" class="capsule-btn" data-verbosity="balanced">精讲</button>
+                <button type="button" class="capsule-btn" data-verbosity="text_only">仅看文字</button>
+              </div>
             </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-auto-match-pack" checked />
-              <span class="toggle-track"></span>
-            </label>
           </div>
         </div>
 
@@ -610,72 +618,78 @@
             </div>
           </div>
 
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">本地语音合成（TTS）</div>
-              <div class="sw-sub">按需拉起本地语音引擎，空闲自动卸载释放内存</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-tts" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">任务结束自动汇报策略</div>
-              <div class="sw-sub">默认仅语音播报桌宠派发的任务，普通 IDE 任务仅文字气泡</div>
-            </div>
-            <select id="sel-task-report" class="select-input">
-              <option value="dispatched">仅派发任务语音（推荐）</option>
-              <option value="all">全部任务语音汇报</option>
-              <option value="bubble_only">全部仅文字气泡</option>
-              <option value="off">关闭任务结束汇报</option>
-            </select>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">本地语音识别（STT）后端</div>
-              <div class="sw-sub">实时草稿走系统原生，松手后由本地 MLX 精转校对（静音修剪 + 300s 保活）</div>
-            </div>
-            <select id="sel-stt-backend" class="select-input">
-              <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐）</option>
-              <option value="sensevoice">SenseVoiceSmall（极速轻量）</option>
-              <option value="apple">仅 macOS 系统原生</option>
-            </select>
-          </div>
-
-          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:5px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-              <div>
-                <div class="sw-title">连续聊天断句等待时间</div>
-                <div class="sw-sub">免唤醒连续聊天停顿多久后自动收口发送（默认 2.8s）</div>
+          <div class="voice-local-split">
+            <div class="voice-local-controls">
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">本地语音合成（TTS）</div>
+                  <div class="sw-sub">按需拉起本地语音引擎，空闲自动卸载释放内存</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-tts" checked />
+                  <span class="toggle-track"></span>
+                </label>
               </div>
-              <span class="value-pill" id="stt-silence-pill">2.8s</span>
-            </div>
-            <input type="range" id="stt-silence-slider" min="1.0" max="8.0" step="0.2" value="2.8" />
-          </div>
 
-          <!-- Personal SSOT Hotwords Tag Manager -->
-          <div class="switch-row voice-hotwords-row">
-            <div class="persona-pref-head" style="width:100%;">
-              <div>
-                <div class="sw-title">个人专词本（SSOT 热词与音素纠错）</div>
-                <div class="sw-sub">自定义专词优先置顶；每次识别动态精选上限 15 词注入本地 ASR + ~10ms 模糊音素纠错。</div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">任务结束自动汇报策略</div>
+                  <div class="sw-sub">默认仅语音播报桌宠派发的任务，普通 IDE 任务仅文字气泡</div>
+                </div>
+                <select id="sel-task-report" class="select-input">
+                  <option value="dispatched">仅派发任务语音（推荐）</option>
+                  <option value="all">全部任务语音汇报</option>
+                  <option value="bubble_only">全部仅文字气泡</option>
+                  <option value="off">关闭任务结束汇报</option>
+                </select>
               </div>
-              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-                <span class="value-pill" id="stt-hotwords-count">0 词 · 动态精选 ≤15</span>
-                <button type="button" class="ratio-reset-btn" id="btn-stt-hotwords-reset" title="恢复默认开发与角色专词库">恢复默认</button>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">本地语音识别（STT）后端</div>
+                  <div class="sw-sub">实时草稿走系统原生，松手后由本地 MLX 精转校对（静音修剪 + 300s 保活）</div>
+                </div>
+                <select id="sel-stt-backend" class="select-input">
+                  <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐）</option>
+                  <option value="sensevoice">SenseVoiceSmall（极速轻量）</option>
+                  <option value="apple">仅 macOS 系统原生</option>
+                </select>
+              </div>
+
+              <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:5px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+                  <div>
+                    <div class="sw-title">连续聊天断句等待时间</div>
+                    <div class="sw-sub">免唤醒连续聊天停顿多久后自动收口发送（默认 2.8s）</div>
+                  </div>
+                  <span class="value-pill" id="stt-silence-pill">2.8s</span>
+                </div>
+                <input type="range" id="stt-silence-slider" min="1.0" max="8.0" step="0.2" value="2.8" />
               </div>
             </div>
 
-            <div class="voice-hotword-tags" id="stt-hotwords-tags"></div>
+            <!-- Personal SSOT Hotwords Tag Manager -->
+            <div class="voice-local-hotwords">
+              <div class="switch-row voice-hotwords-row">
+                <div class="persona-pref-head" style="width:100%;">
+                  <div>
+                    <div class="sw-title">个人专词本（SSOT 热词与音素纠错）</div>
+                    <div class="sw-sub">自定义专词优先置顶；每次识别动态精选上限 15 词注入本地 ASR + ~10ms 模糊音素纠错。</div>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    <span class="value-pill" id="stt-hotwords-count">0 词 · 动态精选 ≤15</span>
+                    <button type="button" class="ratio-reset-btn" id="btn-stt-hotwords-reset" title="恢复默认开发与角色专词库">恢复默认</button>
+                  </div>
+                </div>
 
-            <div class="voice-hotword-controls">
-              <input type="text" id="stt-hotword-input" maxlength="64" placeholder="输入专词回车添加（支持逗号批量添加，如 ClickHouse, Istio…）" />
-              <button type="button" class="secondary-btn" id="btn-stt-hotword-add">添加专词</button>
-              <button type="button" class="ratio-reset-btn" id="btn-stt-hotwords-expand" style="display:none;">展开全部</button>
+                <div class="voice-hotword-tags" id="stt-hotwords-tags"></div>
+
+                <div class="voice-hotword-controls">
+                  <input type="text" id="stt-hotword-input" maxlength="64" placeholder="输入专词回车添加（支持逗号批量添加，如 ClickHouse, Istio…）" />
+                  <button type="button" class="secondary-btn" id="btn-stt-hotword-add">添加专词</button>
+                  <button type="button" class="ratio-reset-btn" id="btn-stt-hotwords-expand" style="display:none;">展开全部</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -925,24 +939,26 @@
           </div>
         </div>
 
-        <div class="panel panel-flush">
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">语音派活默认目标 Agent</div>
-              <div class="sw-sub">「智能自动」优先派往已连接的 Antigravity，否则降级至已安装的 CLI</div>
+        <div class="settings-two-col settings-two-col-top">
+          <div class="panel panel-flush">
+            <div class="switch-row">
+              <div>
+                <div class="sw-title">语音派活默认目标 Agent</div>
+                <div class="sw-sub">「智能自动」优先派往已连接的 Antigravity，否则降级至已安装的 CLI</div>
+              </div>
+              <select id="sel-preferred-agent" class="select-input">
+                <option value="auto">智能自动（推荐）</option>
+                <option value="agy">Antigravity (AGY)</option>
+                <option value="claude">Claude Code</option>
+                <option value="codex">OpenAI Codex / GPT</option>
+                <option value="cursor">Cursor</option>
+                <option value="workbuddy">WorkBuddy</option>
+                <option value="dsh">DSH</option>
+              </select>
             </div>
-            <select id="sel-preferred-agent" class="select-input">
-              <option value="auto">智能自动（推荐）</option>
-              <option value="agy">Antigravity (AGY)</option>
-              <option value="claude">Claude Code</option>
-              <option value="codex">OpenAI Codex / GPT</option>
-              <option value="cursor">Cursor</option>
-              <option value="workbuddy">WorkBuddy</option>
-              <option value="dsh">DSH</option>
-            </select>
           </div>
         </div>
-        <div class="import-3d-status" id="agent-action-status" style="margin:-4px 0 10px 2px;"></div>
+        <div class="import-3d-status" id="agent-action-status" style="margin-top:-4px; margin-bottom:10px; padding-left:2px;"></div>
 
         <div class="agent-grid" id="agent-grid" style="margin-bottom:14px;"></div>
 
@@ -977,179 +993,185 @@ agy-petd install-agent --agent claude --agent cursor --agent codex</div>
           </div>
         </div>
 
-        <!-- Privacy & Interaction -->
-        <div class="group-heading" id="sec-privacy-group"><span>隐私与桌面互动</span></div>
-        <div class="panel panel-flush">
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">防录屏 / 共享屏幕隐身</div>
-              <div class="sw-sub">在腾讯会议、飞书投屏与录屏中自动完全隐藏桌宠与气泡</div>
+        <div class="settings-two-col settings-two-col-top">
+          <div class="settings-col">
+            <!-- Privacy & Interaction -->
+            <div class="group-heading" id="sec-privacy-group"><span>隐私与桌面互动</span></div>
+            <div class="panel panel-flush">
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">防录屏 / 共享屏幕隐身</div>
+                  <div class="sw-sub">在腾讯会议、飞书投屏与录屏中自动完全隐藏桌宠与气泡</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-anti" checked />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">高危命令气泡弹窗拦截</div>
+                  <div class="sw-sub">关闭时仅在状态胶囊展示待审批数量，由 IDE 自行确认（默认关闭）</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-approval-enabled" />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">吃醋彩蛋</div>
+                  <div class="sw-sub">切到 Cursor / Claude / ChatGPT 停留超过 3 秒时触发互动提醒</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-jealous" checked />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">自主日常生活小剧场</div>
+                  <div class="sw-sub">空闲时自动切换动作与角色内心独白（贴边时自动暂停）</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-auto-life" checked />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">桌面自由巡逻</div>
+                  <div class="sw-sub">空闲时沿屏幕底部散步、松手带重力微弹落地</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-patrol-enabled" checked />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">桌面微光投影</div>
+                  <div class="sw-sub">默认关闭保持纯透明；开启后在角色身后呈现极轻柔光晕</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-scene-bg" />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
             </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-anti" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
 
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">高危命令气泡弹窗拦截</div>
-              <div class="sw-sub">关闭时仅在状态胶囊展示待审批数量，由 IDE 自行确认（默认关闭）</div>
+            <!-- Global Shortcuts -->
+            <div class="group-heading"><span>全局快捷键与手势</span></div>
+            <div class="panel">
+              <div class="shortcut-list" id="shortcut-list">
+                <div class="kbd-item"><div class="kbd-row"><span>开启/关闭连续聊天模式</span><kbd>⌥ ⌃ Space</kbd></div></div>
+                <div class="kbd-item"><div class="kbd-row"><span>按住语音对话</span><kbd>⌥ Space</kbd></div></div>
+                <div class="kbd-item"><div class="kbd-row"><span>按住直发侧边栏任务</span><kbd>⌥ ⇧ Space</kbd></div></div>
+                <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
+                <div class="kbd-item"><div class="kbd-row"><span>拖到边缘按住 2 秒贴边</span><kbd>按住贴边</kbd></div></div>
+                <div class="kbd-item"><div class="kbd-row"><span>贴边时上下拖调位置 · 向内拉出取消</span><kbd>沿边滑轨</kbd></div></div>
+              </div>
             </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-approval-enabled" />
-              <span class="toggle-track"></span>
-            </label>
           </div>
 
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">吃醋彩蛋</div>
-              <div class="sw-sub">切到 Cursor / Claude / ChatGPT 停留超过 3 秒时触发互动提醒</div>
+          <div class="settings-col">
+            <!-- System Monitor & Mood -->
+            <div class="group-heading" id="sec-sysmon-group">
+              <span>电脑状态感知</span>
+              <span class="value-pill" id="sys-live-scene">检测中…</span>
             </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-jealous" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
+            <div class="panel" id="sys-live-panel">
+              <div class="shortcut-list" id="sys-live-grid" style="margin-bottom:10px;">
+                <div class="kbd-item"><div class="kbd-row"><span>CPU / 内存</span><kbd id="sys-live-cpu">CPU --% · MEM --%</kbd></div></div>
+                <div class="kbd-item"><div class="kbd-row"><span>温度 / 屏幕</span><kbd id="sys-live-thermal">正常 · 1 屏</kbd></div></div>
+                <div class="kbd-item"><div class="kbd-row"><span>电源 / 电池</span><kbd id="sys-live-power">--</kbd></div></div>
+                <div class="kbd-item"><div class="kbd-row"><span>网络 / 会议</span><kbd id="sys-live-net">在线</kbd></div></div>
+              </div>
 
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">自主日常生活小剧场</div>
-              <div class="sw-sub">空闲时自动切换动作与角色内心独白（贴边时自动暂停）</div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">头顶状态标签显示策略</div>
+                  <div class="sw-sub">默认仅在异常提醒时显示，平时保持清爽</div>
+                </div>
+                <select id="sel-top-pill-mode" class="select-input">
+                  <option value="abnormal">仅异常提醒时显示</option>
+                  <option value="hover">鼠标悬停时显示</option>
+                  <option value="hidden">始终隐藏</option>
+                </select>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">当前心情 / 状态模式</div>
+                  <div class="sw-sub">自动感知或手动固定当前状态胶囊</div>
+                </div>
+                <select id="sel-manual-mood" class="select-input">
+                  <option value="">自动感知（推荐）</option>
+                  <option value="off">关闭头顶心情/状态</option>
+                  <optgroup label="工作与专注">
+                    <option value="coding">写代码中</option>
+                    <option value="focus">深度心流</option>
+                    <option value="debug">Debug 救火</option>
+                    <option value="ai_sprint">AI 狂飙中</option>
+                    <option value="dnd">开会勿扰</option>
+                  </optgroup>
+                  <optgroup label="摸鱼与生活">
+                    <option value="eating">干饭时间</option>
+                    <option value="coffee">咖啡续命</option>
+                    <option value="music">听歌放松</option>
+                    <option value="boba">奶茶续命</option>
+                    <option value="late_night">深夜修仙</option>
+                  </optgroup>
+                  <optgroup label="情绪与陪伴">
+                    <option value="happy">心情超好</option>
+                    <option value="need_pet">求摸摸头</option>
+                    <option value="busy_grump">勿cue</option>
+                    <option value="sleepy">犯困充电</option>
+                  </optgroup>
+                </select>
+              </div>
+
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">电脑状态实时感知总开关</div>
+                  <div class="sw-sub">监测性能、电量、网络、开会静音与久坐关怀</div>
+                </div>
+                <label class="toggle">
+                  <input type="checkbox" id="sw-sys-enabled" checked />
+                  <span class="toggle-track"></span>
+                </label>
+              </div>
+
+              <div class="switch-row">
+                <div class="sw-title">性能与温度告警（CPU / 内存 / 发烫）</div>
+                <label class="toggle"><input type="checkbox" id="sw-sys-perf" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div class="sw-title">电源与外设联动（低电量 / 耳机 / 外接屏）</div>
+                <label class="toggle"><input type="checkbox" id="sw-sys-power" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div class="sw-title">网络状态感知（断网 / 重连）</div>
+                <label class="toggle"><input type="checkbox" id="sw-sys-network" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div class="sw-title">作息与健康关怀（久坐 90m / 熬夜提醒）</div>
+                <label class="toggle"><input type="checkbox" id="sw-sys-wellness" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div class="sw-title">开会免打扰（摄像头/麦克风自动静音）</div>
+                <label class="toggle"><input type="checkbox" id="sw-sys-scene" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row" style="padding-bottom:2px;">
+                <div class="sw-title">紧急状态轻提示音</div>
+                <label class="toggle"><input type="checkbox" id="sw-sys-sound" checked /><span class="toggle-track"></span></label>
+              </div>
             </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-auto-life" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">桌面自由巡逻</div>
-              <div class="sw-sub">空闲时沿屏幕底部散步、松手带重力微弹落地</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-patrol-enabled" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">桌面微光投影</div>
-              <div class="sw-sub">默认关闭保持纯透明；开启后在角色身后呈现极轻柔光晕</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-scene-bg" />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-        </div>
-
-        <!-- System Monitor & Mood -->
-        <div class="group-heading" id="sec-sysmon-group">
-          <span>电脑状态感知</span>
-          <span class="value-pill" id="sys-live-scene">检测中…</span>
-        </div>
-        <div class="panel" id="sys-live-panel">
-          <div class="shortcut-list" id="sys-live-grid" style="margin-bottom:10px;">
-            <div class="kbd-item"><div class="kbd-row"><span>CPU / 内存</span><kbd id="sys-live-cpu">CPU --% · MEM --%</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>温度 / 屏幕</span><kbd id="sys-live-thermal">正常 · 1 屏</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>电源 / 电池</span><kbd id="sys-live-power">--</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>网络 / 会议</span><kbd id="sys-live-net">在线</kbd></div></div>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">头顶状态标签显示策略</div>
-              <div class="sw-sub">默认仅在异常提醒时显示，平时保持清爽</div>
-            </div>
-            <select id="sel-top-pill-mode" class="select-input">
-              <option value="abnormal">仅异常提醒时显示</option>
-              <option value="hover">鼠标悬停时显示</option>
-              <option value="hidden">始终隐藏</option>
-            </select>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">当前心情 / 状态模式</div>
-              <div class="sw-sub">自动感知或手动固定当前状态胶囊</div>
-            </div>
-            <select id="sel-manual-mood" class="select-input">
-              <option value="">自动感知（推荐）</option>
-              <option value="off">关闭头顶心情/状态</option>
-              <optgroup label="工作与专注">
-                <option value="coding">写代码中</option>
-                <option value="focus">深度心流</option>
-                <option value="debug">Debug 救火</option>
-                <option value="ai_sprint">AI 狂飙中</option>
-                <option value="dnd">开会勿扰</option>
-              </optgroup>
-              <optgroup label="摸鱼与生活">
-                <option value="eating">干饭时间</option>
-                <option value="coffee">咖啡续命</option>
-                <option value="music">听歌放松</option>
-                <option value="boba">奶茶续命</option>
-                <option value="late_night">深夜修仙</option>
-              </optgroup>
-              <optgroup label="情绪与陪伴">
-                <option value="happy">心情超好</option>
-                <option value="need_pet">求摸摸头</option>
-                <option value="busy_grump">勿cue</option>
-                <option value="sleepy">犯困充电</option>
-              </optgroup>
-            </select>
-          </div>
-
-          <div class="switch-row">
-            <div>
-              <div class="sw-title">电脑状态实时感知总开关</div>
-              <div class="sw-sub">监测性能、电量、网络、开会静音与久坐关怀</div>
-            </div>
-            <label class="toggle">
-              <input type="checkbox" id="sw-sys-enabled" checked />
-              <span class="toggle-track"></span>
-            </label>
-          </div>
-
-          <div class="switch-row">
-            <div class="sw-title">性能与温度告警（CPU / 内存 / 发烫）</div>
-            <label class="toggle"><input type="checkbox" id="sw-sys-perf" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div class="sw-title">电源与外设联动（低电量 / 耳机 / 外接屏）</div>
-            <label class="toggle"><input type="checkbox" id="sw-sys-power" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div class="sw-title">网络状态感知（断网 / 重连）</div>
-            <label class="toggle"><input type="checkbox" id="sw-sys-network" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div class="sw-title">作息与健康关怀（久坐 90m / 熬夜提醒）</div>
-            <label class="toggle"><input type="checkbox" id="sw-sys-wellness" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row">
-            <div class="sw-title">开会免打扰（摄像头/麦克风自动静音）</div>
-            <label class="toggle"><input type="checkbox" id="sw-sys-scene" checked /><span class="toggle-track"></span></label>
-          </div>
-          <div class="switch-row" style="padding-bottom:2px;">
-            <div class="sw-title">紧急状态轻提示音</div>
-            <label class="toggle"><input type="checkbox" id="sw-sys-sound" checked /><span class="toggle-track"></span></label>
-          </div>
-        </div>
-
-        <!-- Global Shortcuts -->
-        <div class="group-heading"><span>全局快捷键与手势</span></div>
-        <div class="panel">
-          <div class="shortcut-list" id="shortcut-list">
-            <div class="kbd-item"><div class="kbd-row"><span>开启/关闭连续聊天模式</span><kbd>⌥ ⌃ Space</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>按住语音对话</span><kbd>⌥ Space</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>按住直发侧边栏任务</span><kbd>⌥ ⇧ Space</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>拖到边缘按住 2 秒贴边</span><kbd>按住贴边</kbd></div></div>
-            <div class="kbd-item"><div class="kbd-row"><span>贴边时上下拖调位置 · 向内拉出取消</span><kbd>沿边滑轨</kbd></div></div>
           </div>
         </div>
 

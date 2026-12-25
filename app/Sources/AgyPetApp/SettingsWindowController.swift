@@ -4,10 +4,19 @@ import WebKit
 import UniformTypeIdentifiers
 
 private final class SettingsTitlebarDragView: NSView {
-    override var mouseDownCanMoveWindow: Bool { true }
+    override var mouseDownCanMoveWindow: Bool {
+        !(window?.styleMask.contains(.fullScreen) ?? false)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if window?.styleMask.contains(.fullScreen) == true {
+            return nil
+        }
+        return super.hitTest(point)
+    }
 
     override func mouseDown(with event: NSEvent) {
-        guard let win = window else { return }
+        guard let win = window, !win.styleMask.contains(.fullScreen) else { return }
         if event.clickCount == 2 {
             win.performZoom(nil)
         } else {
@@ -60,6 +69,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onRefreshQuotaRequested: (() -> Void)?
     var onRefreshPacksRequested: (() -> Void)?
     var onPlayMotionRequested: ((_ clip: String, _ label: String, _ packId: String) -> Void)?
+    var onPauseMotionPreviewRequested: ((_ label: String, _ packId: String) -> Void)?
+    var onResumeMotionPreviewRequested: ((_ clip: String, _ label: String, _ packId: String) -> Void)?
+    var onStopMotionPreviewRequested: ((_ announce: Bool) -> Void)?
     var onImport3DModelRequested: ((_ filePath: String, _ name: String, _ selfName: String, _ archetype: String, _ accessories: [String]) -> Void)?
     var onPack3DImportedFromWeb: ((_ packId: String?) -> Void)?
     var onImportGeneralPackRequested: ((_ path: String, _ isDirectory: Bool, _ name: String, _ archetype: String) -> Void)?
@@ -253,7 +265,16 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     }
 
     private func createWindow() {
-        let rect = NSRect(x: 0, y: 0, width: 820, height: 680)
+        let minWindowSize = NSSize(width: 900, height: 640)
+        let preferredSize = NSSize(width: 960, height: 700)
+        var initialSize = preferredSize
+        if let visibleFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            let maxW = max(minWindowSize.width, floor(visibleFrame.width - 40))
+            let maxH = max(minWindowSize.height, floor(visibleFrame.height - 40))
+            initialSize.width = min(preferredSize.width, maxW)
+            initialSize.height = min(preferredSize.height, maxH)
+        }
+        let rect = NSRect(origin: .zero, size: initialSize)
         let win = NSWindow(
             contentRect: rect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -264,7 +285,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = false
-        win.minSize = NSSize(width: 740, height: 580)
+        win.minSize = minWindowSize
+        win.collectionBehavior.insert(.fullScreenPrimary)
+        win.tabbingMode = .disallowed
         win.backgroundColor = .windowBackgroundColor
         win.isOpaque = true
         win.center()
@@ -306,7 +329,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             width: 204,
             height: 54
         ))
-        brandDragZone.autoresizingMask = [.minYMargin]
+        brandDragZone.autoresizingMask = [.maxXMargin, .minYMargin]
         container.addSubview(brandDragZone)
 
         win.contentView = container
@@ -397,6 +420,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             }
         case "startWindowDrag":
             if let win = window,
+               !win.styleMask.contains(.fullScreen),
                let ev = NSApp.currentEvent,
                ev.type == .leftMouseDown || ev.type == .leftMouseDragged {
                 win.performDrag(with: ev)
@@ -495,6 +519,18 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if !clip.isEmpty {
                 onPlayMotionRequested?(clip, label, packId)
             }
+        case "pauseMotionPreview":
+            let label = (dict["label"] as? String) ?? ""
+            let packId = (dict["packId"] as? String) ?? ""
+            onPauseMotionPreviewRequested?(label, packId)
+        case "resumeMotionPreview":
+            let clip = (dict["clip"] as? String) ?? ""
+            let label = (dict["label"] as? String) ?? clip
+            let packId = (dict["packId"] as? String) ?? ""
+            onResumeMotionPreviewRequested?(clip, label, packId)
+        case "stopMotionPreview":
+            let announce = (dict["announce"] as? Bool) ?? false
+            onStopMotionPreviewRequested?(announce)
         case "loadPreviewVideo":
             let reqId = (dict["reqId"] as? String) ?? ""
             let packId = (dict["packId"] as? String) ?? ""
@@ -806,6 +842,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         if isWebLoaded {
             callSettingsNoArg("onWindowHidden")
         }
+        onStopMotionPreviewRequested?(false)
         latestPreviewReqId = ""
         idleTeardownTimer?.invalidate()
         idleTeardownTimer = Timer.scheduledTimer(withTimeInterval: 120.0, repeats: false) { [weak self] _ in

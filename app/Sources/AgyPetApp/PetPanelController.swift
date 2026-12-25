@@ -153,6 +153,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastWorkMotionsOverride: [String]? = nil
     private var lastBusyMotionsPackId: String = ""
     private var lastBusyMotionsOverride: [String]? = nil
+    private var lastMotionPolicyPackId: String = ""
+    private var lastMotionPolicy: PackMotionPolicy = .default
     private var lastClipSpeedOverridesPackId: String = ""
     private var lastClipSpeedOverrides: [String: Double] = [:]
     private var lastSignatureClipsPackId: String = ""
@@ -437,6 +439,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
         metalView.setWorkMotionsOverride(lastWorkMotionsOverride, packId: lastWorkMotionsPackId.isEmpty ? packId : lastWorkMotionsPackId, announce: false)
         metalView.setBusyMotionsOverride(lastBusyMotionsOverride, packId: lastBusyMotionsPackId.isEmpty ? packId : lastBusyMotionsPackId, announce: false)
+        metalView.setMotionPolicy(lastMotionPolicy, packId: lastMotionPolicyPackId.isEmpty ? packId : lastMotionPolicyPackId, announce: false)
         metalView.setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
         metalView.setFxLevel(lastFxLevel)
         metalView.setMotionSpeed(lastMotionSpeed)
@@ -1557,6 +1560,58 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             metalView.playMotionClip(clip, label: label)
         } else if let payload = JSONBridge.dictToJSONString(["clip": clip, "label": label ?? clip]) {
             callPetMethodJSON("playMotionClip", jsonString: payload)
+        }
+    }
+
+    func playMotionPreview(_ clip: String, label: String? = nil) {
+        if isStageTrajectoryActive {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
+        } else {
+            stageFXController.cancelAll()
+        }
+        if behavior == .patrol {
+            pausePatrol()
+        }
+        if isUsingMetal {
+            metalView.playMotionPreview(clip, label: label)
+        } else if let payload = JSONBridge.dictToJSONString(["clip": clip, "label": label ?? clip]) {
+            callPetMethodJSON("playMotionClip", jsonString: payload)
+        }
+    }
+
+    func pauseMotionPreview(label: String? = nil) {
+        if isUsingMetal {
+            metalView.pauseMotionPreview(label: label)
+        }
+    }
+
+    func resumeMotionPreview(clip: String? = nil, label: String? = nil) {
+        if isStageTrajectoryActive {
+            cancelStageFXAndTrajectory(restoreOrigin: true)
+        } else {
+            stageFXController.cancelAll()
+        }
+        if behavior == .patrol {
+            pausePatrol()
+        }
+        if isUsingMetal {
+            metalView.resumeMotionPreview(clip: clip, label: label)
+        } else if let clip = clip, !clip.isEmpty, let payload = JSONBridge.dictToJSONString(["clip": clip, "label": label ?? clip]) {
+            callPetMethodJSON("playMotionClip", jsonString: payload)
+        }
+    }
+
+    func stopMotionPreview(announce: Bool = false) {
+        if isUsingMetal {
+            metalView.stopMotionPreview(announce: announce)
+        }
+    }
+
+    func setMotionPolicy(_ policy: PackMotionPolicy, packId: String, announce: Bool = false) {
+        self.lastMotionPolicyPackId = packId
+        self.lastMotionPolicy = policy
+        if isUsingMetal {
+            metalView.setMotionPolicy(policy, packId: packId, announce: announce)
         }
     }
 

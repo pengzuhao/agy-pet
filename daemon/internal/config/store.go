@@ -341,6 +341,23 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 		}
 		applyClipListPatch(cfg.PackBusyMotions, *p.PackBusyMotions)
 	}
+	if p.PackMotionPolicies != nil {
+		if cfg.PackMotionPolicies == nil {
+			cfg.PackMotionPolicies = map[string]model.PackMotionPolicy{}
+		}
+		for packID, raw := range *p.PackMotionPolicies {
+			key := strings.TrimSpace(packID)
+			if key == "" {
+				continue
+			}
+			norm := normalizeMotionPolicy(raw)
+			if isDefaultMotionPolicy(norm) {
+				delete(cfg.PackMotionPolicies, key)
+				continue
+			}
+			cfg.PackMotionPolicies[key] = norm
+		}
+	}
 	prevScale := clampScale(cfg.Scale)
 	prevBubble := clampScale(cfg.BubbleScale)
 	prevLinked := cfg.BubbleScaleLinked
@@ -797,7 +814,68 @@ func validateAndNormalize(cfg *model.Config) error {
 	} else {
 		cfg.PackBusyMotions = normalized
 	}
+	if len(cfg.PackMotionPolicies) > 0 {
+		normalized := make(map[string]model.PackMotionPolicy, len(cfg.PackMotionPolicies))
+		for packID, raw := range cfg.PackMotionPolicies {
+			key := strings.TrimSpace(packID)
+			if key == "" {
+				continue
+			}
+			if !IsValidPackID(key) {
+				return fmt.Errorf("invalid packId %q in packMotionPolicies", key)
+			}
+			norm := normalizeMotionPolicy(raw)
+			if !isDefaultMotionPolicy(norm) {
+				normalized[key] = norm
+			}
+		}
+		if len(normalized) > 0 {
+			cfg.PackMotionPolicies = normalized
+		} else {
+			cfg.PackMotionPolicies = nil
+		}
+	}
 	return nil
+}
+
+func normalizeMotionOrder(raw, fallback string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "seq", "srswor", "srswr":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return fallback
+	}
+}
+
+func normalizeMotionPace(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "relaxed":
+		return "relaxed"
+	default:
+		return "once"
+	}
+}
+
+func normalizeMotionPolicy(raw model.PackMotionPolicy) model.PackMotionPolicy {
+	return model.PackMotionPolicy{
+		IdleOrder:      normalizeMotionOrder(raw.IdleOrder, "srswor"),
+		IdlePace:       normalizeMotionPace(raw.IdlePace),
+		WorkOrder:      normalizeMotionOrder(raw.WorkOrder, "seq"),
+		WorkPace:       normalizeMotionPace(raw.WorkPace),
+		BusyOrder:      normalizeMotionOrder(raw.BusyOrder, "seq"),
+		BusyPace:       normalizeMotionPace(raw.BusyPace),
+		BusyFollowWork: raw.BusyFollowWork,
+	}
+}
+
+func isDefaultMotionPolicy(p model.PackMotionPolicy) bool {
+	return p.IdleOrder == "srswor" &&
+		p.IdlePace == "once" &&
+		p.WorkOrder == "seq" &&
+		p.WorkPace == "once" &&
+		p.BusyOrder == "seq" &&
+		p.BusyPace == "once" &&
+		!p.BusyFollowWork
 }
 
 func applyVoiceEndpointPatch(dst *model.VoiceProviderEndpointConfig, p *model.VoiceProviderEndpointPatch) {
@@ -1068,6 +1146,15 @@ func cloneConfig(c model.Config) model.Config {
 	c.PackSignatureClips = cloneClipListMap(c.PackSignatureClips)
 	c.PackWorkMotions = cloneClipListMap(c.PackWorkMotions)
 	c.PackBusyMotions = cloneClipListMap(c.PackBusyMotions)
+	if len(c.PackMotionPolicies) > 0 {
+		cloned := make(map[string]model.PackMotionPolicy, len(c.PackMotionPolicies))
+		for pid, pol := range c.PackMotionPolicies {
+			cloned[pid] = pol
+		}
+		c.PackMotionPolicies = cloned
+	} else {
+		c.PackMotionPolicies = nil
+	}
 	return c
 }
 

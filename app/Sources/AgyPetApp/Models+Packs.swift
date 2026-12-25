@@ -34,6 +34,93 @@ struct PackIdleMotionConfig: Codable, Equatable {
     }
 }
 
+struct PackMotionPolicy: Codable, Equatable {
+    var idleOrder: String      // "seq" | "srswor" | "srswr"
+    var idlePace: String       // "once" | "relaxed"
+    var workOrder: String      // "seq" | "srswor" | "srswr"
+    var workPace: String       // "once" | "relaxed"
+    var busyOrder: String      // "seq" | "srswor" | "srswr"
+    var busyPace: String       // "once" | "relaxed"
+    var busyFollowWork: Bool
+
+    static let `default` = PackMotionPolicy(
+        idleOrder: "srswor",
+        idlePace: "once",
+        workOrder: "seq",
+        workPace: "once",
+        busyOrder: "seq",
+        busyPace: "once",
+        busyFollowWork: false
+    )
+
+    static func normalizeOrder(_ raw: String?, fallback: String) -> String {
+        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "seq": return "seq"
+        case "srswor": return "srswor"
+        case "srswr": return "srswr"
+        default: return fallback
+        }
+    }
+
+    static func normalizePace(_ raw: String?) -> String {
+        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "relaxed": return "relaxed"
+        default: return "once"
+        }
+    }
+
+    init(
+        idleOrder: String = "srswor",
+        idlePace: String = "once",
+        workOrder: String = "seq",
+        workPace: String = "once",
+        busyOrder: String = "seq",
+        busyPace: String = "once",
+        busyFollowWork: Bool = false
+    ) {
+        self.idleOrder = Self.normalizeOrder(idleOrder, fallback: "srswor")
+        self.idlePace = Self.normalizePace(idlePace)
+        self.workOrder = Self.normalizeOrder(workOrder, fallback: "seq")
+        self.workPace = Self.normalizePace(workPace)
+        self.busyOrder = Self.normalizeOrder(busyOrder, fallback: "seq")
+        self.busyPace = Self.normalizePace(busyPace)
+        self.busyFollowWork = busyFollowWork
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.idleOrder = Self.normalizeOrder(try? c.decode(String.self, forKey: .idleOrder), fallback: "srswor")
+        self.idlePace = Self.normalizePace(try? c.decode(String.self, forKey: .idlePace))
+        self.workOrder = Self.normalizeOrder(try? c.decode(String.self, forKey: .workOrder), fallback: "seq")
+        self.workPace = Self.normalizePace(try? c.decode(String.self, forKey: .workPace))
+        self.busyOrder = Self.normalizeOrder(try? c.decode(String.self, forKey: .busyOrder), fallback: "seq")
+        self.busyPace = Self.normalizePace(try? c.decode(String.self, forKey: .busyPace))
+        self.busyFollowWork = (try? c.decode(Bool.self, forKey: .busyFollowWork)) ?? false
+    }
+
+    var isDefault: Bool {
+        idleOrder == "srswor" &&
+        idlePace == "once" &&
+        workOrder == "seq" &&
+        workPace == "once" &&
+        busyOrder == "seq" &&
+        busyPace == "once" &&
+        !busyFollowWork
+    }
+
+    func toDict() -> [String: Any] {
+        [
+            "idleOrder": idleOrder,
+            "idlePace": idlePace,
+            "workOrder": workOrder,
+            "workPace": workPace,
+            "busyOrder": busyOrder,
+            "busyPace": busyPace,
+            "busyFollowWork": busyFollowWork
+        ]
+    }
+}
+
 
 struct Import3DPackResponse: Codable {
     let ok: Bool
