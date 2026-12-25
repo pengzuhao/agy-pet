@@ -62,11 +62,13 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from speaker_gate import SpeakerGateManager
 from stt import (
     DEFAULT_MLX_CACHE_LIMIT_MB,
     DEFAULT_STT_IDLE_UNLOAD_SEC,
     LocalSTTEngine,
     STTCancelledError,
+    decode_audio_to_16k_mono,
 )
 from turn_detect import TurnDetector
 
@@ -1756,6 +1758,10 @@ class VoiceEngine:
             idle_unload_sec=stt_idle_unload_sec,
             num_threads=num_threads,
         )
+        self.speaker_gate = SpeakerGateManager(
+            models_dir=models_dir,
+            idle_unload_sec=stt_idle_unload_sec,
+        )
         self.turn_detector = TurnDetector(models_dir=models_dir)
         self.active_backend: BaseTTSBackend | None = None
         self._tts_state_lock = threading.Lock()
@@ -1957,6 +1963,7 @@ class VoiceEngine:
 
     def unload(self) -> None:
         self.stt.unload()
+        self.speaker_gate.unload()
         self.unload_tts()
 
     def public_voices(self) -> list[dict[str, Any]]:
@@ -2187,6 +2194,7 @@ def create_app(
                 "metalCacheMb": metal_cache_mb,
                 "metalPeakMb": metal_peak_mb,
                 "stt": stt_status,
+                "speakerGate": engine.speaker_gate.status(),
             }
         )
 
@@ -2241,6 +2249,7 @@ def create_app(
     @app.post("/stt/keepalive")
     async def stt_keepalive() -> JSONResponse:
         res = engine.stt.touch()
+        engine.speaker_gate.touch()
         return JSONResponse(res)
 
     def _parse_bool_flag(raw: Any, default: bool = True) -> bool:
@@ -2261,6 +2270,211 @@ def create_app(
         words = [w.strip() for w in raw.split(",") if w.strip()]
         return words if words else None
 
+    @app.get("/speaker/status")
+    def speaker_status(
+        session_id: str = Query(default=""),
+        sessionId: str = Query(default=""),
+    ) -> JSONResponse:
+        sid = session_id or sessionId
+        return JSONResponse(engine.speaker_gate.status(session_id=sid))
+
+    @app.post("/speaker/reset")
+    async def speaker_reset(
+        request: Request,
+        session_id: str = Query(default=""),
+        sessionId: str = Query(default=""),
+        reason: str = Query(default=""),
+    ) -> JSONResponse:
+        req_sid = session_id or sessionId
+        req_reason = reason
+        body = await request.body()
+        if body:
+            try:
+                parsed = json.loads(body.decode("utf-8"))
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise HTTPException(status_code=400, detail="json object expected")
+            if "session_id" in parsed or "sessionId" in parsed:
+                val = parsed.get("session_id")
+                if val is None:
+                    val = parsed.get("sessionId")
+                req_sid = str(val or "").strip()
+            if parsed.get("reason") is not None:
+                req_reason = str(parsed.get("reason") or "").strip()
+        return JSONResponse(engine.speaker_gate.reset(session_id=req_sid, reason=req_reason))
+
+    @app.post("/speaker/probe")
+    async def speaker_probe(
+        request: Request,
+        session_id: str = Query(default=""),
+        sessionId: str = Query(default=""),
+        sample_rate: int | None = Query(default=None),
+        mode: str = Query(default=""),
+        lock_mode: str = Query(default=""),
+        lockMode: str = Query(default=""),
+        allow_enroll: bool | None = Query(default=None),
+        allowEnroll: bool | None = Query(default=None),
+        neural_vad: bool | None = Query(default=None),
+        neuralVad: bool | None = Query(default=None),
+        speaker_lock: bool | None = Query(default=None),
+        speakerLock: bool | None = Query(default=None),
+    ) -> JSONResponse:
+        content_type = (request.headers.get("content-type") or "").lower()
+        req_session_id = (
+            session_id
+            or sessionId
+            or request.headers.get("x-stt-session-id")
+            or request.headers.get("x-speaker-session-id")
+            or ""
+        )
+        req_mode = (
+            mode
+            or lock_mode
+            or lockMode
+            or request.headers.get("x-stt-lock-mode")
+            or request.headers.get("x-speaker-mode")
+            or "balanced"
+        )
+        req_allow_enroll = (
+            bool(allow_enroll)
+            if allow_enroll is not None
+            else (
+                bool(allowEnroll)
+                if allowEnroll is not None
+                else _parse_bool_flag(
+                    request.headers.get("x-stt-allow-enroll")
+                    or request.headers.get("x-speaker-allow-enroll"),
+                    default=False,
+                )
+            )
+        )
+        req_neural_vad = (
+            bool(neural_vad)
+            if neural_vad is not None
+            else (
+                bool(neuralVad)
+                if neuralVad is not None
+                else _parse_bool_flag(request.headers.get("x-stt-neural-vad"), default=True)
+            )
+        )
+        req_speaker_lock = (
+            bool(speaker_lock)
+            if speaker_lock is not None
+            else (
+                bool(speakerLock)
+                if speakerLock is not None
+                else _parse_bool_flag(request.headers.get("x-stt-speaker-lock"), default=True)
+            )
+        )
+        req_sample_rate: int | None = sample_rate
+        if req_sample_rate is None:
+            raw_sr = (
+                request.headers.get("x-audio-sample-rate")
+                or request.headers.get("x-sample-rate")
+                or ""
+            ).strip()
+            if raw_sr:
+                try:
+                    req_sample_rate = int(raw_sr)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="invalid sample_rate header") from exc
+
+        max_raw_bytes = 24 * 1024 * 1024
+        cl_raw = (request.headers.get("content-length") or "").strip()
+        if cl_raw:
+            try:
+                if int(cl_raw) > max_raw_bytes:
+                    raise HTTPException(status_code=413, detail="audio payload too large")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="invalid content-length") from exc
+
+        chunks: list[bytes] = []
+        total_read = 0
+        async for chunk in request.stream():
+            total_read += len(chunk)
+            if total_read > max_raw_bytes:
+                raise HTTPException(status_code=413, detail="audio payload too large")
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
+
+        input_format = "auto"
+        if "application/json" in content_type:
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=400, detail="json object expected")
+            b64 = str(
+                payload.get("audio_b64")
+                or payload.get("audioBase64")
+                or payload.get("audio_base64")
+                or ""
+            ).strip()
+            if not b64:
+                raise HTTPException(status_code=400, detail="audio_b64 or audioBase64 is required")
+            try:
+                audio_bytes = base64.b64decode(b64)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid base64: {exc}") from exc
+            sr_val = payload.get("sample_rate") if "sample_rate" in payload else payload.get("sampleRate")
+            if sr_val is not None:
+                try:
+                    req_sample_rate = int(sr_val)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="invalid sample_rate") from exc
+            if payload.get("session_id") or payload.get("sessionId"):
+                req_session_id = str(payload.get("session_id") or payload.get("sessionId"))
+            if payload.get("mode") or payload.get("lock_mode") or payload.get("lockMode"):
+                req_mode = str(payload.get("mode") or payload.get("lock_mode") or payload.get("lockMode"))
+            if "allow_enroll" in payload:
+                req_allow_enroll = _parse_bool_flag(payload["allow_enroll"], default=False)
+            elif "allowEnroll" in payload:
+                req_allow_enroll = _parse_bool_flag(payload["allowEnroll"], default=False)
+            if "neural_vad" in payload:
+                req_neural_vad = _parse_bool_flag(payload["neural_vad"], default=True)
+            elif "neuralVad" in payload:
+                req_neural_vad = _parse_bool_flag(payload["neuralVad"], default=True)
+            if "speaker_lock" in payload:
+                req_speaker_lock = _parse_bool_flag(payload["speaker_lock"], default=True)
+            elif "speakerLock" in payload:
+                req_speaker_lock = _parse_bool_flag(payload["speakerLock"], default=True)
+        else:
+            audio_bytes = raw_body
+            if not audio_bytes:
+                raise HTTPException(status_code=400, detail="empty audio body")
+            if "audio/wav" in content_type or "audio/x-wav" in content_type or "audio/wave" in content_type:
+                input_format = "wav"
+            elif "audio/pcm" in content_type or "application/octet-stream" in content_type:
+                input_format = "pcm16"
+
+        if len(audio_bytes) > 16 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="audio payload too large")
+
+        try:
+            samples, _ = await asyncio.to_thread(
+                decode_audio_to_16k_mono,
+                audio_bytes,
+                req_sample_rate,
+                input_format,
+            )
+            gate_res = await asyncio.to_thread(
+                engine.speaker_gate.evaluate,
+                samples,
+                session_id=req_session_id,
+                mode=req_mode,
+                allow_enroll=req_allow_enroll,
+                neural_vad=req_neural_vad,
+                speaker_lock=req_speaker_lock,
+            )
+            return JSONResponse(gate_res.to_probe_dict())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Speaker probe failed: %s", exc)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
     @app.post("/stt/transcribe")
     async def stt_transcribe(
         request: Request,
@@ -2272,6 +2486,17 @@ def create_app(
         sample_rate: int | None = Query(default=None),
         trim_silence: bool | None = Query(default=None),
         prompt: str = Query(default=""),
+        session_id: str = Query(default=""),
+        sessionId: str = Query(default=""),
+        source: str = Query(default=""),
+        neural_vad: bool | None = Query(default=None),
+        neuralVad: bool | None = Query(default=None),
+        speaker_lock: bool | None = Query(default=None),
+        speakerLock: bool | None = Query(default=None),
+        lock_mode: str = Query(default=""),
+        lockMode: str = Query(default=""),
+        allow_enroll: bool | None = Query(default=None),
+        allowEnroll: bool | None = Query(default=None),
     ) -> Response:
         content_type = (request.headers.get("content-type") or "").lower()
         req_backend = backend or (request.headers.get("x-stt-backend") or "auto")
@@ -2282,6 +2507,40 @@ def create_app(
         )
         req_pack_id = packId or pack_id or (request.headers.get("x-stt-pack-id") or "")
         req_prompt = prompt or (request.headers.get("x-stt-prompt") or "")
+        req_session_id = (
+            session_id or sessionId or (request.headers.get("x-stt-session-id") or "")
+        )
+        req_source = source or (request.headers.get("x-stt-source") or "")
+        req_lock_mode = (
+            lock_mode or lockMode or (request.headers.get("x-stt-lock-mode") or "balanced")
+        )
+        req_neural_vad = (
+            bool(neural_vad)
+            if neural_vad is not None
+            else (
+                bool(neuralVad)
+                if neuralVad is not None
+                else _parse_bool_flag(request.headers.get("x-stt-neural-vad"), default=False)
+            )
+        )
+        req_speaker_lock = (
+            bool(speaker_lock)
+            if speaker_lock is not None
+            else (
+                bool(speakerLock)
+                if speakerLock is not None
+                else _parse_bool_flag(request.headers.get("x-stt-speaker-lock"), default=False)
+            )
+        )
+        req_allow_enroll = (
+            bool(allow_enroll)
+            if allow_enroll is not None
+            else (
+                bool(allowEnroll)
+                if allowEnroll is not None
+                else _parse_bool_flag(request.headers.get("x-stt-allow-enroll"), default=True)
+            )
+        )
 
         hdr_hw = request.headers.get("x-stt-hotwords") or request.headers.get("x-hotwords") or ""
         req_hotwords: list[str] | None = _parse_hotwords_str(hotwords or hdr_hw)
@@ -2353,6 +2612,24 @@ def create_app(
                 req_pack_id = str(payload.get("packId") or payload.get("pack_id"))
             if payload.get("prompt"):
                 req_prompt = str(payload["prompt"])
+            if payload.get("session_id") or payload.get("sessionId"):
+                req_session_id = str(payload.get("session_id") or payload.get("sessionId"))
+            if payload.get("source"):
+                req_source = str(payload["source"])
+            if payload.get("lock_mode") or payload.get("lockMode"):
+                req_lock_mode = str(payload.get("lock_mode") or payload.get("lockMode"))
+            if "neural_vad" in payload:
+                req_neural_vad = _parse_bool_flag(payload["neural_vad"], default=False)
+            elif "neuralVad" in payload:
+                req_neural_vad = _parse_bool_flag(payload["neuralVad"], default=False)
+            if "speaker_lock" in payload:
+                req_speaker_lock = _parse_bool_flag(payload["speaker_lock"], default=False)
+            elif "speakerLock" in payload:
+                req_speaker_lock = _parse_bool_flag(payload["speakerLock"], default=False)
+            if "allow_enroll" in payload:
+                req_allow_enroll = _parse_bool_flag(payload["allow_enroll"], default=True)
+            elif "allowEnroll" in payload:
+                req_allow_enroll = _parse_bool_flag(payload["allowEnroll"], default=True)
             sr_val = payload.get("sample_rate") if "sample_rate" in payload else payload.get("sampleRate")
             if sr_val is not None:
                 try:
@@ -2379,7 +2656,58 @@ def create_app(
         if await request.is_disconnected():
             return Response(status_code=499)
 
+        gate_enabled = req_neural_vad or req_speaker_lock
+        gate_res = None
+        predecoded_samples = None
+        original_duration_sec: float | None = None
+
         try:
+            if gate_enabled:
+                decoded_samples, original_duration_sec = await asyncio.to_thread(
+                    decode_audio_to_16k_mono,
+                    audio_bytes,
+                    req_sample_rate,
+                    input_format,
+                )
+                gate_res = await asyncio.to_thread(
+                    engine.speaker_gate.evaluate,
+                    decoded_samples,
+                    session_id=req_session_id,
+                    mode=req_lock_mode,
+                    allow_enroll=req_allow_enroll,
+                    neural_vad=req_neural_vad,
+                    speaker_lock=req_speaker_lock,
+                    source=req_source,
+                )
+                if gate_res.filtered:
+                    dur_ms = int(round(original_duration_sec * 1000.0))
+                    return JSONResponse(
+                        {
+                            "ok": True,
+                            "text": "",
+                            "rawText": "",
+                            "raw_text": "",
+                            "language": "",
+                            "emotion": "",
+                            **gate_res.to_stt_fields(),
+                            "degraded": False,
+                            "backend": req_backend,
+                            "engine": "speaker_gate",
+                            "durationSec": round(original_duration_sec, 3),
+                            "duration_ms": dur_ms,
+                            "trimmed_ms": dur_ms,
+                            "latencyMs": gate_res.latency_ms,
+                            "latency_ms": gate_res.latency_ms,
+                        }
+                    )
+                if gate_res.vad_applied and gate_res.speech_samples.size > 0:
+                    predecoded_samples = gate_res.speech_samples
+                else:
+                    predecoded_samples = decoded_samples
+
+            if await request.is_disconnected():
+                return Response(status_code=499)
+
             res = await asyncio.to_thread(
                 engine.stt.transcribe,
                 audio_bytes,
@@ -2392,7 +2720,29 @@ def create_app(
                 prompt=req_prompt,
                 trim_silence=req_trim_silence,
                 cancel_gen=stt_cancel_gen,
+                predecoded_samples=predecoded_samples,
+                original_duration_sec=original_duration_sec,
+                skip_energy_gate=bool(gate_res is not None and gate_res.vad_applied),
             )
+            if gate_res is not None:
+                res = {**res, **gate_res.to_stt_fields()}
+            else:
+                st = engine.speaker_gate.status(session_id=req_session_id)
+                dur_sec = float(res.get("durationSec") or 0.0)
+                has_sp = bool(res.get("text")) or dur_sec > 0.0
+                res = {
+                    **res,
+                    "filtered": False,
+                    "filterReason": "",
+                    "hasSpeech": has_sp,
+                    "speechSec": round(dur_sec, 3) if has_sp else 0.0,
+                    "speechRatio": 1.0 if has_sp and dur_sec > 0.0 else 0.0,
+                    "speakerScore": None,
+                    "threshold": None,
+                    "lockState": st["lockState"],
+                    "enrolledSpeechSec": st["enrolledSpeechSec"],
+                    "rejectedStreak": st["rejectedStreak"],
+                }
             return JSONResponse(res)
         except STTCancelledError:
             return Response(status_code=499)

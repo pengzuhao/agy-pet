@@ -135,5 +135,37 @@ else
   echo "[voice-engine] Skipping neural model download (macOS 'say' moe fallback remains available)."
 fi
 
+# Optional CPU Neural VAD (TEN-VAD, ~324KB) + Speaker Verification (CAM++, ~27MB) models.
+# Non-fatal if offline; voice-engine degrades gracefully when absent.
+if [[ "${DOWNLOAD_MODEL}" -eq 1 || "${INSTALL_STT}" -eq 1 ]]; then
+  mkdir -p "${MODELS_DIR}"
+
+  download_optional_onnx() {
+    local name="$1"
+    local url="$2"
+    local dest="${MODELS_DIR}/${name}"
+    local tmp_dest="${dest}.tmp"
+    if [[ -s "${dest}" ]]; then
+      echo "[voice-engine] Optional model already present at ${dest}"
+      return 0
+    fi
+    echo "[voice-engine] Downloading ${name}..."
+    if curl -fL --retry 3 --connect-timeout 10 -o "${tmp_dest}" "${url}"; then
+      mv -f "${tmp_dest}" "${dest}"
+      echo "[voice-engine] Ready: ${dest}"
+    else
+      rm -f "${tmp_dest}"
+      echo "[voice-engine] Warning: failed to download ${name} (offline or unreachable); continuing without it." >&2
+    fi
+  }
+
+  download_optional_onnx \
+    "ten-vad.onnx" \
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/ten-vad.onnx"
+  download_optional_onnx \
+    "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx" \
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+fi
+
 echo "[voice-engine] Setup complete! Run smoke test with:"
 echo "  ${VENV_DIR}/bin/python ${SCRIPT_DIR}/test_smoke.py"

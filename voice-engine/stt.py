@@ -412,6 +412,9 @@ def _decode_audio_to_16k_mono(
     return arr, duration_sec
 
 
+decode_audio_to_16k_mono = _decode_audio_to_16k_mono
+
+
 def trim_silence_pcm(
     samples: np.ndarray,
     sample_rate: int = STT_SAMPLE_RATE,
@@ -788,6 +791,9 @@ class LocalSTTEngine:
         trim_silence: bool = True,
         cancel_gen: int | None = None,
         is_cancelled: Callable[[], bool] | None = None,
+        predecoded_samples: np.ndarray | None = None,
+        original_duration_sec: float | None = None,
+        skip_energy_gate: bool = False,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
 
@@ -809,6 +815,7 @@ class LocalSTTEngine:
                 "ok": True,
                 "text": "",
                 "raw_text": "",
+                "rawText": "",
                 "language": "",
                 "duration_ms": duration_ms_val,
                 "trimmed_ms": trimmed_ms_val,
@@ -822,13 +829,24 @@ class LocalSTTEngine:
             }
 
         _check_cancelled("before_decode")
-        samples, duration_sec = _decode_audio_to_16k_mono(
-            audio_bytes,
-            sample_rate=sample_rate,
-            input_format=input_format,
-        )
+        if predecoded_samples is not None:
+            samples = np.asarray(predecoded_samples, dtype=np.float32)
+            if samples.ndim > 1:
+                samples = samples.mean(axis=-1)
+            samples = np.nan_to_num(samples, nan=0.0, posinf=0.0, neginf=0.0)
+            decoded_dur = float(samples.size) / float(STT_SAMPLE_RATE)
+            duration_sec = float(original_duration_sec) if original_duration_sec is not None else decoded_dur
+            pre_trimmed_ms = max(0, int(round((duration_sec - decoded_dur) * 1000.0)))
+        else:
+            samples, duration_sec = _decode_audio_to_16k_mono(
+                audio_bytes,
+                sample_rate=sample_rate,
+                input_format=input_format,
+            )
+            pre_trimmed_ms = 0
+
         duration_ms = int(round(duration_sec * 1000.0))
-        if duration_sec < 0.12:
+        if duration_sec < 0.12 or samples.size == 0:
             return _empty_result(
                 engine_name=backend,
                 duration_sec_val=duration_sec,
@@ -837,12 +855,17 @@ class LocalSTTEngine:
 
         # Frame-level energy silence trimming avoids global RMS dilution on long buffers
         # with leading/trailing silence, and prevents max_tokens blowup on Qwen3-ASR.
-        if trim_silence:
-            work_samples, trimmed_ms, has_speech = trim_silence_pcm(samples, STT_SAMPLE_RATE)
+        if skip_energy_gate:
+            work_samples = samples
+            trimmed_ms = pre_trimmed_ms
+            has_speech = samples.size > 0
+        elif trim_silence:
+            work_samples, energy_trimmed_ms, has_speech = trim_silence_pcm(samples, STT_SAMPLE_RATE)
+            trimmed_ms = pre_trimmed_ms + energy_trimmed_ms
         else:
             _, _, has_speech = trim_silence_pcm(samples, STT_SAMPLE_RATE)
             work_samples = samples
-            trimmed_ms = 0
+            trimmed_ms = pre_trimmed_ms
 
         effective_duration_sec = float(work_samples.size) / float(STT_SAMPLE_RATE)
         if not has_speech or effective_duration_sec < 0.10:
@@ -852,13 +875,14 @@ class LocalSTTEngine:
                 trimmed_ms_val=trimmed_ms,
             )
 
-        active_rms = float(np.sqrt(np.mean(work_samples * work_samples)))
-        if active_rms < 0.0018:
-            return _empty_result(
-                engine_name=backend,
-                duration_sec_val=duration_sec,
-                trimmed_ms_val=trimmed_ms,
-            )
+        if not skip_energy_gate:
+            active_rms = float(np.sqrt(np.mean(work_samples * work_samples)))
+            if active_rms < 0.0018:
+                return _empty_result(
+                    engine_name=backend,
+                    duration_sec_val=duration_sec,
+                    trimmed_ms_val=trimmed_ms,
+                )
 
         _check_cancelled("before_load")
         active_backend = self.ensure_loaded(backend)
@@ -995,6 +1019,7 @@ class LocalSTTEngine:
             "ok": True,
             "text": text,
             "raw_text": raw_text,
+            "rawText": raw_text,
             "language": detected_lang,
             "duration_ms": duration_ms,
             "trimmed_ms": trimmed_ms,
