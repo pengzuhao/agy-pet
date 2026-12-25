@@ -3,10 +3,12 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
@@ -16,9 +18,111 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/state"
 )
 
+type reconcileTracker struct {
+	mu                  sync.Mutex
+	inspectConvsFn      func() (map[string]agy.LocalConvState, bool)
+	inspectConvFn       func(string) (agy.LocalConvState, bool)
+	inspectTranscriptFn func(string) agy.TranscriptTailState
+	notifiedApprovals   map[string]string
+}
+
+var (
+	reconcileTrackersMu sync.Mutex
+	reconcileTrackers   = make(map[*Server]*reconcileTracker)
+)
+
+func (s *Server) getReconcileTracker() *reconcileTracker {
+	reconcileTrackersMu.Lock()
+	defer reconcileTrackersMu.Unlock()
+	tr, ok := reconcileTrackers[s]
+	if !ok {
+		tr = &reconcileTracker{
+			notifiedApprovals: make(map[string]string),
+		}
+		reconcileTrackers[s] = tr
+	}
+	return tr
+}
+
+func (s *Server) cleanupReconcileTracker() {
+	reconcileTrackersMu.Lock()
+	delete(reconcileTrackers, s)
+	reconcileTrackersMu.Unlock()
+}
+
+func (s *Server) setLocalInspectorsForTest(
+	convsFn func() (map[string]agy.LocalConvState, bool),
+	convFn func(string) (agy.LocalConvState, bool),
+	transcriptFn func(string) agy.TranscriptTailState,
+) {
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	tr.inspectConvsFn = convsFn
+	tr.inspectConvFn = convFn
+	tr.inspectTranscriptFn = transcriptFn
+	tr.mu.Unlock()
+}
+
+func (s *Server) inspectLocalConversations() (map[string]agy.LocalConvState, bool) {
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	fn := tr.inspectConvsFn
+	tr.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return agy.InspectLocalConversations()
+}
+
+func (s *Server) inspectLocalConversation(convID string) (agy.LocalConvState, bool) {
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	fn := tr.inspectConvFn
+	tr.mu.Unlock()
+	if fn != nil {
+		return fn(convID)
+	}
+	return agy.InspectLocalConversation(convID)
+}
+
+func (s *Server) inspectTranscript(convID string) agy.TranscriptTailState {
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	fn := tr.inspectTranscriptFn
+	tr.mu.Unlock()
+	if fn != nil {
+		return fn(convID)
+	}
+	return agy.InspectConversationTranscript(convID)
+}
+
+func (s *Server) isSubagentConversation(convID string) bool {
+	if strings.TrimSpace(convID) == "" {
+		return false
+	}
+	if loc, ok := s.inspectLocalConversation(convID); ok && strings.TrimSpace(loc.ParentConversationID) != "" {
+		return true
+	}
+	return false
+}
+
+func mapLocalStatusToRunState(status string) string {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "CASCADE_RUN_STATUS_RUNNING", "RUN_STATE_RUNNING":
+		return "RUN_STATE_RUNNING"
+	case "CASCADE_RUN_STATUS_IDLE", "RUN_STATE_IDLE":
+		return "RUN_STATE_IDLE"
+	case "CASCADE_RUN_STATUS_CANCELLING", "CASCADE_RUN_STATUS_CANCELED", "CASCADE_RUN_STATUS_CANCELLED", "RUN_STATE_CANCELLING":
+		return "RUN_STATE_CANCELLING"
+	default:
+		return ""
+	}
+}
+
 func (s *Server) sessionReconcileLoop() {
 	ticker := time.NewTicker(2500 * time.Millisecond)
 	defer ticker.Stop()
+	defer s.cleanupReconcileTracker()
 	for {
 		select {
 		case <-s.closeCtx.Done():
@@ -35,48 +139,144 @@ func (s *Server) reconcileSessionsOnce() {
 	}
 	lsMap := map[string]state.LSConvState{}
 	now := time.Now()
+
+	// Always read Antigravity's local SQLite conversation DB on every tick regardless of LSConnected().
+	localConvs, localOK := s.inspectLocalConversations()
+
 	// Graceful LS degradation: when LS is disconnected, silently skip LS RPC calls and NEVER
-	// emit noisy error bubbles or speech alerts. Hooks + local transcript.jsonl monitoring remain
-	// active below as the primary session lifecycle path.
+	// emit noisy error bubbles or speech alerts. Local DB + hooks + transcript.jsonl remain active.
 	if s.deps.Dispatcher != nil {
 		s.broadcastLSStatusIfChanged()
 		if s.deps.Dispatcher.LSConnected() {
 			ctx, cancel := context.WithTimeout(s.closeCtx, 2*time.Second)
-			convs, err := s.deps.Dispatcher.ListConversations(ctx, 30)
+			convs, err := s.deps.Dispatcher.ListConversations(ctx, 50)
 			cancel()
 			s.broadcastLSStatusIfChanged()
 			if err == nil {
 				for _, c := range convs {
-					st := state.LSConvState{
+					lsMap[c.ID] = state.LSConvState{
 						RunState: c.RunState,
 						Title:    c.Title,
 						Summary:  c.Summary,
 					}
-					tail := agy.InspectConversationTranscript(c.ID)
-					if tail.Found {
-						st.TranscriptTerminal = tail.IsTerminal
-						st.TranscriptCanceled = tail.IsCanceled
-						// Antigravity LS reports RUN_STATE_IDLE while a conversation is blocked
-						// on a user approval/question dialog, whereas transcript.jsonl ends on
-						// a PLANNER_RESPONSE with pending tool_calls and no result step yet.
-						// Require >=1.5s settle age so a fresh PLANNER_RESPONSE written just before
-						// LS flips IDLE -> RUNNING never triggers a transient false approval flash.
-						tailAge := now.Sub(tail.ModTime)
-						if c.RunState == "RUN_STATE_IDLE" && tail.HasPendingToolCall && tailAge >= 1500*time.Millisecond && tailAge <= 12*time.Hour {
-							st.PendingApproval = true
-							st.ApprovalTool = tail.ToolName
-							st.ApprovalSummary = tail.ToolSummary
-						} else if c.RunState == "RUN_STATE_RUNNING" && tail.HasPendingToolCall && tail.ExplicitApprovalTool && tailAge >= 2*time.Second {
-							st.PendingApproval = true
-							st.ApprovalTool = tail.ToolName
-							st.ApprovalSummary = tail.ToolSummary
-						}
-					}
-					lsMap[c.ID] = st
 				}
 			}
 		}
 	}
+
+	// Merge local SQLite ground-truth states (works under RUN_STATE_RUNNING and when LS is offline).
+	if localOK {
+		for id, loc := range localConvs {
+			st, exists := lsMap[id]
+			if st.Title == "" && strings.TrimSpace(loc.Title) != "" {
+				st.Title = strings.TrimSpace(loc.Title)
+			}
+			if strings.TrimSpace(loc.ParentConversationID) != "" {
+				st.IsSubagent = true
+			}
+			if !exists || st.RunState == "" {
+				if mapped := mapLocalStatusToRunState(loc.Status); mapped != "" {
+					st.RunState = mapped
+				}
+			}
+			if loc.WaitingForApproval {
+				st.PendingApproval = true
+			}
+			lsMap[id] = st
+		}
+	}
+
+	// Track currently active session IDs so we only inspect transcripts when needed.
+	activeIDs := make(map[string]bool)
+	for _, sess := range s.deps.Machine.Snapshot().ActiveSessions {
+		activeIDs[sess.ConversationID] = true
+	}
+
+	// Enrich approvals and apply transcript heuristics / passive-wait filtering.
+	for id, st := range lsMap {
+		if st.PendingApproval {
+			tail := s.inspectTranscript(id)
+			if tail.Found {
+				st.TranscriptTerminal = tail.IsTerminal
+				st.TranscriptCanceled = tail.IsCanceled
+				if tail.ToolName != "" {
+					st.ApprovalTool = tail.ToolName
+				}
+				if tail.ToolSummary != "" {
+					st.ApprovalSummary = tail.ToolSummary
+				}
+			}
+			if strings.TrimSpace(st.ApprovalSummary) == "" {
+				st.ApprovalSummary = "等待 IDE 确认"
+			}
+			if st.IsSubagent && !strings.HasPrefix(st.ApprovalSummary, "子任务等待审批") {
+				st.ApprovalSummary = "子任务等待审批: " + st.ApprovalSummary
+			}
+			lsMap[id] = st
+			continue
+		}
+
+		// Non-approval subagents are filtered out by ReconcileSessionsDetailed; skip transcript I/O.
+		if st.IsSubagent {
+			continue
+		}
+
+		inLocalDB := false
+		if localOK {
+			_, inLocalDB = localConvs[id]
+		}
+
+		if !localOK || !inLocalDB {
+			// Fallback mode (e.g., Windows without sqlite3, or conversation not in local DB):
+			// keep existing LS + transcript heuristics intact.
+			tail := s.inspectTranscript(id)
+			if tail.Found {
+				st.TranscriptTerminal = tail.IsTerminal
+				st.TranscriptCanceled = tail.IsCanceled
+				if tail.IsPassiveWait {
+					st.RunState = "RUN_STATE_IDLE"
+					st.TranscriptCanceled = true
+				} else {
+					tailAge := now.Sub(tail.ModTime)
+					if st.RunState == "RUN_STATE_IDLE" && tail.HasPendingToolCall && tailAge >= 1500*time.Millisecond && tailAge <= 12*time.Hour {
+						st.PendingApproval = true
+						st.ApprovalTool = tail.ToolName
+						st.ApprovalSummary = tail.ToolSummary
+					} else if st.RunState == "RUN_STATE_RUNNING" && tail.HasPendingToolCall && tail.ExplicitApprovalTool && tailAge >= 2*time.Second {
+						st.PendingApproval = true
+						st.ApprovalTool = tail.ToolName
+						st.ApprovalSummary = tail.ToolSummary
+					}
+				}
+			}
+			lsMap[id] = st
+			continue
+		}
+
+		// Local DB is authoritative for WaitingForApproval; still inspect transcripts for
+		// running or currently tracked sessions to detect passive swarm_wait, cancellations,
+		// or explicit ask_question tools.
+		if st.RunState == "RUN_STATE_RUNNING" || activeIDs[id] {
+			tail := s.inspectTranscript(id)
+			if tail.Found {
+				st.TranscriptTerminal = tail.IsTerminal
+				st.TranscriptCanceled = tail.IsCanceled
+				if tail.IsPassiveWait {
+					st.RunState = "RUN_STATE_IDLE"
+					st.TranscriptCanceled = true
+				} else if st.RunState == "RUN_STATE_RUNNING" && tail.HasPendingToolCall && tail.ExplicitApprovalTool && now.Sub(tail.ModTime) >= 2*time.Second {
+					st.PendingApproval = true
+					st.ApprovalTool = tail.ToolName
+					st.ApprovalSummary = tail.ToolSummary
+					if strings.TrimSpace(st.ApprovalSummary) == "" {
+						st.ApprovalSummary = "等待 IDE 确认"
+					}
+				}
+			}
+			lsMap[id] = st
+		}
+	}
+
 	var isOwn func(string) bool
 	if s.deps.Companion != nil {
 		isOwn = func(id string) bool {
@@ -84,10 +284,102 @@ func (s *Server) reconcileSessionsOnce() {
 		}
 	}
 	isOrphanTerminal := func(convID string) bool {
-		tail := agy.InspectConversationTranscript(convID)
-		return tail.Found && tail.IsTerminal && !tail.HasPendingToolCall
+		if localOK {
+			if loc, ok := localConvs[convID]; ok {
+				if loc.WaitingForApproval {
+					return false
+				}
+				if loc.Status == "CASCADE_RUN_STATUS_IDLE" || strings.TrimSpace(loc.ParentConversationID) != "" {
+					return true
+				}
+			} else if loc, ok := s.inspectLocalConversation(convID); ok {
+				if loc.WaitingForApproval {
+					return false
+				}
+				if loc.Status == "CASCADE_RUN_STATUS_IDLE" || strings.TrimSpace(loc.ParentConversationID) != "" {
+					return true
+				}
+			}
+		}
+		tail := s.inspectTranscript(convID)
+		if !tail.Found {
+			return false
+		}
+		if tail.IsPassiveWait {
+			return true
+		}
+		return tail.IsTerminal && !tail.HasPendingToolCall
 	}
-	s.deps.Machine.ReconcileSessionsWithOrphanCheck(lsMap, isOwn, isOrphanTerminal)
+	res := s.deps.Machine.ReconcileSessionsDetailed(lsMap, isOwn, isOrphanTerminal)
+	s.notifyNewIDEApprovals(res.NewApprovals)
+}
+
+func (s *Server) notifyNewIDEApprovals(newApprovals []model.ActiveSession) {
+	if s.deps.Machine == nil {
+		return
+	}
+	snap := s.deps.Machine.Snapshot()
+	activeApprovalIDs := make(map[string]bool)
+	for _, sess := range snap.ActiveSessions {
+		if sess.Status == "approval" {
+			activeApprovalIDs[sess.ConversationID] = true
+		}
+	}
+
+	tr := s.getReconcileTracker()
+	tr.mu.Lock()
+	for id := range tr.notifiedApprovals {
+		if !activeApprovalIDs[id] {
+			delete(tr.notifiedApprovals, id)
+		}
+	}
+
+	var toNotify []model.ActiveSession
+	for _, sess := range newApprovals {
+		if s.deps.Approvals != nil {
+			if cur := s.deps.Approvals.Current(); cur != nil && cur.ConversationID == sess.ConversationID {
+				continue
+			}
+		}
+		sig := sess.LastTool + "|" + sess.ApprovalSummary
+		if tr.notifiedApprovals[sess.ConversationID] == sig {
+			continue
+		}
+		tr.notifiedApprovals[sess.ConversationID] = sig
+		toNotify = append(toNotify, sess)
+	}
+	tr.mu.Unlock()
+
+	if len(toNotify) == 0 {
+		return
+	}
+
+	first := toNotify[0]
+	summary := strings.TrimSpace(first.ApprovalSummary)
+	if summary == "" {
+		summary = "等待 IDE 确认"
+	}
+	var bubbleText string
+	switch {
+	case strings.HasPrefix(summary, "子任务等待审批"):
+		bubbleText = summary
+	case strings.HasPrefix(summary, "等待"):
+		bubbleText = "有操作" + summary
+	default:
+		bubbleText = "需要 IDE 确认：" + summary
+	}
+	if len(toNotify) > 1 {
+		bubbleText = fmt.Sprintf("%s（共 %d 项待确认）", bubbleText, len(toNotify))
+	}
+
+	if snap.Approval == nil && s.deps.ConfigStore != nil {
+		cfg := s.deps.ConfigStore.Get()
+		p := personas.MustGet(cfg.PersonaID)
+		s.deps.Machine.ShowBubble(bubbleText, p.EmotionForState(model.StateApproval), 8000, "approval")
+	}
+	if s.deps.ConfigStore != nil && s.deps.AudioCache != nil {
+		s.emitCue(model.CueAlert, "", model.EmotionWorried, false)
+	}
 }
 
 func (s *Server) handleQuotaRefresh(w http.ResponseWriter, r *http.Request) {
@@ -156,6 +448,18 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Subagent / Swarm worker filter: do not add child conversations to activeSessions,
+	// completedTasks, or trigger completion announcements/TTS.
+	// (If a subagent blocks on an IDE approval dialog, reconcileSessionsOnce surfaces it.)
+	if s.isSubagentConversation(payload.ConversationID) {
+		if event == "PreToolUse" {
+			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
+		} else {
+			writeJSON(w, http.StatusOK, map[string]any{})
+		}
+		return
+	}
+
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
 
@@ -180,6 +484,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		toolName := ""
 		if payload.ToolCall != nil {
 			toolName = payload.ToolCall.Name
+		}
+		// Passive swarm park tool is not active work; remove if previously tracked and allow immediately.
+		if strings.EqualFold(strings.TrimSpace(toolName), "swarm_wait") {
+			s.deps.Machine.RemoveSession(payload.ConversationID)
+			if snap := s.deps.Machine.Snapshot(); len(snap.ActiveSessions) == 0 && snap.PendingApprovals == 0 {
+				s.deps.Machine.SetStateFromHook(model.StateIdle, "", p.EmotionForState(model.StateIdle), 0, "status", 0)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
+			return
 		}
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
 
@@ -261,6 +574,10 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		toolName := ""
 		if payload.ToolCall != nil {
 			toolName = payload.ToolCall.Name
+		}
+		if strings.EqualFold(strings.TrimSpace(toolName), "swarm_wait") {
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
 		}
 		s.deps.Machine.UpsertSession(payload.ConversationID, payload.ModelName, payload.Cwd, toolName, payload.LastUserInput, "working")
 		if payload.Error != "" {
@@ -383,9 +700,12 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 		if s.closeCtx.Err() != nil || s.wasRecentlyReported(convID) {
 			return
 		}
-		// If LS drops mid-watch, silently fall back to local transcript monitoring without error alerts.
+		// If LS drops mid-watch, silently fall back to local DB + transcript monitoring without error alerts.
 		if s.deps.Dispatcher == nil || !s.deps.Dispatcher.LSConnected() {
-			tail := agy.InspectConversationTranscript(convID)
+			if loc, ok := s.inspectLocalConversation(convID); ok && loc.WaitingForApproval {
+				continue
+			}
+			tail := s.inspectTranscript(convID)
 			if tail.Found && tail.IsTerminal && !tail.HasPendingToolCall {
 				if tail.IsCanceled {
 					s.dispatchMu.Lock()
@@ -414,6 +734,13 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 		case "RUN_STATE_RUNNING":
 			sawRunning = true
 		case "RUN_STATE_IDLE":
+			// Guard against premature completion while blocked on IDE approval dialog or pending tool call.
+			if loc, ok := s.inspectLocalConversation(convID); ok && loc.WaitingForApproval {
+				continue
+			}
+			if tail := s.inspectTranscript(convID); tail.Found && tail.HasPendingToolCall {
+				continue
+			}
 			transcriptPath := agy.FindTranscriptPath(convID)
 			assistantSummary := agy.ExtractLastAssistantSummary(transcriptPath, 90)
 			// Guard against premature RUN_STATE_IDLE right after CreateConversation (before the
@@ -434,6 +761,13 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 			}
 			if s.closeCtx.Err() != nil || s.wasRecentlyReported(convID) {
 				return
+			}
+			// Re-verify approval status after stopGrace before marking complete.
+			if loc, ok := s.inspectLocalConversation(convID); ok && loc.WaitingForApproval {
+				continue
+			}
+			if tail := s.inspectTranscript(convID); tail.Found && tail.HasPendingToolCall {
+				continue
 			}
 			if transcriptPath == "" {
 				transcriptPath = agy.FindTranscriptPath(convID)

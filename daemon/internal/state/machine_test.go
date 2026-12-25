@@ -445,6 +445,165 @@ func TestSessionCountsDeduplicationApprovalAndReconcile(t *testing.T) {
 	}
 }
 
+func TestApprovalPriorityReconcileFSMSyncSubagentAndTTL(t *testing.T) {
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curTime = curTime.Add(d)
+		clockMu.Unlock()
+	}
+
+	cfgStore, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	defer hub.Close()
+	m := NewMachine(cfgStore, hub, Options{
+		IdleFallbackDelay: 30 * time.Millisecond,
+		SleepAfterIdle:    time.Hour,
+		NowFunc:           nowFn,
+	})
+	defer m.Close()
+
+	// 1. Subagent running without approval must NOT be surfaced; main task running transitions idle -> working.
+	res := m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1": {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
+		"sub-1":  {RunState: "RUN_STATE_RUNNING", Title: "Swarm worker", IsSubagent: true},
+	}, nil, nil)
+	if !res.Changed || len(res.NewApprovals) != 0 {
+		t.Fatalf("expected changed=true newApprovals=0, got %+v", res)
+	}
+	snap := m.Snapshot()
+	if snap.State != model.StateWorking || len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "main-1" {
+		t.Fatalf("expected working with only main-1, got state=%s sessions=%+v", snap.State, snap.ActiveSessions)
+	}
+
+	// 2. Approval detected under RUN_STATE_RUNNING transitions pet to StateApproval and reports NewApprovals once.
+	res = m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1": {
+			RunState:        "RUN_STATE_RUNNING",
+			Title:           "Main task",
+			PendingApproval: true,
+			ApprovalTool:    "run_command",
+			ApprovalSummary: "git push origin main",
+		},
+	}, nil, nil)
+	if !res.Changed || len(res.NewApprovals) != 1 || res.NewApprovals[0].ConversationID != "main-1" {
+		t.Fatalf("expected newly detected approval for main-1, got %+v", res)
+	}
+	if st := m.Snapshot().State; st != model.StateApproval {
+		t.Fatalf("expected StateApproval, got %s", st)
+	}
+
+	// Repeat tick with same approval must NOT report duplicate NewApprovals.
+	resRepeat := m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1": {
+			RunState:        "RUN_STATE_RUNNING",
+			Title:           "Main task",
+			PendingApproval: true,
+			ApprovalTool:    "run_command",
+			ApprovalSummary: "git push origin main",
+		},
+	}, nil, nil)
+	if len(resRepeat.NewApprovals) != 0 {
+		t.Fatalf("expected 0 duplicate newApprovals on repeat tick, got %+v", resRepeat.NewApprovals)
+	}
+
+	// 3. Background hook transitions to thinking/working/idle/happy MUST NOT overwrite StateApproval.
+	for _, blocked := range []model.PetState{model.StateThinking, model.StateWorking, model.StateIdle, model.StateHappy} {
+		m.SetStateFromHook(blocked, "", model.EmotionNeutral, 0, "status", 0)
+		if st := m.Snapshot().State; st != model.StateApproval {
+			t.Fatalf("SetStateFromHook(%s) overwrote StateApproval -> %s", blocked, st)
+		}
+	}
+
+	// StateError IS allowed, and fallback timer returns to StateApproval while approval remains pending.
+	m.SetStateFromHook(model.StateError, "boom", model.EmotionWorried, 1000, "error", 25*time.Millisecond)
+	if st := m.Snapshot().State; st != model.StateError {
+		t.Fatalf("expected SetStateFromHook(StateError) allowed, got %s", st)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if st := m.Snapshot().State; st != model.StateApproval {
+		t.Fatalf("expected fallback timer to restore StateApproval, got %s", st)
+	}
+
+	// 4. While StateSpeaking is active, reconcile must NOT clobber StateSpeaking.
+	m.SetState(model.StateSpeaking, "正在播报", model.EmotionHappy, 5000, "report", 0)
+	m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1": {
+			RunState:        "RUN_STATE_RUNNING",
+			Title:           "Main task",
+			PendingApproval: true,
+			ApprovalTool:    "run_command",
+			ApprovalSummary: "git push origin main",
+		},
+	}, nil, nil)
+	if st := m.Snapshot().State; st != model.StateSpeaking {
+		t.Fatalf("expected StateSpeaking preserved during reconcile, got %s", st)
+	}
+
+	// 5. Subagent with WaitingForApproval IS surfaced as approval, and cleanly removed without completedTasks once resolved.
+	m.SetState(model.StateWorking, "", model.EmotionNeutral, 0, "status", 0)
+	resSub := m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1": {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
+		"sub-1": {
+			RunState:        "RUN_STATE_RUNNING",
+			Title:           "Swarm worker",
+			IsSubagent:      true,
+			PendingApproval: true,
+			ApprovalTool:    "run_command",
+			ApprovalSummary: "子任务等待审批: rm -rf tmp",
+		},
+	}, nil, nil)
+	if !resSub.Changed || len(resSub.NewApprovals) != 1 || resSub.NewApprovals[0].ConversationID != "sub-1" {
+		t.Fatalf("expected subagent approval surfaced, got %+v", resSub)
+	}
+	snap = m.Snapshot()
+	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
+		t.Fatalf("expected StateApproval & PendingApprovals=1 for subagent, got state=%s pending=%d", snap.State, snap.PendingApprovals)
+	}
+
+	// Resolve subagent approval -> removed without adding to CompletedTasks, pet returns to StateWorking for main-1.
+	resSubDone := m.ReconcileSessionsDetailed(map[string]LSConvState{
+		"main-1": {RunState: "RUN_STATE_RUNNING", Title: "Main task"},
+		"sub-1":  {RunState: "RUN_STATE_IDLE", Title: "Swarm worker", IsSubagent: true},
+	}, nil, nil)
+	if !resSubDone.Changed {
+		t.Fatal("expected change when subagent approval resolves")
+	}
+	snap = m.Snapshot()
+	if snap.State != model.StateWorking || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected subagent cleanly removed without completedTasks, got state=%s pending=%d active=%d done=%d",
+			snap.State, snap.PendingApprovals, len(snap.ActiveSessions), len(snap.CompletedTasks))
+	}
+
+	// 6. Unified approvalSessionTTL (12h) vs workingSessionTTL (4m) for orphan sessions.
+	m.UpsertSession("orphan-work", "agy", "/tmp", "read_file", "work", "working")
+	m.SetSessionApproval("orphan-apr", "run_command", "等待 IDE 确认")
+	// Advance 30m: orphan-work expires (>4m), orphan-apr survives (<12h) across BOTH Reconcile and Snapshot!
+	advance(30 * time.Minute)
+	m.ReconcileSessionsDetailed(map[string]LSConvState{}, nil, nil)
+	snap = m.Snapshot()
+	if snap.PendingApprovals != 1 || len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "orphan-apr" {
+		t.Fatalf("expected orphan-apr to survive 30m (<12h) while working expired, got %+v", snap.ActiveSessions)
+	}
+	// Advance another 12h: orphan-apr now expires (>12h), pet returns to StateIdle.
+	advance(12 * time.Hour)
+	m.ReconcileSessionsDetailed(map[string]LSConvState{}, nil, nil)
+	snap = m.Snapshot()
+	if snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 0 || snap.State != model.StateIdle {
+		t.Fatalf("expected orphan-apr expired after >12h and pet idle, got state=%s pending=%d active=%d",
+			snap.State, snap.PendingApprovals, len(snap.ActiveSessions))
+	}
+}
+
 func snapUnmarshal(raw []byte, dst *model.StateSnapshot) error {
 	return json.Unmarshal(raw, dst)
 }

@@ -763,25 +763,29 @@ type runtimeInfo struct {
 }
 
 type panelStatePayload struct {
-	DaemonOnline              bool              `json:"daemonOnline"`
-	DaemonURL                 string            `json:"daemonUrl"`
-	Platform                  string            `json:"platform"`
-	LSConnected               bool              `json:"lsConnected"`
-	LSReconnectHint           string            `json:"ls_reconnect_hint,omitempty"`
-	RuntimeMode               string            `json:"runtimeMode"`
-	TTSStatus                 string            `json:"ttsStatus"`
-	STTStatus                 string            `json:"sttStatus"`
-	CompanionStatus           string            `json:"companionStatus"`
-	PetWindowEnabled          bool              `json:"petWindowEnabled"`
-	SystemMonitorEnabled      bool              `json:"systemMonitorEnabled"`
-	State                     model.PetState    `json:"state"`
-	ShowcaseActive            bool              `json:"showcaseActive"`
-	Config                    model.Config      `json:"config"`
-	CurrentPack               *packSummary      `json:"currentPack,omitempty"`
-	IdleMotion                idleMotionSummary `json:"idleMotion"`
-	Packs                     []packSummary     `json:"packs"`
-	CurrentPackPreviewDataURL string            `json:"currentPackPreviewDataUrl,omitempty"`
-	Runtime                   *runtimeInfo      `json:"runtime,omitempty"`
+	DaemonOnline              bool                  `json:"daemonOnline"`
+	DaemonURL                 string                `json:"daemonUrl"`
+	Platform                  string                `json:"platform"`
+	LSConnected               bool                  `json:"lsConnected"`
+	LSReconnectHint           string                `json:"ls_reconnect_hint,omitempty"`
+	RuntimeMode               string                `json:"runtimeMode"`
+	TTSStatus                 string                `json:"ttsStatus"`
+	STTStatus                 string                `json:"sttStatus"`
+	CompanionStatus           string                `json:"companionStatus"`
+	PetWindowEnabled          bool                  `json:"petWindowEnabled"`
+	SystemMonitorEnabled      bool                  `json:"systemMonitorEnabled"`
+	State                     model.PetState        `json:"state"`
+	ShowcaseActive            bool                  `json:"showcaseActive"`
+	RunningTasks              int                   `json:"runningTasks"`
+	PendingApprovals          int                   `json:"pendingApprovals"`
+	CompletedTasks            int                   `json:"completedTasks"`
+	ActiveSessions            []model.ActiveSession `json:"activeSessions,omitempty"`
+	Config                    model.Config          `json:"config"`
+	CurrentPack               *packSummary          `json:"currentPack,omitempty"`
+	IdleMotion                idleMotionSummary     `json:"idleMotion"`
+	Packs                     []packSummary         `json:"packs"`
+	CurrentPackPreviewDataURL string                `json:"currentPackPreviewDataUrl,omitempty"`
+	Runtime                   *runtimeInfo          `json:"runtime,omitempty"`
 }
 
 func summarizePack(m model.PackManifest) packSummary {
@@ -820,10 +824,14 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 	health, online := s.fetchHealth(ctx)
 
 	var (
-		cfg            model.Config
-		petState       = model.StateIdle
-		showcaseActive bool
-		rawPacks       []model.PackManifest
+		cfg              model.Config
+		petState         = model.StateIdle
+		showcaseActive   bool
+		runningTasks     int
+		pendingApprovals int
+		completedTasks   int
+		activeSessions   []model.ActiveSession
+		rawPacks         []model.PackManifest
 	)
 
 	if online {
@@ -831,6 +839,20 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 			cfg = snap.Config
 			petState = snap.State
 			showcaseActive = snap.ShowcaseActive
+			activeSessions = snap.ActiveSessions
+			approvalSessions := 0
+			for _, sess := range snap.ActiveSessions {
+				if sess.Status == "approval" {
+					approvalSessions++
+				} else {
+					runningTasks++
+				}
+			}
+			pendingApprovals = snap.PendingApprovals
+			if approvalSessions > pendingApprovals {
+				pendingApprovals = approvalSessions
+			}
+			completedTasks = len(snap.CompletedTasks)
 		} else {
 			cfg = s.cfgStore.Get()
 		}
@@ -936,6 +958,10 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 		SystemMonitorEnabled: cfg.SystemMonitorEnabled,
 		State:                petState,
 		ShowcaseActive:       showcaseActive,
+		RunningTasks:         runningTasks,
+		PendingApprovals:     pendingApprovals,
+		CompletedTasks:       completedTasks,
+		ActiveSessions:       activeSessions,
 		Config:               cfg,
 		CurrentPack:          current,
 		IdleMotion:           resolveIdleMotion(cfg, cfg.PackID),

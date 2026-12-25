@@ -2268,3 +2268,390 @@ func TestUnifiedLifecycleEndpointAndSSE(t *testing.T) {
 		t.Fatal("expected OnShutdown fallback to fire after stop")
 	}
 }
+
+func TestReconcileLocalDBApprovalUnderRunningOfflineAndFallback(t *testing.T) {
+	lsClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/product.v1.ConversationService/ListConversations" {
+			_, _ = w.Write([]byte(`{"conversations":[
+				{"id":"conv-run-apr","annotations":{"title":"Deploy cluster"},"state":{"runState":"RUN_STATE_RUNNING"}},
+				{"id":"conv-fb-apr","annotations":{"title":"Fallback task"},"state":{"runState":"RUN_STATE_IDLE"}}
+			]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+
+	h := newTestHarness(t, nil)
+	h.depsDispatcherReplaceForTest(t, lsClient)
+
+	// 1) Local DB detects WaitingForApproval EVEN UNDER RUN_STATE_RUNNING, enriches from transcript,
+	//    flips pet to StateApproval, and emits alert cue + bubble ONCE (never spamming on repeat ticks).
+	localData := map[string]agy.LocalConvState{
+		"conv-run-apr": {
+			ID:                 "conv-run-apr",
+			Title:              "Deploy cluster",
+			Status:             "CASCADE_RUN_STATUS_RUNNING",
+			WaitingForApproval: true,
+		},
+	}
+	transcriptData := map[string]agy.TranscriptTailState{
+		"conv-run-apr": {
+			Found:              true,
+			ModTime:            time.Now().Add(-5 * time.Second),
+			HasPendingToolCall: true,
+			ToolName:           "run_command",
+			ToolSummary:        "kubectl apply -f prod.yaml",
+		},
+	}
+	h.srv.setLocalInspectorsForTest(
+		func() (map[string]agy.LocalConvState, bool) { return localData, true },
+		func(id string) (agy.LocalConvState, bool) { v, ok := localData[id]; return v, ok },
+		func(id string) agy.TranscriptTailState { return transcriptData[id] },
+	)
+
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	h.srv.reconcileSessionsOnce()
+
+	snap := h.machine.Snapshot()
+	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
+		t.Fatalf("expected StateApproval & PendingApprovals=1, got state=%s pending=%d", snap.State, snap.PendingApprovals)
+	}
+	if len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ApprovalSummary != "kubectl apply -f prod.yaml" {
+		t.Fatalf("expected enriched approval summary, got %+v", snap.ActiveSessions)
+	}
+
+	// Count alert audio_play events emitted on first tick vs repeat tick.
+	drainAlerts := func() int {
+		count := 0
+		for {
+			select {
+			case ev := <-sseCh:
+				if ev.Type == "audio_play" {
+					var ap model.AudioPlayEvent
+					_ = json.Unmarshal(ev.Data, &ap)
+					if ap.Cue == string(model.CueAlert) {
+						count++
+					}
+				}
+			default:
+				return count
+			}
+		}
+	}
+	if alerts := drainAlerts(); alerts != 1 {
+		t.Fatalf("expected exactly 1 alert cue on newly discovered IDE approval, got %d", alerts)
+	}
+
+	// Repeat reconcile ticks must NOT spam alert cues.
+	h.srv.reconcileSessionsOnce()
+	h.srv.reconcileSessionsOnce()
+	if alerts := drainAlerts(); alerts != 0 {
+		t.Fatalf("expected 0 duplicate alert cues on repeat ticks, got %d", alerts)
+	}
+
+	// 2) LS disconnected: local DB still detects approval (with fallback summary "等待 IDE 确认")
+	//    and transitions CASCADE_RUN_STATUS_IDLE -> RUN_STATE_IDLE cleanly.
+	h.srv.deps.Dispatcher = agy.NewDispatcher("agy", inMemClient(http.NotFoundHandler())) // LSConnected == false
+	localData = map[string]agy.LocalConvState{
+		"conv-run-apr": {
+			ID:                 "conv-run-apr",
+			Title:              "Deploy cluster",
+			Status:             "CASCADE_RUN_STATUS_IDLE",
+			WaitingForApproval: false,
+		},
+		"conv-offline-apr": {
+			ID:                 "conv-offline-apr",
+			Title:              "Offline approval",
+			Status:             "CASCADE_RUN_STATUS_RUNNING",
+			WaitingForApproval: true,
+		},
+	}
+	transcriptData = map[string]agy.TranscriptTailState{
+		"conv-run-apr": {Found: true, IsTerminal: true},
+	}
+
+	h.srv.reconcileSessionsOnce()
+	snap = h.machine.Snapshot()
+	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
+		t.Fatalf("expected offline localDB approval detected, got state=%s pending=%d", snap.State, snap.PendingApprovals)
+	}
+	if len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "conv-offline-apr" ||
+		snap.ActiveSessions[0].ApprovalSummary != "等待 IDE 确认" {
+		t.Fatalf("expected fallback summary '等待 IDE 确认' for conv-offline-apr, got %+v", snap.ActiveSessions)
+	}
+
+	// Clear offline approval via local DB CASCADE_RUN_STATUS_IDLE -> pet returns to idle.
+	localData["conv-offline-apr"] = agy.LocalConvState{
+		ID:                 "conv-offline-apr",
+		Title:              "Offline approval",
+		Status:             "CASCADE_RUN_STATUS_IDLE",
+		WaitingForApproval: false,
+	}
+	transcriptData["conv-offline-apr"] = agy.TranscriptTailState{Found: true, IsTerminal: true}
+	h.srv.reconcileSessionsOnce()
+	snap = h.machine.Snapshot()
+	if snap.State != model.StateIdle || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 0 {
+		t.Fatalf("expected offline IDLE to clear approval and return to idle, got state=%s pending=%d active=%d",
+			snap.State, snap.PendingApprovals, len(snap.ActiveSessions))
+	}
+
+	// 3) Fallback mode (localDB unavailable): existing LS + transcript heuristics still detect approval.
+	h.depsDispatcherReplaceForTest(t, lsClient)
+	h.srv.setLocalInspectorsForTest(
+		func() (map[string]agy.LocalConvState, bool) { return nil, false },
+		func(string) (agy.LocalConvState, bool) { return agy.LocalConvState{}, false },
+		func(id string) agy.TranscriptTailState {
+			if id == "conv-fb-apr" {
+				return agy.TranscriptTailState{
+					Found:              true,
+					ModTime:            time.Now().Add(-5 * time.Second),
+					HasPendingToolCall: true,
+					ToolName:           "run_command",
+					ToolSummary:        "git push --force",
+				}
+			}
+			return agy.TranscriptTailState{}
+		},
+	)
+	h.srv.reconcileSessionsOnce()
+	snap = h.machine.Snapshot()
+	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
+		t.Fatalf("expected fallback LS+transcript heuristic to detect conv-fb-apr, got state=%s pending=%d",
+			snap.State, snap.PendingApprovals)
+	}
+}
+
+func TestSubagentFilteringSwarmWaitAndOrphanPassiveWait(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	localData := map[string]agy.LocalConvState{
+		"sub-worker-1": {
+			ID:                   "sub-worker-1",
+			Title:                "Swarm worker",
+			Status:               "CASCADE_RUN_STATUS_RUNNING",
+			ParentConversationID: "parent-main-1",
+			WaitingForApproval:   false,
+		},
+		"main-parked": {
+			ID:                 "main-parked",
+			Title:              "Coordinator",
+			Status:             "CASCADE_RUN_STATUS_RUNNING",
+			WaitingForApproval: false,
+		},
+	}
+	transcriptData := map[string]agy.TranscriptTailState{
+		"main-parked": {
+			Found:         true,
+			IsPassiveWait: true,
+		},
+	}
+	h.srv.setLocalInspectorsForTest(
+		func() (map[string]agy.LocalConvState, bool) { return localData, true },
+		func(id string) (agy.LocalConvState, bool) { v, ok := localData[id]; return v, ok },
+		func(id string) agy.TranscriptTailState { return transcriptData[id] },
+	)
+
+	// 1) Reconcile must NOT surface non-approval subagent or swarm_wait passive conversation.
+	h.srv.reconcileSessionsOnce()
+	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected 0 active / 0 completed for subagent & passive wait, got active=%+v done=%+v",
+			snap.ActiveSessions, snap.CompletedTasks)
+	}
+
+	// 2) Hooks from a subagent must return {"decision":"allow"} for PreToolUse and {} for others,
+	//    without mutating activeSessions, completedTasks, or triggering completion announcements.
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	preResp, err := h.client.Post(h.baseURL+"/api/hooks/PreToolUse", "application/json",
+		strings.NewReader(`{"conversationId":"sub-worker-1","toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`))
+	if err != nil || preResp.StatusCode != http.StatusOK {
+		t.Fatalf("subagent PreToolUse failed: err=%v resp=%v", err, preResp)
+	}
+	var preOut map[string]any
+	_ = json.NewDecoder(preResp.Body).Decode(&preOut)
+	preResp.Body.Close()
+	if preOut["decision"] != "allow" {
+		t.Fatalf("expected subagent PreToolUse decision=allow, got %+v", preOut)
+	}
+
+	stopResp, err := h.client.Post(h.baseURL+"/api/hooks/Stop", "application/json",
+		strings.NewReader(`{"conversationId":"sub-worker-1","terminationReason":"NO_TOOL_CALL"}`))
+	if err != nil || stopResp.StatusCode != http.StatusOK {
+		t.Fatalf("subagent Stop failed: err=%v resp=%v", err, stopResp)
+	}
+	stopResp.Body.Close()
+
+	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("subagent hooks polluted sessions/completedTasks: active=%+v done=%+v",
+			snap.ActiveSessions, snap.CompletedTasks)
+	}
+
+	// 3) Subagent WITH WaitingForApproval=true MUST surface with "子任务等待审批: " prefix,
+	//    and once resolved MUST vanish cleanly without adding "已完成任务".
+	localData["sub-worker-1"] = agy.LocalConvState{
+		ID:                   "sub-worker-1",
+		Title:                "Swarm worker",
+		Status:               "CASCADE_RUN_STATUS_RUNNING",
+		ParentConversationID: "parent-main-1",
+		WaitingForApproval:   true,
+	}
+	transcriptData["sub-worker-1"] = agy.TranscriptTailState{
+		Found:       true,
+		ToolName:    "run_command",
+		ToolSummary: "rm -rf build/",
+	}
+	h.srv.reconcileSessionsOnce()
+	snap := h.machine.Snapshot()
+	if snap.State != model.StateApproval || snap.PendingApprovals != 1 || len(snap.ActiveSessions) != 1 ||
+		snap.ActiveSessions[0].ApprovalSummary != "子任务等待审批: rm -rf build/" {
+		t.Fatalf("expected subagent approval surfaced with prefix, got state=%s pending=%d sessions=%+v",
+			snap.State, snap.PendingApprovals, snap.ActiveSessions)
+	}
+
+	localData["sub-worker-1"] = agy.LocalConvState{
+		ID:                   "sub-worker-1",
+		Title:                "Swarm worker",
+		Status:               "CASCADE_RUN_STATUS_IDLE",
+		ParentConversationID: "parent-main-1",
+		WaitingForApproval:   false,
+	}
+	h.srv.reconcileSessionsOnce()
+	snap = h.machine.Snapshot()
+	if snap.State != model.StateIdle || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected resolved subagent removed without completedTasks, got state=%s pending=%d active=%d done=%d",
+			snap.State, snap.PendingApprovals, len(snap.ActiveSessions), len(snap.CompletedTasks))
+	}
+
+	// 4) Main conversation calling swarm_wait in PreToolUse / PostToolUse removes active session and returns allow.
+	h.machine.UpsertSession("main-1", "pro", "/tmp", "edit_file", "coordinate", "working")
+	h.machine.SetState(model.StateWorking, "", model.EmotionNeutral, 0, "status", 0)
+
+	swPre, err := h.client.Post(h.baseURL+"/api/hooks/PreToolUse", "application/json",
+		strings.NewReader(`{"conversationId":"main-1","toolCall":{"name":"swarm_wait","args":{"since":4}}}`))
+	if err != nil || swPre.StatusCode != http.StatusOK {
+		t.Fatalf("swarm_wait PreToolUse failed: err=%v resp=%v", err, swPre)
+	}
+	var swOut map[string]any
+	_ = json.NewDecoder(swPre.Body).Decode(&swOut)
+	swPre.Body.Close()
+	if swOut["decision"] != "allow" {
+		t.Fatalf("expected swarm_wait PreToolUse decision=allow, got %+v", swOut)
+	}
+	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 0 || snap.State != model.StateIdle {
+		t.Fatalf("expected swarm_wait PreToolUse to clear active session & idle, got state=%s sessions=%+v",
+			snap.State, snap.ActiveSessions)
+	}
+
+	swPost, err := h.client.Post(h.baseURL+"/api/hooks/PostToolUse", "application/json",
+		strings.NewReader(`{"conversationId":"main-1","toolCall":{"name":"swarm_wait"}}`))
+	if err != nil || swPost.StatusCode != http.StatusOK {
+		t.Fatalf("swarm_wait PostToolUse failed: err=%v resp=%v", err, swPost)
+	}
+	swPost.Body.Close()
+	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 0 {
+		t.Fatalf("expected swarm_wait PostToolUse not to re-add session, got %+v", snap.ActiveSessions)
+	}
+
+	// Verify no spurious subagent TTS audio_play leaked onto SSE during the test.
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				var ap model.AudioPlayEvent
+				_ = json.Unmarshal(ev.Data, &ap)
+				if strings.HasPrefix(ap.URL, "/audio/tts-") {
+					t.Fatalf("unexpected TTS completion announcement from subagent: %+v", ap)
+				}
+			}
+		default:
+			return
+		}
+	}
+}
+
+func TestWatchDispatchedAppTaskWaitsWhileApprovalOrPendingToolActive(t *testing.T) {
+	var lsCalls atomic.Int32
+	lsClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/product.v1.ConversationService/GetConversation" {
+			n := lsCalls.Add(1)
+			if n == 1 {
+				_, _ = w.Write([]byte(`{"conversation":{"id":"watch-apr-1","state":{"runState":"RUN_STATE_RUNNING"}}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"conversation":{"id":"watch-apr-1","state":{"runState":"RUN_STATE_IDLE","summary":"审批通过并完成部署。"}}}`))
+			}
+			return
+		}
+		http.NotFound(w, r)
+	}))
+
+	h := newTestHarness(t, nil)
+	h.depsDispatcherReplaceForTest(t, lsClient)
+	h.srv.watchPollInterval = 15 * time.Millisecond
+	h.srv.watchStopGrace = 10 * time.Millisecond
+
+	var waitingApproval atomic.Bool
+	var pendingTool atomic.Bool
+	waitingApproval.Store(true)
+	pendingTool.Store(true)
+
+	h.srv.setLocalInspectorsForTest(
+		func() (map[string]agy.LocalConvState, bool) { return nil, false },
+		func(id string) (agy.LocalConvState, bool) {
+			if id == "watch-apr-1" {
+				return agy.LocalConvState{ID: id, WaitingForApproval: waitingApproval.Load()}, true
+			}
+			return agy.LocalConvState{}, false
+		},
+		func(id string) agy.TranscriptTailState {
+			if id == "watch-apr-1" {
+				return agy.TranscriptTailState{Found: true, HasPendingToolCall: pendingTool.Load()}
+			}
+			return agy.TranscriptTailState{}
+		},
+	)
+
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	h.srv.trackDispatchedTask("watch-apr-1", "部署更新", "dispatch_app")
+
+	// While WaitingForApproval is true, watcher MUST NOT complete even though LS returns RUN_STATE_IDLE.
+	time.Sleep(80 * time.Millisecond)
+	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("watcher prematurely completed while WaitingForApproval=true: active=%+v done=%+v",
+			snap.ActiveSessions, snap.CompletedTasks)
+	}
+
+	// Clear WaitingForApproval, keep transcript HasPendingToolCall=true: MUST still wait!
+	waitingApproval.Store(false)
+	time.Sleep(60 * time.Millisecond)
+	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("watcher prematurely completed while HasPendingToolCall=true: active=%+v done=%+v",
+			snap.ActiveSessions, snap.CompletedTasks)
+	}
+
+	// Clear HasPendingToolCall too: watcher should now complete and announce!
+	pendingTool.Store(false)
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				var ap model.AudioPlayEvent
+				_ = json.Unmarshal(ev.Data, &ap)
+				if strings.Contains(ap.Text, "审批通过并完成部署") {
+					if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 1 {
+						t.Fatalf("expected completed state after approval cleared, got active=%d done=%d",
+							len(snap.ActiveSessions), len(snap.CompletedTasks))
+					}
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for watchDispatchedAppTask completion after approval cleared")
+		}
+	}
+}
