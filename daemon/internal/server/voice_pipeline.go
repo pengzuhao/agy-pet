@@ -139,21 +139,22 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 	}
 
 	if showcaseFlag != nil && showcaseFlag.Load() {
-		if wait := time.Until(audioDoneAt); wait > 0 {
-			if wait > 5*time.Second {
-				wait = 5 * time.Second
-			}
-			select {
-			case <-time.After(wait):
-			case <-ctx.Done():
-				return
-			}
+		if !s.waitForAudioDone(ctx, gen, audioDoneAt, 5*time.Second) {
+			return
 		}
 		if ctx.Err() == nil && s.voiceGen.Load() == gen {
 			s.deps.Machine.StartShowcase(s.activePackShowcaseOptions(0))
 			s.emitVoiceTurnDone(gen, emittedAudio, "showcase")
 		}
 		return
+	}
+
+	// Wait for queued audio playback to finish before leaving StateSpeaking so lip-sync
+	// and speaking animation stay aligned with client playback (bounded & cancelable on barge-in).
+	if emittedAudio && !audioDoneAt.IsZero() {
+		if !s.waitForAudioDone(ctx, gen, audioDoneAt, 12*time.Second) {
+			return
+		}
 	}
 
 	// Return cleanly from speaking to finalState (if set) or idle/working after playback finishes.
@@ -169,6 +170,33 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 			}
 		}
 		s.emitVoiceTurnDone(gen, emittedAudio, "chat")
+	}
+}
+
+func (s *Server) waitForAudioDone(ctx context.Context, gen uint64, audioDoneAt time.Time, maxWait time.Duration) bool {
+	if ctx.Err() != nil || s.voiceGen.Load() != gen {
+		return false
+	}
+	wait := time.Until(audioDoneAt)
+	if wait <= 0 {
+		return true
+	}
+	if maxWait > 0 && wait > maxWait {
+		wait = maxWait
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	var closeDone <-chan struct{}
+	if s.closeCtx != nil {
+		closeDone = s.closeCtx.Done()
+	}
+	select {
+	case <-timer.C:
+		return ctx.Err() == nil && s.voiceGen.Load() == gen
+	case <-ctx.Done():
+		return false
+	case <-closeDone:
+		return false
 	}
 }
 
@@ -206,13 +234,18 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 	return false
 }
 
+func ttsCacheKey(voiceID string, emotion model.Emotion, speed float64, text string) string {
+	voiceID = voices.ResolveVoiceID(voiceID)
+	cacheVer := "v4"
+	if preset, ok := voices.Get(voiceID); ok && strings.TrimSpace(preset.CacheVersion) != "" {
+		cacheVer = strings.TrimSpace(preset.CacheVersion)
+	}
+	return fmt.Sprintf("%s|%s|%.2f|%s|%s", voiceID, emotion, speed, cacheVer, text)
+}
+
 func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {
 	voiceID = voices.ResolveVoiceID(voiceID)
-	cacheVer := "v3"
-	if voiceID == "hanpi_doubao" {
-		cacheVer = "v6-shinchan-locked"
-	}
-	cacheKey := fmt.Sprintf("%s|%s|%s|%s", voiceID, emotion, text, cacheVer)
+	cacheKey := ttsCacheKey(voiceID, emotion, speed, text)
 	if id, ok := s.deps.AudioCache.GetTTS(cacheKey); ok {
 		var dur time.Duration
 		if wav, exists := s.deps.AudioCache.Get(id); exists {

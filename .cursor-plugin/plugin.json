@@ -1,7 +1,7 @@
 {
   "name": "agy-pet",
   "version": "2.1.0",
-  "description": "Local-first cross-platform desktop companion for Cursor with 9 animated characters, lifecycle hooks, shell approval cards, and MCP controls.",
+  "description": "Local-first cross-platform desktop companion for Cursor with 12+ animated character packs, lifecycle hooks, shell approval cards, and MCP controls.",
   "author": {
     "name": "pengzuhao",
     "url": "https://github.com/pengzuhao"

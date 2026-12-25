@@ -17,9 +17,11 @@ import (
 	"time"
 )
 
+const DefaultLSModel = "pro"
+
 var (
-	ErrLSNotConnected    = errors.New("antigravity language server not connected")
-	ErrInvalidLSAddress  = errors.New("antigravity language server address must be a loopback address")
+	ErrLSNotConnected   = errors.New("antigravity language server not connected")
+	ErrInvalidLSAddress = errors.New("antigravity language server address must be a loopback address")
 )
 
 // LSContext holds runtime Antigravity Desktop App LS credentials in memory ONLY.
@@ -42,6 +44,7 @@ type Dispatcher struct {
 	lsCtx            LSContext
 	lsUnhealthy      bool
 	consecutiveAuthF int
+	model            string
 	httpClient       *http.Client
 }
 
@@ -51,6 +54,7 @@ func NewDispatcher(_ string, httpClient *http.Client) *Dispatcher {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
 	d := &Dispatcher{
+		model:      strings.TrimSpace(os.Getenv("AGYPET_LS_MODEL")),
 		httpClient: httpClient,
 	}
 	envAddr := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS"))
@@ -166,6 +170,28 @@ func (d *Dispatcher) LSContextSummary() string {
 	return fmt.Sprintf("%s unhealthy=%v", d.lsCtx.String(), d.lsUnhealthy)
 }
 
+// SetModel overrides the default model sent to ConversationService/CreateConversation.
+// Pass an empty string to fall back to AGYPET_LS_MODEL env var or DefaultLSModel ("pro").
+func (d *Dispatcher) SetModel(model string) {
+	d.mu.Lock()
+	d.model = strings.TrimSpace(model)
+	d.mu.Unlock()
+}
+
+// Model returns the configured CreateConversation model (explicit field -> AGYPET_LS_MODEL -> "pro").
+func (d *Dispatcher) Model() string {
+	d.mu.RLock()
+	configured := d.model
+	d.mu.RUnlock()
+	if configured != "" {
+		return configured
+	}
+	if envModel := strings.TrimSpace(os.Getenv("AGYPET_LS_MODEL")); envModel != "" {
+		return envModel
+	}
+	return DefaultLSModel
+}
+
 // LSConnected reports whether both LS address and CSRF token are available and not marked stale.
 func (d *Dispatcher) LSConnected() bool {
 	d.mu.RLock()
@@ -235,7 +261,7 @@ func (d *Dispatcher) CreateConversation(ctx context.Context, title, prompt strin
 	reqBody := createConvRequest{
 		ProjectID: ls.ProjectID,
 		Title:     title,
-		Model:     "pro",
+		Model:     d.Model(),
 		Tags:      []string{"agy-pet"},
 		Prompt:    []createConvPrompt{{Text: prompt}},
 	}

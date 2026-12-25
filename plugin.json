@@ -1,7 +1,7 @@
 {
   "name": "agy-pet",
   "displayName": "AGY-Pet Desktop Companion",
-  "version": "0.1.0",
+  "version": "2.1.0",
   "description": "Local-first desktop companion for Antigravity with interactive MCP App control panel, lifecycle hooks, and macOS floating pet integration.",
   "author": {
     "name": "pengzuhao",

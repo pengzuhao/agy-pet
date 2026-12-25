@@ -15,6 +15,7 @@ import (
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
+	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 )
@@ -81,6 +82,7 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	s.notifyReconcileActivity()
 	ev := agents.NormalizeHookPayload(canonAgent, rawEvent, body)
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
@@ -94,22 +96,28 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 
 	case "PreToolUse":
 		s.deps.Machine.UpsertSession(ev.ConversationID, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
-		isRisky := s.isHighRiskTool(cfg, ev.ToolName, ev.Command)
+		tc := normalizedEventToToolCall(ev)
+		isRisky, riskSummary, riskCmd := approval.IsHighRisk(tc, cfg)
 		if cfg.ApprovalEnabled && isRisky {
 			timeoutSec := cfg.ApprovalTimeoutSec
 			if timeoutSec < 5 {
 				timeoutSec = 30
 			}
-			summary := tagPrefix + "执行高危操作：" + ev.ToolName
-			if ev.Command != "" {
-				summary = tagPrefix + ev.Command
+			cmdStr := riskCmd
+			if cmdStr == "" {
+				cmdStr = ev.Command
+			}
+			summary := tagPrefix + riskSummary
+			if strings.TrimSpace(riskSummary) == "" {
+				summary = tagPrefix + "执行高危操作：" + ev.ToolName
+			}
+			if cmdStr != "" {
+				summary = tagPrefix + cmdStr
 				if len([]rune(summary)) > 72 {
 					summary = string([]rune(summary)[:72]) + "…"
 				}
 			}
-			reqObj := s.deps.Approvals.Create(ev.ToolName, summary, ev.Command, ev.ConversationID, timeoutSec)
-			reqObj.AgentID = ev.AgentID
-			reqObj.AgentName = ev.AgentName
+			reqObj := s.deps.Approvals.CreateWithAgent(ev.AgentID, ev.AgentName, ev.ToolName, summary, cmdStr, ev.ConversationID, timeoutSec)
 			bubbleLine := tagPrefix + p.PickLineForUser("approval", cfg.UserNickname)
 			s.deps.Machine.SetSessionApproval(ev.ConversationID, ev.ToolName, summary)
 			s.deps.Machine.SetPendingApprovalCount(s.deps.Approvals.PendingCount())
@@ -262,29 +270,37 @@ func (s *Server) handleAgentWebhookEvent(w http.ResponseWriter, r *http.Request)
 	s.handleAgentHook(w, cloned)
 }
 
-func (s *Server) isHighRiskTool(cfg model.Config, toolName, command string) bool {
-	if command == "" {
-		return false
-	}
-	lowerTool := strings.ToLower(strings.TrimSpace(toolName))
-	toolMatch := lowerTool == "" || lowerTool == "bash" || lowerTool == "shell" || lowerTool == "run_command"
-	for _, t := range cfg.HighRiskTools {
-		if strings.EqualFold(strings.TrimSpace(t), toolName) {
-			toolMatch = true
-			break
+func normalizedEventToToolCall(ev agents.NormalizedHookEvent) *model.ToolCall {
+	args := make(map[string]any)
+	if ev.Raw != nil {
+		for k, v := range ev.Raw {
+			if strings.EqualFold(k, "BypassSandbox") || strings.EqualFold(k, "bypass_sandbox") ||
+				strings.EqualFold(k, "BlockedOnUser") || strings.EqualFold(k, "blocked_on_user") {
+				args[k] = v
+			}
+		}
+		for _, key := range []string{"tool_input", "toolInput", "input", "args"} {
+			if sub, ok := ev.Raw[key].(map[string]any); ok {
+				for k, v := range sub {
+					args[k] = v
+				}
+				break
+			}
 		}
 	}
-	if !toolMatch {
-		return false
-	}
-	lowerCmd := strings.ToLower(command)
-	for _, pat := range cfg.HighRiskPatterns {
-		p := strings.ToLower(strings.TrimSpace(pat))
-		if p != "" && strings.Contains(lowerCmd, p) {
-			return true
+	if ev.Command != "" {
+		if _, hasCmd := args["command"]; !hasCmd {
+			if _, hasCL := args["CommandLine"]; !hasCL {
+				if _, hasCLLower := args["commandLine"]; !hasCLLower {
+					args["command"] = ev.Command
+				}
+			}
 		}
 	}
-	return false
+	return &model.ToolCall{
+		Name: ev.ToolName,
+		Args: args,
+	}
 }
 
 // dispatchVoiceTaskMultiAgent routes voice dispatch requests to Antigravity LS (default when

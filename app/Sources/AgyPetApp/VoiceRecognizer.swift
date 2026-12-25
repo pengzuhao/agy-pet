@@ -2,143 +2,331 @@ import Foundation
 import AVFoundation
 import Speech
 
-private final class VoiceTapBridge: @unchecked Sendable {
-    private let lock = NSLock()
-    private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recentBuffers: [AVAudioPCMBuffer] = []
-    private let maxCachedBuffers = 200 // ~4.5s at 1024 frames / 44.1-48kHz
+private struct UncheckedPCMBuffer: @unchecked Sendable {
+    let buffer: AVAudioPCMBuffer
+}
 
-    // Compact 16kHz mono PCM16 accumulator for high-accuracy local ASR refinement (max 60s ~= 1.92 MB).
+private struct UncheckedSpeechRequest: @unchecked Sendable {
+    let request: SFSpeechAudioBufferRecognitionRequest
+}
+
+/// Fixed-capacity O(1) circular ring buffer for 16kHz mono Int16 samples (eliminates O(N) `removeFirst` memmoves).
+private struct PCM16RingBuffer {
+    let capacity: Int
+    private var storage: [Int16] = []
+    private var writeIndex: Int = 0
+    private(set) var count: Int = 0
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+    }
+
+    mutating func prepare() {
+        if storage.count != capacity {
+            storage = [Int16](repeating: 0, count: capacity)
+        }
+        writeIndex = 0
+        count = 0
+    }
+
+    mutating func releaseStorage() {
+        storage.removeAll(keepingCapacity: false)
+        writeIndex = 0
+        count = 0
+    }
+
+    mutating func append(_ src: UnsafePointer<Int16>, sampleCount: Int) {
+        guard sampleCount > 0 else { return }
+        if storage.count != capacity {
+            storage = [Int16](repeating: 0, count: capacity)
+        }
+        var offset = 0
+        var remaining = sampleCount
+        if remaining >= capacity {
+            offset = sampleCount - capacity
+            remaining = capacity
+            writeIndex = 0
+            count = 0
+        }
+
+        storage.withUnsafeMutableBufferPointer { dstBuf in
+            guard let dstBase = dstBuf.baseAddress else { return }
+            while remaining > 0 {
+                let chunk = min(remaining, capacity - writeIndex)
+                dstBase.advanced(by: writeIndex).update(from: src.advanced(by: offset), count: chunk)
+                writeIndex += chunk
+                if writeIndex == capacity {
+                    writeIndex = 0
+                }
+                offset += chunk
+                remaining -= chunk
+            }
+        }
+        count = min(capacity, count + sampleCount)
+    }
+
+    func snapshot() -> [Int16] {
+        guard count > 0, storage.count == capacity else { return [] }
+        var out = [Int16](repeating: 0, count: count)
+        let start = (writeIndex - count + capacity) % capacity
+        let firstPart = min(count, capacity - start)
+        let secondPart = count - firstPart
+        storage.withUnsafeBufferPointer { srcBuf in
+            out.withUnsafeMutableBufferPointer { dstBuf in
+                guard let srcBase = srcBuf.baseAddress, let dstBase = dstBuf.baseAddress else { return }
+                dstBase.update(from: srcBase.advanced(by: start), count: firstPart)
+                if secondPart > 0 {
+                    dstBase.advanced(by: firstPart).update(from: srcBase, count: secondPart)
+                }
+            }
+        }
+        return out
+    }
+}
+
+/// Fixed-capacity O(1) circular buffer for recent `AVAudioPCMBuffer` chunks used during online fallback replay.
+private struct RecentBufferRing {
+    let capacity: Int
+    private var storage: [AVAudioPCMBuffer?]
+    private var writeIndex: Int = 0
+    private var count: Int = 0
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+        self.storage = [AVAudioPCMBuffer?](repeating: nil, count: max(1, capacity))
+    }
+
+    mutating func append(_ buffer: AVAudioPCMBuffer) {
+        storage[writeIndex] = buffer
+        writeIndex = (writeIndex + 1) % capacity
+        if count < capacity {
+            count += 1
+        }
+    }
+
+    mutating func removeAll() {
+        for i in 0..<capacity {
+            storage[i] = nil
+        }
+        writeIndex = 0
+        count = 0
+    }
+
+    func snapshot() -> [AVAudioPCMBuffer] {
+        guard count > 0 else { return [] }
+        var result: [AVAudioPCMBuffer] = []
+        result.reserveCapacity(count)
+        let start = (writeIndex - count + capacity) % capacity
+        for i in 0..<count {
+            if let buf = storage[(start + i) % capacity] {
+                result.append(buf)
+            }
+        }
+        return result
+    }
+}
+
+private final class VoiceTapBridge: @unchecked Sendable {
+    // Dedicated serial queue owns all mutable audio state: zero NSLock contention on the realtime tap thread.
+    private let processingQueue = DispatchQueue(label: "com.agypet.voice.tap.processing", qos: .userInitiated)
+    private var currentRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var recentBuffers = RecentBufferRing(capacity: 200) // ~4.5s at 1024 frames / 44.1-48kHz
+
+    // Compact 16kHz mono PCM16 ring buffer for high-accuracy local ASR refinement (max 60s ~= 1.92 MB).
     private static let targetSampleRate: Double = 16000.0
     private static let maxRecordedSamples: Int = 16000 * 60
-    private var recordedPCM16: [Int16] = []
-    private var resamplePhase: Double = 0.0
+    private static let levelThrottleIntervalNs: UInt64 = 40_000_000 // 0.04s
+    private static let targetFormat: AVAudioFormat = AVAudioFormat(
+        commonFormat: .pcmFormatInt16,
+        sampleRate: targetSampleRate,
+        channels: 1,
+        interleaved: false
+    )!
 
-    func reset(request: SFSpeechAudioBufferRecognitionRequest?) {
-        lock.lock()
-        currentRequest = request
-        recentBuffers.removeAll(keepingCapacity: true)
-        recordedPCM16.removeAll(keepingCapacity: true)
-        resamplePhase = 0.0
-        lock.unlock()
+    private var recordedRing = PCM16RingBuffer(capacity: maxRecordedSamples)
+    private var audioConverter: AVAudioConverter?
+    private var converterInputFormat: AVAudioFormat?
+    private var convertedScratchBuffer: AVAudioPCMBuffer?
+    private var lastLevelEmitUptimeNs: UInt64 = 0
+    private var onThrottledLevel: (@Sendable (Double) -> Void)?
+
+    func reset(
+        request: SFSpeechAudioBufferRecognitionRequest?,
+        onLevel: (@Sendable (Double) -> Void)?
+    ) {
+        let boxedRequest = request.map(UncheckedSpeechRequest.init)
+        processingQueue.async {
+            self.currentRequest = boxedRequest?.request
+            self.onThrottledLevel = onLevel
+            self.recentBuffers.removeAll()
+            self.recordedRing.prepare()
+            self.audioConverter?.reset()
+            self.lastLevelEmitUptimeNs = 0
+        }
     }
 
-    func appendAndRecord(_ buffer: AVAudioPCMBuffer) {
-        let copy = Self.cloneBuffer(buffer)
-        lock.lock()
-        let pcm16Chunk = Self.extract16kMonoPCM16(from: buffer, phase: &resamplePhase)
-        let req = currentRequest
-        if let copy = copy {
-            recentBuffers.append(copy)
-            if recentBuffers.count > maxCachedBuffers {
-                recentBuffers.removeFirst(recentBuffers.count - maxCachedBuffers)
-            }
+    /// Invoked on the AVAudioEngine tap thread: performs only a minimal PCM copy and immediately hands off
+    /// to `processingQueue` — no locks, no resampling, no `removeFirst`, and no `@MainActor Task` spawning here.
+    func enqueueTapBuffer(_ buffer: AVAudioPCMBuffer) {
+        guard let copy = Self.cloneBuffer(buffer) else { return }
+        let boxed = UncheckedPCMBuffer(buffer: copy)
+        processingQueue.async {
+            self.processBufferOnQueue(boxed.buffer)
         }
-        if !pcm16Chunk.isEmpty {
-            recordedPCM16.append(contentsOf: pcm16Chunk)
-            if recordedPCM16.count > Self.maxRecordedSamples {
-                recordedPCM16.removeFirst(recordedPCM16.count - Self.maxRecordedSamples)
-            }
-        }
-        lock.unlock()
-        req?.append(buffer)
     }
 
-    func exportRecordedWAV() -> (data: Data, durationSec: Double)? {
-        lock.lock()
-        let snapshot = recordedPCM16
-        lock.unlock()
-        guard !snapshot.isEmpty else { return nil }
-        let durationSec = Double(snapshot.count) / Self.targetSampleRate
-        let wav = Self.encodeWAV(pcm16: snapshot, sampleRate: UInt32(Self.targetSampleRate))
-        return (wav, durationSec)
+    func finalizeAndExportWAV() async -> (data: Data, durationSec: Double)? {
+        await withCheckedContinuation { cont in
+            processingQueue.async {
+                let req = self.currentRequest
+                self.currentRequest = nil
+                self.onThrottledLevel = nil
+                req?.endAudio()
+
+                let snapshot = self.recordedRing.snapshot()
+                guard !snapshot.isEmpty else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let durationSec = Double(snapshot.count) / Self.targetSampleRate
+                let wav = Self.encodeWAV(pcm16: snapshot, sampleRate: UInt32(Self.targetSampleRate))
+                cont.resume(returning: (wav, durationSec))
+            }
+        }
     }
 
     func swapRequestAndReplay(_ newRequest: SFSpeechAudioBufferRecognitionRequest, endAudioImmediately: Bool) {
-        lock.lock()
-        currentRequest = endAudioImmediately ? nil : newRequest
-        let snapshot = recentBuffers
-        lock.unlock()
-
-        for buf in snapshot {
-            newRequest.append(buf)
+        let boxedRequest = UncheckedSpeechRequest(request: newRequest)
+        processingQueue.async {
+            let req = boxedRequest.request
+            self.currentRequest = endAudioImmediately ? nil : req
+            let snapshot = self.recentBuffers.snapshot()
+            for buf in snapshot {
+                req.append(buf)
+            }
+            if endAudioImmediately {
+                req.endAudio()
+            }
         }
-        if endAudioImmediately {
-            newRequest.endAudio()
-        }
-    }
-
-    func endCurrentAudio() {
-        lock.lock()
-        let req = currentRequest
-        currentRequest = nil
-        lock.unlock()
-        req?.endAudio()
     }
 
     func clear() {
-        lock.lock()
-        let req = currentRequest
-        currentRequest = nil
-        recentBuffers.removeAll(keepingCapacity: false)
-        recordedPCM16.removeAll(keepingCapacity: false)
-        resamplePhase = 0.0
-        lock.unlock()
-        req?.endAudio()
+        processingQueue.async {
+            let req = self.currentRequest
+            self.currentRequest = nil
+            self.onThrottledLevel = nil
+            self.recentBuffers.removeAll()
+            self.recordedRing.releaseStorage()
+            self.audioConverter = nil
+            self.converterInputFormat = nil
+            self.convertedScratchBuffer = nil
+            self.lastLevelEmitUptimeNs = 0
+            req?.endAudio()
+        }
     }
 
-    private static func extract16kMonoPCM16(from buffer: AVAudioPCMBuffer, phase: inout Double) -> [Int16] {
-        let frameCount = Int(buffer.frameLength)
-        let srcRate = buffer.format.sampleRate
-        guard frameCount > 0, srcRate > 0 else { return [] }
+    private func processBufferOnQueue(_ buffer: AVAudioPCMBuffer) {
+        if let req = currentRequest {
+            req.append(buffer)
+        }
+        recentBuffers.append(buffer)
+        appendConverted16kMonoPCM16(from: buffer)
 
-        var mono = [Float](repeating: 0, count: frameCount)
-        let channels = max(1, Int(buffer.format.channelCount))
-        if let floatData = buffer.floatChannelData {
-            if channels == 1 {
-                let src = floatData[0]
-                for i in 0..<frameCount { mono[i] = src[i] }
-            } else {
-                let invCh = 1.0 / Float(channels)
-                for i in 0..<frameCount {
-                    var sum: Float = 0
-                    for ch in 0..<channels { sum += floatData[ch][i] }
-                    mono[i] = sum * invCh
-                }
+        // Evaluate 0.04s throttle on the serial audio queue BEFORE computing RMS or spawning any @MainActor Task.
+        if let onLevel = onThrottledLevel {
+            let nowNs = DispatchTime.now().uptimeNanoseconds
+            if lastLevelEmitUptimeNs == 0 || nowNs &- lastLevelEmitUptimeNs >= Self.levelThrottleIntervalNs {
+                lastLevelEmitUptimeNs = nowNs
+                let rms = Self.computeRMS(buffer: buffer)
+                onLevel(rms)
+            }
+        }
+    }
+
+    private func appendConverted16kMonoPCM16(from buffer: AVAudioPCMBuffer) {
+        let frameCount = Int(buffer.frameLength)
+        let srcFormat = buffer.format
+        guard frameCount > 0, srcFormat.sampleRate > 0, srcFormat.channelCount > 0 else { return }
+
+        // Fast path when input is already 16kHz mono Int16.
+        if abs(srcFormat.sampleRate - Self.targetSampleRate) < 0.01,
+           srcFormat.channelCount == 1,
+           srcFormat.commonFormat == .pcmFormatInt16,
+           let int16Data = buffer.int16ChannelData {
+            recordedRing.append(int16Data[0], sampleCount: frameCount)
+            return
+        }
+
+        // Reuse AVAudioConverter across buffers so its anti-aliasing polyphase low-pass filter stays continuous.
+        if audioConverter == nil || converterInputFormat != srcFormat {
+            guard let converter = AVAudioConverter(from: srcFormat, to: Self.targetFormat) else {
+                return
+            }
+            converter.sampleRateConverterQuality = AVAudioQuality.high.rawValue
+            converter.downmix = true
+            audioConverter = converter
+            converterInputFormat = srcFormat
+        }
+        guard let converter = audioConverter else { return }
+
+        let ratio = Self.targetSampleRate / srcFormat.sampleRate
+        let neededFrames = max(64, AVAudioFrameCount(ceil(Double(frameCount) * ratio)) + 64)
+        let outBuffer: AVAudioPCMBuffer
+        if let scratch = convertedScratchBuffer, scratch.frameCapacity >= neededFrames {
+            outBuffer = scratch
+        } else {
+            guard let allocated = AVAudioPCMBuffer(pcmFormat: Self.targetFormat, frameCapacity: neededFrames) else {
+                return
+            }
+            convertedScratchBuffer = allocated
+            outBuffer = allocated
+        }
+        outBuffer.frameLength = 0
+
+        var didSupplyInput = false
+        var convertError: NSError?
+        let status = converter.convert(to: outBuffer, error: &convertError) { _, outStatus in
+            if didSupplyInput {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            didSupplyInput = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+
+        if status == .error || convertError != nil {
+            return
+        }
+        let produced = Int(outBuffer.frameLength)
+        if produced > 0, let outSamples = outBuffer.int16ChannelData {
+            recordedRing.append(outSamples[0], sampleCount: produced)
+        }
+    }
+
+    private static func computeRMS(buffer: AVAudioPCMBuffer) -> Double {
+        let frameCount = Int(buffer.frameLength)
+        guard frameCount > 0 else { return 0.0 }
+        var sum: Float = 0.0
+        if let channelData = buffer.floatChannelData {
+            let samples = channelData[0]
+            for i in 0..<frameCount {
+                let s = samples[i]
+                sum += s * s
             }
         } else if let int16Data = buffer.int16ChannelData {
+            let samples = int16Data[0]
             let scale: Float = 1.0 / 32768.0
-            let src = int16Data[0]
-            for i in 0..<frameCount { mono[i] = Float(src[i]) * scale }
-        } else {
-            return []
-        }
-
-        let step = srcRate / targetSampleRate
-        if abs(step - 1.0) < 0.001 {
-            return mono.map { s in
-                let clamped = max(-1.0, min(1.0, s))
-                return Int16((clamped * 32767.0).rounded())
+            for i in 0..<frameCount {
+                let s = Float(samples[i]) * scale
+                sum += s * s
             }
+        } else {
+            return 0.0
         }
-
-        var out: [Int16] = []
-        out.reserveCapacity(Int(Double(frameCount) / step) + 2)
-        var pos = phase
-        let limit = Double(frameCount - 1)
-        while pos <= limit {
-            let idx = Int(pos)
-            let frac = Float(pos - Double(idx))
-            let s0 = mono[idx]
-            let s1 = (idx + 1 < frameCount) ? mono[idx + 1] : s0
-            let interp = s0 + (s1 - s0) * frac
-            let clamped = max(-1.0, min(1.0, interp))
-            out.append(Int16((clamped * 32767.0).rounded()))
-            pos += step
-        }
-        phase = pos - Double(frameCount)
-        if phase < 0 { phase = 0 }
-        return out
+        let rms = sqrt(sum / Float(frameCount))
+        // Map typical voice RMS (0.005..0.15) cleanly into 0.0..1.0
+        return min(1.0, max(0.0, Double(rms * 8.5)))
     }
 
     private static func encodeWAV(pcm16: [Int16], sampleRate: UInt32) -> Data {
@@ -188,15 +376,25 @@ private final class VoiceTapBridge: @unchecked Sendable {
         copy.frameLength = buffer.frameLength
         let channelCount = Int(buffer.format.channelCount)
         let frameCount = Int(buffer.frameLength)
+        let isInterleaved = buffer.format.isInterleaved
+        let copyCount = isInterleaved ? frameCount * channelCount : frameCount
+        let planeCount = isInterleaved ? 1 : channelCount
+
         if let src = buffer.floatChannelData, let dst = copy.floatChannelData {
-            for ch in 0..<channelCount {
-                dst[ch].update(from: src[ch], count: frameCount)
+            for ch in 0..<planeCount {
+                dst[ch].update(from: src[ch], count: copyCount)
             }
             return copy
         }
         if let src = buffer.int16ChannelData, let dst = copy.int16ChannelData {
-            for ch in 0..<channelCount {
-                dst[ch].update(from: src[ch], count: frameCount)
+            for ch in 0..<planeCount {
+                dst[ch].update(from: src[ch], count: copyCount)
+            }
+            return copy
+        }
+        if let src = buffer.int32ChannelData, let dst = copy.int32ChannelData {
+            for ch in 0..<planeCount {
+                dst[ch].update(from: src[ch], count: copyCount)
             }
             return copy
         }
@@ -253,14 +451,26 @@ private final class VoiceAudioController: @unchecked Sendable {
 
     func stopCapture() {
         queue.async { [weak self] in
-            guard let self = self else { return }
-            if self.tapInstalled {
-                self.audioEngine.inputNode.removeTap(onBus: 0)
-                self.tapInstalled = false
+            self?.stopCaptureLocked()
+        }
+    }
+
+    func stopCaptureAsync() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            queue.async { [weak self] in
+                self?.stopCaptureLocked()
+                cont.resume()
             }
-            if self.audioEngine.isRunning {
-                self.audioEngine.stop()
-            }
+        }
+    }
+
+    private func stopCaptureLocked() {
+        if tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        if audioEngine.isRunning {
+            audioEngine.stop()
         }
     }
 }
@@ -281,7 +491,6 @@ final class VoiceRecognizer {
     var contextualStrings: [String] = AppConfig.defaultSTTHotwords
     var activePackId: String = ""
     private var pendingFinalizeContinuation: CheckedContinuation<String, Never>?
-    private var lastLevelEmitTime: TimeInterval = 0
     private var activeSessionID: UInt64 = 0
     private var activeTaskGen: UInt64 = 0
     private var didRetryOnlineInSession = false
@@ -377,20 +586,16 @@ final class VoiceRecognizer {
 
         let request = makeRecognitionRequest(recognizer: recognizer, allowOnDevice: preferOnDevice)
         self.recognitionRequest = request
-        tapBridge.reset(request: request)
-
-        let bridge = self.tapBridge
-        let startResult = await audioController.startCapture { [weak self] buffer in
-            bridge.appendAndRecord(buffer)
-            let rms = Self.computeRMS(buffer: buffer)
-            let now = ProcessInfo.processInfo.systemUptime
+        tapBridge.reset(request: request) { [weak self] rms in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isListening, self.activeSessionID == sessionID else { return }
-                if now - self.lastLevelEmitTime >= 0.04 {
-                    self.lastLevelEmitTime = now
-                    self.onLevelUpdate?(rms)
-                }
+                self.onLevelUpdate?(rms)
             }
+        }
+
+        let bridge = self.tapBridge
+        let startResult = await audioController.startCapture { buffer in
+            bridge.enqueueTapBuffer(buffer)
         }
 
         guard self.activeSessionID == sessionID else {
@@ -520,16 +725,24 @@ final class VoiceRecognizer {
             }
         }
 
-        audioController.stopCapture()
-        if let exported = tapBridge.exportRecordedWAV() {
+        await audioController.stopCaptureAsync()
+        guard self.activeSessionID == sessionID else {
+            return latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        if let exported = await tapBridge.finalizeAndExportWAV() {
+            guard self.activeSessionID == sessionID else {
+                return latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             self.lastRecordedWAV = exported.data
             self.lastRecordedDurationSec = exported.durationSec
         } else {
+            guard self.activeSessionID == sessionID else {
+                return latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             self.lastRecordedWAV = nil
             self.lastRecordedDurationSec = 0
         }
-        tapBridge.endCurrentAudio()
-        recognitionRequest?.endAudio()
 
         // When endpointing has already observed clean silence and partial text is non-empty,
         // keep a 0.38s post-endAudio grace window so the final Chinese syllable is never clipped.
@@ -578,25 +791,8 @@ final class VoiceRecognizer {
     private func cleanupEngine() {
         audioController.stopCapture()
         tapBridge.clear()
-        recognitionRequest?.endAudio()
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
-    }
-
-    private nonisolated static func computeRMS(buffer: AVAudioPCMBuffer) -> Double {
-        guard let channelData = buffer.floatChannelData else { return 0.0 }
-        let frameCount = Int(buffer.frameLength)
-        guard frameCount > 0 else { return 0.0 }
-        let samples = channelData[0]
-        var sum: Float = 0.0
-        for i in 0..<frameCount {
-            let s = samples[i]
-            sum += s * s
-        }
-        let rms = sqrt(sum / Float(frameCount))
-        // Map typical voice RMS (0.005..0.15) cleanly into 0.0..1.0
-        let normalized = min(1.0, max(0.0, Double(rms * 8.5)))
-        return normalized
     }
 }

@@ -1,5 +1,7 @@
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
@@ -11,6 +13,21 @@ internal static class WebViewDaemonProxy
     public const string VirtualHostName = "agypet.local";
     public const string VirtualOrigin = "https://agypet.local";
     public const string ProxyPrefix = "https://agypet.local/daemon-proxy";
+
+    private static readonly TimeSpan HeaderReceiveTimeout = TimeSpan.FromSeconds(30);
+
+    // Dedicated streaming HttpClient: keeps AutomaticDecompression disabled so byte ranges and
+    // Content-Length/Content-Range stay exact, and leaves body reads unbounded by a fixed timeout.
+    private static readonly HttpClient ProxyHttp = new(new SocketsHttpHandler
+    {
+        AutomaticDecompression = DecompressionMethods.None,
+        AllowAutoRedirect = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        MaxConnectionsPerServer = 32
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
 
     private static CoreWebView2Environment? _sharedEnvironment;
     private static readonly SemaphoreSlim EnvLock = new(1, 1);
@@ -114,12 +131,15 @@ internal static class WebViewDaemonProxy
         using var req = new HttpRequestMessage(new HttpMethod(args.Request.Method), targetUrl);
 
         string? contentType = null;
+        string? rangeHeader = null;
         foreach (var header in args.Request.Headers)
         {
             if (header.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
                 header.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase) ||
                 header.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase) ||
-                header.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                header.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
+                header.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase) ||
+                header.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -128,7 +148,24 @@ internal static class WebViewDaemonProxy
                 contentType = header.Value;
                 continue;
             }
+            if (header.Key.Equals("Range", StringComparison.OrdinalIgnoreCase))
+            {
+                rangeHeader = header.Value;
+                continue;
+            }
             req.Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(rangeHeader))
+        {
+            if (RangeHeaderValue.TryParse(rangeHeader, out var parsedRange))
+            {
+                req.Headers.Range = parsedRange;
+            }
+            else
+            {
+                req.Headers.TryAddWithoutValidation("Range", rangeHeader);
+            }
         }
 
         if (args.Request.Content != null &&
@@ -145,28 +182,95 @@ internal static class WebViewDaemonProxy
             req.Content = content;
         }
 
-        using var resp = await daemonClient.SendProxyRequestAsync(req);
-        var payloadBytes = await resp.Content.ReadAsByteArrayAsync();
-        var responseStream = new MemoryStream(payloadBytes);
+        using var headerCts = new CancellationTokenSource(HeaderReceiveTimeout);
+        HttpResponseMessage? resp = null;
+        Stream? rawStream = null;
+        try
+        {
+            resp = await ProxyHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerCts.Token);
+            var statusCode = (int)resp.StatusCode;
+            var reasonPhrase = string.IsNullOrWhiteSpace(resp.ReasonPhrase)
+                ? GetDefaultReasonPhrase(resp.StatusCode)
+                : resp.ReasonPhrase;
 
+            var headerLines = BuildResponseHeaders(resp);
+
+            bool hasNoBody =
+                args.Request.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase) ||
+                statusCode == 204 ||
+                statusCode == 304 ||
+                resp.Content.Headers.ContentLength == 0;
+
+            Stream responseStream;
+            if (hasNoBody)
+            {
+                responseStream = Stream.Null;
+                resp.Dispose();
+                resp = null;
+            }
+            else
+            {
+                rawStream = await resp.Content.ReadAsStreamAsync();
+                responseStream = new HttpResponseStream(resp, rawStream, resp.Content.Headers.ContentLength);
+                // Ownership transferred to responseStream; disposed when WebView2 finishes or aborts reading.
+                resp = null;
+                rawStream = null;
+            }
+
+            args.Response = env.CreateWebResourceResponse(
+                responseStream,
+                statusCode,
+                reasonPhrase,
+                headerLines);
+        }
+        catch
+        {
+            rawStream?.Dispose();
+            resp?.Dispose();
+            throw;
+        }
+    }
+
+    private static string BuildResponseHeaders(HttpResponseMessage resp)
+    {
         var headerLines = new StringBuilder();
         foreach (var h in resp.Headers)
         {
-            if (h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
+            if (IsSkippedResponseHeader(h.Key)) continue;
             headerLines.Append(h.Key).Append(": ").Append(string.Join(", ", h.Value)).Append("\r\n");
         }
         foreach (var h in resp.Content.Headers)
         {
-            if (h.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
+            if (IsSkippedResponseHeader(h.Key)) continue;
             headerLines.Append(h.Key).Append(": ").Append(string.Join(", ", h.Value)).Append("\r\n");
         }
         headerLines.Append("Access-Control-Allow-Origin: ").Append(VirtualOrigin).Append("\r\n");
+        headerLines.Append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
+        return headerLines.ToString();
+    }
 
-        args.Response = env.CreateWebResourceResponse(
-            responseStream,
-            (int)resp.StatusCode,
-            resp.ReasonPhrase ?? "OK",
-            headerLines.ToString());
+    private static bool IsSkippedResponseHeader(string name)
+    {
+        return name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("Connection", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("Keep-Alive", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("Upgrade", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("Access-Control-Allow-Origin", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("Access-Control-Expose-Headers", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string GetDefaultReasonPhrase(HttpStatusCode statusCode)
+    {
+        return statusCode switch
+        {
+            HttpStatusCode.OK => "OK",
+            HttpStatusCode.PartialContent => "Partial Content",
+            HttpStatusCode.NotModified => "Not Modified",
+            HttpStatusCode.NoContent => "No Content",
+            HttpStatusCode.RequestedRangeNotSatisfiable => "Range Not Satisfiable",
+            HttpStatusCode.NotFound => "Not Found",
+            _ => statusCode.ToString()
+        };
     }
 
     private static string EscapeJson(string input)
@@ -176,5 +280,106 @@ internal static class WebViewDaemonProxy
             .Replace("\"", "\\\"")
             .Replace("\r", " ")
             .Replace("\n", " ");
+    }
+
+    /// <summary>
+    /// Streams an HttpResponseMessage body directly to WebView2 without full-file buffering,
+    /// disposing both the response stream and owning HttpResponseMessage once WebView2 closes it.
+    /// </summary>
+    private sealed class HttpResponseStream : Stream
+    {
+        private readonly HttpResponseMessage _response;
+        private readonly Stream _inner;
+        private readonly long? _contentLength;
+        private long _position;
+        private bool _disposed;
+
+        public HttpResponseStream(HttpResponseMessage response, Stream inner, long? contentLength)
+        {
+            _response = response;
+            _inner = inner;
+            _contentLength = contentLength;
+        }
+
+        public override bool CanRead => !_disposed && _inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+
+        public override long Length => _contentLength ?? throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => _position;
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+            // Read-only response stream.
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int n = _inner.Read(buffer, offset, count);
+            _position += n;
+            return n;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int n = _inner.Read(buffer);
+            _position += n;
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int n = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            _position += n;
+            return n;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            if (origin == SeekOrigin.Current && offset == 0)
+            {
+                return _position;
+            }
+            throw new NotSupportedException();
+        }
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                if (disposing)
+                {
+                    try { _inner.Dispose(); } catch { }
+                    try { _response.Dispose(); } catch { }
+                }
+            }
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                try { await _inner.DisposeAsync().ConfigureAwait(false); } catch { }
+                try { _response.Dispose(); } catch { }
+            }
+            await base.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

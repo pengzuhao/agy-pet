@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const Version = "0.1.0"
+const Version = "2.1.0"
 
 // PetState enumerates the 9 pet states defined in DESIGN.md 3.1.
 type PetState string
@@ -621,6 +621,7 @@ type VoicePreset struct {
 	DefaultEmotion Emotion `json:"defaultEmotion"`
 	Speed          float64 `json:"speed"`
 	SampleText     string  `json:"sampleText"`
+	CacheVersion   string  `json:"cacheVersion,omitempty"`
 	IsCustom       bool    `json:"isCustom,omitempty"`
 	RefAudio       string  `json:"refAudio,omitempty"`
 	RefText        string  `json:"refText,omitempty"`
