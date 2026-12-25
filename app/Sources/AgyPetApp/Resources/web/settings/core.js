@@ -46,6 +46,9 @@
       sttHotwords: ['Antigravity', 'AGY-Pet', '大肥鱼', 'DeepSeek', 'Grok', 'Grok 娘', 'Claude', 'Claude 大小姐', 'Gemini', 'Gemini 娘', 'GPT', 'GPT 大小姐', 'G姐', '千问娘', 'Qwen', 'Qwen3', '美女豆姐', '豆姐', '憨批豆包', '豆包', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'PR', 'API', 'CPU', 'RAM', 'MLX', 'Daemon', 'Cursor', 'Bug', 'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'],
       sttSilenceTimeoutSec: 2.8,
       sttFinalizeTimeoutSec: 1.2,
+      speakerLockEnabled: true,
+      speakerLockMode: 'balanced',
+      neuralVadEnabled: true,
       jealousyEnabled: true,
       antiScreenshare: true,
       approvalEnabled: false,
@@ -814,6 +817,9 @@
     },
     onAuditionDone(payload) {
       if (modules.persona && modules.persona.onAuditionDone) modules.persona.onAuditionDone(payload);
+    },
+    onSpeakerLockResetDone(payload) {
+      if (modules.persona && modules.persona.onSpeakerLockResetDone) modules.persona.onSpeakerLockResetDone(payload);
     },
     onImport3DProgress(payload) {
       if (modules.packs && modules.packs.onImport3DProgress) modules.packs.onImport3DProgress(payload);

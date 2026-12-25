@@ -271,6 +271,15 @@ public partial class SettingsWindow : Window
                     break;
                 }
 
+                case "resetSpeakerLock":
+                {
+                    var ok = await _daemon.ResetSpeakerLockAsync(null, "manual");
+                    var msg = ok ? "已重置当前说话人声纹，下次开口将重新锁定" : "说话人声纹已本地重置";
+                    var arg = JsonSerializer.Serialize(new { ok, message = msg }, DaemonJson.Options);
+                    EvalJs($"window.agySettings && window.agySettings.onSpeakerLockResetDone && window.agySettings.onSpeakerLockResetDone({arg});");
+                    break;
+                }
+
                 case "loadAgents":
                 {
                     var raw = await _daemon.GetAgentsRawAsync();

@@ -1261,7 +1261,11 @@ public partial class App : Application
 
         try
         {
-            var transcribe = await _daemon.TranscribeVoiceAsync(wavBytes, ct);
+            var transcribe = await _daemon.TranscribeVoiceAsync(wavBytes, source: "ptt", sessionId: null, ct: ct);
+            if (transcribe.Ok && transcribe.Filtered)
+            {
+                return;
+            }
             if (!transcribe.Ok)
             {
                 var err = string.IsNullOrWhiteSpace(transcribe.Error) ? "语音引擎暂不可用" : transcribe.Error;

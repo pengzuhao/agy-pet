@@ -258,6 +258,15 @@ public sealed class AppConfig
     [JsonPropertyName("sttFinalizeTimeoutSec")]
     public double SttFinalizeTimeoutSec { get; set; } = 1.2;
 
+    [JsonPropertyName("speakerLockEnabled")]
+    public bool SpeakerLockEnabled { get; set; } = true;
+
+    [JsonPropertyName("speakerLockMode")]
+    public string SpeakerLockMode { get; set; } = "balanced";
+
+    [JsonPropertyName("neuralVadEnabled")]
+    public bool NeuralVadEnabled { get; set; } = true;
+
     [JsonPropertyName("taskReportMode")]
     public string TaskReportMode { get; set; } = "dispatched";
 

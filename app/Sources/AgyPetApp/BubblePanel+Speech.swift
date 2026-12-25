@@ -748,6 +748,17 @@ extension BubblePanelController {
         }
     }
 
+    func updateSpeakerRelockBanner(text: String?) {
+        let cleaned = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let next: String? = cleaned.isEmpty ? nil : cleaned
+        guard speakerRelockBannerText != next else { return }
+        speakerRelockBannerText = next
+        if case let .voiceChatStage(stage) = activeContent {
+            renderVoiceChatStage(stage, animatePopIn: false)
+            reposition()
+        }
+    }
+
     func renderVoiceChatStage(_ state: VoiceChatStageState, animatePopIn: Bool) {
         clearLiveRefs()
         let s = CGFloat(bubbleScale)
@@ -865,6 +876,16 @@ extension BubblePanelController {
                 scale: s
             )
             bodyViews.append(degBanner)
+        }
+
+        // 3.5 Optional Speaker-Lock Relock Hint Banner (clickable to reset first-speaker voiceprint)
+        if let relockText = speakerRelockBannerText, !relockText.isEmpty {
+            let relockBanner = makeSpeakerRelockBannerBox(
+                text: relockText,
+                maxWidth: innerWidth - 20,
+                scale: s
+            )
+            bodyViews.append(relockBanner)
         }
 
         // 4. Title Line
@@ -1126,6 +1147,45 @@ extension BubblePanelController {
             label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -9),
             label.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
             label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6)
+        ])
+        return box
+    }
+
+    private func makeSpeakerRelockBannerBox(text: String, maxWidth: CGFloat, scale s: CGFloat) -> NSView {
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor(srgbRed: 0.220, green: 0.741, blue: 0.973, alpha: 0.16).cgColor
+        box.layer?.borderColor = NSColor(srgbRed: 0.380, green: 0.820, blue: 1.0, alpha: 0.45).cgColor
+        box.layer?.borderWidth = 1.0
+        box.layer?.cornerRadius = (10.0 * s).rounded()
+        box.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = WrappingLabel(
+            text: "🎙️ \(text)",
+            font: NSFont.systemFont(ofSize: 11.0 * s, weight: .medium),
+            color: NSColor(srgbRed: 0.878, green: 0.961, blue: 1.0, alpha: 1.0),
+            maxWidth: max(80, maxWidth - 88)
+        )
+        label.translatesAutoresizingMaskIntoConstraints = false
+
+        let relockBtn = BubblePillButton(icon: nil, title: "重锁说话人", scale: s)
+        relockBtn.setHighlightedState(true)
+        relockBtn.toolTip = "点击重置当前首音说话人声纹锁定，下次开口自动重新锁定"
+        relockBtn.onClick = { [weak self] in
+            self?.onResetSpeakerLockRequested?()
+        }
+
+        let row = NSStackView(views: [label, makeSpacer(), relockBtn])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 9),
+            row.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -9),
+            row.topAnchor.constraint(equalTo: box.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -6)
         ])
         return box
     }

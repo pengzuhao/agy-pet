@@ -491,6 +491,10 @@
   const selSTTBackend = document.getElementById('sel-stt-backend');
   const sttSilenceSlider = document.getElementById('stt-silence-slider');
   const sttSilencePill = document.getElementById('stt-silence-pill');
+  const swNeuralVad = document.getElementById('sw-neural-vad');
+  const swSpeakerLock = document.getElementById('sw-speaker-lock');
+  const selSpeakerLockMode = document.getElementById('sel-speaker-lock-mode');
+  const btnResetSpeakerLock = document.getElementById('btn-reset-speaker-lock');
   const voiceLocalBadge = document.getElementById('voice-local-badge');
   const voiceLocalSttChip = document.getElementById('voice-local-stt-chip');
   const voiceLocalTtsChip = document.getElementById('voice-local-tts-chip');
@@ -695,6 +699,13 @@
       sttSilenceSlider.value = sec.toFixed(1);
       if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
     }
+    if (swNeuralVad) swNeuralVad.checked = state.config.neuralVadEnabled !== false;
+    if (swSpeakerLock) swSpeakerLock.checked = state.config.speakerLockEnabled !== false;
+    if (selSpeakerLockMode) {
+      const m = String(state.config.speakerLockMode || 'balanced').toLowerCase();
+      selSpeakerLockMode.value = (m === 'relaxed' || m === 'strict') ? m : 'balanced';
+      selSpeakerLockMode.disabled = state.config.speakerLockEnabled === false;
+    }
     renderHotwordsTags();
     syncLocalVoiceBadge();
   }
@@ -726,6 +737,45 @@
       flashVoiceToast(`断句等待已设为 ${sec.toFixed(1)}s`);
     };
   }
+  if (swNeuralVad) swNeuralVad.onchange = () => {
+    const enabled = !!swNeuralVad.checked;
+    state.config.neuralVadEnabled = enabled;
+    core.saveConfigPatch({ neuralVadEnabled: enabled });
+    flashVoiceToast(enabled ? '已开启神经人声检测' : '已关闭神经人声检测');
+  };
+  if (swSpeakerLock) swSpeakerLock.onchange = () => {
+    const enabled = !!swSpeakerLock.checked;
+    state.config.speakerLockEnabled = enabled;
+    if (selSpeakerLockMode) selSpeakerLockMode.disabled = !enabled;
+    core.saveConfigPatch({ speakerLockEnabled: enabled });
+    flashVoiceToast(enabled ? '已开启连续聊天首音锁定' : '已关闭连续聊天首音锁定');
+  };
+  if (selSpeakerLockMode) selSpeakerLockMode.onchange = () => {
+    const mode = selSpeakerLockMode.value || 'balanced';
+    state.config.speakerLockMode = mode;
+    core.saveConfigPatch({ speakerLockMode: mode });
+    flashVoiceToast(`声纹锁定严格度已设为「${mode === 'relaxed' ? '宽松' : mode === 'strict' ? '严格' : '均衡'}」`);
+  };
+  if (btnResetSpeakerLock) btnResetSpeakerLock.addEventListener('click', () => {
+    btnResetSpeakerLock.disabled = true;
+    const hasNative = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPet);
+    if (hasNative) {
+      postNative({ type: 'resetSpeakerLock' });
+      setTimeout(() => { btnResetSpeakerLock.disabled = false; }, 1200);
+    } else {
+      fetch(`${core.getDaemonBaseUrl()}/api/voice/speaker/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'manual' })
+      }).then((r) => {
+        btnResetSpeakerLock.disabled = false;
+        flashVoiceToast(r.ok ? '已重置当前说话人声纹，下次开口将重新锁定' : '重置声纹失败，请检查本地服务');
+      }).catch(() => {
+        btnResetSpeakerLock.disabled = false;
+        flashVoiceToast('重置声纹失败，请检查本地服务');
+      });
+    }
+  });
 
   // =========================================================================
   // 5.3 Commercial Cloud Provider Optional Extension (Collapsed & OFF Default)
@@ -1289,6 +1339,10 @@
     onAuditionDone({ ok, message }) {
       if (auditionBtn) auditionBtn.disabled = false;
       if (auditionMsg) auditionMsg.textContent = (ok ? '🎵 ' : '⚠️ ') + (message || '');
+    },
+    onSpeakerLockResetDone({ ok, message }) {
+      if (btnResetSpeakerLock) btnResetSpeakerLock.disabled = false;
+      flashVoiceToast(message || (ok ? '已重置当前说话人声纹' : '重置声纹失败'));
     },
     onCustomImportResult({ kind, ok, message }) {
       if (kind === 'voice') {

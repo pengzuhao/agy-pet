@@ -102,6 +102,7 @@ final class BubblePanelController: NSObject {
     }
     var micGuardBannerText: String?
     var sttDegradedReason: String?
+    var speakerRelockBannerText: String?
     var isShowingQuota = false
     var isQuotaPinned = false
     var isShowingSystem = false
@@ -179,6 +180,7 @@ final class BubblePanelController: NSObject {
     var onManualCommitUtteranceRequested: (() -> Void)?
     var onManualExtendWaitRequested: (() -> Void)?
     var onOpenTranscriptDrawerRequested: (() -> Void)?
+    var onResetSpeakerLockRequested: (() -> Void)?
     var shouldIgnoreQuotaOutsideClick: (() -> Bool)?
     var onQuotaStateChanged: ((_ visible: Bool, _ pinned: Bool) -> Void)?
 
