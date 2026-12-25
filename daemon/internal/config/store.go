@@ -823,6 +823,12 @@ func applyVoiceEndpointPatch(dst *model.VoiceProviderEndpointConfig, p *model.Vo
 	if p.Model != nil {
 		dst.Model = strings.TrimSpace(*p.Model)
 	}
+	if p.STTModel != nil {
+		dst.STTModel = strings.TrimSpace(*p.STTModel)
+	}
+	if p.TTSModel != nil {
+		dst.TTSModel = strings.TrimSpace(*p.TTSModel)
+	}
 	if p.VoiceID != nil {
 		dst.VoiceID = strings.TrimSpace(*p.VoiceID)
 	}
@@ -898,6 +904,13 @@ func normalizeVoiceProviders(vp *model.VoiceProvidersConfig) error {
 	}
 	if vp.OpenAICompatible.BaseURL == "" {
 		vp.OpenAICompatible.BaseURL = def.OpenAICompatible.BaseURL
+	}
+	for _, ep := range []*model.VoiceProviderEndpointConfig{
+		&vp.Volcengine, &vp.DashScope, &vp.Deepgram, &vp.OpenAICompatible,
+	} {
+		ep.Model = strings.TrimSpace(ep.Model)
+		ep.STTModel = strings.TrimSpace(ep.STTModel)
+		ep.TTSModel = strings.TrimSpace(ep.TTSModel)
 	}
 	return nil
 }
