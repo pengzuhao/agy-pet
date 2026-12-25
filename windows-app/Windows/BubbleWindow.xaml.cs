@@ -130,13 +130,17 @@ public partial class BubbleWindow : Window
         var active = activeSessions ?? new List<ActiveSession>();
         var done = completedTasks ?? new List<CompletedTask>();
 
-        int running = active.Count(s => !string.Equals(s.Status, "approval", StringComparison.OrdinalIgnoreCase));
-        int approvalCount = Math.Max(pendingApprovals, active.Count(s => string.Equals(s.Status, "approval", StringComparison.OrdinalIgnoreCase)));
+        var runningSessions = active.Where(s => !string.Equals(s.Status, "approval", StringComparison.OrdinalIgnoreCase)).ToList();
+        var approvalSessions = active.Where(s => string.Equals(s.Status, "approval", StringComparison.OrdinalIgnoreCase)).ToList();
+        int running = runningSessions.Count;
+        int approvalCount = Math.Max(pendingApprovals, approvalSessions.Count);
         int errorCount = done.Count(d => string.Equals(d.Status, "error", StringComparison.OrdinalIgnoreCase));
+        int successDoneCount = done.Count - errorCount;
         int doneCount = done.Count;
 
         if (running == 0 && approvalCount == 0 && doneCount == 0)
         {
+            TaskPillBorder.ToolTip = null;
             TaskPillBorder.Visibility = Visibility.Collapsed;
             SyncWindowVisibility();
             return;
@@ -144,19 +148,38 @@ public partial class BubbleWindow : Window
 
         if (approvalCount > 0)
         {
-            TaskPillText.Text = running > 0
-                ? $"⚡ {running} 运行中 · 🛡️ {approvalCount} 待审批"
-                : $"🛡️ {approvalCount} 项待审批";
+            if (running == 0 && doneCount == 0)
+            {
+                TaskPillText.Text = $"🛡️ {approvalCount} 项待审批";
+            }
+            else
+            {
+                var parts = new List<string>();
+                if (running > 0) parts.Add(doneCount == 0 ? $"⚡ {running} 运行中" : $"⚡ {running}");
+                parts.Add($"🛡️ {approvalCount} 待审批");
+                if (successDoneCount > 0) parts.Add($"✓ {successDoneCount}");
+                if (errorCount > 0) parts.Add($"⚠️ {errorCount}");
+                TaskPillText.Text = string.Join(" · ", parts);
+            }
             TaskPillBorder.Background = new SolidColorBrush(Color.FromArgb(0xEC, 0x78, 0x35, 0x0F));
             TaskPillBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x99, 0xFB, 0xBF, 0x24));
         }
         else if (running > 0)
         {
-            TaskPillText.Text = doneCount > 0
-                ? $"⚡ {running} 运行中 · ✓ {doneCount}"
-                : $"⚡ {running} 运行中";
+            var parts = new List<string> { $"⚡ {running} 运行中" };
+            if (successDoneCount > 0) parts.Add($"✓ {successDoneCount}");
+            if (errorCount > 0) parts.Add($"⚠️ {errorCount}");
+            TaskPillText.Text = string.Join(" · ", parts);
             TaskPillBorder.Background = new SolidColorBrush(Color.FromArgb(0xEB, 0x3B, 0x1D, 0x6E));
             TaskPillBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x99, 0xC4, 0xB5, 0xFD));
+        }
+        else if (errorCount > 0 && successDoneCount > 0)
+        {
+            _hasDoneTasksOnly = true;
+            TaskPillText.Text = $"✓ {successDoneCount} · ⚠️ {errorCount}";
+            TaskPillBorder.Background = new SolidColorBrush(Color.FromArgb(0xEC, 0x78, 0x35, 0x0F));
+            TaskPillBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x99, 0xFB, 0xBF, 0x24));
+            _taskDoneFadeTimer.Start();
         }
         else if (errorCount > 0)
         {
@@ -175,9 +198,99 @@ public partial class BubbleWindow : Window
             _taskDoneFadeTimer.Start();
         }
 
+        var tipLines = new List<string> { $"进行中 {running} · 审批中 {approvalCount} · 已完成 {doneCount}" };
+        var shownApprovals = approvalSessions.Take(6).ToList();
+        foreach (var s in shownApprovals)
+        {
+            tipLines.Add($"🛡️ {FormatApprovalTooltipLabel(s)}");
+        }
+        int remainingApprovals = approvalCount - shownApprovals.Count;
+        if (remainingApprovals > 0)
+        {
+            tipLines.Add(shownApprovals.Count == 0
+                ? $"🛡️ 等待审批（共 {approvalCount} 项）"
+                : $"🛡️ …及其他 {remainingApprovals} 项");
+        }
+
+        var shownRunning = runningSessions.Take(4).ToList();
+        foreach (var s in shownRunning)
+        {
+            var input = CleanTooltipText(s.LastUserInput);
+            var tool = CleanTooltipText(s.LastTool);
+            var raw = !string.IsNullOrEmpty(input) ? input : (!string.IsNullOrEmpty(tool) ? tool : "处理中");
+            tipLines.Add($"⚡ {TruncateTooltipText(raw, 36)}");
+        }
+        int remainingRunning = running - shownRunning.Count;
+        if (remainingRunning > 0)
+        {
+            tipLines.Add($"⚡ …及其他 {remainingRunning} 项");
+        }
+
+        var shownDone = done.Skip(Math.Max(0, done.Count - 3)).Reverse().ToList();
+        foreach (var d in shownDone)
+        {
+            var icon = string.Equals(d.Status, "error", StringComparison.OrdinalIgnoreCase) ? "⚠️" : "✓";
+            var summary = CleanTooltipText(d.Summary);
+            var raw = !string.IsNullOrEmpty(summary)
+                ? summary
+                : (string.Equals(d.Status, "error", StringComparison.OrdinalIgnoreCase) ? "任务出错" : "已完成");
+            tipLines.Add($"{icon} {TruncateTooltipText(raw, 36)}");
+        }
+        int remainingDone = doneCount - shownDone.Count;
+        if (remainingDone > 0)
+        {
+            tipLines.Add($"…及其他 {remainingDone} 项");
+        }
+        TaskPillBorder.ToolTip = string.Join("\n", tipLines);
+
         TaskPillBorder.Visibility = Visibility.Visible;
         SyncWindowVisibility();
         Reposition();
+    }
+
+    private static string CleanTooltipText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        return string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static string TruncateTooltipText(string text, int maxLength)
+    {
+        if (maxLength <= 1 || text.Length <= maxLength) return text;
+        return text[..(maxLength - 1)] + "…";
+    }
+
+    private static string FormatApprovalTooltipLabel(ActiveSession session)
+    {
+        var title = CleanTooltipText(session.LastUserInput);
+        var summary = CleanTooltipText(session.ApprovalSummary);
+        var tool = CleanTooltipText(session.LastTool);
+
+        if (!string.IsNullOrEmpty(title) && !string.IsNullOrEmpty(summary))
+        {
+            if (string.Equals(title, summary, StringComparison.OrdinalIgnoreCase))
+            {
+                return TruncateTooltipText(summary, 42);
+            }
+            return $"{TruncateTooltipText(title, 18)} · {TruncateTooltipText(summary, 24)}";
+        }
+        if (!string.IsNullOrEmpty(summary))
+        {
+            return TruncateTooltipText(summary, 42);
+        }
+        if (!string.IsNullOrEmpty(title) && !string.IsNullOrEmpty(tool))
+        {
+            return $"{TruncateTooltipText(title, 18)} · {TruncateTooltipText(tool, 24)}";
+        }
+        if (!string.IsNullOrEmpty(title))
+        {
+            return TruncateTooltipText(title, 42);
+        }
+        if (!string.IsNullOrEmpty(tool))
+        {
+            return TruncateTooltipText(tool, 42);
+        }
+        return "等待审批";
     }
 
     public void ShowSpeechBubble(BubblePayload bubble)

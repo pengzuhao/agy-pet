@@ -2158,24 +2158,92 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
         }
 
-        // Detailed hover tooltip in exact order: 进行中 · 审批中 · 已完成
+        // Detailed hover tooltip: pending approvals first (never silently dropped), then running, then completed
         var tipLines: [String] = ["进行中 \(runningCount) · 审批中 \(approvalCount) · 已完成 \(doneCount)"]
-        for s in runningTasks.prefix(3) {
-            let label = (s.lastUserInput?.isEmpty == false ? s.lastUserInput! : (s.lastTool ?? "处理中")).prefix(36)
-            tipLines.append("⚡ \(label)")
+
+        let maxApprovalsShown = 6
+        let shownApprovals = Array(approvalTasks.prefix(maxApprovalsShown))
+        for s in shownApprovals {
+            tipLines.append("🛡️ \(formatApprovalTooltipLabel(s))")
         }
-        for s in approvalTasks.prefix(3) {
-            let label = (s.approvalSummary?.isEmpty == false ? s.approvalSummary! : (s.lastTool ?? "等待审批")).prefix(36)
-            tipLines.append("🛡️ \(label)")
+        let remainingApprovals = approvalCount - shownApprovals.count
+        if remainingApprovals > 0 {
+            if shownApprovals.isEmpty {
+                tipLines.append("🛡️ 等待审批（共 \(approvalCount) 项）")
+            } else {
+                tipLines.append("🛡️ …及其他 \(remainingApprovals) 项")
+            }
         }
-        for d in completedTasks.suffix(3).reversed() {
+
+        let maxRunningShown = 4
+        let shownRunning = Array(runningTasks.prefix(maxRunningShown))
+        for s in shownRunning {
+            let input = cleanTooltipText(s.lastUserInput)
+            let tool = cleanTooltipText(s.lastTool)
+            let raw = !input.isEmpty ? input : (!tool.isEmpty ? tool : "处理中")
+            tipLines.append("⚡ \(truncateTooltipText(raw, maxLength: 36))")
+        }
+        let remainingRunning = runningCount - shownRunning.count
+        if remainingRunning > 0 {
+            tipLines.append("⚡ …及其他 \(remainingRunning) 项")
+        }
+
+        let maxCompletedShown = 3
+        let shownCompleted = Array(completedTasks.suffix(maxCompletedShown).reversed())
+        for d in shownCompleted {
             let icon = d.status == "error" ? "⚠️" : "✓"
-            tipLines.append("\(icon) \(d.summary.prefix(36))")
+            let summary = cleanTooltipText(d.summary)
+            let raw = summary.isEmpty ? (d.status == "error" ? "任务出错" : "已完成") : summary
+            tipLines.append("\(icon) \(truncateTooltipText(raw, maxLength: 36))")
         }
+        let remainingCompleted = doneCount - shownCompleted.count
+        if remainingCompleted > 0 {
+            tipLines.append("…及其他 \(remainingCompleted) 项")
+        }
+
         taskBadgeBtn.toolTip = tipLines.joined(separator: "\n")
 
         taskBadgeBtn.isHidden = false
         layoutOverlays()
+    }
+
+    private func cleanTooltipText(_ text: String?) -> String {
+        guard let text else { return "" }
+        return text
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+
+    private func truncateTooltipText(_ text: String, maxLength: Int) -> String {
+        guard maxLength > 1, text.count > maxLength else { return text }
+        return String(text.prefix(maxLength - 1)) + "…"
+    }
+
+    private func formatApprovalTooltipLabel(_ session: ActiveSessionInfo) -> String {
+        let title = cleanTooltipText(session.lastUserInput)
+        let summary = cleanTooltipText(session.approvalSummary)
+        let tool = cleanTooltipText(session.lastTool)
+
+        if !title.isEmpty && !summary.isEmpty {
+            if title.caseInsensitiveCompare(summary) == .orderedSame {
+                return truncateTooltipText(summary, maxLength: 42)
+            }
+            return "\(truncateTooltipText(title, maxLength: 18)) · \(truncateTooltipText(summary, maxLength: 24))"
+        }
+        if !summary.isEmpty {
+            return truncateTooltipText(summary, maxLength: 42)
+        }
+        if !title.isEmpty && !tool.isEmpty {
+            return "\(truncateTooltipText(title, maxLength: 18)) · \(truncateTooltipText(tool, maxLength: 24))"
+        }
+        if !title.isEmpty {
+            return truncateTooltipText(title, maxLength: 42)
+        }
+        if !tool.isEmpty {
+            return truncateTooltipText(tool, maxLength: 42)
+        }
+        return "等待审批"
     }
 
     private func flashChip(_ text: String) {
