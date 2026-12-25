@@ -543,13 +543,14 @@ extension AppDelegate {
         }
         let activeList = snapshot.activeSessions ?? []
         let pendingCount = snapshot.pendingApprovals ?? 0
+        let effectiveApprovalCount = max(activeList.filter { $0.status == "approval" }.count, pendingCount)
         petController.setTasksState(
             active: activeList,
             pendingApprovals: pendingCount,
             completed: snapshot.completedTasks ?? []
         )
         statusBarController.runningTaskCount = activeList.filter { $0.status != "approval" }.count
-        statusBarController.pendingApprovalCount = max(activeList.filter { $0.status == "approval" }.count, pendingCount)
+        statusBarController.pendingApprovalCount = effectiveApprovalCount
         systemMonitor.syncSnoozedCategoriesFromDaemon(snapshot.snoozedCategoryNames)
 
         let daemonShowcase = snapshot.showcaseActive ?? false
@@ -565,8 +566,11 @@ extension AppDelegate {
         self.lastDaemonState = nextState
         if !isAudioSpeaking && nextState != petController.currentState {
             petController.setState(nextState)
-            statusBarController.updateIcon(state: nextState, connected: daemonConnected)
         }
+        let iconState: PetState = effectiveApprovalCount > 0
+            ? .approval
+            : (isAudioSpeaking ? .speaking : nextState)
+        statusBarController.updateIcon(state: iconState, connected: daemonConnected)
 
         if let approval = snapshot.approval {
             bubbleController.showApproval(approval)

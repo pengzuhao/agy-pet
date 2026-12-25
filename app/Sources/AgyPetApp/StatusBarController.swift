@@ -82,25 +82,29 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         self.daemonConnected = connected
         guard let button = statusItem.button else { return }
 
+        let isApprovalAlert = pendingApprovalCount > 0 || state == .approval
         let symbolName: String
-        switch state {
-        case .approval:
+        if isApprovalAlert {
             symbolName = "exclamationmark.shield.fill"
-        case .speaking:
-            symbolName = "waveform"
-        case .jealous:
-            symbolName = "bolt.heart.fill"
-        case .sleeping:
-            symbolName = "moon.zzz.fill"
-        default:
-            symbolName = "sparkles"
+        } else {
+            switch state {
+            case .speaking:
+                symbolName = "waveform"
+            case .jealous:
+                symbolName = "bolt.heart.fill"
+            case .sleeping:
+                symbolName = "moon.zzz.fill"
+            default:
+                symbolName = "sparkles"
+            }
         }
 
-        let iconKey = "\(symbolName)|\(connected)"
+        let iconKey = "\(symbolName)|\(isApprovalAlert)|\(connected)"
         if iconKey == lastIconStateKey { return }
         lastIconStateKey = iconKey
 
-        if let img = symbolImage(symbolName, pointSize: 14.0) {
+        let tint: NSColor? = isApprovalAlert ? .systemOrange : nil
+        if let img = symbolImage(symbolName, tint: tint, pointSize: 14.0) {
             button.image = img
             button.title = ""
         } else {
@@ -201,10 +205,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             let stateText = isChatModeActive ? "连续聊天中" : currentState.displayLabel
             headerTitle = "\(packLabel) · \(stateText)"
         }
+        let headerTint: NSColor
+        if !daemonConnected {
+            headerTint = .tertiaryLabelColor
+        } else if pendingApprovalCount > 0 {
+            headerTint = .systemOrange
+        } else {
+            headerTint = .systemGreen
+        }
         let header = makeItem(
             title: headerTitle,
             symbol: "circle.fill",
-            tint: daemonConnected ? .systemGreen : .tertiaryLabelColor
+            tint: headerTint
         )
         header.isEnabled = false
         menu.addItem(header)
