@@ -162,7 +162,11 @@ public partial class App : Application
         try { _daemon?.StopSse(); } catch { }
 
         // Must run BEFORE disposing _daemon so POST /api/shutdown uses _daemon's configured BaseUrl & auth.token.
-        StopManagedDaemon();
+        // Skip when relaunching: RelaunchApplication() already stopped the old daemon before spawning the new instance.
+        if (!_isRelaunching)
+        {
+            StopManagedDaemon();
+        }
 
         try { _daemon?.Dispose(); } catch { }
         try { _triageRefreshGate.Dispose(); } catch { }
