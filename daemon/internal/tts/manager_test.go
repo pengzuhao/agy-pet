@@ -451,3 +451,143 @@ func TestEnsureRunningDetectsStale401AndForwardsSilenceMsAndStreamMeta(t *testin
 		t.Fatalf("expected json silence_ms=980, got %d", gotJSONSilence)
 	}
 }
+
+func TestTranscribeWithOptionsAndSpeakerGateClientMethods(t *testing.T) {
+	const token = "speaker-test-token"
+	var gotTranscribeQuery string
+	var gotTranscribeHeaders http.Header
+	var gotProbeQuery string
+	var gotProbeCT string
+	var gotResetBody map[string]string
+	var gotStatusSession string
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" && r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/stt/transcribe":
+			gotTranscribeQuery = r.URL.RawQuery
+			gotTranscribeHeaders = r.Header.Clone()
+			_, _ = w.Write([]byte(`{
+				"ok":true,"text":"","rawText":"","filtered":true,"filterReason":"speaker_mismatch",
+				"hasSpeech":true,"speechSec":1.4,"speechRatio":0.72,"speakerScore":0.21,"threshold":0.45,
+				"lockState":"locked","enrolledSpeechSec":3.2,"rejectedStreak":2,"degraded":false,
+				"backend":"qwen3_asr","engine":"speaker_gate","durationSec":1.9,"latencyMs":38
+			}`))
+		case "/speaker/status":
+			gotStatusSession = r.URL.Query().Get("session_id")
+			_, _ = w.Write([]byte(`{
+				"ok":true,"available":true,"vadAvailable":true,"speakerAvailable":true,
+				"vadBackend":"ten_vad","speakerBackend":"campplus","modelLoaded":true,
+				"sessionId":"sess-42","lockState":"locked","enrolledSpeechSec":3.5,"rejectedStreak":1,"mode":"strict"
+			}`))
+		case "/speaker/reset":
+			_ = json.NewDecoder(r.Body).Decode(&gotResetBody)
+			_, _ = w.Write([]byte(`{"ok":true,"sessionId":"sess-42","lockState":"unlocked","reset":true}`))
+		case "/speaker/probe":
+			gotProbeQuery = r.URL.RawQuery
+			gotProbeCT = r.Header.Get("Content-Type")
+			_, _ = w.Write([]byte(`{
+				"ok":true,"available":true,"hasSpeech":true,"speechSec":0.8,"speechRatio":0.66,
+				"allowed":false,"filtered":true,"filterReason":"speaker_mismatch","speakerScore":0.18,
+				"threshold":0.34,"lockState":"locked","enrolledSpeechSec":3.5,"rejectedStreak":2,"latencyMs":24
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+
+	mgr := NewManager(Options{
+		BaseURL:      "http://mock-speaker.local",
+		HTTPClient:   client,
+		DisableSpawn: true,
+		AuthToken:    token,
+	})
+	defer mgr.Close()
+
+	// While sleeping, speaker endpoints must return ErrUnavailable without spawning.
+	if _, err := mgr.SpeakerStatus(context.Background(), "sess-42"); err != ErrUnavailable {
+		t.Fatalf("expected ErrUnavailable for SpeakerStatus while sleeping, got %v", err)
+	}
+	if _, err := mgr.SpeakerReset(context.Background(), "sess-42", "manual"); err != ErrUnavailable {
+		t.Fatalf("expected ErrUnavailable for SpeakerReset while sleeping, got %v", err)
+	}
+	if _, err := mgr.SpeakerProbe(context.Background(), []byte{1, 2, 3, 4}, "audio/pcm", 16000, "sess-42", "balanced", false, true, true); err != ErrUnavailable {
+		t.Fatalf("expected ErrUnavailable for SpeakerProbe while sleeping, got %v", err)
+	}
+
+	// TranscribeWithOptions transitions manager to ready and forwards all speaker-gate params & headers.
+	allowEnroll := false
+	wav := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), []byte{1, 2, 3, 4}...)
+	tr, err := mgr.TranscribeWithOptions(context.Background(), wav, TranscribeOptions{
+		Backend:     "qwen3_asr",
+		Language:    "auto",
+		PackID:      "dafeiyu",
+		SampleRate:  16000,
+		SessionID:   "sess-42",
+		Source:      "chat",
+		NeuralVAD:   true,
+		SpeakerLock: true,
+		LockMode:    "strict",
+		AllowEnroll: &allowEnroll,
+	})
+	if err != nil {
+		t.Fatalf("TranscribeWithOptions failed: %v", err)
+	}
+	for _, needle := range []string{"session_id=sess-42", "source=chat", "neural_vad=true", "speaker_lock=true", "lock_mode=strict", "allow_enroll=false"} {
+		if !strings.Contains(gotTranscribeQuery, needle) {
+			t.Fatalf("missing %q in transcribe query %q", needle, gotTranscribeQuery)
+		}
+	}
+	if gotTranscribeHeaders.Get("X-STT-Session-Id") != "sess-42" ||
+		gotTranscribeHeaders.Get("X-STT-Source") != "chat" ||
+		gotTranscribeHeaders.Get("X-STT-Neural-Vad") != "true" ||
+		gotTranscribeHeaders.Get("X-STT-Speaker-Lock") != "true" ||
+		gotTranscribeHeaders.Get("X-STT-Lock-Mode") != "strict" ||
+		gotTranscribeHeaders.Get("X-STT-Allow-Enroll") != "false" {
+		t.Fatalf("unexpected X-STT-* headers: %+v", gotTranscribeHeaders)
+	}
+	if !tr.Filtered || tr.FilterReason != "speaker_mismatch" || tr.HasSpeech == nil || !*tr.HasSpeech ||
+		tr.SpeakerScore != 0.21 || tr.Threshold != 0.45 || tr.LockState != "locked" || tr.RejectedStreak != 2 || tr.EnrolledSpeechSec != 3.2 {
+		t.Fatalf("unexpected filtered TranscribeResponse: %+v", tr)
+	}
+
+	// Now ready: SpeakerStatus, SpeakerProbe, SpeakerReset succeed.
+	st, err := mgr.SpeakerStatus(context.Background(), "sess-42")
+	if err != nil {
+		t.Fatalf("SpeakerStatus failed: %v", err)
+	}
+	if gotStatusSession != "sess-42" || !st.Available || !st.VADAvailable || !st.SpeakerAvailable || st.LockState != "locked" || st.Mode != "strict" {
+		t.Fatalf("unexpected SpeakerStatusResponse: %+v (session=%q)", st, gotStatusSession)
+	}
+
+	pr, err := mgr.SpeakerProbe(context.Background(), []byte{0, 1, 2, 3}, "audio/pcm", 16000, "sess-42", "strict", false, true, true)
+	if err != nil {
+		t.Fatalf("SpeakerProbe failed: %v", err)
+	}
+	if gotProbeCT != "audio/pcm" || !strings.Contains(gotProbeQuery, "session_id=sess-42") || !strings.Contains(gotProbeQuery, "allow_enroll=false") || !strings.Contains(gotProbeQuery, "mode=strict") {
+		t.Fatalf("unexpected probe request: ct=%q query=%q", gotProbeCT, gotProbeQuery)
+	}
+	if !pr.OK || !pr.Available || pr.Allowed || !pr.Filtered || pr.FilterReason != "speaker_mismatch" || pr.RejectedStreak != 2 {
+		t.Fatalf("unexpected SpeakerProbeResponse: %+v", pr)
+	}
+
+	rs, err := mgr.SpeakerReset(context.Background(), "sess-42", "manual")
+	if err != nil {
+		t.Fatalf("SpeakerReset failed: %v", err)
+	}
+	if gotResetBody["session_id"] != "sess-42" || gotResetBody["reason"] != "manual" || !rs.OK || !rs.Reset || rs.LockState != "unlocked" {
+		t.Fatalf("unexpected SpeakerReset result: %+v body=%+v", rs, gotResetBody)
+	}
+}

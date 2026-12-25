@@ -23,22 +23,38 @@ type STTRequest struct {
 	Hotwords    []string
 	Backend     string
 	PackID      string
+	SessionID   string
+	Source      string
+	NeuralVAD   bool
+	SpeakerLock bool
+	LockMode    string
+	AllowEnroll *bool
 }
 
 // STTResult is the normalized transcription result across local and cloud providers.
 type STTResult struct {
-	OK          bool    `json:"ok"`
-	Text        string  `json:"text"`
-	RawText     string  `json:"raw_text,omitempty"`
-	Backend     string  `json:"backend,omitempty"`
-	Engine      string  `json:"engine,omitempty"`
-	Provider    string  `json:"provider"`
-	Language    string  `json:"language,omitempty"`
-	DurationSec float64 `json:"durationSec,omitempty"`
-	DurationMs  int     `json:"duration_ms,omitempty"`
-	TrimmedMs   int     `json:"trimmed_ms,omitempty"`
-	LatencyMs   int     `json:"latencyMs,omitempty"`
-	Degraded    bool    `json:"degraded,omitempty"`
+	OK                bool    `json:"ok"`
+	Text              string  `json:"text"`
+	RawText           string  `json:"raw_text,omitempty"`
+	Backend           string  `json:"backend,omitempty"`
+	Engine            string  `json:"engine,omitempty"`
+	Provider          string  `json:"provider"`
+	Language          string  `json:"language,omitempty"`
+	DurationSec       float64 `json:"durationSec,omitempty"`
+	DurationMs        int     `json:"duration_ms,omitempty"`
+	TrimmedMs         int     `json:"trimmed_ms,omitempty"`
+	LatencyMs         int     `json:"latencyMs,omitempty"`
+	Degraded          bool    `json:"degraded,omitempty"`
+	Filtered          bool    `json:"filtered,omitempty"`
+	FilterReason      string  `json:"filterReason,omitempty"`
+	HasSpeech         *bool   `json:"hasSpeech,omitempty"`
+	SpeechSec         float64 `json:"speechSec,omitempty"`
+	SpeechRatio       float64 `json:"speechRatio,omitempty"`
+	SpeakerScore      float64 `json:"speakerScore,omitempty"`
+	Threshold         float64 `json:"threshold,omitempty"`
+	LockState         string  `json:"lockState,omitempty"`
+	EnrolledSpeechSec float64 `json:"enrolledSpeechSec,omitempty"`
+	RejectedStreak    int     `json:"rejectedStreak,omitempty"`
 }
 
 // TTSRequest describes a text-to-speech synthesis request.

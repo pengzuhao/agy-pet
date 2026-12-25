@@ -566,6 +566,24 @@ type voiceTranscribeRequest struct {
 	Backend       string   `json:"backend"`
 	Language      string   `json:"language"`
 	Hotwords      []string `json:"hotwords"`
+	SessionID     string   `json:"sessionId"`
+	SessionIDSn   string   `json:"session_id"`
+	Source        string   `json:"source"`
+	SampleRate    int      `json:"sample_rate"`
+	SampleRateC   int      `json:"sampleRate"`
+	AllowEnroll   *bool    `json:"allowEnroll"`
+	AllowEnrollSn *bool    `json:"allow_enroll"`
+}
+
+func parseBoolParam(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes", "on":
+		return true, true
+	case "false", "0", "no", "off":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func isValidWAVAudio(data []byte, allowStubRIFF bool) bool {
@@ -596,6 +614,17 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 	backend := cfg.STTBackend
 	language := "auto"
 	hotwords := cfg.STTHotwords
+	sampleRate := 16000
+	q := r.URL.Query()
+	sessionID := firstNonEmpty(q.Get("session_id"), q.Get("sessionId"), r.Header.Get("X-STT-Session-Id"))
+	source := strings.ToLower(firstNonEmpty(q.Get("source"), r.Header.Get("X-STT-Source")))
+	var allowEnroll *bool
+	if v, ok := parseBoolParam(firstNonEmpty(q.Get("allow_enroll"), q.Get("allowEnroll"), r.Header.Get("X-STT-Allow-Enroll"))); ok {
+		allowEnroll = &v
+	}
+	if sr, err := strconv.Atoi(firstNonEmpty(q.Get("sample_rate"), q.Get("sampleRate"), r.Header.Get("X-Audio-Sample-Rate"))); err == nil && sr > 0 {
+		sampleRate = sr
+	}
 	var audioBytes []byte
 
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
@@ -632,6 +661,22 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		if len(req.Hotwords) > 0 {
 			hotwords = req.Hotwords
 		}
+		if sid := firstNonEmpty(req.SessionID, req.SessionIDSn); sid != "" {
+			sessionID = sid
+		}
+		if src := strings.ToLower(strings.TrimSpace(req.Source)); src != "" {
+			source = src
+		}
+		if req.SampleRate > 0 {
+			sampleRate = req.SampleRate
+		} else if req.SampleRateC > 0 {
+			sampleRate = req.SampleRateC
+		}
+		if req.AllowEnroll != nil {
+			allowEnroll = req.AllowEnroll
+		} else if req.AllowEnrollSn != nil {
+			allowEnroll = req.AllowEnrollSn
+		}
 	} else {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil || len(raw) == 0 {
@@ -643,14 +688,14 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		audioBytes = raw
-		if q := strings.TrimSpace(r.URL.Query().Get("backend")); q != "" {
-			backend = q
+		if qb := strings.TrimSpace(q.Get("backend")); qb != "" {
+			backend = qb
 		}
-		if q := strings.TrimSpace(r.URL.Query().Get("language")); q != "" {
-			language = q
+		if ql := strings.TrimSpace(q.Get("language")); ql != "" {
+			language = ql
 		}
-		if q := strings.TrimSpace(r.URL.Query().Get("hotwords")); q != "" {
-			hotwords = strings.Split(q, ",")
+		if qh := strings.TrimSpace(q.Get("hotwords")); qh != "" {
+			hotwords = strings.Split(qh, ",")
 		}
 	}
 
@@ -661,6 +706,10 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 
 	packName := s.activePackSelfName(cfg.PackID)
 	selectedHotwords := voice.SelectHotwords(hotwords, packName, "", voice.DefaultMaxSTTHotwords)
+
+	neuralVAD := cfg.NeuralVADEnabled
+	speakerLock := cfg.SpeakerLockEnabled && strings.EqualFold(source, "chat")
+	lockMode := model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode)
 
 	tCtx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 	defer cancel()
@@ -673,33 +722,71 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		out, err = s.deps.VoiceProviders.Transcribe(tCtx, voiceprovider.STTRequest{
 			Audio:       audioBytes,
 			ContentType: ct,
-			SampleRate:  16000,
+			SampleRate:  sampleRate,
 			Language:    language,
 			Hotwords:    selectedHotwords,
 			Backend:     backend,
 			PackID:      cfg.PackID,
+			SessionID:   sessionID,
+			Source:      source,
+			NeuralVAD:   neuralVAD,
+			SpeakerLock: speakerLock,
+			LockMode:    lockMode,
+			AllowEnroll: allowEnroll,
 		})
 	} else {
 		var res tts.TranscribeResponse
-		res, err = s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, selectedHotwords, cfg.PackID)
+		res, err = s.deps.TTS.TranscribeWithOptions(tCtx, audioBytes, tts.TranscribeOptions{
+			Backend:     backend,
+			Language:    language,
+			Hotwords:    selectedHotwords,
+			PackID:      cfg.PackID,
+			SampleRate:  sampleRate,
+			ContentType: ct,
+			SessionID:   sessionID,
+			Source:      source,
+			NeuralVAD:   neuralVAD,
+			SpeakerLock: speakerLock,
+			LockMode:    lockMode,
+			AllowEnroll: allowEnroll,
+		})
 		out = voiceprovider.STTResult{
-			OK:          res.OK,
-			Text:        res.Text,
-			RawText:     res.RawText,
-			Backend:     res.Backend,
-			Engine:      res.Engine,
-			Provider:    model.VoiceProviderLocal,
-			Language:    res.Language,
-			DurationSec: res.DurationSec,
-			DurationMs:  res.DurationMs,
-			TrimmedMs:   res.TrimmedMs,
-			LatencyMs:   res.LatencyMs,
-			Degraded:    res.Degraded,
+			OK:                res.OK,
+			Text:              res.Text,
+			RawText:           res.RawText,
+			Backend:           res.Backend,
+			Engine:            res.Engine,
+			Provider:          model.VoiceProviderLocal,
+			Language:          res.Language,
+			DurationSec:       res.DurationSec,
+			DurationMs:        res.DurationMs,
+			TrimmedMs:         res.TrimmedMs,
+			LatencyMs:         res.LatencyMs,
+			Degraded:          res.Degraded,
+			Filtered:          res.Filtered,
+			FilterReason:      res.FilterReason,
+			HasSpeech:         res.HasSpeech,
+			SpeechSec:         res.SpeechSec,
+			SpeechRatio:       res.SpeechRatio,
+			SpeakerScore:      res.SpeakerScore,
+			Threshold:         res.Threshold,
+			LockState:         res.LockState,
+			EnrolledSpeechSec: res.EnrolledSpeechSec,
+			RejectedStreak:    res.RejectedStreak,
 		}
 	}
 	if err != nil {
 		log.Printf("voice transcribe failed (backend=%s): %v", backend, err)
 		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+
+	if out.Filtered {
+		out.OK = true
+		out.Text = ""
+		out.RawText = ""
+		out.Degraded = false
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
 
@@ -976,6 +1063,7 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 		tCtx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 		defer cancel()
 
+		lockMode := model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode)
 		var (
 			res voiceprovider.STTResult
 			err error
@@ -989,16 +1077,34 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 				Hotwords:    selectedHotwords,
 				Backend:     backend,
 				PackID:      cfg.PackID,
+				Source:      "dictation",
+				NeuralVAD:   cfg.NeuralVADEnabled,
+				SpeakerLock: false,
+				LockMode:    lockMode,
 			})
 		} else {
-			tr, tErr := s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, selectedHotwords, cfg.PackID, sampleRate)
+			tr, tErr := s.deps.TTS.TranscribeWithOptions(tCtx, audioBytes, tts.TranscribeOptions{
+				Backend:     backend,
+				Language:    language,
+				Hotwords:    selectedHotwords,
+				PackID:      cfg.PackID,
+				SampleRate:  sampleRate,
+				ContentType: audioCT,
+				Source:      "dictation",
+				NeuralVAD:   cfg.NeuralVADEnabled,
+				SpeakerLock: false,
+				LockMode:    lockMode,
+			})
 			err = tErr
 			res = voiceprovider.STTResult{
-				OK:       tr.OK,
-				Text:     tr.Text,
-				RawText:  tr.RawText,
-				Engine:   tr.Engine,
-				Degraded: tr.Degraded,
+				OK:           tr.OK,
+				Text:         tr.Text,
+				RawText:      tr.RawText,
+				Backend:      tr.Backend,
+				Engine:       tr.Engine,
+				Degraded:     tr.Degraded,
+				Filtered:     tr.Filtered,
+				FilterReason: tr.FilterReason,
 			}
 		}
 		if err != nil {
@@ -1011,6 +1117,26 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusServiceUnavailable, err.Error())
 				return
 			}
+		} else if res.Filtered {
+			eng := res.Engine
+			if eng == "" {
+				eng = res.Backend
+			}
+			if eng == "" {
+				eng = "speaker_gate"
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"text":         "",
+				"raw_text":     "",
+				"filtered":     true,
+				"filterReason": res.FilterReason,
+				"intent":       "dictation",
+				"degraded":     false,
+				"engine":       eng,
+				"latency_ms":   int(time.Since(start).Milliseconds()),
+			})
+			return
 		} else {
 			rawText = res.Text
 			engine = res.Engine
@@ -1135,6 +1261,220 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, localTurnDetectHeuristic(partialText, silenceMs))
+}
+
+type voiceSpeakerResetRequest struct {
+	SessionID   string `json:"session_id"`
+	SessionIDC  string `json:"sessionId"`
+	Reason      string `json:"reason"`
+}
+
+type voiceSpeakerProbeRequest struct {
+	AudioB64      string `json:"audio_b64"`
+	AudioBase64   string `json:"audioBase64"`
+	AudioBase64Sn string `json:"audio_base64"`
+	SampleRate    int    `json:"sample_rate"`
+	SampleRateC   int    `json:"sampleRate"`
+	SessionID     string `json:"session_id"`
+	SessionIDC    string `json:"sessionId"`
+	Mode          string `json:"mode"`
+	LockMode      string `json:"lock_mode"`
+	LockModeC     string `json:"lockMode"`
+	AllowEnroll   *bool  `json:"allow_enroll"`
+	AllowEnrollC  *bool  `json:"allowEnroll"`
+	NeuralVAD     *bool  `json:"neural_vad"`
+	NeuralVADC    *bool  `json:"neuralVad"`
+	SpeakerLock   *bool  `json:"speaker_lock"`
+	SpeakerLockC  *bool  `json:"speakerLock"`
+}
+
+// handleVoiceSpeakerStatus implements GET /api/voice/speaker/status, proxying to voice-engine
+// when ready and returning a graceful 200 unavailable status when sleeping or unreachable.
+func (s *Server) handleVoiceSpeakerStatus(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	sessionID := firstNonEmpty(q.Get("session_id"), q.Get("sessionId"), r.Header.Get("X-STT-Session-Id"))
+	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
+		stCtx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
+		res, err := s.deps.TTS.SpeakerStatus(stCtx, sessionID)
+		cancel()
+		if err == nil {
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		log.Printf("voice speaker status: voice-engine failed, returning graceful unavailable: %v", err)
+	}
+	mode := model.SpeakerLockModeBalanced
+	if s.deps.ConfigStore != nil {
+		mode = model.NormalizeSpeakerLockMode(s.deps.ConfigStore.Get().SpeakerLockMode)
+	}
+	writeJSON(w, http.StatusOK, tts.SpeakerStatusResponse{
+		OK:        true,
+		Available: false,
+		LockState: "unlocked",
+		SessionID: sessionID,
+		Mode:      mode,
+	})
+}
+
+// handleVoiceSpeakerReset implements POST /api/voice/speaker/reset, unlocking the active speaker session
+// in voice-engine when ready or succeeding gracefully when sleeping.
+func (s *Server) handleVoiceSpeakerReset(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	sessionID := firstNonEmpty(q.Get("session_id"), q.Get("sessionId"), r.Header.Get("X-STT-Session-Id"))
+	reason := strings.TrimSpace(q.Get("reason"))
+
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+		var req voiceSpeakerResetRequest
+		if err := decodeJSON(r.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+		if sid := firstNonEmpty(req.SessionID, req.SessionIDC); sid != "" {
+			sessionID = sid
+		}
+		if rsn := strings.TrimSpace(req.Reason); rsn != "" {
+			reason = rsn
+		}
+	}
+
+	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
+		rsCtx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		res, err := s.deps.TTS.SpeakerReset(rsCtx, sessionID, reason)
+		cancel()
+		if err == nil {
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		log.Printf("voice speaker reset: voice-engine failed, returning graceful reset: %v", err)
+	}
+	writeJSON(w, http.StatusOK, tts.SpeakerResetResponse{
+		OK:        true,
+		SessionID: sessionID,
+		LockState: "unlocked",
+		Reset:     true,
+	})
+}
+
+// handleVoiceSpeakerProbe implements POST /api/voice/speaker/probe for fast L1/barge-in VAD + speaker checks.
+// Uses a short ~650ms timeout and returns a graceful allow-through 200 payload if voice-engine is sleeping or slow.
+func (s *Server) handleVoiceSpeakerProbe(w http.ResponseWriter, r *http.Request) {
+	cfg := model.DefaultConfig()
+	if s.deps.ConfigStore != nil {
+		cfg = s.deps.ConfigStore.Get()
+	}
+
+	q := r.URL.Query()
+	sampleRate := 16000
+	if sr, err := strconv.Atoi(firstNonEmpty(q.Get("sample_rate"), q.Get("sampleRate"), r.Header.Get("X-Audio-Sample-Rate"))); err == nil && sr > 0 {
+		sampleRate = sr
+	}
+	sessionID := firstNonEmpty(q.Get("session_id"), q.Get("sessionId"), r.Header.Get("X-STT-Session-Id"))
+	mode := model.NormalizeSpeakerLockMode(firstNonEmpty(q.Get("mode"), q.Get("lock_mode"), q.Get("lockMode"), r.Header.Get("X-STT-Lock-Mode"), cfg.SpeakerLockMode))
+	allowEnroll := false
+	if v, ok := parseBoolParam(firstNonEmpty(q.Get("allow_enroll"), q.Get("allowEnroll"), r.Header.Get("X-STT-Allow-Enroll"))); ok {
+		allowEnroll = v
+	}
+	neuralVAD := cfg.NeuralVADEnabled
+	if v, ok := parseBoolParam(firstNonEmpty(q.Get("neural_vad"), q.Get("neuralVad"), r.Header.Get("X-STT-Neural-Vad"))); ok {
+		neuralVAD = v
+	}
+	speakerLock := cfg.SpeakerLockEnabled
+	if v, ok := parseBoolParam(firstNonEmpty(q.Get("speaker_lock"), q.Get("speakerLock"), r.Header.Get("X-STT-Speaker-Lock"))); ok {
+		speakerLock = v
+	}
+
+	var (
+		audioBytes []byte
+		audioCT    string
+	)
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	audioCT = ct
+
+	if strings.HasPrefix(ct, "application/json") {
+		var req voiceSpeakerProbeRequest
+		if err := decodeJSON(r.Body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+		b64 := firstNonEmpty(req.AudioB64, req.AudioBase64, req.AudioBase64Sn)
+		decoded, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(decoded) == 0 {
+			writeError(w, http.StatusBadRequest, "valid audio_b64 is required")
+			return
+		}
+		audioBytes = decoded
+		if isValidWAVAudio(decoded, false) {
+			audioCT = "audio/wav"
+		} else {
+			audioCT = "audio/pcm"
+		}
+		if req.SampleRate > 0 {
+			sampleRate = req.SampleRate
+		} else if req.SampleRateC > 0 {
+			sampleRate = req.SampleRateC
+		}
+		if sid := firstNonEmpty(req.SessionID, req.SessionIDC); sid != "" {
+			sessionID = sid
+		}
+		if m := firstNonEmpty(req.Mode, req.LockMode, req.LockModeC); m != "" {
+			mode = model.NormalizeSpeakerLockMode(m)
+		}
+		if req.AllowEnroll != nil {
+			allowEnroll = *req.AllowEnroll
+		} else if req.AllowEnrollC != nil {
+			allowEnroll = *req.AllowEnrollC
+		}
+		if req.NeuralVAD != nil {
+			neuralVAD = *req.NeuralVAD
+		} else if req.NeuralVADC != nil {
+			neuralVAD = *req.NeuralVADC
+		}
+		if req.SpeakerLock != nil {
+			speakerLock = *req.SpeakerLock
+		} else if req.SpeakerLockC != nil {
+			speakerLock = *req.SpeakerLockC
+		}
+	} else {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || len(raw) == 0 {
+			writeError(w, http.StatusBadRequest, "non-empty audio body is required")
+			return
+		}
+		if isWAVContentType(ct) && !isValidWAVAudio(raw, false) {
+			writeError(w, http.StatusBadRequest, "invalid wav audio header")
+			return
+		}
+		audioBytes = raw
+		if audioCT == "" {
+			if isValidWAVAudio(raw, false) {
+				audioCT = "audio/wav"
+			} else {
+				audioCT = "audio/pcm"
+			}
+		}
+	}
+
+	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
+		pCtx, cancel := context.WithTimeout(r.Context(), 650*time.Millisecond)
+		res, err := s.deps.TTS.SpeakerProbe(pCtx, audioBytes, audioCT, sampleRate, sessionID, mode, allowEnroll, neuralVAD, speakerLock)
+		cancel()
+		if err == nil {
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		log.Printf("voice speaker probe: voice-engine failed/timed out, allowing pass-through: %v", err)
+	}
+
+	writeJSON(w, http.StatusOK, tts.SpeakerProbeResponse{
+		OK:        true,
+		Available: false,
+		HasSpeech: true,
+		Allowed:   true,
+		Filtered:  false,
+		LockState: "unlocked",
+	})
 }
 
 func localTurnDetectHeuristic(partialText string, silenceMs int) tts.TurnDetectResponse {

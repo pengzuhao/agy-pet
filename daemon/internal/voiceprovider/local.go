@@ -39,31 +39,46 @@ func (l *LocalProvider) Transcribe(ctx context.Context, req STTRequest) (STTResu
 	if mgr == nil {
 		return STTResult{}, errors.New("local voice engine unavailable")
 	}
-	var (
-		res tts.TranscribeResponse
-		err error
-	)
-	if req.SampleRate > 0 {
-		res, err = mgr.Transcribe(ctx, req.Audio, req.Backend, req.Language, req.Hotwords, req.PackID, req.SampleRate)
-	} else {
-		res, err = mgr.Transcribe(ctx, req.Audio, req.Backend, req.Language, req.Hotwords, req.PackID)
-	}
+	res, err := mgr.TranscribeWithOptions(ctx, req.Audio, tts.TranscribeOptions{
+		Backend:     req.Backend,
+		Language:    req.Language,
+		Hotwords:    req.Hotwords,
+		PackID:      req.PackID,
+		SampleRate:  req.SampleRate,
+		ContentType: req.ContentType,
+		SessionID:   req.SessionID,
+		Source:      req.Source,
+		NeuralVAD:   req.NeuralVAD,
+		SpeakerLock: req.SpeakerLock,
+		LockMode:    req.LockMode,
+		AllowEnroll: req.AllowEnroll,
+	})
 	if err != nil {
 		return STTResult{}, err
 	}
 	return STTResult{
-		OK:          res.OK,
-		Text:        res.Text,
-		RawText:     res.RawText,
-		Backend:     res.Backend,
-		Engine:      res.Engine,
-		Provider:    model.VoiceProviderLocal,
-		Language:    res.Language,
-		DurationSec: res.DurationSec,
-		DurationMs:  res.DurationMs,
-		TrimmedMs:   res.TrimmedMs,
-		LatencyMs:   res.LatencyMs,
-		Degraded:    res.Degraded,
+		OK:                res.OK,
+		Text:              res.Text,
+		RawText:           res.RawText,
+		Backend:           res.Backend,
+		Engine:            res.Engine,
+		Provider:          model.VoiceProviderLocal,
+		Language:          res.Language,
+		DurationSec:       res.DurationSec,
+		DurationMs:        res.DurationMs,
+		TrimmedMs:         res.TrimmedMs,
+		LatencyMs:         res.LatencyMs,
+		Degraded:          res.Degraded,
+		Filtered:          res.Filtered,
+		FilterReason:      res.FilterReason,
+		HasSpeech:         res.HasSpeech,
+		SpeechSec:         res.SpeechSec,
+		SpeechRatio:       res.SpeechRatio,
+		SpeakerScore:      res.SpeakerScore,
+		Threshold:         res.Threshold,
+		LockState:         res.LockState,
+		EnrolledSpeechSec: res.EnrolledSpeechSec,
+		RejectedStreak:    res.RejectedStreak,
 	}, nil
 }
 
