@@ -578,6 +578,8 @@ class TestFastAPIEndpoints(unittest.TestCase):
         # Protected endpoints reject missing and wrong tokens with 401.
         for method, path in (
             ("GET", "/voices"),
+            ("GET", "/speaker/status"),
+            ("POST", "/speaker/reset"),
             ("POST", "/stt/keepalive"),
             ("POST", "/cancel"),
             ("POST", "/shutdown"),
