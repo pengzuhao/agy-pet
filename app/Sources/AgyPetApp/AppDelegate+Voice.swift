@@ -351,6 +351,14 @@ extension AppDelegate {
 
     private func handleFullDuplexBargeIn(playedMs: Int, turnGen: UInt64) {
         let effectiveGen = (turnGen > 0) ? turnGen : activeVoiceTurnGen
+        // Advance aborted/completed watermarks immediately so any lagging stream_tts_start,
+        // PCM chunks, or voice_turn_done from the aborted turn are strictly dropped.
+        if effectiveGen > 0 {
+            voiceEngine.markPlaybackGenAborted(effectiveGen)
+            if effectiveGen > lastCompletedVoiceTurnGen {
+                lastCompletedVoiceTurnGen = effectiveGen
+            }
+        }
         // Also silence any legacy AudioManager cue
         audioManager.bargeIn()
 
@@ -393,11 +401,6 @@ extension AppDelegate {
             )
         }
 
-        // Advance completed gen so any lagging voice_turn_done from the aborted turn is strictly ignored
-        if effectiveGen > lastCompletedVoiceTurnGen {
-            lastCompletedVoiceTurnGen = effectiveGen
-        }
-
         if isChatModeActive {
             chatAwaitingDaemonTurn = false
             chatDaemonTurnDone = false
@@ -409,9 +412,13 @@ extension AppDelegate {
     }
 
     func stopAllSpeech(clearBubbles: Bool) {
-        let playedMs = voiceEngine.stopStreamPlayback(reason: "manual_stop")
-        audioManager.bargeIn()
         let gen = activeVoiceTurnGen
+        let playedMs = voiceEngine.stopStreamPlayback(reason: "manual_stop", abortedGen: gen)
+        if gen > lastCompletedVoiceTurnGen {
+            lastCompletedVoiceTurnGen = gen
+        }
+        activeStreamingSpeechText = ""
+        audioManager.bargeIn()
         daemon.sendVoiceWSAbort(gen: gen, playedMs: playedMs)
         Task { await daemon.sendBargeIn(gen: gen, playedMs: playedMs) }
         if clearBubbles {
@@ -464,9 +471,12 @@ extension AppDelegate {
             setChatModePhase(.paused)
         }
 
-        let playedMs = voiceEngine.stopStreamPlayback(reason: "ptt_barge_in")
-        audioManager.bargeIn()
         let gen = activeVoiceTurnGen
+        let playedMs = voiceEngine.stopStreamPlayback(reason: "ptt_barge_in", abortedGen: gen)
+        if gen > lastCompletedVoiceTurnGen {
+            lastCompletedVoiceTurnGen = gen
+        }
+        audioManager.bargeIn()
         if playedMs > 0 {
             daemon.sendVoiceWSAbort(gen: gen, playedMs: playedMs)
         }
@@ -966,9 +976,13 @@ extension AppDelegate {
         if isDictationRecording {
             cancelDictationCapture()
         }
-        _ = voiceEngine.stopStreamPlayback(reason: "enter_chat")
+        let gen = activeVoiceTurnGen
+        _ = voiceEngine.stopStreamPlayback(reason: "enter_chat", abortedGen: gen)
+        if gen > lastCompletedVoiceTurnGen {
+            lastCompletedVoiceTurnGen = gen
+        }
         audioManager.bargeIn()
-        Task { await daemon.sendBargeIn() }
+        Task { await daemon.sendBargeIn(gen: gen > 0 ? gen : nil) }
 
         chatModeSessionToken &+= 1
         chatConsecutiveIdleWindows = 0

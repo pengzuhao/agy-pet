@@ -1,6 +1,21 @@
 import Foundation
 import AppKit
 
+/// Lock-protected mirror of `AppDelegate.activeStreamingSpeechGen` so `@Sendable` binary
+/// WebSocket PCM callbacks read the current turn generation without hopping to `MainActor`.
+private final class ThreadSafeStreamGen: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+
+    func get() -> UInt64 {
+        lock.withLock { value }
+    }
+
+    func set(_ newValue: UInt64) {
+        lock.withLock { value = newValue }
+    }
+}
+
 @MainActor
 extension AppDelegate {
     func wirePetAndBubbleCallbacks() {
@@ -246,10 +261,14 @@ extension AppDelegate {
             self.updateVoiceEngineMeetingFlag(quietMeeting)
             if quietMeeting {
                 // Immediately enter quiet companion mode: silence audio & dismiss non-approval bubbles!
-                let streamPlayedMs = self.voiceEngine.stopStreamPlayback(reason: "meeting")
+                let meetingGen = self.activeVoiceTurnGen
+                let streamPlayedMs = self.voiceEngine.stopStreamPlayback(reason: "meeting", abortedGen: meetingGen)
+                if meetingGen > self.lastCompletedVoiceTurnGen {
+                    self.lastCompletedVoiceTurnGen = meetingGen
+                }
                 if self.audioManager.playbackState.isActive || streamPlayedMs > 0 {
                     self.audioManager.bargeIn()
-                    Task { await self.daemon.sendBargeIn(gen: self.activeVoiceTurnGen, playedMs: streamPlayedMs) }
+                    Task { await self.daemon.sendBargeIn(gen: meetingGen, playedMs: streamPlayedMs) }
                 }
                 if self.isChatModeActive {
                     self.pauseChatModeForInterruption()
@@ -282,6 +301,8 @@ extension AppDelegate {
     }
 
     func wireDaemonCallbacks() {
+        let streamingGenMirror = ThreadSafeStreamGen()
+
         // Daemon SSE Callbacks
         daemon.onConnectionChanged = { [weak self] connected in
             guard let self = self else { return }
@@ -289,6 +310,11 @@ extension AppDelegate {
             if !connected {
                 self.isDaemonShowcaseActive = false
                 self.syncShowcaseUI()
+                self.activeVoiceTurnGen = 0
+                self.lastCompletedVoiceTurnGen = 0
+                self.activeStreamingSpeechGen = 0
+                streamingGenMirror.set(0)
+                self.voiceEngine.resetPlaybackGenerationState()
             }
             self.statusBarController.updateIcon(state: self.petController.currentState, connected: connected)
             if connected {
@@ -396,6 +422,15 @@ extension AppDelegate {
 
         daemon.onAudioStop = { [weak self] stop in
             guard let self = self else { return }
+            if let stopGen = stop.gen, stopGen > 0 {
+                if self.activeVoiceTurnGen > 0 && stopGen < self.activeVoiceTurnGen {
+                    self.voiceEngine.logStaleStreamEvent("drop_audio_stop_older", gen: stopGen)
+                    return
+                }
+                if stopGen > self.lastCompletedVoiceTurnGen {
+                    self.lastCompletedVoiceTurnGen = stopGen
+                }
+            }
             // Deduplicate dual SSE + /ws/voice audio_stop delivery
             let stopKey = "\(stop.gen ?? 0)|\(stop.reason ?? "barge_in")"
             let now = Date()
@@ -405,7 +440,7 @@ extension AppDelegate {
             self.lastHandledAudioStopKey = stopKey
             self.lastHandledAudioStopAt = now
 
-            _ = self.voiceEngine.stopStreamPlayback(reason: stop.reason ?? "audio_stop")
+            _ = self.voiceEngine.stopStreamPlayback(reason: stop.reason ?? "audio_stop", abortedGen: stop.gen)
             self.audioManager.bargeIn()
         }
 
@@ -428,9 +463,16 @@ extension AppDelegate {
                 }
                 return
             }
-            // Reject stale streaming starts from an older aborted turn
-            if evt.gen > 0 && self.activeVoiceTurnGen > 0 && evt.gen < self.activeVoiceTurnGen {
-                return
+            // Reject stale streaming starts from an older or already-completed/aborted turn
+            if evt.gen > 0 {
+                if evt.gen <= self.lastCompletedVoiceTurnGen {
+                    self.voiceEngine.logStaleStreamEvent("drop_stream_tts_start_completed", gen: evt.gen)
+                    return
+                }
+                if self.activeVoiceTurnGen > 0 && evt.gen < self.activeVoiceTurnGen {
+                    self.voiceEngine.logStaleStreamEvent("drop_stream_tts_start_older", gen: evt.gen)
+                    return
+                }
             }
             if evt.gen > self.activeVoiceTurnGen {
                 self.activeVoiceTurnGen = evt.gen
@@ -444,6 +486,7 @@ extension AppDelegate {
                 self.activeStreamingSpeechText = ""
             }
             self.activeStreamingSpeechGen = evt.gen
+            streamingGenMirror.set(evt.gen)
             if let rawText = evt.text?.trimmingCharacters(in: .whitespacesAndNewlines), !rawText.isEmpty {
                 if self.activeStreamingSpeechText.isEmpty {
                     self.activeStreamingSpeechText = rawText
@@ -480,11 +523,24 @@ extension AppDelegate {
         }
 
         daemon.onVoiceStreamPCMChunk = { [weak self] pcmChunk in
-            self?.voiceEngine.enqueueStreamPCM(pcmChunk)
+            guard let self = self else { return }
+            let streamGen = streamingGenMirror.get()
+            self.voiceEngine.enqueueStreamPCM(pcmChunk, gen: streamGen)
         }
 
         daemon.onStreamTTSEnd = { [weak self] evt in
-            self?.voiceEngine.finishStreamPlayback(gen: evt.gen)
+            guard let self = self else { return }
+            if evt.gen > 0 {
+                if self.activeVoiceTurnGen > 0 && evt.gen < self.activeVoiceTurnGen {
+                    self.voiceEngine.logStaleStreamEvent("drop_stream_tts_end_older", gen: evt.gen)
+                    return
+                }
+                if evt.gen <= self.lastCompletedVoiceTurnGen && !self.voiceEngine.isActivePlayingGen(evt.gen) {
+                    self.voiceEngine.logStaleStreamEvent("drop_stream_tts_end_completed", gen: evt.gen)
+                    return
+                }
+            }
+            self.voiceEngine.finishStreamPlayback(gen: evt.gen)
         }
 
         daemon.onVoiceDetailCard = { [weak self] card in

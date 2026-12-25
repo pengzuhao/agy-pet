@@ -32,6 +32,11 @@ let package = Package(
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("CoreMediaIO")
             ]
+        ),
+        .testTarget(
+            name: "AgyPetAppTests",
+            dependencies: ["AgyPetApp"],
+            path: "Tests/AgyPetAppTests"
         )
     ]
 )
