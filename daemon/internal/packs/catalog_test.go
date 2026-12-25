@@ -322,31 +322,42 @@ func TestInstallFromCatalogAndTarSecurity(t *testing.T) {
 		{name: "qwen-chan/pack.json", body: []byte(`{"id":"qwen-chan","name":"千问娘","engine":"video","videos":{"idle":"videos/idle.mp4"}}`)},
 		{name: "qwen-chan/videos/idle.mp4", body: []byte("QWEN-IDLE-MP4")},
 	})
+	qwenSum := sha256.Sum256(qwenWrappedArchive)
+	qwenSHA := hex.EncodeToString(qwenSum[:])
 
 	traversalArchive := buildTarGz(t, []tarItem{
 		{name: "../escape.txt", body: []byte("pwned")},
 	})
+	travSum := sha256.Sum256(traversalArchive)
+	travSHA := hex.EncodeToString(travSum[:])
 
 	symlinkArchive := buildTarGz(t, []tarItem{
 		{name: "pack.json", body: []byte(`{"id":"bad-sym","name":"Bad","engine":"video","videos":{"idle":"videos/idle.mp4"}}`)},
 		{name: "videos/idle.mp4", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"},
 	})
+	symSum := sha256.Sum256(symlinkArchive)
+	symSHA := hex.EncodeToString(symSum[:])
 
 	absPathArchive := buildTarGz(t, []tarItem{
 		{name: "/etc/evil.txt", body: []byte("abs")},
 	})
+	absSum := sha256.Sum256(absPathArchive)
+	absSHA := hex.EncodeToString(absSum[:])
 
 	catalogJSON := `{
 		"version": 1,
 		"releaseTag": "packs-v1",
 		"packs": [
 			{"id": "grok-chan", "name": "Grok 娘", "downloadUrl": "https://packs.local/pack-grok-chan.tar.gz", "sha256": "` + grokSHA + `"},
-			{"id": "qwen-chan", "name": "千问娘", "downloadUrl": "https://packs.local/pack-qwen-chan.tar.gz"},
-			{"id": "bad-trav", "name": "Bad Trav", "downloadUrl": "https://packs.local/bad-trav.tar.gz"},
-			{"id": "bad-sym", "name": "Bad Sym", "downloadUrl": "https://packs.local/bad-sym.tar.gz"},
-			{"id": "bad-abs", "name": "Bad Abs", "downloadUrl": "https://packs.local/bad-abs.tar.gz"},
-			{"id": "bad-big", "name": "Bad Big", "downloadUrl": "https://packs.local/bad-big.tar.gz"},
-			{"id": "bad-sha", "name": "Bad SHA", "downloadUrl": "https://packs.local/pack-grok-chan.tar.gz", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+			{"id": "qwen-chan", "name": "千问娘", "downloadUrl": "https://packs.local/pack-qwen-chan.tar.gz", "sha256": "` + qwenSHA + `"},
+			{"id": "bad-trav", "name": "Bad Trav", "downloadUrl": "https://packs.local/bad-trav.tar.gz", "sha256": "` + travSHA + `"},
+			{"id": "bad-sym", "name": "Bad Sym", "downloadUrl": "https://packs.local/bad-sym.tar.gz", "sha256": "` + symSHA + `"},
+			{"id": "bad-abs", "name": "Bad Abs", "downloadUrl": "https://packs.local/bad-abs.tar.gz", "sha256": "` + absSHA + `"},
+			{"id": "bad-big", "name": "Bad Big", "downloadUrl": "https://packs.local/bad-big.tar.gz", "sha256": "` + grokSHA + `"},
+			{"id": "bad-sha", "name": "Bad SHA", "downloadUrl": "https://packs.local/pack-grok-chan.tar.gz", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"},
+			{"id": "bad-http", "name": "Bad HTTP", "downloadUrl": "http://packs.local/pack-grok-chan.tar.gz", "sha256": "` + grokSHA + `"},
+			{"id": "bad-no-sha", "name": "Missing SHA", "downloadUrl": "https://packs.local/pack-grok-chan.tar.gz"},
+			{"id": "bad-short-sha", "name": "Malformed SHA", "downloadUrl": "https://packs.local/pack-grok-chan.tar.gz", "sha256": "deadbeef"}
 		]
 	}`
 	if err := os.WriteFile(filepath.Join(bundledPacks, "catalog.json"), []byte(catalogJSON), 0o644); err != nil {
@@ -408,7 +419,8 @@ func TestInstallFromCatalogAndTarSecurity(t *testing.T) {
 		t.Fatalf("InstallFromCatalog(qwen-chan) failed: err=%v pack=%+v", err, qwen)
 	}
 
-	// 3. Security rejections: path traversal, symlink, absolute path, >100MB archive, bad SHA256, unknown pack.
+	// 3. Security rejections: path traversal, symlink, absolute path, >100MB archive,
+	// bad SHA256, plaintext http:// URL, missing/malformed SHA256, unknown pack.
 	secCases := []struct {
 		id      string
 		wantErr error
@@ -418,6 +430,9 @@ func TestInstallFromCatalogAndTarSecurity(t *testing.T) {
 		{"bad-abs", ErrInstallUnsafeArchive},
 		{"bad-big", ErrInstallArchiveTooLarge},
 		{"bad-sha", ErrInstallChecksumFailed},
+		{"bad-http", ErrCatalogInvalidURL},
+		{"bad-no-sha", ErrCatalogMissingSHA256},
+		{"bad-short-sha", ErrCatalogMissingSHA256},
 		{"unknown-pack", ErrCatalogPackNotFound},
 	}
 	for _, tc := range secCases {
@@ -427,6 +442,11 @@ func TestInstallFromCatalogAndTarSecurity(t *testing.T) {
 		if _, statErr := os.Stat(filepath.Join(userPacks, tc.id)); !errors.Is(statErr, os.ErrNotExist) {
 			t.Errorf("expected no directory left behind for rejected pack %q", tc.id)
 		}
+	}
+
+	// Verify missing SHA256 also satisfies errors.Is(err, ErrInstallChecksumFailed) for HTTP 400 mapping.
+	if _, err := loader.InstallFromCatalog(ctx, "bad-no-sha"); !errors.Is(err, ErrInstallChecksumFailed) {
+		t.Fatalf("expected bad-no-sha error to wrap ErrInstallChecksumFailed, got %v", err)
 	}
 
 	// 4. Direct ExtractSafeTarGz checks for nested traversal, hardlinks, and backslashes.

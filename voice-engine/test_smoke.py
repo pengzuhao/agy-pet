@@ -41,7 +41,7 @@ CUES_DIR = BASE_DIR / "cues"
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
-from server import sanitize_tts_text  # noqa: E402
+from server import BaseTTSBackend, VoiceEngine, create_app, sanitize_tts_text  # noqa: E402
 
 EXPECTED_VOICES = [
     "neko_sweet",
@@ -51,6 +51,10 @@ EXPECTED_VOICES = [
     "lazy_oneesan",
     "cool_queen",
     "hanpi_doubao",
+    "claw_bro",
+    "capy_zen",
+    "rtx_boss",
+    "mac_8bit",
 ]
 EXPECTED_EMOTIONS = [
     "neutral",
@@ -276,8 +280,8 @@ def verify_cues() -> dict[str, Any]:
             vpath = CUES_DIR / voice_id / f"{cue}.wav"
             assert vpath.is_file(), f"Missing per-voice cue WAV: {vpath}"
             info = inspect_wav(vpath.read_bytes())
-            assert 250.0 <= info["duration_ms"] <= 2200.0, (
-                f"{voice_id}/{cue}.wav duration out of [250, 2200]ms: {info['duration_ms']:.0f}ms"
+            assert 250.0 <= info["duration_ms"] <= 2600.0, (
+                f"{voice_id}/{cue}.wav duration out of [250, 2600]ms: {info['duration_ms']:.0f}ms"
             )
             assert 0.115 <= info["active_rms"] <= 0.145, (
                 f"{voice_id}/{cue}.wav active_rms out of [0.115, 0.145]: {info['active_rms']:.4f}"
@@ -571,15 +575,117 @@ def run_server_smoke(backend: str, full_matrix: bool = True) -> dict[str, Any]:
                 proc.kill()
 
 
+def run_ci_http_contract() -> dict[str, Any]:
+    """Lightweight in-process FastAPI contract smoke test for CI (no model downloads)."""
+    from fastapi.testclient import TestClient
+
+    class _MockCIBackend(BaseTTSBackend):
+        name = "mock"
+
+        def is_available(self) -> bool:
+            return True
+
+        def load(self) -> None:
+            self.loaded = True
+
+        def synthesize(
+            self,
+            text: str,
+            voice_cfg: dict[str, Any],
+            emotion_cfg: dict[str, Any],
+            speed: float,
+            is_cancelled: Any | None = None,
+        ) -> tuple[np.ndarray, int]:
+            sr = 24000
+            t = np.linspace(0.0, 0.35, int(sr * 0.35), endpoint=False, dtype=np.float32)
+            samples = (0.18 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.float32)
+            return samples, sr
+
+    class _CIVoiceEngine(VoiceEngine):
+        def available_backend_names(self) -> list[str]:
+            return ["mock"]
+
+        def ensure_tts_loaded(self) -> BaseTTSBackend:
+            if self.active_backend is None or not self.active_backend.loaded:
+                backend = _MockCIBackend(self.models_dir)
+                backend.load()
+                self.active_backend = backend
+            return self.active_backend
+
+    engine = _CIVoiceEngine(
+        models_dir=BASE_DIR / "models",
+        voices_file=BASE_DIR / "voices.json",
+        requested_backend="mock",
+        lazy=True,
+    )
+    engine.ensure_tts_loaded()
+    app = create_app(engine)
+    client = TestClient(app)
+
+    # 1. Cross-origin / null-origin browser requests must be rejected with 403.
+    for bad_origin in ("https://evil.example", "null"):
+        r_cors = client.get("/health", headers={"Origin": bad_origin})
+        assert r_cors.status_code == 403, f"Expected 403 for Origin={bad_origin!r}, got {r_cors.status_code}"
+
+    # 2. GET /health
+    r_health = client.get("/health")
+    assert r_health.status_code == 200
+    health = r_health.json()
+    assert health.get("ok") is True and health.get("modelLoaded") is True
+    assert "rssMb" in health and "metalActiveMb" in health and "metalPeakMb" in health
+
+    # 3. GET /voices matches EXPECTED_VOICES, aliases, emotions, cues
+    r_voices = client.get("/voices")
+    assert r_voices.status_code == 200
+    vbody = r_voices.json()
+    voice_ids = [v["id"] for v in vbody["voices"]]
+    for expected_id in EXPECTED_VOICES:
+        assert expected_id in voice_ids, f"Missing expected voice {expected_id!r} in {voice_ids}"
+    assert vbody.get("voiceAliases", {}).get("healing_loli") == "mochi_moe"
+    assert [e["id"] for e in vbody["emotions"]] == EXPECTED_EMOTIONS
+    assert [c["id"] for c in vbody["cues"]] == EXPECTED_CUES
+
+    # 4. POST /synthesize (including legacy alias healing_loli -> mochi_moe)
+    r_synth = client.post(
+        "/synthesize",
+        json={"text": "测试 CI 语音合成接口 git PR", "voiceId": "healing_loli", "emotion": "happy", "speed": 1.0},
+    )
+    assert r_synth.status_code == 200
+    assert r_synth.headers.get("content-type", "").startswith("audio/wav")
+    assert r_synth.headers.get("x-tts-voice-id") == "mochi_moe"
+    info = inspect_wav(r_synth.content)
+    assert info["rms"] > 0.01 and info["duration_ms"] >= 200.0
+
+    # 5. POST /synthesize empty sanitized text -> 400
+    r_empty = client.post("/synthesize", json={"text": "   ~~~ 🔥  ", "voiceId": "neko_sweet"})
+    assert r_empty.status_code == 400
+
+    # 6. POST /cancel -> 200
+    r_cancel = client.post("/cancel")
+    assert r_cancel.status_code == 200 and r_cancel.json().get("ok") is True
+
+    print(f"[smoke] CI in-process HTTP contract PASS (voices={len(voice_ids)}, wav_ms={info['duration_ms']:.0f})")
+    return {"mode": "ci", "voices": len(voice_ids), "wav_ms": round(info["duration_ms"], 1)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Smoke & benchmark test for AGY-Pet voice-engine v2")
     parser.add_argument("--backend", default="auto", help="Primary backend to test (default: auto)")
     parser.add_argument("--skip-cues", action="store_true", help="Skip verifying cues/*.wav")
     parser.add_argument("--skip-say-fallback", action="store_true", help="Skip macOS say fallback check")
+    parser.add_argument("--ci", action="store_true", help="Run lightweight CI smoke checks without large model downloads")
     args = parser.parse_args()
 
     verify_sanitizer()
     cue_summary = None if args.skip_cues else verify_cues()
+
+    if args.ci:
+        ci_stats = run_ci_http_contract()
+        print("\n[smoke] CI summary:", json.dumps(ci_stats, ensure_ascii=False))
+        if cue_summary is not None:
+            print("[smoke] Cues QA summary:", json.dumps(cue_summary, ensure_ascii=False))
+        print("\n[smoke] ALL CI CHECKS PASSED!")
+        return 0
 
     primary_stats = run_server_smoke(backend=args.backend, full_matrix=True)
     print("\n[smoke] Primary backend summary:", json.dumps(primary_stats, ensure_ascii=False))

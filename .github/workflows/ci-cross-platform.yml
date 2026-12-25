@@ -64,8 +64,12 @@ jobs:
       - name: Validate shell scripts & pack catalog
         run: |
           set -euo pipefail
-          bash -n install.sh app/bundle.sh scripts/build-dmg.sh scripts/package-packs.sh scripts/package-plugin.sh
+          bash -n install.sh app/bundle.sh scripts/build-dmg.sh scripts/package-packs.sh scripts/package-plugin.sh scripts/plugin/mcp-server.sh scripts/plugin/hook-bridge.sh
           python3 -m json.tool packs/catalog.json >/dev/null
+          python3 -m json.tool plugin.json >/dev/null
+          python3 -m json.tool .claude-plugin/plugin.json >/dev/null
+          python3 -m json.tool .cursor-plugin/plugin.json >/dev/null
+          python3 -m json.tool .codex-plugin/plugin.json >/dev/null
           ./scripts/package-plugin.sh /tmp/ci-plugin-dist
           rm -rf /tmp/ci-plugin-dist
 
@@ -102,6 +106,30 @@ jobs:
           test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/server.py
           test ! -d app/dist/AgyPet.app/Contents/Resources/voice-engine/.venv
           test ! -d app/dist/AgyPet.app/Contents/Resources/voice-engine/models
+
+  voice-engine:
+    name: Voice Engine Smoke & Contract Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install lightweight voice-engine test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-cache-dir fastapi uvicorn pydantic numpy soundfile httpx
+
+      - name: Syntax check & run voice-engine smoke tests (CI mode)
+        run: |
+          set -euo pipefail
+          python -m py_compile voice-engine/server.py voice-engine/stt.py voice-engine/test_smoke.py
+          python -m json.tool voice-engine/voices.json >/dev/null
+          python voice-engine/test_smoke.py --ci
 
   windows-app:
     name: Windows Native WPF App (.NET 8)
