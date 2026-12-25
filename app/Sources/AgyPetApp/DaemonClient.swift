@@ -1550,10 +1550,14 @@ final class DaemonClient: @unchecked Sendable {
         backend: String,
         hotwords: [String],
         language: String = "auto",
+        sessionId: String? = nil,
+        source: String? = nil,
         timeout: TimeInterval = 8.0
     ) async -> VoiceTranscribeResponse? {
         // Keep hotwords concise (<= 15) so small local ASR models (0.6B) aren't over-biased
         let compactHotwords = Array(hotwords.prefix(15))
+        let trimmedSessionId = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedSource = source?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         // 1. Preferred zero-Base64 binary upload
         if var comps = URLComponents(url: baseURL.appendingPathComponent("api/voice/transcribe"), resolvingAgainstBaseURL: false) {
@@ -1565,12 +1569,24 @@ final class DaemonClient: @unchecked Sendable {
             if !compactHotwords.isEmpty {
                 q.append(URLQueryItem(name: "hotwords", value: compactHotwords.joined(separator: ",")))
             }
+            if !trimmedSessionId.isEmpty {
+                q.append(URLQueryItem(name: "session_id", value: trimmedSessionId))
+            }
+            if !trimmedSource.isEmpty {
+                q.append(URLQueryItem(name: "source", value: trimmedSource))
+            }
             comps.queryItems = q
             if let url = comps.url {
                 var req = URLRequest(url: url)
                 req.httpMethod = "POST"
                 req.timeoutInterval = timeout
                 req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+                if !trimmedSessionId.isEmpty {
+                    req.setValue(trimmedSessionId, forHTTPHeaderField: "X-STT-Session-Id")
+                }
+                if !trimmedSource.isEmpty {
+                    req.setValue(trimmedSource, forHTTPHeaderField: "X-STT-Source")
+                }
                 req.httpBody = wavData
                 do {
                     let (data, resp) = try await performDataRequest(req)
@@ -1589,16 +1605,125 @@ final class DaemonClient: @unchecked Sendable {
         }
 
         // 2. Legacy JSON fallback for older daemon binaries
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "audioBase64": wavData.base64EncodedString(),
             "backend": backend,
             "language": language,
             "hotwords": compactHotwords
         ]
+        if !trimmedSessionId.isEmpty {
+            body["session_id"] = trimmedSessionId
+            body["sessionId"] = trimmedSessionId
+        }
+        if !trimmedSource.isEmpty {
+            body["source"] = trimmedSource
+        }
         guard let data = await postJSON(path: "api/voice/transcribe", body: body, timeout: timeout) else {
             return nil
         }
         return try? JSONBridge.decoder.decode(VoiceTranscribeResponse.self, from: data)
+    }
+
+    /// Lightweight live neural VAD + first-speaker verification probe (`POST /api/voice/speaker/probe`).
+    /// Accepts raw 16kHz mono PCM16 (`audio/pcm`) with query parameters and short timeout.
+    func probeSpeaker(
+        pcm16Data: Data,
+        sampleRate: Int = 16000,
+        sessionId: String,
+        mode: String,
+        allowEnroll: Bool = false,
+        neuralVad: Bool = true,
+        speakerLock: Bool = true,
+        timeout: TimeInterval = 0.55
+    ) async -> SpeakerProbeResponse? {
+        guard !pcm16Data.isEmpty else { return nil }
+        guard var comps = URLComponents(
+            url: baseURL.appendingPathComponent("api/voice/speaker/probe"),
+            resolvingAgainstBaseURL: false
+        ) else {
+            return nil
+        }
+        let trimmedSid = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normMode = AppConfig.normalizeSpeakerLockMode(mode)
+        var q: [URLQueryItem] = [
+            URLQueryItem(name: "sample_rate", value: String(max(8000, sampleRate))),
+            URLQueryItem(name: "mode", value: normMode),
+            URLQueryItem(name: "allow_enroll", value: allowEnroll ? "true" : "false"),
+            URLQueryItem(name: "neural_vad", value: neuralVad ? "true" : "false"),
+            URLQueryItem(name: "speaker_lock", value: speakerLock ? "true" : "false")
+        ]
+        if !trimmedSid.isEmpty {
+            q.append(URLQueryItem(name: "session_id", value: trimmedSid))
+        }
+        comps.queryItems = q
+        guard let url = comps.url else { return nil }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = timeout
+        req.setValue("audio/pcm", forHTTPHeaderField: "Content-Type")
+        if !trimmedSid.isEmpty {
+            req.setValue(trimmedSid, forHTTPHeaderField: "X-STT-Session-Id")
+        }
+        req.setValue(normMode, forHTTPHeaderField: "X-STT-Lock-Mode")
+        req.setValue(allowEnroll ? "true" : "false", forHTTPHeaderField: "X-STT-Allow-Enroll")
+        req.setValue(neuralVad ? "true" : "false", forHTTPHeaderField: "X-STT-Neural-Vad")
+        req.setValue(speakerLock ? "true" : "false", forHTTPHeaderField: "X-STT-Speaker-Lock")
+        req.httpBody = pcm16Data
+
+        do {
+            let (data, resp) = try await performDataRequest(req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONBridge.decoder.decode(SpeakerProbeResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Resets the first-speaker voiceprint lock (`POST /api/voice/speaker/reset`).
+    @discardableResult
+    func resetSpeakerLock(sessionId: String?, reason: String) async -> Bool {
+        var body: [String: Any] = ["reason": reason]
+        if let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            body["session_id"] = sid
+            body["sessionId"] = sid
+        }
+        guard let data = await postJSON(path: "api/voice/speaker/reset", body: body, timeout: 2.5) else {
+            return false
+        }
+        if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let ok = obj["ok"] as? Bool {
+            return ok
+        }
+        return true
+    }
+
+    /// Queries the current speaker-lock / neural VAD status (`GET /api/voice/speaker/status`).
+    func fetchSpeakerStatus(sessionId: String?) async -> SpeakerStatusResponse? {
+        guard var comps = URLComponents(
+            url: baseURL.appendingPathComponent("api/voice/speaker/status"),
+            resolvingAgainstBaseURL: false
+        ) else {
+            return nil
+        }
+        if let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
+            comps.queryItems = [URLQueryItem(name: "session_id", value: sid)]
+        }
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 3.0
+        do {
+            let (data, resp) = try await performDataRequest(req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONBridge.decoder.decode(SpeakerStatusResponse.self, from: data)
+        } catch {
+            return nil
+        }
     }
 
     /// Short-input Dictation endpoint (`POST /api/voice/dictation`):

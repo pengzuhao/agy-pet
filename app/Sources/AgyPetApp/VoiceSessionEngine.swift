@@ -355,6 +355,14 @@ final class VoiceSessionEngine: @unchecked Sendable {
         set { stateLock.withLock { _externalVAD = newValue } }
     }
 
+    /// Optional async barge-in validation hook (neural VAD + first-speaker lock).
+    /// When set, sustained speech during TTS playback is validated with a tight ~150ms race timeout
+    /// before halting `playerNode` and emitting `onBargeIn`.
+    var bargeInValidator: (@Sendable (_ pcm16Data: Data) async -> Bool)? {
+        get { stateLock.withLock { _bargeInValidator } }
+        set { stateLock.withLock { _bargeInValidator = newValue } }
+    }
+
     // MARK: - Internal Audio Graph State
 
     private let audioQueue = DispatchQueue(label: "com.agypet.voice.session.engine", qos: .userInteractive)
@@ -421,6 +429,15 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var guardTimer: DispatchSourceTimer?
     private var lastUserSpeechUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     private var lastPlaybackEndUptime: TimeInterval = 0
+
+    // Speaker-gate barge-in recent 16kHz PCM16 ring buffer (1.2s = 19,200 Int16 samples) & async validation guard
+    private static let bargeInRingCapacity: Int = 19_200
+    private let bargeInRingLock = NSLock()
+    private var bargeInRingStorage: [Int16] = []
+    private var bargeInRingWriteIndex: Int = 0
+    private var bargeInRingCount: Int = 0
+    private var _bargeInValidator: (@Sendable (_ pcm16Data: Data) async -> Bool)?
+    private var isBargeInValidationInFlight: Bool = false
 
     // Known meeting app bundle IDs for Mic Guard auto-suspend
     private static let meetingBundleIDs: Set<String> = [
@@ -547,6 +564,89 @@ final class VoiceSessionEngine: @unchecked Sendable {
         ))
     }
 
+    /// True while TTS playback is active or within the 350ms post-playback acoustic echo grace window,
+    /// so callers never enroll speaker echo into voiceprint lock.
+    var isWithinTTSPostGraceWindow: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        return stateLock.withLock {
+            self.isStreamPlayingFlag
+                || self.isExternalPlaybackActiveFlag
+                || (self.lastPlaybackEndUptime > 0 && (now - self.lastPlaybackEndUptime) < 0.35)
+        }
+    }
+
+    /// Returns up to `maxSeconds` (capped at 1.2s) of recent 16kHz mono PCM16 audio captured during playback.
+    func snapshotRecentBargeInPCM16(maxSeconds: Double = 0.8) -> Data? {
+        let clampedSec = max(0.05, min(1.2, maxSeconds))
+        let requested = max(FrameVADTrimmer.frameSamples, Int((clampedSec * Double(FrameVADTrimmer.sampleRate)).rounded()))
+        let samples: [Int16] = bargeInRingLock.withLock {
+            let cap = Self.bargeInRingCapacity
+            let take = min(bargeInRingCount, requested)
+            guard take > 0, bargeInRingStorage.count == cap else { return [] }
+            var out = [Int16](repeating: 0, count: take)
+            let start = (bargeInRingWriteIndex - take + cap) % cap
+            let firstPart = min(take, cap - start)
+            let secondPart = take - firstPart
+            bargeInRingStorage.withUnsafeBufferPointer { srcBuf in
+                out.withUnsafeMutableBufferPointer { dstBuf in
+                    guard let srcBase = srcBuf.baseAddress, let dstBase = dstBuf.baseAddress else { return }
+                    dstBase.update(from: srcBase.advanced(by: start), count: firstPart)
+                    if secondPart > 0 {
+                        dstBase.advanced(by: firstPart).update(from: srcBase, count: secondPart)
+                    }
+                }
+            }
+            return out
+        }
+        guard !samples.isEmpty else { return nil }
+        return FrameVADTrimmer.packPCM16Data(samples)
+    }
+
+    private func appendBargeInRingSamples(_ samples: [Int16]) {
+        guard !samples.isEmpty else { return }
+        bargeInRingLock.withLock {
+            let cap = Self.bargeInRingCapacity
+            if bargeInRingStorage.count != cap {
+                bargeInRingStorage = [Int16](repeating: 0, count: cap)
+                bargeInRingWriteIndex = 0
+                bargeInRingCount = 0
+            }
+            var offset = 0
+            var remaining = samples.count
+            if remaining >= cap {
+                offset = samples.count - cap
+                remaining = cap
+                bargeInRingWriteIndex = 0
+                bargeInRingCount = 0
+            }
+            samples.withUnsafeBufferPointer { srcBuf in
+                bargeInRingStorage.withUnsafeMutableBufferPointer { dstBuf in
+                    guard let srcBase = srcBuf.baseAddress, let dstBase = dstBuf.baseAddress else { return }
+                    while remaining > 0 {
+                        let chunk = min(remaining, cap - bargeInRingWriteIndex)
+                        dstBase.advanced(by: bargeInRingWriteIndex).update(from: srcBase.advanced(by: offset), count: chunk)
+                        bargeInRingWriteIndex += chunk
+                        if bargeInRingWriteIndex == cap {
+                            bargeInRingWriteIndex = 0
+                        }
+                        offset += chunk
+                        remaining -= chunk
+                    }
+                }
+            }
+            bargeInRingCount = min(cap, bargeInRingCount + samples.count)
+        }
+    }
+
+    private func clearBargeInRing(releaseStorage: Bool = false) {
+        bargeInRingLock.withLock {
+            bargeInRingWriteIndex = 0
+            bargeInRingCount = 0
+            if releaseStorage {
+                bargeInRingStorage.removeAll(keepingCapacity: false)
+            }
+        }
+    }
     // MARK: - Init / Deinit
 
     init(diagLogger: BargeInDiagnosticLogger = BargeInDiagnosticLogger()) {
@@ -602,6 +702,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
             self.bargeInFrameAccum.removeAll(keepingCapacity: false)
             self.bargeInConverter.releaseResources()
+            self.clearBargeInRing(releaseStorage: true)
         }
     }
 
@@ -784,6 +885,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
                 self.lastProgressEmitUptime = 0
                 self.bargeInTriggeredForCurrentGen = false
+                self.isBargeInValidationInFlight = false
                 self.needsBargeInDSPReset = true
                 return (
                     .startFresh(formatChanged: fmtChanged),
@@ -1156,6 +1258,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.streamTailCarryByte = nil
             self.cachedRenderedSamplesAnchor = 0
             self.cachedRenderedAnchorUptime = 0
+            self.isBargeInValidationInFlight = false
             self.needsBargeInDSPReset = true
             self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
             return (
@@ -1394,6 +1497,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             bargeInFrameAccum.removeAll(keepingCapacity: true)
             bargeInConverter.reset()
             bargeInEvaluator.resetCounters()
+            clearBargeInRing(releaseStorage: false)
             lowPowerWatchSpeechFrames = 0
         }
 
@@ -1444,6 +1548,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
         let pcm16 = bargeInConverter.convertTo16kMonoPCM16(buffer)
         guard !pcm16.isEmpty else { return }
+
+        if needBargeIn {
+            appendBargeInRingSamples(pcm16)
+        }
 
         bargeInFrameAccum.append(contentsOf: pcm16)
         let frameSize = FrameVADTrimmer.frameSamples // 320 samples = 20ms
@@ -1560,70 +1668,59 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
 
             if decision.triggered {
-                let triggerResult: (shouldFire: Bool, playedMs: Int, gen: UInt64, stopNonce: UInt64) = stateLock.withLock {
-                    guard self.isStreamPlayingFlag, !self.bargeInTriggeredForCurrentGen else {
-                        return (false, 0, activeGen, self.playbackSessionNonce)
-                    }
-                    self.bargeInTriggeredForCurrentGen = true
-                    let ms = self.computePlayedMsLocked()
-                    let effectiveGen = max(self.activePlaybackGen, activeGen)
-                    if effectiveGen > self.abortedPlaybackGen {
-                        self.abortedPlaybackGen = effectiveGen
-                    }
-                    self.playbackSessionNonce &+= 1
-                    let nonce = self.playbackSessionNonce
-                    self.isStreamPlayingFlag = false
-                    self.isStreamDraining = false
-                    self.scheduledBuffersCount = 0
-                    self.currentOutputRMS = 0.0
-                    self.streamTailCarryByte = nil
-                    self.cachedRenderedSamplesAnchor = 0
-                    self.cachedRenderedAnchorUptime = 0
-                    self.needsBargeInDSPReset = true
-                    self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
-                    self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
-                    return (true, ms, effectiveGen, nonce)
-                }
-
                 bargeInEvaluator.resetCounters()
 
-                if triggerResult.shouldFire {
-                    lastBargeInDiagLogUptime = nowUptime
-                    diagLogger.log(BargeInDiagRecord(
-                        timestampEpochSec: Date().timeIntervalSince1970,
-                        event: .bargeInTrigger,
-                        topology: topology,
-                        aecEnabled: aecEnabled,
-                        normRMS: decision.normRMS,
-                        outputRMS: outputRMS,
-                        effectiveThresh: decision.effectiveThreshold,
-                        noiseFloor: decision.noiseFloorLinear,
-                        speechFrames: decision.speechFrames,
-                        gen: triggerResult.gen,
-                        playedMs: triggerResult.playedMs,
-                        detail: nil
-                    ))
-
-                    // Dispatch playerNode stop/flush cleanly onto audioQueue (NEVER call AVAudioPlayerNode from CoreAudio realtime tap thread)
-                    let stopNonce = triggerResult.stopNonce
-                    audioQueue.async { [weak self] in
-                        guard let self = self else { return }
-                        let stillCurrent = self.stateLock.withLock { self.playbackSessionNonce == stopNonce }
-                        if stillCurrent && self.playerNode.isPlaying {
-                            self.playerNode.stop()
+                let validatorInfo: (validator: (@Sendable (_ pcm16Data: Data) async -> Bool)?, expectedNonce: UInt64, alreadyValidating: Bool) = stateLock.withLock {
+                    guard self.isStreamPlayingFlag, !self.bargeInTriggeredForCurrentGen else {
+                        return (nil, self.playbackSessionNonce, true)
+                    }
+                    if let v = self._bargeInValidator {
+                        if self.isBargeInValidationInFlight {
+                            return (v, self.playbackSessionNonce, true)
                         }
+                        self.isBargeInValidationInFlight = true
+                        return (v, self.playbackSessionNonce, false)
                     }
-                    let bargeCB = onBargeIn
-                    let stateCB = onStreamPlaybackStateChanged
-                    let ampCB = onAmplitudeUpdate
-                    let firedGen = triggerResult.gen
-                    Task { @MainActor in
-                        ampCB?(0.0)
-                        stateCB?(false, firedGen)
-                        bargeCB?(triggerResult.playedMs, firedGen)
-                    }
-                    return true
+                    return (nil, self.playbackSessionNonce, false)
                 }
+
+                if let validator = validatorInfo.validator {
+                    guard !validatorInfo.alreadyValidating else { return false }
+
+                    let expectedNonce = validatorInfo.expectedNonce
+                    if let pcmData = snapshotRecentBargeInPCM16(maxSeconds: 0.8), !pcmData.isEmpty {
+                        Task.detached(priority: .userInitiated) { [weak self] in
+                            let allowed = await Self.runBargeInValidatorWithTimeout(
+                                pcm16Data: pcmData,
+                                timeoutNs: 150_000_000,
+                                validator: validator
+                            )
+                            guard let self = self else { return }
+                            self.completeAsyncBargeInValidation(
+                                allowed: allowed,
+                                expectedNonce: expectedNonce,
+                                activeGen: activeGen,
+                                topology: topology,
+                                aecEnabled: aecEnabled,
+                                outputRMS: outputRMS,
+                                decision: decision
+                            )
+                        }
+                        return false
+                    } else {
+                        stateLock.withLock { self.isBargeInValidationInFlight = false }
+                    }
+                }
+
+                lastBargeInDiagLogUptime = nowUptime
+                return commitBargeInStop(
+                    expectedNonce: nil,
+                    activeGen: activeGen,
+                    topology: topology,
+                    aecEnabled: aecEnabled,
+                    outputRMS: outputRMS,
+                    decision: decision
+                )
             }
         } else if forLowPowerWatch {
             let normRMS = min(1.0, Double(linearRMS * 8.5))
@@ -1648,6 +1745,150 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 lowPowerWatchSpeechFrames = 0
                 bargeInEvaluator.updateAmbientNoiseFloor(linearRMS: linearRMS, playbackActive: false)
             }
+        }
+        return false
+    }
+
+    private final class BargeInSingleShotGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var settled = false
+        private let continuation: CheckedContinuation<Bool, Never>
+
+        init(continuation: CheckedContinuation<Bool, Never>) {
+            self.continuation = continuation
+        }
+
+        func finish(_ value: Bool) {
+            let shouldResume = lock.withLock { () -> Bool in
+                guard !settled else { return false }
+                settled = true
+                return true
+            }
+            if shouldResume {
+                continuation.resume(returning: value)
+            }
+        }
+    }
+
+    /// Races the async speaker-gate barge-in validator against a strict timeout (~150ms).
+    /// On timeout, returns `true` (allow barge-in) so the user is never stuck unable to interrupt.
+    private static func runBargeInValidatorWithTimeout(
+        pcm16Data: Data,
+        timeoutNs: UInt64,
+        validator: @escaping @Sendable (_ pcm16Data: Data) async -> Bool
+    ) async -> Bool {
+        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            let gate = BargeInSingleShotGate(continuation: cont)
+            let validatorTask = Task.detached(priority: .userInitiated) {
+                let result = await validator(pcm16Data)
+                gate.finish(result)
+            }
+            Task.detached(priority: .userInitiated) {
+                try? await Task.sleep(nanoseconds: timeoutNs)
+                validatorTask.cancel()
+                gate.finish(true)
+            }
+        }
+    }
+
+    private func completeAsyncBargeInValidation(
+        allowed: Bool,
+        expectedNonce: UInt64,
+        activeGen: UInt64,
+        topology: AudioTopology,
+        aecEnabled: Bool,
+        outputRMS: Double,
+        decision: BargeInFrameDecision
+    ) {
+        if !allowed {
+            stateLock.withLock {
+                self.isBargeInValidationInFlight = false
+            }
+            return
+        }
+        _ = commitBargeInStop(
+            expectedNonce: expectedNonce,
+            activeGen: activeGen,
+            topology: topology,
+            aecEnabled: aecEnabled,
+            outputRMS: outputRMS,
+            decision: decision
+        )
+    }
+
+    @discardableResult
+    private func commitBargeInStop(
+        expectedNonce: UInt64?,
+        activeGen: UInt64,
+        topology: AudioTopology,
+        aecEnabled: Bool,
+        outputRMS: Double,
+        decision: BargeInFrameDecision
+    ) -> Bool {
+        let triggerResult: (shouldFire: Bool, playedMs: Int, gen: UInt64, stopNonce: UInt64) = stateLock.withLock {
+            self.isBargeInValidationInFlight = false
+            guard self.isStreamPlayingFlag, !self.bargeInTriggeredForCurrentGen else {
+                return (false, 0, activeGen, self.playbackSessionNonce)
+            }
+            if let expected = expectedNonce, self.playbackSessionNonce != expected {
+                return (false, 0, activeGen, self.playbackSessionNonce)
+            }
+            self.bargeInTriggeredForCurrentGen = true
+            let ms = self.computePlayedMsLocked()
+            let effectiveGen = max(self.activePlaybackGen, activeGen)
+            if effectiveGen > self.abortedPlaybackGen {
+                self.abortedPlaybackGen = effectiveGen
+            }
+            self.playbackSessionNonce &+= 1
+            let nonce = self.playbackSessionNonce
+            self.isStreamPlayingFlag = false
+            self.isStreamDraining = false
+            self.scheduledBuffersCount = 0
+            self.currentOutputRMS = 0.0
+            self.streamTailCarryByte = nil
+            self.cachedRenderedSamplesAnchor = 0
+            self.cachedRenderedAnchorUptime = 0
+            self.needsBargeInDSPReset = true
+            self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+            return (true, ms, effectiveGen, nonce)
+        }
+
+        if triggerResult.shouldFire {
+            diagLogger.log(BargeInDiagRecord(
+                timestampEpochSec: Date().timeIntervalSince1970,
+                event: .bargeInTrigger,
+                topology: topology,
+                aecEnabled: aecEnabled,
+                normRMS: decision.normRMS,
+                outputRMS: outputRMS,
+                effectiveThresh: decision.effectiveThreshold,
+                noiseFloor: decision.noiseFloorLinear,
+                speechFrames: decision.speechFrames,
+                gen: triggerResult.gen,
+                playedMs: triggerResult.playedMs,
+                detail: nil
+            ))
+
+            // Dispatch playerNode stop/flush cleanly onto audioQueue (NEVER call AVAudioPlayerNode from CoreAudio realtime tap thread)
+            let stopNonce = triggerResult.stopNonce
+            audioQueue.async { [weak self] in
+                guard let self = self else { return }
+                let stillCurrent = self.stateLock.withLock { self.playbackSessionNonce == stopNonce }
+                if stillCurrent && self.playerNode.isPlaying {
+                    self.playerNode.stop()
+                }
+            }
+            let bargeCB = onBargeIn
+            let stateCB = onStreamPlaybackStateChanged
+            let ampCB = onAmplitudeUpdate
+            let firedGen = triggerResult.gen
+            Task { @MainActor in
+                ampCB?(0.0)
+                stateCB?(false, firedGen)
+                bargeCB?(triggerResult.playedMs, firedGen)
+            }
+            return true
         }
         return false
     }

@@ -123,6 +123,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastHandledZeroGenTurnDoneAt: Date = .distantPast
     var chatPausedForExternalAudio: Bool = false
 
+    // Continuous Chat Speaker-Lock & Neural VAD Gate state
+    var chatSpeakerSessionID: String = ""
+    var chatSpeakerLockState: String = "unlocked"
+    var chatSpeakerRejectedStreak: Int = 0
+    var chatL1ProbeTask: Task<Void, Never>?
+    var chatL1LastProbeAt: Date = .distantPast
+    var chatL1Blocked: Bool = false
+    var chatSpeakerRelockHintShownAt: Date = .distantPast
+
     // UI-ready callbacks for Voice v2 (keeps BubblePanel*.swift decoupled until UI prototype is approved)
     var onDictationStateChanged: ((DictationSessionState) -> Void)?
     var onVoiceDetailCardReceived: ((VoiceDetailCard) -> Void)?

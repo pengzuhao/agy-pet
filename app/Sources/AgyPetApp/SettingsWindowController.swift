@@ -58,6 +58,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onQuitAppRequested: (() -> Void)?
 
     var onConfigPatch: (([String: Any]) -> Void)?
+    var onResetSpeakerLockRequested: (() -> Void)?
     var onLiveScalePreview: ((Double) -> Void)?
     var onLiveBubbleScalePreview: ((Double) -> Void)?
     var onAuditionRequested: ((String, String, String) -> Void)?
@@ -154,6 +155,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     func notifyAuditionResult(ok: Bool, message: String) {
         if let json = JSONBridge.dictToJSONString(["ok": ok, "message": message]) {
             callSettingsMethod("onAuditionDone", jsonString: json)
+        }
+    }
+
+    func notifySpeakerLockResetResult(ok: Bool, message: String) {
+        if let json = JSONBridge.dictToJSONString(["ok": ok, "message": message]) {
+            callSettingsMethod("onSpeakerLockResetDone", jsonString: json)
         }
     }
 
@@ -491,6 +498,8 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if let patch = dict["patch"] as? [String: Any] {
                 onConfigPatch?(patch)
             }
+        case "resetSpeakerLock":
+            onResetSpeakerLockRequested?()
         case "audition":
             let voiceId = (dict["voiceId"] as? String) ?? config.voiceId
             let emotion = (dict["emotion"] as? String) ?? "tsundere"

@@ -1036,6 +1036,15 @@ extension AppDelegate {
         if let sttFinalize = patch["sttFinalizeTimeoutSec"] as? Double {
             next.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalize))
         }
+        if let speakerLock = patch["speakerLockEnabled"] as? Bool {
+            next.speakerLockEnabled = speakerLock
+        }
+        if let speakerMode = patch["speakerLockMode"] as? String {
+            next.speakerLockMode = AppConfig.normalizeSpeakerLockMode(speakerMode)
+        }
+        if let neuralVad = patch["neuralVadEnabled"] as? Bool {
+            next.neuralVadEnabled = neuralVad
+        }
         if let reportMode = patch["taskReportMode"] as? String { next.taskReportMode = reportMode }
         var idleMotionChangedForActivePack = false
         if let rawMotions = patch["packIdleMotions"] as? [String: Any] {

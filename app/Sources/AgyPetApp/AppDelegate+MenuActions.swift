@@ -22,6 +22,10 @@ extension AppDelegate {
             self?.toggleChatMode()
         }
 
+        statusBarController.onResetSpeakerLock = { [weak self] in
+            self?.resetChatSpeakerLock(reason: "manual", notifyUser: true)
+        }
+
         statusBarController.onStopSpeech = { [weak self] in
             self?.stopAllSpeech(clearBubbles: false)
         }
@@ -253,6 +257,16 @@ extension AppDelegate {
 
         settingsController.onConfigPatch = { [weak self] patch in
             self?.applyConfigPatch(patch)
+        }
+
+        settingsController.onResetSpeakerLockRequested = { [weak self] in
+            guard let self = self else { return }
+            self.resetChatSpeakerLock(reason: "manual", notifyUser: true) { ok in
+                self.settingsController.notifySpeakerLockResetResult(
+                    ok: ok,
+                    message: ok ? "已重置当前说话人声纹，下次开口将重新锁定" : "说话人声纹已在本地重置"
+                )
+            }
         }
 
         settingsController.onAuditionRequested = { [weak self] voiceId, emotion, text in

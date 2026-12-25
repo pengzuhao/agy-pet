@@ -421,6 +421,9 @@ struct AppConfig: Codable, Equatable {
     var sttHotwords: [String]
     var sttSilenceTimeoutSec: Double
     var sttFinalizeTimeoutSec: Double
+    var speakerLockEnabled: Bool
+    var speakerLockMode: String
+    var neuralVadEnabled: Bool
     var taskReportMode: String
     var jealousyEnabled: Bool
     var jealousyCooldownSec: Int
@@ -581,6 +584,14 @@ struct AppConfig: Codable, Equatable {
         case "sensevoice": return "sensevoice"
         case "apple": return "apple"
         default: return "qwen3_asr"
+        }
+    }
+
+    static func normalizeSpeakerLockMode(_ raw: String?) -> String {
+        switch (raw ?? "balanced").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "relaxed": return "relaxed"
+        case "strict": return "strict"
+        default: return "balanced"
         }
     }
 
@@ -831,6 +842,9 @@ struct AppConfig: Codable, Equatable {
         sttHotwords: AppConfig.defaultSTTHotwords,
         sttSilenceTimeoutSec: 2.8,
         sttFinalizeTimeoutSec: 1.2,
+        speakerLockEnabled: true,
+        speakerLockMode: "balanced",
+        neuralVadEnabled: true,
         taskReportMode: TaskReportMode.dispatched.rawValue,
         jealousyEnabled: true,
         jealousyCooldownSec: 900,
@@ -899,6 +913,9 @@ struct AppConfig: Codable, Equatable {
         sttHotwords: [String] = AppConfig.defaultSTTHotwords,
         sttSilenceTimeoutSec: Double = 2.8,
         sttFinalizeTimeoutSec: Double = 1.2,
+        speakerLockEnabled: Bool = true,
+        speakerLockMode: String = "balanced",
+        neuralVadEnabled: Bool = true,
         taskReportMode: String = TaskReportMode.dispatched.rawValue,
         jealousyEnabled: Bool,
         jealousyCooldownSec: Int,
@@ -952,6 +969,9 @@ struct AppConfig: Codable, Equatable {
         self.sttHotwords = sttHotwords
         self.sttSilenceTimeoutSec = min(8.0, max(1.0, sttSilenceTimeoutSec))
         self.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalizeTimeoutSec))
+        self.speakerLockEnabled = speakerLockEnabled
+        self.speakerLockMode = Self.normalizeSpeakerLockMode(speakerLockMode)
+        self.neuralVadEnabled = neuralVadEnabled
         self.taskReportMode = taskReportMode
         self.jealousyEnabled = jealousyEnabled
         self.jealousyCooldownSec = jealousyCooldownSec
@@ -1039,6 +1059,9 @@ struct AppConfig: Codable, Equatable {
         self.sttSilenceTimeoutSec = min(8.0, max(1.0, rawSilence > 0 ? rawSilence : d.sttSilenceTimeoutSec))
         let rawFinalize = (try? c.decode(Double.self, forKey: .sttFinalizeTimeoutSec)) ?? d.sttFinalizeTimeoutSec
         self.sttFinalizeTimeoutSec = min(3.0, max(0.4, rawFinalize > 0 ? rawFinalize : d.sttFinalizeTimeoutSec))
+        self.speakerLockEnabled = (try? c.decode(Bool.self, forKey: .speakerLockEnabled)) ?? d.speakerLockEnabled
+        self.speakerLockMode = Self.normalizeSpeakerLockMode(try? c.decode(String.self, forKey: .speakerLockMode))
+        self.neuralVadEnabled = (try? c.decode(Bool.self, forKey: .neuralVadEnabled)) ?? d.neuralVadEnabled
         self.taskReportMode = (try? c.decode(String.self, forKey: .taskReportMode)) ?? d.taskReportMode
         self.jealousyEnabled = (try? c.decode(Bool.self, forKey: .jealousyEnabled)) ?? d.jealousyEnabled
         self.jealousyCooldownSec = (try? c.decode(Int.self, forKey: .jealousyCooldownSec)) ?? d.jealousyCooldownSec

@@ -137,7 +137,42 @@ extension AppDelegate {
         }
 
         voiceEngine.onTopologyChanged = { [weak self] topology, aecEnabled in
-            self?.onAudioTopologyChanged?(topology, aecEnabled)
+            guard let self = self else { return }
+            if self.isChatModeActive {
+                self.resetChatSpeakerLock(reason: "topology_change", notifyUser: true)
+            }
+            self.onAudioTopologyChanged?(topology, aecEnabled)
+        }
+
+        // Speaker-gate barge-in validator: active only during continuous chat when neural VAD or speaker lock is enabled.
+        voiceEngine.bargeInValidator = { [weak self] pcm16Data in
+            guard let self = self else { return true }
+            let ctx: (active: Bool, sessionId: String, mode: String, neuralVad: Bool, speakerLock: Bool, client: DaemonClient) = await MainActor.run {
+                let active = self.isChatModeActive
+                    && self.daemonConnected
+                    && (self.config.neuralVadEnabled || self.config.speakerLockEnabled)
+                    && !self.chatSpeakerSessionID.isEmpty
+                return (
+                    active,
+                    self.chatSpeakerSessionID,
+                    self.config.speakerLockMode,
+                    self.config.neuralVadEnabled,
+                    self.config.speakerLockEnabled,
+                    self.daemon
+                )
+            }
+            guard ctx.active else { return true }
+            let resp = await ctx.client.probeSpeaker(
+                pcm16Data: pcm16Data,
+                sampleRate: 16000,
+                sessionId: ctx.sessionId,
+                mode: ctx.mode,
+                allowEnroll: false,
+                neuralVad: ctx.neuralVad,
+                speakerLock: ctx.speakerLock,
+                timeout: 0.14
+            )
+            return resp?.allowed ?? true
         }
 
         voiceEngine.onStreamPlaybackStateChanged = { [weak self] _, _ in
@@ -215,14 +250,26 @@ extension AppDelegate {
         // Voice Recognizer live partial & audio level
         voiceRecognizer.onPartialTranscript = { [weak self] text in
             guard let self = self else { return }
-            self.chatShowingHoldHint = false
-            self.voiceEngine.noteUserSpeechActivity()
-
             if self.isDictationRecording {
+                self.chatShowingHoldHint = false
+                self.voiceEngine.noteUserSpeechActivity()
                 let locked = self.hotkeyManager.isDictationLocked
                 self.setDictationState(.recording(locked: locked, target: self.dictationTarget, draft: text))
                 return
             }
+
+            if self.chatModePhase == .listening && self.activeVoiceMode == nil {
+                if self.daemonConnected && (self.config.neuralVadEnabled || self.config.speakerLockEnabled) {
+                    self.triggerChatL1SpeakerProbeIfNeeded()
+                }
+                if self.chatL1Blocked {
+                    // Suppress noisy/bystander partial text flashes & avoid resetting silence timers
+                    return
+                }
+            }
+
+            self.chatShowingHoldHint = false
+            self.voiceEngine.noteUserSpeechActivity()
 
             if self.chatModePhase == .listening, case .waitMore = self.bubbleController.activeVoiceChatStage {
                 self.bubbleController.showVoiceChatStage(.listening(transcript: text))
@@ -258,8 +305,18 @@ extension AppDelegate {
                 min(STTSilenceTuning.maxSpeechThreshold, self.ambientNoiseFloorRMS * 2.35 + 0.035)
             )
             if level >= dynThresh {
-                self.chatLastSpeechAudioAt = Date()
-                self.voiceEngine.noteUserSpeechActivity()
+                if self.chatModePhase == .listening && self.activeVoiceMode == nil {
+                    if self.daemonConnected && (self.config.neuralVadEnabled || self.config.speakerLockEnabled) {
+                        self.triggerChatL1SpeakerProbeIfNeeded()
+                    }
+                    if !self.chatL1Blocked {
+                        self.chatLastSpeechAudioAt = Date()
+                        self.voiceEngine.noteUserSpeechActivity()
+                    }
+                } else {
+                    self.chatLastSpeechAudioAt = Date()
+                    self.voiceEngine.noteUserSpeechActivity()
+                }
                 self.ambientNoiseFloorRMS = min(0.06, self.ambientNoiseFloorRMS * 0.995 + level * 0.005)
             } else {
                 self.ambientNoiseFloorRMS = max(0.005, self.ambientNoiseFloorRMS * 0.90 + level * 0.10)
@@ -534,6 +591,11 @@ extension AppDelegate {
         let degraded: Bool
         let engine: String
         let degradedReason: String?
+        let filtered: Bool
+        let filterReason: String?
+        let speakerScore: Double?
+        let lockState: String?
+        let rejectedStreak: Int?
     }
 
     /// Distinguishes cold-start (22s) vs warm-state (8s) local STT refinement timeout.
@@ -545,25 +607,65 @@ extension AppDelegate {
     }
 
     /// Refines the Apple SFSpeechRecognizer draft with local MLX Qwen3-ASR / SenseVoice (binary WAV upload,
-    /// zero double Base64). Explicitly surfaces `degraded = true` when forced to fall back to Apple draft!
-    private func refineTranscriptIfNeeded(appleDraft: String, wavData: Data?, durationSec: Double) async -> STTRefinementOutcome {
+    /// zero double Base64). Explicitly surfaces `degraded = true` when forced to fall back to Apple draft,
+    /// and NEVER falls back to `appleDraft` when Neural VAD / Speaker Lock explicitly filters audio!
+    private func refineTranscriptIfNeeded(
+        appleDraft: String,
+        wavData: Data?,
+        durationSec: Double,
+        sessionId: String? = nil,
+        source: String = ""
+    ) async -> STTRefinementOutcome {
         let draft = AppConfig.applySTTCorrections(
             appleDraft.trimmingCharacters(in: .whitespacesAndNewlines),
             activePackId: config.packId
         )
 
         guard config.sttBackend != STTBackendMode.apple.rawValue else {
-            return STTRefinementOutcome(text: draft, rawText: appleDraft, degraded: false, engine: "apple", degradedReason: nil)
+            return STTRefinementOutcome(
+                text: draft,
+                rawText: appleDraft,
+                degraded: false,
+                engine: "apple",
+                degradedReason: nil,
+                filtered: false,
+                filterReason: nil,
+                speakerScore: nil,
+                lockState: nil,
+                rejectedStreak: nil
+            )
         }
 
         guard daemonConnected else {
             let reason = "本地 Daemon 未连接，已降级为系统离线识别"
             notifySTTDegradedIfNeeded(reason: reason)
-            return STTRefinementOutcome(text: draft, rawText: appleDraft, degraded: true, engine: "apple_fallback", degradedReason: reason)
+            return STTRefinementOutcome(
+                text: draft,
+                rawText: appleDraft,
+                degraded: true,
+                engine: "apple_fallback",
+                degradedReason: reason,
+                filtered: false,
+                filterReason: nil,
+                speakerScore: nil,
+                lockState: nil,
+                rejectedStreak: nil
+            )
         }
 
         guard let wav = wavData, durationSec >= 0.22 else {
-            return STTRefinementOutcome(text: draft, rawText: appleDraft, degraded: false, engine: "apple", degradedReason: nil)
+            return STTRefinementOutcome(
+                text: draft,
+                rawText: appleDraft,
+                degraded: false,
+                engine: "apple",
+                degradedReason: nil,
+                filtered: false,
+                filterReason: nil,
+                speakerScore: nil,
+                lockState: nil,
+                rejectedStreak: nil
+            )
         }
 
         let timeoutSec = resolveSTTRefinementTimeoutSec()
@@ -577,8 +679,36 @@ extension AppDelegate {
             backend: config.sttBackend,
             hotwords: hotwords,
             language: "auto",
+            sessionId: sessionId,
+            source: source.isEmpty ? nil : source,
             timeout: timeoutSec
         ) {
+            if source == "chat" {
+                if let ls = resp.lockState, !ls.isEmpty {
+                    chatSpeakerLockState = ls
+                }
+                if let streak = resp.rejectedStreak {
+                    chatSpeakerRejectedStreak = streak
+                }
+            }
+
+            // CRITICAL: Filtered by neural VAD / speaker-lock -> never mark degraded & NEVER fall back to appleDraft!
+            if resp.ok && resp.filtered {
+                onVoiceDegraded?(false, nil)
+                return STTRefinementOutcome(
+                    text: "",
+                    rawText: "",
+                    degraded: false,
+                    engine: resp.engine ?? "speaker_gate",
+                    degradedReason: nil,
+                    filtered: true,
+                    filterReason: resp.filterReason,
+                    speakerScore: resp.speakerScore,
+                    lockState: resp.lockState,
+                    rejectedStreak: resp.rejectedStreak
+                )
+            }
+
             let refined = AppConfig.applySTTCorrections(
                 resp.text.trimmingCharacters(in: .whitespacesAndNewlines),
                 activePackId: config.packId
@@ -595,7 +725,12 @@ extension AppDelegate {
                     rawText: resp.rawText ?? appleDraft,
                     degraded: resp.degraded,
                     engine: resp.engine ?? config.sttBackend,
-                    degradedReason: resp.degraded ? "本地精转返回降级结果" : nil
+                    degradedReason: resp.degraded ? "本地精转返回降级结果" : nil,
+                    filtered: false,
+                    filterReason: nil,
+                    speakerScore: resp.speakerScore,
+                    lockState: resp.lockState,
+                    rejectedStreak: resp.rejectedStreak
                 )
             }
         }
@@ -610,7 +745,12 @@ extension AppDelegate {
             rawText: appleDraft,
             degraded: true,
             engine: "apple_fallback",
-            degradedReason: reason
+            degradedReason: reason,
+            filtered: false,
+            filterReason: nil,
+            speakerScore: nil,
+            lockState: nil,
+            rejectedStreak: nil
         )
     }
 
@@ -647,11 +787,21 @@ extension AppDelegate {
             let outcome = await self.refineTranscriptIfNeeded(
                 appleDraft: appleDraft,
                 wavData: wavData,
-                durationSec: wavDur
+                durationSec: wavDur,
+                sessionId: nil,
+                source: "ptt"
             )
             let transcript = outcome.text
             self.bubbleController.endListening()
             self.petController.setBusyKeepingVisible(self.isChatModeActive && !wasPausedBefore)
+
+            if outcome.filtered {
+                self.petController.setState(self.lastDaemonState)
+                if self.isChatModeActive && !wasPausedBefore {
+                    self.scheduleChatModeResumeListening(delay: 0.25)
+                }
+                return
+            }
 
             guard !transcript.isEmpty else {
                 self.petController.setState(self.lastDaemonState)
@@ -856,25 +1006,53 @@ extension AppDelegate {
                     backend: self.config.sttBackend,
                     hotwords: hotwords,
                     timeout: timeoutSec
-                ), resp.ok, !resp.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    finalText = AppConfig.applySTTCorrections(
-                        resp.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                        activePackId: self.config.packId
-                    )
-                    rawText = resp.rawText
-                    degraded = resp.degraded
-                    engine = resp.engine
-                    if !degraded {
-                        self.lastSTTRefineSuccessAt = Date()
-                        self.onVoiceDegraded?(false, nil)
+                ) {
+                    if resp.ok && resp.filtered {
+                        self.setDictationState(.cancelled)
+                        return
+                    }
+                    if resp.ok && !resp.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        finalText = AppConfig.applySTTCorrections(
+                            resp.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                            activePackId: self.config.packId
+                        )
+                        rawText = resp.rawText
+                        degraded = resp.degraded
+                        engine = resp.engine
+                        if !degraded {
+                            self.lastSTTRefineSuccessAt = Date()
+                            self.onVoiceDegraded?(false, nil)
+                        }
+                    } else {
+                        let fallback = await self.refineTranscriptIfNeeded(
+                            appleDraft: appleDraft,
+                            wavData: wavData,
+                            durationSec: wavDur,
+                            sessionId: nil,
+                            source: "dictation"
+                        )
+                        if fallback.filtered {
+                            self.setDictationState(.cancelled)
+                            return
+                        }
+                        finalText = fallback.text
+                        rawText = fallback.rawText
+                        degraded = fallback.degraded
+                        engine = fallback.engine
                     }
                 } else {
                     // Graceful fallback to standard local refinement endpoint
                     let fallback = await self.refineTranscriptIfNeeded(
                         appleDraft: appleDraft,
                         wavData: wavData,
-                        durationSec: wavDur
+                        durationSec: wavDur,
+                        sessionId: nil,
+                        source: "dictation"
                     )
+                    if fallback.filtered {
+                        self.setDictationState(.cancelled)
+                        return
+                    }
                     finalText = fallback.text
                     rawText = fallback.rawText
                     degraded = fallback.degraded
@@ -995,12 +1173,117 @@ extension AppDelegate {
         chatTurnDetectTask?.cancel()
         chatTurnDetectInFlight = false
 
+        // Initialize fresh first-speaker lock session for this continuous chat session
+        let newSpeakerSessionID = UUID().uuidString
+        chatSpeakerSessionID = newSpeakerSessionID
+        chatSpeakerLockState = "unlocked"
+        chatSpeakerRejectedStreak = 0
+        chatL1ProbeTask?.cancel()
+        chatL1ProbeTask = nil
+        chatL1LastProbeAt = .distantPast
+        chatL1Blocked = false
+        chatSpeakerRelockHintShownAt = .distantPast
+        bubbleController.updateSpeakerRelockBanner(text: nil)
+        Task { _ = await self.daemon.resetSpeakerLock(sessionId: newSpeakerSessionID, reason: "chat_enter") }
+
         // Pin unified full-duplex audio graph + start STT keepalive loop (keeps 300s idle model warm)
         voiceEngine.setDuplexSessionPinned(true)
         startChatSTTKeepaliveLoop()
 
         setChatModePhase(.listening)
         startChatModeListening()
+    }
+
+    func resetChatSpeakerLock(reason: String, notifyUser: Bool = false, completion: ((Bool) -> Void)? = nil) {
+        chatL1ProbeTask?.cancel()
+        chatL1ProbeTask = nil
+        chatSpeakerLockState = "unlocked"
+        chatSpeakerRejectedStreak = 0
+        chatL1Blocked = false
+        chatL1LastProbeAt = .distantPast
+        chatSpeakerRelockHintShownAt = .distantPast
+        bubbleController.updateSpeakerRelockBanner(text: nil)
+
+        let targetSessionID: String? = chatSpeakerSessionID.isEmpty ? nil : chatSpeakerSessionID
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let ok = await self.daemon.resetSpeakerLock(sessionId: targetSessionID, reason: reason)
+            if notifyUser {
+                let msg: String
+                if reason == "topology_change" {
+                    msg = "🎧 音频设备已切换，已自动重置说话人声纹锁"
+                } else {
+                    msg = "🔓 已重置当前说话人声纹，下次开口将重新锁定"
+                }
+                if !self.bubbleController.isShowingVoiceChatStage {
+                    self.bubbleController.showToast(msg, duration: 2.6)
+                }
+            }
+            completion?(ok)
+        }
+    }
+
+    private func triggerChatL1SpeakerProbeIfNeeded() {
+        guard chatModePhase == .listening,
+              activeVoiceMode == nil,
+              !isDictationRecording,
+              daemonConnected,
+              config.neuralVadEnabled || config.speakerLockEnabled,
+              !chatSpeakerSessionID.isEmpty,
+              !voiceEngine.isWithinTTSPostGraceWindow else {
+            return
+        }
+        guard chatL1ProbeTask == nil else { return }
+        let now = Date()
+        guard now.timeIntervalSince(chatL1LastProbeAt) >= 0.25 else { return }
+
+        guard let pcm = voiceRecognizer.snapshotRecentPCM16(maxSeconds: 1.2), pcm.count >= 6400 else {
+            return
+        }
+
+        chatL1LastProbeAt = now
+        let token = chatModeSessionToken
+        let sid = chatSpeakerSessionID
+        let mode = config.speakerLockMode
+        let neuralVad = config.neuralVadEnabled
+        let speakerLock = config.speakerLockEnabled
+
+        chatL1ProbeTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            defer { self.chatL1ProbeTask = nil }
+
+            guard let resp = await self.daemon.probeSpeaker(
+                pcm16Data: pcm,
+                sampleRate: 16000,
+                sessionId: sid,
+                mode: mode,
+                allowEnroll: false,
+                neuralVad: neuralVad,
+                speakerLock: speakerLock,
+                timeout: 0.45
+            ) else {
+                return
+            }
+
+            guard !Task.isCancelled,
+                  self.chatModeSessionToken == token,
+                  self.chatModePhase == .listening else {
+                return
+            }
+            guard resp.ok && resp.available else { return }
+
+            self.chatSpeakerLockState = resp.lockState
+            if resp.filtered {
+                self.chatL1Blocked = true
+            } else if resp.allowed {
+                let wasBlocked = self.chatL1Blocked
+                self.chatL1Blocked = false
+                if wasBlocked {
+                    self.chatLastSpeechAudioAt = Date()
+                    self.voiceEngine.noteUserSpeechActivity()
+                }
+            }
+        }
     }
 
     private func startChatSTTKeepaliveLoop() {
@@ -1031,6 +1314,19 @@ extension AppDelegate {
         chatTurnDetectTask?.cancel()
         chatTurnDetectTask = nil
         chatTurnDetectInFlight = false
+        chatL1ProbeTask?.cancel()
+        chatL1ProbeTask = nil
+        chatL1Blocked = false
+        chatL1LastProbeAt = .distantPast
+        let oldSpeakerSessionID = chatSpeakerSessionID
+        chatSpeakerSessionID = ""
+        chatSpeakerLockState = "unlocked"
+        chatSpeakerRejectedStreak = 0
+        chatSpeakerRelockHintShownAt = .distantPast
+        bubbleController.updateSpeakerRelockBanner(text: nil)
+        if !oldSpeakerSessionID.isEmpty {
+            Task { _ = await self.daemon.resetSpeakerLock(sessionId: oldSpeakerSessionID, reason: "chat_exit") }
+        }
         chatSTTKeepaliveTask?.cancel()
         chatSTTKeepaliveTask = nil
         chatAwaitingDaemonTurn = false
@@ -1104,6 +1400,10 @@ extension AppDelegate {
         chatTurnDetectTask?.cancel()
         chatTurnDetectTask = nil
         chatTurnDetectInFlight = false
+        chatL1ProbeTask?.cancel()
+        chatL1ProbeTask = nil
+        chatL1Blocked = false
+        chatL1LastProbeAt = .distantPast
         chatTurnDetectLastText = ""
         chatTurnDetectRecommendedWaitSec = nil
         chatLastTranscriptText = ""
@@ -1387,6 +1687,9 @@ extension AppDelegate {
         chatTurnDetectTask?.cancel()
         chatTurnDetectTask = nil
         chatTurnDetectInFlight = false
+        chatL1ProbeTask?.cancel()
+        chatL1ProbeTask = nil
+        chatL1Blocked = false
         systemMonitor.isSelfRecordingVoice = false
         setChatModePhase(.thinking)
         bubbleController.showVoiceChatStage(.thinking(hint: "正在收口定稿与精转校对…"))
@@ -1405,16 +1708,35 @@ extension AppDelegate {
             let outcome = await self.refineTranscriptIfNeeded(
                 appleDraft: appleDraft,
                 wavData: wavData,
-                durationSec: wavDur
+                durationSec: wavDur,
+                sessionId: self.chatSpeakerSessionID.isEmpty ? nil : self.chatSpeakerSessionID,
+                source: "chat"
             )
             let transcript = outcome.text
             guard self.chatModeSessionToken == token, self.isChatModeActive else { return }
+
+            if outcome.filtered {
+                let streak = outcome.rejectedStreak ?? self.chatSpeakerRejectedStreak
+                if outcome.filterReason == "speaker_mismatch" && streak >= 3 {
+                    let now = Date()
+                    if now.timeIntervalSince(self.chatSpeakerRelockHintShownAt) >= 12.0 {
+                        self.chatSpeakerRelockHintShownAt = now
+                        self.bubbleController.updateSpeakerRelockBanner(
+                            text: "已忽略其他声音 · 若需换人请点此重锁说话人"
+                        )
+                    }
+                }
+                self.scheduleChatModeResumeListening(delay: 0.18)
+                return
+            }
 
             let cleaned = Self.stripPunctuationAndWhitespace(transcript)
             guard !cleaned.isEmpty else {
                 self.scheduleChatModeResumeListening(delay: 0.25)
                 return
             }
+
+            self.bubbleController.updateSpeakerRelockBanner(text: nil)
 
             if Self.isChatExitIntent(cleaned) {
                 self.petController.setState(.happy, emotion: "happy")

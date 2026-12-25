@@ -213,6 +213,10 @@ extension AppDelegate {
         bubbleController.onOpenTranscriptDrawerRequested = { [weak self] in
             self?.openTranscriptDrawer(initialFilter: .interrupted)
         }
+
+        bubbleController.onResetSpeakerLockRequested = { [weak self] in
+            self?.resetChatSpeakerLock(reason: "manual", notifyUser: true)
+        }
     }
 
     func wireMonitorCallbacks() {

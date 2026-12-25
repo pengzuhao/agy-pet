@@ -772,19 +772,51 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
-    public async Task<VoiceTranscribeResult> TranscribeVoiceAsync(byte[] wavBytes, CancellationToken ct = default)
+    public Task<VoiceTranscribeResult> TranscribeVoiceAsync(byte[] wavBytes, CancellationToken ct = default)
+        => TranscribeVoiceAsync(wavBytes, source: "ptt", sessionId: null, ct: ct);
+
+    public async Task<VoiceTranscribeResult> TranscribeVoiceAsync(
+        byte[] wavBytes,
+        string? source,
+        string? sessionId = null,
+        CancellationToken ct = default)
     {
         if (wavBytes == null || wavBytes.Length < 44)
         {
             return new VoiceTranscribeResult { Ok = false, Error = "音频数据为空或格式无效" };
         }
 
+        var trimmedSource = (source ?? string.Empty).Trim();
+        var trimmedSessionId = (sessionId ?? string.Empty).Trim();
+
         try
         {
             // Preferred zero-Base64 binary WAV upload matching daemon handleVoiceTranscribe & macOS client.
-            using var binaryContent = new ByteArrayContent(wavBytes);
+            var queryParts = new List<string> { "language=auto" };
+            if (!string.IsNullOrEmpty(trimmedSource))
+            {
+                queryParts.Add($"source={Uri.EscapeDataString(trimmedSource)}");
+            }
+            if (!string.IsNullOrEmpty(trimmedSessionId))
+            {
+                queryParts.Add($"session_id={Uri.EscapeDataString(trimmedSessionId)}");
+            }
+            var url = "/api/voice/transcribe?" + string.Join("&", queryParts);
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            var binaryContent = new ByteArrayContent(wavBytes);
             binaryContent.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
-            using var resp = await _http.PostAsync("/api/voice/transcribe?language=auto", binaryContent, ct).ConfigureAwait(false);
+            req.Content = binaryContent;
+            if (!string.IsNullOrEmpty(trimmedSource))
+            {
+                req.Headers.TryAddWithoutValidation("X-STT-Source", trimmedSource);
+            }
+            if (!string.IsNullOrEmpty(trimmedSessionId))
+            {
+                req.Headers.TryAddWithoutValidation("X-STT-Session-Id", trimmedSessionId);
+            }
+
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
             var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
             if (resp.IsSuccessStatusCode)
@@ -792,16 +824,27 @@ public sealed class DaemonClient : IDisposable
                 return ParseTranscribeSuccess(body);
             }
 
-            // Fallback to JSON { audioBase64, language } if an older daemon rejects raw audio/wav.
+            // Fallback to JSON { audioBase64, language, source, sessionId } if an older daemon rejects raw audio/wav.
             if (resp.StatusCode == HttpStatusCode.BadRequest || resp.StatusCode == HttpStatusCode.UnsupportedMediaType)
             {
+                var payload = new Dictionary<string, object?>
+                {
+                    ["audioBase64"] = Convert.ToBase64String(wavBytes),
+                    ["language"] = "auto"
+                };
+                if (!string.IsNullOrEmpty(trimmedSource))
+                {
+                    payload["source"] = trimmedSource;
+                }
+                if (!string.IsNullOrEmpty(trimmedSessionId))
+                {
+                    payload["session_id"] = trimmedSessionId;
+                    payload["sessionId"] = trimmedSessionId;
+                }
+
                 using var jsonResp = await _http.PostAsJsonAsync(
                     "/api/voice/transcribe",
-                    new
-                    {
-                        audioBase64 = Convert.ToBase64String(wavBytes),
-                        language = "auto"
-                    },
+                    payload,
                     DaemonJson.Options,
                     ct).ConfigureAwait(false);
                 var jsonBody = await jsonResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -829,6 +872,33 @@ public sealed class DaemonClient : IDisposable
         catch (Exception ex)
         {
             return new VoiceTranscribeResult { Ok = false, Error = ex.Message };
+        }
+    }
+
+    public async Task<bool> ResetSpeakerLockAsync(
+        string? sessionId = null,
+        string reason = "manual",
+        CancellationToken ct = default)
+    {
+        try
+        {
+            var payload = new Dictionary<string, object?> { ["reason"] = reason };
+            if (!string.IsNullOrWhiteSpace(sessionId))
+            {
+                var sid = sessionId.Trim();
+                payload["session_id"] = sid;
+                payload["sessionId"] = sid;
+            }
+            using var resp = await _http.PostAsJsonAsync(
+                "/api/voice/speaker/reset",
+                payload,
+                DaemonJson.Options,
+                ct).ConfigureAwait(false);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -918,7 +988,7 @@ public sealed class DaemonClient : IDisposable
         }
         var parsed = JsonSerializer.Deserialize<VoiceTranscribeResult>(body, DaemonJson.Options)
                      ?? new VoiceTranscribeResult();
-        parsed.Ok = parsed.Ok || !string.IsNullOrWhiteSpace(parsed.Text);
+        parsed.Ok = parsed.Ok || parsed.Filtered || !string.IsNullOrWhiteSpace(parsed.Text);
         return parsed;
     }
 
@@ -1485,6 +1555,36 @@ public sealed class VoiceTranscribeResult
 
     [JsonPropertyName("degraded")]
     public bool Degraded { get; set; }
+
+    [JsonPropertyName("filtered")]
+    public bool Filtered { get; set; }
+
+    [JsonPropertyName("filterReason")]
+    public string? FilterReason { get; set; }
+
+    [JsonPropertyName("hasSpeech")]
+    public bool? HasSpeech { get; set; }
+
+    [JsonPropertyName("speechSec")]
+    public double? SpeechSec { get; set; }
+
+    [JsonPropertyName("speechRatio")]
+    public double? SpeechRatio { get; set; }
+
+    [JsonPropertyName("speakerScore")]
+    public double? SpeakerScore { get; set; }
+
+    [JsonPropertyName("threshold")]
+    public double? Threshold { get; set; }
+
+    [JsonPropertyName("lockState")]
+    public string? LockState { get; set; }
+
+    [JsonPropertyName("enrolledSpeechSec")]
+    public double? EnrolledSpeechSec { get; set; }
+
+    [JsonPropertyName("rejectedStreak")]
+    public int? RejectedStreak { get; set; }
 
     [JsonPropertyName("error")]
     public string? Error { get; set; }

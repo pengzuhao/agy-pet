@@ -50,6 +50,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onTriageFocusAgent: ((String, String?) -> Void)?
     var onStartVoice: ((VoiceHotkeyMode) -> Void)?
     var onToggleChatMode: (() -> Void)?
+    var onResetSpeakerLock: (() -> Void)?
     var onStopSpeech: (() -> Void)?
     var onTogglePauseSpeech: (() -> Void)?
     var onSkipSpeech: (() -> Void)?
@@ -340,6 +341,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 state: isChatModeActive ? .on : .off,
                 toolTip: "免唤醒多轮语音对话"
             ))
+
+            if isChatModeActive {
+                menu.addItem(makeItem(
+                    title: "重锁说话人声纹",
+                    symbol: "person.wave.2",
+                    action: #selector(handleResetSpeakerLock),
+                    toolTip: "清除当前连续聊天首音说话人声纹锁定，下次开口重新锁定"
+                ))
+            }
 
             menu.addItem(makeItem(
                 title: "按住语音对话",
@@ -1297,6 +1307,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleChatMode() {
         onToggleChatMode?()
+    }
+
+    @objc private func handleResetSpeakerLock() {
+        onResetSpeakerLock?()
     }
 
     @objc private func handleVoiceDispatch() {
