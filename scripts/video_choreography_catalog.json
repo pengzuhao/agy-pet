@@ -3343,7 +3343,7 @@
           "color": "#2563EB"
         },
         "lobster_ignore_stop_rmrf": {
-          "effect": "hima_lidar_896",
+          "effect": "lidar-sweep",
           "move": null,
           "delayMs": 1400,
           "durationMs": 2600,
@@ -3799,7 +3799,7 @@
           "color": "#FBBF24"
         },
         "capy_pod_situp_bonk": {
-          "effect": "hima_lidar_896",
+          "effect": "lidar-sweep",
           "move": null,
           "delayMs": 2500,
           "durationMs": 2600,
@@ -4214,7 +4214,7 @@
           "color": "#EC4899"
         },
         "mac_128k_oom_paper": {
-          "effect": "hima_lidar_896",
+          "effect": "lidar-sweep",
           "move": null,
           "delayMs": 1200,
           "durationMs": 2600,
@@ -4228,7 +4228,7 @@
           "color": "#EF4444"
         },
         "mac_floppy_turbo_burn": {
-          "effect": "hima_lidar_896",
+          "effect": "lidar-sweep",
           "move": null,
           "delayMs": 1400,
           "durationMs": 3000,

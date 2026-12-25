@@ -64,12 +64,20 @@ jobs:
       - name: Validate shell scripts & pack catalog
         run: |
           set -euo pipefail
-          bash -n install.sh app/bundle.sh scripts/build-dmg.sh scripts/package-packs.sh scripts/package-plugin.sh scripts/plugin/mcp-server.sh scripts/plugin/hook-bridge.sh
-          python3 -m json.tool packs/catalog.json >/dev/null
-          python3 -m json.tool plugin.json >/dev/null
-          python3 -m json.tool .claude-plugin/plugin.json >/dev/null
-          python3 -m json.tool .cursor-plugin/plugin.json >/dev/null
-          python3 -m json.tool .codex-plugin/plugin.json >/dev/null
+          bash -n install.sh app/bundle.sh scripts/build-dmg.sh scripts/package-packs.sh scripts/package-plugin.sh scripts/hook-bridge.sh scripts/plugin/hook-bridge.sh scripts/plugin/mcp-server.sh scripts/plugin-hook.sh scripts/mcp-server.sh scripts/start.sh
+          for jf in \
+            packs/catalog.json \
+            packs/dafeiyu/pack.json \
+            plugin.json \
+            hooks.json \
+            mcp_config.json \
+            .claude-plugin/*.json \
+            .codex-plugin/*.json \
+            .cursor-plugin/*.json \
+            hooks/*.json; do
+            echo "Validating JSON: $jf"
+            python3 -m json.tool "$jf" >/dev/null
+          done
           ./scripts/package-plugin.sh /tmp/ci-plugin-dist
           rm -rf /tmp/ci-plugin-dist
 
@@ -88,7 +96,7 @@ jobs:
           fi
           rm -f /tmp/check_settings.js
 
-          for js in app/Sources/AgyPetApp/Resources/web/settings/*.js app/Sources/AgyPetApp/Resources/web/pet/*.js; do
+          for js in app/Sources/AgyPetApp/Resources/web/settings/*.js app/Sources/AgyPetApp/Resources/web/pet/*.js daemon/internal/mcp/stage-video.js; do
             echo "Checking $js"
             node --check "$js"
           done
@@ -104,6 +112,8 @@ jobs:
           test -f app/dist/AgyPet.app/Contents/Resources/packs/catalog.json
           test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/pyproject.toml
           test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/server.py
+          test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/stt.py
+          test -f app/dist/AgyPet.app/Contents/Resources/voice-engine/turn_detect.py
           test ! -d app/dist/AgyPet.app/Contents/Resources/voice-engine/.venv
           test ! -d app/dist/AgyPet.app/Contents/Resources/voice-engine/models
 
@@ -124,27 +134,72 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install --no-cache-dir fastapi uvicorn pydantic numpy soundfile httpx
 
-      - name: Syntax check & run voice-engine smoke tests (CI mode)
+      - name: Syntax check & run voice-engine smoke & unit tests (CI mode)
         run: |
           set -euo pipefail
-          python -m py_compile voice-engine/server.py voice-engine/stt.py voice-engine/test_smoke.py
+          python -m py_compile voice-engine/server.py voice-engine/stt.py voice-engine/turn_detect.py voice-engine/test_smoke.py voice-engine/test_voice_engine.py
           python -m json.tool voice-engine/voices.json >/dev/null
           python voice-engine/test_smoke.py --ci
+          PYTHONPATH=voice-engine python -m unittest -v \
+            test_voice_engine.TestSTTEngine \
+            test_voice_engine.TestTurnDetector \
+            test_voice_engine.TestFastAPIEndpoints \
+            test_voice_engine.TestSpeedAndCustomVoices.test_wsola_changes_duration_and_preserves_pitch \
+            test_voice_engine.TestSpeedAndCustomVoices.test_custom_voice_fallback_keys_align_with_kokoro_and_say
 
   windows-app:
-    name: Windows Native WPF App (.NET 8)
+    name: Windows Native WPF App & Packaging Checks (.NET 8)
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: daemon/go.sum
 
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Build Windows C# WPF client (Release)
+      - name: Validate PowerShell scripts
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          dotnet build windows-app/AgyPet.Windows.csproj -c Release
+          foreach ($ps in @("scripts/build-windows.ps1", "scripts/start.ps1", "scripts/stop.ps1")) {
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $ps), [ref]$null, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              throw "PowerShell syntax error in ${ps}: $($errors -join '; ')"
+            }
+          }
+
+      - name: Build & verify Windows bundle (skip zip)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\scripts\build-windows.ps1 -Runtime win-x64 -SkipZip
+          $bundle = "dist/AgyPet-win-x64"
+          foreach ($req in @(
+            "$bundle/AgyPet.exe",
+            "$bundle/bin/agy-petd.exe",
+            "$bundle/resources/packs/dafeiyu/pack.json",
+            "$bundle/resources/packs/catalog.json",
+            "$bundle/resources/voice-engine/pyproject.toml",
+            "$bundle/resources/voice-engine/server.py",
+            "$bundle/resources/voice-engine/stt.py",
+            "$bundle/resources/voice-engine/turn_detect.py"
+          )) {
+            if (-not (Test-Path -LiteralPath $req -PathType Leaf)) {
+              throw "Missing required Windows bundle file: $req"
+            }
+          }
+          if (Test-Path -LiteralPath "$bundle/resources/voice-engine/.venv") {
+            throw "Unexpected .venv directory in Windows bundle"
+          }
+          if (Test-Path -LiteralPath "$bundle/resources/voice-engine/models") {
+            throw "Unexpected models directory in Windows bundle"
+          }

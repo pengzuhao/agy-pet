@@ -34,6 +34,41 @@ if [[ ! -d "${APP_BUNDLE}" ]]; then
   (cd "${REPO_ROOT}/app" && ./bundle.sh)
 fi
 
+escape_curl_cfg() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\r'/}"
+  s="${s//$'\n'/}"
+  printf '%s' "$s"
+}
+
+read_auth_token() {
+  local candidates=()
+  if [[ -n "${AGY_PET_AUTH_TOKEN_PATH:-}" ]]; then
+    candidates+=("${AGY_PET_AUTH_TOKEN_PATH}")
+  fi
+  if [[ -n "${AGY_PET_DATA_DIR:-}" ]]; then
+    candidates+=("${AGY_PET_DATA_DIR%/}/auth.token")
+  fi
+  if [[ -n "${HOME:-}" ]]; then
+    candidates+=("${HOME}/.config/agy-pet/auth.token")
+  fi
+  local token_path raw
+  for token_path in "${candidates[@]}"; do
+    if [[ -f "${token_path}" && -r "${token_path}" ]]; then
+      raw="$(tr -d '\r\n' < "${token_path}" 2>/dev/null || true)"
+      raw="${raw#"${raw%%[![:space:]]*}"}"
+      raw="${raw%"${raw##*[![:space:]]}"}"
+      if [[ -n "${raw}" ]]; then
+        printf '%s' "${raw}"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 if ! curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1; then
   echo "[agy-pet] Starting agy-petd on 127.0.0.1:17388..."
   DAEMON_ARGS=(--repo-root "${REPO_ROOT}")
@@ -50,8 +85,19 @@ if ! curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1;
   done
 else
   echo "[agy-pet] agy-petd already running on 127.0.0.1:17388"
-  if [[ "${RUNTIME_MODE}" == "minimal" || "${RUNTIME_MODE}" == "super" ]]; then
-    curl -fsS --max-time 2 -X POST -H 'Content-Type: application/json' -d "{\"runtimeMode\":\"${RUNTIME_MODE}\"}" "http://127.0.0.1:17388/api/config" >/dev/null 2>&1 || true
+  AUTH_TOKEN="$(read_auth_token || true)"
+  if [[ "${RUNTIME_MODE}" == "minimal" || "${RUNTIME_MODE}" == "super" || "${RUNTIME_MODE}" == "eco" ]]; then
+    if [[ -n "${AUTH_TOKEN}" ]]; then
+      AUTH_SAFE="$(escape_curl_cfg "${AUTH_TOKEN}")"
+      curl -fsS --max-time 2 -X POST -H 'Content-Type: application/json' \
+        -K <(printf 'header = "Authorization: Bearer %s"\n' "${AUTH_SAFE}") \
+        -d "{\"runtimeMode\":\"${RUNTIME_MODE}\"}" \
+        "http://127.0.0.1:17388/api/config" >/dev/null 2>&1 || true
+    else
+      curl -fsS --max-time 2 -X POST -H 'Content-Type: application/json' \
+        -d "{\"runtimeMode\":\"${RUNTIME_MODE}\"}" \
+        "http://127.0.0.1:17388/api/config" >/dev/null 2>&1 || true
+    fi
   fi
   if [[ -n "${ANTIGRAVITY_LS_ADDRESS:-}" && -n "${ANTIGRAVITY_CSRF_TOKEN:-}" ]]; then
     echo "[agy-pet] Syncing Antigravity Desktop App LS context to running agy-petd..."
@@ -63,11 +109,13 @@ else
       if [[ -n "${ANTIGRAVITY_PROJECT_ID:-}" ]]; then
         SYNC_ARGS+=(-H "X-AGY-Project-Id: ${ANTIGRAVITY_PROJECT_ID}")
       fi
-      CSRF_SAFE="${ANTIGRAVITY_CSRF_TOKEN//\\/\\\\}"
-      CSRF_SAFE="${CSRF_SAFE//\"/\\\"}"
-      CSRF_SAFE="${CSRF_SAFE//$'\r'/}"
-      CSRF_SAFE="${CSRF_SAFE//$'\n'/}"
-      curl "${SYNC_ARGS[@]}" -K <(printf 'header = "X-AGY-CSRF-Token: %s"\n' "${CSRF_SAFE}") "http://127.0.0.1:17388/api/ls/connect" >/dev/null 2>&1 || true
+      CSRF_SAFE="$(escape_curl_cfg "${ANTIGRAVITY_CSRF_TOKEN}")"
+      SYNC_CFG="header = \"X-AGY-CSRF-Token: ${CSRF_SAFE}\""$'\n'
+      if [[ -n "${AUTH_TOKEN}" ]]; then
+        AUTH_SAFE="$(escape_curl_cfg "${AUTH_TOKEN}")"
+        SYNC_CFG+="header = \"Authorization: Bearer ${AUTH_SAFE}\""$'\n'
+      fi
+      curl "${SYNC_ARGS[@]}" -K <(printf '%s' "${SYNC_CFG}") "http://127.0.0.1:17388/api/ls/connect" >/dev/null 2>&1 || true
     }
   fi
 fi

@@ -37,12 +37,63 @@ if [ -n "${ANTIGRAVITY_PROJECT_ID:-}" ]; then
   CURL_ARGS+=(-H "X-AGY-Project-Id: ${ANTIGRAVITY_PROJECT_ID}")
 fi
 
+escape_curl_cfg() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\r'/}"
+  s="${s//$'\n'/}"
+  printf '%s' "$s"
+}
+
+read_auth_token() {
+  local candidates=()
+  if [ -n "${AGY_PET_AUTH_TOKEN_PATH:-}" ]; then
+    candidates+=("${AGY_PET_AUTH_TOKEN_PATH}")
+  fi
+  if [ -n "${AGY_PET_DATA_DIR:-}" ]; then
+    candidates+=("${AGY_PET_DATA_DIR%/}/auth.token")
+  fi
+  if [ -n "${HOME:-}" ]; then
+    candidates+=("${HOME}/.config/agy-pet/auth.token")
+  fi
+  if [ -n "${APPDATA:-}" ]; then
+    local appdata_unix="${APPDATA}"
+    if command -v cygpath >/dev/null 2>&1; then
+      appdata_unix="$(cygpath -u "${APPDATA}" 2>/dev/null || printf '%s' "${APPDATA}")"
+    fi
+    candidates+=("${appdata_unix%/}/agy-pet/auth.token")
+  fi
+
+  local token_path raw
+  for token_path in "${candidates[@]}"; do
+    if [ -f "$token_path" ] && [ -r "$token_path" ]; then
+      raw="$(tr -d '\r\n' < "$token_path" 2>/dev/null || true)"
+      raw="${raw#"${raw%%[![:space:]]*}"}"
+      raw="${raw%"${raw##*[![:space:]]}"}"
+      if [ -n "$raw" ]; then
+        printf '%s' "$raw"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+CURL_CFG=""
 if [ -n "${ANTIGRAVITY_CSRF_TOKEN:-}" ]; then
-  CSRF_SAFE="${ANTIGRAVITY_CSRF_TOKEN//\\/\\\\}"
-  CSRF_SAFE="${CSRF_SAFE//\"/\\\"}"
-  CSRF_SAFE="${CSRF_SAFE//$'\r'/}"
-  CSRF_SAFE="${CSRF_SAFE//$'\n'/}"
-  RESP="$(curl "${CURL_ARGS[@]}" -K <(printf 'header = "X-AGY-CSRF-Token: %s"\n' "${CSRF_SAFE}") --data-binary @- "${DAEMON_URL%/}/api/hooks/${EVENT}" 2>/dev/null || true)"
+  CSRF_SAFE="$(escape_curl_cfg "${ANTIGRAVITY_CSRF_TOKEN}")"
+  CURL_CFG+="header = \"X-AGY-CSRF-Token: ${CSRF_SAFE}\""$'\n'
+fi
+
+AUTH_TOKEN="$(read_auth_token || true)"
+if [ -n "${AUTH_TOKEN}" ]; then
+  AUTH_SAFE="$(escape_curl_cfg "${AUTH_TOKEN}")"
+  CURL_CFG+="header = \"Authorization: Bearer ${AUTH_SAFE}\""$'\n'
+fi
+
+if [ -n "${CURL_CFG}" ]; then
+  RESP="$(curl "${CURL_ARGS[@]}" -K <(printf '%s' "${CURL_CFG}") --data-binary @- "${DAEMON_URL%/}/api/hooks/${EVENT}" 2>/dev/null || true)"
 else
   RESP="$(curl "${CURL_ARGS[@]}" --data-binary @- "${DAEMON_URL%/}/api/hooks/${EVENT}" 2>/dev/null || true)"
 fi
