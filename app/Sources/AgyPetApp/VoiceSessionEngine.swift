@@ -191,6 +191,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     enum BargeInDiagEvent: String, Sendable {
         case vadTick = "vad_tick"
         case bargeInTrigger = "barge_in_trigger"
+        case bargeInRejected = "barge_in_rejected"
         case topologyChange = "topology_change"
         case staleDrop = "stale_drop"
     }
@@ -365,8 +366,19 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     // MARK: - Internal Audio Graph State
 
+    /// Conservative default normalized output amplitude used when external `AudioManager`
+    /// playback is active without live metering (e.g., Native Metal video mode).
+    static let defaultExternalOutputRMS: Double = 0.75
+
+    private struct BargeInValidationToken: Equatable {
+        let streamNonce: UInt64
+        let externalNonce: UInt64
+        let forExternalOnly: Bool
+    }
+
     private let audioQueue = DispatchQueue(label: "com.agypet.voice.session.engine", qos: .userInteractive)
     private let stateLock = NSLock()
+    private let disableHardwareAudioGraph: Bool
 
     private let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
@@ -391,6 +403,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var lowPowerWatchSpeechFrames: Int = 0
     private var needsBargeInDSPReset: Bool = false
     private var isExternalPlaybackActiveFlag: Bool = false
+    private var externalOutputRMS: Double = 0.0
+    private var hasExternalOutputRMS: Bool = false
+    private var externalPlaybackSessionNonce: UInt64 = 0
     private var lastBargeInDiagLogUptime: TimeInterval = 0
     private var lastPCMStaleLogUptime: TimeInterval = 0
     private var lastPCMStaleLogGen: UInt64 = 0
@@ -465,6 +480,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
         stateLock.withLock { isStreamPlayingFlag }
     }
 
+    var isExternalPlaybackActive: Bool {
+        stateLock.withLock { isExternalPlaybackActiveFlag }
+    }
+
     var isCapturing: Bool {
         stateLock.withLock { isTapInstalled && (inputConsumer != nil || isDuplexSessionPinned) }
     }
@@ -488,15 +507,82 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
 
     /// Coordinates legacy `AudioManager` playback so open mic taps do not leak speaker echo
-    /// into `inputConsumer` or falsely trigger low-power watch while `AVAudioPlayer` is active.
+    /// into `inputConsumer` or falsely trigger low-power watch while `AVAudioPlayer` is active,
+    /// while keeping controlled full-duplex barge-in armed when `isDuplexSessionPinned` is true.
     func setExternalPlaybackActive(_ active: Bool) {
-        stateLock.withLock {
+        let shouldEnsureTap: Bool = stateLock.withLock {
+            let wasActive = self.isExternalPlaybackActiveFlag
             self.isExternalPlaybackActiveFlag = active
-            if !active {
-                self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+            if active && !wasActive {
+                self.externalPlaybackSessionNonce &+= 1
+                self.externalOutputRMS = 0.0
+                self.hasExternalOutputRMS = false
+                self.bargeInTriggeredForCurrentGen = false
+                self.isBargeInValidationInFlight = false
                 self.needsBargeInDSPReset = true
+                return self.isDuplexSessionPinned
+                    && !self.isScreenLocked
+                    && self.micGuardState != .suspendedForMeeting
+                    && self.micGuardState != .suspendedForLock
+                    && self.micGuardState != .hibernated
+            } else if !active && wasActive {
+                self.externalPlaybackSessionNonce &+= 1
+                self.externalOutputRMS = 0.0
+                self.hasExternalOutputRMS = false
+                self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+                if !self.isStreamPlayingFlag {
+                    self.isBargeInValidationInFlight = false
+                    self.needsBargeInDSPReset = true
+                }
+                return false
+            }
+            return false
+        }
+
+        if shouldEnsureTap {
+            audioQueue.async { [weak self] in
+                guard let self = self else { return }
+                let stillNeedsTap = self.stateLock.withLock {
+                    self.isExternalPlaybackActiveFlag
+                        && self.isDuplexSessionPinned
+                        && !self.isScreenLocked
+                        && self.micGuardState != .suspendedForMeeting
+                        && self.micGuardState != .suspendedForLock
+                        && self.micGuardState != .hibernated
+                }
+                guard stillNeedsTap else { return }
+                if self.disableHardwareAudioGraph || !self.engine.isRunning || !self.isTapInstalled {
+                    _ = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
+                }
             }
         }
+    }
+
+    /// Updates the current normalized output amplitude (0.0...1.0) reported by external
+    /// `AudioManager` playback so echo-protection threshold math stays accurate.
+    func setExternalOutputRMS(_ rms: Double) {
+        let clamped = max(0.0, min(1.0, rms))
+        stateLock.withLock {
+            guard self.isExternalPlaybackActiveFlag else {
+                self.externalOutputRMS = 0.0
+                self.hasExternalOutputRMS = false
+                return
+            }
+            if self.hasExternalOutputRMS {
+                self.externalOutputRMS = self.externalOutputRMS * 0.4 + clamped * 0.6
+            } else {
+                self.externalOutputRMS = clamped
+                self.hasExternalOutputRMS = true
+            }
+        }
+    }
+
+    private func effectiveOutputRMSLocked() -> Double {
+        let streamRMS = isStreamPlayingFlag ? currentOutputRMS : 0.0
+        let extRMS = isExternalPlaybackActiveFlag
+            ? (hasExternalOutputRMS ? externalOutputRMS : Self.defaultExternalOutputRMS)
+            : 0.0
+        return max(streamRMS, extRMS)
     }
 
     /// Returns accurate played milliseconds in the current streaming turn.
@@ -649,10 +735,16 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
     // MARK: - Init / Deinit
 
-    init(diagLogger: BargeInDiagnosticLogger = BargeInDiagnosticLogger()) {
+    init(
+        diagLogger: BargeInDiagnosticLogger = BargeInDiagnosticLogger(),
+        disableHardwareAudioGraph: Bool = false
+    ) {
         self.diagLogger = diagLogger
-        installSystemObservers()
-        startGuardTimer()
+        self.disableHardwareAudioGraph = disableHardwareAudioGraph
+        if !disableHardwareAudioGraph {
+            installSystemObservers()
+            startGuardTimer()
+        }
     }
 
     deinit {
@@ -683,6 +775,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
             isDuplexSessionPinned = false
             isStreamPlayingFlag = false
             isStreamDraining = false
+            isExternalPlaybackActiveFlag = false
+            externalOutputRMS = 0.0
+            hasExternalOutputRMS = false
             scheduledBuffersCount = 0
             cachedRenderedSamplesAnchor = 0
             cachedRenderedAnchorUptime = 0
@@ -690,15 +785,21 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         audioQueue.sync {
-            if self.isTapInstalled {
-                self.engine.inputNode.removeTap(onBus: 0)
-                self.isTapInstalled = false
-            }
-            if self.playerNode.isPlaying {
-                self.playerNode.stop()
-            }
-            if self.engine.isRunning {
-                self.engine.stop()
+            if !self.disableHardwareAudioGraph {
+                if self.isTapInstalled {
+                    self.engine.inputNode.removeTap(onBus: 0)
+                    self.isTapInstalled = false
+                }
+                if self.playerNode.isPlaying {
+                    self.playerNode.stop()
+                }
+                if self.engine.isRunning {
+                    self.engine.stop()
+                }
+            } else {
+                self.stateLock.withLock {
+                    self.isTapInstalled = false
+                }
             }
             self.bargeInFrameAccum.removeAll(keepingCapacity: false)
             self.bargeInConverter.releaseResources()
@@ -776,19 +877,37 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
     }
 
-    /// Arms or disarms continuous full-duplex mode (keeps tap alive during TTS streaming for barge-in).
+    /// Arms or disarms continuous full-duplex mode (keeps tap alive during TTS streaming or external playback for barge-in).
     func setDuplexSessionPinned(_ pinned: Bool) {
-        let shouldStop: Bool = stateLock.withLock {
+        let action: (shouldStop: Bool, shouldEnsureTap: Bool) = stateLock.withLock {
+            let wasPinned = self.isDuplexSessionPinned
             self.isDuplexSessionPinned = pinned
             if pinned {
                 self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
                 self.micGuardState = .active
+                if !wasPinned && self.isExternalPlaybackActiveFlag && !self.isStreamPlayingFlag {
+                    self.bargeInTriggeredForCurrentGen = false
+                    self.isBargeInValidationInFlight = false
+                    self.needsBargeInDSPReset = true
+                }
             }
-            return !pinned && self.inputConsumer == nil && !self.isStreamPlayingFlag
+            let shouldStop = !pinned && self.inputConsumer == nil && !self.isStreamPlayingFlag
+            let shouldEnsureTap = pinned && self.isExternalPlaybackActiveFlag && !self.isScreenLocked
+            return (shouldStop, shouldEnsureTap)
         }
-        if shouldStop {
+        if action.shouldStop {
             audioQueue.async { [weak self] in
                 self?.stopEngineOnAudioQueue()
+            }
+        } else if action.shouldEnsureTap {
+            audioQueue.async { [weak self] in
+                guard let self = self else { return }
+                let stillNeeds = self.stateLock.withLock {
+                    self.isDuplexSessionPinned && self.isExternalPlaybackActiveFlag && !self.isScreenLocked
+                }
+                if stillNeeds && (self.disableHardwareAudioGraph || !self.engine.isRunning || !self.isTapInstalled) {
+                    _ = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
+                }
             }
         }
     }
@@ -1315,6 +1434,15 @@ final class VoiceSessionEngine: @unchecked Sendable {
     // MARK: - Single Audio Graph Construction & Topology-Adaptive AEC
 
     private func ensureGraphRunningOnAudioQueue(needInputTap: Bool) -> Result<Void, Error> {
+        if disableHardwareAudioGraph {
+            if needInputTap {
+                stateLock.withLock {
+                    self.isTapInstalled = true
+                }
+            }
+            return .success(())
+        }
+
         let detectedTopology = Self.queryCurrentAudioTopology()
         let wantAEC = (detectedTopology == .builtInSpeakerAndMic)
 
@@ -1436,6 +1564,17 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
 
     private func stopEngineOnAudioQueue() {
+        if disableHardwareAudioGraph {
+            bargeInFrameAccum.removeAll(keepingCapacity: false)
+            bargeInConverter.releaseResources()
+            stateLock.withLock {
+                self.isTapInstalled = false
+                self.needsBargeInDSPReset = true
+                self.cachedRenderedSamplesAnchor = 0
+                self.cachedRenderedAnchorUptime = 0
+            }
+            return
+        }
         if isTapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             isTapInstalled = false
@@ -1457,11 +1596,28 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     // MARK: - Full-Duplex Input Tap (Consumer Forwarding + Barge-In Detector + Low-Power Watch)
 
+    /// Feeds a synthetic PCM buffer directly into the audio tap pipeline (for deterministic unit tests
+    /// without requiring CoreAudio microphone hardware).
+    func processTapBufferForTesting(
+        _ buffer: AVAudioPCMBuffer,
+        topology: AudioTopology? = nil,
+        aecEnabled: Bool? = nil
+    ) {
+        if topology != nil || aecEnabled != nil {
+            stateLock.withLock {
+                if let topo = topology { self.currentTopology = topo }
+                if let aec = aecEnabled { self.aecEnabled = aec }
+            }
+        }
+        handleAudioTapBuffer(buffer)
+    }
+
     private func handleAudioTapBuffer(_ buffer: AVAudioPCMBuffer) {
         let snapshot: (
             consumer: (@Sendable (AVAudioPCMBuffer) -> Void)?,
             playing: Bool,
             externalPlaying: Bool,
+            duplexPinned: Bool,
             guardState: MicGuardState,
             topology: AudioTopology,
             aecEnabled: Bool,
@@ -1477,15 +1633,17 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.needsBargeInDSPReset = false
             }
             let playedMs = self.isStreamPlayingFlag ? self.computePlayedMsLocked() : 0
+            let effectiveGen: UInt64 = self.isStreamPlayingFlag ? self.activePlaybackGen : 0
             return (
                 self.inputConsumer,
                 self.isStreamPlayingFlag,
                 self.isExternalPlaybackActiveFlag,
+                self.isDuplexSessionPinned,
                 self.micGuardState,
                 self.currentTopology,
                 self.aecEnabled,
-                self.currentOutputRMS,
-                self.activePlaybackGen,
+                self.effectiveOutputRMSLocked(),
+                effectiveGen,
                 playedMs,
                 self.bargeInTriggeredForCurrentGen,
                 resetDSP,
@@ -1528,11 +1686,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
         }
 
-        // 3. Run lightweight 16kHz frame VAD for (a) full-duplex barge-in during playback, or
-        //    (b) low-power watch wake-on-speech after 30s idle silence.
-        //    When playback is quiet/inactive, passively adapt ambient noise floor (strictly frozen during playback).
-        let needBargeIn = snapshot.playing && !snapshot.alreadyTriggered
-        let needLowPowerWatch = (snapshot.guardState == .lowPowerWatch) && !snapshot.externalPlaying
+        // 3. Run lightweight 16kHz frame VAD for (a) full-duplex barge-in during stream playback or
+        //    pinned continuous-chat external AudioManager playback, or (b) low-power watch wake-on-speech
+        //    after 30s idle silence. When playback is quiet/inactive, passively adapt ambient noise floor
+        //    (strictly frozen during playback).
+        let needBargeIn = (snapshot.playing || (snapshot.externalPlaying && snapshot.duplexPinned)) && !snapshot.alreadyTriggered
+        let isExternalPlaybackOnly = !snapshot.playing && snapshot.externalPlaying
+        let needLowPowerWatch = (snapshot.guardState == .lowPowerWatch) && !snapshot.playing && !snapshot.externalPlaying
         guard needBargeIn || needLowPowerWatch else {
             if !snapshot.playing && !snapshot.externalPlaying {
                 if let ambientRMS = Self.estimatePrimaryChannelLinearRMS(buffer) {
@@ -1563,6 +1723,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             if evaluateVADFrame(
                 frame,
                 forBargeIn: needBargeIn,
+                isExternalPlaybackOnly: isExternalPlaybackOnly,
                 forLowPowerWatch: needLowPowerWatch,
                 topology: snapshot.topology,
                 aecEnabled: snapshot.aecEnabled,
@@ -1606,6 +1767,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private func evaluateVADFrame(
         _ frame: [Int16],
         forBargeIn: Bool,
+        isExternalPlaybackOnly: Bool,
         forLowPowerWatch: Bool,
         topology: AudioTopology,
         aecEnabled: Bool,
@@ -1663,31 +1825,45 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     speechFrames: decision.speechFrames,
                     gen: activeGen,
                     playedMs: playedMs,
-                    detail: nil
+                    detail: isExternalPlaybackOnly ? "external_playback" : nil
                 ))
             }
 
             if decision.triggered {
                 bargeInEvaluator.resetCounters()
 
-                let validatorInfo: (validator: (@Sendable (_ pcm16Data: Data) async -> Bool)?, expectedNonce: UInt64, alreadyValidating: Bool) = stateLock.withLock {
-                    guard self.isStreamPlayingFlag, !self.bargeInTriggeredForCurrentGen else {
-                        return (nil, self.playbackSessionNonce, true)
+                let validatorInfo: (
+                    canTrigger: Bool,
+                    validator: (@Sendable (_ pcm16Data: Data) async -> Bool)?,
+                    token: BargeInValidationToken,
+                    alreadyValidating: Bool
+                ) = stateLock.withLock {
+                    let streamActive = self.isStreamPlayingFlag
+                    let externalActive = self.isExternalPlaybackActiveFlag && self.isDuplexSessionPinned
+                    let token = BargeInValidationToken(
+                        streamNonce: self.playbackSessionNonce,
+                        externalNonce: self.externalPlaybackSessionNonce,
+                        forExternalOnly: !streamActive && externalActive
+                    )
+                    guard (streamActive || externalActive), !self.bargeInTriggeredForCurrentGen else {
+                        return (false, nil, token, true)
                     }
                     if let v = self._bargeInValidator {
                         if self.isBargeInValidationInFlight {
-                            return (v, self.playbackSessionNonce, true)
+                            return (true, v, token, true)
                         }
                         self.isBargeInValidationInFlight = true
-                        return (v, self.playbackSessionNonce, false)
+                        return (true, v, token, false)
                     }
-                    return (nil, self.playbackSessionNonce, false)
+                    return (true, nil, token, false)
                 }
+
+                guard validatorInfo.canTrigger else { return false }
 
                 if let validator = validatorInfo.validator {
                     guard !validatorInfo.alreadyValidating else { return false }
 
-                    let expectedNonce = validatorInfo.expectedNonce
+                    let expectedToken = validatorInfo.token
                     if let pcmData = snapshotRecentBargeInPCM16(maxSeconds: 0.8), !pcmData.isEmpty {
                         Task.detached(priority: .userInitiated) { [weak self] in
                             let allowed = await Self.runBargeInValidatorWithTimeout(
@@ -1698,7 +1874,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                             guard let self = self else { return }
                             self.completeAsyncBargeInValidation(
                                 allowed: allowed,
-                                expectedNonce: expectedNonce,
+                                expectedToken: expectedToken,
                                 activeGen: activeGen,
                                 topology: topology,
                                 aecEnabled: aecEnabled,
@@ -1714,7 +1890,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
                 lastBargeInDiagLogUptime = nowUptime
                 return commitBargeInStop(
-                    expectedNonce: nil,
+                    expectedToken: nil,
                     activeGen: activeGen,
                     topology: topology,
                     aecEnabled: aecEnabled,
@@ -1793,7 +1969,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     private func completeAsyncBargeInValidation(
         allowed: Bool,
-        expectedNonce: UInt64,
+        expectedToken: BargeInValidationToken,
         activeGen: UInt64,
         topology: AudioTopology,
         aecEnabled: Bool,
@@ -1801,13 +1977,30 @@ final class VoiceSessionEngine: @unchecked Sendable {
         decision: BargeInFrameDecision
     ) {
         if !allowed {
-            stateLock.withLock {
+            let snap = stateLock.withLock { () -> (playedMs: Int, gen: UInt64) in
                 self.isBargeInValidationInFlight = false
+                let ms = self.isStreamPlayingFlag ? self.computePlayedMsLocked() : 0
+                let effectiveGen = expectedToken.forExternalOnly ? activeGen : max(self.activePlaybackGen, activeGen)
+                return (ms, effectiveGen)
             }
+            diagLogger.log(BargeInDiagRecord(
+                timestampEpochSec: Date().timeIntervalSince1970,
+                event: .bargeInRejected,
+                topology: topology,
+                aecEnabled: aecEnabled,
+                normRMS: decision.normRMS,
+                outputRMS: outputRMS,
+                effectiveThresh: decision.effectiveThreshold,
+                noiseFloor: decision.noiseFloorLinear,
+                speechFrames: decision.speechFrames,
+                gen: snap.gen,
+                playedMs: snap.playedMs,
+                detail: "speaker_gate_rejected"
+            ))
             return
         }
         _ = commitBargeInStop(
-            expectedNonce: expectedNonce,
+            expectedToken: expectedToken,
             activeGen: activeGen,
             topology: topology,
             aecEnabled: aecEnabled,
@@ -1818,40 +2011,78 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     @discardableResult
     private func commitBargeInStop(
-        expectedNonce: UInt64?,
+        expectedToken: BargeInValidationToken?,
         activeGen: UInt64,
         topology: AudioTopology,
         aecEnabled: Bool,
         outputRMS: Double,
         decision: BargeInFrameDecision
     ) -> Bool {
-        let triggerResult: (shouldFire: Bool, playedMs: Int, gen: UInt64, stopNonce: UInt64) = stateLock.withLock {
+        let triggerResult: (
+            shouldFire: Bool,
+            wasStreamPlaying: Bool,
+            wasExternalPlayback: Bool,
+            playedMs: Int,
+            gen: UInt64,
+            stopNonce: UInt64
+        ) = stateLock.withLock {
             self.isBargeInValidationInFlight = false
-            guard self.isStreamPlayingFlag, !self.bargeInTriggeredForCurrentGen else {
-                return (false, 0, activeGen, self.playbackSessionNonce)
+            let streamActive = self.isStreamPlayingFlag
+            let externalActive = self.isExternalPlaybackActiveFlag && self.isDuplexSessionPinned
+            guard (streamActive || externalActive), !self.bargeInTriggeredForCurrentGen else {
+                return (false, false, false, 0, activeGen, self.playbackSessionNonce)
             }
-            if let expected = expectedNonce, self.playbackSessionNonce != expected {
-                return (false, 0, activeGen, self.playbackSessionNonce)
+            if let expected = expectedToken {
+                if expected.forExternalOnly {
+                    guard !streamActive,
+                          externalActive,
+                          self.externalPlaybackSessionNonce == expected.externalNonce else {
+                        return (false, false, false, 0, activeGen, self.playbackSessionNonce)
+                    }
+                } else {
+                    guard streamActive,
+                          self.playbackSessionNonce == expected.streamNonce else {
+                        return (false, false, false, 0, activeGen, self.playbackSessionNonce)
+                    }
+                }
             }
+
             self.bargeInTriggeredForCurrentGen = true
-            let ms = self.computePlayedMsLocked()
-            let effectiveGen = max(self.activePlaybackGen, activeGen)
-            if effectiveGen > self.abortedPlaybackGen {
-                self.abortedPlaybackGen = effectiveGen
-            }
-            self.playbackSessionNonce &+= 1
-            let nonce = self.playbackSessionNonce
-            self.isStreamPlayingFlag = false
-            self.isStreamDraining = false
-            self.scheduledBuffersCount = 0
-            self.currentOutputRMS = 0.0
-            self.streamTailCarryByte = nil
-            self.cachedRenderedSamplesAnchor = 0
-            self.cachedRenderedAnchorUptime = 0
+            let now = ProcessInfo.processInfo.systemUptime
             self.needsBargeInDSPReset = true
-            self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
-            self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
-            return (true, ms, effectiveGen, nonce)
+            self.lastUserSpeechUptime = now
+            self.lastPlaybackEndUptime = now
+
+            if streamActive {
+                let ms = self.computePlayedMsLocked()
+                let effectiveGen = max(self.activePlaybackGen, activeGen)
+                if effectiveGen > self.abortedPlaybackGen {
+                    self.abortedPlaybackGen = effectiveGen
+                }
+                self.playbackSessionNonce &+= 1
+                let nonce = self.playbackSessionNonce
+                self.isStreamPlayingFlag = false
+                self.isStreamDraining = false
+                self.scheduledBuffersCount = 0
+                self.currentOutputRMS = 0.0
+                self.streamTailCarryByte = nil
+                self.cachedRenderedSamplesAnchor = 0
+                self.cachedRenderedAnchorUptime = 0
+                if self.isExternalPlaybackActiveFlag {
+                    self.isExternalPlaybackActiveFlag = false
+                    self.externalOutputRMS = 0.0
+                    self.hasExternalOutputRMS = false
+                    self.externalPlaybackSessionNonce &+= 1
+                }
+                return (true, true, false, ms, effectiveGen, nonce)
+            } else {
+                // External AudioManager playback barge-in
+                self.isExternalPlaybackActiveFlag = false
+                self.externalOutputRMS = 0.0
+                self.hasExternalOutputRMS = false
+                self.externalPlaybackSessionNonce &+= 1
+                return (true, false, true, 0, activeGen, self.playbackSessionNonce)
+            }
         }
 
         if triggerResult.shouldFire {
@@ -1867,25 +2098,31 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 speechFrames: decision.speechFrames,
                 gen: triggerResult.gen,
                 playedMs: triggerResult.playedMs,
-                detail: nil
+                detail: triggerResult.wasExternalPlayback ? "external_playback" : nil
             ))
 
-            // Dispatch playerNode stop/flush cleanly onto audioQueue (NEVER call AVAudioPlayerNode from CoreAudio realtime tap thread)
-            let stopNonce = triggerResult.stopNonce
-            audioQueue.async { [weak self] in
-                guard let self = self else { return }
-                let stillCurrent = self.stateLock.withLock { self.playbackSessionNonce == stopNonce }
-                if stillCurrent && self.playerNode.isPlaying {
-                    self.playerNode.stop()
+            if triggerResult.wasStreamPlaying {
+                // Dispatch playerNode stop/flush cleanly onto audioQueue (NEVER call AVAudioPlayerNode from CoreAudio realtime tap thread)
+                let stopNonce = triggerResult.stopNonce
+                audioQueue.async { [weak self] in
+                    guard let self = self else { return }
+                    let stillCurrent = self.stateLock.withLock { self.playbackSessionNonce == stopNonce }
+                    if stillCurrent && self.playerNode.isPlaying {
+                        self.playerNode.stop()
+                    }
                 }
             }
+
             let bargeCB = onBargeIn
             let stateCB = onStreamPlaybackStateChanged
             let ampCB = onAmplitudeUpdate
             let firedGen = triggerResult.gen
+            let wasStream = triggerResult.wasStreamPlaying
             Task { @MainActor in
-                ampCB?(0.0)
-                stateCB?(false, firedGen)
+                if wasStream {
+                    ampCB?(0.0)
+                    stateCB?(false, firedGen)
+                }
                 bargeCB?(triggerResult.playedMs, firedGen)
             }
             return true

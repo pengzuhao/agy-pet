@@ -63,7 +63,8 @@ extension AppDelegate {
 
         // Legacy / non-streaming AudioManager (cues & HTTP WAV fallback)
         audioManager.shouldPollMeters = { [weak self] in
-            return self?.petController.needsAudioAmplitudeMetering ?? false
+            guard let self = self else { return false }
+            return self.petController.needsAudioAmplitudeMetering || self.isChatModeActive
         }
 
         audioManager.onAudioStarted = { [weak self] event in
@@ -128,7 +129,9 @@ extension AppDelegate {
         }
 
         audioManager.onAmplitudeUpdate = { [weak self] amp in
-            self?.petController.setSpeakingAmplitude(amp)
+            guard let self = self else { return }
+            self.petController.setSpeakingAmplitude(amp)
+            self.voiceEngine.setExternalOutputRMS(amp)
         }
 
         // Unified Single-Graph VoiceSessionEngine callbacks (Streaming PCM + Full-Duplex Barge-In + Mic Guard)
@@ -145,19 +148,30 @@ extension AppDelegate {
         }
 
         // Speaker-gate barge-in validator: active only during continuous chat when neural VAD or speaker lock is enabled.
+        // On open-speaker topologies (builtInSpeakerAndMic / heterogeneous), residual TTS playback echo
+        // and VPIO double-talk nonlinearities mix with the user's interrupting voice and can drop CAM++
+        // cosine similarity below the lock threshold, falsely rejecting the user's own barge-in.
+        // Therefore we skip CAM++ speaker-lock during barge-in on speaker topologies (relying on
+        // VPIO AEC + energy gate + neural VAD to reject bangs/keystrokes/residual echo, while post-barge-in
+        // L1/L2 STT speaker-lock still guards the recognized utterance), and keep speaker-lock enabled
+        // on isolated headphone topologies where speaker echo bleed is negligible.
         voiceEngine.bargeInValidator = { [weak self] pcm16Data in
             guard let self = self else { return true }
+            let topology = self.voiceEngine.topology
             let ctx: (active: Bool, sessionId: String, mode: String, neuralVad: Bool, speakerLock: Bool, client: DaemonClient) = await MainActor.run {
+                let speakerTopology = (topology == .builtInSpeakerAndMic || topology == .heterogeneous)
+                let effectiveSpeakerLock = self.config.speakerLockEnabled && !speakerTopology
+                let effectiveNeuralVad = self.config.neuralVadEnabled
                 let active = self.isChatModeActive
                     && self.daemonConnected
-                    && (self.config.neuralVadEnabled || self.config.speakerLockEnabled)
+                    && (effectiveNeuralVad || effectiveSpeakerLock)
                     && !self.chatSpeakerSessionID.isEmpty
                 return (
                     active,
                     self.chatSpeakerSessionID,
                     self.config.speakerLockMode,
-                    self.config.neuralVadEnabled,
-                    self.config.speakerLockEnabled,
+                    effectiveNeuralVad,
+                    effectiveSpeakerLock,
                     self.daemon
                 )
             }
@@ -416,8 +430,19 @@ extension AppDelegate {
                 lastCompletedVoiceTurnGen = effectiveGen
             }
         }
+        // Clear external-audio pause & turn-awaiting flags BEFORE audioManager.bargeIn()
+        // so its synchronous onSpeakingChanged(false) callback cannot schedule a duplicate
+        // delayed resume colliding with immediate startChatModeListening() below.
+        chatPausedForExternalAudio = false
+        if isChatModeActive {
+            chatAwaitingDaemonTurn = false
+            chatDaemonTurnDone = false
+            chatModeTurnTimeoutTask?.cancel()
+            chatModeTurnTimeoutTask = nil
+        }
         // Also silence any legacy AudioManager cue
         audioManager.bargeIn()
+        voiceEngine.setExternalPlaybackActive(false)
 
         // Estimate spoken chars from speech text & played duration (~4.2 Chinese chars/sec average)
         let fullSpoken = activeStreamingSpeechText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -459,10 +484,6 @@ extension AppDelegate {
         }
 
         if isChatModeActive {
-            chatAwaitingDaemonTurn = false
-            chatDaemonTurnDone = false
-            chatModeTurnTimeoutTask?.cancel()
-            chatModeTurnTimeoutTask = nil
             // Immediately transition back to listening for the user's interrupting utterance
             startChatModeListening()
         }
