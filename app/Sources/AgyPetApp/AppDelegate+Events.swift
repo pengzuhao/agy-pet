@@ -150,16 +150,12 @@ extension AppDelegate {
 
         // Bubble actions
         bubbleController.onApprovalDecision = { [weak self] requestId, decision in
+            self?.resolveApprovalAndRefresh(requestId: requestId, decision: decision)
+        }
+
+        bubbleController.onJumpToApprovalAgent = { [weak self] agent, workspace in
             guard let self = self else { return }
-            Task {
-                if requestId.hasPrefix("preview-") {
-                    let msg = decision == "allow" ? "已允许（预览模式）✨" : (decision == "deny" ? "已拒绝（预览模式）🛡️" : "已交回 IDE 处理")
-                    self.petController.setState(decision == "allow" ? .happy : .idle)
-                    self.bubbleController.showBubble(BubblePayload(text: msg, emotion: decision == "allow" ? "happy" : "neutral", ttlMs: 2800))
-                    return
-                }
-                _ = await self.daemon.resolveApproval(requestId: requestId, decision: decision)
-            }
+            self.daemon.focusAgentApp(agent: agent, workspace: workspace)
         }
 
         bubbleController.onQuotaRefreshRequested = { [weak self] in
@@ -343,6 +339,7 @@ extension AppDelegate {
         daemon.onApprovalResolved = { [weak self] resolved in
             guard let self = self else { return }
             self.bubbleController.resolveApproval(requestId: resolved.requestId)
+            self.refreshApprovalsAfterResolution()
             if self.chatModePhase == .paused && !self.isShowcaseActive {
                 self.chatIdleSince = Date()
                 self.scheduleChatModeResumeListening(delay: 0.65)
@@ -390,11 +387,24 @@ extension AppDelegate {
                 ))
                 return
             }
+            // Coordinate with VoiceSessionEngine so legacy SSE WAV playback never overlaps active PCM streaming
+            if audio.interrupt && self.voiceEngine.isPlayingStream {
+                _ = self.voiceEngine.stopStreamPlayback(reason: "legacy_audio_interrupt")
+            }
             self.audioManager.enqueue(audio)
         }
 
         daemon.onAudioStop = { [weak self] stop in
             guard let self = self else { return }
+            // Deduplicate dual SSE + /ws/voice audio_stop delivery
+            let stopKey = "\(stop.gen ?? 0)|\(stop.reason ?? "barge_in")"
+            let now = Date()
+            if stopKey == self.lastHandledAudioStopKey && now.timeIntervalSince(self.lastHandledAudioStopAt) < 0.6 {
+                return
+            }
+            self.lastHandledAudioStopKey = stopKey
+            self.lastHandledAudioStopAt = now
+
             _ = self.voiceEngine.stopStreamPlayback(reason: stop.reason ?? "audio_stop")
             self.audioManager.bargeIn()
         }
@@ -425,20 +435,35 @@ extension AppDelegate {
             if evt.gen > self.activeVoiceTurnGen {
                 self.activeVoiceTurnGen = evt.gen
             }
+            // Coordinate with legacy AudioManager so WAV clips never speak over streaming PCM
+            if evt.interrupt && self.audioManager.isBusy {
+                self.audioManager.bargeIn()
+            }
+            let isNewTurnSpeech = evt.interrupt || (evt.gen > 0 && evt.gen != self.activeStreamingSpeechGen)
+            if isNewTurnSpeech {
+                self.activeStreamingSpeechText = ""
+            }
             self.activeStreamingSpeechGen = evt.gen
-            if let text = evt.text, !text.isEmpty {
-                self.activeStreamingSpeechText = self.activeStreamingSpeechText.isEmpty
-                    ? text
-                    : "\(self.activeStreamingSpeechText) \(text)"
-                let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
-                self.bubbleController.pushBubble(BubblePayload(
-                    id: "stream-\(evt.id)",
-                    text: text,
-                    emotion: evt.emotion ?? "neutral",
-                    ttlMs: dynamicTTL,
-                    kind: evt.kind ?? "speech"
-                ))
-                self.recordAssistantTranscriptChunk(gen: evt.gen, text: text, level: evt.level)
+            if let rawText = evt.text?.trimmingCharacters(in: .whitespacesAndNewlines), !rawText.isEmpty {
+                if self.activeStreamingSpeechText.isEmpty {
+                    self.activeStreamingSpeechText = rawText
+                } else if !self.activeStreamingSpeechText.contains(rawText) {
+                    self.activeStreamingSpeechText = "\(self.activeStreamingSpeechText) \(rawText)"
+                }
+                if self.bubbleController.isShowingVoiceChatStage {
+                    // Keep multi-sentence streaming stage text cumulative and consistent with activeStreamingSpeechText
+                    self.bubbleController.updateChatSpeakingText(self.activeStreamingSpeechText)
+                } else {
+                    let dynamicTTL = max(6500, min(16000, rawText.count * 200 + 3000))
+                    self.bubbleController.pushBubble(BubblePayload(
+                        id: "stream-\(evt.id)",
+                        text: rawText,
+                        emotion: evt.emotion ?? "neutral",
+                        ttlMs: dynamicTTL,
+                        kind: evt.kind ?? "speech"
+                    ))
+                }
+                self.recordAssistantTranscriptChunk(gen: evt.gen, text: rawText, level: evt.level)
             }
             if self.isChatModeActive && self.chatAwaitingDaemonTurn {
                 self.chatTurnHadAudio = true
@@ -464,22 +489,42 @@ extension AppDelegate {
 
         daemon.onVoiceDetailCard = { [weak self] card in
             guard let self = self else { return }
+            // Deduplicate dual SSE + /ws/voice detail_card delivery
+            if let existing = self.detailCardCache[card.id], existing == card {
+                return
+            }
+            if let latest = self.latestDetailCard,
+               card.gen > 0,
+               latest.gen == card.gen,
+               latest.title == card.title,
+               latest.markdownBody == card.markdownBody {
+                return
+            }
             self.latestDetailCard = card
-            self.detailCardCache[card.id] = card
+            self.cacheDetailCard(card)
             self.attachDetailCardToTranscript(card)
             self.onVoiceDetailCardReceived?(card)
         }
 
         daemon.onVoiceDegraded = { [weak self] evt in
             guard let self = self else { return }
+            // Deduplicate dual SSE + /ws/voice degraded notifications
+            let degKey = "\(evt.gen)|\(evt.reason)|\(evt.engine)|\(evt.message)"
+            let now = Date()
+            if degKey == self.lastHandledVoiceDegradedKey && now.timeIntervalSince(self.lastHandledVoiceDegradedAt) < 2.0 {
+                return
+            }
+            self.lastHandledVoiceDegradedKey = degKey
+            self.lastHandledVoiceDegradedAt = now
+
             let msg = evt.message.isEmpty ? "本地语音引擎已降级" : evt.message
             self.onVoiceDegraded?(true, msg)
         }
 
         daemon.onVoiceTurnDone = { [weak self] done in
             guard let self = self else { return }
-            // Strict generation validation: reject stale or duplicate turn_done events so an old
-            // turn can NEVER reopen the mic prematurely or cause echo loops!
+            // Strict generation validation: reject stale or duplicate turn_done events (including dual SSE + WS)
+            // so an old turn can NEVER reopen the mic prematurely or cause echo loops!
             if done.gen > 0 {
                 if self.activeVoiceTurnGen > 0 && done.gen < self.activeVoiceTurnGen {
                     return
@@ -488,6 +533,14 @@ extension AppDelegate {
                     return
                 }
                 self.lastCompletedVoiceTurnGen = done.gen
+            } else {
+                let zeroKey = "\(done.hasAudio)|\(done.route)"
+                let now = Date()
+                if zeroKey == self.lastHandledZeroGenTurnDoneKey && now.timeIntervalSince(self.lastHandledZeroGenTurnDoneAt) < 0.8 {
+                    return
+                }
+                self.lastHandledZeroGenTurnDoneKey = zeroKey
+                self.lastHandledZeroGenTurnDoneAt = now
             }
             guard self.isChatModeActive && self.chatAwaitingDaemonTurn else { return }
             self.chatDaemonTurnDone = true

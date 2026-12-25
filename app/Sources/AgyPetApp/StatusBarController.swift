@@ -40,7 +40,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var voices: [VoicePreset] = VoicePreset.defaults
     var packs: [PackInfo] = PackInfo.defaults
 
-    private lazy var triageClient = DaemonClient()
+    /// Shared daemon client injected by `AppDelegate` (avoids spawning duplicate `URLSession`s).
+    var daemonClient: DaemonClient?
     private var lastTriageFetchAt: Date = .distantPast
     private var triageFetchTask: Task<Void, Never>?
     private weak var openMenu: NSMenu?
@@ -179,18 +180,26 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         refreshTriageSnapshot(repopulateMenu: openMenu, force: false)
     }
 
+    func refreshTriageNow() {
+        refreshTriageSnapshot(repopulateMenu: openMenu, force: true)
+    }
+
     private func refreshTriageSnapshot(repopulateMenu targetMenu: NSMenu?, force: Bool) {
-        guard daemonConnected else { return }
+        guard daemonConnected, let client = daemonClient else { return }
         if !force && Date().timeIntervalSince(lastTriageFetchAt) < 1.0 { return }
         lastTriageFetchAt = Date()
         triageFetchTask?.cancel()
         triageFetchTask = Task { @MainActor [weak self, weak targetMenu] in
             guard let self = self else { return }
-            guard let snap = await self.triageClient.fetchTriage(timeout: 3.0), !Task.isCancelled else {
+            guard let snap = await client.fetchTriage(timeout: 3.0), !Task.isCancelled else {
                 return
             }
             let changed = (snap != self.triageSnapshot)
             self.triageSnapshot = snap
+            let liveNeedsYou = snap.needsYou.count
+            if liveNeedsYou != self.pendingApprovalCount {
+                self.pendingApprovalCount = liveNeedsYou
+            }
             if changed, let liveMenu = targetMenu, self.openMenu === liveMenu {
                 self.populate(menu: liveMenu)
             }
@@ -616,10 +625,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         guard let payload = sender.representedObject as? TriageApprovalPayload else { return }
         if let cb = onTriageApprovalDecision {
             cb(payload.requestId, payload.decision)
-        } else {
+        } else if let client = daemonClient {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                _ = await self.triageClient.resolveApproval(requestId: payload.requestId, decision: payload.decision)
+                _ = await client.resolveApproval(requestId: payload.requestId, decision: payload.decision)
                 self.refreshTriageSnapshot(repopulateMenu: nil, force: true)
             }
         }

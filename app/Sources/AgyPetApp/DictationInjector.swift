@@ -25,14 +25,14 @@ enum DictationInjectionOutcome: Equatable, Sendable {
 /// Short-input Dictation injector for macOS:
 /// - Inspects foreground `AXUIElement` focus + lightweight context (`activeApp`, `windowTitle`).
 /// - Strictly blocks password fields (`AXSecureTextField`) and sensitive apps (1Password, Keychain, Apple Passwords, Bitwarden, etc.).
-/// - Atomically injects text at cursor via "Snapshot NSPasteboard -> Write text -> Simulate ⌘V -> 60ms restore"
+/// - Atomically injects text at cursor via "Snapshot NSPasteboard -> Write text -> Simulate ⌘V -> 180ms restore"
 ///   (preserving multi-type clipboard contents without pollution) or safe AX selected-text insertion.
 /// - Maintains the last 5 dictation injections and supports atomic 5-second ⌘Z undo.
 @MainActor
 final class DictationInjector {
     private static let maxHistoryCount = 5
     private static let undoWindowSec: TimeInterval = 5.0
-    private static let pasteboardRestoreDelayNs: UInt64 = 60_000_000 // 60ms
+    private static let pasteboardRestoreDelayNs: UInt64 = 180_000_000 // 180ms (reliable across Electron/Chromium apps)
 
     private static let sensitiveBundlePrefixes: [String] = [
         "com.1password.",
@@ -213,7 +213,7 @@ final class DictationInjector {
 
         let effectiveCtx = liveCtx.activeAppBundleID.isEmpty ? (preProbedContext ?? liveCtx) : liveCtx
 
-        // Prefer atomic Pasteboard Snapshot -> Write -> ⌘V -> 60ms Restore (works cleanly across
+        // Prefer atomic Pasteboard Snapshot -> Write -> ⌘V -> 180ms Restore (works cleanly across
         // native macOS apps, Electron/VSCode/Cursor, Chrome/Safari, Slack/Feishu, and terminals).
         let pasteOK = injectViaPasteboardSnapshot(trimmed)
         guard pasteOK else {
@@ -334,7 +334,7 @@ final class DictationInjector {
             return false
         }
 
-        // Restore original clipboard cleanly after 60ms if user hasn't copied anything else
+        // Restore original clipboard cleanly after 180ms if user hasn't copied anything else
         pendingRestoreTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: Self.pasteboardRestoreDelayNs)
             guard !Task.isCancelled, let self = self else { return }

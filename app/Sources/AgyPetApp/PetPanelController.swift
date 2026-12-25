@@ -364,8 +364,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.onPackTransitionEvent = { [weak self] phase, eventPackId, switchId in
             self?.onPackTransitionEvent?(phase, eventPackId, switchId)
         }
-        metalView.onStageFXTriggered = { [weak self] clipName, fxConfig in
-            self?.handleStageFXTriggered(clipName: clipName, config: fxConfig)
+        metalView.onStageFXTriggered = { [weak self] clipName, fxSpec in
+            self?.handleStageFXTriggered(clipName: clipName, spec: fxSpec)
         }
         metalView.onPackLoaded = { [weak self] _, engine, archetype, offsetY in
             guard let self = self else { return }
@@ -2013,14 +2013,14 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func handleStageFXTriggered(clipName: String, config: NativeStageFXConfig) {
+    private func handleStageFXTriggered(clipName: String, spec: StageFXSpec) {
         _ = clipName
         guard isVisible, !isDragging, !isPeekingHidden, lastFxLevel != "off" else { return }
         guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
 
-        let effectKey = (config.effect ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let moveKey = (config.move ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !effectKey.isEmpty || !moveKey.isEmpty else { return }
+        let effectKey = (spec.effectKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let moveKey = (spec.move ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard spec.hasVisualEffect || !moveKey.isEmpty else { return }
 
         // Cancel any previous stage FX cleanly; if already mid-trajectory, snap cleanly back to origin before relaunching
         if isStageTrajectoryActive {
@@ -2045,16 +2045,27 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
 
         // Start full-screen visual FX overlay (unless teleport_hop / hero_drop drives its own timed phase bursts)
+        let isVortexPreset = (spec.primitive == .pulseRing && spec.variant == .vortex)
+            || effectKey == "wanda_teleport"
+            || effectKey == "vortex-burst"
+            || effectKey == "vortex_burst"
+        let isGroundShockwavePreset = (spec.primitive == .pulseRing && spec.variant == .groundShockwave)
+            || effectKey == "hero_slam"
+            || effectKey == "ground-shockwave"
+            || effectKey == "ground_shockwave"
         let deferredByMove = allowMove && (
-            (moveKey == "teleport_hop" && effectKey == "wanda_teleport") ||
-            (moveKey == "hero_drop" && effectKey == "hero_slam")
+            (moveKey == "teleport_hop" && isVortexPreset) ||
+            (moveKey == "hero_drop" && isGroundShockwavePreset)
         )
-        if !effectKey.isEmpty && !deferredByMove {
-            let effectFacing: Int = (effectKey == "hima_lidar_896")
+        if spec.hasVisualEffect && !deferredByMove {
+            let isRadarFacing = (spec.primitive == .radarScan)
+                || effectKey == "lidar-sweep"
+                || effectKey == "lidar_sweep"
+            let effectFacing: Int = isRadarFacing
                 ? (metalView.isHorizontallyFlipped ? 1 : -1)
                 : (openDir >= 0 ? 1 : -1)
             stageFXController.playEffect(
-                config,
+                spec,
                 petFrame: frame,
                 petWindowNumber: panel.windowNumber,
                 screen: screen,
@@ -2065,8 +2076,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
         guard allowMove else { return }
 
-        let delaySec = max(0.0, min(2.0, Double(config.delayMs ?? 0) / 1000.0))
-        let durationSec = max(0.9, min(4.2, Double(config.durationMs ?? 2000) / 1000.0))
+        let delaySec = max(0.0, min(2.0, spec.delaySec))
+        let durationSec = max(0.9, min(4.2, spec.durationSec))
 
         trajectorySeq &+= 1
         let mySeq = trajectorySeq
@@ -2076,9 +2087,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             guard self.isVisible, !self.isDragging, self.dockedEdge == .none else { return }
             self.startStageTrajectory(
                 move: moveKey,
-                effectName: effectKey,
+                effectName: effectKey.isEmpty ? spec.primitive.rawValue : effectKey,
                 duration: durationSec,
-                colorHex: config.color,
+                colorHex: spec.primaryColorHex,
                 screen: screen,
                 openDir: openDir,
                 anchor: computedAnchor

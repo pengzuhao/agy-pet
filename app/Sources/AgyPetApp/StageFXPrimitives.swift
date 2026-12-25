@@ -16,23 +16,49 @@ enum StageFXPrimitiveKind: String, Codable, Sendable, Equatable, CaseIterable {
 enum StageFXVariant: String, Codable, Sendable, Equatable {
     case standard, wave, contrail, tether, vortex, silkTether = "silk_tether"
     case groundShockwave = "ground_shockwave", risingPillar = "rising_pillar", groundWave = "ground_wave"
+
+    init?(flexible raw: String) {
+        self.init(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "-", with: "_"))
+    }
 }
 
 enum StageFXAnchor: String, Codable, Sendable, Equatable {
     case center, front, foot, top, screen
+
+    init?(flexible raw: String) {
+        self.init(rawValue: raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
 }
 
 /// Data-driven, pack-agnostic FX spec decodable directly from `pack.json` `stageFx`
-/// (`primitive` or `type`, colors, timing, intensity, count, anchor, optional label).
+/// (`primitive` or `type`, colors, timing, intensity, count, anchor, optional label)
+/// while remaining 100% backward-compatible with legacy `effect`/`move`/`delayMs`/`durationMs`/`color` entries.
 struct StageFXSpec: Decodable, Sendable, Equatable {
     let primitive: StageFXPrimitiveKind, variant: StageFXVariant, primaryColorHex: String, secondaryColorHex: String?
     let durationSec: Double, delaySec: Double, intensity: Double, count: Int?
     let anchor: StageFXAnchor, label: String?, orderBelowPet: Bool, move: String?
+    let effectKey: String?, hasVisualEffect: Bool
 
-    init(primitive: StageFXPrimitiveKind, variant: StageFXVariant = .standard, primaryColorHex: String, secondaryColorHex: String? = nil, durationSec: Double = 2.0, delaySec: Double = 0.0, intensity: Double = 1.0, count: Int? = nil, anchor: StageFXAnchor = .center, label: String? = nil, orderBelowPet: Bool = false, move: String? = nil) {
+    init(
+        primitive: StageFXPrimitiveKind,
+        variant: StageFXVariant = .standard,
+        primaryColorHex: String,
+        secondaryColorHex: String? = nil,
+        durationSec: Double = 2.0,
+        delaySec: Double = 0.0,
+        intensity: Double = 1.0,
+        count: Int? = nil,
+        anchor: StageFXAnchor = .center,
+        label: String? = nil,
+        orderBelowPet: Bool = false,
+        move: String? = nil,
+        effectKey: String? = nil,
+        hasVisualEffect: Bool = true
+    ) {
         self.primitive = primitive; self.variant = variant; self.primaryColorHex = primaryColorHex; self.secondaryColorHex = secondaryColorHex
         self.durationSec = max(0.35, min(5.0, durationSec)); self.delaySec = max(0.0, min(2.0, delaySec)); self.intensity = max(0.25, min(2.0, intensity))
         self.count = count; self.anchor = anchor; self.label = label; self.orderBelowPet = orderBelowPet; self.move = move
+        self.effectKey = effectKey; self.hasVisualEffect = hasVisualEffect
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -41,12 +67,36 @@ struct StageFXSpec: Decodable, Sendable, Equatable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let pKey = try c.decodeIfPresent(String.self, forKey: .primitive), tKey = try c.decodeIfPresent(String.self, forKey: .type)
-        let preset = (try c.decodeIfPresent(String.self, forKey: .effect)).flatMap { StageFXPresetRegistry.resolve(key: $0) }
-        let pColor = try c.decodeIfPresent(String.self, forKey: .primaryColor), color = try c.decodeIfPresent(String.self, forKey: .color)
+        let pKey = try c.decodeIfPresent(String.self, forKey: .primitive)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tKey = try c.decodeIfPresent(String.self, forKey: .type)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawEffect = try c.decodeIfPresent(String.self, forKey: .effect)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanEffect = (rawEffect?.isEmpty == false) ? rawEffect : nil
+        let preset = cleanEffect.flatMap { StageFXPresetRegistry.resolve(key: $0) }
+        let explicitPrimitiveKey = (pKey?.isEmpty == false ? pKey : nil) ?? (tKey?.isEmpty == false ? tKey : nil)
+        let hasVisual = (explicitPrimitiveKey != nil) || (cleanEffect != nil)
+        let rawVariant = try c.decodeIfPresent(String.self, forKey: .variant)
+        let rawAnchor = try c.decodeIfPresent(String.self, forKey: .anchor)
+        let pColor = try c.decodeIfPresent(String.self, forKey: .primaryColor)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let color = try c.decodeIfPresent(String.self, forKey: .color)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedPrimary = (pColor?.isEmpty == false ? pColor : nil) ?? (color?.isEmpty == false ? color : nil) ?? preset?.primaryColorHex ?? "#38BDF8"
         let durMs = try c.decodeIfPresent(Int.self, forKey: .durationMs), durS = try c.decodeIfPresent(Double.self, forKey: .duration)
         let delMs = try c.decodeIfPresent(Int.self, forKey: .delayMs), delS = try c.decodeIfPresent(Double.self, forKey: .delay)
-        self.init(primitive: (pKey ?? tKey).flatMap { StageFXPrimitiveKind(flexible: $0) } ?? preset?.primitive ?? .pulseRing, variant: (try c.decodeIfPresent(StageFXVariant.self, forKey: .variant)) ?? preset?.variant ?? .standard, primaryColorHex: pColor ?? color ?? preset?.primaryColorHex ?? "#38BDF8", secondaryColorHex: (try c.decodeIfPresent(String.self, forKey: .secondaryColor)) ?? preset?.secondaryColorHex, durationSec: durMs.map { Double($0) / 1000.0 } ?? durS ?? preset?.durationSec ?? 2.0, delaySec: delMs.map { Double($0) / 1000.0 } ?? delS ?? preset?.delaySec ?? 0.0, intensity: (try c.decodeIfPresent(Double.self, forKey: .intensity)) ?? preset?.intensity ?? 1.0, count: (try c.decodeIfPresent(Int.self, forKey: .count)) ?? preset?.count, anchor: (try c.decodeIfPresent(StageFXAnchor.self, forKey: .anchor)) ?? preset?.anchor ?? .center, label: try c.decodeIfPresent(String.self, forKey: .label), orderBelowPet: (try c.decodeIfPresent(Bool.self, forKey: .orderBelowPet)) ?? preset?.orderBelowPet ?? false, move: try c.decodeIfPresent(String.self, forKey: .move))
+        self.init(
+            primitive: explicitPrimitiveKey.flatMap { StageFXPrimitiveKind(flexible: $0) } ?? preset?.primitive ?? .pulseRing,
+            variant: rawVariant.flatMap { StageFXVariant(flexible: $0) } ?? preset?.variant ?? .standard,
+            primaryColorHex: resolvedPrimary,
+            secondaryColorHex: (try c.decodeIfPresent(String.self, forKey: .secondaryColor)) ?? preset?.secondaryColorHex,
+            durationSec: durMs.map { Double($0) / 1000.0 } ?? durS ?? preset?.durationSec ?? 2.0,
+            delaySec: delMs.map { Double($0) / 1000.0 } ?? delS ?? preset?.delaySec ?? 0.0,
+            intensity: (try c.decodeIfPresent(Double.self, forKey: .intensity)) ?? preset?.intensity ?? 1.0,
+            count: (try c.decodeIfPresent(Int.self, forKey: .count)) ?? preset?.count,
+            anchor: rawAnchor.flatMap { StageFXAnchor(flexible: $0) } ?? preset?.anchor ?? .center,
+            label: try c.decodeIfPresent(String.self, forKey: .label),
+            orderBelowPet: (try c.decodeIfPresent(Bool.self, forKey: .orderBelowPet)) ?? preset?.orderBelowPet ?? false,
+            move: try c.decodeIfPresent(String.self, forKey: .move),
+            effectKey: cleanEffect,
+            hasVisualEffect: hasVisual
+        )
     }
 
     static func decodePackStageFX(from data: Data) -> [String: StageFXSpec] {
@@ -77,17 +127,25 @@ enum StageFXPresetRegistry {
         "screen-tint":      StageFXSpec(primitive: .screenTint, primaryColorHex: "#1E1B4B", secondaryColorHex: "#6366F1", durationSec: 1.4, anchor: .screen),
     ]
 
+    static let legacyAliases: [String: String] = [
+        "iori-yaotome": "flame-slash",
+        "iori-oniyaki": "rising-pillar",
+        "iori-yami-barai": "ground-wave",
+    ]
+
     static func resolve(key rawKey: String) -> StageFXSpec? {
         let s = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !s.isEmpty else { return nil }
-        if let exact = presets[s.replacingOccurrences(of: "_", with: "-")] { return exact }
+        let normalized = s.replacingOccurrences(of: "_", with: "-")
+        if let exact = presets[normalized] { return exact }
+        if let aliased = legacyAliases[normalized], let spec = presets[aliased] { return spec }
         if let kind = StageFXPrimitiveKind(flexible: s) { return defaultSpec(for: kind) }
         let tokens: [([String], String)] = [
             (["lidar", "radar", "scan"], "lidar-sweep"), (["splat"], "web-trap"), (["swing", "silk"], "tether-silk"),
             (["grapple", "tether"], "tether-cable"), (["fly", "trail", "contrail"], "flight-trail"), (["chaos", "ribbon"], "chaos-wave"),
             (["laser", "beam"], "energy-beam"), (["shock", "bolt", "lightning", "arc"], "spark-burst"), (["teleport", "vortex", "portal"], "vortex-burst"),
-            (["slam", "impact", "drop"], "ground-shockwave"), (["pillar", "uppercut"], "rising-pillar"), (["wave", "sweep"], "ground-wave"),
-            (["slash", "combo", "claw"], "flame-slash"), (["firefl", "celebrat", "spark", "confetti"], "celebration"), (["tint", "flash", "dim"], "screen-tint"),
+            (["slam", "impact", "drop"], "ground-shockwave"), (["pillar", "uppercut", "oniyaki"], "rising-pillar"), (["wave", "sweep", "yami_barai", "yami-barai", "barai"], "ground-wave"),
+            (["slash", "combo", "claw", "yaotome"], "flame-slash"), (["firefl", "celebrat", "spark", "confetti"], "celebration"), (["tint", "flash", "dim"], "screen-tint"),
         ]
         for (keys, preset) in tokens where keys.contains(where: { s.contains($0) }) { return presets[preset] }
         return StageFXSpec(primitive: .pulseRing, primaryColorHex: "#38BDF8")

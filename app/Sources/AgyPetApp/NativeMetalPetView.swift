@@ -41,7 +41,7 @@ struct NativePackManifest: Decodable {
     let anchor: PackAnchor?
     let clipAlign: NativeClipAlignConfig?
     let clipSpeeds: [String: Double]?
-    let stageFx: [String: NativeStageFXConfig]?
+    let stageFx: [String: StageFXSpec]?
 }
 
 // MARK: - Metal Uniforms (64 bytes, 16-byte aligned)
@@ -346,7 +346,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     var onPackLoaded: ((_ packId: String, _ engine: String, _ archetype: String, _ bubbleOffsetY: CGFloat) -> Void)?
     var onRequiresWebFallback: ((_ packId: String, _ baseURL: String) -> Void)?
     var onPackTransitionEvent: ((_ phase: String, _ packId: String, _ switchId: String) -> Void)?
-    var onStageFXTriggered: ((_ clipName: String, _ config: NativeStageFXConfig) -> Void)?
+    var onStageFXTriggered: ((_ clipName: String, _ spec: StageFXSpec) -> Void)?
 
     // Metal Rendering Core
     private var metalDevice: MTLDevice?
@@ -385,7 +385,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var assetCache: [URL: AVURLAsset] = [:]
     private var clipAlignMap: [String: [Double]] = [:]
     private var clipSpeedsMap: [String: Double] = [:]
-    private var stageFxMap: [String: NativeStageFXConfig] = [:]
+    private var stageFxMap: [String: StageFXSpec] = [:]
     private var clipSpeedOverridesPackId: String = ""
     private var clipSpeedOverridesMap: [String: Double] = [:]
     private var signatureClipsPackId: String = ""
@@ -3075,18 +3075,20 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     /// Merges pack.json `stageFx` with built-in defaults for packs with signature full-screen FX.
     /// Explicit entries in `pack.json` always take precedence.
     private static func mergedStageFx(
-        manifestStageFx: [String: NativeStageFXConfig]?,
+        manifestStageFx: [String: StageFXSpec]?,
         packId: String
-    ) -> [String: NativeStageFXConfig] {
+    ) -> [String: StageFXSpec] {
         var map = manifestStageFx ?? [:]
         guard packId == "huawei-hima" else { return map }
-        let defaults: [String: NativeStageFXConfig] = [
-            "m9_lidar_896": NativeStageFXConfig(
-                effect: "hima_lidar_896",
-                move: nil,
-                delayMs: 100,
-                durationMs: 3600,
-                color: "#00E5FF"
+        let defaults: [String: StageFXSpec] = [
+            "m9_lidar_896": StageFXSpec(
+                primitive: .radarScan,
+                primaryColorHex: "#00E5FF",
+                secondaryColorHex: "#E6FCFF",
+                durationSec: 3.6,
+                delaySec: 0.1,
+                anchor: .top,
+                effectKey: "lidar-sweep"
             )
         ]
         for (clip, cfg) in defaults where map[clip] == nil {
@@ -3271,10 +3273,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             slot.player.playImmediately(atRate: slot.playbackRate)
         }
         currentClip = slot.clipName
-        if !isRenderPausedByVisibility, let fxCfg = stageFxMap[slot.clipName] {
-            let totalMs = max(600, (fxCfg.delayMs ?? 0) + (fxCfg.durationMs ?? 2000))
-            fxActiveUntil = max(fxActiveUntil, CACurrentMediaTime() + Double(totalMs) / 1000.0)
-            onStageFXTriggered?(slot.clipName, fxCfg)
+        if !isRenderPausedByVisibility, let fxSpec = stageFxMap[slot.clipName] {
+            let totalSec = max(0.6, fxSpec.delaySec + fxSpec.durationSec)
+            fxActiveUntil = max(fxActiveUntil, CACurrentMediaTime() + totalSec)
+            onStageFXTriggered?(slot.clipName, fxSpec)
         }
 
         if immediate {

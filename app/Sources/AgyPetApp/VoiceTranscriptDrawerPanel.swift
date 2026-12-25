@@ -56,6 +56,7 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
     var onVisibilityChanged: ((Bool) -> Void)?
 
     private(set) var isVisible = false
+    private(set) var isSuppressed = false
     private var currentFilter: Filter = .all
     private var rawEntries: [VoiceTranscriptEntry] = []
     private var resumedEntryIDs: Set<String> = []
@@ -85,6 +86,17 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
 
     func applyAntiScreenshare(_ enabled: Bool) {
         panel.applyAntiScreenshare(enabled)
+    }
+
+    func setSuppressed(_ suppressed: Bool) {
+        guard isSuppressed != suppressed else { return }
+        isSuppressed = suppressed
+        if suppressed {
+            panel.orderOut(nil)
+        } else if isVisible {
+            panel.alphaValue = 1.0
+            panel.orderFrontRegardless()
+        }
     }
 
     func setCharacterIdentity(selfName: String) {
@@ -129,6 +141,12 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
             positionDefaultOnScreen()
         }
 
+        if isSuppressed {
+            isVisible = true
+            panel.orderOut(nil)
+            return
+        }
+
         if !isVisible {
             isVisible = true
             panel.alphaValue = 0.0
@@ -140,6 +158,7 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
             }
             onVisibilityChanged?(true)
         } else {
+            panel.alphaValue = 1.0
             panel.orderFrontRegardless()
         }
     }

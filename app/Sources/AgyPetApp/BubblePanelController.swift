@@ -122,7 +122,8 @@ final class BubblePanelController: NSObject {
     private weak var approvalQueueBadgeView: ApprovalQueueBadgeView?
     private var lastTriageFetchedRequestID: String?
     private var approvalTriageTask: Task<Void, Never>?
-    private lazy var approvalTriageClient = DaemonClient()
+    /// Shared daemon client injected by `AppDelegate` (avoids spawning duplicate `URLSession`s).
+    var daemonClient: DaemonClient?
     private static let approvalEnhancedCardID = NSUserInterfaceItemIdentifier("agypet.approval.triageEnhanced")
 
     nonisolated(unsafe) var dismissTimer: Timer?
@@ -633,8 +634,8 @@ final class BubblePanelController: NSObject {
             activeApprovalWorkspace = nil
             approvalTriageTask?.cancel()
             approvalTriageTask = Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                guard let snap = await self.approvalTriageClient.fetchTriage(timeout: 3.0), !Task.isCancelled else {
+                guard let self = self, let client = self.daemonClient else { return }
+                guard let snap = await client.fetchTriage(timeout: 3.0), !Task.isCancelled else {
                     return
                 }
                 guard self.activeApproval?.requestId == req.requestId else { return }

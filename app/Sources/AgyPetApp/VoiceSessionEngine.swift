@@ -102,6 +102,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var bargeInNoiseFloor: Float = 0.006
     private var bargeInTriggeredForCurrentGen: Bool = false
     private var lowPowerWatchSpeechFrames: Int = 0
+    private var needsBargeInDSPReset: Bool = false
+    private var isExternalPlaybackActiveFlag: Bool = false
 
     // Streaming PCM playback state (guarded by stateLock / audioQueue)
     private var playbackFormat: AVAudioFormat = AVAudioFormat(
@@ -117,6 +119,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var scheduledBuffersCount: Int = 0
     private var completedSamplesInTurn: Int64 = 0
     private var totalScheduledSamplesInTurn: Int64 = 0
+    private var cachedRenderedSamplesAnchor: Int64 = 0
+    private var cachedRenderedAnchorUptime: TimeInterval = 0
     private var currentOutputRMS: Double = 0.0
     private var streamPlaybackStartedAtUptime: TimeInterval = 0
     private var lastProgressEmitUptime: TimeInterval = 0
@@ -182,6 +186,18 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
     }
 
+    /// Coordinates legacy `AudioManager` playback so open mic taps do not leak speaker echo
+    /// into `inputConsumer` or falsely trigger low-power watch while `AVAudioPlayer` is active.
+    func setExternalPlaybackActive(_ active: Bool) {
+        stateLock.withLock {
+            self.isExternalPlaybackActiveFlag = active
+            if !active {
+                self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+                self.needsBargeInDSPReset = true
+            }
+        }
+    }
+
     /// Returns accurate played milliseconds in the current streaming turn.
     var currentPlayedMs: Int {
         stateLock.withLock { computePlayedMsLocked() }
@@ -221,7 +237,11 @@ final class VoiceSessionEngine: @unchecked Sendable {
             inputConsumer = nil
             isDuplexSessionPinned = false
             isStreamPlayingFlag = false
+            isStreamDraining = false
             scheduledBuffersCount = 0
+            cachedRenderedSamplesAnchor = 0
+            cachedRenderedAnchorUptime = 0
+            needsBargeInDSPReset = true
         }
 
         audioQueue.sync {
@@ -235,6 +255,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
             if self.engine.isRunning {
                 self.engine.stop()
             }
+            self.bargeInFrameAccum.removeAll(keepingCapacity: false)
+            self.bargeInConverter.releaseResources()
         }
     }
 
@@ -253,12 +275,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
             return .failure(NSError(domain: "AgyPet.Voice", code: -10, userInfo: [NSLocalizedDescriptionKey: "系统已锁屏，麦克风已自动挂起"]))
         }
 
-        if keepAliveForDuplex && detectActiveMeetingApp() != nil {
+        if keepAliveForDuplex, await Self.detectActiveMeetingAppOnMain() != nil {
             transitionMicGuard(to: .suspendedForMeeting, reason: "检测到会议应用运行中，已自动暂停麦克风监听")
             return .failure(NSError(domain: "AgyPet.Voice", code: -11, userInfo: [NSLocalizedDescriptionKey: "检测到正在开会，已自动保护性暂停麦克风"]))
         }
 
-        stateLock.withLock {
+        let wasPinnedBefore = stateLock.withLock { () -> Bool in
+            let prevPinned = self.isDuplexSessionPinned
             self.inputConsumer = consumer
             if keepAliveForDuplex {
                 self.isDuplexSessionPinned = true
@@ -266,6 +289,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
             self.micGuardState = .active
             self.lowPowerWatchSpeechFrames = 0
+            return prevPinned
         }
 
         return await withCheckedContinuation { cont in
@@ -275,6 +299,14 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     return
                 }
                 let result = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
+                if case .failure = result {
+                    self.stateLock.withLock {
+                        self.inputConsumer = nil
+                        if keepAliveForDuplex && !wasPinnedBefore {
+                            self.isDuplexSessionPinned = false
+                        }
+                    }
+                }
                 cont.resume(returning: result)
             }
         }
@@ -363,6 +395,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.scheduledBuffersCount = 0
                 self.completedSamplesInTurn = 0
                 self.totalScheduledSamplesInTurn = 0
+                self.cachedRenderedSamplesAnchor = 0
+                self.cachedRenderedAnchorUptime = 0
                 self.currentOutputRMS = 0.0
                 self.streamTailCarryByte = nil
                 self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
@@ -370,6 +404,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.bargeInSpeechFrames = 0
                 self.bargeInGapFrames = 0
                 self.bargeInTriggeredForCurrentGen = false
+                self.needsBargeInDSPReset = true
                 return (false, fmtChanged)
             }
 
@@ -377,6 +412,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 if !self.playerNode.isPlaying && self.engine.isRunning {
                     self.playerNode.play()
                 }
+                self.refreshPlaybackTimelineAnchorOnAudioQueue()
                 return
             }
 
@@ -402,13 +438,20 @@ final class VoiceSessionEngine: @unchecked Sendable {
             let needTap = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil }
             let startRes = self.ensureGraphRunningOnAudioQueue(needInputTap: needTap)
             if case .failure = startRes {
-                self.stateLock.withLock { self.isStreamPlayingFlag = false }
+                self.stateLock.withLock {
+                    self.isStreamPlayingFlag = false
+                    self.isStreamDraining = false
+                    self.scheduledBuffersCount = 0
+                    self.cachedRenderedSamplesAnchor = 0
+                    self.cachedRenderedAnchorUptime = 0
+                }
                 return
             }
 
             if !self.playerNode.isPlaying {
                 self.playerNode.play()
             }
+            self.refreshPlaybackTimelineAnchorOnAudioQueue()
 
             let cb = self.onStreamPlaybackStateChanged
             Task { @MainActor in
@@ -437,10 +480,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     self.scheduledBuffersCount = 0
                     self.completedSamplesInTurn = 0
                     self.totalScheduledSamplesInTurn = 0
+                    self.cachedRenderedSamplesAnchor = 0
+                    self.cachedRenderedAnchorUptime = 0
                     self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
                     self.bargeInSpeechFrames = 0
                     self.bargeInGapFrames = 0
                     self.bargeInTriggeredForCurrentGen = false
+                    self.needsBargeInDSPReset = true
                 }
                 let carry = self.streamTailCarryByte
                 self.streamTailCarryByte = nil
@@ -514,6 +560,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             if !self.playerNode.isPlaying {
                 self.playerNode.play()
             }
+            self.refreshPlaybackTimelineAnchorOnAudioQueue()
 
             let now = ProcessInfo.processInfo.systemUptime
             let shouldEmitAmp = self.stateLock.withLock { () -> Bool in
@@ -542,6 +589,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         self.isStreamPlayingFlag = false
                         self.isStreamDraining = false
                         self.currentOutputRMS = 0.0
+                        self.cachedRenderedSamplesAnchor = 0
+                        self.cachedRenderedAnchorUptime = 0
+                        self.needsBargeInDSPReset = true
                         self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
                     }
                     return (done, activeGen, ms)
@@ -568,6 +618,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     self.isStreamPlayingFlag = false
                     self.isStreamDraining = false
                     self.currentOutputRMS = 0.0
+                    self.cachedRenderedSamplesAnchor = 0
+                    self.cachedRenderedAnchorUptime = 0
+                    self.needsBargeInDSPReset = true
                     self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
                     return (true, self.computePlayedMsLocked())
                 }
@@ -579,33 +632,38 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
     }
 
-    /// Hard stop (<50ms): immediately halts `playerNode`, flushes all queued PCM buffers,
-    /// returns exact `playedMs` achieved before interruption.
+    /// Hard stop (<50ms): immediately halts `playerNode` on `audioQueue`, flushes all queued PCM buffers,
+    /// and returns exact `playedMs` achieved before interruption.
     @discardableResult
     func stopStreamPlayback(reason: String = "barge_in") -> Int {
-        let (wasPlaying, playedMs, gen): (Bool, Int, UInt64) = stateLock.withLock {
+        let (wasPlaying, playedMs, gen, stopNonce): (Bool, Int, UInt64, UInt64) = stateLock.withLock {
             let ms = self.computePlayedMsLocked()
             let playing = self.isStreamPlayingFlag
             let g = self.activePlaybackGen
             self.playbackSessionNonce &+= 1
+            let nonce = self.playbackSessionNonce
             self.isStreamPlayingFlag = false
             self.isStreamDraining = false
             self.scheduledBuffersCount = 0
             self.currentOutputRMS = 0.0
             self.streamTailCarryByte = nil
+            self.cachedRenderedSamplesAnchor = 0
+            self.cachedRenderedAnchorUptime = 0
             self.bargeInSpeechFrames = 0
             self.bargeInGapFrames = 0
+            self.needsBargeInDSPReset = true
             self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
-            return (playing, ms, g)
+            return (playing, ms, g, nonce)
         }
 
-        // Stop playerNode immediately (safe to call asynchronously with ultra-low latency on interactive queue)
+        // Stop playerNode exclusively on audioQueue (guarded by nonce so a newer turn is never stopped)
         audioQueue.async { [weak self] in
             guard let self = self else { return }
-            if self.playerNode.isPlaying {
+            let stillStopped = self.stateLock.withLock { self.playbackSessionNonce == stopNonce }
+            if stillStopped && self.playerNode.isPlaying {
                 self.playerNode.stop()
             }
-            let keepAlive = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil }
+            let keepAlive = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil || self.isStreamPlayingFlag }
             if !keepAlive && self.engine.isRunning {
                 self.stopEngineOnAudioQueue()
             }
@@ -644,6 +702,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 playerNode.stop()
             }
             engine.stop()
+            bargeInFrameAccum.removeAll(keepingCapacity: false)
+            bargeInConverter.releaseResources()
+            stateLock.withLock { self.needsBargeInDSPReset = true }
         }
 
         // Attach playerNode once
@@ -734,6 +795,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
         if engine.isRunning {
             engine.stop()
         }
+        bargeInFrameAccum.removeAll(keepingCapacity: false)
+        bargeInConverter.releaseResources()
+        stateLock.withLock {
+            self.needsBargeInDSPReset = true
+            self.cachedRenderedSamplesAnchor = 0
+            self.cachedRenderedAnchorUptime = 0
+        }
     }
 
     // MARK: - Full-Duplex Input Tap (Consumer Forwarding + Barge-In Detector + Low-Power Watch)
@@ -742,25 +810,41 @@ final class VoiceSessionEngine: @unchecked Sendable {
         let snapshot: (
             consumer: (@Sendable (AVAudioPCMBuffer) -> Void)?,
             playing: Bool,
+            externalPlaying: Bool,
             guardState: MicGuardState,
             topology: AudioTopology,
             outputRMS: Double,
             gen: UInt64,
-            alreadyTriggered: Bool
+            alreadyTriggered: Bool,
+            shouldResetDSP: Bool
         ) = stateLock.withLock {
-            (
+            let resetDSP = self.needsBargeInDSPReset
+            if resetDSP {
+                self.needsBargeInDSPReset = false
+            }
+            return (
                 self.inputConsumer,
                 self.isStreamPlayingFlag,
+                self.isExternalPlaybackActiveFlag,
                 self.micGuardState,
                 self.currentTopology,
                 self.currentOutputRMS,
                 self.activePlaybackGen,
-                self.bargeInTriggeredForCurrentGen
+                self.bargeInTriggeredForCurrentGen,
+                resetDSP
             )
         }
 
-        // 1. Forward raw buffer to active VoiceRecognizer consumer if attached
-        if let consumer = snapshot.consumer, snapshot.guardState == .active {
+        if snapshot.shouldResetDSP {
+            bargeInFrameAccum.removeAll(keepingCapacity: true)
+            bargeInConverter.reset()
+            bargeInSpeechFrames = 0
+            bargeInGapFrames = 0
+            lowPowerWatchSpeechFrames = 0
+        }
+
+        // 1. Forward raw buffer to active VoiceRecognizer consumer if attached and no external legacy audio is playing
+        if let consumer = snapshot.consumer, snapshot.guardState == .active, !snapshot.externalPlaying {
             consumer(buffer)
         }
 
@@ -775,6 +859,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 return (false, 0)
             }
             if progressInfo.emit {
+                // Keep timeline anchor fresh exclusively on audioQueue without touching playerNode from tap thread
+                audioQueue.async { [weak self] in
+                    self?.refreshPlaybackTimelineAnchorOnAudioQueue()
+                }
                 let progCB = onPlaybackProgress
                 Task { @MainActor in
                     progCB?(progressInfo.playedMs, snapshot.gen)
@@ -785,8 +873,14 @@ final class VoiceSessionEngine: @unchecked Sendable {
         // 3. Run lightweight 16kHz frame VAD for (a) full-duplex barge-in during playback, or
         //    (b) low-power watch wake-on-speech after 30s idle silence.
         let needBargeIn = snapshot.playing && !snapshot.alreadyTriggered
-        let needLowPowerWatch = (snapshot.guardState == .lowPowerWatch)
-        guard needBargeIn || needLowPowerWatch else { return }
+        let needLowPowerWatch = (snapshot.guardState == .lowPowerWatch) && !snapshot.externalPlaying
+        guard needBargeIn || needLowPowerWatch else {
+            if !bargeInFrameAccum.isEmpty {
+                bargeInFrameAccum.removeAll(keepingCapacity: true)
+                bargeInConverter.reset()
+            }
+            return
+        }
 
         let pcm16 = bargeInConverter.convertTo16kMonoPCM16(buffer)
         guard !pcm16.isEmpty else { return }
@@ -794,23 +888,32 @@ final class VoiceSessionEngine: @unchecked Sendable {
         bargeInFrameAccum.append(contentsOf: pcm16)
         let frameSize = FrameVADTrimmer.frameSamples // 320 samples = 20ms
         var offset = 0
+        var bargeInFired = false
         while bargeInFrameAccum.count - offset >= frameSize {
             let frame = Array(bargeInFrameAccum[offset..<(offset + frameSize)])
             offset += frameSize
-            evaluateVADFrame(
+            if evaluateVADFrame(
                 frame,
                 forBargeIn: needBargeIn,
                 forLowPowerWatch: needLowPowerWatch,
                 topology: snapshot.topology,
                 outputRMS: snapshot.outputRMS,
                 activeGen: snapshot.gen
-            )
+            ) {
+                bargeInFired = true
+                break
+            }
         }
-        if offset > 0 {
+        if bargeInFired {
+            bargeInFrameAccum.removeAll(keepingCapacity: true)
+            bargeInConverter.reset()
+        } else if offset > 0 {
             bargeInFrameAccum.removeFirst(offset)
         }
     }
 
+    /// Returns true if barge-in triggered on this frame so remaining frames in the buffer are discarded.
+    @discardableResult
     private func evaluateVADFrame(
         _ frame: [Int16],
         forBargeIn: Bool,
@@ -818,7 +921,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
         topology: AudioTopology,
         outputRMS: Double,
         activeGen: UInt64
-    ) {
+    ) -> Bool {
         var sumSq: Float = 0
         var zc = 0
         var prev = frame[0]
@@ -885,30 +988,39 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
             let requiredFrames = max(1, bargeInTuning.sustainedSpeechMs / 20) // 380ms -> 19 frames
             if bargeInSpeechFrames >= requiredFrames {
-                let triggerResult: (shouldFire: Bool, playedMs: Int) = stateLock.withLock {
+                let triggerResult: (shouldFire: Bool, playedMs: Int, stopNonce: UInt64) = stateLock.withLock {
                     guard self.isStreamPlayingFlag, !self.bargeInTriggeredForCurrentGen else {
-                        return (false, 0)
+                        return (false, 0, self.playbackSessionNonce)
                     }
                     self.bargeInTriggeredForCurrentGen = true
                     let ms = self.computePlayedMsLocked()
                     self.playbackSessionNonce &+= 1
+                    let nonce = self.playbackSessionNonce
                     self.isStreamPlayingFlag = false
                     self.isStreamDraining = false
                     self.scheduledBuffersCount = 0
                     self.currentOutputRMS = 0.0
                     self.streamTailCarryByte = nil
+                    self.cachedRenderedSamplesAnchor = 0
+                    self.cachedRenderedAnchorUptime = 0
+                    self.needsBargeInDSPReset = true
                     self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
                     self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
-                    return (true, ms)
+                    return (true, ms, nonce)
                 }
 
                 bargeInSpeechFrames = 0
                 bargeInGapFrames = 0
 
                 if triggerResult.shouldFire {
-                    // <50ms hard stop directly on playerNode
-                    if playerNode.isPlaying {
-                        playerNode.stop()
+                    // Dispatch playerNode stop/flush cleanly onto audioQueue (NEVER call AVAudioPlayerNode from CoreAudio realtime tap thread)
+                    let stopNonce = triggerResult.stopNonce
+                    audioQueue.async { [weak self] in
+                        guard let self = self else { return }
+                        let stillCurrent = self.stateLock.withLock { self.playbackSessionNonce == stopNonce }
+                        if stillCurrent && self.playerNode.isPlaying {
+                            self.playerNode.stop()
+                        }
                     }
                     let bargeCB = onBargeIn
                     let stateCB = onStreamPlaybackStateChanged
@@ -918,6 +1030,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         stateCB?(false, activeGen)
                         bargeCB?(triggerResult.playedMs, activeGen)
                     }
+                    return true
                 }
             }
         } else if forLowPowerWatch {
@@ -941,26 +1054,45 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 lowPowerWatchSpeechFrames = 0
             }
         }
+        return false
     }
 
-    // MARK: - Accurate `playedMs` Calculation
+    // MARK: - Accurate `playedMs` Calculation (Zero Cross-Thread AVAudioPlayerNode Access)
+
+    /// Samples `AVAudioPlayerNode` render timeline exclusively on `audioQueue` and caches
+    /// the anchor under `stateLock` so realtime/UI callers never touch `playerNode` concurrently.
+    private func refreshPlaybackTimelineAnchorOnAudioQueue() {
+        guard engine.isRunning, isPlayerAttached, playerNode.isPlaying,
+              let nodeTime = playerNode.lastRenderTime,
+              let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+              playerTime.sampleRate > 0,
+              playerTime.sampleTime >= 0 else {
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        stateLock.withLock {
+            guard self.isStreamPlayingFlag, self.currentStreamSampleRate > 0 else { return }
+            let renderedInStreamRate = Int64((Double(playerTime.sampleTime) / playerTime.sampleRate) * self.currentStreamSampleRate)
+            self.cachedRenderedSamplesAnchor = max(self.cachedRenderedSamplesAnchor, renderedInStreamRate)
+            self.cachedRenderedAnchorUptime = now
+        }
+    }
 
     private func computePlayedMsLocked() -> Int {
         guard currentStreamSampleRate > 0 else { return 0 }
         var playedSamples = completedSamplesInTurn
 
-        if isStreamPlayingFlag,
-           let nodeTime = playerNode.lastRenderTime,
-           let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
-           playerTime.sampleRate > 0,
-           playerTime.sampleTime >= 0 {
-            // playerTime.sampleTime counts samples rendered since playerNode.play() in this turn
-            let renderedInStreamRate = Int64((Double(playerTime.sampleTime) / playerTime.sampleRate) * currentStreamSampleRate)
-            playedSamples = max(playedSamples, renderedInStreamRate)
-        } else if isStreamPlayingFlag && streamPlaybackStartedAtUptime > 0 {
-            let wallSec = max(0.0, ProcessInfo.processInfo.systemUptime - streamPlaybackStartedAtUptime)
-            let estSamples = Int64(wallSec * currentStreamSampleRate)
-            playedSamples = max(playedSamples, estSamples)
+        if isStreamPlayingFlag {
+            let now = ProcessInfo.processInfo.systemUptime
+            if cachedRenderedAnchorUptime > 0 {
+                let deltaSec = max(0.0, now - cachedRenderedAnchorUptime)
+                let estFromAnchor = cachedRenderedSamplesAnchor + Int64(deltaSec * currentStreamSampleRate)
+                playedSamples = max(playedSamples, estFromAnchor)
+            } else if streamPlaybackStartedAtUptime > 0 {
+                let wallSec = max(0.0, now - streamPlaybackStartedAtUptime)
+                let estSamples = Int64(wallSec * currentStreamSampleRate)
+                playedSamples = max(playedSamples, estSamples)
+            }
         }
 
         if totalScheduledSamplesInTurn > 0 {
@@ -1117,21 +1249,48 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.configRebuildWorkItem?.cancel()
             let item = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
-                let (needTap, isPlaying) = self.stateLock.withLock {
-                    (self.isDuplexSessionPinned || self.inputConsumer != nil, self.isStreamPlayingFlag)
+                let routeReset: (needTap: Bool, wasPlaying: Bool, gen: UInt64, playedMs: Int) = self.stateLock.withLock {
+                    let needTap = self.isDuplexSessionPinned || self.inputConsumer != nil
+                    let wasPlaying = self.isStreamPlayingFlag
+                    let gen = self.activePlaybackGen
+                    let playedMs = wasPlaying ? self.computePlayedMsLocked() : 0
+                    // Reset scheduled buffer count & playback flags cleanly because AVAudioEngine
+                    // flushes playerNode on route/configuration change and completion handlers may never fire.
+                    self.playbackSessionNonce &+= 1
+                    self.isStreamPlayingFlag = false
+                    self.isStreamDraining = false
+                    self.scheduledBuffersCount = 0
+                    self.currentOutputRMS = 0.0
+                    self.streamTailCarryByte = nil
+                    self.cachedRenderedSamplesAnchor = 0
+                    self.cachedRenderedAnchorUptime = 0
+                    self.bargeInSpeechFrames = 0
+                    self.bargeInGapFrames = 0
+                    self.needsBargeInDSPReset = true
+                    if wasPlaying {
+                        self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+                    }
+                    return (needTap, wasPlaying, gen, playedMs)
                 }
-                guard needTap || isPlaying else { return }
 
                 if self.isTapInstalled {
                     self.engine.inputNode.removeTap(onBus: 0)
                     self.isTapInstalled = false
                 }
+                if self.playerNode.isPlaying {
+                    self.playerNode.stop()
+                }
                 if self.engine.isRunning {
                     self.engine.stop()
                 }
-                _ = self.ensureGraphRunningOnAudioQueue(needInputTap: needTap)
-                if isPlaying && !self.playerNode.isPlaying {
-                    self.playerNode.play()
+                self.bargeInFrameAccum.removeAll(keepingCapacity: false)
+                self.bargeInConverter.releaseResources()
+
+                if routeReset.needTap {
+                    _ = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
+                }
+                if routeReset.wasPlaying {
+                    self.emitPlaybackEnded(gen: routeReset.gen, playedMs: routeReset.playedMs)
                 }
             }
             self.configRebuildWorkItem = item
@@ -1163,7 +1322,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
         let snap = stateLock.withLock {
             (
                 pinned: self.isDuplexSessionPinned,
-                playing: self.isStreamPlayingFlag,
+                playing: self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag,
                 guardState: self.micGuardState,
                 lastSpeech: self.lastUserSpeechUptime,
                 lastPlayEnd: self.lastPlaybackEndUptime,
@@ -1179,16 +1338,37 @@ final class VoiceSessionEngine: @unchecked Sendable {
             return
         }
 
-        // Check active meeting apps (Zoom / Feishu / TencentMeeting) or SystemMonitor meeting flag
-        if let meetingApp = detectActiveMeetingApp() {
-            if snap.guardState != .suspendedForMeeting {
-                suspendMicForGuard(.suspendedForMeeting, reason: "检测到「\(meetingApp)」会议运行中，已自动暂停麦克风")
-            }
-            return
-        }
         if externalMeetingCheck?() == true {
             if snap.guardState != .suspendedForMeeting {
                 suspendMicForGuard(.suspendedForMeeting, reason: "检测到正在开会，已自动暂停麦克风")
+            }
+            return
+        }
+
+        // Probe NSWorkspace meeting apps strictly on MainActor (never from DispatchQueue.global)
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let meetingApp = Self.detectActiveMeetingAppOnMain()
+            self.completeMicGuardTick(meetingApp: meetingApp)
+        }
+    }
+
+    private func completeMicGuardTick(meetingApp: String?) {
+        let snap = stateLock.withLock {
+            (
+                pinned: self.isDuplexSessionPinned,
+                playing: self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag,
+                guardState: self.micGuardState,
+                lastSpeech: self.lastUserSpeechUptime,
+                lastPlayEnd: self.lastPlaybackEndUptime,
+                locked: self.isScreenLocked
+            )
+        }
+        guard snap.pinned, !snap.locked else { return }
+
+        if let meetingApp = meetingApp {
+            if snap.guardState != .suspendedForMeeting {
+                suspendMicForGuard(.suspendedForMeeting, reason: "检测到「\(meetingApp)」会议运行中，已自动暂停麦克风")
             }
             return
         }
@@ -1241,8 +1421,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
 
     /// Checks whether a known conferencing app (Zoom / Feishu / TencentMeeting) is frontmost or active.
-    private func detectActiveMeetingApp() -> String? {
-        // Check frontmost app first on main-safe NSWorkspace API
+    /// Must run on `MainActor` because `NSWorkspace.shared` UI state APIs are main-thread isolated.
+    @MainActor
+    private static func detectActiveMeetingAppOnMain() -> String? {
         if let front = NSWorkspace.shared.frontmostApplication,
            let bid = front.bundleIdentifier,
            Self.meetingBundleIDs.contains(bid) {
@@ -1252,7 +1433,6 @@ final class VoiceSessionEngine: @unchecked Sendable {
         let dedicatedMeetingIDs: Set<String> = ["us.zoom.xos", "com.tencent.meeting"]
         for app in NSWorkspace.shared.runningApplications {
             guard let bid = app.bundleIdentifier, dedicatedMeetingIDs.contains(bid) else { continue }
-            // Only flag when app is actually active/visible with windows or foreground
             if !app.isHidden {
                 return app.localizedName ?? bid
             }

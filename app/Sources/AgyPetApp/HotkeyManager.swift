@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ApplicationServices
 import Carbon
 
 enum VoiceHotkeyMode: String, Sendable {
@@ -23,6 +24,8 @@ final class HotkeyManager {
     nonisolated(unsafe) private var localFlagsMonitor: Any?
     nonisolated(unsafe) private var globalKeyMonitor: Any?
     nonisolated(unsafe) private var localKeyMonitor: Any?
+    nonisolated(unsafe) private var workspaceActivateObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var appResignObserver: NSObjectProtocol?
 
     private var activeMode: VoiceHotkeyMode?
     private var activeModePressedAt: TimeInterval = 0
@@ -75,6 +78,8 @@ final class HotkeyManager {
         if let m = localFlagsMonitor { NSEvent.removeMonitor(m) }
         if let m = globalKeyMonitor { NSEvent.removeMonitor(m) }
         if let m = localKeyMonitor { NSEvent.removeMonitor(m) }
+        if let obs = workspaceActivateObserver { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
+        if let obs = appResignObserver { NotificationCenter.default.removeObserver(obs) }
     }
 
     func resetActiveMode() {
@@ -180,13 +185,44 @@ final class HotkeyManager {
             return consumed ? nil : event
         }
 
+        workspaceActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reconcileRightOptionStateAfterFocusChange()
+            }
+        }
+        appResignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reconcileRightOptionStateAfterFocusChange()
+            }
+        }
+
+        let axTrusted = AXIsProcessTrusted()
+        let monitorsActive = (globalFlagsMonitor != nil && globalKeyMonitor != nil)
+        let dictationRegistered = axTrusted && monitorsActive
+        let dictationMsg: String
+        if dictationRegistered {
+            dictationMsg = "已生效"
+        } else if !axTrusted {
+            dictationMsg = "需授予「隐私与安全性 → 辅助功能」权限后才能全局监听与上屏"
+        } else {
+            dictationMsg = "全局按键监听器安装失败"
+        }
+
         registrationStatuses.append(HotkeyRegistrationStatus(
             id: "voice_dictation",
             shortcut: "右 ⌥",
             label: "短输入上屏（按住说 / 双击锁定 / Esc 取消）",
-            registered: true,
-            statusCode: 0,
-            message: "已生效"
+            registered: dictationRegistered,
+            statusCode: dictationRegistered ? 0 : -1,
+            message: dictationMsg
         ))
     }
 
@@ -206,6 +242,14 @@ final class HotkeyManager {
         if let m = localKeyMonitor {
             NSEvent.removeMonitor(m)
             localKeyMonitor = nil
+        }
+        if let obs = workspaceActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            workspaceActivateObserver = nil
+        }
+        if let obs = appResignObserver {
+            NotificationCenter.default.removeObserver(obs)
+            appResignObserver = nil
         }
     }
 
@@ -268,8 +312,59 @@ final class HotkeyManager {
 
     // MARK: - Right-Option Dictation & Esc/Tab Monitors
 
+    private func reconcileRightOptionStateAfterFocusChange() {
+        guard isRightOptionDown else { return }
+        let physicalOptionHeld = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
+            || NSEvent.modifierFlags.contains(.option)
+        if !physicalOptionHeld {
+            completeRightOptionRelease(now: ProcessInfo.processInfo.systemUptime, allowDoubleTapArm: false)
+        }
+    }
+
+    private func completeRightOptionRelease(now: TimeInterval, allowDoubleTapArm: Bool) {
+        isRightOptionDown = false
+        cancelPendingDictationHold()
+
+        if ignoreNextRightOptionUp {
+            ignoreNextRightOptionUp = false
+            rightOptionChordedWithOtherKey = false
+            return
+        }
+
+        if isDictationHoldActive {
+            isDictationHoldActive = false
+            rightOptionChordedWithOtherKey = false
+            onDictationStop?()
+            return
+        }
+
+        if allowDoubleTapArm {
+            let heldSec = now - rightOptionDownAt
+            if !rightOptionChordedWithOtherKey && heldSec <= Self.dictationQuickTapMaxSec {
+                lastRightOptionTapUpAt = now
+            } else {
+                lastRightOptionTapUpAt = 0
+            }
+        } else {
+            lastRightOptionTapUpAt = 0
+        }
+        rightOptionChordedWithOtherKey = false
+    }
+
     private func handleFlagsChanged(_ event: NSEvent) {
         guard dictationHotkeyEnabled else { return }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let optionDown = event.modifierFlags.contains(.option)
+
+        // Guard against missed Right-Option key-up when switching apps or releasing modifiers out of order
+        if isRightOptionDown && !optionDown {
+            completeRightOptionRelease(
+                now: now,
+                allowDoubleTapArm: event.keyCode == UInt16(kVK_RightOption)
+            )
+            return
+        }
 
         // Only react to Right-Option (keyCode 61)
         guard event.keyCode == UInt16(kVK_RightOption) else {
@@ -281,8 +376,6 @@ final class HotkeyManager {
             return
         }
 
-        let now = ProcessInfo.processInfo.systemUptime
-        let optionDown = event.modifierFlags.contains(.option)
         let otherMods = event.modifierFlags.intersection([.command, .control, .shift])
 
         if optionDown && !isRightOptionDown {
@@ -332,29 +425,6 @@ final class HotkeyManager {
                     self.onDictationStart?(false)
                 }
             }
-        } else if !optionDown && isRightOptionDown {
-            isRightOptionDown = false
-            cancelPendingDictationHold()
-
-            if ignoreNextRightOptionUp {
-                ignoreNextRightOptionUp = false
-                return
-            }
-
-            if isDictationHoldActive {
-                isDictationHoldActive = false
-                onDictationStop?()
-                return
-            }
-
-            // Quick tap release without chording -> arm 300ms double-tap window
-            let heldSec = now - rightOptionDownAt
-            if !rightOptionChordedWithOtherKey && heldSec <= Self.dictationQuickTapMaxSec {
-                lastRightOptionTapUpAt = now
-            } else {
-                lastRightOptionTapUpAt = 0
-            }
-            rightOptionChordedWithOtherKey = false
         }
     }
 
