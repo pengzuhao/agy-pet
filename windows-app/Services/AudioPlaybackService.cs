@@ -20,6 +20,7 @@ public sealed class AudioPlaybackService : IDisposable
     private long _generation;
     private volatile bool _isMuted;
     private bool _disposed;
+    private int _primitivesDisposed;
 
     public bool IsMuted
     {
@@ -81,6 +82,16 @@ public sealed class AudioPlaybackService : IDisposable
     {
         _generation++;
         _queue.Clear();
+
+        // Drain stale semaphore permits so ConsumerLoopAsync does not wake spuriously.
+        try
+        {
+            while (_signal.Wait(0)) { }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore if already disposed.
+        }
 
         try { _activeItemCts?.Cancel(); } catch { }
         try { _activePlayer?.Stop(); } catch { }
@@ -218,6 +229,13 @@ public sealed class AudioPlaybackService : IDisposable
         }
     }
 
+    private void DisposeSyncPrimitivesOnce()
+    {
+        if (Interlocked.Exchange(ref _primitivesDisposed, 1) != 0) return;
+        try { _signal.Dispose(); } catch { }
+        try { _disposeCts.Dispose(); } catch { }
+    }
+
     public void Dispose()
     {
         lock (_lock)
@@ -228,19 +246,28 @@ public sealed class AudioPlaybackService : IDisposable
             try { _disposeCts.Cancel(); } catch { }
         }
 
+        bool completed;
         try
         {
-            _consumerTask.Wait(TimeSpan.FromMilliseconds(500));
+            completed = _consumerTask.Wait(TimeSpan.FromMilliseconds(500));
         }
         catch
         {
-            // Best-effort wait for consumer unwind.
+            completed = _consumerTask.IsCompleted;
         }
 
-        if (_consumerTask.IsCompleted)
+        if (completed)
         {
-            try { _signal.Dispose(); } catch { }
-            try { _disposeCts.Dispose(); } catch { }
+            DisposeSyncPrimitivesOnce();
+        }
+        else
+        {
+            // Dispose reliably once ConsumerLoopAsync finishes unwinding instead of leaking handles.
+            _ = _consumerTask.ContinueWith(
+                _ => DisposeSyncPrimitivesOnce(),
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
     }
 }

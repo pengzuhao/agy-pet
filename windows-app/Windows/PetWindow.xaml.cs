@@ -140,7 +140,7 @@ public partial class PetWindow : Window
         try
         {
             PetWebView.DefaultBackgroundColor = Drawing.Color.Transparent;
-            var initScript = BuildPetInitScript(_daemon.BaseUrl);
+            var initScript = BuildPetInitScript(WebViewDaemonProxy.ProxyPrefix);
             var core = await WebViewDaemonProxy.InitializeAsync(PetWebView, _webDir, _daemon, initScript);
 
             core.WebMessageReceived += Core_WebMessageReceived;
@@ -250,7 +250,7 @@ public partial class PetWindow : Window
 
     private void UpdateMuteButtonVisual()
     {
-        bool muted = !_config.TtsEnabled || string.Equals(_config.RuntimeMode, "minimal", StringComparison.OrdinalIgnoreCase);
+        bool muted = !_config.TtsEnabled || RuntimeModeHelper.IsVoiceDisabledMode(_config.RuntimeMode);
         MuteDockBtn.Content = muted ? "🔇" : "🔊";
         MuteDockBtn.ToolTip = muted ? "已静音（点击开启语音）" : "语音已开启（点击静音）";
     }
@@ -618,14 +618,22 @@ public partial class PetWindow : Window
         }
         menu.Items.Add(packSub);
 
-        bool isMinimal = string.Equals(_config.RuntimeMode, "minimal", StringComparison.OrdinalIgnoreCase);
-        var modeSub = new MenuItem { Header = isMinimal ? "运行模式：🪶 极简模式" : "运行模式：🚀 超级模式" };
-        var superItem = new MenuItem { Header = "🚀 超级模式（含语音）", IsCheckable = true, IsChecked = !isMinimal };
+        string mode = RuntimeModeHelper.Normalize(_config.RuntimeMode);
+        var modeSub = new MenuItem { Header = RuntimeModeHelper.FormatMenuTitle(mode) };
+        var superItem = new MenuItem { Header = "🚀 超级模式（含语音）", IsCheckable = true, IsChecked = mode == "super" };
         superItem.Click += (_, _) => RuntimeModeRequested?.Invoke("super");
-        var minItem = new MenuItem { Header = "🪶 极简模式（省资源）", IsCheckable = true, IsChecked = isMinimal };
+        var minItem = new MenuItem { Header = "🪶 极简模式（省资源）", IsCheckable = true, IsChecked = mode == "minimal" };
         minItem.Click += (_, _) => RuntimeModeRequested?.Invoke("minimal");
+        var ecoItem = new MenuItem { Header = "🌿 极省模式（隐藏桌宠）", IsCheckable = true, IsChecked = mode == "eco" };
+        ecoItem.Click += (_, _) => RuntimeModeRequested?.Invoke("eco");
         modeSub.Items.Add(superItem);
         modeSub.Items.Add(minItem);
+        modeSub.Items.Add(ecoItem);
+        if (mode == "custom")
+        {
+            modeSub.Items.Add(new Separator());
+            modeSub.Items.Add(new MenuItem { Header = "🎛️ 当前：自定义组合", IsCheckable = true, IsChecked = true, IsEnabled = false });
+        }
         menu.Items.Add(modeSub);
 
         menu.Items.Add(new Separator());

@@ -36,6 +36,7 @@ public partial class App : Application
     private SettingsWindow? _settingsWindow;
 
     private string _webDir = string.Empty;
+    private readonly object _configLock = new();
     private AppConfig _config = new();
     private List<PackManifest> _packs = new();
     private List<PersonaInfo> _personas = new();
@@ -49,6 +50,39 @@ public partial class App : Application
     private bool _showcaseActive;
     private string? _startupModeOverride;
     private bool _openSettingsOnStart;
+    private long _captureSessionId;
+    private bool _captureStopHandled;
+    private bool _petHiddenByUser;
+    private bool _petHiddenByConfig;
+    private bool _isRelaunching;
+
+    private AppConfig GetConfigSnapshot()
+    {
+        lock (_configLock)
+        {
+            return _config;
+        }
+    }
+
+    private void SetConfigSnapshot(AppConfig cfg)
+    {
+        lock (_configLock)
+        {
+            _config = cfg;
+        }
+    }
+
+    private static bool IsAudioPlaybackAllowed(AppConfig cfg)
+    {
+        return cfg.TtsEnabled && !RuntimeModeHelper.IsVoiceDisabledMode(cfg.RuntimeMode);
+    }
+
+    private static string FormatRuntimeModeToast(string mode) => RuntimeModeHelper.Normalize(mode) switch
+    {
+        "eco" => "🌿 已切换至极省模式（隐藏桌宠 · 仅警报与审批）",
+        "minimal" => "🪶 已切换至极简模式（省资源 · 零语音进程）",
+        _ => "🚀 已切换至超级模式（全功能 · 含语音）"
+    };
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -84,7 +118,8 @@ public partial class App : Application
         _voiceCapture = new VoiceCaptureService();
         _voiceCapture.MaxDurationReached += () =>
         {
-            Dispatcher.BeginInvoke(() => _ = StopAndTranscribeVoiceAsync(maxCapReached: true));
+            var sessionId = Volatile.Read(ref _captureSessionId);
+            Dispatcher.BeginInvoke(() => _ = StopAndTranscribeVoiceAsync(maxCapReached: true, expectedSessionId: sessionId));
         };
 
         await EnsureDaemonRunningAsync();
@@ -124,19 +159,27 @@ public partial class App : Application
         try { _voiceCapture?.Dispose(); } catch { }
         try { _tray?.Dispose(); } catch { }
         try { _audio?.Dispose(); } catch { }
+        try { _daemon?.StopSse(); } catch { }
+
+        // Must run BEFORE disposing _daemon so POST /api/shutdown uses _daemon's configured BaseUrl & auth.token.
+        StopManagedDaemon();
+
         try { _daemon?.Dispose(); } catch { }
         try { _triageRefreshGate.Dispose(); } catch { }
 
-        StopManagedDaemon();
+        ReleaseInstanceMutex();
 
+        base.OnExit(e);
+    }
+
+    private void ReleaseInstanceMutex()
+    {
         if (_instanceMutex != null)
         {
             try { _instanceMutex.ReleaseMutex(); } catch { }
             try { _instanceMutex.Dispose(); } catch { }
             _instanceMutex = null;
         }
-
-        base.OnExit(e);
     }
 
     private void ParseArgs(string[] args)
@@ -271,16 +314,17 @@ public partial class App : Application
         var proc = _managedDaemonProcess;
         _managedDaemonProcess = null;
 
-        // Best-effort graceful HTTP shutdown so agy-petd cleanly tears down voice-engine process tree.
-        try
+        // Best-effort authenticated graceful HTTP shutdown so agy-petd cleanly tears down voice-engine process tree.
+        if (proc != null || _daemon != null)
         {
-            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromMilliseconds(1500) };
-            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, "http://127.0.0.1:17388/api/shutdown");
-            http.Send(req);
-        }
-        catch
-        {
-            // Daemon may already be stopped.
+            try
+            {
+                _daemon?.TryShutdownSync(1500);
+            }
+            catch
+            {
+                // Daemon may already be stopped.
+            }
         }
 
         if (proc == null) return;
@@ -393,7 +437,7 @@ public partial class App : Application
         _petWindow.RuntimeModeRequested += async mode =>
         {
             await _daemon.SetRuntimeModeAsync(mode);
-            _bubbleWindow.ShowToast(mode == "minimal" ? "🪶 已切换至极简模式（省资源）" : "🚀 已切换至超级模式（全功能）");
+            ShowRuntimeModeCue(mode);
         };
         _petWindow.ToggleShowcaseRequested += async () => await ToggleShowcaseAsync();
         _petWindow.QuitRequested += QuitApplication;
@@ -451,10 +495,10 @@ public partial class App : Application
         _tray.RuntimeModeRequested += async mode =>
         {
             await _daemon.SetRuntimeModeAsync(mode);
-            _bubbleWindow.ShowToast(mode == "minimal" ? "🪶 已切换至极简模式" : "🚀 已切换至超级模式");
+            ShowRuntimeModeCue(mode);
         };
         _tray.VoiceSetupRequested += async () => await TriggerVoiceSetupAsync();
-        _tray.VoiceUninstallRequested += async () => await TriggerVoiceUninstallAsync();
+        _tray.VoiceUninstallRequested += async () => await TriggerVoiceUninstallAsync(removeModels: true, keepRuntime: false);
         _tray.SwitchPackRequested += async packId => await _daemon.PatchConfigAsync(new { packId });
         _tray.ToggleShowcaseRequested += async () => await ToggleShowcaseAsync();
         _tray.ToggleVoiceInputRequested += async () => await ToggleVoiceInputAsync();
@@ -491,7 +535,8 @@ public partial class App : Application
         });
         _daemon.AudioPlayReceived += ev =>
         {
-            if (_audio != null && _config.TtsEnabled && !string.Equals(_config.RuntimeMode, "minimal", StringComparison.OrdinalIgnoreCase))
+            var cfg = GetConfigSnapshot();
+            if (_audio != null && IsAudioPlaybackAllowed(cfg))
             {
                 _ = _audio.PlayAsync(ev);
             }
@@ -517,6 +562,102 @@ public partial class App : Application
                 _bubbleWindow.ShowToast($"⚠️ 语音引擎异常：{vr.Error}", 3500);
             }
         });
+        _daemon.LifecycleReceived += evt => Dispatcher.BeginInvoke(() => HandleLifecycleEvent(evt));
+        _daemon.VoiceDetailCardReceived += card => Dispatcher.BeginInvoke(() => HandleVoiceDetailCard(card));
+        _daemon.VoiceDegradedReceived += deg => Dispatcher.BeginInvoke(() => HandleVoiceDegraded(deg));
+        _daemon.VoiceTurnDoneReceived += _ => Dispatcher.BeginInvoke(SyncTrayVoiceState);
+        _daemon.QuotaReceived += quota => Dispatcher.BeginInvoke(() =>
+        {
+            if (_lastStateSnapshot != null)
+            {
+                _lastStateSnapshot.Quota = quota;
+            }
+        });
+    }
+
+    private void ShowRuntimeModeCue(string mode)
+    {
+        var msg = FormatRuntimeModeToast(mode);
+        if (RuntimeModeHelper.Normalize(mode) == "eco")
+        {
+            _tray?.ShowBalloon("AGY-Pet 运行模式", msg, Forms.ToolTipIcon.Info);
+        }
+        else
+        {
+            _bubbleWindow?.ShowToast(msg);
+        }
+    }
+
+    private void HandleLifecycleEvent(LifecycleEvent evt)
+    {
+        var action = (evt.Action ?? string.Empty).Trim().ToLowerInvariant();
+        switch (action)
+        {
+            case "show_pet":
+                ShowAndFocusPet();
+                break;
+            case "quit_app":
+            case "stop":
+                _daemon?.StopSse();
+                QuitApplication();
+                break;
+            case "restart_daemon":
+            case "restart":
+                _ = HandleDaemonRestartAsync();
+                break;
+        }
+    }
+
+    private async Task HandleDaemonRestartAsync()
+    {
+        if (_managedDaemonProcess != null)
+        {
+            StopManagedDaemon();
+            await EnsureDaemonRunningAsync();
+        }
+        await RefreshCatalogAsync();
+    }
+
+    private void HandleVoiceDetailCard(VoiceDetailCardEvent card)
+    {
+        var title = (card.Title ?? string.Empty).Trim();
+        var summary = !string.IsNullOrWhiteSpace(card.VoiceSummary)
+            ? card.VoiceSummary.Trim()
+            : (card.MarkdownBody ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(title) && string.IsNullOrEmpty(summary)) return;
+
+        var combined = string.IsNullOrEmpty(title)
+            ? summary
+            : (string.IsNullOrEmpty(summary) ? title : $"{title}：{summary}");
+        if (combined.Length > 260)
+        {
+            combined = combined[..259] + "…";
+        }
+        ShowVoiceCue(combined, "chat", 10000);
+    }
+
+    private void HandleVoiceDegraded(VoiceDegradedEvent deg)
+    {
+        string msg;
+        if (!string.IsNullOrWhiteSpace(deg.Message))
+        {
+            msg = deg.Message.Trim();
+        }
+        else if (!string.IsNullOrWhiteSpace(deg.Provider) && !string.IsNullOrWhiteSpace(deg.Fallback))
+        {
+            msg = string.IsNullOrWhiteSpace(deg.Reason)
+                ? $"语音引擎已从 {deg.Provider} 降级为 {deg.Fallback}"
+                : $"语音引擎已从 {deg.Provider} 降级为 {deg.Fallback}（{deg.Reason}）";
+        }
+        else if (!string.IsNullOrWhiteSpace(deg.Reason))
+        {
+            msg = deg.Reason.Trim();
+        }
+        else
+        {
+            msg = "本地语音引擎已降级";
+        }
+        ShowVoiceCue($"⚠️ {msg}", "error", 5000, Forms.ToolTipIcon.Warning);
     }
 
     private async Task RefreshCatalogAsync()
@@ -533,13 +674,13 @@ public partial class App : Application
         await Task.WhenAll(healthTask, configTask, packsTask, personasTask, voicesTask, voiceRuntimeTask);
 
         _health = healthTask.Result;
-        if (configTask.Result != null) _config = configTask.Result;
+        if (configTask.Result != null) SetConfigSnapshot(configTask.Result);
         _packs = packsTask.Result;
         _personas = personasTask.Result;
         _voices = voicesTask.Result;
         _voiceRuntime = voiceRuntimeTask.Result;
 
-        ApplyConfig(_config);
+        ApplyConfig(GetConfigSnapshot());
 
         var snap = await _daemon.GetStateAsync();
         if (snap != null)
@@ -594,18 +735,48 @@ public partial class App : Application
 
     private void ApplyConfig(AppConfig cfg)
     {
-        _config = cfg;
-        bool isMinimal = string.Equals(cfg.RuntimeMode, "minimal", StringComparison.OrdinalIgnoreCase);
+        SetConfigSnapshot(cfg);
+        bool audioAllowed = IsAudioPlaybackAllowed(cfg);
         if (_audio != null)
         {
-            _audio.IsMuted = isMinimal || !cfg.TtsEnabled;
+            _audio.IsMuted = !audioAllowed;
             if (_audio.IsMuted) _audio.Stop();
         }
 
         _petWindow?.ApplyConfig(cfg, _packs);
+
+        if (!cfg.PetWindowEnabled)
+        {
+            _petHiddenByConfig = true;
+            if (_petWindow != null && _petWindow.IsVisible)
+            {
+                _petWindow.Hide();
+            }
+        }
+        else if (_petHiddenByConfig)
+        {
+            _petHiddenByConfig = false;
+            if (!_petHiddenByUser && _petWindow != null && !_petWindow.IsVisible)
+            {
+                _petWindow.Show();
+                _petWindow.NotifyBoundsChanged();
+            }
+        }
+
         _bubbleWindow?.SetAntiScreenshare(cfg.AntiScreenshare);
         _bubbleWindow?.SetBubblePositionMode(cfg.BubblePosition);
-        _bubbleWindow?.SetBubbleScale(cfg.BubbleScaleLinked ? cfg.Scale : cfg.BubbleScale);
+
+        double effectiveBubbleScale;
+        if (cfg.BubbleScaleLinked)
+        {
+            double ratio = cfg.BubbleScaleRatio > 0 ? Math.Clamp(cfg.BubbleScaleRatio, 0.30, 3.35) : 1.0;
+            effectiveBubbleScale = Math.Clamp(Math.Round(cfg.Scale * ratio, 2), 0.6, 2.0);
+        }
+        else
+        {
+            effectiveBubbleScale = Math.Clamp(cfg.BubbleScale > 0 ? cfg.BubbleScale : 1.0, 0.6, 2.0);
+        }
+        _bubbleWindow?.SetBubbleScale(effectiveBubbleScale);
 
         _settingsWindow?.UpdateConfig(cfg);
         SyncTrayAndSettings();
@@ -680,16 +851,63 @@ public partial class App : Application
         }
     }
 
-    private async Task TriggerVoiceUninstallAsync(bool removeModels = true)
+    private async Task TriggerVoiceStopProcessAsync()
     {
         if (_daemon == null) return;
-        var res = await _daemon.UninstallVoiceRuntimeAsync(removeModels);
+        var res = await _daemon.StopVoiceProcessAsync();
         if (res != null)
         {
             _voiceRuntime = res;
             SyncTrayAndSettings();
             _settingsWindow?.NotifyVoiceRuntimeStatus(res);
-            _bubbleWindow?.ShowToast("🗑️ 本地语音引擎已卸载");
+            _bubbleWindow?.ShowToast("⏹️ 本地语音进程已停止");
+        }
+    }
+
+    private async Task TriggerVoiceWarmupProcessAsync()
+    {
+        if (_daemon == null) return;
+        _bubbleWindow?.ShowToast("🔥 正在预热本地语音进程…", 2400);
+        await _daemon.WarmupVoiceAsync("both");
+        await RefreshVoiceRuntimeSnapshotAsync();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1200);
+                await await Dispatcher.InvokeAsync(RefreshVoiceRuntimeSnapshotAsync);
+                await Task.Delay(2300);
+                await await Dispatcher.InvokeAsync(RefreshVoiceRuntimeSnapshotAsync);
+            }
+            catch
+            {
+                // Ignore if application is shutting down.
+            }
+        });
+    }
+
+    private async Task RefreshVoiceRuntimeSnapshotAsync()
+    {
+        if (_daemon == null) return;
+        var vr = await _daemon.GetVoiceRuntimeAsync();
+        if (vr != null)
+        {
+            _voiceRuntime = vr;
+            SyncTrayAndSettings();
+            _settingsWindow?.NotifyVoiceRuntimeStatus(vr);
+        }
+    }
+
+    private async Task TriggerVoiceUninstallAsync(bool removeModels = true, bool keepRuntime = false)
+    {
+        if (_daemon == null) return;
+        var res = await _daemon.UninstallVoiceRuntimeAsync(removeModels, keepRuntime);
+        if (res != null)
+        {
+            _voiceRuntime = res;
+            SyncTrayAndSettings();
+            _settingsWindow?.NotifyVoiceRuntimeStatus(res);
+            _bubbleWindow?.ShowToast(keepRuntime ? "🧹 模型缓存已清理（已保留运行环境）" : "🗑️ 本地语音引擎已卸载");
         }
     }
 
@@ -747,7 +965,11 @@ public partial class App : Application
         };
         _settingsWindow.RefreshCatalogRequested += async () => await RefreshCatalogAsync();
         _settingsWindow.VoiceSetupRequested += async (downloadModels, mirror) => await TriggerVoiceSetupAsync(downloadModels, mirror);
-        _settingsWindow.VoiceUninstallRequested += async removeModels => await TriggerVoiceUninstallAsync(removeModels);
+        _settingsWindow.VoiceStopProcessRequested += async () => await TriggerVoiceStopProcessAsync();
+        _settingsWindow.VoiceWarmupProcessRequested += async () => await TriggerVoiceWarmupProcessAsync();
+        _settingsWindow.VoiceUninstallRequested += async (removeModels, keepRuntime) => await TriggerVoiceUninstallAsync(removeModels, keepRuntime);
+        _settingsWindow.RelaunchAppRequested += RelaunchApplication;
+        _settingsWindow.QuitAppRequested += QuitApplication;
         _settingsWindow.Closed += (_, _) => _settingsWindow = null;
 
         SyncTrayAndSettings();
@@ -758,6 +980,13 @@ public partial class App : Application
     private void ShowAndFocusPet()
     {
         if (_petWindow == null) return;
+        _petHiddenByUser = false;
+        _petHiddenByConfig = false;
+        var cfg = GetConfigSnapshot();
+        if (!cfg.PetWindowEnabled && _daemon != null)
+        {
+            _ = _daemon.PatchConfigAsync(new { petWindowEnabled = true });
+        }
         if (!_petWindow.IsVisible)
         {
             _petWindow.Show();
@@ -769,16 +998,53 @@ public partial class App : Application
 
     private void HidePet()
     {
+        _petHiddenByUser = true;
         _petWindow?.Hide();
-        _bubbleWindow?.Hide();
         SyncTrayAndSettings();
     }
 
     private void TogglePetVisibility()
     {
         if (_petWindow == null) return;
-        if (_petWindow.IsVisible) HidePet();
-        else ShowAndFocusPet();
+        var cfg = GetConfigSnapshot();
+        if (!cfg.PetWindowEnabled || !_petWindow.IsVisible)
+        {
+            ShowAndFocusPet();
+        }
+        else
+        {
+            HidePet();
+        }
+    }
+
+    private void RelaunchApplication()
+    {
+        if (_isRelaunching) return;
+        _isRelaunching = true;
+
+        var exePath = Environment.ProcessPath;
+        try { _daemon?.StopSse(); } catch { }
+        StopManagedDaemon();
+        ReleaseInstanceMutex();
+
+        if (!string.IsNullOrWhiteSpace(exePath) && File.Exists(exePath))
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
+                    UseShellExecute = true
+                });
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[AgyPet] Relaunch failed: {ex.Message}");
+            }
+        }
+
+        Shutdown(0);
     }
 
     private void QuitApplication()
@@ -900,7 +1166,22 @@ public partial class App : Application
 
         if (_voiceCapture.IsRecording)
         {
-            await StopAndTranscribeVoiceAsync(maxCapReached: false);
+            await StopAndTranscribeVoiceAsync(maxCapReached: false, expectedSessionId: Volatile.Read(ref _captureSessionId));
+            return;
+        }
+
+        var cfg = GetConfigSnapshot();
+        var normMode = RuntimeModeHelper.Normalize(cfg.RuntimeMode);
+        if (normMode == "eco" || normMode == "minimal" || !cfg.SttEnabled || !cfg.CompanionEnabled)
+        {
+            string reason = normMode == "eco"
+                ? "当前为极省模式，语音输入已关闭（可在设置中切换模式）"
+                : normMode == "minimal"
+                    ? "当前为极简模式，语音输入已关闭（可在设置中切换至超级模式）"
+                    : !cfg.SttEnabled
+                        ? "语音识别（STT）已在设置中关闭"
+                        : "语音陪伴（Companion）已在设置中关闭";
+            ShowVoiceCue($"🔇 {reason}", "status", 4200);
             return;
         }
 
@@ -912,6 +1193,8 @@ public partial class App : Application
         try
         {
             _voiceCapture.Start();
+            Interlocked.Increment(ref _captureSessionId);
+            _captureStopHandled = false;
             SyncTrayVoiceState();
             ShowVoiceCue($"🎙️ Listening... (再按 {PttHotkeyLabel} 发送)", "status", 30000);
         }
@@ -922,12 +1205,23 @@ public partial class App : Application
         }
     }
 
-    private async Task StopAndTranscribeVoiceAsync(bool maxCapReached)
+    private async Task StopAndTranscribeVoiceAsync(bool maxCapReached, long? expectedSessionId = null)
     {
         if (_daemon == null || _voiceCapture == null || _isVoiceTranscribing)
         {
             return;
         }
+
+        if (expectedSessionId.HasValue && expectedSessionId.Value != Volatile.Read(ref _captureSessionId))
+        {
+            return;
+        }
+
+        if (_captureStopHandled)
+        {
+            return;
+        }
+        _captureStopHandled = true;
 
         byte[] wavBytes;
         try

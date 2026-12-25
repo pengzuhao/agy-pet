@@ -114,6 +114,14 @@ public sealed class VoiceCaptureService : IDisposable
             {
                 throw new InvalidOperationException("录音已在进行中。");
             }
+            if (_hWaveIn != IntPtr.Zero || _captureThread != null)
+            {
+                CleanupActiveSessionLocked(drainFinalBuffers: false);
+                if (_hWaveIn != IntPtr.Zero || _captureThread != null)
+                {
+                    throw new InvalidOperationException("上一轮录音设备仍在释放中，请稍后重试。");
+                }
+            }
 
             if (WindowInterop.waveInGetNumDevs() == 0)
             {
@@ -211,7 +219,12 @@ public sealed class VoiceCaptureService : IDisposable
     {
         lock (_lifecycleLock)
         {
-            if (!_isRecording && _hWaveIn == IntPtr.Zero)
+            bool hasPendingPcm;
+            lock (_pcmLock)
+            {
+                hasPendingPcm = _pcmStream != null && _pcmStream.Length > 0;
+            }
+            if (!_isRecording && _hWaveIn == IntPtr.Zero && !hasPendingPcm)
             {
                 return Array.Empty<byte>();
             }
@@ -242,6 +255,7 @@ public sealed class VoiceCaptureService : IDisposable
         AutoResetEvent bufferEvent)
     {
         var handles = new WaitHandle[] { stopEvent, bufferEvent };
+        bool reachedCap = false;
 
         try
         {
@@ -253,10 +267,9 @@ public sealed class VoiceCaptureService : IDisposable
                     break;
                 }
 
-                bool reachedCap = DrainCompletedBuffers(hWaveIn, slots, requeue: true);
+                reachedCap = DrainCompletedBuffers(hWaveIn, slots, requeue: true);
                 if (reachedCap)
                 {
-                    NotifyMaxDurationReachedOnce();
                     break;
                 }
             }
@@ -264,6 +277,20 @@ public sealed class VoiceCaptureService : IDisposable
         catch
         {
             // Exit loop safely on unexpected shutdown/handle state.
+        }
+
+        if (reachedCap)
+        {
+            // Always close WaveIn hardware cleanly on the 60s safety cap even if UI dispatcher
+            // never invokes StopAndExportWav(), while retaining _pcmStream for export.
+            lock (_lifecycleLock)
+            {
+                if (_hWaveIn == hWaveIn)
+                {
+                    CleanupActiveSessionLocked(drainFinalBuffers: true);
+                }
+            }
+            NotifyMaxDurationReachedOnce();
         }
     }
 
@@ -343,11 +370,29 @@ public sealed class VoiceCaptureService : IDisposable
 
         try { _stopEvent?.Set(); } catch { }
 
+        bool captureThreadExited = true;
         var thread = _captureThread;
-        _captureThread = null;
-        if (thread != null && thread.IsAlive && thread != Thread.CurrentThread)
+        if (thread != null && thread != Thread.CurrentThread)
         {
-            try { thread.Join(1500); } catch { }
+            if (thread.IsAlive)
+            {
+                try { captureThreadExited = thread.Join(1500); } catch { captureThreadExited = !thread.IsAlive; }
+                if (!captureThreadExited && _hWaveIn != IntPtr.Zero)
+                {
+                    // Stop/reset hardware to unblock any pending driver wait, then join again.
+                    try { _ = WindowInterop.waveInStop(_hWaveIn); } catch { }
+                    try { _ = WindowInterop.waveInReset(_hWaveIn); } catch { }
+                    try { captureThreadExited = thread.Join(1000); } catch { captureThreadExited = !thread.IsAlive; }
+                }
+            }
+            if (captureThreadExited)
+            {
+                _captureThread = null;
+            }
+        }
+        else if (thread == Thread.CurrentThread)
+        {
+            _captureThread = null;
         }
 
         if (_hWaveIn != IntPtr.Zero)
@@ -355,7 +400,7 @@ public sealed class VoiceCaptureService : IDisposable
             try { _ = WindowInterop.waveInStop(_hWaveIn); } catch { }
             try { _ = WindowInterop.waveInReset(_hWaveIn); } catch { }
 
-            if (drainFinalBuffers && _slots != null)
+            if (drainFinalBuffers && captureThreadExited && _slots != null)
             {
                 try { _ = DrainCompletedBuffers(_hWaveIn, _slots, requeue: false); } catch { }
             }
@@ -366,40 +411,80 @@ public sealed class VoiceCaptureService : IDisposable
                 {
                     if (slot != null && slot.IsPrepared && slot.HeaderPtr != IntPtr.Zero)
                     {
-                        try { _ = WindowInterop.waveInUnprepareHeader(_hWaveIn, slot.HeaderPtr, _headerSize); } catch { }
-                        slot.IsPrepared = false;
+                        uint unprepRes = WindowInterop.WavErrStillPlaying;
+                        try
+                        {
+                            unprepRes = WindowInterop.waveInUnprepareHeader(_hWaveIn, slot.HeaderPtr, _headerSize);
+                            if (unprepRes == WindowInterop.WavErrStillPlaying)
+                            {
+                                _ = WindowInterop.waveInReset(_hWaveIn);
+                                unprepRes = WindowInterop.waveInUnprepareHeader(_hWaveIn, slot.HeaderPtr, _headerSize);
+                            }
+                        }
+                        catch
+                        {
+                            unprepRes = WindowInterop.WavErrStillPlaying;
+                        }
+
+                        if (unprepRes == WindowInterop.MmsysErrNoError ||
+                            unprepRes == WindowInterop.WavErrUnprepared ||
+                            unprepRes == WindowInterop.MmsysErrInvalHandle)
+                        {
+                            slot.IsPrepared = false;
+                        }
                     }
                 }
             }
 
-            try { _ = WindowInterop.waveInClose(_hWaveIn); } catch { }
-            _hWaveIn = IntPtr.Zero;
+            uint closeRes = WindowInterop.WavErrStillPlaying;
+            try { closeRes = WindowInterop.waveInClose(_hWaveIn); } catch { }
+            if (closeRes == WindowInterop.MmsysErrNoError || closeRes == WindowInterop.MmsysErrInvalHandle)
+            {
+                _hWaveIn = IntPtr.Zero;
+            }
         }
 
-        if (_slots != null)
+        // Never unpin GCHandles while CaptureLoop is still alive or a header is still prepared by winmm.
+        if (_slots != null && captureThreadExited)
         {
+            bool allFreed = true;
             foreach (var slot in _slots)
             {
-                try { slot?.FreeHandles(); } catch { }
+                if (slot == null) continue;
+                if (!slot.IsPrepared)
+                {
+                    try { slot.FreeHandles(); } catch { }
+                }
+                else
+                {
+                    allFreed = false;
+                }
             }
-            _slots = null;
-        }
-
-        if (_bufferEvent != null)
-        {
-            if (_eventHandleRefAdded)
+            if (allFreed)
             {
-                try { _bufferEvent.SafeWaitHandle.DangerousRelease(); } catch { }
-                _eventHandleRefAdded = false;
+                _slots = null;
             }
-            try { _bufferEvent.Dispose(); } catch { }
-            _bufferEvent = null;
         }
 
-        if (_stopEvent != null)
+        // Never dispose wait handles while CaptureLoop is still alive or WaveIn still holds CALLBACK_EVENT.
+        if (captureThreadExited && _hWaveIn == IntPtr.Zero)
         {
-            try { _stopEvent.Dispose(); } catch { }
-            _stopEvent = null;
+            if (_bufferEvent != null)
+            {
+                if (_eventHandleRefAdded)
+                {
+                    try { _bufferEvent.SafeWaitHandle.DangerousRelease(); } catch { }
+                    _eventHandleRefAdded = false;
+                }
+                try { _bufferEvent.Dispose(); } catch { }
+                _bufferEvent = null;
+            }
+
+            if (_stopEvent != null)
+            {
+                try { _stopEvent.Dispose(); } catch { }
+                _stopEvent = null;
+            }
         }
 
         if (!drainFinalBuffers)

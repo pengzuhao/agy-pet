@@ -833,8 +833,24 @@
                 </div>
 
                 <div class="cloud-field">
-                  <label for="cp-model">Model</label>
+                  <label for="cp-model">Model（默认模型）</label>
                   <input type="text" id="cp-model" autocomplete="off" spellcheck="false" placeholder="volc.bigasr.auc_turbo" />
+                </div>
+
+                <div class="cloud-field">
+                  <div class="cloud-field-head">
+                    <label for="cp-stt-model">STT 模型（可选）</label>
+                    <span class="cloud-field-hint">留空沿用 Model</span>
+                  </div>
+                  <input type="text" id="cp-stt-model" autocomplete="off" spellcheck="false" placeholder="可选，覆盖语音识别模型" />
+                </div>
+
+                <div class="cloud-field" id="cp-tts-model-wrap">
+                  <div class="cloud-field-head">
+                    <label for="cp-tts-model">TTS 模型（可选）</label>
+                    <span class="cloud-field-hint" id="cp-tts-model-hint">留空沿用 Model</span>
+                  </div>
+                  <input type="text" id="cp-tts-model" autocomplete="off" spellcheck="false" placeholder="可选，覆盖语音合成模型" />
                 </div>
 
                 <div class="cloud-field" id="cp-voice-id-wrap">

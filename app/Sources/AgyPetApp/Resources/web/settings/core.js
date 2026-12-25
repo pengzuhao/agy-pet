@@ -3,7 +3,9 @@
   const isWindowsPlatform = window.__AGY_PET_PLATFORM__ === 'windows';
   const defaultDaemonOrigin = (window.location && window.location.protocol === 'agypet:')
     ? 'agypet://app'
-    : 'http://127.0.0.1:17388';
+    : ((window.location && window.location.hostname === 'agypet.local')
+      ? `${window.location.origin}/daemon-proxy`
+      : 'http://127.0.0.1:17388');
   const initialDaemonUrl = (typeof window.__AGY_PET_DAEMON_URL__ === 'string' && window.__AGY_PET_DAEMON_URL__.trim())
     ? window.__AGY_PET_DAEMON_URL__.trim().replace(/\/+$/, '')
     : defaultDaemonOrigin;

@@ -176,3 +176,312 @@ func TestPanelPayloadIncludesClipAlignFromPackManifest(t *testing.T) {
 		t.Fatalf("unexpected clipAlign JSON: %s", string(payload.CurrentPack.ClipAlign))
 	}
 }
+
+func TestStageVideoSleepTransitionAndWakeRegression(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not found in PATH; skipping stage-video sleep regression test")
+	}
+
+	evalScript := `
+const assert = require('assert');
+
+let nowMs = 1000;
+global.fetch = undefined;
+if (global.performance) {
+  global.performance.now = () => nowMs;
+} else {
+  global.performance = { now: () => nowMs };
+}
+
+let nextRafId = 1;
+const rafQueue = new Map();
+global.requestAnimationFrame = (cb) => {
+  const id = nextRafId++;
+  rafQueue.set(id, cb);
+  return id;
+};
+global.cancelAnimationFrame = (id) => {
+  rafQueue.delete(id);
+};
+
+function flushOneRaf(stepMs) {
+  nowMs += stepMs;
+  const entries = Array.from(rafQueue.entries());
+  rafQueue.clear();
+  for (const [, cb] of entries) {
+    cb(nowMs);
+  }
+  return entries.length;
+}
+
+const docListeners = new Map();
+const winListeners = new Map();
+
+function makeVideoElement() {
+  const listeners = new Map();
+  const v = {
+    muted: true,
+    loop: true,
+    playsInline: true,
+    crossOrigin: '',
+    preload: '',
+    playbackRate: 1.0,
+    readyState: 0,
+    videoWidth: 0,
+    currentTime: 0,
+    duration: 4.0,
+    paused: true,
+    ended: false,
+    error: null,
+    src: '',
+    oncanplay: null,
+    addEventListener(ev, fn) {
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+    },
+    emit(ev) {
+      const list = listeners.get(ev) || [];
+      for (const fn of list.slice()) fn();
+    },
+    load() {
+      this.paused = true;
+      this.ended = false;
+      this.readyState = 4;
+      this.videoWidth = 512;
+      this.currentTime = 0.01;
+      if (typeof this.oncanplay === 'function') this.oncanplay();
+    },
+    play() {
+      this.paused = false;
+      this.ended = false;
+      this.emit('playing');
+      return Promise.resolve();
+    },
+    pause() {
+      this.paused = true;
+    },
+    removeAttribute(attr) {
+      if (attr === 'src') this.src = '';
+    }
+  };
+  return v;
+}
+
+global.document = {
+  hidden: false,
+  addEventListener(ev, fn) {
+    if (!docListeners.has(ev)) docListeners.set(ev, []);
+    docListeners.get(ev).push(fn);
+  },
+  removeEventListener(ev, fn) {
+    const list = docListeners.get(ev) || [];
+    docListeners.set(ev, list.filter((f) => f !== fn));
+  },
+  createElement(tag) {
+    if (tag === 'video') return makeVideoElement();
+    throw new Error('unexpected element: ' + tag);
+  }
+};
+
+global.window = {
+  devicePixelRatio: 1,
+  addEventListener(ev, fn) {
+    if (!winListeners.has(ev)) winListeners.set(ev, []);
+    winListeners.get(ev).push(fn);
+  },
+  removeEventListener(ev, fn) {
+    const list = winListeners.get(ev) || [];
+    winListeners.set(ev, list.filter((f) => f !== fn));
+  },
+  emit(ev) {
+    const list = winListeners.get(ev) || [];
+    for (const fn of list.slice()) fn();
+  }
+};
+
+let drawCalls = 0;
+function makeMockGL() {
+  return {
+    VERTEX_SHADER: 1,
+    FRAGMENT_SHADER: 2,
+    TEXTURE_2D: 3,
+    TEXTURE_WRAP_S: 4,
+    TEXTURE_WRAP_T: 5,
+    TEXTURE_MIN_FILTER: 6,
+    TEXTURE_MAG_FILTER: 7,
+    CLAMP_TO_EDGE: 8,
+    LINEAR: 9,
+    RGBA: 10,
+    UNSIGNED_BYTE: 11,
+    BLEND: 12,
+    COLOR_BUFFER_BIT: 13,
+    TEXTURE0: 14,
+    TEXTURE1: 15,
+    TRIANGLE_STRIP: 16,
+    createShader: () => ({}),
+    shaderSource: () => {},
+    compileShader: () => {},
+    createProgram: () => ({}),
+    attachShader: () => {},
+    linkProgram: () => {},
+    createVertexArray: () => ({}),
+    getUniformLocation: () => ({}),
+    disable: () => {},
+    createTexture: () => ({}),
+    bindTexture: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clear: () => {},
+    useProgram: () => {},
+    bindVertexArray: () => {},
+    activeTexture: () => {},
+    uniform1i: () => {},
+    uniform4f: () => {},
+    drawArrays: () => { drawCalls++; },
+    deleteTexture: () => {},
+    deleteProgram: () => {},
+    deleteVertexArray: () => {},
+    deleteBuffer: () => {}
+  };
+}
+
+let canvasRectW = 220;
+let canvasRectH = 220;
+const canvas = {
+  width: 0,
+  height: 0,
+  clientWidth: 220,
+  clientHeight: 220,
+  style: {},
+  offsetWidth: 220,
+  getBoundingClientRect: () => ({ width: canvasRectW, height: canvasRectH }),
+  getContext: (kind) => (kind === 'webgl2' ? makeMockGL() : null)
+};
+
+const mod = require('./stage-video.js');
+const ctrl = mod.createPetStageController({
+  baseUrl: 'http://127.0.0.1:17388',
+  ensureCanvas: () => canvas,
+  rendererOptions: { fadeDurationMs: 200 }
+});
+
+const pack = {
+  id: 'testpack',
+  engine: 'video',
+  videos: {
+    idle: 'videos/idle.mp4',
+    working: 'videos/working.mp4',
+    working_alt: 'videos/working_alt.mp4',
+    sleeping: 'videos/sleeping.mp4'
+  },
+  animations: {
+    working: ['working', 'working_alt'],
+    sleeping: ['sleeping']
+  }
+};
+
+// 1) Start in idle with pinned idle clip (loop: true)
+ctrl.sync({
+  pack,
+  state: 'idle',
+  config: {
+    packIdleMotions: { testpack: { mode: 'pinned', pin: 'idle' } }
+  }
+});
+
+assert.strictEqual(ctrl.videoModeActive, true);
+assert.strictEqual(ctrl.renderer.slots[ctrl.renderer.activeSlot].clip, 'idle');
+assert.strictEqual(flushOneRaf(16), 1, 'initial idle rAF should run');
+assert.strictEqual(rafQueue.size, 1, 'idle should keep scheduling rAF');
+
+// 2) Transition idle -> sleeping: outgoing idle clip must NOT pause before ended!
+ctrl.setState({ state: 'sleeping' });
+const outgoingIdleSlot = ctrl.renderer.slots[ctrl.renderer.activeSlot];
+assert.strictEqual(ctrl.pendingStateTransition, true, 'must be in pendingStateTransition while waiting for idle ended');
+assert.strictEqual(outgoingIdleSlot.video.loop, false, 'outgoing looping idle clip should have loop disabled');
+assert.strictEqual(outgoingIdleSlot.video.paused, false, 'outgoing idle clip must stay playing');
+
+// Advance several frames while idle is still playing
+for (let i = 0; i < 5; i++) {
+  outgoingIdleSlot.video.currentTime += 0.2;
+  flushOneRaf(16);
+  assert.strictEqual(ctrl.renderer._sleepPaused, false, 'must NOT engage sleep pause while outgoing idle plays');
+  assert.strictEqual(outgoingIdleSlot.video.paused, false, 'outgoing idle must remain unpaused');
+  assert.strictEqual(rafQueue.size, 1, 'rAF must keep running during pending transition');
+}
+
+// 3) Outgoing idle clip finishes -> controller transitions to sleeping clip and crossfades
+outgoingIdleSlot.video.ended = true;
+outgoingIdleSlot.video.emit('ended');
+
+assert.strictEqual(ctrl.pendingStateTransition, false, 'pendingStateTransition should clear once ended fires');
+assert.strictEqual(ctrl.renderer.fadeWaitingForFrame, true, 'should crossfade into sleeping clip');
+assert.strictEqual(ctrl.renderer.slots[ctrl.renderer.fadeTargetSlot].clip, 'sleeping');
+
+// Frame 1: uploads sleeping first frame, begins crossfade (not yet settled)
+flushOneRaf(16);
+assert.strictEqual(ctrl.renderer.fading, true, 'should be crossfading to sleeping');
+assert.strictEqual(ctrl.renderer._sleepPaused, false, 'must NOT sleep-pause mid-crossfade');
+assert.strictEqual(rafQueue.size, 1, 'rAF must stay active during crossfade');
+
+// Frame 2: crossfade completes (250ms > 200ms fadeDurationMs) -> settles on sleeping clip, pauses decode & stops rAF!
+flushOneRaf(250);
+assert.strictEqual(ctrl.renderer.fading, false, 'crossfade should complete');
+assert.strictEqual(ctrl.renderer.slots[ctrl.renderer.activeSlot].clip, 'sleeping', 'active slot must now be sleeping');
+assert.strictEqual(ctrl.renderer._sleepPaused, true, 'sleep pause should engage once sleeping settles');
+assert.strictEqual(ctrl.renderer.slots[ctrl.renderer.activeSlot].video.paused, true, 'sleeping video must be paused');
+assert.strictEqual(rafQueue.size, 0, 'rAF loop MUST stop when _sleepPaused is true');
+
+// 4) Resize while _sleepPaused triggers exactly one redraw rAF, then stops again
+const drawsBeforeResize = drawCalls;
+canvasRectW = 300;
+canvasRectH = 300;
+window.emit('resize');
+assert.strictEqual(rafQueue.size, 1, 'resize should schedule a single redraw rAF');
+flushOneRaf(16);
+assert.ok(drawCalls > drawsBeforeResize, 'resize rAF should redraw canvas');
+assert.strictEqual(canvas.width, 300, 'canvas width should update on resize');
+assert.strictEqual(ctrl.renderer._sleepPaused, true, 'should remain sleep-paused after resize redraw');
+assert.strictEqual(rafQueue.size, 0, 'rAF must stop again after resize redraw');
+
+// 5) Wake sleeping -> working: wakes immediately, restarts rAF, transitions to working
+ctrl.setState({ state: 'working' });
+assert.strictEqual(ctrl.renderer._sleepPaused, false, 'wake must clear _sleepPaused immediately');
+assert.strictEqual(ctrl.renderer.sleeping, false, 'wake must clear sleeping flag');
+assert.strictEqual(rafQueue.size, 1, 'wake must restart rAF');
+flushOneRaf(16);
+flushOneRaf(250);
+const workingSlot = ctrl.renderer.slots[ctrl.renderer.activeSlot];
+assert.strictEqual(workingSlot.clip, 'working', 'should be playing working clip after wake');
+assert.strictEqual(workingSlot.video.paused, false, 'working clip must be playing');
+assert.strictEqual(rafQueue.size, 1, 'working state must keep rAF running');
+
+// 6) Transition working -> sleeping (non-looping multi-clip work phase): must NOT deadlock before ended
+ctrl.setState({ state: 'sleeping' });
+assert.strictEqual(ctrl.pendingStateTransition, true, 'working -> sleeping should set pendingStateTransition');
+for (let i = 0; i < 4; i++) {
+  workingSlot.video.currentTime += 0.2;
+  flushOneRaf(16);
+  assert.strictEqual(ctrl.renderer._sleepPaused, false, 'must NOT pause outgoing working clip');
+  assert.strictEqual(workingSlot.video.paused, false, 'working clip must stay unpaused until ended');
+}
+
+// Working clip finishes -> transitions to sleeping -> settles -> pauses decode & rAF
+workingSlot.video.ended = true;
+workingSlot.video.emit('ended');
+flushOneRaf(16);
+flushOneRaf(250);
+assert.strictEqual(ctrl.renderer.slots[ctrl.renderer.activeSlot].clip, 'sleeping', 'active slot must be sleeping after working ended');
+assert.strictEqual(ctrl.renderer._sleepPaused, true, 'should sleep-pause after working -> sleeping settles');
+assert.strictEqual(rafQueue.size, 0, 'rAF must stop once working -> sleeping settles');
+
+ctrl.destroy();
+`
+	evalCmd := exec.Command(nodePath, "-e", evalScript)
+	if out, err := evalCmd.CombinedOutput(); err != nil {
+		t.Fatalf("stage-video sleep transition/wake regression failed: %v\n%s", err, string(out))
+	}
+}

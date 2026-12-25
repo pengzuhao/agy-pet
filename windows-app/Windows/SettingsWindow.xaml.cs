@@ -32,7 +32,11 @@ public partial class SettingsWindow : Window
     public event Action<string, string, string>? PlayMotionRequested;
     public event Action? RefreshCatalogRequested;
     public event Action<bool, string>? VoiceSetupRequested;
-    public event Action<bool>? VoiceUninstallRequested;
+    public event Action? VoiceStopProcessRequested;
+    public event Action? VoiceWarmupProcessRequested;
+    public event Action<bool, bool>? VoiceUninstallRequested;
+    public event Action? RelaunchAppRequested;
+    public event Action? QuitAppRequested;
 
     public SettingsWindow(DaemonClient daemon, string webDir, string? initialTab = null)
     {
@@ -53,7 +57,7 @@ public partial class SettingsWindow : Window
     {
         try
         {
-            var initScript = BuildSettingsInitScript(_daemon.BaseUrl);
+            var initScript = BuildSettingsInitScript(WebViewDaemonProxy.ProxyPrefix);
             var core = await WebViewDaemonProxy.InitializeAsync(SettingsWebView, _webDir, _daemon, initScript);
 
             core.WebMessageReceived += async (_, args) => await HandleWebMessageAsync(args.WebMessageAsJson);
@@ -389,13 +393,46 @@ public partial class SettingsWindow : Window
                     break;
                 }
 
+                case "startWindowDrag":
+                {
+                    try
+                    {
+                        if (System.Windows.Input.Mouse.LeftButton == System.Windows.Input.MouseButtonState.Pressed)
+                        {
+                            DragMove();
+                        }
+                    }
+                    catch
+                    {
+                        // Ignore drag errors if button was already released.
+                    }
+                    break;
+                }
+
+                case "stopVoiceProcess":
+                    VoiceStopProcessRequested?.Invoke();
+                    break;
+
+                case "warmupVoiceProcess":
+                    VoiceWarmupProcessRequested?.Invoke();
+                    break;
+
                 case "uninstallVoiceRuntime":
                 case "voiceRuntimeUninstall":
                 {
                     bool removeModels = !root.TryGetProperty("removeModels", out var rm) || rm.GetBoolean();
-                    VoiceUninstallRequested?.Invoke(removeModels);
+                    bool keepRuntime = root.TryGetProperty("keepRuntime", out var kr) && kr.GetBoolean();
+                    VoiceUninstallRequested?.Invoke(removeModels, keepRuntime);
                     break;
                 }
+
+                case "relaunchApp":
+                    RelaunchAppRequested?.Invoke();
+                    break;
+
+                case "quitApp":
+                    QuitAppRequested?.Invoke();
+                    break;
             }
         }
         catch (Exception ex)

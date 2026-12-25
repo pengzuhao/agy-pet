@@ -39,6 +39,11 @@ public sealed class DaemonClient : IDisposable
     public event Action<MotionPlayEvent>? MotionPlayReceived;
     public event Action<bool>? LsStatusReceived;
     public event Action<VoiceRuntimeStatus>? VoiceRuntimeReceived;
+    public event Action<LifecycleEvent>? LifecycleReceived;
+    public event Action<VoiceDetailCardEvent>? VoiceDetailCardReceived;
+    public event Action<VoiceDegradedEvent>? VoiceDegradedReceived;
+    public event Action<VoiceTurnDoneEvent>? VoiceTurnDoneReceived;
+    public event Action<QuotaInfo>? QuotaReceived;
 
     public DaemonClient(string? baseUrl = null)
     {
@@ -162,14 +167,15 @@ public sealed class DaemonClient : IDisposable
                 request.Content = buffered;
             }
 
-            var token = _owner.GetAuthToken(forceReload: false);
+            bool isDaemonOrigin = IsSameOrigin(request.RequestUri, _owner.BaseUrl);
+            var token = isDaemonOrigin ? _owner.GetAuthToken(forceReload: false) : null;
             if (!string.IsNullOrEmpty(token))
             {
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
 
             var resp = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            if (resp.StatusCode != HttpStatusCode.Unauthorized)
+            if (!isDaemonOrigin || resp.StatusCode != HttpStatusCode.Unauthorized)
             {
                 return resp;
             }
@@ -183,6 +189,15 @@ public sealed class DaemonClient : IDisposable
             resp.Dispose();
             using var retry = CloneRequest(request, bodyBytes, contentHeaders, refreshed);
             return await base.SendAsync(retry, cancellationToken).ConfigureAwait(false);
+        }
+
+        private static bool IsSameOrigin(Uri? requestUri, string baseUrl)
+        {
+            if (requestUri == null || !requestUri.IsAbsoluteUri) return true;
+            if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri)) return false;
+            return string.Equals(requestUri.Scheme, baseUri.Scheme, StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(requestUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) &&
+                   requestUri.Port == baseUri.Port;
         }
 
         private static HttpRequestMessage CloneRequest(
@@ -374,6 +389,7 @@ public sealed class DaemonClient : IDisposable
                     if (bubble != null) BubbleReceived?.Invoke(bubble);
                     break;
                 }
+                case "approval_request":
                 case "approval":
                 {
                     var req = JsonSerializer.Deserialize<ApprovalRequest>(rawJson, DaemonJson.Options);
@@ -418,6 +434,41 @@ public sealed class DaemonClient : IDisposable
                 {
                     var vr = JsonSerializer.Deserialize<VoiceRuntimeStatus>(rawJson, DaemonJson.Options);
                     if (vr != null) VoiceRuntimeReceived?.Invoke(vr);
+                    break;
+                }
+                case "lifecycle":
+                {
+                    var evt = JsonSerializer.Deserialize<LifecycleEvent>(rawJson, DaemonJson.Options);
+                    if (evt != null && !string.IsNullOrWhiteSpace(evt.Action))
+                    {
+                        LifecycleReceived?.Invoke(evt);
+                    }
+                    break;
+                }
+                case "voice_detail_card":
+                case "detail_card":
+                {
+                    var card = JsonSerializer.Deserialize<VoiceDetailCardEvent>(rawJson, DaemonJson.Options);
+                    if (card != null) VoiceDetailCardReceived?.Invoke(card);
+                    break;
+                }
+                case "voice_degraded":
+                case "degraded":
+                {
+                    var deg = JsonSerializer.Deserialize<VoiceDegradedEvent>(rawJson, DaemonJson.Options);
+                    if (deg != null) VoiceDegradedReceived?.Invoke(deg);
+                    break;
+                }
+                case "voice_turn_done":
+                {
+                    var done = JsonSerializer.Deserialize<VoiceTurnDoneEvent>(rawJson, DaemonJson.Options);
+                    if (done != null) VoiceTurnDoneReceived?.Invoke(done);
+                    break;
+                }
+                case "quota":
+                {
+                    var quota = JsonSerializer.Deserialize<QuotaInfo>(rawJson, DaemonJson.Options);
+                    if (quota != null) QuotaReceived?.Invoke(quota);
                     break;
                 }
             }
@@ -501,8 +552,7 @@ public sealed class DaemonClient : IDisposable
 
     public Task<AppConfig?> SetRuntimeModeAsync(string mode, CancellationToken ct = default)
     {
-        bool tts = !string.Equals(mode, "minimal", StringComparison.OrdinalIgnoreCase);
-        return PatchConfigAsync(new { runtimeMode = mode, ttsEnabled = tts }, ct);
+        return PatchConfigAsync(new { runtimeMode = RuntimeModeHelper.Normalize(mode) }, ct);
     }
 
     public async Task<List<PackManifest>> GetPacksAsync(CancellationToken ct = default)
@@ -640,21 +690,43 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
+    public async Task<VoiceRuntimeStatus?> StopVoiceProcessAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var resp = await _http.PostAsync("/api/voice/stop", content, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                return resp.IsSuccessStatusCode
+                    ? await GetVoiceRuntimeAsync(ct)
+                    : new VoiceRuntimeStatus { State = "error", Error = $"HTTP {(int)resp.StatusCode}" };
+            }
+            return JsonSerializer.Deserialize<VoiceRuntimeStatus>(body, DaemonJson.Options);
+        }
+        catch (Exception ex)
+        {
+            return new VoiceRuntimeStatus { State = "error", Error = ex.Message };
+        }
+    }
+
     public async Task<VoiceRuntimeStatus?> UninstallVoiceRuntimeAsync(
         bool removeModels = true,
+        bool keepRuntime = false,
         CancellationToken ct = default)
     {
         try
         {
             using var resp = await _http.PostAsJsonAsync(
                 "/api/voice/uninstall",
-                new { removeModels },
+                new { removeModels, keepRuntime },
                 DaemonJson.Options,
                 ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (string.IsNullOrWhiteSpace(body))
             {
-                return new VoiceRuntimeStatus { Installed = false, Ready = false, State = "idle" };
+                return new VoiceRuntimeStatus { Installed = keepRuntime, Ready = false, State = "idle" };
             }
             return JsonSerializer.Deserialize<VoiceRuntimeStatus>(body, DaemonJson.Options);
         }
@@ -684,11 +756,14 @@ public sealed class DaemonClient : IDisposable
     public Task<bool> ResolveApprovalAsync(string requestId, string decision, CancellationToken ct = default)
         => SendApprovalDecisionAsync(requestId, decision, ct);
 
-    public async Task WarmupVoiceAsync(CancellationToken ct = default)
+    public async Task WarmupVoiceAsync(string target = "both", CancellationToken ct = default)
     {
         try
         {
-            using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+            var payload = string.IsNullOrWhiteSpace(target)
+                ? "{}"
+                : JsonSerializer.Serialize(new { target = target.Trim() }, DaemonJson.Options);
+            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
             using var _ = await _http.PostAsync("/api/voice/warmup", content, ct).ConfigureAwait(false);
         }
         catch
@@ -1348,9 +1423,24 @@ public sealed class DaemonClient : IDisposable
         }
     }
 
-    public Task<HttpResponseMessage> SendProxyRequestAsync(HttpRequestMessage request, CancellationToken ct = default)
+    public bool TryShutdownSync(int timeoutMs = 1500)
     {
-        return _http.SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
+        try
+        {
+            using var cts = new CancellationTokenSource(Math.Clamp(timeoutMs, 300, 5000));
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/api/shutdown");
+            var token = GetAuthToken(forceReload: true);
+            if (!string.IsNullOrEmpty(token))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            }
+            using var resp = _http.Send(req, cts.Token);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public void Dispose()

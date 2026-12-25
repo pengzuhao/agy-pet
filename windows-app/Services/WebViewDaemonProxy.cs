@@ -126,6 +126,17 @@ internal static class WebViewDaemonProxy
 
         var tail = uri[ProxyPrefix.Length..];
         if (string.IsNullOrEmpty(tail)) tail = "/";
+        if (!IsAllowedProxyPath(tail))
+        {
+            var errBytes = Encoding.UTF8.GetBytes("{\"ok\":false,\"error\":\"forbidden proxy path\"}");
+            var ms = new MemoryStream(errBytes);
+            args.Response = env.CreateWebResourceResponse(
+                ms,
+                403,
+                "Forbidden",
+                "Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store");
+            return;
+        }
         var targetUrl = $"{daemonClient.BaseUrl}{tail}";
 
         string? contentType = null;
@@ -264,6 +275,38 @@ internal static class WebViewDaemonProxy
         }
     }
 
+    private static bool IsAllowedProxyPath(string tail)
+    {
+        int qIdx = tail.IndexOfAny(new[] { '?', '#' });
+        string pathOnly = qIdx >= 0 ? tail[..qIdx] : tail;
+        if (string.IsNullOrEmpty(pathOnly) || !pathOnly.StartsWith('/')) return false;
+        if (pathOnly.StartsWith("//", StringComparison.Ordinal) || pathOnly.Contains('\\')) return false;
+
+        string decoded;
+        try
+        {
+            decoded = Uri.UnescapeDataString(pathOnly);
+        }
+        catch
+        {
+            return false;
+        }
+        if (decoded.Contains('\\') || decoded.Contains('\0')) return false;
+
+        foreach (var seg in decoded.Split('/'))
+        {
+            if (seg == "..") return false;
+        }
+
+        // Strict path allowlist matching macOS AgyPetSchemeHandler (/api/, /packs/, /audio/).
+        return pathOnly.Equals("/api", StringComparison.OrdinalIgnoreCase) ||
+               pathOnly.StartsWith("/api/", StringComparison.OrdinalIgnoreCase) ||
+               pathOnly.Equals("/packs", StringComparison.OrdinalIgnoreCase) ||
+               pathOnly.StartsWith("/packs/", StringComparison.OrdinalIgnoreCase) ||
+               pathOnly.Equals("/audio", StringComparison.OrdinalIgnoreCase) ||
+               pathOnly.StartsWith("/audio/", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string BuildResponseHeaders(HttpResponseMessage resp)
     {
         var headerLines = new StringBuilder();
@@ -338,7 +381,9 @@ internal static class WebViewDaemonProxy
         public override bool CanSeek => false;
         public override bool CanWrite => false;
 
-        public override long Length => _contentLength ?? throw new NotSupportedException();
+        // Return 0 when Content-Length is unknown (chunked responses) so WebView2 COM IStream::Stat
+        // never throws NotSupportedException.
+        public override long Length => _contentLength ?? 0L;
 
         public override long Position
         {

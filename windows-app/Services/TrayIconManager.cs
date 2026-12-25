@@ -117,7 +117,7 @@ public sealed class TrayIconManager : IDisposable
 
     private void UpdateNotifyIconTooltip()
     {
-        var modeTag = IsMinimalMode ? "极简模式" : "超级模式";
+        var modeTag = RuntimeModeHelper.FormatShortLabel(_config.RuntimeMode);
         int needsCount = GetNeedsYouCount();
         string tooltip;
         if (string.Equals(_voiceInputState, "recording", StringComparison.OrdinalIgnoreCase))
@@ -162,8 +162,12 @@ public sealed class TrayIconManager : IDisposable
         }
     }
 
-    private bool IsMinimalMode =>
-        string.Equals(_config.RuntimeMode, "minimal", StringComparison.OrdinalIgnoreCase);
+    private string NormalizedMode => RuntimeModeHelper.Normalize(_config.RuntimeMode);
+
+    private bool IsVoiceInputDisabled =>
+        RuntimeModeHelper.IsVoiceDisabledMode(_config.RuntimeMode) ||
+        !_config.SttEnabled ||
+        !_config.CompanionEnabled;
 
     private void RebuildMenu()
     {
@@ -195,22 +199,39 @@ public sealed class TrayIconManager : IDisposable
 
         _menu.Items.Add(new Forms.ToolStripSeparator());
 
-        // Runtime mode submenu
-        var modeMenu = new Forms.ToolStripMenuItem(IsMinimalMode ? "运行模式：🪶 极简模式" : "运行模式：🚀 超级模式");
+        // Runtime mode submenu (eco / minimal / super / custom)
+        var mode = NormalizedMode;
+        var modeMenu = new Forms.ToolStripMenuItem(RuntimeModeHelper.FormatMenuTitle(mode));
         var superItem = new Forms.ToolStripMenuItem("🚀 超级模式（全功能 · 含语音）")
         {
-            Checked = !IsMinimalMode
+            Checked = mode == "super"
         };
         superItem.Click += (_, _) => Dispatch(() => RuntimeModeRequested?.Invoke("super"));
 
         var minimalItem = new Forms.ToolStripMenuItem("🪶 极简模式（省资源 · 零语音进程）")
         {
-            Checked = IsMinimalMode
+            Checked = mode == "minimal"
         };
         minimalItem.Click += (_, _) => Dispatch(() => RuntimeModeRequested?.Invoke("minimal"));
 
+        var ecoItem = new Forms.ToolStripMenuItem("🌿 极省模式（仅警报与审批 · 隐藏桌宠）")
+        {
+            Checked = mode == "eco"
+        };
+        ecoItem.Click += (_, _) => Dispatch(() => RuntimeModeRequested?.Invoke("eco"));
+
         modeMenu.DropDownItems.Add(superItem);
         modeMenu.DropDownItems.Add(minimalItem);
+        modeMenu.DropDownItems.Add(ecoItem);
+        if (mode == "custom")
+        {
+            modeMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+            modeMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("🎛️ 当前：自定义组合")
+            {
+                Checked = true,
+                Enabled = false
+            });
+        }
         _menu.Items.Add(modeMenu);
 
         // Voice runtime management
@@ -259,7 +280,10 @@ public sealed class TrayIconManager : IDisposable
         settingsItem.Click += (_, _) => Dispatch(() => OpenSettingsRequested?.Invoke("general"));
         _menu.Items.Add(settingsItem);
 
-        var toggleVisItem = new Forms.ToolStripMenuItem(_petVisible ? "👁️ 隐藏桌宠" : "👁️ 显示桌宠");
+        var toggleVisLabel = !_config.PetWindowEnabled
+            ? "👁️ 开启并显示桌宠"
+            : (_petVisible ? "👁️ 隐藏桌宠" : "👁️ 显示桌宠");
+        var toggleVisItem = new Forms.ToolStripMenuItem(toggleVisLabel);
         toggleVisItem.Click += (_, _) => Dispatch(() => TogglePetVisibilityRequested?.Invoke());
         _menu.Items.Add(toggleVisItem);
 
@@ -344,6 +368,10 @@ public sealed class TrayIconManager : IDisposable
         {
             label = "⏳ Transcribing...";
             enabled = false;
+        }
+        else if (IsVoiceInputDisabled)
+        {
+            label = $"🔇 Voice Input（{RuntimeModeHelper.FormatShortLabel(_config.RuntimeMode)}已关闭语音）";
         }
         else
         {

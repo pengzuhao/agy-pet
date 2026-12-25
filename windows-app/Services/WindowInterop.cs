@@ -32,6 +32,9 @@ internal static class WindowInterop
 
     // --- Windows Multimedia WaveIn (winmm.dll) ---
     internal const uint MmsysErrNoError = 0;
+    internal const uint MmsysErrInvalHandle = 5;
+    internal const uint WavErrStillPlaying = 33;
+    internal const uint WavErrUnprepared = 34;
     internal const uint WaveMapper = 0xFFFFFFFF;
     internal const ushort WaveFormatPcm = 1;
     internal const uint CallbackNull = 0x00000000;

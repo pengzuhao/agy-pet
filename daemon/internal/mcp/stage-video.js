@@ -158,6 +158,8 @@ void main() {
       this.refFootY = this.defaultRefFootY;
 
       this.sleeping = false;
+      this.canSleepPause = true;
+      this.sleepTargetClip = '';
       this._sleepPaused = false;
       this._sleepIntervalMs = Math.round(1000 / this.sleepFps);
       this._lastSleepTickMs = 0;
@@ -175,8 +177,12 @@ void main() {
 
       this._boundTick = (now) => this._tick(now);
       this._boundVisChange = () => this._handleVisibilityChange();
+      this._boundResize = () => this.requestRedraw();
       if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
         document.addEventListener('visibilitychange', this._boundVisChange);
+      }
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', this._boundResize);
       }
     }
 
@@ -370,14 +376,21 @@ void main() {
       this.clipAlign = clipAlign && typeof clipAlign === 'object' ? clipAlign : null;
       const refY = this.clipAlign && Number(this.clipAlign.refFootY);
       this.refFootY = Number.isFinite(refY) && refY > 0 && refY <= 1.2 ? refY : this.defaultRefFootY;
-      this._forceDraw = true;
+      this.requestRedraw();
     }
 
     setFlipX(flip) {
       const next = !!flip;
       if (this.flipX !== next) {
         this.flipX = next;
-        this._forceDraw = true;
+        this.requestRedraw();
+      }
+    }
+
+    requestRedraw() {
+      this._forceDraw = true;
+      if (this.active && !this._hiddenPaused) {
+        this._startLoop();
       }
     }
 
@@ -397,14 +410,40 @@ void main() {
       }
     }
 
-    setSleeping(sleeping) {
+    setSleeping(sleeping, options) {
       const next = !!sleeping;
-      if (this.sleeping === next) return;
+      const opts = (options && typeof options === 'object') ? options : null;
+      const nextCanPause = next
+        ? (opts && typeof opts.canPause === 'boolean' ? opts.canPause : true)
+        : true;
+      const nextTargetClip = next
+        ? (opts && typeof opts.targetClip === 'string' ? opts.targetClip : '')
+        : '';
+
+      const stateChanged = this.sleeping !== next;
+      const gateChanged = this.canSleepPause !== nextCanPause || this.sleepTargetClip !== nextTargetClip;
       this.sleeping = next;
+      this.canSleepPause = nextCanPause;
+      this.sleepTargetClip = nextTargetClip;
+
       if (!next) {
+        if (stateChanged || this._sleepPaused) {
+          this._wakeFromSleep();
+        }
+        return;
+      }
+
+      if (!nextCanPause && this._sleepPaused) {
+        // Outgoing transition or clip playback requires decode to remain running.
         this._wakeFromSleep();
-      } else {
+        return;
+      }
+
+      if (stateChanged || gateChanged) {
         this._lastSleepTickMs = 0;
+        if (this.active && !this._hiddenPaused && !this._sleepPaused) {
+          this._startLoop();
+        }
       }
     }
 
@@ -425,14 +464,28 @@ void main() {
     }
 
     _engageSleepPause() {
-      if (this._sleepPaused || !this.sleeping) return;
+      if (this._sleepPaused || !this.sleeping || !this.canSleepPause) return;
       this._sleepPaused = true;
+      if (this.rafId) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = 0;
+      }
       for (let i = 0; i < this.slots.length; i++) {
         this._cancelRVFC(this.slots[i]);
         try {
           this.slots[i].video.pause();
         } catch (_e) {}
       }
+    }
+
+    _canEngageSleepPauseNow() {
+      if (!this.sleeping || !this.canSleepPause || this._sleepPaused || this.fading || this.fadeWaitingForFrame) {
+        return false;
+      }
+      const cur = this.slots[this.activeSlot];
+      if (!cur || !cur.hasFrame || !cur.ready) return false;
+      if (this.sleepTargetClip && cur.clip !== this.sleepTargetClip) return false;
+      return true;
     }
 
     getActiveOrPendingSlot() {
@@ -586,6 +639,9 @@ void main() {
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', this._boundVisChange);
       }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', this._boundResize);
+      }
       if (this.gl) {
         for (let i = 0; i < this.slots.length; i++) {
           if (this.slots[i].tex) this.gl.deleteTexture(this.slots[i].tex);
@@ -635,6 +691,7 @@ void main() {
 
     _startLoop() {
       if (this.rafId || !this.active || this._hiddenPaused) return;
+      if (this._sleepPaused && !this._forceDraw) return;
       this.rafId = requestAnimationFrame(this._boundTick);
     }
 
@@ -667,21 +724,21 @@ void main() {
     }
 
     _tick(now) {
+      this.rafId = 0;
       if (!this.active || this._hiddenPaused) {
-        this.rafId = 0;
         return;
       }
-      this.rafId = requestAnimationFrame(this._boundTick);
 
-      // Low-FPS throttle during steady-state sleeping
+      // When paused in steady-state sleep, only run on explicit redraw requests (resize / _forceDraw).
       if (this._sleepPaused && !this._forceDraw) {
-        if (now - this._lastSleepTickMs < this._sleepIntervalMs) {
-          return;
-        }
-        this._lastSleepTickMs = now;
+        return;
       }
 
       this._render(now);
+
+      if (this.active && !this._hiddenPaused && (!this._sleepPaused || this._forceDraw)) {
+        this.rafId = requestAnimationFrame(this._boundTick);
+      }
     }
 
     _render(now) {
@@ -768,6 +825,9 @@ void main() {
 
       if (!uploaded0 && !uploaded1 && !this.fading && !resized && !this._forceDraw &&
           mixVal === this._lastMix && this.flipX === this._lastFlip && alignKey === this._lastAlignKey) {
+        if (this._canEngageSleepPauseNow()) {
+          this._engageSleepPause();
+        }
         return;
       }
 
@@ -804,12 +864,9 @@ void main() {
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-      // Once sleeping state settles on a clean steady-state rendered frame, pause decode cleanly.
-      if (this.sleeping && !this._sleepPaused && !this.fading && !this.fadeWaitingForFrame) {
-        const cur = this.slots[this.activeSlot];
-        if (cur && cur.hasFrame && cur.ready) {
-          this._engageSleepPause();
-        }
+      // Once sleeping state settles on a clean steady-state rendered frame, pause decode & stop rAF cleanly.
+      if (this._canEngageSleepPauseNow()) {
+        this._engageSleepPause();
       }
     }
   }
@@ -997,10 +1054,24 @@ void main() {
       return this.idleBag.pop() || 'idle';
     }
 
+    _resolveStateTargetClip(st) {
+      if (!this.currentPack) return '';
+      const videos = this.currentPack.videos || {};
+      const picked = this._pickStateClip(st);
+      return videos[picked] ? picked : (videos.idle ? 'idle' : (Object.keys(videos)[0] || ''));
+    }
+
     _syncSleepState() {
       if (!this.renderer) return;
       const shouldSleep = this.videoModeActive && this.currentState === 'sleeping' && !this.showcaseActive;
-      this.renderer.setSleeping(shouldSleep);
+      if (!shouldSleep) {
+        this.renderer.setSleeping(false);
+        return;
+      }
+      this.renderer.setSleeping(true, {
+        canPause: !this.pendingStateTransition,
+        targetClip: this._resolveStateTargetClip('sleeping')
+      });
     }
 
     _playClip(clip, opts) {
@@ -1127,6 +1198,7 @@ void main() {
         return;
       }
       this.pendingStateTransition = true;
+      this._syncSleepState();
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
       if (target.video.loop) {
@@ -1192,13 +1264,15 @@ void main() {
       this.currentState = next;
       if (!this.videoModeActive || !changed) return;
 
-      this._syncSleepState();
       // Wake up instantaneously when transitioning out of sleeping instead of waiting for a paused clip.
       if (prev === 'sleeping' && next !== 'sleeping') {
+        this._syncSleepState();
         this._resumeFromCurrentState();
         return;
       }
+      // Request smooth transition before engaging sleep pause so outgoing non-sleeping clips finish cleanly.
       this._requestSmoothTransition();
+      this._syncSleepState();
     }
 
     setShowcase(active) {
@@ -1225,6 +1299,7 @@ void main() {
       const clip = payload && payload.clip;
       if (!this.videoModeActive || !clip) return;
       clearTimeout(this.idleTimer);
+      this.pendingStateTransition = false;
       if (this.renderer) this.renderer.setSleeping(false);
       this._playClip(clip, {
         loop: false,
