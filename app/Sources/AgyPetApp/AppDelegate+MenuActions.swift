@@ -5,6 +5,15 @@ import AppKit
 extension AppDelegate {
     func wireStatusBarAndSettingsCallbacks() {
         // Menu Bar & Context Menu actions
+        statusBarController.onTriageApprovalDecision = { [weak self] requestId, decision in
+            self?.resolveApprovalAndRefresh(requestId: requestId, decision: decision)
+        }
+
+        statusBarController.onTriageFocusAgent = { [weak self] agent, workspace in
+            guard let self = self else { return }
+            self.daemon.focusAgentApp(agent: agent, workspace: workspace)
+        }
+
         statusBarController.onStartVoice = { [weak self] mode in
             self?.toggleClickVoiceCapture(mode: mode)
         }
@@ -699,7 +708,44 @@ extension AppDelegate {
         petController.setManuallyHidden(isManuallyHidden)
         petController.setAutoHidden(isAutoHidden)
         statusBarController.isPetHidden = isManuallyHidden || !config.petWindowEnabled
-        bubbleController.setSuppressed(isManuallyHidden || isAutoHidden)
+        let suppressOverlays = isManuallyHidden || isAutoHidden
+        bubbleController.setSuppressed(suppressOverlays)
+        detailCardController.setSuppressed(suppressOverlays)
+        transcriptDrawerController.setSuppressed(suppressOverlays)
+    }
+
+    func resolveApprovalAndRefresh(requestId: String, decision: String) {
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            if requestId.hasPrefix("preview-") {
+                let msg = decision == "allow" ? "已允许（预览模式）✨" : (decision == "deny" ? "已拒绝（预览模式）🛡️" : "已交回 IDE 处理")
+                self.petController.setState(decision == "allow" ? .happy : .idle)
+                self.bubbleController.showBubble(BubblePayload(text: msg, emotion: decision == "allow" ? "happy" : "neutral", ttlMs: 2800))
+                return
+            }
+            let ok = await self.daemon.resolveApproval(requestId: requestId, decision: decision)
+            if ok {
+                self.bubbleController.resolveApproval(requestId: requestId)
+                self.refreshApprovalsAfterResolution()
+            }
+        }
+    }
+
+    func refreshApprovalsAfterResolution() {
+        if statusBarController.pendingApprovalCount > 0 {
+            statusBarController.pendingApprovalCount -= 1
+            let nextIconState: PetState = statusBarController.pendingApprovalCount > 0
+                ? .approval
+                : (isAudioSpeaking ? .speaking : lastDaemonState)
+            statusBarController.updateIcon(state: nextIconState, connected: daemonConnected)
+        }
+        statusBarController.refreshTriageNow()
+        Task { @MainActor [weak self] in
+            guard let self = self, self.daemonConnected else { return }
+            if let snap = await self.daemon.fetchState() {
+                self.applyDaemonSnapshot(snap)
+            }
+        }
     }
 
 

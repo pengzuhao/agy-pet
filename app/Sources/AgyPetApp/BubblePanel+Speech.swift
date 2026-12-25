@@ -17,10 +17,18 @@ extension BubblePanelController {
         guard !isListening else { return }
         if isShowingVoiceChatStage {
             // While full-duplex 6-state chat stage is active, route speech updates into the stage's Speaking text
-            // instead of knocking down the 6-state stage!
+            // instead of knocking down the 6-state stage, preserving multi-sentence cumulative text.
             if bubble.kind == "speech" || bubble.kind == "speech_sync" || bubble.kind == "chat" {
-                if case let .speaking(_, progress) = activeVoiceChatStage {
-                    showVoiceChatStage(.speaking(text: trimmed, progress: progress))
+                if case let .speaking(existing, _) = activeVoiceChatStage {
+                    let combined: String
+                    if existing.isEmpty || trimmed.hasPrefix(existing) || existing == "正在语音播报中…" {
+                        combined = trimmed
+                    } else if existing.contains(trimmed) {
+                        combined = existing
+                    } else {
+                        combined = "\(existing) \(trimmed)"
+                    }
+                    updateChatSpeakingText(combined)
                 } else {
                     showVoiceChatStage(.speaking(text: trimmed, progress: 0.08))
                 }
@@ -673,6 +681,29 @@ extension BubblePanelController {
         }
     }
 
+    func updateChatSpeakingText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard case let .voiceChatStage(.speaking(_, progress)) = activeContent else {
+            showVoiceChatStage(.speaking(text: trimmed, progress: 0.08))
+            return
+        }
+        activeContent = .voiceChatStage(.speaking(text: trimmed, progress: progress))
+        if let label = chatStageTranscriptLabel {
+            let s = CGFloat(bubbleScale)
+            label.font = NSFont.systemFont(ofSize: 13.0 * s, weight: .regular)
+            label.textColor = BubblePalette.toastText
+            label.stringValue = trimmed
+            label.invalidateIntrinsicContentSize()
+            updateDesiredSizeFromLayout()
+            if isVisible && !isSuppressed {
+                reposition()
+            }
+        } else {
+            showVoiceChatStage(.speaking(text: trimmed, progress: progress))
+        }
+    }
+
     func updateChatSpeakingProgress(_ progress: Double) {
         guard case let .voiceChatStage(.speaking(text, _)) = activeContent else { return }
         let clamped = max(0.02, min(1.0, progress))
@@ -1131,17 +1162,19 @@ extension BubblePanelController {
     }
 
     private func makeManualFallbackControlRow(scale s: CGFloat, showSpaceWait: Bool) -> NSView {
-        let commitBtn = BubblePillButton(icon: nil, title: "Enter 说完了", scale: s)
+        // Non-activating floating panels do not steal keyboard focus; label buttons as click actions
+        // rather than misleading Enter/Space key hints that would type into the foreground app.
+        let commitBtn = BubblePillButton(icon: nil, title: "✓ 说完了", scale: s)
         commitBtn.setHighlightedState(true)
-        commitBtn.toolTip = "立即结束等待并发送当前语音内容"
+        commitBtn.toolTip = "点击立即结束等待并发送当前语音内容"
         commitBtn.onClick = { [weak self] in
             self?.onManualCommitUtteranceRequested?()
         }
 
         var items: [NSView] = [commitBtn]
         if showSpaceWait {
-            let waitBtn = BubblePillButton(icon: nil, title: "Space 继续说", scale: s)
-            waitBtn.toolTip = "延长等待时间，防止停顿思考时被抢话"
+            let waitBtn = BubblePillButton(icon: nil, title: "⏳ 继续说", scale: s)
+            waitBtn.toolTip = "点击延长等待时间，防止停顿思考时被抢话"
             waitBtn.onClick = { [weak self] in
                 self?.onManualExtendWaitRequested?()
             }

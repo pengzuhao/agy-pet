@@ -106,11 +106,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var isDictationRecording: Bool = false
 
     // Transcript history, L3 Detail Card & Provider status
+    static let maxDetailCardCacheCount = 40
     var voiceTranscriptHistory: [VoiceTranscriptEntry] = []
     var latestDetailCard: VoiceDetailCard?
     var detailCardCache: [String: VoiceDetailCard] = [:]
+    var detailCardCacheOrder: [String] = []
     var voiceProviderStatus: VoiceProviderStatus?
     var lastChatBargeInContext: (spoken: String, unspoken: String, percent: Int)?
+
+    // Dual SSE + /ws/voice deduplication & AudioManager/VoiceSessionEngine coordination
+    var lastHandledAudioStopKey: String = ""
+    var lastHandledAudioStopAt: Date = .distantPast
+    var lastHandledVoiceDegradedKey: String = ""
+    var lastHandledVoiceDegradedAt: Date = .distantPast
+    var lastHandledZeroGenTurnDoneKey: String = ""
+    var lastHandledZeroGenTurnDoneAt: Date = .distantPast
+    var chatPausedForExternalAudio: Bool = false
 
     // UI-ready callbacks for Voice v2 (keeps BubblePanel*.swift decoupled until UI prototype is approved)
     var onDictationStateChanged: ((DictationSessionState) -> Void)?
@@ -179,6 +190,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Wiring
 
     func wireControllers() {
+        bubbleController.daemonClient = daemon
+        statusBarController.daemonClient = daemon
         wirePetAndBubbleCallbacks()
         wireVoiceCallbacks()
         wireMonitorCallbacks()

@@ -111,11 +111,38 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
             || path == "/audio" || path.hasPrefix("/audio/")
     }
 
+    private static func extractRequestBody(from request: URLRequest) -> Data? {
+        if let body = request.httpBody, !body.isEmpty {
+            return body
+        }
+        guard let stream = request.httpBodyStream else {
+            return nil
+        }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        let chunkSize = 65_536
+        let maxBytes = 256 * 1024 * 1024 // 256 MB safety cap for pack/model multipart uploads
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
+        while stream.hasBytesAvailable {
+            let bytesRead = stream.read(&buffer, maxLength: chunkSize)
+            if bytesRead <= 0 {
+                break
+            }
+            data.append(buffer, count: bytesRead)
+            if data.count >= maxBytes {
+                break
+            }
+        }
+        return data.isEmpty ? nil : data
+    }
+
     private func proxyToDaemon(
         urlSchemeTask: WKURLSchemeTask,
         taskID: ObjectIdentifier,
         origURL: URL,
-        retryOn401: Bool
+        retryOn401: Bool,
+        cachedBody: Data? = nil
     ) {
         guard var comps = URLComponents(url: daemonBaseURL, resolvingAgainstBaseURL: false) else {
             activeTasks.removeValue(forKey: taskID)
@@ -124,16 +151,18 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
         }
         let rawPath = origURL.path.isEmpty ? "/" : origURL.path
         comps.path = rawPath
-        comps.percentEncodedQuery = origURL.query
+        comps.percentEncodedQuery = URLComponents(url: origURL, resolvingAgainstBaseURL: false)?.percentEncodedQuery
         guard let targetURL = comps.url else {
             activeTasks.removeValue(forKey: taskID)
             finishError(urlSchemeTask, status: 400, message: "invalid proxy target url")
             return
         }
 
+        let resolvedBody = cachedBody ?? Self.extractRequestBody(from: urlSchemeTask.request)
+
         var req = URLRequest(url: targetURL)
         req.httpMethod = urlSchemeTask.request.httpMethod ?? "GET"
-        req.timeoutInterval = 60
+        req.timeoutInterval = (resolvedBody?.count ?? 0) > 1_000_000 ? 180 : 60
         if let headers = urlSchemeTask.request.allHTTPHeaderFields {
             for (key, value) in headers {
                 let lower = key.lowercased()
@@ -146,7 +175,7 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
                 req.setValue(value, forHTTPHeaderField: key)
             }
         }
-        if let body = urlSchemeTask.request.httpBody, !body.isEmpty {
+        if let body = resolvedBody, !body.isEmpty {
             req.httpBody = body
         }
         DaemonAuthTokenStore.shared.applyAuth(to: &req, forceReload: !retryOn401)
@@ -173,7 +202,8 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
                     mimeType: httpMime,
                     textEncodingName: httpEncoding,
                     error: hasError ? errCopy : nil,
-                    retryOn401: retryOn401
+                    retryOn401: retryOn401,
+                    cachedBody: resolvedBody
                 )
             }
         }
@@ -191,7 +221,8 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
         mimeType: String?,
         textEncodingName: String?,
         error: Error?,
-        retryOn401: Bool
+        retryOn401: Bool,
+        cachedBody: Data?
     ) {
         // If webView(_:stop:) already removed this task, never touch urlSchemeTask again.
         guard let entry = activeTasks[taskID] else {
@@ -200,7 +231,13 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
         let urlSchemeTask = entry.schemeTask
 
         if statusCode == 401, retryOn401 {
-            proxyToDaemon(urlSchemeTask: urlSchemeTask, taskID: taskID, origURL: origURL, retryOn401: false)
+            proxyToDaemon(
+                urlSchemeTask: urlSchemeTask,
+                taskID: taskID,
+                origURL: origURL,
+                retryOn401: false,
+                cachedBody: cachedBody
+            )
             return
         }
 
@@ -233,14 +270,13 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
                 || lower == "keep-alive" || lower == "upgrade"
                 || lower == "access-control-allow-origin"
                 || lower == "access-control-expose-headers"
-                || lower == "content-encoding" {
+                || lower == "content-encoding"
+                || lower == "content-length" {
                 continue
             }
             outHeaders[key] = value
         }
-        if outHeaders["Content-Length"] == nil && outHeaders["content-length"] == nil {
-            outHeaders["Content-Length"] = "\(payload.count)"
-        }
+        outHeaders["Content-Length"] = "\(payload.count)"
         outHeaders["Access-Control-Allow-Origin"] = Self.origin
         outHeaders["Access-Control-Expose-Headers"] = "Content-Length, Content-Range, Accept-Ranges, Content-Type"
 

@@ -7,6 +7,53 @@ extension AppDelegate {
         audioManager.isBusy || voiceEngine.isPlayingStream
     }
 
+    private func syncCombinedSpeakingState(emotion: String? = nil, speechText: String? = nil) {
+        let streamPlaying = voiceEngine.isPlayingStream
+        let legacyPlaying = audioManager.playbackState.isPlaying
+        let effectiveSpeaking = streamPlaying || legacyPlaying
+        let combinedBusy = effectiveSpeaking || audioManager.isBusy
+
+        voiceEngine.setExternalPlaybackActive(legacyPlaying)
+        isAudioSpeaking = effectiveSpeaking
+        systemMonitor.isSelfPlayingAudio = effectiveSpeaking
+        statusBarController.isSpeechActive = combinedBusy
+        statusBarController.isSpeechPaused = audioManager.playbackState.isPaused && !streamPlaying
+        petController.setSpeechActive(combinedBusy)
+
+        if effectiveSpeaking {
+            petController.setState(.speaking, emotion: emotion)
+            statusBarController.updateIcon(state: .speaking, connected: daemonConnected)
+            if isChatModeActive && chatAwaitingDaemonTurn {
+                setChatModePhase(.speaking)
+                let text = (speechText?.isEmpty == false ? speechText! : activeStreamingSpeechText)
+                if bubbleController.isShowingVoiceChatStage, case .speaking = bubbleController.activeVoiceChatStage {
+                    if !text.isEmpty {
+                        bubbleController.updateChatSpeakingText(text)
+                    }
+                } else {
+                    bubbleController.showVoiceChatStage(.speaking(text: text, progress: streamPlaying ? 0.08 : 0.12))
+                }
+            }
+        } else {
+            detailCardController.setReadingState(false)
+            petController.setState(lastDaemonState)
+            let iconState: PetState = statusBarController.pendingApprovalCount > 0 ? .approval : lastDaemonState
+            statusBarController.updateIcon(state: iconState, connected: daemonConnected)
+        }
+    }
+
+    func cacheDetailCard(_ card: VoiceDetailCard) {
+        if let idx = detailCardCacheOrder.firstIndex(of: card.id) {
+            detailCardCacheOrder.remove(at: idx)
+        }
+        detailCardCacheOrder.append(card.id)
+        detailCardCache[card.id] = card
+        while detailCardCacheOrder.count > Self.maxDetailCardCacheCount {
+            let evicted = detailCardCacheOrder.removeFirst()
+            detailCardCache.removeValue(forKey: evicted)
+        }
+    }
+
     func wireVoiceCallbacks() {
         // Bind VoiceRecognizer to the unified single-graph VoiceSessionEngine
         voiceRecognizer.sharedSessionEngine = voiceEngine
@@ -49,21 +96,33 @@ extension AppDelegate {
 
         audioManager.onSpeakingChanged = { [weak self] speaking, event in
             guard let self = self else { return }
-            let effectiveSpeaking = speaking || self.voiceEngine.isPlayingStream
-            self.isAudioSpeaking = effectiveSpeaking
-            self.systemMonitor.isSelfPlayingAudio = effectiveSpeaking
-            if effectiveSpeaking {
-                self.petController.setState(.speaking, emotion: event?.emotion)
-                self.statusBarController.updateIcon(state: .speaking, connected: self.daemonConnected)
-                if self.isChatModeActive && self.chatAwaitingDaemonTurn {
+            if speaking {
+                // Gate open mic during legacy AudioManager playback (SSE WAV / audition / read-aloud)
+                // so speaker output cannot leak echo into SFSpeechRecognizer.
+                if self.isChatModeActive && self.chatModePhase == .listening && self.activeVoiceMode == nil && !self.isDictationRecording {
+                    self.chatPausedForExternalAudio = true
+                    self.chatModeSilenceTimer?.invalidate()
+                    self.chatModeSilenceTimer = nil
+                    self.chatTurnDetectTask?.cancel()
+                    self.chatTurnDetectTask = nil
+                    self.chatTurnDetectInFlight = false
+                    if self.voiceRecognizer.isListening {
+                        self.voiceRecognizer.cancel(keepDuplexEngineRunning: true)
+                    }
+                    self.systemMonitor.isSelfRecordingVoice = false
                     self.setChatModePhase(.speaking)
-                    let text = event?.text ?? self.activeStreamingSpeechText
-                    self.bubbleController.showVoiceChatStage(.speaking(text: text, progress: 0.12))
+                    let displayText = event?.text ?? self.activeStreamingSpeechText
+                    self.bubbleController.showVoiceChatStage(.speaking(text: displayText, progress: 0.12))
                 }
+                self.syncCombinedSpeakingState(emotion: event?.emotion, speechText: event?.text)
             } else {
-                self.detailCardController.setReadingState(false)
-                self.petController.setState(self.lastDaemonState)
-                self.statusBarController.updateIcon(state: self.lastDaemonState, connected: self.daemonConnected)
+                self.syncCombinedSpeakingState()
+                if self.chatPausedForExternalAudio && !self.isAnyAudioBusy {
+                    self.chatPausedForExternalAudio = false
+                    if self.isChatModeActive && !self.chatAwaitingDaemonTurn && !self.isShowcaseActive && self.activeVoiceMode == nil && !self.isDictationRecording {
+                        self.scheduleChatModeResumeListening(delay: 0.35)
+                    }
+                }
                 self.maybeResumeChatListeningAfterTurn()
             }
         }
@@ -81,25 +140,9 @@ extension AppDelegate {
             self?.onAudioTopologyChanged?(topology, aecEnabled)
         }
 
-        voiceEngine.onStreamPlaybackStateChanged = { [weak self] playing, _ in
+        voiceEngine.onStreamPlaybackStateChanged = { [weak self] _, _ in
             guard let self = self else { return }
-            let effectiveSpeaking = playing || self.audioManager.playbackState.isPlaying
-            self.isAudioSpeaking = effectiveSpeaking
-            self.systemMonitor.isSelfPlayingAudio = effectiveSpeaking
-            self.statusBarController.isSpeechActive = effectiveSpeaking || self.audioManager.isBusy
-            self.petController.setSpeechActive(effectiveSpeaking || self.audioManager.isBusy)
-            if effectiveSpeaking {
-                self.petController.setState(.speaking)
-                self.statusBarController.updateIcon(state: .speaking, connected: self.daemonConnected)
-                if self.isChatModeActive && self.chatAwaitingDaemonTurn {
-                    self.setChatModePhase(.speaking)
-                    self.bubbleController.showVoiceChatStage(.speaking(text: self.activeStreamingSpeechText, progress: 0.08))
-                }
-            } else {
-                self.detailCardController.setReadingState(false)
-                self.petController.setState(self.lastDaemonState)
-                self.statusBarController.updateIcon(state: self.lastDaemonState, connected: self.daemonConnected)
-            }
+            self.syncCombinedSpeakingState(speechText: self.activeStreamingSpeechText)
         }
 
         voiceEngine.onStreamPlaybackFinished = { [weak self] _, _ in
@@ -981,6 +1024,7 @@ extension AppDelegate {
         chatTurnHadAudio = false
         chatConsecutiveIdleWindows = 0
         chatLastTranscriptText = ""
+        chatPausedForExternalAudio = false
 
         voiceEngine.setDuplexSessionPinned(false)
         lastChatBargeInContext = nil
@@ -1571,6 +1615,12 @@ extension AppDelegate {
         }
 
         // 2. L3 Audio-Visual Separation Detail Card
+        detailCardController.avoidOverlapFrameProvider = { [weak self] in
+            guard let self = self, self.bubbleController.isVisible, !self.bubbleController.isSuppressed else {
+                return nil
+            }
+            return self.bubbleController.panel.frame
+        }
         detailCardController.onReadAllRequested = { [weak self] card in
             guard let self = self else { return }
             let rawText = card.markdownBody.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1666,7 +1716,7 @@ extension AppDelegate {
 
         onVoiceDetailCardReceived = { [weak self] card in
             guard let self = self else { return }
-            self.detailCardCache[card.id] = card
+            self.cacheDetailCard(card)
             guard !self.isQuietMeetingActive || self.isChatModeActive || Date() < self.userVoiceReplyGraceUntil else { return }
             self.detailCardController.updateAnchor(petFrame: self.petController.panel.frame)
             self.detailCardController.show(card: card)

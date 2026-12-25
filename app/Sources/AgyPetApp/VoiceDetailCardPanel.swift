@@ -42,9 +42,12 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
     var onStopReadingRequested: (() -> Void)?
     var onFollowUpSubmitted: ((VoiceDetailCard, String) -> Void)?
     var onVisibilityChanged: ((Bool) -> Void)?
+    /// Optional provider returning the currently visible `BubblePanel` frame so detail cards offset cleanly without overlapping.
+    var avoidOverlapFrameProvider: (() -> NSRect?)?
 
     private(set) var currentCard: VoiceDetailCard?
     private(set) var isVisible = false
+    private(set) var isSuppressed = false
     private(set) var isPinned = false
     private var isReadingAloud = false
     private var isFollowUpExpanded = false
@@ -76,6 +79,28 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
 
     func applyAntiScreenshare(_ enabled: Bool) {
         panel.applyAntiScreenshare(enabled)
+    }
+
+    func setSuppressed(_ suppressed: Bool) {
+        guard isSuppressed != suppressed else { return }
+        isSuppressed = suppressed
+        if suppressed {
+            autoFadeTimer?.invalidate()
+            autoFadeTimer = nil
+            panel.orderOut(nil)
+        } else if isVisible {
+            if !hasUserDragged {
+                positionNearPet()
+            }
+            panel.alphaValue = 1.0
+            panel.orderFrontRegardless()
+            scheduleAutoFadeIfNeeded()
+        }
+    }
+
+    func repositionIfVisible() {
+        guard isVisible, !isSuppressed, !hasUserDragged else { return }
+        positionNearPet()
     }
 
     func setCharacterIdentity(selfName: String) {
@@ -120,6 +145,12 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             positionNearPet()
         }
 
+        if isSuppressed {
+            isVisible = true
+            panel.orderOut(nil)
+            return
+        }
+
         if !isVisible {
             isVisible = true
             panel.alphaValue = 0.0
@@ -131,6 +162,7 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             }
             onVisibilityChanged?(true)
         } else {
+            panel.alphaValue = 1.0
             panel.orderFrontRegardless()
         }
         scheduleAutoFadeIfNeeded()
@@ -818,20 +850,69 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let margin: CGFloat = 18
 
-        var originX: CGFloat
-        var originY: CGFloat
-        if petAnchorFrame.width > 0 {
-            let preferLeft = (petAnchorFrame.midX >= vf.midX)
-            originX = preferLeft ? (petAnchorFrame.minX - width - 16) : (petAnchorFrame.maxX + 16)
-            originY = petAnchorFrame.midY - height * 0.42
-        } else {
-            originX = vf.maxX - width - margin
-            originY = vf.minY + 84
+        func clampedRect(x: CGFloat, y: CGFloat) -> NSRect {
+            let cx = max(vf.minX + margin, min(x, vf.maxX - width - margin))
+            let cy = max(vf.minY + margin, min(y, vf.maxY - height - margin))
+            return NSRect(x: cx.rounded(), y: cy.rounded(), width: width, height: height)
         }
 
-        originX = max(vf.minX + margin, min(originX, vf.maxX - width - margin))
-        originY = max(vf.minY + margin, min(originY, vf.maxY - height - margin))
-        panel.setFrame(NSRect(x: originX.rounded(), y: originY.rounded(), width: width, height: height), display: true)
+        let preferLeft = petAnchorFrame.width > 0 ? (petAnchorFrame.midX >= vf.midX) : true
+        let primaryRect: NSRect
+        if petAnchorFrame.width > 0 {
+            let ox = preferLeft ? (petAnchorFrame.minX - width - 16) : (petAnchorFrame.maxX + 16)
+            let oy = petAnchorFrame.midY - height * 0.42
+            primaryRect = clampedRect(x: ox, y: oy)
+        } else {
+            primaryRect = clampedRect(x: vf.maxX - width - margin, y: vf.minY + 84)
+        }
+
+        var chosen = primaryRect
+        if let bubbleFrame = avoidOverlapFrameProvider?(), !bubbleFrame.isEmpty {
+            let paddedBubble = bubbleFrame.insetBy(dx: -10, dy: -10)
+            if chosen.intersects(paddedBubble) {
+                var candidates: [NSRect] = []
+                if petAnchorFrame.width > 0 {
+                    // 1. Opposite horizontal side of pet
+                    let altX = preferLeft ? (petAnchorFrame.maxX + 16) : (petAnchorFrame.minX - width - 16)
+                    candidates.append(clampedRect(x: altX, y: petAnchorFrame.midY - height * 0.42))
+                    // 2. Left or right of the visible bubble itself
+                    candidates.append(clampedRect(x: bubbleFrame.minX - width - 14, y: primaryRect.origin.y))
+                    candidates.append(clampedRect(x: bubbleFrame.maxX + 14, y: primaryRect.origin.y))
+                    // 3. Above or below the visible bubble on the preferred side
+                    candidates.append(clampedRect(x: primaryRect.origin.x, y: bubbleFrame.maxY + 14))
+                    candidates.append(clampedRect(x: primaryRect.origin.x, y: bubbleFrame.minY - height - 14))
+                } else {
+                    candidates.append(clampedRect(x: bubbleFrame.minX - width - 14, y: primaryRect.origin.y))
+                    candidates.append(clampedRect(x: bubbleFrame.maxX + 14, y: primaryRect.origin.y))
+                    candidates.append(clampedRect(x: primaryRect.origin.x, y: bubbleFrame.maxY + 14))
+                    candidates.append(clampedRect(x: primaryRect.origin.x, y: bubbleFrame.minY - height - 14))
+                }
+
+                let overlapPenalty: (NSRect) -> CGFloat = { rect in
+                    let bInt = rect.intersection(paddedBubble)
+                    let bArea = bInt.isNull ? 0 : (bInt.width * bInt.height)
+                    let pInt = self.petAnchorFrame.width > 0 ? rect.intersection(self.petAnchorFrame.insetBy(dx: -6, dy: -6)) : .null
+                    let pArea = pInt.isNull ? 0 : (pInt.width * pInt.height)
+                    return bArea * 2.0 + pArea
+                }
+
+                var bestRect = chosen
+                var bestScore = overlapPenalty(chosen)
+                for cand in candidates {
+                    let score = overlapPenalty(cand)
+                    if score < bestScore {
+                        bestScore = score
+                        bestRect = cand
+                        if bestScore <= 0.1 {
+                            break
+                        }
+                    }
+                }
+                chosen = bestRect
+            }
+        }
+
+        panel.setFrame(chosen, display: true)
     }
 
     private func scheduleAutoFadeIfNeeded() {

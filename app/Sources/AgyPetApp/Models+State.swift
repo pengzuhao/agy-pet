@@ -241,6 +241,18 @@ struct AudioPlayEvent: Codable, Equatable {
 
 struct AudioStopEvent: Codable, Equatable {
     let reason: String?
+    let gen: UInt64?
+
+    init(reason: String? = nil, gen: UInt64? = nil) {
+        self.reason = reason
+        self.gen = gen
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.reason = try? c.decode(String.self, forKey: .reason)
+        self.gen = try? c.decode(UInt64.self, forKey: .gen)
+    }
 }
 
 enum ChatModePhase: String, Codable, Equatable {
