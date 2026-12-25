@@ -18,6 +18,11 @@ public sealed class TrayIconManager : IDisposable
     private AppConfig _config = new();
     private List<PackManifest> _packs = new();
     private VoiceRuntimeStatus? _voiceRuntime;
+    private TriageSnapshot _triage = TriageSnapshot.Empty();
+    private string _voiceInputState = "idle"; // idle | recording | transcribing
+    private bool _hotkeyRegistered;
+    private string _hotkeyLabel = "Ctrl+Alt+Space";
+    private bool _rebuildPending;
 
     public event Action? ShowOrFocusPetRequested;
     public event Action? TogglePetVisibilityRequested;
@@ -27,6 +32,10 @@ public sealed class TrayIconManager : IDisposable
     public event Action? VoiceUninstallRequested;
     public event Action<string>? SwitchPackRequested;
     public event Action? ToggleShowcaseRequested;
+    public event Action? ToggleVoiceInputRequested;
+    public event Action<string, string>? TriageApprovalRequested;
+    public event Action<string, string>? JumpToIdeRequested;
+    public event Action? RefreshTriageRequested;
     public event Action? QuitRequested;
 
     public TrayIconManager()
@@ -57,6 +66,16 @@ public sealed class TrayIconManager : IDisposable
             }
         };
 
+        _menu.Opening += (_, _) => Dispatch(() => RefreshTriageRequested?.Invoke());
+        _menu.Closed += (_, _) =>
+        {
+            if (_rebuildPending)
+            {
+                _rebuildPending = false;
+                RebuildMenu();
+            }
+        };
+
         RebuildMenu();
     }
 
@@ -75,12 +94,61 @@ public sealed class TrayIconManager : IDisposable
         _packs = packs;
         _voiceRuntime = voiceRuntime;
 
-        var modeTag = IsMinimalMode ? "极简模式" : "超级模式";
-        var tooltip = $"AGY-Pet · {(_connected ? "已连接" : "离线")} · {modeTag}";
-        _notifyIcon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
+        UpdateNotifyIconTooltip();
+        RequestRebuildMenu();
+    }
 
+    public void UpdateTriage(TriageSnapshot? triage)
+    {
+        _triage = triage ?? TriageSnapshot.Empty();
+        UpdateNotifyIconTooltip();
+        RequestRebuildMenu();
+    }
+
+    public void UpdateVoiceInputState(string state, bool hotkeyRegistered, string hotkeyLabel = "Ctrl+Alt+Space")
+    {
+        _voiceInputState = string.IsNullOrWhiteSpace(state) ? "idle" : state.Trim().ToLowerInvariant();
+        _hotkeyRegistered = hotkeyRegistered;
+        _hotkeyLabel = string.IsNullOrWhiteSpace(hotkeyLabel) ? "Ctrl+Alt+Space" : hotkeyLabel;
+
+        UpdateNotifyIconTooltip();
+        RequestRebuildMenu();
+    }
+
+    private void UpdateNotifyIconTooltip()
+    {
+        var modeTag = IsMinimalMode ? "极简模式" : "超级模式";
+        int needsCount = GetNeedsYouCount();
+        string tooltip;
+        if (string.Equals(_voiceInputState, "recording", StringComparison.OrdinalIgnoreCase))
+        {
+            tooltip = $"AGY-Pet · 正在录音 ({_hotkeyLabel} 结束)";
+        }
+        else if (needsCount > 0)
+        {
+            tooltip = $"AGY-Pet · Needs You ({needsCount}) · {modeTag}";
+        }
+        else
+        {
+            tooltip = $"AGY-Pet · {(_connected ? "已连接" : "离线")} · {modeTag}";
+        }
+
+        _notifyIcon.Text = tooltip.Length > 63 ? tooltip[..63] : tooltip;
+    }
+
+    private void RequestRebuildMenu()
+    {
+        if (_menu.Visible)
+        {
+            _rebuildPending = true;
+            return;
+        }
+        _rebuildPending = false;
         RebuildMenu();
     }
+
+    private int GetNeedsYouCount()
+        => Math.Max(_triage.Counts.NeedsYou, _triage.NeedsYou.Count);
 
     public void ShowBalloon(string title, string message, Forms.ToolTipIcon icon = Forms.ToolTipIcon.Info)
     {
@@ -99,7 +167,13 @@ public sealed class TrayIconManager : IDisposable
 
     private void RebuildMenu()
     {
+        var oldItems = new Forms.ToolStripItem[_menu.Items.Count];
+        _menu.Items.CopyTo(oldItems, 0);
         _menu.Items.Clear();
+        foreach (var old in oldItems)
+        {
+            try { old.Dispose(); } catch { }
+        }
 
         var activePack = _packs.FirstOrDefault(p => string.Equals(p.Id, _config.PackId, StringComparison.OrdinalIgnoreCase));
         var packLabel = activePack?.SelfName ?? activePack?.Name ?? _config.PackId;
@@ -109,6 +183,16 @@ public sealed class TrayIconManager : IDisposable
 
         var headerItem = new Forms.ToolStripMenuItem(statusText) { Enabled = false };
         _menu.Items.Add(headerItem);
+        _menu.Items.Add(new Forms.ToolStripSeparator());
+
+        // Global Push-to-Talk Voice Input toggle
+        var voiceInputItem = BuildVoiceInputMenuItem();
+        _menu.Items.Add(voiceInputItem);
+
+        // Live Triage Queue ("Needs You (N)") submenu
+        var triageMenu = BuildTriageMenuItem();
+        _menu.Items.Add(triageMenu);
+
         _menu.Items.Add(new Forms.ToolStripSeparator());
 
         // Runtime mode submenu
@@ -243,6 +327,177 @@ public sealed class TrayIconManager : IDisposable
         }
 
         return voiceMenu;
+    }
+
+    private Forms.ToolStripMenuItem BuildVoiceInputMenuItem()
+    {
+        string label;
+        bool isChecked = false;
+        bool enabled = true;
+
+        if (string.Equals(_voiceInputState, "recording", StringComparison.OrdinalIgnoreCase))
+        {
+            label = $"🔴 Stop Voice Input ({_hotkeyLabel})";
+            isChecked = true;
+        }
+        else if (string.Equals(_voiceInputState, "transcribing", StringComparison.OrdinalIgnoreCase))
+        {
+            label = "⏳ Transcribing...";
+            enabled = false;
+        }
+        else
+        {
+            label = _hotkeyRegistered
+                ? $"🎙️ Voice Input ({_hotkeyLabel})"
+                : $"🎙️ Voice Input ({_hotkeyLabel} · 热键未注册)";
+        }
+
+        var item = new Forms.ToolStripMenuItem(label)
+        {
+            Checked = isChecked,
+            Enabled = enabled
+        };
+        item.Click += (_, _) => Dispatch(() => ToggleVoiceInputRequested?.Invoke());
+        return item;
+    }
+
+    private Forms.ToolStripMenuItem BuildTriageMenuItem()
+    {
+        int needsCount = GetNeedsYouCount();
+        int erroredCount = Math.Max(_triage.Counts.Errored, _triage.Errored.Count);
+        int workingCount = Math.Max(_triage.Counts.Working, _triage.Working.Count);
+
+        string title;
+        if (needsCount > 0)
+        {
+            title = $"🛡️ Needs You ({needsCount})";
+        }
+        else if (erroredCount > 0)
+        {
+            title = $"⚠️ Needs You (0 · {erroredCount} 异常)";
+        }
+        else if (workingCount > 0)
+        {
+            title = $"🛡️ Needs You (0 · {workingCount} 运行中)";
+        }
+        else
+        {
+            title = "🛡️ Needs You (0)";
+        }
+
+        var triageMenu = new Forms.ToolStripMenuItem(title);
+
+        if (_triage.NeedsYou.Count == 0)
+        {
+            triageMenu.DropDownItems.Add(new Forms.ToolStripMenuItem("✓ 暂无待审批项目") { Enabled = false });
+        }
+        else
+        {
+            foreach (var item in _triage.NeedsYou)
+            {
+                var agentLabel = ResolveAgentDisplay(item);
+                var body = ResolveTriageSummary(item, "等待审批");
+                var ageTag = item.AgeSec > 0 ? $" · {FormatAge(item.AgeSec)}" : string.Empty;
+                var entryMenu = new Forms.ToolStripMenuItem($"🛡️ [{agentLabel}] {TruncateText(body, 42)}{ageTag}");
+
+                var reqId = item.RequestId;
+                var agent = !string.IsNullOrWhiteSpace(item.Agent) ? item.Agent : item.AgentName;
+                var workspace = item.Workspace;
+
+                if (item.CanApprove && !string.IsNullOrWhiteSpace(reqId))
+                {
+                    var allowItem = new Forms.ToolStripMenuItem("✅ Allow");
+                    allowItem.Click += (_, _) => Dispatch(() => TriageApprovalRequested?.Invoke(reqId, "allow"));
+                    entryMenu.DropDownItems.Add(allowItem);
+
+                    var denyItem = new Forms.ToolStripMenuItem("❌ Deny");
+                    denyItem.Click += (_, _) => Dispatch(() => TriageApprovalRequested?.Invoke(reqId, "deny"));
+                    entryMenu.DropDownItems.Add(denyItem);
+
+                    entryMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+                }
+
+                var jumpItem = new Forms.ToolStripMenuItem("↗️ Jump to IDE");
+                jumpItem.Click += (_, _) => Dispatch(() => JumpToIdeRequested?.Invoke(agent, workspace));
+                entryMenu.DropDownItems.Add(jumpItem);
+
+                if (!string.IsNullOrWhiteSpace(workspace))
+                {
+                    entryMenu.DropDownItems.Add(new Forms.ToolStripMenuItem($"📁 {TruncateText(workspace, 46)}") { Enabled = false });
+                }
+
+                triageMenu.DropDownItems.Add(entryMenu);
+            }
+        }
+
+        if (_triage.Errored.Count > 0)
+        {
+            triageMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+            triageMenu.DropDownItems.Add(new Forms.ToolStripMenuItem($"⚠️ Errored ({_triage.Errored.Count})") { Enabled = false });
+            foreach (var item in _triage.Errored.Take(6))
+            {
+                var agentLabel = ResolveAgentDisplay(item);
+                var body = ResolveTriageSummary(item, "任务异常");
+                var agent = !string.IsNullOrWhiteSpace(item.Agent) ? item.Agent : item.AgentName;
+                var workspace = item.Workspace;
+                var errItem = new Forms.ToolStripMenuItem($"⚠️ [{agentLabel}] {TruncateText(body, 38)} · Jump to IDE");
+                errItem.Click += (_, _) => Dispatch(() => JumpToIdeRequested?.Invoke(agent, workspace));
+                triageMenu.DropDownItems.Add(errItem);
+            }
+        }
+
+        if (_triage.Working.Count > 0)
+        {
+            triageMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+            triageMenu.DropDownItems.Add(new Forms.ToolStripMenuItem($"⚡ Working ({_triage.Working.Count})") { Enabled = false });
+            foreach (var item in _triage.Working.Take(6))
+            {
+                var agentLabel = ResolveAgentDisplay(item);
+                var body = ResolveTriageSummary(item, "运行中");
+                var agent = !string.IsNullOrWhiteSpace(item.Agent) ? item.Agent : item.AgentName;
+                var workspace = item.Workspace;
+                var workItem = new Forms.ToolStripMenuItem($"⚡ [{agentLabel}] {TruncateText(body, 38)} · Jump to IDE");
+                workItem.Click += (_, _) => Dispatch(() => JumpToIdeRequested?.Invoke(agent, workspace));
+                triageMenu.DropDownItems.Add(workItem);
+            }
+        }
+
+        triageMenu.DropDownItems.Add(new Forms.ToolStripSeparator());
+        var refreshItem = new Forms.ToolStripMenuItem("↻ Refresh Queue");
+        refreshItem.Click += (_, _) => Dispatch(() => RefreshTriageRequested?.Invoke());
+        triageMenu.DropDownItems.Add(refreshItem);
+
+        return triageMenu;
+    }
+
+    private static string ResolveAgentDisplay(TriageItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.AgentName)) return item.AgentName.Trim();
+        if (!string.IsNullOrWhiteSpace(item.Agent)) return item.Agent.Trim();
+        return "Agent";
+    }
+
+    private static string ResolveTriageSummary(TriageItem item, string fallback)
+    {
+        var raw = !string.IsNullOrWhiteSpace(item.Summary)
+            ? item.Summary
+            : (!string.IsNullOrWhiteSpace(item.Title)
+                ? item.Title
+                : (!string.IsNullOrWhiteSpace(item.ToolName) ? item.ToolName : fallback));
+        return string.Join(" ", raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    private static string FormatAge(int ageSec)
+    {
+        if (ageSec < 60) return $"{ageSec}s";
+        if (ageSec < 3600) return $"{ageSec / 60}m";
+        return $"{ageSec / 3600}h";
+    }
+
+    private static string TruncateText(string text, int maxLength)
+    {
+        if (maxLength <= 1 || text.Length <= maxLength) return text;
+        return text[..(maxLength - 1)] + "…";
     }
 
     private static void Dispatch(Action action)

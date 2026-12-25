@@ -113,6 +113,17 @@ final class BubblePanelController: NSObject {
     var activeApproval: ApprovalRequest?
     var approvalDeadline: Date?
     var approvalTotalSec: TimeInterval = 30.0
+    var approvalQueueIndex: Int = 1
+    var approvalQueueTotal: Int = 1
+    var activeApprovalAgent: String?
+    var activeApprovalWorkspace: String?
+    var onJumpToApprovalAgent: ((String, String?) -> Void)?
+
+    private weak var approvalQueueBadgeView: ApprovalQueueBadgeView?
+    private var lastTriageFetchedRequestID: String?
+    private var approvalTriageTask: Task<Void, Never>?
+    private lazy var approvalTriageClient = DaemonClient()
+    private static let approvalEnhancedCardID = NSUserInterfaceItemIdentifier("agypet.approval.triageEnhanced")
 
     nonisolated(unsafe) var dismissTimer: Timer?
     nonisolated(unsafe) var quotaHoverHideTimer: Timer?
@@ -411,6 +422,8 @@ final class BubblePanelController: NSObject {
         quotaCountdownTimer = nil
         approvalCountdownTimer?.invalidate()
         approvalCountdownTimer = nil
+        approvalTriageTask?.cancel()
+        approvalTriageTask = nil
     }
 
     func clearLiveRefs() {
@@ -426,6 +439,7 @@ final class BubblePanelController: NSObject {
         chatStageFallbackControlsRow = nil
         approvalCountdownLabel = nil
         approvalProgressBar = nil
+        approvalQueueBadgeView = nil
         quotaCountdownBindings.removeAll()
         quotaRefreshButton = nil
         quotaPinButton = nil
@@ -458,6 +472,7 @@ final class BubblePanelController: NSObject {
         dismissTimer = nil
         stopModeTimers()
         clearQuotaState()
+        lastTriageFetchedRequestID = nil
         isHoveringBubble = false
         activeContent = .none
         renderedBubbleIDs.removeAll()
@@ -491,10 +506,140 @@ final class BubblePanelController: NSObject {
     // MARK: - Sizing & Smart Vertical/Side Positioning
 
     func updateDesiredSizeFromLayout() {
+        if case let .approval(req) = activeContent {
+            enhanceApprovalCardIfNeeded(for: req)
+        }
         rootView.layoutSubtreeIfNeeded()
         let fit = rootView.fittingSize
         if fit.width > 20, fit.height > 20 {
             desiredSize = NSSize(width: ceil(fit.width), height: ceil(fit.height))
+        }
+    }
+
+    // MARK: - Approval Queue Counter Badge & 1-Click Jump Enhancement
+
+    /// Updates the live approval queue position (`Needs You (k/N)`) and agent/workspace target.
+    func updateApprovalTriageContext(from snapshot: TriageSnapshot) {
+        guard case let .approval(req) = activeContent else { return }
+        let items = snapshot.needsYou
+        let total = max(1, items.count)
+        var idx = 1
+        var matched: TriageItem?
+        for (i, item) in items.enumerated() {
+            if item.requestId == req.requestId || item.id == req.requestId {
+                idx = i + 1
+                matched = item
+                break
+            }
+            if let conv = req.conversationId, !conv.isEmpty, item.conversationId == conv {
+                idx = i + 1
+                matched = item
+                break
+            }
+        }
+        approvalQueueIndex = idx
+        approvalQueueTotal = total
+        if let m = matched {
+            if !m.agent.isEmpty { activeApprovalAgent = m.agent }
+            if !m.workspace.isEmpty { activeApprovalWorkspace = m.workspace }
+        }
+        applyApprovalQueueBadgeDisplay()
+    }
+
+    private func applyApprovalQueueBadgeDisplay() {
+        guard let badge = approvalQueueBadgeView else { return }
+        let shouldShow = approvalQueueTotal > 1
+        badge.isHidden = !shouldShow
+        if shouldShow {
+            badge.setText("Needs You (\(approvalQueueIndex)/\(approvalQueueTotal))")
+        }
+        rootView.layoutSubtreeIfNeeded()
+        let fit = rootView.fittingSize
+        if fit.width > 20, fit.height > 20 {
+            desiredSize = NSSize(width: ceil(fit.width), height: ceil(fit.height))
+        }
+        if isVisible && !isSuppressed {
+            reposition()
+        }
+    }
+
+    private func resolvedApprovalAgent(for req: ApprovalRequest) -> String {
+        if let explicit = activeApprovalAgent, !explicit.isEmpty { return explicit }
+        if let aid = req.agentId, !aid.isEmpty { return aid }
+        if let aname = req.agentName, !aname.isEmpty { return aname }
+        if let conv = req.conversationId, let colonIdx = conv.firstIndex(of: ":") {
+            let prefix = String(conv[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty { return prefix }
+        }
+        return "agy"
+    }
+
+    private func enhanceApprovalCardIfNeeded(for req: ApprovalRequest) {
+        guard let card = rootView.currentContentView as? GlassCardView else { return }
+        let s = CGFloat(bubbleScale)
+
+        if card.identifier != Self.approvalEnhancedCardID {
+            card.identifier = Self.approvalEnhancedCardID
+
+            // Give the 4-button action bar (Allow / Deny / IDE / Jump) generous width so labels never clip.
+            for constraint in card.constraints where constraint.firstAttribute == .width && constraint.relation == .equal {
+                constraint.constant = max(constraint.constant, (392.0 * s).rounded())
+            }
+
+            if let bodyStack = card.bodyView.subviews.first as? NSStackView {
+                // 1. Insert queue count badge ("Needs You (1/N)") into headerRow
+                if let headerRow = bodyStack.arrangedSubviews.first as? NSStackView {
+                    let queueBadge = ApprovalQueueBadgeView(
+                        text: "Needs You (\(approvalQueueIndex)/\(max(2, approvalQueueTotal)))",
+                        scale: s
+                    )
+                    queueBadge.isHidden = (approvalQueueTotal <= 1)
+                    let insertIdx = min(1, headerRow.arrangedSubviews.count)
+                    headerRow.insertArrangedSubview(queueBadge, at: insertIdx)
+                    approvalQueueBadgeView = queueBadge
+                }
+
+                // 2. Append compact 1-click "↗ Jump" button to btnRow without altering Allow/Deny flow
+                if let btnRow = bodyStack.arrangedSubviews.last as? NSStackView {
+                    let jumpBtn = BubbleActionButton(title: "↗ Jump", style: .neutral, scale: s)
+                    jumpBtn.toolTip = "跳转到对应 IDE / 终端窗口（不中断审批流程）"
+                    jumpBtn.onClick = { [weak self] in
+                        guard let self = self else { return }
+                        let agent = self.resolvedApprovalAgent(for: req)
+                        let workspace = self.activeApprovalWorkspace
+                        if let cb = self.onJumpToApprovalAgent {
+                            cb(agent, workspace)
+                        } else {
+                            DaemonClient.focusAgentApp(agent: agent, workspace: workspace)
+                        }
+                    }
+                    btnRow.distribution = .fill
+                    btnRow.spacing = 6.0
+                    btnRow.addArrangedSubview(jumpBtn)
+                    let buttons = btnRow.arrangedSubviews
+                    if buttons.count == 4 {
+                        buttons[0].widthAnchor.constraint(equalTo: buttons[1].widthAnchor).isActive = true
+                        buttons[2].widthAnchor.constraint(equalToConstant: (68.0 * s).rounded()).isActive = true
+                        buttons[3].widthAnchor.constraint(equalToConstant: (66.0 * s).rounded()).isActive = true
+                    }
+                }
+            }
+        }
+
+        // Kick off a single live /api/triage fetch per approval request to populate 1/N queue badge & workspace
+        if lastTriageFetchedRequestID != req.requestId {
+            lastTriageFetchedRequestID = req.requestId
+            activeApprovalAgent = req.agentId ?? req.agentName
+            activeApprovalWorkspace = nil
+            approvalTriageTask?.cancel()
+            approvalTriageTask = Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                guard let snap = await self.approvalTriageClient.fetchTriage(timeout: 3.0), !Task.isCancelled else {
+                    return
+                }
+                guard self.activeApproval?.requestId == req.requestId else { return }
+                self.updateApprovalTriageContext(from: snap)
+            }
         }
     }
 
@@ -758,6 +903,7 @@ final class BubbleRootView: NSView {
 
     private var hoverTrackingArea: NSTrackingArea?
     private let contentHolder = NSView()
+    var currentContentView: NSView? { contentHolder.subviews.first }
     private let tailView = BubbleTailView()
     private var tailEnabled: Bool = false
     private var tailAnchorCards: [NSView] = []
@@ -1671,6 +1817,58 @@ final class WrappingLabel: NSTextField {
         guard let cell = self.cell else { return super.intrinsicContentSize }
         let measured = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: fixedMaxWidth, height: .greatestFiniteMagnitude))
         return NSSize(width: min(fixedMaxWidth, ceil(measured.width) + 2), height: ceil(measured.height) + 2)
+    }
+}
+
+// MARK: - Dynamic Approval Queue Counter Badge ("Needs You (1/N)")
+
+final class ApprovalQueueBadgeView: NSView {
+    private let label: NSTextField
+
+    init(text: String, scale s: CGFloat) {
+        self.label = NSTextField(labelWithString: text)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.borderWidth = 1.0
+        layer?.backgroundColor = NSColor(srgbRed: 0.961, green: 0.451, blue: 0.086, alpha: 0.28).cgColor
+        layer?.borderColor = NSColor(srgbRed: 0.992, green: 0.749, blue: 0.240, alpha: 0.58).cgColor
+        translatesAutoresizingMaskIntoConstraints = false
+
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5 * s, weight: .semibold)
+        label.textColor = NSColor(srgbRed: 1.0, green: 0.945, blue: 0.800, alpha: 1.0)
+        label.drawsBackground = false
+        label.isBezeled = false
+        label.isBordered = false
+        label.isEditable = false
+        label.isSelectable = false
+        label.lineBreakMode = .byTruncatingTail
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        let padH = max(6.0, (7.0 * s).rounded())
+        let padV = max(2.0, (3.0 * s).rounded())
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padH),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -padH),
+            label.topAnchor.constraint(equalTo: topAnchor, constant: padV),
+            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padV)
+        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setText(_ text: String) {
+        label.stringValue = text
+        invalidateIntrinsicContentSize()
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2.0
     }
 }
 

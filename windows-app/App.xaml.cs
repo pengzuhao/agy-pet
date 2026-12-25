@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
 using AgyPet.Windows.Models;
 using AgyPet.Windows.Services;
 using AgyPet.Windows.Windows;
@@ -12,6 +15,8 @@ public partial class App : Application
 {
     private const string SingleInstanceMutexName = @"Global\AgyPetWindowsSingleInstance";
     private const string ActivateSignalName = @"Global\AgyPetWindowsActivateSignal";
+    private const int PttHotkeyId = 0xA671;
+    private const string PttHotkeyLabel = "Ctrl+Alt+Space";
 
     private Mutex? _instanceMutex;
     private EventWaitHandle? _activateEvent;
@@ -20,6 +25,11 @@ public partial class App : Application
     private Process? _managedDaemonProcess;
     private DaemonClient? _daemon;
     private AudioPlaybackService? _audio;
+    private VoiceCaptureService? _voiceCapture;
+    private HwndSource? _hotkeyHwndSource;
+    private bool _hotkeyRegistered;
+    private bool _isVoiceTranscribing;
+    private CancellationTokenSource? _voiceFlowCts;
     private TrayIconManager? _tray;
     private PetWindow? _petWindow;
     private BubbleWindow? _bubbleWindow;
@@ -32,6 +42,10 @@ public partial class App : Application
     private List<VoicePreset> _voices = new();
     private HealthResponse? _health;
     private VoiceRuntimeStatus? _voiceRuntime;
+    private StateSnapshot? _lastStateSnapshot;
+    private TriageSnapshot _triage = TriageSnapshot.Empty();
+    private readonly SemaphoreSlim _triageRefreshGate = new(1, 1);
+    private DispatcherTimer? _triagePollTimer;
     private bool _showcaseActive;
     private string? _startupModeOverride;
     private bool _openSettingsOnStart;
@@ -67,6 +81,11 @@ public partial class App : Application
 
         _daemon = new DaemonClient();
         _audio = new AudioPlaybackService(_daemon);
+        _voiceCapture = new VoiceCaptureService();
+        _voiceCapture.MaxDurationReached += () =>
+        {
+            Dispatcher.BeginInvoke(() => _ = StopAndTranscribeVoiceAsync(maxCapReached: true));
+        };
 
         await EnsureDaemonRunningAsync();
 
@@ -75,6 +94,8 @@ public partial class App : Application
         _tray = new TrayIconManager();
 
         WireEvents();
+        RegisterGlobalHotkey();
+        StartTriagePolling();
 
         _petWindow.Show();
         await RefreshCatalogAsync();
@@ -88,14 +109,23 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        try { _triagePollTimer?.Stop(); } catch { }
+        try { _voiceFlowCts?.Cancel(); } catch { }
+        try { _voiceFlowCts?.Dispose(); } catch { }
+        _voiceFlowCts = null;
+
+        UnregisterGlobalHotkey();
+
         try { _signalCts?.Cancel(); } catch { }
         try { _activateEvent?.Set(); } catch { }
         try { _activateEvent?.Dispose(); } catch { }
         try { _signalCts?.Dispose(); } catch { }
 
+        try { _voiceCapture?.Dispose(); } catch { }
         try { _tray?.Dispose(); } catch { }
         try { _audio?.Dispose(); } catch { }
         try { _daemon?.Dispose(); } catch { }
+        try { _triageRefreshGate.Dispose(); } catch { }
 
         StopManagedDaemon();
 
@@ -427,6 +457,10 @@ public partial class App : Application
         _tray.VoiceUninstallRequested += async () => await TriggerVoiceUninstallAsync();
         _tray.SwitchPackRequested += async packId => await _daemon.PatchConfigAsync(new { packId });
         _tray.ToggleShowcaseRequested += async () => await ToggleShowcaseAsync();
+        _tray.ToggleVoiceInputRequested += async () => await ToggleVoiceInputAsync();
+        _tray.TriageApprovalRequested += async (reqId, decision) => await HandleTriageApprovalAsync(reqId, decision);
+        _tray.JumpToIdeRequested += HandleJumpToIde;
+        _tray.RefreshTriageRequested += () => _ = RefreshTriageAsync();
         _tray.QuitRequested += QuitApplication;
 
         // Daemon SSE events -> UI Dispatcher
@@ -445,8 +479,16 @@ public partial class App : Application
         _daemon.StateReceived += snap => Dispatcher.BeginInvoke(() => ApplyStateSnapshot(snap));
         _daemon.ConfigReceived += cfg => Dispatcher.BeginInvoke(() => ApplyConfig(cfg));
         _daemon.BubbleReceived += bubble => Dispatcher.BeginInvoke(() => _bubbleWindow.ShowSpeechBubble(bubble));
-        _daemon.ApprovalReceived += req => Dispatcher.BeginInvoke(() => _bubbleWindow.ShowApproval(req));
-        _daemon.ApprovalResolvedReceived += res => Dispatcher.BeginInvoke(() => _bubbleWindow.ResolveApproval(res.RequestId));
+        _daemon.ApprovalReceived += req => Dispatcher.BeginInvoke(() =>
+        {
+            _bubbleWindow.ShowApproval(req);
+            _ = RefreshTriageAsync();
+        });
+        _daemon.ApprovalResolvedReceived += res => Dispatcher.BeginInvoke(() =>
+        {
+            _bubbleWindow.ResolveApproval(res.RequestId);
+            _ = RefreshTriageAsync();
+        });
         _daemon.AudioPlayReceived += ev =>
         {
             if (_audio != null && _config.TtsEnabled && !string.Equals(_config.RuntimeMode, "minimal", StringComparison.OrdinalIgnoreCase))
@@ -508,10 +550,17 @@ public partial class App : Application
         {
             SyncTrayAndSettings();
         }
+
+        await RefreshTriageAsync();
     }
 
     private void ApplyStateSnapshot(StateSnapshot snap)
     {
+        var prevPending = _lastStateSnapshot?.PendingApprovals ?? -1;
+        var prevActive = _lastStateSnapshot?.ActiveSessions?.Count ?? -1;
+        var prevCompleted = _lastStateSnapshot?.CompletedTasks?.Count ?? -1;
+        _lastStateSnapshot = snap;
+
         if (snap.Config != null)
         {
             ApplyConfig(snap.Config);
@@ -534,6 +583,13 @@ public partial class App : Application
 
         _settingsWindow?.UpdateShowcaseActive(_showcaseActive);
         SyncTrayAndSettings();
+
+        int curActive = snap.ActiveSessions?.Count ?? 0;
+        int curCompleted = snap.CompletedTasks?.Count ?? 0;
+        if (prevPending != snap.PendingApprovals || prevActive != curActive || prevCompleted != curCompleted)
+        {
+            _ = RefreshTriageAsync();
+        }
     }
 
     private void ApplyConfig(AppConfig cfg)
@@ -728,5 +784,409 @@ public partial class App : Application
     private void QuitApplication()
     {
         Shutdown(0);
+    }
+
+    // --- Global Push-to-Talk Hotkey & Voice Input Pipeline ---
+
+    private void RegisterGlobalHotkey()
+    {
+        UnregisterGlobalHotkey();
+
+        try
+        {
+            var parameters = new HwndSourceParameters("AgyPetGlobalHotkeyHost")
+            {
+                Width = 0,
+                Height = 0,
+                PositionX = 0,
+                PositionY = 0,
+                WindowStyle = 0,
+                ParentWindow = WindowInterop.HwndMessage
+            };
+
+            _hotkeyHwndSource = new HwndSource(parameters);
+            _hotkeyHwndSource.AddHook(HotkeyWndProc);
+
+            uint modifiers = WindowInterop.ModControl | WindowInterop.ModAlt | WindowInterop.ModNoRepeat;
+            _hotkeyRegistered = WindowInterop.RegisterHotKey(
+                _hotkeyHwndSource.Handle,
+                PttHotkeyId,
+                modifiers,
+                WindowInterop.VkSpace);
+
+            if (!_hotkeyRegistered)
+            {
+                int err = Marshal.GetLastWin32Error();
+                Debug.WriteLine($"[AgyPet] RegisterHotKey({PttHotkeyLabel}) failed (Win32 error {err}); tray Voice Input remains available.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _hotkeyRegistered = false;
+            Debug.WriteLine($"[AgyPet] Failed to create global hotkey host window: {ex.Message}");
+        }
+
+        SyncTrayVoiceState();
+    }
+
+    private void UnregisterGlobalHotkey()
+    {
+        var source = _hotkeyHwndSource;
+        _hotkeyHwndSource = null;
+
+        if (source != null)
+        {
+            if (_hotkeyRegistered && source.Handle != IntPtr.Zero)
+            {
+                try { _ = WindowInterop.UnregisterHotKey(source.Handle, PttHotkeyId); } catch { }
+            }
+            try { source.RemoveHook(HotkeyWndProc); } catch { }
+            try { source.Dispose(); } catch { }
+        }
+
+        _hotkeyRegistered = false;
+    }
+
+    private IntPtr HotkeyWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WindowInterop.WmHotkey && wParam == new IntPtr(PttHotkeyId))
+        {
+            handled = true;
+            Dispatcher.BeginInvoke(() => _ = ToggleVoiceInputAsync());
+        }
+        return IntPtr.Zero;
+    }
+
+    private void SyncTrayVoiceState()
+    {
+        string state = _isVoiceTranscribing
+            ? "transcribing"
+            : (_voiceCapture?.IsRecording == true ? "recording" : "idle");
+        _tray?.UpdateVoiceInputState(state, _hotkeyRegistered, PttHotkeyLabel);
+    }
+
+    private void ShowVoiceCue(string message, string kind = "status", int ttlMs = 5000, Forms.ToolTipIcon balloonIcon = Forms.ToolTipIcon.Info)
+    {
+        bool petVisible = _petWindow != null && _petWindow.IsVisible && !_petWindow.IsEdgePeekingHidden;
+        if (petVisible && _bubbleWindow != null)
+        {
+            _bubbleWindow.ShowSpeechBubble(new BubblePayload
+            {
+                Id = $"voice-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
+                Text = message,
+                Kind = kind,
+                Emotion = kind == "error" ? "worried" : "neutral",
+                TtlMs = ttlMs
+            });
+        }
+        else
+        {
+            _tray?.ShowBalloon("AGY-Pet 语音输入", message, balloonIcon);
+        }
+    }
+
+    private async Task ToggleVoiceInputAsync()
+    {
+        if (_daemon == null || _voiceCapture == null)
+        {
+            return;
+        }
+
+        if (_isVoiceTranscribing)
+        {
+            ShowVoiceCue("⏳ Transcribing...", "status", 3000);
+            return;
+        }
+
+        if (_voiceCapture.IsRecording)
+        {
+            await StopAndTranscribeVoiceAsync(maxCapReached: false);
+            return;
+        }
+
+        // Barge-in active speech before opening the mic and warm up STT/TTS in the background.
+        _audio?.Stop();
+        _ = _daemon.StopSpeechAsync();
+        _ = _daemon.WarmupVoiceAsync();
+
+        try
+        {
+            _voiceCapture.Start();
+            SyncTrayVoiceState();
+            ShowVoiceCue($"🎙️ Listening... (再按 {PttHotkeyLabel} 发送)", "status", 30000);
+        }
+        catch (Exception ex)
+        {
+            SyncTrayVoiceState();
+            ShowVoiceCue($"⚠️ 麦克风不可用：{ex.Message}", "error", 6500, Forms.ToolTipIcon.Warning);
+        }
+    }
+
+    private async Task StopAndTranscribeVoiceAsync(bool maxCapReached)
+    {
+        if (_daemon == null || _voiceCapture == null || _isVoiceTranscribing)
+        {
+            return;
+        }
+
+        byte[] wavBytes;
+        try
+        {
+            wavBytes = _voiceCapture.StopAndExportWav();
+        }
+        catch (Exception ex)
+        {
+            SyncTrayVoiceState();
+            ShowVoiceCue($"⚠️ 停止录音失败：{ex.Message}", "error", 6000, Forms.ToolTipIcon.Warning);
+            return;
+        }
+
+        if (wavBytes.Length <= 44)
+        {
+            SyncTrayVoiceState();
+            ShowVoiceCue("🎙️ 未录到有效语音，请检查麦克风后再试一次", "error", 4500, Forms.ToolTipIcon.Warning);
+            return;
+        }
+
+        _isVoiceTranscribing = true;
+        SyncTrayVoiceState();
+
+        var cue = maxCapReached
+            ? "⏳ 已达 60 秒录音上限 · Transcribing..."
+            : "⏳ Transcribing...";
+        ShowVoiceCue(cue, "status", 15000);
+
+        _voiceFlowCts?.Cancel();
+        _voiceFlowCts?.Dispose();
+        _voiceFlowCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = _voiceFlowCts.Token;
+
+        try
+        {
+            var transcribe = await _daemon.TranscribeVoiceAsync(wavBytes, ct);
+            if (!transcribe.Ok)
+            {
+                var err = string.IsNullOrWhiteSpace(transcribe.Error) ? "语音引擎暂不可用" : transcribe.Error;
+                ShowVoiceCue($"⚠️ 语音识别失败：{err}", "error", 6500, Forms.ToolTipIcon.Warning);
+                return;
+            }
+
+            var recognizedText = (transcribe.Text ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(recognizedText))
+            {
+                ShowVoiceCue("🎙️ 没有听清你的语音内容，请靠近麦克风重试", "status", 4500);
+                return;
+            }
+
+            ShowVoiceCue($"💬 “{recognizedText}”", "status", 4000);
+
+            var sendRes = await _daemon.SendVoiceInputAsync(recognizedText, ct);
+            if (!sendRes.Ok)
+            {
+                var err = string.IsNullOrWhiteSpace(sendRes.Error) ? "后台引擎未响应" : sendRes.Error;
+                ShowVoiceCue($"⚠️ 发送语音指令失败：{err}", "error", 6500, Forms.ToolTipIcon.Warning);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            ShowVoiceCue("⚠️ 语音识别已取消或超时", "error", 4500, Forms.ToolTipIcon.Warning);
+        }
+        catch (Exception ex)
+        {
+            ShowVoiceCue($"⚠️ 语音处理异常：{ex.Message}", "error", 6000, Forms.ToolTipIcon.Warning);
+        }
+        finally
+        {
+            _isVoiceTranscribing = false;
+            SyncTrayVoiceState();
+        }
+    }
+
+    // --- Triage Queue Sync & Tray Quick Actions ---
+
+    private void StartTriagePolling()
+    {
+        _triagePollTimer?.Stop();
+        _triagePollTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(6)
+        };
+        _triagePollTimer.Tick += (_, _) =>
+        {
+            if (_daemon?.IsConnected == true)
+            {
+                _ = RefreshTriageAsync();
+            }
+        };
+        _triagePollTimer.Start();
+    }
+
+    private async Task RefreshTriageAsync()
+    {
+        if (_daemon == null) return;
+        bool acquired;
+        try
+        {
+            acquired = _triageRefreshGate.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+        if (!acquired)
+        {
+            return;
+        }
+
+        try
+        {
+            var snapshot = await _daemon.GetTriageAsync();
+            if (!snapshot.Available && _lastStateSnapshot != null)
+            {
+                snapshot = BuildFallbackTriageFromState(_lastStateSnapshot);
+            }
+
+            _triage = snapshot;
+            await Dispatcher.InvokeAsync(() => _tray?.UpdateTriage(_triage));
+        }
+        catch
+        {
+            // Keep last known triage snapshot on transient errors.
+        }
+        finally
+        {
+            try { _triageRefreshGate.Release(); } catch { }
+        }
+    }
+
+    private static TriageSnapshot BuildFallbackTriageFromState(StateSnapshot state)
+    {
+        var fallback = new TriageSnapshot { Available = false };
+
+        if (state.Approval != null && !string.IsNullOrWhiteSpace(state.Approval.RequestId))
+        {
+            fallback.NeedsYou.Add(new TriageItem
+            {
+                Id = state.Approval.RequestId,
+                Agent = state.Approval.AgentId ?? string.Empty,
+                AgentName = state.Approval.AgentName ?? state.Approval.AgentId ?? "Agent",
+                Title = state.Approval.ToolName,
+                Summary = !string.IsNullOrWhiteSpace(state.Approval.Summary)
+                    ? state.Approval.Summary
+                    : state.Approval.Command,
+                RequestId = state.Approval.RequestId,
+                CanApprove = true,
+                ToolName = state.Approval.ToolName,
+                Command = state.Approval.Command,
+                ConversationId = state.Approval.ConversationId
+            });
+        }
+
+        if (state.ActiveSessions != null)
+        {
+            foreach (var session in state.ActiveSessions)
+            {
+                if (string.Equals(session.Status, "approval", StringComparison.OrdinalIgnoreCase))
+                {
+                    bool alreadyPresent = !string.IsNullOrWhiteSpace(session.ConversationId) &&
+                                          fallback.NeedsYou.Any(n => string.Equals(n.ConversationId, session.ConversationId, StringComparison.Ordinal));
+                    if (!alreadyPresent)
+                    {
+                        fallback.NeedsYou.Add(new TriageItem
+                        {
+                            Id = session.ConversationId,
+                            Agent = session.AgentId ?? string.Empty,
+                            AgentName = session.AgentName ?? session.AgentId ?? "Agent",
+                            Title = session.LastUserInput ?? string.Empty,
+                            Summary = session.ApprovalSummary ?? session.LastTool ?? session.LastUserInput ?? "等待审批",
+                            Workspace = session.Cwd ?? string.Empty,
+                            CanApprove = false,
+                            ToolName = session.LastTool ?? string.Empty,
+                            ConversationId = session.ConversationId
+                        });
+                    }
+                }
+                else
+                {
+                    fallback.Working.Add(new TriageItem
+                    {
+                        Id = session.ConversationId,
+                        Agent = session.AgentId ?? string.Empty,
+                        AgentName = session.AgentName ?? session.AgentId ?? "Agent",
+                        Title = session.LastUserInput ?? string.Empty,
+                        Summary = session.LastUserInput ?? session.LastTool ?? "运行中",
+                        Workspace = session.Cwd ?? string.Empty,
+                        ToolName = session.LastTool ?? string.Empty,
+                        ConversationId = session.ConversationId,
+                        Status = session.Status
+                    });
+                }
+            }
+        }
+
+        if (state.CompletedTasks != null)
+        {
+            foreach (var task in state.CompletedTasks)
+            {
+                var item = new TriageItem
+                {
+                    Id = task.ConversationId,
+                    Agent = task.AgentId ?? string.Empty,
+                    AgentName = task.AgentName ?? task.AgentId ?? "Agent",
+                    Summary = task.Summary,
+                    ConversationId = task.ConversationId,
+                    Status = task.Status
+                };
+                if (string.Equals(task.Status, "error", StringComparison.OrdinalIgnoreCase))
+                {
+                    fallback.Errored.Add(item);
+                }
+                else
+                {
+                    fallback.Done.Add(item);
+                }
+            }
+        }
+
+        fallback.Counts = new TriageCounts
+        {
+            NeedsYou = fallback.NeedsYou.Count,
+            Errored = fallback.Errored.Count,
+            Working = fallback.Working.Count,
+            Done = fallback.Done.Count,
+            Total = fallback.NeedsYou.Count + fallback.Errored.Count + fallback.Working.Count + fallback.Done.Count
+        };
+        return fallback;
+    }
+
+    private async Task HandleTriageApprovalAsync(string requestId, string decision)
+    {
+        if (_daemon == null || string.IsNullOrWhiteSpace(requestId)) return;
+
+        bool ok = await _daemon.ResolveApprovalAsync(requestId, decision);
+        if (ok)
+        {
+            _bubbleWindow?.ResolveApproval(requestId);
+            var msg = string.Equals(decision, "allow", StringComparison.OrdinalIgnoreCase)
+                ? "✅ 已允许审批请求"
+                : "❌ 已拒绝审批请求";
+            ShowVoiceCue(msg, "status", 3000);
+        }
+        else
+        {
+            ShowVoiceCue("⚠️ 审批操作失败，请检查后台连接或该请求已过期", "error", 4500, Forms.ToolTipIcon.Warning);
+        }
+
+        await RefreshTriageAsync();
+    }
+
+    private void HandleJumpToIde(string agent, string workspace)
+    {
+        bool focused = WindowInterop.TryFocusAgentWindow(agent, workspace);
+        if (!focused)
+        {
+            var suffix = string.IsNullOrWhiteSpace(agent) ? string.Empty : $" ({agent})";
+            ShowVoiceCue($"⚠️ 未找到运行中的 IDE 窗口{suffix}", "error", 3500, Forms.ToolTipIcon.Warning);
+        }
     }
 }

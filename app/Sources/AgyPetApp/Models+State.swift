@@ -172,14 +172,27 @@ struct SystemEventResponse: Codable {
 
 struct ApprovalRequest: Codable, Equatable {
     let requestId: String
+    let agentId: String?
+    let agentName: String?
     let toolName: String
     let summary: String
     let command: String
     let timeoutSec: Int
     let conversationId: String?
 
-    init(requestId: String, toolName: String, summary: String, command: String, timeoutSec: Int = 30, conversationId: String? = nil) {
+    init(
+        requestId: String,
+        toolName: String,
+        summary: String,
+        command: String,
+        timeoutSec: Int = 30,
+        conversationId: String? = nil,
+        agentId: String? = nil,
+        agentName: String? = nil
+    ) {
         self.requestId = requestId
+        self.agentId = agentId
+        self.agentName = agentName
         self.toolName = toolName
         self.summary = summary
         self.command = command
@@ -190,6 +203,8 @@ struct ApprovalRequest: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.requestId = (try? c.decode(String.self, forKey: .requestId)) ?? UUID().uuidString
+        self.agentId = try? c.decode(String.self, forKey: .agentId)
+        self.agentName = try? c.decode(String.self, forKey: .agentName)
         self.toolName = (try? c.decode(String.self, forKey: .toolName)) ?? "run_command"
         self.summary = (try? c.decode(String.self, forKey: .summary)) ?? "高风险命令请求"
         self.command = (try? c.decode(String.self, forKey: .command)) ?? ""
@@ -292,6 +307,8 @@ struct QuotaItem: Codable, Equatable {
 
 struct ActiveSessionInfo: Codable, Equatable {
     let conversationId: String
+    let agentId: String?
+    let agentName: String?
     let modelName: String?
     let cwd: String?
     let lastTool: String?
@@ -1282,6 +1299,185 @@ struct VoiceRuntimeStatus: Codable, Equatable, Sendable {
         } else {
             self.processMemMB = 0
         }
+    }
+}
+
+// MARK: - Multi-Agent Triage Queue Models (GET /api/triage)
+
+struct TriageItem: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let agent: String
+    let agentName: String
+    let title: String
+    let summary: String
+    let workspace: String
+    let ageSec: Int
+    let requestId: String?
+    let canApprove: Bool
+    let status: String?
+    let toolName: String?
+    let conversationId: String?
+
+    init(
+        id: String,
+        agent: String,
+        agentName: String,
+        title: String,
+        summary: String,
+        workspace: String = "",
+        ageSec: Int = 0,
+        requestId: String? = nil,
+        canApprove: Bool = false,
+        status: String? = nil,
+        toolName: String? = nil,
+        conversationId: String? = nil
+    ) {
+        self.id = id
+        self.agent = agent
+        self.agentName = agentName
+        self.title = title
+        self.summary = summary
+        self.workspace = workspace
+        self.ageSec = ageSec
+        self.requestId = requestId
+        self.canApprove = canApprove
+        self.status = status
+        self.toolName = toolName
+        self.conversationId = conversationId
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.agent = (try? c.decode(String.self, forKey: .agent)) ?? "agy"
+        self.agentName = (try? c.decode(String.self, forKey: .agentName)) ?? self.agent
+        self.title = (try? c.decode(String.self, forKey: .title)) ?? ""
+        self.summary = (try? c.decode(String.self, forKey: .summary)) ?? self.title
+        self.workspace = (try? c.decode(String.self, forKey: .workspace)) ?? ""
+        self.ageSec = (try? c.decode(Int.self, forKey: .ageSec)) ?? 0
+        let rawReq = try? c.decode(String.self, forKey: .requestId)
+        self.requestId = (rawReq?.isEmpty == false) ? rawReq : nil
+        self.canApprove = (try? c.decode(Bool.self, forKey: .canApprove)) ?? (self.requestId != nil)
+        self.status = try? c.decode(String.self, forKey: .status)
+        self.toolName = try? c.decode(String.self, forKey: .toolName)
+        self.conversationId = try? c.decode(String.self, forKey: .conversationId)
+    }
+
+    var shortAgentLabel: String {
+        switch agent.lowercased() {
+        case "agy", "antigravity": return "AGY"
+        case "claude", "claude-code": return "Claude"
+        case "cursor": return "Cursor"
+        case "codex", "gpt": return "Codex"
+        case "workbuddy": return "WorkBuddy"
+        case "dsh": return "DSH"
+        default:
+            let trimmed = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "Agent" : trimmed
+        }
+    }
+
+    var workspaceBaseName: String {
+        let trimmed = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let last = URL(fileURLWithPath: trimmed).lastPathComponent
+        return (last == "/" || last == ".") ? trimmed : last
+    }
+
+    var formattedAge: String {
+        let s = max(0, ageSec)
+        if s < 60 { return "\(s)s" }
+        let m = s / 60
+        if m < 60 { return "\(m)m" }
+        return "\(m / 60)h"
+    }
+}
+
+struct TriageCounts: Codable, Equatable, Sendable {
+    let needsYou: Int
+    let errored: Int
+    let working: Int
+    let done: Int
+    let total: Int
+
+    static let zero = TriageCounts(needsYou: 0, errored: 0, working: 0, done: 0, total: 0)
+
+    init(needsYou: Int, errored: Int, working: Int, done: Int, total: Int) {
+        self.needsYou = needsYou
+        self.errored = errored
+        self.working = working
+        self.done = done
+        self.total = total
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.needsYou = (try? c.decode(Int.self, forKey: .needsYou)) ?? 0
+        self.errored = (try? c.decode(Int.self, forKey: .errored)) ?? 0
+        self.working = (try? c.decode(Int.self, forKey: .working)) ?? 0
+        self.done = (try? c.decode(Int.self, forKey: .done)) ?? 0
+        self.total = (try? c.decode(Int.self, forKey: .total)) ?? (self.needsYou + self.errored + self.working + self.done)
+    }
+}
+
+struct TriageSnapshot: Codable, Equatable, Sendable {
+    let ok: Bool
+    let generatedAt: String
+    let needsYou: [TriageItem]
+    let errored: [TriageItem]
+    let working: [TriageItem]
+    let done: [TriageItem]
+    let counts: TriageCounts
+
+    static let empty = TriageSnapshot(
+        ok: true,
+        generatedAt: "",
+        needsYou: [],
+        errored: [],
+        working: [],
+        done: [],
+        counts: .zero
+    )
+
+    init(
+        ok: Bool = true,
+        generatedAt: String = "",
+        needsYou: [TriageItem] = [],
+        errored: [TriageItem] = [],
+        working: [TriageItem] = [],
+        done: [TriageItem] = [],
+        counts: TriageCounts? = nil
+    ) {
+        self.ok = ok
+        self.generatedAt = generatedAt
+        self.needsYou = needsYou
+        self.errored = errored
+        self.working = working
+        self.done = done
+        self.counts = counts ?? TriageCounts(
+            needsYou: needsYou.count,
+            errored: errored.count,
+            working: working.count,
+            done: done.count,
+            total: needsYou.count + errored.count + working.count + done.count
+        )
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
+        self.generatedAt = (try? c.decode(String.self, forKey: .generatedAt)) ?? ""
+        self.needsYou = (try? c.decode([TriageItem].self, forKey: .needsYou)) ?? []
+        self.errored = (try? c.decode([TriageItem].self, forKey: .errored)) ?? []
+        self.working = (try? c.decode([TriageItem].self, forKey: .working)) ?? []
+        self.done = (try? c.decode([TriageItem].self, forKey: .done)) ?? []
+        self.counts = (try? c.decode(TriageCounts.self, forKey: .counts)) ?? TriageCounts(
+            needsYou: self.needsYou.count,
+            errored: self.errored.count,
+            working: self.working.count,
+            done: self.done.count,
+            total: self.needsYou.count + self.errored.count + self.working.count + self.done.count
+        )
     }
 }
 

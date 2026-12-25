@@ -21,12 +21,32 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var voiceTranscriptTurnCount: Int = 0
     var isSpeechActive: Bool = false
     var isSpeechPaused: Bool = false
-    var runningTaskCount: Int = 0
-    var pendingApprovalCount: Int = 0
+    var runningTaskCount: Int = 0 {
+        didSet {
+            if runningTaskCount != oldValue {
+                scheduleTriageRefreshIfNeeded(minInterval: 0.8)
+            }
+        }
+    }
+    var pendingApprovalCount: Int = 0 {
+        didSet {
+            if pendingApprovalCount != oldValue {
+                scheduleTriageRefreshIfNeeded(minInterval: 0.4)
+            }
+        }
+    }
+    var triageSnapshot: TriageSnapshot = .empty
     var personas: [PersonaPreset] = PersonaPreset.defaults
     var voices: [VoicePreset] = VoicePreset.defaults
     var packs: [PackInfo] = PackInfo.defaults
 
+    private lazy var triageClient = DaemonClient()
+    private var lastTriageFetchAt: Date = .distantPast
+    private var triageFetchTask: Task<Void, Never>?
+    private weak var openMenu: NSMenu?
+
+    var onTriageApprovalDecision: ((String, String) -> Void)?
+    var onTriageFocusAgent: ((String, String?) -> Void)?
     var onStartVoice: ((VoiceHotkeyMode) -> Void)?
     var onToggleChatMode: (() -> Void)?
     var onStopSpeech: (() -> Void)?
@@ -83,7 +103,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func updateIcon(state: PetState, connected: Bool) {
         self.currentState = state
+        let wasConnected = self.daemonConnected
         self.daemonConnected = connected
+        if connected && (!wasConnected || pendingApprovalCount > 0 || runningTaskCount > 0 || state == .approval) {
+            scheduleTriageRefreshIfNeeded(minInterval: 1.5)
+        } else if !connected {
+            triageSnapshot = .empty
+        }
         guard let button = statusItem.button else { return }
 
         let isApprovalAlert = pendingApprovalCount > 0 || state == .approval
@@ -120,12 +146,55 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         let context = NSMenu()
         context.autoenablesItems = false
         populate(menu: context)
+        if daemonConnected {
+            refreshTriageSnapshot(repopulateMenu: context, force: false)
+        }
         return context
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        openMenu = menu
+        if daemonConnected {
+            refreshTriageSnapshot(repopulateMenu: menu, force: true)
+        }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        if openMenu === menu {
+            openMenu = nil
+        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.autoenablesItems = false
         populate(menu: menu)
+        if daemonConnected {
+            refreshTriageSnapshot(repopulateMenu: menu, force: false)
+        }
+    }
+
+    private func scheduleTriageRefreshIfNeeded(minInterval: TimeInterval) {
+        guard daemonConnected else { return }
+        if Date().timeIntervalSince(lastTriageFetchAt) < minInterval { return }
+        refreshTriageSnapshot(repopulateMenu: openMenu, force: false)
+    }
+
+    private func refreshTriageSnapshot(repopulateMenu targetMenu: NSMenu?, force: Bool) {
+        guard daemonConnected else { return }
+        if !force && Date().timeIntervalSince(lastTriageFetchAt) < 1.0 { return }
+        lastTriageFetchAt = Date()
+        triageFetchTask?.cancel()
+        triageFetchTask = Task { @MainActor [weak self, weak targetMenu] in
+            guard let self = self else { return }
+            guard let snap = await self.triageClient.fetchTriage(timeout: 3.0), !Task.isCancelled else {
+                return
+            }
+            let changed = (snap != self.triageSnapshot)
+            self.triageSnapshot = snap
+            if changed, let liveMenu = targetMenu, self.openMenu === liveMenu {
+                self.populate(menu: liveMenu)
+            }
+        }
     }
 
     // MARK: - SF Symbol & Menu Helpers
@@ -225,6 +294,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         header.isEnabled = false
         menu.addItem(header)
         menu.addItem(.separator())
+
+        // 1.5 Multi-Agent Triage Queue ("You Are the Queue" interactive section)
+        if populateTriageQueueSection(into: menu) {
+            menu.addItem(.separator())
+        }
 
         // 2. Dynamic Speech Controls (only shown while actively speaking)
         if isSpeechActive {
@@ -379,6 +453,185 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             keyEquivalent: "q",
             modifiers: [.command]
         ))
+    }
+
+    // MARK: - Multi-Agent Triage Queue Section
+
+    private struct TriageApprovalPayload {
+        let requestId: String
+        let decision: String
+    }
+
+    private struct TriageFocusPayload {
+        let agent: String
+        let workspace: String?
+    }
+
+    private func truncateTriageMenuText(_ text: String, maxChars: Int = 46) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxChars else { return trimmed }
+        return String(trimmed.prefix(maxChars)) + "…"
+    }
+
+    private func populateTriageQueueSection(into menu: NSMenu) -> Bool {
+        let snap = triageSnapshot
+        let needsYouItems = snap.needsYou
+        let erroredItems = snap.errored
+        let workingItems = snap.working
+
+        let hasLiveItems = !needsYouItems.isEmpty || !erroredItems.isEmpty || !workingItems.isEmpty
+        let hasFallbackCounts = daemonConnected && (pendingApprovalCount > 0 || runningTaskCount > 0)
+        guard hasLiveItems || hasFallbackCounts else {
+            return false
+        }
+
+        // Group 1: Needs You (highest priority)
+        if !needsYouItems.isEmpty {
+            addSectionHeader("Needs You (\(needsYouItems.count))", to: menu)
+            for item in needsYouItems.prefix(6) {
+                let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)", maxChars: 48)
+                let wsTip = item.workspaceBaseName.isEmpty ? "" : "\n目录：\(item.workspace)"
+                let ageTip = item.ageSec > 0 ? " · 已等待 \(item.formattedAge)" : ""
+                let tip = "[\(item.agentName)] \(item.summary)\(ageTip)\(wsTip)"
+
+                if item.canApprove, let reqID = item.requestId, !reqID.isEmpty {
+                    let parent = makeItem(
+                        title: line,
+                        symbol: "exclamationmark.shield.fill",
+                        tint: .systemOrange,
+                        toolTip: tip
+                    )
+                    let sub = NSMenu()
+                    sub.autoenablesItems = false
+
+                    sub.addItem(makeItem(
+                        title: "允许 Allow",
+                        symbol: "checkmark.circle.fill",
+                        tint: .systemGreen,
+                        action: #selector(handleTriageApprovalAction(_:)),
+                        representedObject: TriageApprovalPayload(requestId: reqID, decision: "allow")
+                    ))
+                    sub.addItem(makeItem(
+                        title: "拒绝 Deny",
+                        symbol: "xmark.circle.fill",
+                        tint: .systemRed,
+                        action: #selector(handleTriageApprovalAction(_:)),
+                        representedObject: TriageApprovalPayload(requestId: reqID, decision: "deny")
+                    ))
+                    sub.addItem(makeItem(
+                        title: "交给 IDE 确认",
+                        symbol: "arrow.uturn.right",
+                        action: #selector(handleTriageApprovalAction(_:)),
+                        representedObject: TriageApprovalPayload(requestId: reqID, decision: "ask")
+                    ))
+                    sub.addItem(.separator())
+                    sub.addItem(makeItem(
+                        title: "跳转到 IDE / 终端（Jump to IDE）",
+                        symbol: "arrow.up.forward.app",
+                        tint: .systemBlue,
+                        action: #selector(handleTriageFocusAgent(_:)),
+                        representedObject: TriageFocusPayload(agent: item.agent, workspace: item.workspace.isEmpty ? nil : item.workspace)
+                    ))
+                    if !item.workspaceBaseName.isEmpty || item.ageSec > 0 {
+                        sub.addItem(.separator())
+                        var metaParts: [String] = []
+                        if !item.workspaceBaseName.isEmpty { metaParts.append(item.workspaceBaseName) }
+                        if item.ageSec > 0 { metaParts.append("等待 \(item.formattedAge)") }
+                        let meta = NSMenuItem(title: metaParts.joined(separator: " · "), action: nil, keyEquivalent: "")
+                        meta.isEnabled = false
+                        sub.addItem(meta)
+                    }
+                    parent.submenu = sub
+                    menu.addItem(parent)
+                } else {
+                    // Local-DB / IDE waiting approval: direct 1-click Jump to IDE
+                    let jumpItem = makeItem(
+                        title: "\(line)  ↗",
+                        symbol: "exclamationmark.shield.fill",
+                        tint: .systemOrange,
+                        action: #selector(handleTriageFocusAgent(_:)),
+                        representedObject: TriageFocusPayload(agent: item.agent, workspace: item.workspace.isEmpty ? nil : item.workspace),
+                        toolTip: "\(tip)\n点击直接跳转到对应 IDE 处理确认"
+                    )
+                    menu.addItem(jumpItem)
+                }
+            }
+        } else if pendingApprovalCount > 0 {
+            addSectionHeader("Needs You (\(pendingApprovalCount))", to: menu)
+            menu.addItem(makeItem(
+                title: "正在同步待审批队列…（点击跳转 IDE）",
+                symbol: "exclamationmark.shield.fill",
+                tint: .systemOrange,
+                action: #selector(handleTriageFocusAgent(_:)),
+                representedObject: TriageFocusPayload(agent: "agy", workspace: nil)
+            ))
+        }
+
+        // Group 2: Errored
+        if !erroredItems.isEmpty {
+            addSectionHeader("Errored (\(erroredItems.count))", to: menu)
+            for item in erroredItems.prefix(4) {
+                let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)", maxChars: 48)
+                menu.addItem(makeItem(
+                    title: "\(line)  ↗",
+                    symbol: "exclamationmark.triangle.fill",
+                    tint: .systemRed,
+                    action: #selector(handleTriageFocusAgent(_:)),
+                    representedObject: TriageFocusPayload(agent: item.agent, workspace: item.workspace.isEmpty ? nil : item.workspace),
+                    toolTip: "[\(item.agentName)] \(item.summary)\n点击跳转到对应 IDE 查看异常"
+                ))
+            }
+        }
+
+        // Group 3: Working
+        if !workingItems.isEmpty {
+            addSectionHeader("Working (\(workingItems.count))", to: menu)
+            for item in workingItems.prefix(6) {
+                let wsSuffix = item.workspaceBaseName.isEmpty ? "" : " · \(item.workspaceBaseName)"
+                let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)\(wsSuffix)", maxChars: 48)
+                menu.addItem(makeItem(
+                    title: "\(line)  ↗",
+                    symbol: "bolt.fill",
+                    tint: .systemGreen,
+                    action: #selector(handleTriageFocusAgent(_:)),
+                    representedObject: TriageFocusPayload(agent: item.agent, workspace: item.workspace.isEmpty ? nil : item.workspace),
+                    toolTip: "[\(item.agentName)] \(item.summary)\n点击跳转到对应 IDE / 终端"
+                ))
+            }
+        } else if runningTaskCount > 0 && needsYouItems.isEmpty {
+            addSectionHeader("Working (\(runningTaskCount))", to: menu)
+            menu.addItem(makeItem(
+                title: "\(runningTaskCount) 个任务运行中（点击跳转 IDE）",
+                symbol: "bolt.fill",
+                tint: .systemGreen,
+                action: #selector(handleTriageFocusAgent(_:)),
+                representedObject: TriageFocusPayload(agent: "agy", workspace: nil)
+            ))
+        }
+
+        return true
+    }
+
+    @objc private func handleTriageApprovalAction(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? TriageApprovalPayload else { return }
+        if let cb = onTriageApprovalDecision {
+            cb(payload.requestId, payload.decision)
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                _ = await self.triageClient.resolveApproval(requestId: payload.requestId, decision: payload.decision)
+                self.refreshTriageSnapshot(repopulateMenu: nil, force: true)
+            }
+        }
+    }
+
+    @objc private func handleTriageFocusAgent(_ sender: NSMenuItem) {
+        guard let payload = sender.representedObject as? TriageFocusPayload else { return }
+        if let cb = onTriageFocusAgent {
+            cb(payload.agent, payload.workspace)
+        } else {
+            DaemonClient.focusAgentApp(agent: payload.agent, workspace: payload.workspace)
+        }
     }
 
     // MARK: - Voice Verbosity Submenu (L0-L3)
