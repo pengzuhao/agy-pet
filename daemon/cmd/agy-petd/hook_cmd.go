@@ -14,7 +14,17 @@ import (
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/mcp"
+	"github.com/pengzuhao/agy-pet/daemon/internal/server"
 )
+
+func attachDaemonAuth(req *http.Request) {
+	if req == nil {
+		return
+	}
+	if tok, err := server.LoadAuthToken(""); err == nil && tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+}
 
 // runSubcommand checks if os.Args[1] is a cross-platform CLI subcommand ("hook", "install-agent",
 // "uninstall-agent", "agents") and handles it directly without starting the HTTP daemon.
@@ -87,6 +97,7 @@ func runHookCLI(args []string) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	attachDaemonAuth(req)
 	// Forward LS context via HTTP headers directly from environment (never exposed in ps argv!)
 	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_ADDRESS")); v != "" {
 		req.Header.Set("X-AGY-LS-Address", v)
@@ -167,6 +178,7 @@ func runConnectLSCLI(args []string) {
 	if proj != "" {
 		req.Header.Set("X-AGY-Project-Id", proj)
 	}
+	attachDaemonAuth(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[agy-pet] agy-petd not reachable at %s: %v\n", base, err)

@@ -59,6 +59,7 @@ func main() {
 		if strings.TrimSpace(*dataDir) != "" && explicitConfig == "" {
 			mcpCfgDir = strings.TrimSpace(*dataDir)
 		}
+		mcpTokenPath := filepath.Join(mcpCfgDir, server.AuthTokenFileName)
 		mcpSrv, err := mcp.New(mcp.Options{
 			RepoRoot:   *repoRoot,
 			DataDir:    *dataDir,
@@ -66,6 +67,15 @@ func main() {
 			DaemonURL:  *daemonURL,
 			Mode:       "stdio",
 			PackLoader: packs.NewRuntimeLoader(*repoRoot, *packsDir, filepath.Join(mcpCfgDir, "packs")),
+			HTTPClient: newDaemonAuthHTTPClient(func() string {
+				if tok, err := server.LoadAuthToken(mcpTokenPath); err == nil && tok != "" {
+					return tok
+				}
+				if tok, err := server.LoadAuthToken(""); err == nil && tok != "" {
+					return tok
+				}
+				return ""
+			}),
 		})
 		if err != nil {
 			log.Fatalf("init mcp server: %v", err)
@@ -152,6 +162,12 @@ func main() {
 		}
 	}
 
+	authToken, err := server.GenerateAuthToken()
+	if err != nil {
+		log.Fatalf("generate auth token: %v", err)
+	}
+	authTokenPath := filepath.Join(cfgDir, server.AuthTokenFileName)
+
 	var restartFn func()
 	if *parentPID > 0 {
 		restartFn = requestShutdown
@@ -163,6 +179,7 @@ func main() {
 		DaemonURL:        embeddedDaemonURL,
 		Mode:             "embedded",
 		PackLoader:       packLoader,
+		HTTPClient:       newDaemonAuthHTTPClient(func() string { return authToken }),
 		OnRequestRestart: restartFn,
 	})
 	if err != nil {
@@ -170,20 +187,22 @@ func main() {
 	}
 
 	srv := server.New(server.Dependencies{
-		ConfigStore:  cfgStore,
-		Hub:          hub,
-		Machine:      machine,
-		Approvals:    approvalMgr,
-		AudioCache:   audioCache,
-		PackLoader:   packLoader,
-		TTS:          ttsMgr,
-		VoiceRuntime: voiceRuntime,
-		Dispatcher:   dispatcher,
-		Companion:    companion,
-		Quota:        quotaFetcher,
-		MCPHandler:   embeddedMCP,
-		ParentPID:    *parentPID,
-		OnShutdown:   requestShutdown,
+		ConfigStore:   cfgStore,
+		Hub:           hub,
+		Machine:       machine,
+		Approvals:     approvalMgr,
+		AudioCache:    audioCache,
+		PackLoader:    packLoader,
+		TTS:           ttsMgr,
+		VoiceRuntime:  voiceRuntime,
+		Dispatcher:    dispatcher,
+		Companion:     companion,
+		Quota:         quotaFetcher,
+		MCPHandler:    embeddedMCP,
+		ParentPID:     *parentPID,
+		OnShutdown:    requestShutdown,
+		AuthToken:     authToken,
+		AuthTokenPath: authTokenPath,
 	})
 	embeddedMCP.SetLifecycleHandler(srv.ExecuteLifecycle)
 	defer srv.Close()
@@ -260,6 +279,35 @@ func main() {
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
 	_ = httpServer.Close()
+}
+
+type authRoundTripper struct {
+	base    http.RoundTripper
+	tokenFn func() string
+}
+
+func (a *authRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	if a.tokenFn != nil {
+		if tok := strings.TrimSpace(a.tokenFn()); tok != "" {
+			clone.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
+	base := a.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
+}
+
+func newDaemonAuthHTTPClient(tokenFn func() string) *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &authRoundTripper{
+			base:    http.DefaultTransport,
+			tokenFn: tokenFn,
+		},
+	}
 }
 
 // ensureStandardPATH enriches PATH when launched from macOS Finder/Spotlight/Applications

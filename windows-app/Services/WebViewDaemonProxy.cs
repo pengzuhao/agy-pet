@@ -128,15 +128,16 @@ internal static class WebViewDaemonProxy
         if (string.IsNullOrEmpty(tail)) tail = "/";
         var targetUrl = $"{daemonClient.BaseUrl}{tail}";
 
-        using var req = new HttpRequestMessage(new HttpMethod(args.Request.Method), targetUrl);
-
         string? contentType = null;
         string? rangeHeader = null;
+        var forwardedHeaders = new List<KeyValuePair<string, string>>();
         foreach (var header in args.Request.Headers)
         {
             if (header.Key.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
                 header.Key.Equals("Origin", StringComparison.OrdinalIgnoreCase) ||
                 header.Key.Equals("Referer", StringComparison.OrdinalIgnoreCase) ||
+                header.Key.Equals("Authorization", StringComparison.OrdinalIgnoreCase) ||
+                header.Key.Equals("Cookie", StringComparison.OrdinalIgnoreCase) ||
                 header.Key.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
                 header.Key.Equals("Connection", StringComparison.OrdinalIgnoreCase) ||
                 header.Key.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
@@ -153,33 +154,51 @@ internal static class WebViewDaemonProxy
                 rangeHeader = header.Value;
                 continue;
             }
-            req.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            forwardedHeaders.Add(new KeyValuePair<string, string>(header.Key, header.Value));
         }
 
-        if (!string.IsNullOrWhiteSpace(rangeHeader))
-        {
-            if (RangeHeaderValue.TryParse(rangeHeader, out var parsedRange))
-            {
-                req.Headers.Range = parsedRange;
-            }
-            else
-            {
-                req.Headers.TryAddWithoutValidation("Range", rangeHeader);
-            }
-        }
-
+        byte[]? bodyBytes = null;
         if (args.Request.Content != null &&
             !args.Request.Method.Equals("GET", StringComparison.OrdinalIgnoreCase) &&
             !args.Request.Method.Equals("HEAD", StringComparison.OrdinalIgnoreCase))
         {
             using var bodyBuf = new MemoryStream();
             await args.Request.Content.CopyToAsync(bodyBuf);
-            var content = new ByteArrayContent(bodyBuf.ToArray());
-            if (!string.IsNullOrWhiteSpace(contentType))
+            bodyBytes = bodyBuf.ToArray();
+        }
+
+        HttpRequestMessage BuildProxyRequest(string? bearerToken)
+        {
+            var req = new HttpRequestMessage(new HttpMethod(args.Request.Method), targetUrl);
+            foreach (var h in forwardedHeaders)
             {
-                content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+                req.Headers.TryAddWithoutValidation(h.Key, h.Value);
             }
-            req.Content = content;
+            if (!string.IsNullOrEmpty(bearerToken))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+            }
+            if (!string.IsNullOrWhiteSpace(rangeHeader))
+            {
+                if (RangeHeaderValue.TryParse(rangeHeader, out var parsedRange))
+                {
+                    req.Headers.Range = parsedRange;
+                }
+                else
+                {
+                    req.Headers.TryAddWithoutValidation("Range", rangeHeader);
+                }
+            }
+            if (bodyBytes != null)
+            {
+                var content = new ByteArrayContent(bodyBytes);
+                if (!string.IsNullOrWhiteSpace(contentType))
+                {
+                    content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+                }
+                req.Content = content;
+            }
+            return req;
         }
 
         using var headerCts = new CancellationTokenSource(HeaderReceiveTimeout);
@@ -187,7 +206,21 @@ internal static class WebViewDaemonProxy
         Stream? rawStream = null;
         try
         {
-            resp = await ProxyHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerCts.Token);
+            using (var req = BuildProxyRequest(daemonClient.GetAuthToken(forceReload: false)))
+            {
+                resp = await ProxyHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerCts.Token);
+            }
+            if (resp.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                var refreshed = daemonClient.GetAuthToken(forceReload: true);
+                if (!string.IsNullOrEmpty(refreshed))
+                {
+                    resp.Dispose();
+                    resp = null;
+                    using var retryReq = BuildProxyRequest(refreshed);
+                    resp = await ProxyHttp.SendAsync(retryReq, HttpCompletionOption.ResponseHeadersRead, headerCts.Token);
+                }
+            }
             var statusCode = (int)resp.StatusCode;
             var reasonPhrase = string.IsNullOrWhiteSpace(resp.ReasonPhrase)
                 ? GetDefaultReasonPhrase(resp.StatusCode)

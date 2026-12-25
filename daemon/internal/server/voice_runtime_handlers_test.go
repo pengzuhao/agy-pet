@@ -114,7 +114,7 @@ func TestVoiceRuntimeHTTPContracts(t *testing.T) {
 	})
 	defer srv.Close()
 
-	client := inMemClient(srv.Handler())
+	client := inMemAuthClient(srv.Handler(), srv.AuthToken())
 	baseURL := "http://127.0.0.1:17388"
 
 	// 1. GET /api/voice/runtime returns 200 OK with expected JSON fields.

@@ -6,11 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,6 +47,8 @@ type Dependencies struct {
 	MCPHandler     http.Handler
 	ParentPID      int
 	OnShutdown     func()
+	AuthToken      string
+	AuthTokenPath  string
 }
 
 type dispatchedTask struct {
@@ -89,6 +90,9 @@ type Server struct {
 
 	watchPollInterval time.Duration
 	watchStopGrace    time.Duration
+
+	authToken     string
+	authTokenPath string
 }
 
 // New constructs the HTTP server and registers all routes.
@@ -101,6 +105,29 @@ func New(deps Dependencies) *Server {
 		}
 	}
 	closeCtx, closeCancel := context.WithCancel(context.Background())
+	authToken := strings.TrimSpace(deps.AuthToken)
+	if authToken == "" {
+		tok, err := GenerateAuthToken()
+		if err != nil {
+			log.Printf("warn: failed to generate random auth token: %v", err)
+		} else {
+			authToken = tok
+		}
+	}
+	authTokenPath := strings.TrimSpace(deps.AuthTokenPath)
+	if authTokenPath == "" {
+		if deps.ConfigStore != nil && strings.TrimSpace(deps.ConfigStore.Path()) != "" {
+			authTokenPath = filepath.Join(filepath.Dir(deps.ConfigStore.Path()), AuthTokenFileName)
+		} else {
+			authTokenPath = DefaultAuthTokenPath()
+		}
+	}
+	if authToken != "" && authTokenPath != "" {
+		if err := WriteAuthTokenAtomic(authTokenPath, authToken); err != nil {
+			log.Printf("warn: failed to persist auth token to %s: %v", authTokenPath, err)
+		}
+	}
+
 	s := &Server{
 		deps:              deps,
 		mux:               http.NewServeMux(),
@@ -111,6 +138,8 @@ func New(deps Dependencies) *Server {
 		reported:          make(map[string]time.Time),
 		watchPollInterval: 3 * time.Second,
 		watchStopGrace:    1500 * time.Millisecond,
+		authToken:         authToken,
+		authTokenPath:     authTokenPath,
 	}
 	if s.deps.VoiceProviders == nil {
 		s.deps.VoiceProviders = voiceprovider.NewRegistryWithLocalFunc(s.deps.ConfigStore, func() *tts.Manager {
@@ -144,6 +173,16 @@ func New(deps Dependencies) *Server {
 	return s
 }
 
+// AuthToken returns the active per-instance Bearer token for this server.
+func (s *Server) AuthToken() string {
+	return s.authToken
+}
+
+// AuthTokenPath returns the filesystem path where the active Bearer token was persisted.
+func (s *Server) AuthTokenPath() string {
+	return s.authTokenPath
+}
+
 // Close cancels any in-flight voice/synthesis and background watcher goroutines cleanly during shutdown.
 func (s *Server) Close() {
 	s.closeCancel()
@@ -151,36 +190,29 @@ func (s *Server) Close() {
 	if s.voiceWS != nil {
 		s.voiceWS.Close()
 	}
+	CleanupAuthTokenIfMatches(s.authTokenPath, s.authToken)
 }
 
-// isAllowedOrigin permits only local loopback browser origins (http://127.0.0.1*,
-// http://localhost*, http://[::1]*) and "null" (for local file:// WKWebViews).
-func isAllowedOrigin(origin string) bool {
-	if origin == "null" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	if u.Scheme != "http" || u.User != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return false
-	}
-	if port := u.Port(); port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return false
-		}
-	}
-	host := strings.ToLower(u.Hostname())
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
-}
-
-// Handler returns the root http.Handler with strict loopback/null CORS enforcement.
-// Native clients without an Origin header (Swift URLSession, curl, hooks, MCP) pass through;
-// external browser origins are rejected with 403 Forbidden.
+// Handler returns the root http.Handler with strict trusted-origin CORS enforcement
+// (rejecting "null" and all external origins with 403) and timing-safe Bearer token auth
+// on all mutating and sensitive endpoints.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /mcp is reserved for native IDE Streamable HTTP MCP clients: reject ANY browser
+		// Origin (including "null" and loopback) or Sec-Fetch-Site header immediately.
+		if isMCPPath(r.URL.Path) {
+			if isForbiddenMCPBrowserRequest(r) {
+				writeError(w, http.StatusForbidden, "forbidden origin")
+				return
+			}
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			s.mux.ServeHTTP(w, r)
+			return
+		}
+
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if origin != "" {
 			if !isAllowedOrigin(origin) {
@@ -189,14 +221,24 @@ func (s *Server) Handler() http.Handler {
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Add("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Range, Accept, Mcp-Session-Id, MCP-Protocol-Version")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-AgyPet-Token, Content-Type, Range, Accept, Mcp-Session-Id, MCP-Protocol-Version")
 			w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type, Mcp-Session-Id")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+
+		if reqAuth, allowQuery := requiresAuth(r.Method, r.URL.Path); reqAuth {
+			got := extractRequestToken(r, allowQuery)
+			if !tokensEqual(got, s.authToken) {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="agy-petd"`)
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+		}
+
 		s.mux.ServeHTTP(w, r)
 	})
 }

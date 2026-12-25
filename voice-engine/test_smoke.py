@@ -664,7 +664,32 @@ def run_ci_http_contract() -> dict[str, Any]:
     r_cancel = client.post("/cancel")
     assert r_cancel.status_code == 200 and r_cancel.json().get("ok") is True
 
-    print(f"[smoke] CI in-process HTTP contract PASS (voices={len(voice_ids)}, wav_ms={info['duration_ms']:.0f})")
+    # 7. Bearer auth enforcement when AGYPET_VOICE_TOKEN is configured:
+    #    - GET /health remains 200 without token (still 403 on Origin)
+    #    - Missing or wrong token returns 401 on protected routes
+    #    - Valid Bearer token returns 200
+    authed_token = "ci-smoke-voice-secret-token-123456"
+    authed_app = create_app(engine, auth_token=authed_token)
+    authed_client = TestClient(authed_app)
+    assert authed_client.get("/health").status_code == 200
+    assert authed_client.get("/health", headers={"Origin": "null"}).status_code == 403
+    for method, path, kwargs in (
+        ("GET", "/voices", {}),
+        ("POST", "/cancel", {}),
+        ("POST", "/synthesize", {"json": {"text": "测试鉴权", "voiceId": "mochi_moe"}}),
+        ("POST", "/shutdown", {}),
+    ):
+        r_no_tok = authed_client.request(method, path, **kwargs)
+        assert r_no_tok.status_code == 401, f"Expected 401 without token on {method} {path}, got {r_no_tok.status_code}"
+        r_bad_tok = authed_client.request(method, path, headers={"Authorization": "Bearer wrong"}, **kwargs)
+        assert r_bad_tok.status_code == 401, f"Expected 401 with bad token on {method} {path}, got {r_bad_tok.status_code}"
+    auth_hdr = {"Authorization": f"Bearer {authed_token}"}
+    assert authed_client.get("/voices", headers=auth_hdr).status_code == 200
+    assert authed_client.post("/cancel", headers=auth_hdr).status_code == 200
+    assert authed_client.post("/synthesize", json={"text": "测试鉴权", "voiceId": "mochi_moe"}, headers=auth_hdr).status_code == 200
+    assert authed_client.post("/shutdown", headers=auth_hdr).status_code == 200
+
+    print(f"[smoke] CI in-process HTTP contract PASS (voices={len(voice_ids)}, wav_ms={info['duration_ms']:.0f}, auth=verified)")
     return {"mode": "ci", "voices": len(voice_ids), "wav_ms": round(info["duration_ms"], 1)}
 
 

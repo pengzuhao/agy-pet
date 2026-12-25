@@ -101,9 +101,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private func flushPendingTabIfNeeded() {
         guard isWebLoaded, let tab = pendingTab, !tab.isEmpty else { return }
         pendingTab = nil
-        if let json = JSONBridge.dictToJSONString(["tab": tab]) {
-            evalJS("window.agySettings && window.agySettings.selectTab && window.agySettings.selectTab(\(json).tab)")
-        }
+        callSettingsMethod("selectTab", value: tab)
     }
 
     func updateData(
@@ -137,13 +135,13 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         if lastPushedConfig == config { return }
         lastPushedConfig = config
         if let json = JSONBridge.encodeToString(config) {
-            evalJS("window.agySettings && window.agySettings.updateConfig(\(json))")
+            callSettingsMethod("updateConfig", jsonString: json)
         }
     }
 
     func notifyAuditionResult(ok: Bool, message: String) {
         if let json = JSONBridge.dictToJSONString(["ok": ok, "message": message]) {
-            evalJS("window.agySettings && window.agySettings.onAuditionDone(\(json))")
+            callSettingsMethod("onAuditionDone", jsonString: json)
         }
     }
 
@@ -152,7 +150,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             "busy": true,
             "message": "✨ 正在校验并导入 3D 模型：\(fileName)…"
         ]) {
-            evalJS("window.agySettings && window.agySettings.onImport3DProgress(\(json))")
+            callSettingsMethod("onImport3DProgress", jsonString: json)
         }
     }
 
@@ -165,49 +163,45 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             payload["packId"] = packId
         }
         if let json = JSONBridge.dictToJSONString(payload) {
-            evalJS("window.agySettings && window.agySettings.onImport3DDone(\(json))")
+            callSettingsMethod("onImport3DDone", jsonString: json)
         }
     }
 
     func notifyCustomImportResult(kind: String, ok: Bool, message: String) {
         if let json = JSONBridge.dictToJSONString(["kind": kind, "ok": ok, "message": message]) {
-            evalJS("window.agySettings && window.agySettings.onCustomImportResult && window.agySettings.onCustomImportResult(\(json))")
+            callSettingsMethod("onCustomImportResult", jsonString: json)
         }
     }
 
     func notifyAgentsLoaded(rawJSON: String) {
-        guard isWebLoaded, let wv = webView else { return }
-        let js = "try { const d = JSON.parse(raw); if (window.agySettings && window.agySettings.onAgentsLoaded) { window.agySettings.onAgentsLoaded(d); } } catch {}"
-        wv.callAsyncJavaScript(js, arguments: ["raw": rawJSON], in: nil, in: .page, completionHandler: nil)
+        callSettingsMethod("onAgentsLoaded", jsonString: rawJSON)
     }
 
     func notifyAgentsLoadError(_ message: String) {
         if let json = JSONBridge.dictToJSONString(["error": message]) {
-            evalJS("window.agySettings && window.agySettings.onAgentsLoaded && window.agySettings.onAgentsLoaded(\(json))")
+            callSettingsMethod("onAgentsLoaded", jsonString: json)
         }
     }
 
     func notifyAgentMutationResult(agentId: String, ok: Bool, message: String) {
         if let json = JSONBridge.dictToJSONString(["agentId": agentId, "ok": ok, "message": message]) {
-            evalJS("window.agySettings && window.agySettings.onAgentMutationDone && window.agySettings.onAgentMutationDone(\(json))")
+            callSettingsMethod("onAgentMutationDone", jsonString: json)
         }
     }
 
     func notifyPackCatalogLoaded(rawJSON: String) {
-        guard isWebLoaded, let wv = webView else { return }
-        let js = "try { const d = JSON.parse(raw); if (window.agySettings && window.agySettings.onPackCatalogLoaded) { window.agySettings.onPackCatalogLoaded(d); } } catch {}"
-        wv.callAsyncJavaScript(js, arguments: ["raw": rawJSON], in: nil, in: .page, completionHandler: nil)
+        callSettingsMethod("onPackCatalogLoaded", jsonString: rawJSON)
     }
 
     func notifyPackInstallResult(packId: String, ok: Bool, message: String) {
         if let json = JSONBridge.dictToJSONString(["packId": packId, "ok": ok, "message": message]) {
-            evalJS("window.agySettings && window.agySettings.onPackInstallDone && window.agySettings.onPackInstallDone(\(json))")
+            callSettingsMethod("onPackInstallDone", jsonString: json)
         }
     }
 
     func updateShowcaseActive(_ active: Bool) {
         self.isShowcaseActive = active
-        evalJS("window.agySettings && window.agySettings.setShowcaseActive(\(active ? "true" : "false"))")
+        callSettingsMethod("setShowcaseActive", value: active)
     }
 
     func updateLSConnected(_ connected: Bool) {
@@ -227,14 +221,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
                 runtimeMode: cur.runtimeMode
             )
         }
-        evalJS("window.agySettings && window.agySettings.updateLSConnected && window.agySettings.updateLSConnected(\(connected ? "true" : "false"))")
+        callSettingsMethod("updateLSConnected", value: connected)
     }
 
     func updateSystemMetrics(_ metrics: SystemMetrics) {
         self.latestMetrics = metrics
         guard isWebLoaded, window?.isVisible == true, activeWebTab == "security" else { return }
         if let json = JSONBridge.encodeToString(metrics) {
-            evalJS("window.agySettings && window.agySettings.updateSystemMetrics(\(json))")
+            callSettingsMethod("updateSystemMetrics", jsonString: json)
         }
     }
 
@@ -246,7 +240,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             "showInDock": showInDock,
             "launchAtLogin": launchAtLogin
         ]) {
-            evalJS("window.agySettings && window.agySettings.updateAppPrefs && window.agySettings.updateAppPrefs(\(json))")
+            callSettingsMethod("updateAppPrefs", jsonString: json)
         }
     }
 
@@ -254,7 +248,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         self.latestVoiceRuntimeStatus = status
         guard isWebLoaded else { return }
         if let json = JSONBridge.encodeToString(status) {
-            evalJS("window.__applyVoiceRuntimeStatus && window.__applyVoiceRuntimeStatus(\(json))")
+            callGlobalJSON("__applyVoiceRuntimeStatus", jsonString: json)
         }
     }
 
@@ -280,10 +274,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         let container = NSView(frame: NSRect(origin: .zero, size: rect.size))
         container.autoresizingMask = [.width, .height]
 
+        let daemonURL = URL(string: daemonBaseURL) ?? URL(string: "http://127.0.0.1:17388")!
         let wv = TransparentWKWebView(
             frame: container.bounds,
             opaqueBackground: true,
-            enableHoverTracking: false
+            enableHoverTracking: false,
+            daemonBaseURL: daemonURL
         ) { [weak self] name, body in
             Task { @MainActor [weak self] in
                 self?.handleJSMessage(name: name, body: body)
@@ -319,9 +315,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         self.webView = wv
         self.isWebLoaded = false
 
-        if let url = WebResources.url(forPage: "settings.html") {
-            wv.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        }
+        wv.load(URLRequest(url: WebResources.appURL(forPage: "settings.html")))
     }
 
     private func computeBootstrapSignature() -> String {
@@ -366,18 +360,18 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             "health": healthObj,
             "metrics": metricsObj,
             "hotkeys": hotkeysObj,
-            "baseUrl": daemonBaseURL,
+            "baseUrl": AgyPetSchemeHandler.origin,
             "appPrefs": [
                 "showInDock": showInDock,
                 "launchAtLogin": launchAtLogin
             ]
         ]
         if let json = JSONBridge.dictToJSONString(payload) {
-            evalJS("window.agySettings && window.agySettings.bootstrap(\(json))")
+            callSettingsMethod("bootstrap", jsonString: json)
         }
         if let voiceStatus = latestVoiceRuntimeStatus,
            let vJson = JSONBridge.encodeToString(voiceStatus) {
-            evalJS("window.__applyVoiceRuntimeStatus && window.__applyVoiceRuntimeStatus(\(vJson))")
+            callGlobalJSON("__applyVoiceRuntimeStatus", jsonString: vJson)
         }
     }
 
@@ -398,7 +392,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if let tab = dict["tab"] as? String, !tab.isEmpty {
                 activeWebTab = tab
                 if tab == "security", let json = JSONBridge.encodeToString(latestMetrics) {
-                    evalJS("window.agySettings && window.agySettings.updateSystemMetrics(\(json))")
+                    callSettingsMethod("updateSystemMetrics", jsonString: json)
                 }
             }
         case "startWindowDrag":
@@ -625,6 +619,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5.0)
         req.httpMethod = "GET"
+        DaemonAuthTokenStore.shared.applyAuth(to: &req)
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               !data.isEmpty else {
@@ -773,9 +768,28 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
     }
 
-    private func evalJS(_ script: String) {
-        guard isWebLoaded else { return }
-        webView?.evaluateJavaScript(script, completionHandler: nil)
+    private func callSettingsMethod(_ method: String, jsonString: String) {
+        guard isWebLoaded, let wv = webView else { return }
+        let js = "try { const fn = window.agySettings && window.agySettings[method]; if (typeof fn === 'function') { fn(JSON.parse(raw)); } } catch {}"
+        wv.callAsyncJavaScript(js, arguments: ["method": method, "raw": jsonString], in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func callSettingsMethod(_ method: String, value: Any) {
+        guard isWebLoaded, let wv = webView else { return }
+        let js = "const fn = window.agySettings && window.agySettings[method]; if (typeof fn === 'function') { fn(arg); }"
+        wv.callAsyncJavaScript(js, arguments: ["method": method, "arg": value], in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func callSettingsNoArg(_ method: String) {
+        guard isWebLoaded, let wv = webView else { return }
+        let js = "const fn = window.agySettings && window.agySettings[method]; if (typeof fn === 'function') { fn(); }"
+        wv.callAsyncJavaScript(js, arguments: ["method": method], in: nil, in: .page, completionHandler: nil)
+    }
+
+    private func callGlobalJSON(_ name: String, jsonString: String) {
+        guard isWebLoaded, let wv = webView else { return }
+        let js = "try { const fn = window[name]; if (typeof fn === 'function') { fn(JSON.parse(raw)); } } catch {}"
+        wv.callAsyncJavaScript(js, arguments: ["name": name, "raw": jsonString], in: nil, in: .page, completionHandler: nil)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -790,7 +804,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         // Keep WKWebView warm for 120s so reopening Settings is instant (0ms cold start),
         // then release the WebContent process automatically if idle to stay memory-frugal.
         if isWebLoaded {
-            evalJS("window.agySettings && window.agySettings.onWindowHidden && window.agySettings.onWindowHidden()")
+            callSettingsNoArg("onWindowHidden")
         }
         latestPreviewReqId = ""
         idleTeardownTimer?.invalidate()

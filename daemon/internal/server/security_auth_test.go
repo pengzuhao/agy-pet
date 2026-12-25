@@ -1,0 +1,464 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/mcp"
+	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
+)
+
+func TestAuthTokenPersistenceRotationAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	tokenPath := filepath.Join(dir, AuthTokenFileName)
+
+	tok1, err := GenerateAuthToken()
+	if err != nil {
+		t.Fatalf("GenerateAuthToken failed: %v", err)
+	}
+	if len(tok1) != 64 {
+		t.Fatalf("expected 64-char hex token, got len=%d (%q)", len(tok1), tok1)
+	}
+	if err := WriteAuthTokenAtomic(tokenPath, tok1); err != nil {
+		t.Fatalf("WriteAuthTokenAtomic failed: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(tokenPath)
+		if err != nil {
+			t.Fatalf("stat auth.token: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("expected 0600 permissions on auth.token, got %04o", perm)
+		}
+	}
+	loaded, err := LoadAuthToken(tokenPath)
+	if err != nil || loaded != tok1 {
+		t.Fatalf("LoadAuthToken got (%q, %v), want %q", loaded, err, tok1)
+	}
+
+	// Simulate rotation by a newer daemon instance.
+	tok2, err := GenerateAuthToken()
+	if err != nil || tok2 == tok1 {
+		t.Fatalf("second GenerateAuthToken failed or collided: %v", err)
+	}
+	if err := WriteAuthTokenAtomic(tokenPath, tok2); err != nil {
+		t.Fatalf("rotate auth.token failed: %v", err)
+	}
+
+	// Old instance cleanup must NOT clobber rotated token.
+	CleanupAuthTokenIfMatches(tokenPath, tok1)
+	if still, err := LoadAuthToken(tokenPath); err != nil || still != tok2 {
+		t.Fatalf("old cleanup clobbered rotated token: got (%q, %v), want %q", still, err, tok2)
+	}
+
+	// Matching instance cleanup removes token file cleanly.
+	CleanupAuthTokenIfMatches(tokenPath, tok2)
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("expected auth.token removed on matching cleanup, err=%v", err)
+	}
+}
+
+func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
+	h := newTestHarness(t, nil)
+	unauthClient := inMemClient(h.handler)
+	wrongTokClient := inMemAuthClient(h.handler, "deadbeef-wrong-token")
+	xHeaderClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			clone := req.Clone(req.Context())
+			clone.Header.Set(AuthTokenHeader, h.srv.AuthToken())
+			rec := httptest.NewRecorder()
+			h.handler.ServeHTTP(rec, clone)
+			return rec.Result(), nil
+		}),
+	}
+
+	// 1. All mutating /api/* routes + sensitive GET routes MUST return 401 without valid Bearer token.
+	protectedRoutes := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		// Sensitive GETs
+		{http.MethodGet, "/api/config", ""},
+		{http.MethodGet, "/api/voice/providers", ""},
+		{http.MethodGet, "/ws/voice", ""},
+		{http.MethodGet, "/api/events", ""},
+
+		// Mutating lifecycle / config / resources
+		{http.MethodPost, "/api/lifecycle", `{"action":"show_pet"}`},
+		{http.MethodPost, "/api/reload", `{}`},
+		{http.MethodPost, "/api/shutdown", `{}`},
+		{http.MethodPost, "/api/config", `{"companionEnabled":true}`},
+		{http.MethodPost, "/api/personas/import", `{}`},
+		{http.MethodDelete, "/api/personas/custom-none", ""},
+		{http.MethodPost, "/api/voices/import", `{}`},
+		{http.MethodDelete, "/api/voices/custom-none", ""},
+		{http.MethodPost, "/api/packs/install", `{"id":"test"}`},
+		{http.MethodPost, "/api/packs/import-3d", `{}`},
+		{http.MethodPost, "/api/packs/import-pack", `{}`},
+		{http.MethodDelete, "/api/packs/custom-none", ""},
+
+		// Mutating voice / interaction / system / approval / quota / motion
+		{http.MethodPost, "/api/voice/setup", `{}`},
+		{http.MethodPost, "/api/voice/stop", `{}`},
+		{http.MethodPost, "/api/voice/uninstall", `{}`},
+		{http.MethodPost, "/api/voice/input", `{"text":"hi","mode":"dispatch"}`},
+		{http.MethodPost, "/api/voice/transcribe", `{}`},
+		{http.MethodPost, "/api/voice/dictation", `{}`},
+		{http.MethodPost, "/api/voice/turn-detect", `{}`},
+		{http.MethodPost, "/api/voice/providers/test", `{}`},
+		{http.MethodPost, "/api/voice/warmup", `{}`},
+		{http.MethodPost, "/api/voice/barge-in", `{}`},
+		{http.MethodPost, "/api/voice/audition", `{}`},
+		{http.MethodPost, "/api/voice/speak", `{}`},
+		{http.MethodPost, "/api/interact", `{"action":"pet"}`},
+		{http.MethodPost, "/api/system/event", `{}`},
+		{http.MethodPost, "/api/system/snapshot", `{}`},
+		{http.MethodPost, "/api/system/snooze", `{}`},
+		{http.MethodPost, "/api/showcase/start", `{}`},
+		{http.MethodPost, "/api/showcase/stop", `{}`},
+		{http.MethodPost, "/api/approval/apr-1", `{"decision":"allow"}`},
+		{http.MethodPost, "/api/quota/refresh", `{}`},
+		{http.MethodPost, "/api/tasks/ack", `{}`},
+		{http.MethodPost, "/api/motion/play", `{}`},
+
+		// Mutating agents / hooks / LS
+		{http.MethodPost, "/api/agents/claude/install", `{}`},
+		{http.MethodPost, "/api/agents/claude/uninstall", `{}`},
+		{http.MethodPost, "/api/agents/claude/hook/PreToolUse", `{}`},
+		{http.MethodPost, "/api/agents/generic/event", `{}`},
+		{http.MethodPost, "/api/hooks/PreToolUse", `{}`},
+		{http.MethodPost, "/api/ls/connect", `{}`},
+	}
+
+	for _, tc := range protectedRoutes {
+		for name, cli := range map[string]*http.Client{"missing": unauthClient, "wrong": wrongTokClient} {
+			var body io.Reader
+			if tc.body != "" {
+				body = strings.NewReader(tc.body)
+			}
+			req, err := http.NewRequest(tc.method, h.baseURL+tc.path, body)
+			if err != nil {
+				t.Fatalf("new req %s %s: %v", tc.method, tc.path, err)
+			}
+			resp, err := cli.Do(req)
+			if err != nil {
+				t.Fatalf("%s token %s %s errored: %v", name, tc.method, tc.path, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("%s token %s %s: expected 401, got %d", name, tc.method, tc.path, resp.StatusCode)
+			}
+		}
+	}
+
+	// 2. ?token= query param MUST NOT work on REST routes like GET/POST /api/config.
+	for _, m := range []string{http.MethodGet, http.MethodPost} {
+		req, _ := http.NewRequest(m, h.baseURL+"/api/config?token="+h.srv.AuthToken(), strings.NewReader(`{}`))
+		resp, err := unauthClient.Do(req)
+		if err != nil || resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s /api/config?token=... must be rejected with 401, got err=%v resp=%v", m, err, resp)
+		}
+		resp.Body.Close()
+	}
+
+	// 3. Valid X-AgyPet-Token header and Authorization: Bearer succeed on sensitive GETs and POSTs.
+	for _, cli := range []*http.Client{h.client, xHeaderClient} {
+		for _, p := range []string{"/api/config", "/api/voice/providers"} {
+			resp, err := cli.Get(h.baseURL + p)
+			if err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("authenticated GET %s failed: err=%v resp=%v", p, err, resp)
+			}
+			resp.Body.Close()
+		}
+	}
+
+	// 4. Public read endpoints stay readable without token, but MUST reject Origin: null & foreign origins with 403.
+	publicGets := []string{"/api/health", "/packs/dafeiyu/pack.json", "/audio/meow.wav"}
+	for _, p := range publicGets {
+		resp, err := unauthClient.Get(h.baseURL + p)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("public GET %s without Origin failed: err=%v resp=%v", p, err, resp)
+		}
+		resp.Body.Close()
+
+		for _, badOrigin := range []string{"null", "https://evil.example"} {
+			req, _ := http.NewRequest(http.MethodGet, h.baseURL+p, nil)
+			req.Header.Set("Origin", badOrigin)
+			respBad, err := unauthClient.Do(req)
+			if err != nil || respBad.StatusCode != http.StatusForbidden {
+				t.Fatalf("GET %s with Origin=%q expected 403, got err=%v resp=%v", p, badOrigin, err, respBad)
+			}
+			respBad.Body.Close()
+		}
+	}
+}
+
+func TestSecurityVoiceWebSocketTokenAndOriginEnforcement(t *testing.T) {
+	h := newTestHarness(t, nil)
+	ts := httptest.NewServer(h.handler)
+	defer ts.Close()
+	addr := strings.TrimPrefix(ts.URL, "http://")
+
+	dialWS := func(path, origin, authHeader string) string {
+		t.Helper()
+		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial ws: %v", err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		var b strings.Builder
+		fmt.Fprintf(&b, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n", path, addr)
+		if origin != "" {
+			fmt.Fprintf(&b, "Origin: %s\r\n", origin)
+		}
+		if authHeader != "" {
+			fmt.Fprintf(&b, "Authorization: %s\r\n", authHeader)
+		}
+		b.WriteString("\r\n")
+		if _, err := conn.Write([]byte(b.String())); err != nil {
+			t.Fatalf("write ws req: %v", err)
+		}
+		line, err := bufio.NewReader(conn).ReadString('\n')
+		if err != nil {
+			t.Fatalf("read ws status: %v", err)
+		}
+		return line
+	}
+
+	// Origin: null -> 403 even with valid token
+	if got := dialWS("/ws/voice", "null", "Bearer "+h.srv.AuthToken()); !strings.Contains(got, "403") {
+		t.Fatalf("expected 403 for Origin: null on /ws/voice, got %q", got)
+	}
+	// Missing token -> 401
+	if got := dialWS("/ws/voice", "", ""); !strings.Contains(got, "401") {
+		t.Fatalf("expected 401 for unauthenticated /ws/voice, got %q", got)
+	}
+	// Valid query token with trusted agypet://app origin -> 101 Switching Protocols
+	if got := dialWS("/ws/voice?token="+h.srv.AuthToken(), "agypet://app", ""); !strings.Contains(got, "101") {
+		t.Fatalf("expected 101 for ?token= with agypet://app origin, got %q", got)
+	}
+}
+
+func TestSecurityMCPEndpointRejectsAllBrowserOriginsAndEnforcesSessions(t *testing.T) {
+	h := newTestHarness(t, nil)
+	mcpSrv, err := mcp.New(mcp.Options{
+		RepoRoot:    h.repoRoot,
+		ConfigStore: h.srv.deps.ConfigStore,
+		DaemonURL:   h.baseURL,
+		Mode:        "embedded",
+		PackLoader:  h.srv.deps.PackLoader,
+		HTTPClient:  h.client,
+	})
+	if err != nil {
+		t.Fatalf("mcp.New: %v", err)
+	}
+	defer mcpSrv.Close()
+
+	// Mount /mcp directly on a fresh server to verify end-to-end middleware + http_handler.go.
+	srv := New(Dependencies{
+		ConfigStore: h.srv.deps.ConfigStore,
+		Hub:         h.hub,
+		Machine:     h.machine,
+		Approvals:   h.srv.deps.Approvals,
+		AudioCache:  h.srv.deps.AudioCache,
+		PackLoader:  h.srv.deps.PackLoader,
+		TTS:         h.ttsMgr,
+		Dispatcher:  h.dispatcher,
+		Companion:   h.companion,
+		Quota:       h.srv.deps.Quota,
+		MCPHandler:  mcpSrv,
+	})
+	defer srv.Close()
+	cli := inMemClient(srv.Handler())
+
+	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`
+
+	// 1. ANY browser Origin (including null, localhost, agypet://app, evil.com) MUST be 403 on /mcp.
+	for _, orig := range []string{"null", "https://evil.example", "http://127.0.0.1:17388", "agypet://app", "https://agypet.local"} {
+		req, _ := http.NewRequest(http.MethodPost, h.baseURL+"/mcp", strings.NewReader(initBody))
+		req.Header.Set("Origin", orig)
+		resp, err := cli.Do(req)
+		if err != nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("POST /mcp with Origin=%q expected 403, got err=%v resp=%v", orig, err, resp)
+		}
+		resp.Body.Close()
+	}
+
+	// 2. Browser Sec-Fetch-Site MUST be rejected with 403 on /mcp.
+	for _, sfs := range []string{"cross-site", "same-site", "same-origin", "none"} {
+		req, _ := http.NewRequest(http.MethodPost, h.baseURL+"/mcp", strings.NewReader(initBody))
+		req.Header.Set("Sec-Fetch-Site", sfs)
+		resp, err := cli.Do(req)
+		if err != nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("POST /mcp with Sec-Fetch-Site=%q expected 403, got err=%v resp=%v", sfs, err, resp)
+		}
+		resp.Body.Close()
+	}
+
+	// 3. Native IDE client (no Origin, no Sec-Fetch-Site, no Bearer token) can initialize and get a session ID.
+	respInit, err := cli.Post(h.baseURL+"/mcp", "application/json", strings.NewReader(initBody))
+	if err != nil || respInit.StatusCode != http.StatusOK {
+		t.Fatalf("native POST /mcp initialize failed: err=%v resp=%v", err, respInit)
+	}
+	sid := respInit.Header.Get("Mcp-Session-Id")
+	respInit.Body.Close()
+	if sid == "" {
+		t.Fatal("expected non-empty Mcp-Session-Id")
+	}
+
+	// 4. Unknown Mcp-Session-Id -> 404 Not Found.
+	reqBadSID, _ := http.NewRequest(http.MethodPost, h.baseURL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
+	reqBadSID.Header.Set("Mcp-Session-Id", "forged-unknown-session")
+	respBadSID, err := cli.Do(reqBadSID)
+	if err != nil || respBadSID.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown Mcp-Session-Id expected 404, got err=%v resp=%v", err, respBadSID)
+	}
+	respBadSID.Body.Close()
+
+	// 5. Open SSE stream bound to session, then DELETE /mcp -> closes SSE stream and evicts session!
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	sseDone := make(chan struct{})
+	sseReady := make(chan struct{})
+	go func() {
+		defer close(sseDone)
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/mcp", nil)
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Mcp-Session-Id", sid)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		br := bufio.NewReader(resp.Body)
+		_, _ = br.ReadString('\n')
+		close(sseReady)
+		_, _ = io.ReadAll(br)
+	}()
+
+	select {
+	case <-sseReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for MCP SSE stream")
+	}
+
+	reqDel, _ := http.NewRequest(http.MethodDelete, ts.URL+"/mcp", nil)
+	reqDel.Header.Set("Mcp-Session-Id", sid)
+	respDel, err := http.DefaultClient.Do(reqDel)
+	if err != nil || respDel.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE /mcp expected 204, got err=%v resp=%v", err, respDel)
+	}
+	respDel.Body.Close()
+
+	select {
+	case <-sseDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected DELETE /mcp to close session-bound SSE stream promptly")
+	}
+
+	// 6. Reusing evicted session ID MUST return 404 Not Found.
+	reqEvicted, _ := http.NewRequest(http.MethodPost, h.baseURL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","method":"notifications/initialized"}`))
+	reqEvicted.Header.Set("Mcp-Session-Id", sid)
+	respEvicted, err := cli.Do(reqEvicted)
+	if err != nil || respEvicted.StatusCode != http.StatusNotFound {
+		t.Fatalf("evicted Mcp-Session-Id expected 404, got err=%v resp=%v", err, respEvicted)
+	}
+	respEvicted.Body.Close()
+}
+
+func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
+	const wantToken = "test-voice-engine-token-0123456789abcdef"
+	var mu sync.Mutex
+	seenPaths := map[string]string{}
+
+	mockClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seenPaths[r.URL.Path] = r.Header.Get("Authorization")
+		mu.Unlock()
+
+		if r.URL.Path != "/health" && r.Header.Get("Authorization") != "Bearer "+wantToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true,"pid":999,"rssMb":128,"metalActiveMb":64}`))
+		case "/synthesize":
+			_, _ = w.Write([]byte("RIFF-WAV"))
+		case "/synthesize/stream":
+			w.Header().Set("X-Audio-Sample-Rate", "24000")
+			w.Header().Set("X-Audio-Channels", "1")
+			w.Header().Set("X-Audio-Bits", "16")
+			_, _ = w.Write([]byte{0x01, 0x02, 0x03, 0x04})
+		case "/stt/warmup", "/stt/keepalive", "/cancel", "/shutdown":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/stt/transcribe":
+			_, _ = w.Write([]byte(`{"ok":true,"text":"hello","backend":"qwen3_asr"}`))
+		case "/vad/turn_detect":
+			_, _ = w.Write([]byte(`{"complete":true,"probability":0.95,"recommended_wait_ms":0,"engine":"mock"}`))
+		case "/voices":
+			_, _ = w.Write([]byte(`{"voices":[{"id":"mochi_moe","name":"Mochi"}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	mgr := tts.NewManager(tts.Options{
+		BaseURL:      "http://mock-voice.local",
+		HTTPClient:   mockClient,
+		DisableSpawn: true,
+		AuthToken:    wantToken,
+	})
+	defer mgr.Close()
+
+	ctx := context.Background()
+	if _, err := mgr.Synthesize(ctx, tts.SynthesizeRequest{Text: "hi", VoiceID: "mochi_moe"}); err != nil {
+		t.Fatalf("Synthesize: %v", err)
+	}
+	if _, err := mgr.StreamSynthesizePCM(ctx, tts.SynthesizeRequest{Text: "hi", VoiceID: "mochi_moe"}, func([]byte) error { return nil }); err != nil {
+		t.Fatalf("StreamSynthesizePCM: %v", err)
+	}
+	if err := mgr.WarmupSTT(ctx, "qwen3_asr"); err != nil {
+		t.Fatalf("WarmupSTT: %v", err)
+	}
+	if err := mgr.KeepaliveSTT(ctx); err != nil {
+		t.Fatalf("KeepaliveSTT: %v", err)
+	}
+	if _, err := mgr.Transcribe(ctx, []byte("RIFF0000WAVE"), "qwen3_asr", "auto", nil, ""); err != nil {
+		t.Fatalf("Transcribe: %v", err)
+	}
+	if _, err := mgr.TurnDetect(ctx, nil, 16000, "hello"); err != nil {
+		t.Fatalf("TurnDetect: %v", err)
+	}
+	if _, err := mgr.FetchVoices(ctx); err != nil {
+		t.Fatalf("FetchVoices: %v", err)
+	}
+	_ = mgr.ProcessInfo(ctx)
+	mgr.Cancel(ctx)
+	mgr.StopProcess(ctx)
+
+	wantAuth := "Bearer " + wantToken
+	for _, p := range []string{"/health", "/synthesize", "/synthesize/stream", "/stt/warmup", "/stt/keepalive", "/stt/transcribe", "/vad/turn_detect", "/voices", "/cancel", "/shutdown"} {
+		mu.Lock()
+		got := seenPaths[p]
+		mu.Unlock()
+		if got != wantAuth {
+			t.Errorf("voice-engine %s Authorization=%q, want %q", p, got, wantAuth)
+		}
+	}
+}

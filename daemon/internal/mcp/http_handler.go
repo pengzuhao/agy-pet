@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 const (
@@ -16,21 +18,140 @@ const (
 	mcpSessionHeader    = "Mcp-Session-Id"
 )
 
+type mcpHTTPSession struct {
+	createdAt time.Time
+	sseChans  map[chan []byte]struct{}
+}
+
+type httpSessionStore struct {
+	mu       sync.Mutex
+	sessions map[string]*mcpHTTPSession
+}
+
+var httpSessionStores sync.Map // map[*Server]*httpSessionStore
+
+func (s *Server) sessionStore() *httpSessionStore {
+	if v, ok := httpSessionStores.Load(s); ok {
+		return v.(*httpSessionStore)
+	}
+	store := &httpSessionStore{
+		sessions: make(map[string]*mcpHTTPSession),
+	}
+	actual, _ := httpSessionStores.LoadOrStore(s, store)
+	return actual.(*httpSessionStore)
+}
+
+func (s *Server) registerHTTPSession(sessionID string) {
+	store := s.sessionStore()
+	store.mu.Lock()
+	store.sessions[sessionID] = &mcpHTTPSession{
+		createdAt: time.Now(),
+		sseChans:  make(map[chan []byte]struct{}),
+	}
+	store.mu.Unlock()
+}
+
+func (s *Server) hasHTTPSession(sessionID string) bool {
+	store := s.sessionStore()
+	store.mu.Lock()
+	_, ok := store.sessions[sessionID]
+	store.mu.Unlock()
+	return ok
+}
+
+func (s *Server) attachSSEToSession(sessionID string, ch chan []byte) bool {
+	store := s.sessionStore()
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	sess, ok := store.sessions[sessionID]
+	if !ok {
+		return false
+	}
+	sess.sseChans[ch] = struct{}{}
+	return true
+}
+
+func (s *Server) detachSSEFromSession(sessionID string, ch chan []byte) {
+	store := s.sessionStore()
+	store.mu.Lock()
+	if sess, ok := store.sessions[sessionID]; ok {
+		delete(sess.sseChans, ch)
+	}
+	store.mu.Unlock()
+}
+
+func (s *Server) evictHTTPSession(sessionID string) bool {
+	store := s.sessionStore()
+	store.mu.Lock()
+	sess, ok := store.sessions[sessionID]
+	if !ok {
+		store.mu.Unlock()
+		return false
+	}
+	delete(store.sessions, sessionID)
+	chans := make([]chan []byte, 0, len(sess.sseChans))
+	for ch := range sess.sseChans {
+		chans = append(chans, ch)
+	}
+	clear(sess.sseChans)
+	store.mu.Unlock()
+
+	if len(chans) > 0 {
+		s.sseMu.Lock()
+		for _, ch := range chans {
+			if _, exists := s.sseSubs[ch]; exists {
+				delete(s.sseSubs, ch)
+				close(ch)
+			}
+		}
+		s.sseMu.Unlock()
+	}
+	return true
+}
+
+func (s *Server) isForbiddenBrowserMCPRequest(r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Origin")) != "" {
+		return true
+	}
+	if strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")) != "" {
+		return true
+	}
+	return false
+}
+
 // ServeHTTP implements the MCP Streamable HTTP transport (2025-03-26) so the
 // MCP server can run directly inside the existing agy-petd HTTP daemon with
 // zero extra MCP child processes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Defense in depth: /mcp is strictly for native IDE Streamable HTTP clients,
+	// never browser pages (rejects Origin: null, foreign origins, loopback browser origins,
+	// and browser Sec-Fetch-Site requests).
+	if s.isForbiddenBrowserMCPRequest(r) {
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+		return
+	}
 	switch r.Method {
 	case http.MethodPost:
 		s.handleHTTPPost(w, r)
 	case http.MethodGet:
 		s.handleHTTPGetSSE(w, r)
 	case http.MethodDelete:
-		w.WriteHeader(http.StatusNoContent)
+		s.handleHTTPDelete(w, r)
 	default:
 		w.Header().Set("Allow", "GET, POST, DELETE, OPTIONS")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleHTTPDelete(w http.ResponseWriter, r *http.Request) {
+	sessionID := strings.TrimSpace(r.Header.Get(mcpSessionHeader))
+	if sessionID != "" {
+		if !s.evictHTTPSession(sessionID) {
+			http.Error(w, "unknown or expired MCP session", http.StatusNotFound)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
@@ -81,10 +202,22 @@ func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
+		hasInit := false
+		for _, item := range items {
+			if isInitializeMessage(item) {
+				hasInit = true
+				break
+			}
+		}
+		if sessionID != "" && !hasInit && !s.hasHTTPSession(sessionID) {
+			http.Error(w, "unknown or expired MCP session", http.StatusNotFound)
+			return
+		}
 		responses := make([]json.RawMessage, 0, len(items))
 		for _, item := range items {
 			if sessionID == "" && isInitializeMessage(item) {
 				sessionID = newMCPSessionID()
+				s.registerHTTPSession(sessionID)
 			}
 			if resp := s.HandleRaw(r.Context(), item); len(resp) > 0 {
 				responses = append(responses, json.RawMessage(resp))
@@ -103,8 +236,18 @@ func (s *Server) handleHTTPPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if sessionID == "" && isInitializeMessage(trimmed) {
-		sessionID = newMCPSessionID()
+	isInit := isInitializeMessage(trimmed)
+	if sessionID != "" && !isInit {
+		if !s.hasHTTPSession(sessionID) {
+			http.Error(w, "unknown or expired MCP session", http.StatusNotFound)
+			return
+		}
+	}
+	if isInit {
+		if sessionID == "" || !s.hasHTTPSession(sessionID) {
+			sessionID = newMCPSessionID()
+			s.registerHTTPSession(sessionID)
+		}
 	}
 	if sessionID != "" {
 		w.Header().Set(mcpSessionHeader, sessionID)
@@ -137,18 +280,30 @@ func (s *Server) handleHTTPGetSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if sid := strings.TrimSpace(r.Header.Get(mcpSessionHeader)); sid != "" {
+	sid := strings.TrimSpace(r.Header.Get(mcpSessionHeader))
+	if sid != "" && !s.hasHTTPSession(sid) {
+		http.Error(w, "unknown or expired MCP session", http.StatusNotFound)
+		return
+	}
+
+	ch, unsub := s.subscribeSSE()
+	defer unsub()
+
+	if sid != "" {
+		if !s.attachSSEToSession(sid, ch) {
+			http.Error(w, "unknown or expired MCP session", http.StatusNotFound)
+			return
+		}
+		defer s.detachSSEFromSession(sid, ch)
 		w.Header().Set(mcpSessionHeader, sid)
 	}
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, ": agy-pet-mcp connected\n\n")
 	flusher.Flush()
-
-	ch, unsub := s.subscribeSSE()
-	defer unsub()
 
 	for {
 		select {
@@ -210,8 +365,14 @@ func (s *Server) BroadcastListChanged() {
 	}
 }
 
-// Close closes all active Streamable HTTP SSE client streams cleanly on shutdown.
+// Close closes all active Streamable HTTP SSE client streams and evicts HTTP sessions cleanly on shutdown.
 func (s *Server) Close() {
+	if v, ok := httpSessionStores.LoadAndDelete(s); ok {
+		store := v.(*httpSessionStore)
+		store.mu.Lock()
+		clear(store.sessions)
+		store.mu.Unlock()
+	}
 	s.sseMu.Lock()
 	defer s.sseMu.Unlock()
 	if s.sseClosed {

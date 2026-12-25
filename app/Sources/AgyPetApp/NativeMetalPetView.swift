@@ -372,6 +372,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var lastDrawnMix: Float = -1
     private var lastDrawnFlip: Bool?
     private var frameCounter: Int = 0
+    private var isSleepThrottled: Bool = false
+    private var sleepTargetClip: String = ""
+    private var fxActiveUntil: CFTimeInterval = 0
 
     // Pack & Playback State
     private var packId: String = "dafeiyu"
@@ -573,6 +576,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     func setRenderPaused(_ paused: Bool) {
         isRenderPausedByVisibility = paused
         if paused {
+            isSleepThrottled = false
             mtkView.isPaused = true
             slotA.player.pause()
             slotB.player.pause()
@@ -602,6 +606,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 fadeWaitElapsed = 0
             }
         } else {
+            isSleepThrottled = false
+            mtkView.preferredFramesPerSecond = preferredFPSForCurrentState()
             mtkView.isPaused = false
             lastDrawnMix = -1
             let active = (activeSlot == 0) ? slotA : slotB
@@ -618,6 +624,79 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 pendingStateTransition = false
                 resumeCurrentState(immediate: false)
             }
+            syncSleepEnergyThrottle()
+        }
+    }
+
+    // MARK: - Sleeping Energy Throttling (2fps MTKView + Zero Hardware Decode)
+
+    private var isFXActive: Bool {
+        CACurrentMediaTime() < fxActiveUntil
+    }
+
+    private var shouldThrottleForSleep: Bool {
+        guard !isRenderPausedByVisibility else { return false }
+        guard currentState == .sleeping else { return false }
+        guard !fading && !fadeWaitingForFrame else { return false }
+        guard !isDragging && !isHovering && !isShowcase && !isSwitchingPack else { return false }
+        guard !speechActive && !previewActive && !taskEventActive && !pendingStateTransition else { return false }
+        guard chatModePhase == .off && currentBehavior == .none && !edgeDocked else { return false }
+        guard !isFXActive else { return false }
+        let active = (activeSlot == 0) ? slotA : slotB
+        guard active.item != nil, active.hasFrame, active.mtlTexY != nil, active.mtlTexCbCr != nil else {
+            return false
+        }
+        if !sleepTargetClip.isEmpty && active.clipName != sleepTargetClip {
+            return false
+        }
+        return true
+    }
+
+    private func preferredFPSForCurrentState() -> Int {
+        if isSleepThrottled {
+            return 2
+        }
+        if fading || fadeWaitingForFrame {
+            return 24
+        }
+        let curSlot = (activeSlot == 0) ? slotA : slotB
+        return (curSlot.clipName == "idle" || curSlot.clipName == "sleeping") ? 20 : 24
+    }
+
+    private func engageSleepThrottle() {
+        guard !isSleepThrottled, shouldThrottleForSleep else { return }
+        isSleepThrottled = true
+        mtkView.preferredFramesPerSecond = 2
+        slotA.player.pause()
+        slotB.player.pause()
+        if let cache = textureCache {
+            CVMetalTextureCacheFlush(cache, 0)
+        }
+    }
+
+    private func wakeFromSleepThrottle(resumeActivePlayback: Bool = true) {
+        guard isSleepThrottled else { return }
+        isSleepThrottled = false
+        mtkView.preferredFramesPerSecond = preferredFPSForCurrentState()
+        if resumeActivePlayback && !isRenderPausedByVisibility {
+            let active = (activeSlot == 0) ? slotA : slotB
+            if active.item != nil && !active.endFired {
+                active.player.playImmediately(atRate: active.playbackRate)
+            }
+        }
+    }
+
+    private func syncSleepEnergyThrottle() {
+        if isRenderPausedByVisibility {
+            isSleepThrottled = false
+            return
+        }
+        if shouldThrottleForSleep {
+            if lastDrawnMix >= 0 {
+                engageSleepThrottle()
+            }
+        } else if isSleepThrottled {
+            wakeFromSleepThrottle(resumeActivePlayback: true)
         }
     }
 
@@ -1155,6 +1234,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         hoverExitTimer?.invalidate()
         hoverExitTimer = nil
         updateShadowAndPillVisibility()
+        syncSleepEnergyThrottle()
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1184,6 +1264,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 singleClickTimer = nil
                 isDragging = true
                 updateShadowAndPillVisibility()
+                syncSleepEnergyThrottle()
                 onDragBegan?()
             } else {
                 return
@@ -1202,6 +1283,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             didMoveBeyondDragThreshold = false
             isDragging = false
             updateShadowAndPillVisibility()
+            syncSleepEnergyThrottle()
             onDragEnded?()
             return
         }
@@ -1367,6 +1449,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         switchSeq += 1
         let mySeq = switchSeq
         isSwitchingPack = true
+        wakeFromSleepThrottle(resumeActivePlayback: false)
         clearTimers()
         taskEventActive = false
         pendingStateTransition = false
@@ -1480,6 +1563,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         self.stageFlipXOverride = nil
         self.stageAirborneOverride = false
         self.lastDrawnMix = -1
+        self.isSleepThrottled = false
+        self.sleepTargetClip = ""
 
         let arch = (m.archetype ?? "moe").lowercased()
         let offsetY = CGFloat(m.anchor?.bubbleOffsetY ?? 12.0)
@@ -1519,11 +1604,33 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     func setState(_ state: PetState) {
         let prevState = currentState
         currentState = state
+        if state != .sleeping {
+            sleepTargetClip = ""
+        }
         updateTaskBadge()
-        if isSwitchingPack || isShowcase || edgeDocked { return }
-        if currentBehavior == .patrol { return }
-        if prevState == state && !currentClip.isEmpty { return }
+        if isSwitchingPack || isShowcase || edgeDocked {
+            syncSleepEnergyThrottle()
+            return
+        }
+        if currentBehavior == .patrol {
+            syncSleepEnergyThrottle()
+            return
+        }
+        if prevState == .sleeping && state != .sleeping {
+            // Wake up instantaneously with zero visual glitch: smoothly crossfade directly
+            // from the retained sleeping keyframe texture into the new active state.
+            wakeFromSleepThrottle(resumeActivePlayback: false)
+            clearTimers()
+            pendingStateTransition = false
+            resumeCurrentState(immediate: false)
+            return
+        }
+        if prevState == state && !currentClip.isEmpty {
+            syncSleepEnergyThrottle()
+            return
+        }
         requestSmoothTransition()
+        syncSleepEnergyThrottle()
     }
 
     func setBehavior(_ behavior: ShimejiBehavior, facing: Int) {
@@ -1558,6 +1665,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 }
             }
         }
+        syncSleepEnergyThrottle()
     }
 
     func setStageFlipXOverride(_ flip: Bool?) {
@@ -1577,21 +1685,27 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     func setShowcase(_ active: Bool) {
         let was = isShowcase
         isShowcase = active
+        if active {
+            wakeFromSleepThrottle(resumeActivePlayback: true)
+        }
         if was && !active {
             previewActive = false
             resumeCurrentState(immediate: false)
         }
+        syncSleepEnergyThrottle()
     }
 
     func setChatMode(_ phase: ChatModePhase) {
         chatModePhase = phase
         updateChatHalo()
+        syncSleepEnergyThrottle()
     }
 
     func setSpeechActive(_ active: Bool) {
         speechActive = active
         dockStopBtn.isHidden = !active
         layoutOverlays()
+        syncSleepEnergyThrottle()
     }
 
     func setQuotaButtonActive(_ active: Bool) {
@@ -1763,6 +1877,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 resumeCurrentState(immediate: false)
             }
         }
+        syncSleepEnergyThrottle()
     }
 
     /// Plays Plan 4 ("挂边摇摆吊坠") damped physical pendulum swing around the screen-edge anchor
@@ -1946,6 +2061,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         // Immediately preempt any in-flight timers, smooth-transition deferral, or task events
         // so clicking animations in Settings always responds right away without waiting for the previous clip.
         clearTimers()
+        wakeFromSleepThrottle(resumeActivePlayback: false)
         taskEventActive = false
         pendingStateTransition = false
         pendingTaskEvent = nil
@@ -1972,6 +2088,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         hoverAnimSeq &+= 1
         let seq = hoverAnimSeq
         updateMoodPill()
+        syncSleepEnergyThrottle()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16
             if hovering {
@@ -2307,6 +2424,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     func triggerBurstEffect(_ kind: String, at point: NSPoint? = nil) {
         guard fxLevel != "off" else { return }
+        fxActiveUntil = max(fxActiveUntil, CACurrentMediaTime() + 1.0)
+        wakeFromSleepThrottle(resumeActivePlayback: true)
         let origin = point ?? NSPoint(x: bounds.midX, y: bounds.height * 0.62)
         let palette = characterFxColors()
 
@@ -2381,7 +2500,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         guard fxLevel == "ambient", !isRenderPausedByVisibility else { return }
         ambientFxTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, self.fxLevel == "ambient", !self.isDragging, self.currentBehavior == .none else { return }
+                guard let self = self, self.fxLevel == "ambient", !self.isDragging, self.currentBehavior == .none, self.currentState != .sleeping else { return }
                 let w = self.bounds.width
                 let h = self.bounds.height
                 guard w > 40, h > 40 else { return }
@@ -2630,6 +2749,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         clearTimers()
         workPhase = ""
         let clip = resolveBestClip([], fallbackState: currentState.rawValue, preferNonIdle: false)
+        sleepTargetClip = (currentState == .sleeping) ? clip : ""
         if !clip.isEmpty {
             playClip(clip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
         }
@@ -3028,11 +3148,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                         let expectedToken = cur.token
                         cur.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak cur] _ in
                             Task { @MainActor [weak self, weak cur] in
-                                guard let self = self, !self.isRenderPausedByVisibility, let s = cur, s.token == expectedToken else { return }
+                                guard let self = self, !self.isRenderPausedByVisibility, !self.isSleepThrottled, let s = cur, s.token == expectedToken else { return }
                                 s.player.rate = s.playbackRate
                             }
                         }
-                    } else if !isRenderPausedByVisibility {
+                    } else if !isRenderPausedByVisibility && !isSleepThrottled {
                         cur.player.rate = cur.playbackRate
                     }
                 } else if cur.statusObs == nil {
@@ -3105,7 +3225,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                     let weakSlot = slot
                     weakSlot.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak weakSlot] _ in
                         Task { @MainActor [weak self, weak weakSlot] in
-                            guard let self = self, !self.isRenderPausedByVisibility, let s = weakSlot, s.token == token else { return }
+                            guard let self = self, !self.isRenderPausedByVisibility, !self.isSleepThrottled, let s = weakSlot, s.token == token else { return }
                             s.player.rate = s.playbackRate
                         }
                     }
@@ -3144,16 +3264,18 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         token: Int
     ) {
         guard token == pendingToken else { return }
+        if isSleepThrottled {
+            isSleepThrottled = false
+        }
         if !isRenderPausedByVisibility {
             slot.player.playImmediately(atRate: slot.playbackRate)
         }
         currentClip = slot.clipName
         if !isRenderPausedByVisibility, let fxCfg = stageFxMap[slot.clipName] {
+            let totalMs = max(600, (fxCfg.delayMs ?? 0) + (fxCfg.durationMs ?? 2000))
+            fxActiveUntil = max(fxActiveUntil, CACurrentMediaTime() + Double(totalMs) / 1000.0)
             onStageFXTriggered?(slot.clipName, fxCfg)
         }
-
-        // Tune MTKView frame rate gently: 20fps for calm idle, 24fps for lively clips & crossfades
-        mtkView.preferredFramesPerSecond = (slot.clipName == "idle" || slot.clipName == "sleeping") ? 20 : 24
 
         if immediate {
             activeSlot = targetIdx
@@ -3169,8 +3291,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             fadeWaitingForFrame = true
             pendingTargetSlot = targetIdx
             fadeWaitElapsed = 0
-            mtkView.preferredFramesPerSecond = 24
         }
+        mtkView.preferredFramesPerSecond = preferredFPSForCurrentState()
 
         if !slot.loop || pendingStateTransition || pendingTaskEvent != nil {
             slot.loop = false
@@ -3329,8 +3451,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                     fadeT = 0
                     oldSlot.releaseMedia()
                     if let cache = textureCache { CVMetalTextureCacheFlush(cache, 0) }
-                    let curSlot = (activeSlot == 0) ? slotA : slotB
-                    mtkView.preferredFramesPerSecond = (curSlot.clipName == "idle" || curSlot.clipName == "sleeping") ? 20 : 24
+                    mtkView.preferredFramesPerSecond = preferredFPSForCurrentState()
                 }
             }
         }
@@ -3359,6 +3480,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
         // Skip GPU submit completely when no new decoded video frame arrived and mix/flip unchanged
         if !updatedA && !updatedB && mixVal == lastDrawnMix && effectiveFlipX == lastDrawnFlip {
+            if !isSleepThrottled && shouldThrottleForSleep {
+                engageSleepThrottle()
+            }
             return
         }
         lastDrawnMix = mixVal
@@ -3403,5 +3527,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
         cmdBuf.present(drawable)
         cmdBuf.commit()
+
+        // Once the sleeping clip settles on a clean rendered keyframe, drop to 2fps & pause decode
+        if !isSleepThrottled && shouldThrottleForSleep {
+            engageSleepThrottle()
+        }
     }
 }

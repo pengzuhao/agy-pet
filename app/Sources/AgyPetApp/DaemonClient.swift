@@ -1,5 +1,69 @@
 import Foundation
 
+/// Thread-safe loader/cache for the per-instance `auth.token` file written by `agy-petd` (0600).
+/// Shared by `DaemonClient`, `AgyPetSchemeHandler`, and `SettingsWindowController`.
+final class DaemonAuthTokenStore: @unchecked Sendable {
+    static let shared = DaemonAuthTokenStore()
+
+    private let lock = NSLock()
+    private var cachedToken: String?
+    private var cachedMtime: Date?
+    private var cachedPath: String?
+
+    private static func resolveTokenPath() -> String {
+        let env = ProcessInfo.processInfo.environment
+        if let explicit = env["AGY_PET_AUTH_TOKEN_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            return explicit
+        }
+        if let dataDir = env["AGY_PET_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !dataDir.isEmpty {
+            return URL(fileURLWithPath: dataDir, isDirectory: true)
+                .appendingPathComponent("auth.token").path
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/agy-pet/auth.token").path
+    }
+
+    func currentToken(forceReload: Bool = false) -> String? {
+        let path = Self.resolveTokenPath()
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let mtime = attrs?[.modificationDate] as? Date
+
+        lock.lock()
+        if !forceReload,
+           cachedPath == path,
+           let tok = cachedToken, !tok.isEmpty,
+           cachedMtime == mtime {
+            lock.unlock()
+            return tok
+        }
+        lock.unlock()
+
+        guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else {
+            lock.lock()
+            cachedToken = nil
+            cachedMtime = nil
+            cachedPath = path
+            lock.unlock()
+            return nil
+        }
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock()
+        cachedToken = token.isEmpty ? nil : token
+        cachedMtime = mtime
+        cachedPath = path
+        lock.unlock()
+        return token.isEmpty ? nil : token
+    }
+
+    func applyAuth(to request: inout URLRequest, forceReload: Bool = false) {
+        if let token = currentToken(forceReload: forceReload), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+    }
+}
+
 final class DaemonClient: @unchecked Sendable {
     let baseURL: URL
     private let session: URLSession
@@ -243,11 +307,23 @@ final class DaemonClient: @unchecked Sendable {
         return _managedDaemonProcess?.isRunning == true
     }
 
+    private func performDataRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        var req = request
+        DaemonAuthTokenStore.shared.applyAuth(to: &req)
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, http.statusCode == 401 {
+            var retryReq = request
+            DaemonAuthTokenStore.shared.applyAuth(to: &retryReq, forceReload: true)
+            return try await session.data(for: retryReq)
+        }
+        return (data, resp)
+    }
+
     private func shutdownExistingDaemonAsync() async {
         var req = URLRequest(url: baseURL.appendingPathComponent("api/shutdown"))
         req.httpMethod = "POST"
         req.timeoutInterval = 2.0
-        _ = try? await session.data(for: req)
+        _ = try? await performDataRequest(req)
 
         // Wait up to 1.8s for graceful shutdown to release port 17388.
         for _ in 0..<12 {
@@ -311,6 +387,7 @@ final class DaemonClient: @unchecked Sendable {
         var req = URLRequest(url: baseURL.appendingPathComponent("api/shutdown"))
         req.httpMethod = "POST"
         req.timeoutInterval = timeoutSec
+        DaemonAuthTokenStore.shared.applyAuth(to: &req, forceReload: true)
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeoutSec
         cfg.timeoutIntervalForResource = timeoutSec
@@ -618,8 +695,14 @@ final class DaemonClient: @unchecked Sendable {
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.timeoutInterval = 60 * 60 * 24
+        DaemonAuthTokenStore.shared.applyAuth(to: &req)
 
-        let (bytes, response) = try await sseSession.bytes(for: req)
+        var (bytes, response) = try await sseSession.bytes(for: req)
+        if let http = response as? HTTPURLResponse, http.statusCode == 401 {
+            var retryReq = req
+            DaemonAuthTokenStore.shared.applyAuth(to: &retryReq, forceReload: true)
+            (bytes, response) = try await sseSession.bytes(for: retryReq)
+        }
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
@@ -851,7 +934,7 @@ final class DaemonClient: @unchecked Sendable {
         req.httpBody = jsonData
 
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             let statusCode = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if let decoded = try? JSONBridge.decoder.decode(PackInstallResponse.self, from: data) {
                 if (200...299).contains(statusCode) {
@@ -916,7 +999,7 @@ final class DaemonClient: @unchecked Sendable {
         req.httpBody = jsonData
 
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             if let decoded = try? JSONBridge.decoder.decode(Import3DPackResponse.self, from: data) {
                 return decoded
             }
@@ -958,7 +1041,7 @@ final class DaemonClient: @unchecked Sendable {
         req.httpBody = jsonData
 
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             if let decoded = try? JSONBridge.decoder.decode(Import3DPackResponse.self, from: data) {
                 return decoded
             }
@@ -998,7 +1081,7 @@ final class DaemonClient: @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = jsonData
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             let ok = (obj?["ok"] as? Bool) ?? false
             if ok, let voiceObj = obj?["voice"] as? [String: Any], let vName = voiceObj["name"] as? String {
@@ -1026,7 +1109,7 @@ final class DaemonClient: @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = jsonData
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             let ok = (obj?["ok"] as? Bool) ?? false
             if ok, let pObj = obj?["persona"] as? [String: Any], let pName = pObj["name"] as? String {
@@ -1108,6 +1191,7 @@ final class DaemonClient: @unchecked Sendable {
         guard let wsURL = voiceWebSocketURL else { return }
         var req = URLRequest(url: wsURL)
         req.timeoutInterval = 15
+        DaemonAuthTokenStore.shared.applyAuth(to: &req, forceReload: true)
         let wsTask = wsSession.webSocketTask(with: req)
         stateLock.withLock {
             self._voiceWSTask = wsTask
@@ -1322,7 +1406,7 @@ final class DaemonClient: @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = jsonData
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if let status = try? JSONBridge.decoder.decode(VoiceRuntimeStatus.self, from: data) {
                 if (200...299).contains(code) || !status.error.isEmpty || status.state == "installing" {
@@ -1389,7 +1473,7 @@ final class DaemonClient: @unchecked Sendable {
                 req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
                 req.httpBody = wavData
                 do {
-                    let (data, resp) = try await session.data(for: req)
+                    let (data, resp) = try await performDataRequest(req)
                     let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
                     if (200...299).contains(code) {
                         return try? JSONBridge.decoder.decode(VoiceTranscribeResponse.self, from: data)
@@ -1450,7 +1534,7 @@ final class DaemonClient: @unchecked Sendable {
                 req.timeoutInterval = timeout
                 req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
                 req.httpBody = wav
-                if let (data, resp) = try? await session.data(for: req),
+                if let (data, resp) = try? await performDataRequest(req),
                    let http = resp as? HTTPURLResponse {
                     if (200...299).contains(http.statusCode),
                        let decoded = try? JSONBridge.decoder.decode(VoiceDictationResponse.self, from: data) {
@@ -1509,7 +1593,7 @@ final class DaemonClient: @unchecked Sendable {
                 req.timeoutInterval = timeout
                 req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
                 req.httpBody = pcm
-                if let (data, resp) = try? await session.data(for: req),
+                if let (data, resp) = try? await performDataRequest(req),
                    let http = resp as? HTTPURLResponse {
                     if (200...299).contains(http.statusCode),
                        let decoded = try? JSONBridge.decoder.decode(VoiceTurnDetectResponse.self, from: data) {
@@ -1564,7 +1648,7 @@ final class DaemonClient: @unchecked Sendable {
         req.httpBody = jsonData
 
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 let ok = ((obj["ok"] as? Bool) ?? false) && (200...299).contains(code)
@@ -1723,7 +1807,7 @@ final class DaemonClient: @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("{}".utf8)
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             return ((200...299).contains(code), code, data)
         } catch {
@@ -1759,7 +1843,7 @@ final class DaemonClient: @unchecked Sendable {
         var req = URLRequest(url: targetURL)
         req.timeoutInterval = 12
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode), !data.isEmpty else {
                 return nil
             }
@@ -1776,7 +1860,7 @@ final class DaemonClient: @unchecked Sendable {
         req.httpMethod = "GET"
         req.timeoutInterval = timeout
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 return nil
             }
@@ -1803,7 +1887,7 @@ final class DaemonClient: @unchecked Sendable {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = jsonData
         do {
-            let (data, resp) = try await session.data(for: req)
+            let (data, resp) = try await performDataRequest(req)
             guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 return nil
             }
