@@ -94,6 +94,8 @@ type ProviderStatus struct {
 	BaseURL      string   `json:"base_url,omitempty"`
 	AppID        string   `json:"app_id,omitempty"`
 	Model        string   `json:"model,omitempty"`
+	STTModel     string   `json:"stt_model,omitempty"`
+	TTSModel     string   `json:"tts_model,omitempty"`
 	VoiceID      string   `json:"voice_id,omitempty"`
 }
 

@@ -328,13 +328,17 @@ func (c *CompanionBrain) persistMemoryLocked() {
 	}
 }
 
-func (c *CompanionBrain) recordMemoryTurn(now time.Time, character, userText, assistantText string) {
+func (c *CompanionBrain) recordMemoryTurn(ctx context.Context, now time.Time, character, userText, assistantText string) {
 	u := strings.TrimSpace(userText)
 	a := strings.TrimSpace(assistantText)
 	if u == "" || a == "" {
 		return
 	}
 	c.mu.Lock()
+	if (ctx != nil && ctx.Err() != nil) || c.inFlightRecorded {
+		c.mu.Unlock()
+		return
+	}
 	c.memoryTurns = append(c.memoryTurns, CompanionMemoryTurn{
 		Time:      now.Format("15:04"),
 		Character: strings.TrimSpace(character),
@@ -345,6 +349,8 @@ func (c *CompanionBrain) recordMemoryTurn(now time.Time, character, userText, as
 		c.memoryTurns = append([]CompanionMemoryTurn(nil), c.memoryTurns[len(c.memoryTurns)-maxCompanionMemoryTurns:]...)
 	}
 	c.inFlightRecorded = true
+	c.inFlightUser = ""
+	c.inFlightChar = ""
 	c.persistMemoryLocked()
 	c.mu.Unlock()
 }
@@ -577,6 +583,11 @@ func (c *CompanionBrain) ChatWithContext(
 	defer func() {
 		c.mu.Lock()
 		c.activeTurns--
+		if c.activeTurns == 0 {
+			c.inFlightUser = ""
+			c.inFlightChar = ""
+			c.inFlightRecorded = true
+		}
 		if c.activeTurns == 0 && !c.closed && c.idleTimeout > 0 {
 			c.idleTimer = time.AfterFunc(c.idleTimeout, func() {
 				c.mu.Lock()
@@ -889,7 +900,10 @@ func (c *CompanionBrain) ChatWithContext(
 	if err != nil {
 		return reply, err
 	}
-	c.recordMemoryTurn(now, rtCtx.PackSelfName, userText, spokenFinal)
+	if ctx.Err() != nil {
+		return reply, ctx.Err()
+	}
+	c.recordMemoryTurn(ctx, now, rtCtx.PackSelfName, userText, spokenFinal)
 	return reply, nil
 }
 
@@ -923,6 +937,11 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 	defer func() {
 		c.mu.Lock()
 		c.activeTurns--
+		if c.activeTurns == 0 {
+			c.inFlightUser = ""
+			c.inFlightChar = ""
+			c.inFlightRecorded = true
+		}
 		if c.activeTurns == 0 && !c.closed && c.idleTimeout > 0 {
 			c.idleTimer = time.AfterFunc(c.idleTimeout, func() {
 				c.mu.Lock()
@@ -1275,6 +1294,7 @@ type persistentAGYProcess struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	linesCh chan streamLine
+	stopCh  chan struct{}
 }
 
 type streamLine struct {
@@ -1323,15 +1343,18 @@ func (p *persistentAGYProcess) ensureStarted() error {
 	}
 
 	linesCh := make(chan streamLine, 64)
-	go func(c *exec.Cmd, r io.ReadCloser, ch chan streamLine) {
+	stopCh := make(chan struct{})
+	go func(c *exec.Cmd, r io.ReadCloser, ch chan streamLine, stop <-chan struct{}) {
 		defer close(ch)
 		defer func() {
+			_ = r.Close()
 			_ = c.Wait()
 			p.mu.Lock()
 			if p.cmd == c {
 				p.cmd = nil
 				p.stdin = nil
 				p.linesCh = nil
+				p.stopCh = nil
 			}
 			p.mu.Unlock()
 		}()
@@ -1340,16 +1363,24 @@ func (p *persistentAGYProcess) ensureStarted() error {
 		for scanner.Scan() {
 			b := make([]byte, len(scanner.Bytes()))
 			copy(b, scanner.Bytes())
-			ch <- streamLine{data: b}
+			select {
+			case ch <- streamLine{data: b}:
+			case <-stop:
+				return
+			}
 		}
 		if err := scanner.Err(); err != nil {
-			ch <- streamLine{err: err}
+			select {
+			case ch <- streamLine{err: err}:
+			case <-stop:
+			}
 		}
-	}(cmd, stdout, linesCh)
+	}(cmd, stdout, linesCh, stopCh)
 
 	p.cmd = cmd
 	p.stdin = stdin
 	p.linesCh = linesCh
+	p.stopCh = stopCh
 	return nil
 }
 
@@ -1363,10 +1394,15 @@ func (p *persistentAGYProcess) stopLocked() {
 	p.mu.Lock()
 	stdin := p.stdin
 	cmd := p.cmd
+	stopCh := p.stopCh
 	p.stdin = nil
 	p.cmd = nil
 	p.linesCh = nil
+	p.stopCh = nil
 	p.mu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}
@@ -1381,10 +1417,15 @@ func (p *persistentAGYProcess) detachAndKillAsync() {
 	p.mu.Lock()
 	stdin := p.stdin
 	cmd := p.cmd
+	stopCh := p.stopCh
 	p.stdin = nil
 	p.cmd = nil
 	p.linesCh = nil
+	p.stopCh = nil
 	p.mu.Unlock()
+	if stopCh != nil {
+		close(stopCh)
+	}
 	if stdin == nil && cmd == nil {
 		return
 	}

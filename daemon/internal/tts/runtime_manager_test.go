@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -295,15 +297,22 @@ func TestSetupPipelineAndLockHashSkipLogic(t *testing.T) {
 		})
 	}
 
+	archiveSum := sha256.Sum256(archiveBytes)
+	archiveSHA256 := hex.EncodeToString(archiveSum[:])
+
 	var uvDownloadHits atomic.Int32
 	httpClient := &http.Client{
 		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			rec := httptest.NewRecorder()
-			if strings.HasSuffix(req.URL.Path, "/"+archiveName) {
+			switch {
+			case strings.HasSuffix(req.URL.Path, "/"+archiveName+".sha256"):
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString(archiveSHA256 + "  " + archiveName + "\n")
+			case strings.HasSuffix(req.URL.Path, "/"+archiveName):
 				uvDownloadHits.Add(1)
 				rec.WriteHeader(http.StatusOK)
 				_, _ = rec.Write(archiveBytes)
-			} else {
+			default:
 				rec.WriteHeader(http.StatusNotFound)
 			}
 			return rec.Result(), nil
@@ -632,5 +641,70 @@ func TestManagerPrefersManagedPythonAndSetsModelsEnv(t *testing.T) {
 	want := "managed:" + rm.ModelsDir() + ":" + rm.VoiceDataDir()
 	if content != want {
 		t.Fatalf("expected managed python with env %q, got %q", want, content)
+	}
+}
+
+func TestDownloadUVPinnedVersionHTTPSRedirectAndSHA256Verification(t *testing.T) {
+	if strings.Contains(defaultUVDownloadBase, "/latest/") || !strings.Contains(defaultUVDownloadBase, pinnedUVVersion) {
+		t.Fatalf("defaultUVDownloadBase must pin a specific uv release version, got %q", defaultUVDownloadBase)
+	}
+	archiveName, binName, isZip, err := uvArchiveAsset(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skipf("unsupported test platform: %v", err)
+	}
+	var archiveBytes []byte
+	if isZip {
+		archiveBytes = makeZipArchive(t, map[string]string{"uv-pkg/" + binName: "#!/bin/sh\necho ok\n"})
+	} else {
+		archiveBytes = makeTarGzArchive(t, map[string]string{"uv-pkg/" + binName: "#!/bin/sh\necho ok\n"})
+	}
+
+	// 1. Corrupted SHA-256 mismatch must fail cleanly.
+	badClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			if strings.HasSuffix(req.URL.Path, ".sha256") {
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.WriteString(strings.Repeat("a", 64) + "  " + archiveName + "\n")
+			} else {
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.Write(archiveBytes)
+			}
+			return rec.Result(), nil
+		}),
+	}
+	rmBad := NewRuntimeManager(RuntimeManagerOptions{
+		DataDir:        t.TempDir(),
+		HTTPClient:     badClient,
+		UVDownloadBase: "https://github.com/astral-sh/uv/releases/download/" + pinnedUVVersion,
+	})
+	if err := rmBad.downloadAndExtractUV(context.Background(), rmBad.uvDownloadBase+"/"+archiveName, rmBad.UVBinPath(), binName, isZip); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("expected sha256 mismatch error, got %v", err)
+	}
+
+	// 2. HTTPS -> HTTP downgrade redirect must be rejected.
+	downgradeClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Location", "http://github.com/evil")
+			rec.WriteHeader(http.StatusFound)
+			return rec.Result(), nil
+		}),
+	}
+	rmDown := NewRuntimeManager(RuntimeManagerOptions{
+		DataDir:        t.TempDir(),
+		HTTPClient:     downgradeClient,
+		UVDownloadBase: "https://github.com/astral-sh/uv/releases/download/" + pinnedUVVersion,
+	})
+	if err := rmDown.downloadAndExtractUV(context.Background(), rmDown.uvDownloadBase+"/"+archiveName, rmDown.UVBinPath(), binName, isZip); err == nil || !strings.Contains(err.Error(), "non-HTTPS redirect") {
+		t.Fatalf("expected non-HTTPS redirect rejection, got %v", err)
+	}
+
+	// 3. Untrusted redirect host must be rejected, while trusted GitHub CDN host is allowed.
+	if isAllowedUVRedirectHost("github.com", "evil.example.com") {
+		t.Fatal("expected evil.example.com redirect host to be rejected")
+	}
+	if !isAllowedUVRedirectHost("github.com", "objects.githubusercontent.com") {
+		t.Fatal("expected objects.githubusercontent.com redirect host to be allowed")
 	}
 }

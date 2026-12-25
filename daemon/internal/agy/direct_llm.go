@@ -8,12 +8,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
+
+const directLLMClientTimeout = 90 * time.Second
 
 // DirectLLMBackend provides an optional direct OpenAI-compatible streaming chat backend
 // with immediate ctx.Cancel() support (no lingering subprocess on barge-in).
@@ -26,13 +31,73 @@ type DirectLLMBackend struct {
 // NewDirectLLMBackend creates an opt-in direct OpenAI-compatible SSE streaming backend.
 func NewDirectLLMBackend(cfgFn func() model.DirectLLMConfig, client *http.Client) *DirectLLMBackend {
 	if client == nil {
+		dialer := &net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}
 		client = &http.Client{
+			Timeout: directLLMClientTimeout,
 			Transport: &http.Transport{
+				DialContext:           dialer.DialContext,
+				TLSHandshakeTimeout:   10 * time.Second,
 				ResponseHeaderTimeout: 20 * time.Second,
 			},
+			CheckRedirect: rejectDirectLLMRedirect,
 		}
+	} else {
+		copied := *client
+		if copied.Timeout <= 0 {
+			copied.Timeout = directLLMClientTimeout
+		}
+		if copied.CheckRedirect == nil {
+			copied.CheckRedirect = rejectDirectLLMRedirect
+		}
+		client = &copied
 	}
 	return &DirectLLMBackend{cfgFn: cfgFn, client: client}
+}
+
+func rejectDirectLLMRedirect(_ *http.Request, _ []*http.Request) error {
+	return errors.New("direct llm redirects are disabled")
+}
+
+func validateDirectLLMBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("direct llm baseUrl is empty")
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", errors.New("direct llm baseUrl contains whitespace")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid direct llm baseUrl: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("direct llm baseUrl scheme must be http or https, got %q", u.Scheme)
+	}
+	if u.User != nil {
+		return "", errors.New("direct llm baseUrl must not contain userinfo")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("direct llm baseUrl must not contain query or fragment")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return "", errors.New("direct llm baseUrl host is empty")
+	}
+	// Block cloud metadata hostnames and link-local / unspecified IPs while permitting
+	// public endpoints and local OpenAI-compatible runtimes (e.g. Ollama/vLLM on loopback).
+	if host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" {
+		return "", fmt.Errorf("direct llm baseUrl host %q is blocked", host)
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+			return "", fmt.Errorf("direct llm baseUrl IP %q is blocked", addr.String())
+		}
+	}
+	return strings.TrimRight(trimmed, "/"), nil
 }
 
 // Enabled reports whether direct streaming LLM is explicitly enabled and configured.
@@ -41,15 +106,26 @@ func (d *DirectLLMBackend) Enabled() bool {
 		return false
 	}
 	cfg := d.cfgFn()
-	return cfg.Enabled && strings.TrimSpace(cfg.BaseURL) != "" && strings.TrimSpace(cfg.APIKey) != ""
+	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+		return false
+	}
+	_, err := validateDirectLLMBaseURL(cfg.BaseURL)
+	return err == nil
 }
 
 // SendTurn streams chat completion deltas via SSE and stops immediately on ctx.Cancel().
 func (d *DirectLLMBackend) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
-	if !d.Enabled() {
+	if d == nil || d.cfgFn == nil {
 		return "", errors.New("direct streaming llm disabled")
 	}
 	cfg := d.cfgFn()
+	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+		return "", errors.New("direct streaming llm disabled")
+	}
+	baseURL, err := validateDirectLLMBaseURL(cfg.BaseURL)
+	if err != nil {
+		return "", err
+	}
 	mdl := strings.TrimSpace(cfg.Model)
 	if mdl == "" {
 		mdl = "gpt-4o-mini"
@@ -65,7 +141,7 @@ func (d *DirectLLMBackend) SendTurn(ctx context.Context, prompt string, onDelta 
 		return "", err
 	}
 
-	endpoint := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/") + "/chat/completions"
+	endpoint := baseURL + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", err
@@ -81,7 +157,17 @@ func (d *DirectLLMBackend) SendTurn(ctx context.Context, prompt string, onDelta 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		snippet := strings.TrimSpace(string(rawErr))
+		if key := strings.TrimSpace(cfg.APIKey); key != "" {
+			snippet = strings.ReplaceAll(snippet, key, "[REDACTED]")
+		}
+		if rs := []rune(snippet); len(rs) > 200 {
+			snippet = string(rs[:200]) + "..."
+		}
+		if snippet != "" {
+			return "", fmt.Errorf("direct llm HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return "", fmt.Errorf("direct llm HTTP %d", resp.StatusCode)
 	}
 

@@ -133,10 +133,15 @@ func NormalizeForSpeech(text string) string {
 	}
 	out := strings.TrimSpace(sb.String())
 
-	// Tidy duplicate punctuation & spaces.
-	for _, dup := range []string{"，，", "。。", "，。", "。，"} {
-		for strings.Contains(out, dup) {
-			out = strings.ReplaceAll(out, dup, "，")
+	// Tidy duplicate punctuation & spaces while preserving sentence-ending periods.
+	for {
+		prev := out
+		out = strings.ReplaceAll(out, "，，", "，")
+		out = strings.ReplaceAll(out, "。。", "。")
+		out = strings.ReplaceAll(out, "，。", "。")
+		out = strings.ReplaceAll(out, "。，", "。")
+		if out == prev {
+			break
 		}
 	}
 	out = strings.TrimLeft(out, "，,、;；")

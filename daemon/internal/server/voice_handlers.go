@@ -182,6 +182,7 @@ type voiceInputRequest struct {
 type voiceInputResponse struct {
 	OK             bool   `json:"ok"`
 	Route          string `json:"route"`
+	Gen            uint64 `json:"gen,omitempty"`
 	ConversationID string `json:"conversationId,omitempty"`
 }
 
@@ -219,12 +220,16 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	if mode == "auto" && stoppedShowcase && agy.IsStopShowcaseIntent(text) {
 		msg := "好嘛，已经把表情动作演示停下来啦~"
 		em := p.EmotionForState(model.StateIdle)
-		s.deps.Machine.SetState(model.StateIdle, msg, em, 3200, "status", 0)
+		if snap := s.deps.Machine.Snapshot(); snap.PendingApprovals == 0 && snap.Approval == nil && snap.State != model.StateApproval {
+			s.deps.Machine.SetState(model.StateIdle, msg, em, 3200, "status", 0)
+		}
 		s.emitCueForVoice(model.CuePoke, cfg.VoiceID, "", em, true)
-		s.emitVoiceTurnDone(turnGen, cfg.TTSEnabled, "chat")
+		s.finishVoiceTurn(turnGen)
+		s.emitVoiceTurnDoneEvent(turnGen, cfg.TTSEnabled, "chat")
 		writeJSON(w, http.StatusOK, voiceInputResponse{
 			OK:    true,
 			Route: "chat",
+			Gen:   turnGen,
 		})
 		return
 	}
@@ -236,25 +241,32 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, agy.ErrLSNotConnected) {
 				errMsg = "还没检测到可用的 Agent 派活连接哦~ 可在设置中心「AI Agent 接入」一键连接 Antigravity / Claude Code / Codex / Cursor！"
 			}
-			s.deps.Machine.SetState(model.StateError, errMsg, model.EmotionWorried, 6500, "error", 6*time.Second)
+			if snap := s.deps.Machine.Snapshot(); snap.PendingApprovals == 0 && snap.Approval == nil && snap.State != model.StateApproval {
+				s.deps.Machine.SetState(model.StateError, errMsg, model.EmotionWorried, 6500, "error", 6*time.Second)
+			}
 			s.emitCue(model.CueError, "", model.EmotionWorried, true)
-			s.emitVoiceTurnDone(turnGen, cfg.TTSEnabled, "error")
+			s.finishVoiceTurn(turnGen)
+			s.emitVoiceTurnDoneEvent(turnGen, cfg.TTSEnabled, "error")
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 		log.Printf("voice input (mode=dispatch): target=%s route=%s convID=%s lsConnected=%v", target, route, convID, s.deps.Dispatcher.LSConnected())
 		s.trackDispatchedTask(convID, text, route)
 		ack := p.PickLineForUser("dispatch", cfg.UserNickname)
-		s.deps.Machine.SetState(model.StateWorking, ack, p.EmotionForState(model.StateHappy), 5000, "chat", 0)
+		if snap := s.deps.Machine.Snapshot(); snap.PendingApprovals == 0 && snap.Approval == nil && snap.State != model.StateApproval {
+			s.deps.Machine.SetState(model.StateWorking, ack, p.EmotionForState(model.StateHappy), 5000, "chat", 0)
+		}
 		go func() {
 			hasAudio := s.speakSingle(turnCtx, turnGen, ack, cfg.VoiceID, p.EmotionForState(model.StateHappy), model.CueHappy, true)
 			if turnCtx.Err() == nil {
-				s.emitVoiceTurnDone(turnGen, hasAudio, route)
+				s.finishVoiceTurn(turnGen)
+				s.emitVoiceTurnDoneEvent(turnGen, hasAudio, route)
 			}
 		}()
 		writeJSON(w, http.StatusOK, voiceInputResponse{
 			OK:             true,
 			Route:          route,
+			Gen:            turnGen,
 			ConversationID: convID,
 		})
 		return
@@ -266,11 +278,14 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, voiceInputResponse{
 			OK:    true,
 			Route: "showcase",
+			Gen:   turnGen,
 		})
 		return
 	}
 
-	s.deps.Machine.SetState(model.StateThinking, p.PickLineForUser("thinking", cfg.UserNickname), p.EmotionForState(model.StateThinking), 8000, "status", 0)
+	if snap := s.deps.Machine.Snapshot(); snap.PendingApprovals == 0 && snap.Approval == nil && snap.State != model.StateApproval {
+		s.deps.Machine.SetState(model.StateThinking, p.PickLineForUser("thinking", cfg.UserNickname), p.EmotionForState(model.StateThinking), 8000, "status", 0)
+	}
 
 	type routeOutcome struct {
 		route  string
@@ -427,7 +442,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 					MarkdownBody: reply.CardMarkdown,
 					Timestamp:    time.Now().Format(time.RFC3339),
 				}
-				s.broadcastDetailCard(card)
+				s.emitVoiceDetailCard(card)
 				if forceTextOnly && strings.TrimSpace(reply.SpokenText) != "" {
 					s.deps.Machine.ShowBubble(reply.SpokenText, emotion, 7500, "chat")
 				}
@@ -453,6 +468,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, voiceInputResponse{
 		OK:             true,
 		Route:          res.route,
+		Gen:            turnGen,
 		ConversationID: res.convID,
 	})
 }
@@ -695,7 +711,7 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 	out.RawText = rawText
 	out.Text = corrected
 	if out.Degraded {
-		s.broadcastVoiceDegraded("stt_fallback", cfg.VoiceProviders.STTProvider, model.VoiceProviderLocal)
+		s.emitVoiceDegraded("stt_fallback", cfg.VoiceProviders.STTProvider, model.VoiceProviderLocal, s.voiceGen.Load())
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -718,6 +734,14 @@ func (s *Server) recordPlayedProgress(gen uint64, playedMs, spokenChars int, par
 	s.progressMu.Unlock()
 }
 
+func (s *Server) clearPlayedProgress(gen uint64) {
+	s.progressMu.Lock()
+	if gen == 0 || s.lastProgress.Gen == 0 || s.lastProgress.Gen == gen {
+		s.lastProgress = playedProgressState{}
+	}
+	s.progressMu.Unlock()
+}
+
 func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialText string) bool {
 	// Fill missing progress fields from WS played_progress if available for this turn.
 	s.progressMu.Lock()
@@ -733,21 +757,29 @@ func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialTe
 		}
 	}
 
-	s.cancelVoiceTurn()
+	prevGen := s.voiceGen.Load()
+	snapBefore := s.deps.Machine.Snapshot()
+	wasActive := s.cancelVoiceTurn()
 	s.deps.Machine.StopShowcase()
 
 	truncated := false
-	if s.deps.Companion != nil && (playedMs > 0 || spokenChars > 0 || strings.TrimSpace(partialText) != "") {
+	hasExplicitProgress := playedMs > 0 || spokenChars > 0 || strings.TrimSpace(partialText) != ""
+	if s.deps.Companion != nil && hasExplicitProgress {
 		truncated = s.deps.Companion.TruncateLastAssistantTurn(spokenChars, playedMs, partialText)
-	} else if s.deps.Companion != nil {
-		// Still mark interrupted if a turn was in-flight or just spoke.
+	} else if s.deps.Companion != nil && (wasActive || snapBefore.State == model.StateSpeaking || snapBefore.State == model.StateThinking) {
+		// Only mark interrupted if a voice turn was genuinely active/speaking; never truncate an already completed turn.
 		truncated = s.deps.Companion.TruncateLastAssistantTurn(0, 0, "")
 	}
 
-	s.broadcastAudioStop("barge_in")
+	stopGen := gen
+	if stopGen == 0 {
+		stopGen = prevGen
+	}
+	s.emitVoiceAudioStop("barge_in", stopGen)
 
 	snap := s.deps.Machine.Snapshot()
-	if snap.State == model.StateSpeaking || snap.State == model.StateThinking {
+	if (snap.State == model.StateSpeaking || snap.State == model.StateThinking) &&
+		snap.PendingApprovals == 0 && snap.Approval == nil {
 		if len(snap.ActiveSessions) > 0 {
 			s.deps.Machine.SetState(model.StateWorking, "", model.EmotionNeutral, 0, "", 0)
 		} else {
@@ -773,6 +805,10 @@ type voiceDictationRequest struct {
 	AudioBase64 string   `json:"audio_base64"`
 	AudioB64    string   `json:"audio_b64"`
 	AudioB64Alt string   `json:"audioBase64"`
+	AudioFormat string   `json:"audio_format"` // wav | pcm | pcm16 | raw
+	Format      string   `json:"format"`
+	SampleRate  int      `json:"sample_rate"`
+	SampleRateC int      `json:"sampleRate"`
 	Text        string   `json:"text"`
 	DraftText   string   `json:"draft_text"`
 	ActiveApp   string   `json:"active_app"`
@@ -784,7 +820,7 @@ type voiceDictationRequest struct {
 }
 
 // handleVoiceDictation implements POST /api/voice/dictation for short-input typing & intent routing.
-// Accepts binary WAV/PCM or JSON {audio_base64|audio_b64|text, active_app, window_title, route_hint}, runs
+// Accepts binary WAV/PCM or JSON {audio_base64|audio_b64|text, audio_format, sample_rate, active_app, window_title, route_hint}, runs
 // SSOT hotwords + phonetic correction + filler cleanup, and returns {ok, text, raw_text, intent, degraded, engine, latency_ms}.
 func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -792,6 +828,8 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		audioBytes  []byte
+		audioCT     string
+		sampleRate  = 16000
 		rawInput    string
 		activeApp   string
 		windowTitle string
@@ -803,11 +841,21 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	audioCT = ct
 	if strings.HasPrefix(ct, "application/json") {
 		var req voiceDictationRequest
 		if err := decodeJSON(r.Body, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
+		}
+		if req.SampleRate > 0 {
+			sampleRate = req.SampleRate
+		} else if req.SampleRateC > 0 {
+			sampleRate = req.SampleRateC
+		}
+		audioFmt := strings.ToLower(strings.TrimSpace(req.AudioFormat))
+		if audioFmt == "" {
+			audioFmt = strings.ToLower(strings.TrimSpace(req.Format))
 		}
 		b64 := strings.TrimSpace(req.AudioBase64)
 		if b64 == "" {
@@ -822,9 +870,28 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, "invalid audio_base64")
 				return
 			}
-			if !isValidWAVAudio(decoded, false) {
-				writeError(w, http.StatusBadRequest, "invalid wav audio header")
-				return
+			switch audioFmt {
+			case "pcm", "pcm16", "raw":
+				if len(decoded) < 2 || len(decoded)%2 != 0 {
+					writeError(w, http.StatusBadRequest, "invalid raw pcm16 audio payload")
+					return
+				}
+				audioCT = "audio/pcm"
+			case "wav", "audio/wav":
+				if !isValidWAVAudio(decoded, false) {
+					writeError(w, http.StatusBadRequest, "invalid wav audio header")
+					return
+				}
+				audioCT = "audio/wav"
+			default:
+				if isValidWAVAudio(decoded, false) {
+					audioCT = "audio/wav"
+				} else if !strings.HasPrefix(string(decoded), "RIFF") && len(decoded) >= 2 && len(decoded)%2 == 0 && (req.SampleRate > 0 || req.SampleRateC > 0 || len(decoded) >= 64) {
+					audioCT = "audio/pcm"
+				} else {
+					writeError(w, http.StatusBadRequest, "invalid wav or raw pcm16 audio payload")
+					return
+				}
 			}
 			audioBytes = decoded
 		}
@@ -856,6 +923,9 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 		}
 		audioBytes = raw
 		q := r.URL.Query()
+		if sr, err := strconv.Atoi(strings.TrimSpace(q.Get("sample_rate"))); err == nil && sr > 0 {
+			sampleRate = sr
+		}
 		activeApp = strings.TrimSpace(q.Get("active_app"))
 		windowTitle = strings.TrimSpace(q.Get("window_title"))
 		routeHint = strings.ToLower(strings.TrimSpace(q.Get("route_hint")))
@@ -889,6 +959,10 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "stt is disabled")
 			return
 		}
+		if backend == model.STTBackendApple && !(cfg.VoiceProviders.CloudEnabled && cfg.VoiceProviders.STTProvider != model.VoiceProviderLocal) {
+			writeError(w, http.StatusBadRequest, "local STT disabled (sttBackend=apple)")
+			return
+		}
 		if s.deps.VoiceProviders == nil && s.deps.TTS == nil {
 			writeError(w, http.StatusServiceUnavailable, "voice engine unavailable")
 			return
@@ -903,15 +977,15 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 		if s.deps.VoiceProviders != nil {
 			res, err = s.deps.VoiceProviders.Transcribe(tCtx, voiceprovider.STTRequest{
 				Audio:       audioBytes,
-				ContentType: ct,
-				SampleRate:  16000,
+				ContentType: audioCT,
+				SampleRate:  sampleRate,
 				Language:    language,
 				Hotwords:    selectedHotwords,
 				Backend:     backend,
 				PackID:      cfg.PackID,
 			})
 		} else {
-			tr, tErr := s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, selectedHotwords, cfg.PackID)
+			tr, tErr := s.deps.TTS.Transcribe(tCtx, audioBytes, backend, language, selectedHotwords, cfg.PackID, sampleRate)
 			err = tErr
 			res = voiceprovider.STTResult{
 				OK:       tr.OK,
@@ -982,6 +1056,8 @@ type voiceTurnDetectRequest struct {
 	AudioB64Alt string `json:"audioBase64"`
 	SampleRate  int    `json:"sample_rate"`
 	PartialText string `json:"partial_text"`
+	SilenceMs   int    `json:"silence_ms"`
+	SilenceMsC  int    `json:"silenceMs"`
 }
 
 // handleVoiceTurnDetect implements POST /api/voice/turn-detect, proxying to voice-engine's
@@ -991,6 +1067,7 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 		audioPCM    []byte
 		sampleRate  = 16000
 		partialText string
+		silenceMs   int
 	)
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
@@ -1004,6 +1081,11 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.SampleRate > 0 {
 			sampleRate = req.SampleRate
+		}
+		if req.SilenceMs > 0 {
+			silenceMs = req.SilenceMs
+		} else if req.SilenceMsC > 0 {
+			silenceMs = req.SilenceMsC
 		}
 		partialText = strings.TrimSpace(req.PartialText)
 		b64 := strings.TrimSpace(req.AudioBase64)
@@ -1028,12 +1110,17 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 		if sr, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("sample_rate"))); err == nil && sr > 0 {
 			sampleRate = sr
 		}
+		if sm, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("silence_ms"))); err == nil && sm > 0 {
+			silenceMs = sm
+		} else if sm, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("silenceMs"))); err == nil && sm > 0 {
+			silenceMs = sm
+		}
 		partialText = strings.TrimSpace(r.URL.Query().Get("partial_text"))
 	}
 
 	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
 		tdCtx, cancel := context.WithTimeout(r.Context(), 600*time.Millisecond)
-		res, err := s.deps.TTS.TurnDetect(tdCtx, audioPCM, sampleRate, partialText)
+		res, err := s.deps.TTS.TurnDetect(tdCtx, audioPCM, sampleRate, partialText, silenceMs)
 		cancel()
 		if err == nil {
 			writeJSON(w, http.StatusOK, res)
@@ -1041,10 +1128,10 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, localTurnDetectHeuristic(partialText))
+	writeJSON(w, http.StatusOK, localTurnDetectHeuristic(partialText, silenceMs))
 }
 
-func localTurnDetectHeuristic(partialText string) tts.TurnDetectResponse {
+func localTurnDetectHeuristic(partialText string, silenceMs int) tts.TurnDetectResponse {
 	t := strings.TrimSpace(partialText)
 	if t == "" {
 		return tts.TurnDetectResponse{
@@ -1064,10 +1151,14 @@ func localTurnDetectHeuristic(partialText string) tts.TurnDetectResponse {
 	lower := strings.ToLower(t)
 	for _, suf := range incompleteSuffixes {
 		if strings.HasSuffix(lower, suf) {
+			wait := 1100
+			if silenceMs >= 1600 {
+				wait = 600
+			}
 			return tts.TurnDetectResponse{
 				Complete:          false,
 				Probability:       0.22,
-				RecommendedWaitMs: 1100,
+				RecommendedWaitMs: wait,
 				Engine:            "daemon-heuristic",
 			}
 		}
@@ -1087,6 +1178,14 @@ func localTurnDetectHeuristic(partialText string) tts.TurnDetectResponse {
 
 	rc := len([]rune(t))
 	if rc <= 2 {
+		if silenceMs >= 1400 {
+			return tts.TurnDetectResponse{
+				Complete:          true,
+				Probability:       0.65,
+				RecommendedWaitMs: 150,
+				Engine:            "daemon-heuristic",
+			}
+		}
 		return tts.TurnDetectResponse{
 			Complete:          false,
 			Probability:       0.35,
@@ -1094,10 +1193,19 @@ func localTurnDetectHeuristic(partialText string) tts.TurnDetectResponse {
 			Engine:            "daemon-heuristic",
 		}
 	}
+	prob := 0.76
+	wait := 250
+	if silenceMs >= 1100 {
+		prob = 0.88
+		wait = 0
+	} else if silenceMs >= 650 {
+		prob = 0.82
+		wait = 100
+	}
 	return tts.TurnDetectResponse{
 		Complete:          true,
-		Probability:       0.76,
-		RecommendedWaitMs: 250,
+		Probability:       prob,
+		RecommendedWaitMs: wait,
 		Engine:            "daemon-heuristic",
 	}
 }

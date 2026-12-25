@@ -39,7 +39,15 @@ func (l *LocalProvider) Transcribe(ctx context.Context, req STTRequest) (STTResu
 	if mgr == nil {
 		return STTResult{}, errors.New("local voice engine unavailable")
 	}
-	res, err := mgr.Transcribe(ctx, req.Audio, req.Backend, req.Language, req.Hotwords, req.PackID)
+	var (
+		res tts.TranscribeResponse
+		err error
+	)
+	if req.SampleRate > 0 {
+		res, err = mgr.Transcribe(ctx, req.Audio, req.Backend, req.Language, req.Hotwords, req.PackID, req.SampleRate)
+	} else {
+		res, err = mgr.Transcribe(ctx, req.Audio, req.Backend, req.Language, req.Hotwords, req.PackID)
+	}
 	if err != nil {
 		return STTResult{}, err
 	}
@@ -80,16 +88,31 @@ func (l *LocalProvider) Synthesize(ctx context.Context, req TTSRequest) (TTSResu
 }
 
 func (l *LocalProvider) StreamSynthesizePCM(ctx context.Context, req TTSRequest, onChunk func([]byte) error) (PCMStreamMeta, error) {
+	return l.StreamSynthesizePCMWithMeta(ctx, req, nil, onChunk)
+}
+
+func (l *LocalProvider) StreamSynthesizePCMWithMeta(ctx context.Context, req TTSRequest, onMeta func(PCMStreamMeta), onChunk func([]byte) error) (PCMStreamMeta, error) {
 	mgr := l.manager()
 	if mgr == nil {
 		return PCMStreamMeta{}, errors.New("local voice engine unavailable")
 	}
-	meta, err := mgr.StreamSynthesizePCM(ctx, tts.SynthesizeRequest{
+	var wrappedMeta func(tts.PCMStreamMeta)
+	if onMeta != nil {
+		wrappedMeta = func(m tts.PCMStreamMeta) {
+			onMeta(PCMStreamMeta{
+				SampleRate: m.SampleRate,
+				Channels:   m.Channels,
+				Bits:       m.Bits,
+				Provider:   model.VoiceProviderLocal,
+			})
+		}
+	}
+	meta, err := mgr.StreamSynthesizePCMWithMeta(ctx, tts.SynthesizeRequest{
 		Text:    req.Text,
 		VoiceID: req.VoiceID,
 		Emotion: req.Emotion,
 		Speed:   req.Speed,
-	}, onChunk)
+	}, wrappedMeta, onChunk)
 	if err != nil {
 		return PCMStreamMeta{}, err
 	}

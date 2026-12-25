@@ -13,7 +13,10 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
 
 const (
@@ -26,8 +29,18 @@ const (
 	wsOpPing         byte = 0x9
 	wsOpPong         byte = 0xA
 
-	wsMaxPayloadBytes = 2 << 20 // 2 MiB
+	wsMaxPayloadBytes   = 2 << 20 // 2 MiB
+	wsClientSendQueue   = 256
+	wsDefaultPingPeriod = 20 * time.Second
+	wsDefaultPongWait   = 45 * time.Second
+	wsWriteTimeout      = 5 * time.Second
 )
+
+var voiceEventSeq atomic.Uint64
+
+func nextVoiceEventID(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, voiceEventSeq.Add(1))
+}
 
 // ComputeWebSocketAccept computes the RFC 6455 Sec-WebSocket-Accept header value.
 func ComputeWebSocketAccept(key string) string {
@@ -80,8 +93,16 @@ func WriteWSFrame(w io.Writer, opcode byte, payload []byte, masked bool, maskKey
 	return err
 }
 
-// ReadWSFrame reads a complete RFC 6455 message (handling fragmented continuation frames and masking).
+// ReadWSFrame reads a complete RFC 6455 message (handling fragmented continuation frames,
+// masking, and interleaved Ping/Pong control frames without discarding in-progress fragments).
 func ReadWSFrame(r *bufio.Reader, maxPayload int) (byte, []byte, error) {
+	return ReadWSFrameWithControl(r, maxPayload, nil)
+}
+
+// ReadWSFrameWithControl reads a complete RFC 6455 message while invoking onControl for any
+// Ping/Pong control frames interleaved inside a fragmented data message so the assembled
+// data message is preserved intact.
+func ReadWSFrameWithControl(r *bufio.Reader, maxPayload int, onControl func(opcode byte, payload []byte) error) (byte, []byte, error) {
 	if maxPayload <= 0 {
 		maxPayload = wsMaxPayloadBytes
 	}
@@ -98,6 +119,15 @@ func ReadWSFrame(r *bufio.Reader, maxPayload int) (byte, []byte, error) {
 		masked := (hdr[1] & 0x80) != 0
 		length := uint64(hdr[1] & 0x7F)
 
+		if opcode >= 0x8 {
+			if !fin {
+				return 0, nil, errors.New("fragmented websocket control frame")
+			}
+			if length > 125 {
+				return 0, nil, errors.New("websocket control frame payload exceeds 125 bytes")
+			}
+		}
+
 		switch length {
 		case 126:
 			var ext [2]byte
@@ -112,7 +142,7 @@ func ReadWSFrame(r *bufio.Reader, maxPayload int) (byte, []byte, error) {
 			}
 			length = binary.BigEndian.Uint64(ext[:])
 		}
-		if length > uint64(maxPayload) || uint64(len(assembled))+length > uint64(maxPayload) {
+		if length > uint64(maxPayload) || (opcode < 0x8 && uint64(len(assembled))+length > uint64(maxPayload)) {
 			return 0, nil, errors.New("websocket frame exceeds max payload size")
 		}
 
@@ -135,11 +165,25 @@ func ReadWSFrame(r *bufio.Reader, maxPayload int) (byte, []byte, error) {
 			}
 		}
 
-		// Control frames (ping/pong/close) are never fragmented and may appear inline.
+		// Control frames (ping/pong/close) may appear inline between fragments per RFC 6455 §5.4.
 		if opcode >= 0x8 {
-			return opcode, payload, nil
+			if msgOpcode == 0 || opcode == wsOpClose {
+				return opcode, payload, nil
+			}
+			// Interleaved Ping/Pong inside an in-progress fragmented data message:
+			// handle via callback and continue assembling the fragmented message.
+			if onControl != nil {
+				if err := onControl(opcode, payload); err != nil {
+					return 0, nil, err
+				}
+			}
+			continue
 		}
+
 		if msgOpcode == 0 {
+			if opcode == wsOpContinuation {
+				return 0, nil, errors.New("unexpected continuation frame without initial data frame")
+			}
 			msgOpcode = opcode
 		} else if opcode != wsOpContinuation {
 			return 0, nil, errors.New("unexpected non-continuation opcode during fragmented message")
@@ -151,50 +195,141 @@ func ReadWSFrame(r *bufio.Reader, maxPayload int) (byte, []byte, error) {
 	}
 }
 
-type voiceWSClient struct {
-	conn    net.Conn
-	writeMu sync.Mutex
-	closed  bool
+type wsOutboundFrame struct {
+	opcode  byte
+	payload []byte
 }
 
-func (c *voiceWSClient) sendFrame(opcode byte, payload []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	if c.closed {
-		return net.ErrClosed
+type voiceWSClient struct {
+	conn      net.Conn
+	hub       *voiceWSHub
+	sendCh    chan wsOutboundFrame
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newVoiceWSClient(conn net.Conn, hub *voiceWSHub) *voiceWSClient {
+	return &voiceWSClient{
+		conn:   conn,
+		hub:    hub,
+		sendCh: make(chan wsOutboundFrame, wsClientSendQueue),
+		done:   make(chan struct{}),
 	}
-	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	return WriteWSFrame(c.conn, opcode, payload, false, [4]byte{})
+}
+
+func (c *voiceWSClient) enqueue(opcode byte, payload []byte) bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+	}
+	var cp []byte
+	if len(payload) > 0 {
+		cp = make([]byte, len(payload))
+		copy(cp, payload)
+	}
+	select {
+	case c.sendCh <- wsOutboundFrame{opcode: opcode, payload: cp}:
+		return true
+	case <-c.done:
+		return false
+	default:
+		// Outbound buffer full (slow/stalled client): signal eviction so other clients never block.
+		return false
+	}
+}
+
+func (c *voiceWSClient) runWriter(pingInterval time.Duration) {
+	if pingInterval <= 0 {
+		pingInterval = wsDefaultPingPeriod
+	}
+	ticker := time.NewTicker(pingInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-c.done:
+			return
+		case frame := <-c.sendCh:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			if err := WriteWSFrame(c.conn, frame.opcode, frame.payload, false, [4]byte{}); err != nil {
+				if c.hub != nil {
+					c.hub.remove(c)
+				} else {
+					c.close()
+				}
+				return
+			}
+		case <-ticker.C:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			if err := WriteWSFrame(c.conn, wsOpPing, nil, false, [4]byte{}); err != nil {
+				if c.hub != nil {
+					c.hub.remove(c)
+				} else {
+					c.close()
+				}
+				return
+			}
+		}
+	}
 }
 
 func (c *voiceWSClient) close() {
-	c.writeMu.Lock()
-	if c.closed {
-		c.writeMu.Unlock()
-		return
-	}
-	c.closed = true
-	_ = c.conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
-	_ = WriteWSFrame(c.conn, wsOpClose, nil, false, [4]byte{})
-	_ = c.conn.Close()
-	c.writeMu.Unlock()
+	c.closeOnce.Do(func() {
+		close(c.done)
+		_ = c.conn.Close()
+	})
 }
 
 type voiceWSHub struct {
-	mu      sync.RWMutex
-	clients map[*voiceWSClient]struct{}
+	mu           sync.RWMutex
+	clients      map[*voiceWSClient]struct{}
+	pingInterval time.Duration
+	pongWait     time.Duration
 }
 
 func newVoiceWSHub() *voiceWSHub {
 	return &voiceWSHub{
-		clients: make(map[*voiceWSClient]struct{}),
+		clients:      make(map[*voiceWSClient]struct{}),
+		pingInterval: wsDefaultPingPeriod,
+		pongWait:     wsDefaultPongWait,
 	}
+}
+
+func (h *voiceWSHub) setHeartbeatForTest(pingInterval, pongWait time.Duration) {
+	h.mu.Lock()
+	if pingInterval > 0 {
+		h.pingInterval = pingInterval
+	}
+	if pongWait > 0 {
+		h.pongWait = pongWait
+	}
+	h.mu.Unlock()
+}
+
+func (h *voiceWSHub) heartbeatTimings() (pingInterval, pongWait time.Duration) {
+	h.mu.RLock()
+	pingInterval = h.pingInterval
+	pongWait = h.pongWait
+	h.mu.RUnlock()
+	if pingInterval <= 0 {
+		pingInterval = wsDefaultPingPeriod
+	}
+	if pongWait <= 0 {
+		pongWait = wsDefaultPongWait
+	}
+	return pingInterval, pongWait
 }
 
 func (h *voiceWSHub) add(c *voiceWSClient) {
 	h.mu.Lock()
 	h.clients[c] = struct{}{}
+	pingInterval := h.pingInterval
 	h.mu.Unlock()
+	if pingInterval <= 0 {
+		pingInterval = wsDefaultPingPeriod
+	}
+	go c.runWriter(pingInterval)
 }
 
 func (h *voiceWSHub) remove(c *voiceWSClient) {
@@ -244,19 +379,19 @@ func (h *voiceWSHub) broadcastFrame(opcode byte, payload []byte) {
 	}
 	h.mu.RUnlock()
 
-	var failed []*voiceWSClient
+	var slow []*voiceWSClient
 	for _, c := range targets {
-		if err := c.sendFrame(opcode, payload); err != nil {
-			failed = append(failed, c)
+		if !c.enqueue(opcode, payload) {
+			slow = append(slow, c)
 		}
 	}
-	if len(failed) > 0 {
+	if len(slow) > 0 {
 		h.mu.Lock()
-		for _, c := range failed {
+		for _, c := range slow {
 			delete(h.clients, c)
 		}
 		h.mu.Unlock()
-		for _, c := range failed {
+		for _, c := range slow {
 			c.close()
 		}
 	}
@@ -278,6 +413,87 @@ func (h *voiceWSHub) Close() {
 	}
 }
 
+// Deduplicated dual-transport voice event emitters (shared monotonic eventId + gen across SSE & /ws/voice).
+func (s *Server) emitVoiceAudioStop(reason string, gen uint64) {
+	eventID := nextVoiceEventID("stop")
+	s.broadcastEvent("audio_stop", model.AudioStopEvent{
+		EventID: eventID,
+		Gen:     gen,
+		Reason:  reason,
+	})
+	if s.voiceWS != nil {
+		s.voiceWS.BroadcastJSON(map[string]any{
+			"type":     "audio_stop",
+			"event_id": eventID,
+			"eventId":  eventID,
+			"gen":      gen,
+			"reason":   reason,
+		})
+	}
+}
+
+func (s *Server) emitVoiceDetailCard(card model.VoiceDetailCardEvent) {
+	if strings.TrimSpace(card.ID) == "" {
+		card.ID = fmt.Sprintf("card-%d", s.cardSeq.Add(1))
+	}
+	s.broadcastEvent("voice_detail_card", card)
+	if s.voiceWS != nil {
+		s.voiceWS.BroadcastJSON(map[string]any{
+			"type":          "detail_card",
+			"event_id":      card.ID,
+			"eventId":       card.ID,
+			"id":            card.ID,
+			"gen":           card.Gen,
+			"level":         card.Level,
+			"title":         card.Title,
+			"voice_summary": card.VoiceSummary,
+			"markdown_body": card.MarkdownBody,
+			"timestamp":     card.Timestamp,
+		})
+	}
+}
+
+func (s *Server) emitVoiceDegraded(reason, provider, fallback string, gen uint64) {
+	eventID := nextVoiceEventID("deg")
+	payload := map[string]any{
+		"type":     "degraded",
+		"event_id": eventID,
+		"eventId":  eventID,
+		"gen":      gen,
+		"reason":   reason,
+		"provider": provider,
+		"fallback": fallback,
+	}
+	s.broadcastEvent("voice_degraded", payload)
+	if s.voiceWS != nil {
+		s.voiceWS.BroadcastJSON(payload)
+	}
+}
+
+func (s *Server) emitVoiceTurnDoneEvent(gen uint64, hasAudio bool, route string) {
+	if s.voiceGen.Load() != gen {
+		return
+	}
+	eventID := nextVoiceEventID("done")
+	s.broadcastEvent("voice_turn_done", model.VoiceTurnDoneEvent{
+		EventID:  eventID,
+		Gen:      gen,
+		HasAudio: hasAudio,
+		Route:    route,
+	})
+	if s.voiceWS != nil {
+		s.voiceWS.BroadcastJSON(map[string]any{
+			"type":      "voice_turn_done",
+			"event_id":  eventID,
+			"eventId":   eventID,
+			"gen":       gen,
+			"hasAudio":  hasAudio,
+			"has_audio": hasAudio,
+			"route":     route,
+		})
+	}
+}
+
 type wsClientUplinkMsg struct {
 	Type              string `json:"type"` // abort | played_progress | keepalive
 	Gen               uint64 `json:"gen,omitempty"`
@@ -287,7 +503,7 @@ type wsClientUplinkMsg struct {
 }
 
 // handleVoiceWS upgrades GET /ws/voice using pure stdlib RFC 6455 WebSocket handshake.
-// Downlink: binary 24kHz mono PCM16 frames + JSON control events (stream_tts_start, detail_card, voice_turn_done, degraded, audio_stop).
+// Downlink: binary 24kHz mono PCM16 frames + JSON control events (stream_tts_start, stream_tts_end, detail_card, voice_turn_done, degraded, audio_stop).
 // Uplink: JSON control frames (abort, played_progress, keepalive).
 func (s *Server) handleVoiceWS(w http.ResponseWriter, r *http.Request) {
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") ||
@@ -329,11 +545,16 @@ func (s *Server) handleVoiceWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := &voiceWSClient{conn: conn}
-	s.voiceWS.add(client)
-	defer s.voiceWS.remove(client)
+	s.serveVoiceWSConn(conn, rw.Reader)
+}
 
-	// Send initial handshake hello event so clients know PCM format immediately.
+func (s *Server) serveVoiceWSConn(conn net.Conn, reader *bufio.Reader) {
+	if reader == nil {
+		reader = bufio.NewReader(conn)
+	}
+
+	// Enqueue initial handshake hello frame before registering in hub so it is always first,
+	// while ensuring HasClients() is already true by the time the peer receives hello.
 	hello, _ := json.Marshal(map[string]any{
 		"type":        "hello",
 		"protocol":    "agy-voice-v1",
@@ -341,21 +562,41 @@ func (s *Server) handleVoiceWS(w http.ResponseWriter, r *http.Request) {
 		"channels":    1,
 		"bits":        16,
 	})
-	_ = client.sendFrame(wsOpText, hello)
+	client := newVoiceWSClient(conn, s.voiceWS)
+	client.enqueue(wsOpText, hello)
+	s.voiceWS.add(client)
+	defer s.voiceWS.remove(client)
 
-	reader := rw.Reader
+	_, pongWait := s.voiceWS.heartbeatTimings()
+	refreshReadDeadline := func() {
+		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	}
+
 	for {
-		opcode, payload, err := ReadWSFrame(reader, wsMaxPayloadBytes)
+		refreshReadDeadline()
+		opcode, payload, err := ReadWSFrameWithControl(reader, wsMaxPayloadBytes, func(ctrlOp byte, ctrlPayload []byte) error {
+			refreshReadDeadline()
+			if ctrlOp == wsOpPing {
+				if !client.enqueue(wsOpPong, ctrlPayload) {
+					return net.ErrClosed
+				}
+			}
+			return nil
+		})
 		if err != nil {
 			return
 		}
+		refreshReadDeadline()
 		switch opcode {
 		case wsOpClose:
+			client.enqueue(wsOpClose, nil)
 			return
 		case wsOpPing:
-			_ = client.sendFrame(wsOpPong, payload)
+			if !client.enqueue(wsOpPong, payload) {
+				return
+			}
 		case wsOpPong:
-			// ignore
+			// Read deadline already refreshed above.
 		case wsOpText:
 			var msg wsClientUplinkMsg
 			if err := json.Unmarshal(payload, &msg); err != nil {

@@ -6,11 +6,14 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -31,12 +34,14 @@ const (
 	RuntimeBackendONNX = "onnx"
 
 	managedPythonVersion  = "3.12"
-	defaultUVDownloadBase = "https://github.com/astral-sh/uv/releases/latest/download"
+	pinnedUVVersion       = "0.7.12"
+	defaultUVDownloadBase = "https://github.com/astral-sh/uv/releases/download/" + pinnedUVVersion
 	defaultChinaHFMirror  = "https://hf-mirror.com"
 	defaultChinaPyPIIndex = "https://pypi.tuna.tsinghua.edu.cn/simple"
 
-	maxUVArchiveBytes = 256 << 20 // 256 MiB safety cap
-	diskUsageCacheTTL = 5 * time.Minute
+	maxUVArchiveBytes  = 256 << 20 // 256 MiB safety cap
+	maxUVChecksumBytes = 4096
+	diskUsageCacheTTL  = 5 * time.Minute
 )
 
 var (
@@ -87,27 +92,29 @@ type CommandRunnerFunc func(ctx context.Context, dir string, env []string, name 
 
 // RuntimeManagerOptions configures a RuntimeManager instance.
 type RuntimeManagerOptions struct {
-	DataDir        string
-	RepoRoot       string
-	ExecutablePath string
-	HTTPClient     *http.Client
-	UVDownloadBase string
-	CommandRunner  CommandRunnerFunc
-	LookPath       func(file string) (string, error)
-	MirrorProber   func(ctx context.Context) string
+	DataDir          string
+	RepoRoot         string
+	ExecutablePath   string
+	HTTPClient       *http.Client
+	UVDownloadBase   string
+	ExpectedUVSHA256 string
+	CommandRunner    CommandRunnerFunc
+	LookPath         func(file string) (string, error)
+	MirrorProber     func(ctx context.Context) string
 }
 
 // RuntimeManager manages an isolated uv + Python 3.12 + venv + models runtime under AppDataDir().
 type RuntimeManager struct {
-	mu             sync.Mutex
-	dataDir        string
-	repoRoot       string
-	executablePath string
-	httpClient     *http.Client
-	uvDownloadBase string
-	cmdRunner      CommandRunnerFunc
-	lookPath       func(file string) (string, error)
-	mirrorProber   func(ctx context.Context) string
+	mu               sync.Mutex
+	dataDir          string
+	repoRoot         string
+	executablePath   string
+	httpClient       *http.Client
+	uvDownloadBase   string
+	expectedUVSHA256 string
+	cmdRunner        CommandRunnerFunc
+	lookPath         func(file string) (string, error)
+	mirrorProber     func(ctx context.Context) string
 
 	installing bool
 	state      string
@@ -147,15 +154,16 @@ func NewRuntimeManager(opts RuntimeManagerOptions) *RuntimeManager {
 		lookPath = exec.LookPath
 	}
 	rm := &RuntimeManager{
-		dataDir:        dataDir,
-		repoRoot:       strings.TrimSpace(opts.RepoRoot),
-		executablePath: strings.TrimSpace(opts.ExecutablePath),
-		httpClient:     client,
-		uvDownloadBase: uvBase,
-		cmdRunner:      cmdRunner,
-		lookPath:       lookPath,
-		mirrorProber:   opts.MirrorProber,
-		state:          RuntimeStateIdle,
+		dataDir:          dataDir,
+		repoRoot:         strings.TrimSpace(opts.RepoRoot),
+		executablePath:   strings.TrimSpace(opts.ExecutablePath),
+		httpClient:       client,
+		uvDownloadBase:   uvBase,
+		expectedUVSHA256: strings.ToLower(strings.TrimSpace(opts.ExpectedUVSHA256)),
+		cmdRunner:        cmdRunner,
+		lookPath:         lookPath,
+		mirrorProber:     opts.MirrorProber,
+		state:            RuntimeStateIdle,
 	}
 	if rm.mirrorProber == nil {
 		rm.mirrorProber = rm.defaultProbeHFEndpoint
@@ -781,16 +789,128 @@ func uvArchiveAsset(goos, goarch string) (archiveName, binName string, isZip boo
 	return "", "uv", false, fmt.Errorf("unsupported uv target platform %s/%s", goos, goarch)
 }
 
+func isAllowedUVRedirectHost(initialHost, targetHost string) bool {
+	initLow := strings.ToLower(strings.TrimSpace(initialHost))
+	tgtLow := strings.ToLower(strings.TrimSpace(targetHost))
+	if tgtLow == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(tgtLow); err == nil {
+		addr = addr.Unmap()
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() || addr.IsMulticast() {
+			return false
+		}
+	}
+	if tgtLow == initLow {
+		return true
+	}
+	if initLow == "github.com" {
+		return tgtLow == "github.com" ||
+			tgtLow == "objects.githubusercontent.com" ||
+			tgtLow == "release-assets.githubusercontent.com" ||
+			tgtLow == "github-releases.githubusercontent.com" ||
+			strings.HasSuffix(tgtLow, ".githubusercontent.com")
+	}
+	return false
+}
+
+func (rm *RuntimeManager) uvDownloadClient(initialURL *url.URL) *http.Client {
+	base := rm.httpClient
+	if base == nil {
+		base = &http.Client{Timeout: 2 * time.Minute}
+	}
+	copied := *base
+	requireHTTPS := strings.EqualFold(initialURL.Scheme, "https")
+	initialHost := initialURL.Hostname()
+	copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("uv download exceeded maximum redirect depth")
+		}
+		if requireHTTPS && !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("uv download rejected non-HTTPS redirect to %q", req.URL.Scheme)
+		}
+		if !isAllowedUVRedirectHost(initialHost, req.URL.Hostname()) {
+			return fmt.Errorf("uv download rejected untrusted redirect host %q", req.URL.Hostname())
+		}
+		return nil
+	}
+	return &copied
+}
+
+func parseSHA256ChecksumFile(raw string) (string, error) {
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+		cand := strings.ToLower(fields[0])
+		if len(cand) == 64 {
+			if _, err := hex.DecodeString(cand); err == nil {
+				return cand, nil
+			}
+		}
+	}
+	return "", errors.New("invalid or missing sha256 digest in checksum file")
+}
+
+func (rm *RuntimeManager) fetchExpectedUVSHA256(ctx context.Context, client *http.Client, downloadURL string) (string, error) {
+	if rm.expectedUVSHA256 != "" {
+		if len(rm.expectedUVSHA256) != 64 {
+			return "", errors.New("configured expectedUVSHA256 is not a valid 64-char hex digest")
+		}
+		if _, err := hex.DecodeString(rm.expectedUVSHA256); err != nil {
+			return "", errors.New("configured expectedUVSHA256 is not valid hex")
+		}
+		return rm.expectedUVSHA256, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL+".sha256", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "agy-pet-daemon")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("fetch uv sha256 checksum: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("uv sha256 checksum status %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxUVChecksumBytes))
+	if err != nil {
+		return "", err
+	}
+	return parseSHA256ChecksumFile(string(raw))
+}
+
 func (rm *RuntimeManager) downloadAndExtractUV(ctx context.Context, downloadURL, destPath, binName string, isZip bool) error {
+	parsedURL, err := url.Parse(downloadURL)
+	if err != nil || parsedURL.Hostname() == "" {
+		return fmt.Errorf("invalid uv download URL %q", downloadURL)
+	}
+	if rm.uvDownloadBase == defaultUVDownloadBase && !strings.EqualFold(parsedURL.Scheme, "https") {
+		return errors.New("uv download requires https")
+	}
+	if parsedURL.Scheme != "https" && parsedURL.Scheme != "http" {
+		return fmt.Errorf("unsupported uv download scheme %q", parsedURL.Scheme)
+	}
+
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
 	}
+
+	client := rm.uvDownloadClient(parsedURL)
+	expectedDigest, err := rm.fetchExpectedUVSHA256(ctx, client, downloadURL)
+	if err != nil {
+		return err
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("User-Agent", "agy-pet-daemon")
-	resp, err := rm.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -806,7 +926,8 @@ func (rm *RuntimeManager) downloadAndExtractUV(ctx context.Context, downloadURL,
 	tmpArchivePath := tmpArchive.Name()
 	defer os.Remove(tmpArchivePath)
 
-	n, err := io.Copy(tmpArchive, io.LimitReader(resp.Body, maxUVArchiveBytes+1))
+	hasher := sha256.New()
+	n, err := io.Copy(io.MultiWriter(tmpArchive, hasher), io.LimitReader(resp.Body, maxUVArchiveBytes+1))
 	closeErr := tmpArchive.Close()
 	if err != nil {
 		return err
@@ -816,6 +937,11 @@ func (rm *RuntimeManager) downloadAndExtractUV(ctx context.Context, downloadURL,
 	}
 	if n > maxUVArchiveBytes {
 		return errors.New("uv archive exceeds safety size limit")
+	}
+
+	actualDigest := hex.EncodeToString(hasher.Sum(nil))
+	if subtle.ConstantTimeCompare([]byte(actualDigest), []byte(expectedDigest)) != 1 {
+		return fmt.Errorf("uv archive sha256 mismatch: got %s, want %s", actualDigest, expectedDigest)
 	}
 
 	if isZip {

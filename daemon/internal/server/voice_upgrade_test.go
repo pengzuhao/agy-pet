@@ -3,6 +3,8 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -487,5 +489,346 @@ func TestTTSCacheKeyIncludesSpeedAndCustomRefFingerprint(t *testing.T) {
 	ck2 := buildTTSCacheKey(imp.ID, model.EmotionHappy, 1.0, "local", "测试")
 	if ck1 == ck2 {
 		t.Fatalf("expected cache key to invalidate when custom ref audio changes: %q vs %q", ck1, ck2)
+	}
+}
+
+func TestWSInterleavedControlFramePreservesFragmentedData(t *testing.T) {
+	var raw bytes.Buffer
+	// Frame 1: FIN=0, Text, "hello "
+	raw.Write([]byte{wsOpText, 6})
+	raw.WriteString("hello ")
+	// Frame 2: FIN=1, Ping (interleaved control frame!), "pg"
+	raw.Write([]byte{0x80 | wsOpPing, 2})
+	raw.WriteString("pg")
+	// Frame 3: FIN=1, Continuation, "world"
+	raw.Write([]byte{0x80 | wsOpContinuation, 5})
+	raw.WriteString("world")
+
+	var sawPing string
+	op, payload, err := ReadWSFrameWithControl(bufio.NewReader(&raw), wsMaxPayloadBytes, func(ctrlOp byte, ctrlPayload []byte) error {
+		if ctrlOp == wsOpPing {
+			sawPing = string(ctrlPayload)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("ReadWSFrameWithControl failed: %v", err)
+	}
+	if op != wsOpText || string(payload) != "hello world" || sawPing != "pg" {
+		t.Fatalf("interleaved control frame corrupted fragmented data: op=%d payload=%q sawPing=%q", op, string(payload), sawPing)
+	}
+}
+
+func TestWSMultiSentenceSingleStreamEndActualFormatAndSlowClientEviction(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	// Mock TTS streaming with non-default 16000Hz / 1ch / 16bit PCM format.
+	ttsClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/synthesize/stream":
+			w.Header().Set("X-Audio-Sample-Rate", "16000")
+			w.Header().Set("X-Audio-Channels", "1")
+			w.Header().Set("X-Audio-Bits", "16")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte{0x01, 0x02, 0x03, 0x04})
+		case "/cancel", "/shutdown":
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	h.ttsMgr.Close()
+	h.ttsMgr = tts.NewManager(tts.Options{
+		BaseURL:      "http://mock-ws-16k.local",
+		RepoRoot:     h.repoRoot,
+		CfgStore:     h.srv.deps.ConfigStore,
+		HTTPClient:   ttsClient,
+		DisableSpawn: true,
+	})
+	h.srv.deps.TTS = h.ttsMgr
+
+	// Connect an in-memory WS client via net.Pipe() (runs reliably inside sandbox!).
+	serverConn, clientConn := net.Pipe()
+	defer clientConn.Close()
+	go h.srv.serveVoiceWSConn(serverConn, nil)
+
+	br := bufio.NewReader(clientConn)
+	_ = clientConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	op, hello, err := ReadWSFrame(br, wsMaxPayloadBytes)
+	if err != nil || op != wsOpText || !strings.Contains(string(hello), `"type":"hello"`) {
+		t.Fatalf("expected hello frame, got op=%d payload=%q err=%v", op, string(hello), err)
+	}
+
+	// Stream TWO sentences in one voice turn.
+	turnCtx, turnGen := h.srv.beginVoiceTurn()
+	sentCh := make(chan string, 2)
+	sentCh <- "第一句话先播出来。"
+	sentCh <- "第二句话紧接着播。"
+	close(sentCh)
+
+	go h.srv.consumeSpeechQueue(turnCtx, turnGen, sentCh, "neko_sweet", model.EmotionHappy, nil)
+
+	startCount := 0
+	endCount := 0
+	pcmFrames := 0
+	gotTurnDone := false
+	for !gotTurnDone {
+		op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+		if err != nil {
+			t.Fatalf("ReadWSFrame error: %v (starts=%d ends=%d pcm=%d)", err, startCount, endCount, pcmFrames)
+		}
+		if op == wsOpBinary {
+			pcmFrames++
+			continue
+		}
+		if op != wsOpText {
+			continue
+		}
+		var msg map[string]any
+		if err := json.Unmarshal(payload, &msg); err != nil {
+			continue
+		}
+		switch msg["type"] {
+		case "stream_tts_start":
+			startCount++
+			if sr, _ := msg["sample_rate"].(float64); int(sr) != 16000 {
+				t.Fatalf("expected actual sample_rate=16000 in stream_tts_start, got %v", msg["sample_rate"])
+			}
+		case "stream_tts_end":
+			endCount++
+		case "voice_turn_done":
+			gotTurnDone = true
+		}
+	}
+	if startCount != 2 {
+		t.Fatalf("expected 2 stream_tts_start frames for 2 sentences, got %d", startCount)
+	}
+	if endCount != 1 {
+		t.Fatalf("expected EXACTLY 1 stream_tts_end for the whole turn, got %d", endCount)
+	}
+	if pcmFrames < 2 {
+		t.Fatalf("expected >= 2 PCM binary frames, got %d", pcmFrames)
+	}
+
+	// Slow-client eviction: stalled peer never reads, broadcastFrame must NOT block and must evict it.
+	slowServer, slowClient := net.Pipe()
+	defer slowClient.Close()
+	go h.srv.serveVoiceWSConn(slowServer, nil)
+	// Drain hello on slowClient so it registers in hub, then stop reading!
+	_ = slowClient.SetReadDeadline(time.Now().Add(time.Second))
+	_, _, _ = ReadWSFrame(bufio.NewReader(slowClient), wsMaxPayloadBytes)
+
+	broadcastStart := time.Now()
+	for i := 0; i < wsClientSendQueue+32; i++ {
+		h.srv.voiceWS.BroadcastPCM([]byte{0xAA, 0xBB, 0xCC, 0xDD})
+	}
+	if elapsed := time.Since(broadcastStart); elapsed > 500*time.Millisecond {
+		t.Fatalf("broadcastFrame blocked on slow client (%v)", elapsed)
+	}
+
+	// Heartbeat read-deadline eviction: dead silent client is evicted automatically so HasClients() clears.
+	_ = clientConn.Close()
+	_ = slowClient.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && h.srv.voiceWS.HasClients() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if h.srv.voiceWS.HasClients() {
+		t.Fatal("expected HasClients() == false after closing clients")
+	}
+
+	h.srv.voiceWS.setHeartbeatForTest(30*time.Millisecond, 90*time.Millisecond)
+	deadSrv, deadCli := net.Pipe()
+	defer deadCli.Close()
+	go h.srv.serveVoiceWSConn(deadSrv, nil)
+	// Read hello then go completely silent (half-open socket).
+	_, _, _ = ReadWSFrame(bufio.NewReader(deadCli), wsMaxPayloadBytes)
+	if !h.srv.voiceWS.HasClients() {
+		t.Fatal("expected HasClients() == true after hello")
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && h.srv.voiceWS.HasClients() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if h.srv.voiceWS.HasClients() {
+		t.Fatal("expected silent half-open client to be evicted by read deadline")
+	}
+}
+
+func TestVoiceInputGenApprovalGuardDictationPCM16TurnDetectSilenceAndDegradedCache(t *testing.T) {
+	comp := &stubCompanion{
+		convID: "conv-gen-1",
+		chunks: []string{"你好呀，已经帮你记下来啦。"},
+	}
+	h := newTestHarness(t, comp)
+
+	// 1. POST /api/voice/input returns monotonic gen > 0.
+	resp, err := h.client.Post(h.baseURL+"/api/voice/input", "application/json", strings.NewReader(`{"text":"测试一下","mode":"auto"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/voice/input failed: err=%v resp=%v", err, resp)
+	}
+	var inResp voiceInputResponse
+	_ = json.NewDecoder(resp.Body).Decode(&inResp)
+	resp.Body.Close()
+	if !inResp.OK || inResp.Gen == 0 {
+		t.Fatalf("expected POST /api/voice/input to return gen > 0, got %+v", inResp)
+	}
+
+	// Wait for turn completion, record stale progress before completion, and confirm later empty barge-in does NOT truncate completed turn.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && len(h.companion.MemoryTurns()) == 0 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Let consumeSpeechQueue finish and clear lastProgress.
+	time.Sleep(400 * time.Millisecond)
+	truncated := h.srv.performBargeIn(0, 0, 0, "")
+	if truncated {
+		t.Fatal("expected empty barge-in after completed turn NOT to truncate memory")
+	}
+	if turns := h.companion.MemoryTurns(); len(turns) > 0 && strings.Contains(turns[len(turns)-1].Assistant, "[interrupted]") {
+		t.Fatalf("completed turn was unexpectedly marked interrupted: %+v", turns)
+	}
+
+	// 2. StateApproval MUST NOT be overwritten on barge-in or when speech finishes!
+	h.machine.SetApproval(&model.ApprovalRequest{
+		RequestID: "req-keep-approval",
+		ToolName:  "run_command",
+		Summary:   "approval must persist",
+	}, "请审批高危命令")
+	if h.machine.Snapshot().State != model.StateApproval {
+		t.Fatalf("expected StateApproval, got %s", h.machine.Snapshot().State)
+	}
+	h.srv.performBargeIn(0, 0, 0, "")
+	if st := h.machine.Snapshot().State; st != model.StateApproval {
+		t.Fatalf("performBargeIn overwrote StateApproval -> %s", st)
+	}
+	// Speech queue completion must also preserve StateApproval when an approval is pending.
+	spCtx, spGen := h.srv.beginVoiceTurn()
+	spCh := make(chan string, 1)
+	spCh <- "审批提醒"
+	close(spCh)
+	h.srv.consumeSpeechQueue(spCtx, spGen, spCh, "neko_sweet", model.EmotionWorried, nil)
+	if st := h.machine.Snapshot().State; st != model.StateApproval {
+		t.Fatalf("consumeSpeechQueue overwrote StateApproval -> %s", st)
+	}
+	h.machine.SetApproval(nil, "")
+
+	// 3. wavPlaybackDuration supports long L2 sentences (>12s, not capped at 6s).
+	longWav := buildValidPCMWav(15 * time.Second)
+	if dur := wavPlaybackDuration(longWav); dur < 14*time.Second || dur > 16*time.Second {
+		t.Fatalf("expected ~15s wavPlaybackDuration, got %v", dur)
+	}
+
+	// 4. synthesizeCached MUST NOT store local degraded audio under cloud provider cache key!
+	cloudOn := true
+	fbOn := true
+	cloudProv := model.VoiceProviderOpenAICompatible
+	key := "sk-degrade-test-1234"
+	base := "https://api.openai.com/v1"
+	_, err = h.srv.deps.ConfigStore.Update(model.ConfigPatch{
+		VoiceProviders: &model.VoiceProvidersPatch{
+			CloudEnabled:    &cloudOn,
+			FallbackToLocal: &fbOn,
+			TTSProvider:     &cloudProv,
+			OpenAICompatible: &model.VoiceProviderEndpointPatch{
+				Enabled: &cloudOn,
+				BaseURL: &base,
+				APIKey:  &key,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failingCloudClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream down", http.StatusBadGateway)
+	}))
+	h.srv.deps.VoiceProviders = voiceprovider.NewRegistry(h.srv.deps.ConfigStore, h.ttsMgr, failingCloudClient)
+	id, _, ok := h.srv.synthesizeCached(context.Background(), "降级缓存隔离测试", "neko_sweet", model.EmotionHappy, 1.0)
+	if !ok || id == "" {
+		t.Fatal("expected local fallback synthesis to succeed")
+	}
+	cloudCacheKey := buildTTSCacheKey("neko_sweet", model.EmotionHappy, 1.0, model.VoiceProviderOpenAICompatible, "降级缓存隔离测试")
+	localCacheKey := buildTTSCacheKey("neko_sweet", model.EmotionHappy, 1.0, model.VoiceProviderLocal, "降级缓存隔离测试")
+	if _, poisoned := h.srv.deps.AudioCache.GetTTS(cloudCacheKey); poisoned {
+		t.Fatal("degraded local fallback audio poisoned the cloud provider cache key!")
+	}
+	if _, cachedLocal := h.srv.deps.AudioCache.GetTTS(localCacheKey); !cachedLocal {
+		t.Fatal("expected degraded fallback audio to be stored under local provider cache key")
+	}
+
+	// Disable cloud again for local dictation & turn-detect tests.
+	cloudOff := false
+	localProv := model.VoiceProviderLocal
+	_, _ = h.srv.deps.ConfigStore.Update(model.ConfigPatch{
+		VoiceProviders: &model.VoiceProvidersPatch{
+			CloudEnabled: &cloudOff,
+			TTSProvider:  &localProv,
+		},
+	})
+	h.srv.deps.VoiceProviders = voiceprovider.NewRegistry(h.srv.deps.ConfigStore, h.ttsMgr, nil)
+
+	// 5. handleVoiceDictation enforces sttBackend == "apple" guard AND supports JSON raw PCM16.
+	var gotSTTSampleRate string
+	var gotTurnSilence int
+	mockEngine := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/stt/transcribe":
+			gotSTTSampleRate = r.URL.Query().Get("sample_rate")
+			_, _ = w.Write([]byte(`{"ok":true,"text":"原始pcm听写测试","engine":"qwen3_asr"}`))
+		case "/vad/turn_detect":
+			var body struct {
+				SilenceMs int `json:"silence_ms"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotTurnSilence = body.SilenceMs
+			_, _ = w.Write([]byte(`{"complete":true,"probability":0.88,"recommended_wait_ms":0,"engine":"heuristic"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	h.ttsMgr.Close()
+	h.ttsMgr = tts.NewManager(tts.Options{
+		BaseURL:      "http://mock-dict-td.local",
+		CfgStore:     h.srv.deps.ConfigStore,
+		HTTPClient:   mockEngine,
+		DisableSpawn: true,
+	})
+	h.srv.deps.TTS = h.ttsMgr
+	h.srv.deps.VoiceProviders = voiceprovider.NewRegistry(h.srv.deps.ConfigStore, h.ttsMgr, nil)
+
+	pcmB64 := base64.StdEncoding.EncodeToString(make([]byte, 320))
+	// With backend=apple -> 400
+	rApple, _ := h.client.Post(h.baseURL+"/api/voice/dictation", "application/json",
+		strings.NewReader(`{"audio_base64":"`+pcmB64+`","audio_format":"pcm16","sample_rate":16000,"backend":"apple"}`))
+	if rApple.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when handleVoiceDictation uses sttBackend=apple, got %d", rApple.StatusCode)
+	}
+	rApple.Body.Close()
+
+	// With backend=qwen3_asr + JSON raw PCM16 -> 200
+	rPCM, err := h.client.Post(h.baseURL+"/api/voice/dictation", "application/json",
+		strings.NewReader(`{"audio_base64":"`+pcmB64+`","audio_format":"pcm16","sample_rate":16000,"backend":"qwen3_asr"}`))
+	if err != nil || rPCM.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for JSON raw PCM16 dictation, got err=%v resp=%v", err, rPCM)
+	}
+	rPCM.Body.Close()
+	if gotSTTSampleRate != "16000" {
+		t.Fatalf("expected sample_rate=16000 forwarded to STT, got %q", gotSTTSampleRate)
+	}
+
+	// 6. POST /api/voice/turn-detect forwards silence_ms to voice-engine when ready.
+	rTD, err := h.client.Post(h.baseURL+"/api/voice/turn-detect", "application/json",
+		strings.NewReader(`{"partial_text":"帮我看一下","silence_ms":1350}`))
+	if err != nil || rTD.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/voice/turn-detect failed: err=%v resp=%v", err, rTD)
+	}
+	rTD.Body.Close()
+	if gotTurnSilence != 1350 {
+		t.Fatalf("expected silence_ms=1350 forwarded to voice-engine, got %d", gotTurnSilence)
 	}
 }

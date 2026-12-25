@@ -3,13 +3,18 @@ package voiceprovider
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -17,7 +22,9 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
 
-// CloudProvider implements standard HTTP/SSE adapters for optional commercial cloud voice APIs:
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// CloudProvider implements standard HTTP adapters for optional commercial cloud voice APIs:
 //   - volcengine (Seed-ASR / Seed TTS)
 //   - dashscope  (Paraformer / CosyVoice v3.5-flash)
 //   - deepgram   (Nova STT)
@@ -29,22 +36,183 @@ type CloudProvider struct {
 	cloudEnabled bool
 	ep           model.VoiceProviderEndpointConfig
 	client       *http.Client
+	urlValidator func(string) error
+}
+
+func newSafeCloudHTTPClient() *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 20 * time.Second,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid cloud dial address %q: %w", addr, err)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			if len(ips) == 0 {
+				return nil, fmt.Errorf("cloud host %q resolved to no addresses", host)
+			}
+			var allowed netip.Addr
+			for _, ipAddr := range ips {
+				parsed, ok := netip.AddrFromSlice(ipAddr.IP)
+				if !ok {
+					continue
+				}
+				parsed = parsed.Unmap()
+				if isBlockedCloudIP(parsed) {
+					return nil, fmt.Errorf("ssrf blocked: cloud host %q resolved to private/internal IP %s", host, parsed.String())
+				}
+				if !allowed.IsValid() {
+					allowed = parsed
+				}
+			}
+			if !allowed.IsValid() {
+				return nil, fmt.Errorf("cloud host %q had no valid public IP", host)
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(allowed.String(), port))
+		},
+	}
+	return &http.Client{
+		Timeout:       25 * time.Second,
+		Transport:     transport,
+		CheckRedirect: rejectCloudRedirect,
+	}
+}
+
+func rejectCloudRedirect(_ *http.Request, _ []*http.Request) error {
+	return errors.New("cloud voice provider redirects are disabled")
+}
+
+func isBlockedCloudIP(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() {
+		return true
+	}
+	if addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		addr.IsInterfaceLocalMulticast() {
+		return true
+	}
+	if cgnatPrefix.Contains(addr) {
+		return true
+	}
+	// Reject IPv4 broadcast 255.255.255.255 and reserved 0.0.0.0/8.
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 0 || (b[0] == 255 && b[1] == 255 && b[2] == 255 && b[3] == 255) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateCloudBaseURL rejects non-http(s) URLs, embedded credentials, loopback hostnames,
+// cloud metadata hosts, and any literal loopback/RFC1918/link-local/CGNAT/ULA IP address.
+func ValidateCloudBaseURL(raw string) error {
+	base := strings.TrimSpace(raw)
+	if base == "" {
+		return errors.New("baseUrl is empty")
+	}
+	if strings.ContainsAny(base, " \t\r\n") {
+		return errors.New("baseUrl contains whitespace")
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("invalid baseUrl")
+	}
+	if u.User != nil {
+		return errors.New("baseUrl must not contain userinfo")
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("baseUrl must not contain query or fragment")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return errors.New("empty host")
+	}
+	if host == "localhost" ||
+		strings.HasSuffix(host, ".localhost") ||
+		host == "metadata.google.internal" ||
+		host == "metadata.goog" ||
+		host == "instance-data" {
+		return fmt.Errorf("ssrf blocked: host %q is not allowed for cloud voice provider", host)
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if isBlockedCloudIP(addr) {
+			return fmt.Errorf("ssrf blocked: IP %q is not allowed for cloud voice provider", addr.Unmap().String())
+		}
+	}
+	return nil
 }
 
 func newCloudProvider(id string, cloudEnabled bool, ep model.VoiceProviderEndpointConfig, client *http.Client) *CloudProvider {
+	return newCloudProviderWithValidator(id, cloudEnabled, ep, client, ValidateCloudBaseURL)
+}
+
+func newCloudProviderWithValidator(
+	id string,
+	cloudEnabled bool,
+	ep model.VoiceProviderEndpointConfig,
+	client *http.Client,
+	validator func(string) error,
+) *CloudProvider {
 	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
+		client = newSafeCloudHTTPClient()
+	} else {
+		copied := *client
+		if copied.CheckRedirect == nil {
+			copied.CheckRedirect = rejectCloudRedirect
+		}
+		if copied.Timeout <= 0 {
+			copied.Timeout = 25 * time.Second
+		}
+		client = &copied
+	}
+	if validator == nil {
+		validator = ValidateCloudBaseURL
 	}
 	return &CloudProvider{
 		id:           id,
 		cloudEnabled: cloudEnabled,
 		ep:           ep,
 		client:       client,
+		urlValidator: validator,
 	}
 }
 
 func (c *CloudProvider) ID() string {
 	return c.id
+}
+
+func (c *CloudProvider) resolveSTTModel(fallback string) string {
+	if m := strings.TrimSpace(c.ep.STTModel); m != "" {
+		return m
+	}
+	if m := strings.TrimSpace(c.ep.Model); m != "" {
+		return m
+	}
+	return fallback
+}
+
+func (c *CloudProvider) resolveTTSModel(fallback string) string {
+	if m := strings.TrimSpace(c.ep.TTSModel); m != "" {
+		return m
+	}
+	if m := strings.TrimSpace(c.ep.Model); m != "" {
+		return m
+	}
+	return fallback
 }
 
 func (c *CloudProvider) validateReady() error {
@@ -61,14 +229,79 @@ func (c *CloudProvider) validateReady() error {
 	if base == "" {
 		return fmt.Errorf("%w: %s baseUrl is empty", ErrProviderNotConfig, c.id)
 	}
-	u, err := url.Parse(base)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%w: invalid %s baseUrl", ErrProviderNotConfig, c.id)
+	validator := c.urlValidator
+	if validator == nil {
+		validator = ValidateCloudBaseURL
+	}
+	if err := validator(base); err != nil {
+		return fmt.Errorf("%w: invalid %s baseUrl: %v", ErrProviderNotConfig, c.id, err)
 	}
 	if c.id == model.VoiceProviderVolcengine && strings.TrimSpace(c.ep.AppID) == "" {
 		return fmt.Errorf("%w: volcengine appId is required", ErrProviderNotConfig)
 	}
 	return nil
+}
+
+func (c *CloudProvider) formatErrorSnippet(raw []byte) string {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return ""
+	}
+	if key := strings.TrimSpace(c.ep.APIKey); key != "" {
+		s = strings.ReplaceAll(s, key, "[REDACTED]")
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	rs := []rune(s)
+	if len(rs) > 220 {
+		s = string(rs[:220]) + "..."
+	}
+	return s
+}
+
+func newCloudReqID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("agypet-%d", time.Now().UnixNano())
+	}
+	return fmt.Sprintf("%s-%s-%s-%s-%s",
+		hex.EncodeToString(b[0:4]),
+		hex.EncodeToString(b[4:6]),
+		hex.EncodeToString(b[6:8]),
+		hex.EncodeToString(b[8:10]),
+		hex.EncodeToString(b[10:16]),
+	)
+}
+
+func ensureWAVBytes(audio []byte, sampleRate int) []byte {
+	if len(audio) >= 12 && string(audio[0:4]) == "RIFF" && string(audio[8:12]) == "WAVE" {
+		return audio
+	}
+	if sampleRate <= 0 {
+		sampleRate = 16000
+	}
+	const (
+		channels   = 1
+		bitsPerSmp = 16
+	)
+	dataSize := uint32(len(audio))
+	byteRate := uint32(sampleRate * channels * (bitsPerSmp / 8))
+	blockAlign := uint16(channels * (bitsPerSmp / 8))
+	buf := bytes.NewBuffer(make([]byte, 0, 44+len(audio)))
+	buf.WriteString("RIFF")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(36+dataSize))
+	buf.WriteString("WAVE")
+	buf.WriteString("fmt ")
+	_ = binary.Write(buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(buf, binary.LittleEndian, uint16(channels))
+	_ = binary.Write(buf, binary.LittleEndian, uint32(sampleRate))
+	_ = binary.Write(buf, binary.LittleEndian, byteRate)
+	_ = binary.Write(buf, binary.LittleEndian, blockAlign)
+	_ = binary.Write(buf, binary.LittleEndian, uint16(bitsPerSmp))
+	buf.WriteString("data")
+	_ = binary.Write(buf, binary.LittleEndian, dataSize)
+	buf.Write(audio)
+	return buf.Bytes()
 }
 
 // Transcribe dispatches an STT request to the configured cloud provider.
@@ -155,6 +388,11 @@ func (c *CloudProvider) Synthesize(ctx context.Context, req TTSRequest) (TTSResu
 // StreamSynthesizePCM streams PCM16 audio from cloud TTS (using native PCM format when supported
 // or unwrapping WAV chunks cleanly to 16-bit PCM).
 func (c *CloudProvider) StreamSynthesizePCM(ctx context.Context, req TTSRequest, onChunk func([]byte) error) (PCMStreamMeta, error) {
+	return c.StreamSynthesizePCMWithMeta(ctx, req, nil, onChunk)
+}
+
+// StreamSynthesizePCMWithMeta invokes onMeta with actual audio format metadata before emitting PCM chunks.
+func (c *CloudProvider) StreamSynthesizePCMWithMeta(ctx context.Context, req TTSRequest, onMeta func(PCMStreamMeta), onChunk func([]byte) error) (PCMStreamMeta, error) {
 	if err := c.validateReady(); err != nil {
 		return PCMStreamMeta{}, err
 	}
@@ -166,11 +404,26 @@ func (c *CloudProvider) StreamSynthesizePCM(ctx context.Context, req TTSRequest,
 		return PCMStreamMeta{}, err
 	}
 	pcm, sr, ch, bits := extractPCMFromWAVOrRaw(res.WAV)
+	if sr <= 0 {
+		sr = 24000
+	}
+	if ch <= 0 {
+		ch = 1
+	}
+	if bits <= 0 {
+		bits = 16
+	}
 	meta := PCMStreamMeta{
 		SampleRate: sr,
 		Channels:   ch,
 		Bits:       bits,
 		Provider:   c.id,
+	}
+	if len(pcm) == 0 {
+		return meta, fmt.Errorf("%s tts: empty pcm payload", c.id)
+	}
+	if onMeta != nil {
+		onMeta(meta)
 	}
 	const chunkSize = 4096
 	for off := 0; off < len(pcm); off += chunkSize {
@@ -191,7 +444,7 @@ func (c *CloudProvider) StreamSynthesizePCM(ctx context.Context, req TTSRequest,
 }
 
 // TestConnectivity checks provider configuration and performs a lightweight authenticated probe.
-// Never silently passes when disabled or unconfigured.
+// Never silently passes when disabled, unconfigured, or failing authentication.
 func (c *CloudProvider) TestConnectivity(ctx context.Context, capability string) TestResult {
 	start := time.Now()
 	if err := c.validateReady(); err != nil {
@@ -214,6 +467,7 @@ func (c *CloudProvider) TestConnectivity(ctx context.Context, capability string)
 	probeURL := strings.TrimRight(c.ep.BaseURL, "/")
 	method := http.MethodGet
 	var body io.Reader
+	var extraHeaders map[string]string
 	switch c.id {
 	case model.VoiceProviderOpenAICompatible:
 		probeURL += "/models"
@@ -222,10 +476,40 @@ func (c *CloudProvider) TestConnectivity(ctx context.Context, capability string)
 	case model.VoiceProviderDashScope:
 		probeURL += "/models"
 	case model.VoiceProviderVolcengine:
-		// Volcengine Seed API: probe lightweight TTS/ASR endpoint with empty/minimal check or HEAD/GET
+		reqID := newCloudReqID()
+		cluster := c.resolveTTSModel("volcano_tts")
+		vid := strings.TrimSpace(c.ep.VoiceID)
+		if vid == "" {
+			vid = "zh_female_shuangkuaisisi_moon_bigtts"
+		}
+		probePayload, _ := json.Marshal(map[string]any{
+			"app": map[string]any{
+				"appid":   strings.TrimSpace(c.ep.AppID),
+				"token":   strings.TrimSpace(c.ep.APIKey),
+				"cluster": cluster,
+			},
+			"user": map[string]any{
+				"uid": "agy-pet",
+			},
+			"audio": map[string]any{
+				"voice_type": vid,
+				"encoding":   "wav",
+				"rate":       24000,
+			},
+			"request": map[string]any{
+				"reqid":     reqID,
+				"text":      "hi",
+				"text_type": "plain",
+				"operation": "query",
+			},
+		})
 		probeURL += "/api/v1/tts"
 		method = http.MethodPost
-		body = bytes.NewReader([]byte(`{}`))
+		body = bytes.NewReader(probePayload)
+		extraHeaders = map[string]string{
+			"X-Api-Resource-Id": c.resolveSTTModel("volc.bigasr.auc_turbo"),
+			"X-Api-Request-Id":  reqID,
+		}
 	default:
 		return TestResult{OK: false, Provider: c.id, Capability: capability, Error: ErrUnsupportedProvider.Error()}
 	}
@@ -237,6 +521,9 @@ func (c *CloudProvider) TestConnectivity(ctx context.Context, capability string)
 		return TestResult{OK: false, Provider: c.id, Capability: capability, Error: "failed to construct probe request"}
 	}
 	c.applyAuthHeaders(httpReq)
+	for k, v := range extraHeaders {
+		httpReq.Header.Set(k, v)
+	}
 	if method == http.MethodPost {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
@@ -253,19 +540,46 @@ func (c *CloudProvider) TestConnectivity(ctx context.Context, capability string)
 		}
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8192))
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	snippet := c.formatErrorSnippet(rawBody)
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		errMsg := fmt.Sprintf("authentication failed (HTTP %d)", resp.StatusCode)
+		if snippet != "" {
+			errMsg += ": " + snippet
+		}
 		return TestResult{
 			OK:         false,
 			Provider:   c.id,
 			Capability: capability,
 			LatencyMs:  lat,
-			Error:      fmt.Sprintf("authentication failed (HTTP %d)", resp.StatusCode),
+			Error:      errMsg,
 		}
 	}
-	// For Volcengine POST {} probe, 200 or 400 (parameter validation after auth passed) confirms reachable + authenticated.
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 || (c.id == model.VoiceProviderVolcengine && resp.StatusCode == http.StatusBadRequest) {
+
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		// Volcengine / DashScope can return HTTP 200 with JSON auth/API error codes.
+		if c.id == model.VoiceProviderVolcengine {
+			if err := checkVolcengineJSONError(rawBody, snippet); err != nil {
+				return TestResult{
+					OK:         false,
+					Provider:   c.id,
+					Capability: capability,
+					LatencyMs:  lat,
+					Error:      err.Error(),
+				}
+			}
+		} else if c.id == model.VoiceProviderDashScope {
+			if err := checkDashScopeJSONError(rawBody, snippet); err != nil {
+				return TestResult{
+					OK:         false,
+					Provider:   c.id,
+					Capability: capability,
+					LatencyMs:  lat,
+					Error:      err.Error(),
+				}
+			}
+		}
 		return TestResult{
 			OK:         true,
 			Provider:   c.id,
@@ -274,13 +588,61 @@ func (c *CloudProvider) TestConnectivity(ctx context.Context, capability string)
 			Message:    fmt.Sprintf("%s connectivity verified (HTTP %d)", c.id, resp.StatusCode),
 		}
 	}
+
+	errMsg := fmt.Sprintf("provider returned HTTP %d", resp.StatusCode)
+	if snippet != "" {
+		errMsg += ": " + snippet
+	}
 	return TestResult{
 		OK:         false,
 		Provider:   c.id,
 		Capability: capability,
 		LatencyMs:  lat,
-		Error:      fmt.Sprintf("provider returned HTTP %d", resp.StatusCode),
+		Error:      errMsg,
 	}
+}
+
+func checkVolcengineJSONError(raw []byte, snippet string) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	var parsed struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		return nil
+	}
+	// Volcengine TTS uses 3000 for success; 0 means field absent/success.
+	if parsed.Code == 0 || parsed.Code == 3000 {
+		return nil
+	}
+	lowMsg := strings.ToLower(parsed.Message)
+	if parsed.Code == 3001 || parsed.Code == 3003 || parsed.Code == 3010 || parsed.Code == 401 || parsed.Code == 403 ||
+		strings.Contains(lowMsg, "auth") || strings.Contains(lowMsg, "token") || strings.Contains(lowMsg, "unauthorized") || strings.Contains(lowMsg, "forbidden") {
+		return fmt.Errorf("authentication failed (volcengine code %d): %s", parsed.Code, snippet)
+	}
+	return fmt.Errorf("volcengine error code %d: %s", parsed.Code, snippet)
+}
+
+func checkDashScopeJSONError(raw []byte, snippet string) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	var parsed struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(trimmed, &parsed); err != nil || strings.TrimSpace(parsed.Code) == "" {
+		return nil
+	}
+	lowCode := strings.ToLower(parsed.Code)
+	if strings.Contains(lowCode, "auth") || strings.Contains(lowCode, "key") || strings.Contains(lowCode, "token") || strings.Contains(lowCode, "forbidden") {
+		return fmt.Errorf("authentication failed (dashscope %s): %s", parsed.Code, snippet)
+	}
+	return fmt.Errorf("dashscope error %s: %s", parsed.Code, snippet)
 }
 
 func (c *CloudProvider) applyAuthHeaders(req *http.Request) {
@@ -290,6 +652,7 @@ func (c *CloudProvider) applyAuthHeaders(req *http.Request) {
 		req.Header.Set("Authorization", "Token "+key)
 	case model.VoiceProviderVolcengine:
 		req.Header.Set("Authorization", "Bearer;"+key)
+		req.Header.Set("X-Api-Access-Key", key)
 		if appID := strings.TrimSpace(c.ep.AppID); appID != "" {
 			req.Header.Set("X-Api-App-Key", appID)
 		}
@@ -305,13 +668,10 @@ func (c *CloudProvider) transcribeOpenAICompatible(ctx context.Context, req STTR
 	if err != nil {
 		return "", "", err
 	}
-	if _, err := fw.Write(req.Audio); err != nil {
+	if _, err := fw.Write(ensureWAVBytes(req.Audio, req.SampleRate)); err != nil {
 		return "", "", err
 	}
-	mdl := strings.TrimSpace(c.ep.Model)
-	if mdl == "" {
-		mdl = "whisper-1"
-	}
+	mdl := c.resolveSTTModel("gpt-4o-mini-transcribe")
 	_ = mw.WriteField("model", mdl)
 	if req.Language != "" && req.Language != "auto" {
 		_ = mw.WriteField("language", req.Language)
@@ -336,6 +696,9 @@ func (c *CloudProvider) transcribeOpenAICompatible(ctx context.Context, req STTR
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		if snippet := c.formatErrorSnippet(raw); snippet != "" {
+			return "", "", fmt.Errorf("openai_compatible stt HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return "", "", fmt.Errorf("openai_compatible stt HTTP %d", resp.StatusCode)
 	}
 	var parsed struct {
@@ -349,10 +712,7 @@ func (c *CloudProvider) transcribeOpenAICompatible(ctx context.Context, req STTR
 }
 
 func (c *CloudProvider) synthesizeOpenAICompatible(ctx context.Context, req TTSRequest) ([]byte, error) {
-	mdl := strings.TrimSpace(c.ep.Model)
-	if mdl == "" {
-		mdl = "tts-1"
-	}
+	mdl := c.resolveTTSModel("gpt-4o-mini-tts")
 	vid := strings.TrimSpace(c.ep.VoiceID)
 	if vid == "" {
 		vid = "alloy"
@@ -382,17 +742,17 @@ func (c *CloudProvider) synthesizeOpenAICompatible(ctx context.Context, req TTSR
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		errRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if snippet := c.formatErrorSnippet(errRaw); snippet != "" {
+			return nil, fmt.Errorf("openai_compatible tts HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return nil, fmt.Errorf("openai_compatible tts HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 }
 
 func (c *CloudProvider) transcribeDeepgram(ctx context.Context, req STTRequest) (string, string, error) {
-	mdl := strings.TrimSpace(c.ep.Model)
-	if mdl == "" {
-		mdl = "nova-3"
-	}
+	mdl := c.resolveSTTModel("nova-3")
 	q := url.Values{}
 	q.Set("model", mdl)
 	q.Set("smart_format", "true")
@@ -402,12 +762,12 @@ func (c *CloudProvider) transcribeDeepgram(ctx context.Context, req STTRequest) 
 		q.Set("detect_language", "true")
 	}
 	endpoint := strings.TrimRight(c.ep.BaseURL, "/") + "/listen?" + q.Encode()
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(req.Audio))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(ensureWAVBytes(req.Audio, req.SampleRate)))
 	if err != nil {
 		return "", "", err
 	}
 	ct := req.ContentType
-	if ct == "" {
+	if ct == "" || strings.Contains(ct, "application/json") || strings.Contains(ct, "audio/pcm") {
 		ct = "audio/wav"
 	}
 	httpReq.Header.Set("Content-Type", ct)
@@ -420,6 +780,9 @@ func (c *CloudProvider) transcribeDeepgram(ctx context.Context, req STTRequest) 
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		if snippet := c.formatErrorSnippet(raw); snippet != "" {
+			return "", "", fmt.Errorf("deepgram stt HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return "", "", fmt.Errorf("deepgram stt HTTP %d", resp.StatusCode)
 	}
 	var parsed struct {
@@ -443,16 +806,16 @@ func (c *CloudProvider) transcribeDeepgram(ctx context.Context, req STTRequest) 
 }
 
 func (c *CloudProvider) transcribeDashScope(ctx context.Context, req STTRequest) (string, string, error) {
-	mdl := strings.TrimSpace(c.ep.Model)
-	if mdl == "" {
-		mdl = "paraformer-realtime-v2"
-	}
+	mdl := c.resolveSTTModel("paraformer-realtime-v2")
+	wavBytes := ensureWAVBytes(req.Audio, req.SampleRate)
 	payload, _ := json.Marshal(map[string]any{
 		"model": mdl,
 		"input": map[string]any{
-			"audio": base64.StdEncoding.EncodeToString(req.Audio),
+			"audio": base64.StdEncoding.EncodeToString(wavBytes),
 		},
 		"parameters": map[string]any{
+			"format":         "wav",
+			"sample_rate":    maxInt(req.SampleRate, 16000),
 			"language_hints": []string{"zh", "en"},
 			"hotwords":       req.Hotwords,
 		},
@@ -472,7 +835,13 @@ func (c *CloudProvider) transcribeDashScope(ctx context.Context, req STTRequest)
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		if snippet := c.formatErrorSnippet(raw); snippet != "" {
+			return "", "", fmt.Errorf("dashscope stt HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return "", "", fmt.Errorf("dashscope stt HTTP %d", resp.StatusCode)
+	}
+	if err := checkDashScopeJSONError(raw, c.formatErrorSnippet(raw)); err != nil {
+		return "", "", err
 	}
 	var parsed struct {
 		Text   string `json:"text"`
@@ -490,10 +859,7 @@ func (c *CloudProvider) transcribeDashScope(ctx context.Context, req STTRequest)
 }
 
 func (c *CloudProvider) synthesizeDashScope(ctx context.Context, req TTSRequest) ([]byte, error) {
-	mdl := strings.TrimSpace(c.ep.Model)
-	if mdl == "" {
-		mdl = "cosyvoice-v3.5-flash"
-	}
+	mdl := c.resolveTTSModel("cosyvoice-v3.5-flash")
 	vid := strings.TrimSpace(c.ep.VoiceID)
 	if vid == "" {
 		vid = "longxiaochun"
@@ -528,7 +894,10 @@ func (c *CloudProvider) synthesizeDashScope(ctx context.Context, req TTSRequest)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		errRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if snippet := c.formatErrorSnippet(errRaw); snippet != "" {
+			return nil, fmt.Errorf("dashscope tts HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return nil, fmt.Errorf("dashscope tts HTTP %d", resp.StatusCode)
 	}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -537,6 +906,9 @@ func (c *CloudProvider) synthesizeDashScope(ctx context.Context, req TTSRequest)
 		return nil, err
 	}
 	if strings.Contains(ct, "application/json") {
+		if err := checkDashScopeJSONError(raw, c.formatErrorSnippet(raw)); err != nil {
+			return nil, err
+		}
 		var parsed struct {
 			Audio  string `json:"audio"`
 			Output struct {
@@ -561,20 +933,23 @@ func (c *CloudProvider) synthesizeDashScope(ctx context.Context, req TTSRequest)
 }
 
 func (c *CloudProvider) transcribeVolcengine(ctx context.Context, req STTRequest) (string, string, error) {
-	mdl := strings.TrimSpace(c.ep.Model)
-	if mdl == "" {
-		mdl = "volc.bigasr.auc_turbo"
-	}
+	resourceID := c.resolveSTTModel("volc.bigasr.auc_turbo")
+	reqID := newCloudReqID()
+	wavBytes := ensureWAVBytes(req.Audio, req.SampleRate)
 	payload, _ := json.Marshal(map[string]any{
 		"app": map[string]any{
-			"appid": c.ep.AppID,
+			"appid": strings.TrimSpace(c.ep.AppID),
+		},
+		"user": map[string]any{
+			"uid": "agy-pet",
 		},
 		"audio": map[string]any{
 			"format": "wav",
-			"data":   base64.StdEncoding.EncodeToString(req.Audio),
+			"data":   base64.StdEncoding.EncodeToString(wavBytes),
 		},
 		"request": map[string]any{
-			"model_name": mdl,
+			"reqid":      reqID,
+			"model_name": "bigmodel",
 		},
 	})
 	endpoint := strings.TrimRight(c.ep.BaseURL, "/") + "/api/v3/auc/bigmodel/recognize/flash"
@@ -584,6 +959,9 @@ func (c *CloudProvider) transcribeVolcengine(ctx context.Context, req STTRequest
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	c.applyAuthHeaders(httpReq)
+	httpReq.Header.Set("X-Api-Resource-Id", resourceID)
+	httpReq.Header.Set("X-Api-Request-Id", reqID)
+	httpReq.Header.Set("X-Api-Sequence", "-1")
 
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
@@ -592,7 +970,13 @@ func (c *CloudProvider) transcribeVolcengine(ctx context.Context, req STTRequest
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
+		if snippet := c.formatErrorSnippet(raw); snippet != "" {
+			return "", "", fmt.Errorf("volcengine stt HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return "", "", fmt.Errorf("volcengine stt HTTP %d", resp.StatusCode)
+	}
+	if err := checkVolcengineJSONError(raw, c.formatErrorSnippet(raw)); err != nil {
+		return "", "", err
 	}
 	var parsed struct {
 		Result struct {
@@ -618,10 +1002,16 @@ func (c *CloudProvider) synthesizeVolcengine(ctx context.Context, req TTSRequest
 	if spd <= 0 {
 		spd = 1.0
 	}
+	cluster := c.resolveTTSModel("volcano_tts")
+	reqID := newCloudReqID()
 	payload, _ := json.Marshal(map[string]any{
 		"app": map[string]any{
-			"appid":   c.ep.AppID,
-			"cluster": "volcano_tts",
+			"appid":   strings.TrimSpace(c.ep.AppID),
+			"token":   strings.TrimSpace(c.ep.APIKey),
+			"cluster": cluster,
+		},
+		"user": map[string]any{
+			"uid": "agy-pet",
 		},
 		"audio": map[string]any{
 			"voice_type":  vid,
@@ -630,7 +1020,9 @@ func (c *CloudProvider) synthesizeVolcengine(ctx context.Context, req TTSRequest
 			"rate":        24000,
 		},
 		"request": map[string]any{
+			"reqid":     reqID,
 			"text":      req.Text,
+			"text_type": "plain",
 			"operation": "query",
 		},
 	})
@@ -641,6 +1033,7 @@ func (c *CloudProvider) synthesizeVolcengine(ctx context.Context, req TTSRequest
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	c.applyAuthHeaders(httpReq)
+	httpReq.Header.Set("X-Api-Request-Id", reqID)
 
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
@@ -649,7 +1042,13 @@ func (c *CloudProvider) synthesizeVolcengine(ctx context.Context, req TTSRequest
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if resp.StatusCode != http.StatusOK {
+		if snippet := c.formatErrorSnippet(raw); snippet != "" {
+			return nil, fmt.Errorf("volcengine tts HTTP %d: %s", resp.StatusCode, snippet)
+		}
 		return nil, fmt.Errorf("volcengine tts HTTP %d", resp.StatusCode)
+	}
+	if err := checkVolcengineJSONError(raw, c.formatErrorSnippet(raw)); err != nil {
+		return nil, err
 	}
 	var parsed struct {
 		Data string `json:"data"`
@@ -661,6 +1060,13 @@ func (c *CloudProvider) synthesizeVolcengine(ctx context.Context, req TTSRequest
 		return raw, nil
 	}
 	return nil, fmt.Errorf("volcengine tts returned unrecognized payload")
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func extractPCMFromWAVOrRaw(data []byte) (pcm []byte, sampleRate, channels, bits int) {
