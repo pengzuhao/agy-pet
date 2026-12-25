@@ -97,7 +97,24 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 			}
 		}()
 
-		for sentence := range sentences {
+		for {
+			if ctx.Err() != nil || s.voiceGen.Load() != gen {
+				emitTurnStreamEnd(true)
+				return
+			}
+			var (
+				sentence string
+				ok       bool
+			)
+			select {
+			case <-ctx.Done():
+				emitTurnStreamEnd(true)
+				return
+			case sentence, ok = <-sentences:
+				if !ok {
+					goto wsStreamDone
+				}
+			}
 			if ctx.Err() != nil || s.voiceGen.Load() != gen {
 				emitTurnStreamEnd(true)
 				return
@@ -156,12 +173,22 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				if ctx.Err() != nil || s.voiceGen.Load() != gen {
 					return context.Canceled
 				}
+				if len(chunk) == 0 {
+					return nil
+				}
 				emitStart()
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					return context.Canceled
+				}
 				sentencePCMBytes += len(chunk)
 				turnPCMBytes += len(chunk)
 				s.voiceWS.BroadcastPCM(chunk)
 				return nil
 			})
+			if ctx.Err() != nil || s.voiceGen.Load() != gen {
+				emitTurnStreamEnd(true)
+				return
+			}
 			if streamErr == nil && sentStart {
 				if meta.Degraded && !degradedEmitted {
 					degradedEmitted = true
@@ -220,8 +247,9 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				first = false
 			}
 		}
+	wsStreamDone:
 		// All sentences finished streaming for this turn: emit stream_tts_end ONCE.
-		emitTurnStreamEnd(false)
+		emitTurnStreamEnd(ctx.Err() != nil || s.voiceGen.Load() != gen)
 	} else {
 		type synthResult struct {
 			sentence string
@@ -617,10 +645,15 @@ func (s *Server) beginVoiceTurn() (context.Context, uint64) {
 
 	s.clearPlayedProgress(0)
 
-	if hadActive && s.deps.TTS != nil {
-		cancelCtx, c := context.WithTimeout(context.Background(), 150*time.Millisecond)
-		s.deps.TTS.Cancel(cancelCtx)
-		c()
+	if hadActive {
+		if s.voiceWS != nil {
+			s.voiceWS.DropPendingPCM()
+		}
+		if s.deps.TTS != nil {
+			cancelCtx, c := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			s.deps.TTS.Cancel(cancelCtx)
+			c()
+		}
 	}
 	return ctx, gen
 }
@@ -635,8 +668,18 @@ func (s *Server) finishVoiceTurn(gen uint64) {
 }
 
 func (s *Server) cancelVoiceTurn() bool {
+	_, wasActive, _ := s.cancelVoiceTurnForGen(0)
+	return wasActive
+}
+
+func (s *Server) cancelVoiceTurnForGen(gen uint64) (prevGen uint64, wasActive bool, stale bool) {
 	s.voiceMu.Lock()
-	hadActive := s.voiceCancel != nil
+	prevGen = s.voiceGen.Load()
+	if gen > 0 && prevGen > 0 && gen < prevGen {
+		s.voiceMu.Unlock()
+		return prevGen, false, true
+	}
+	wasActive = s.voiceCancel != nil
 	if s.voiceCancel != nil {
 		s.voiceCancel()
 		s.voiceCancel = nil
@@ -644,12 +687,12 @@ func (s *Server) cancelVoiceTurn() bool {
 	s.voiceGen.Add(1)
 	s.voiceMu.Unlock()
 
-	if hadActive && s.deps.TTS != nil {
+	if wasActive && s.deps.TTS != nil {
 		cancelCtx, c := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		s.deps.TTS.Cancel(cancelCtx)
 		c()
 	}
-	return hadActive
+	return prevGen, wasActive, false
 }
 
 func (s *Server) isReportSpeaking() bool {

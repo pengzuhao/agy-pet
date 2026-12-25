@@ -743,6 +743,13 @@ func (s *Server) clearPlayedProgress(gen uint64) {
 }
 
 func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialText string) bool {
+	snapBefore := s.deps.Machine.Snapshot()
+	prevGen, wasActive, stale := s.cancelVoiceTurnForGen(gen)
+	if stale {
+		log.Printf("voice barge-in: ignored stale gen (reqGen=%d currentGen=%d)", gen, prevGen)
+		return false
+	}
+
 	// Fill missing progress fields from WS played_progress if available for this turn.
 	s.progressMu.Lock()
 	lp := s.lastProgress
@@ -757,9 +764,6 @@ func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialTe
 		}
 	}
 
-	prevGen := s.voiceGen.Load()
-	snapBefore := s.deps.Machine.Snapshot()
-	wasActive := s.cancelVoiceTurn()
 	s.deps.Machine.StopShowcase()
 
 	truncated := false
@@ -775,7 +779,7 @@ func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialTe
 	if stopGen == 0 {
 		stopGen = prevGen
 	}
-	s.emitVoiceAudioStop("barge_in", stopGen)
+	droppedPCM := s.emitVoiceAudioStop("barge_in", stopGen)
 
 	snap := s.deps.Machine.Snapshot()
 	if (snap.State == model.StateSpeaking || snap.State == model.StateThinking) &&
@@ -786,6 +790,8 @@ func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialTe
 			s.deps.Machine.SetState(model.StateIdle, "", model.EmotionNeutral, 0, "", 0)
 		}
 	}
+	log.Printf("voice barge-in: gen=%d playedMs=%d spokenChars=%d wasActive=%v truncated=%v droppedPCMFrames=%d",
+		stopGen, playedMs, spokenChars, wasActive, truncated, droppedPCM)
 	return truncated
 }
 
