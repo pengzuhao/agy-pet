@@ -2423,13 +2423,41 @@ func TestReconcileLocalDBApprovalUnderRunningOfflineAndFallback(t *testing.T) {
 	}
 }
 
-func TestSubagentFilteringSwarmWaitAndOrphanPassiveWait(t *testing.T) {
-	h := newTestHarness(t, nil)
+func TestSubagentTrackingTitleEnrichmentSwarmWaitAndQuietStop(t *testing.T) {
+	var summaryCalls atomic.Int32
+	comp := &stubCompanion{
+		convID: "companion-own-id",
+		summaryFn: func(_ context.Context, _ string) (string, error) {
+			summaryCalls.Add(1)
+			return "不应该播报子任务", nil
+		},
+	}
+	h := newTestHarness(t, comp)
 
 	localData := map[string]agy.LocalConvState{
-		"sub-worker-1": {
-			ID:                   "sub-worker-1",
+		"parent-main-1": {
+			ID:                 "parent-main-1",
+			Title:              "重构状态机",
+			Status:             "CASCADE_RUN_STATUS_RUNNING",
+			WaitingForApproval: false,
+		},
+		"sub-no-title": {
+			ID:                   "sub-no-title",
+			Title:                "",
+			Status:               "CASCADE_RUN_STATUS_RUNNING",
+			ParentConversationID: "parent-main-1",
+			WaitingForApproval:   false,
+		},
+		"sub-own-title": {
+			ID:                   "sub-own-title",
 			Title:                "Swarm worker",
+			Status:               "CASCADE_RUN_STATUS_RUNNING",
+			ParentConversationID: "parent-main-1",
+			WaitingForApproval:   false,
+		},
+		"sub-parked": {
+			ID:                   "sub-parked",
+			Title:                "Parked worker",
 			Status:               "CASCADE_RUN_STATUS_RUNNING",
 			ParentConversationID: "parent-main-1",
 			WaitingForApproval:   false,
@@ -2442,6 +2470,10 @@ func TestSubagentFilteringSwarmWaitAndOrphanPassiveWait(t *testing.T) {
 		},
 	}
 	transcriptData := map[string]agy.TranscriptTailState{
+		"sub-parked": {
+			Found:         true,
+			IsPassiveWait: true,
+		},
 		"main-parked": {
 			Found:         true,
 			IsPassiveWait: true,
@@ -2453,20 +2485,140 @@ func TestSubagentFilteringSwarmWaitAndOrphanPassiveWait(t *testing.T) {
 		func(id string) agy.TranscriptTailState { return transcriptData[id] },
 	)
 
-	// 1) Reconcile must NOT surface non-approval subagent or swarm_wait passive conversation.
+	// 1) Reconcile tracks running root + running subagents with enriched "子任务 · ..." titles,
+	//    while excluding swarm_wait parked root & subagent conversations.
 	h.srv.reconcileSessionsOnce()
-	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 0 {
-		t.Fatalf("expected 0 active / 0 completed for subagent & passive wait, got active=%+v done=%+v",
-			snap.ActiveSessions, snap.CompletedTasks)
+	snap := h.machine.Snapshot()
+	if snap.State != model.StateWorking || len(snap.ActiveSessions) != 3 || len(snap.CompletedTasks) != 0 {
+		t.Fatalf("expected working with 3 active (parent + 2 running subagents) and 0 completed, got state=%s active=%+v done=%+v",
+			snap.State, snap.ActiveSessions, snap.CompletedTasks)
+	}
+	titlesByID := map[string]string{}
+	for _, s := range snap.ActiveSessions {
+		titlesByID[s.ConversationID] = s.LastUserInput
+	}
+	if titlesByID["parent-main-1"] != "重构状态机" {
+		t.Fatalf("unexpected parent title: %q", titlesByID["parent-main-1"])
+	}
+	if titlesByID["sub-no-title"] != "子任务 · 重构状态机" {
+		t.Fatalf("expected empty subagent title enriched from parent, got %q", titlesByID["sub-no-title"])
+	}
+	if titlesByID["sub-own-title"] != "子任务 · Swarm worker" {
+		t.Fatalf("expected subagent own title prefixed with '子任务 · ', got %q", titlesByID["sub-own-title"])
+	}
+	if _, ok := titlesByID["sub-parked"]; ok {
+		t.Fatalf("swarm_wait parked subagent must NOT be active: %+v", titlesByID)
+	}
+	if _, ok := titlesByID["main-parked"]; ok {
+		t.Fatalf("swarm_wait parked root must NOT be active: %+v", titlesByID)
 	}
 
-	// 2) Hooks from a subagent must return {"decision":"allow"} for PreToolUse and {} for others,
-	//    without mutating activeSessions, completedTasks, or triggering completion announcements.
+	// 2) Finished subagent (CASCADE_RUN_STATUS_IDLE + terminal transcript) moves cleanly out of
+	//    activeSessions into completedTasks immediately (no 4m linger).
+	localData["sub-no-title"] = agy.LocalConvState{
+		ID:                   "sub-no-title",
+		Title:                "",
+		Status:               "CASCADE_RUN_STATUS_IDLE",
+		ParentConversationID: "parent-main-1",
+		WaitingForApproval:   false,
+	}
+	transcriptData["sub-no-title"] = agy.TranscriptTailState{
+		Found:      true,
+		IsTerminal: true,
+	}
+	h.srv.reconcileSessionsOnce()
+	snap = h.machine.Snapshot()
+	if len(snap.ActiveSessions) != 2 || len(snap.CompletedTasks) != 1 {
+		t.Fatalf("expected 2 active / 1 completed after sub-no-title finished, got active=%+v done=%+v",
+			snap.ActiveSessions, snap.CompletedTasks)
+	}
+	if snap.CompletedTasks[0].ConversationID != "sub-no-title" || snap.CompletedTasks[0].Summary != "子任务 · 重构状态机" {
+		t.Fatalf("unexpected completed subagent entry: %+v", snap.CompletedTasks[0])
+	}
+
+	// 3) Subagent WITH WaitingForApproval=true MUST surface with status="approval", StateApproval,
+	//    and "子任务等待审批: " prefix; once resolved & IDLE, transitions to completedTasks cleanly.
+	localData["sub-own-title"] = agy.LocalConvState{
+		ID:                   "sub-own-title",
+		Title:                "Swarm worker",
+		Status:               "CASCADE_RUN_STATUS_RUNNING",
+		ParentConversationID: "parent-main-1",
+		WaitingForApproval:   true,
+	}
+	transcriptData["sub-own-title"] = agy.TranscriptTailState{
+		Found:       true,
+		ToolName:    "run_command",
+		ToolSummary: "rm -rf build/",
+	}
+	h.srv.reconcileSessionsOnce()
+	snap = h.machine.Snapshot()
+	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
+		t.Fatalf("expected StateApproval & PendingApprovals=1 for subagent approval, got state=%s pending=%d",
+			snap.State, snap.PendingApprovals)
+	}
+	var subApr *model.ActiveSession
+	for i := range snap.ActiveSessions {
+		if snap.ActiveSessions[i].ConversationID == "sub-own-title" {
+			subApr = &snap.ActiveSessions[i]
+		}
+	}
+	if subApr == nil || subApr.Status != "approval" || subApr.ApprovalSummary != "子任务等待审批: rm -rf build/" {
+		t.Fatalf("expected sub-own-title in approval with prefix, got %+v", subApr)
+	}
+
+	localData["sub-own-title"] = agy.LocalConvState{
+		ID:                   "sub-own-title",
+		Title:                "Swarm worker",
+		Status:               "CASCADE_RUN_STATUS_IDLE",
+		ParentConversationID: "parent-main-1",
+		WaitingForApproval:   false,
+	}
+	transcriptData["sub-own-title"] = agy.TranscriptTailState{
+		Found:      true,
+		IsTerminal: true,
+	}
+	h.srv.reconcileSessionsOnce()
+	snap = h.machine.Snapshot()
+	if snap.State != model.StateWorking || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 2 {
+		t.Fatalf("expected resolved subagent moved to completedTasks and pet back to StateWorking, got state=%s pending=%d active=%+v done=%+v",
+			snap.State, snap.PendingApprovals, snap.ActiveSessions, snap.CompletedTasks)
+	}
+
+	// 4) Subagent hooks (SessionStart / PreToolUse / Stop) update activeSessions & completedTasks
+	//    with enriched title, do NOT overwrite user bubble, and do NOT trigger Companion Brain TTS on Stop!
+	h.machine.AckCompletedTasks()
+	h.machine.RemoveSession("parent-main-1")
+	h.machine.SetState(model.StateIdle, "", model.EmotionNeutral, 0, "status", 0)
+	h.machine.ShowBubble("用户当前气泡", model.EmotionHappy, 8000, "chat")
+
+	localData["sub-hook-1"] = agy.LocalConvState{
+		ID:                   "sub-hook-1",
+		Title:                "",
+		Status:               "CASCADE_RUN_STATUS_RUNNING",
+		ParentConversationID: "parent-main-1",
+		WaitingForApproval:   false,
+	}
+
 	sseCh, unsub := h.hub.Subscribe()
 	defer unsub()
 
+	startResp, err := h.client.Post(h.baseURL+"/api/hooks/SessionStart", "application/json",
+		strings.NewReader(`{"conversationId":"sub-hook-1","lastUserInput":""}`))
+	if err != nil || startResp.StatusCode != http.StatusOK {
+		t.Fatalf("subagent SessionStart failed: err=%v resp=%v", err, startResp)
+	}
+	startResp.Body.Close()
+
+	snap = h.machine.Snapshot()
+	if len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "sub-hook-1" || snap.ActiveSessions[0].LastUserInput != "子任务 · 重构状态机" {
+		t.Fatalf("expected sub-hook-1 tracked with enriched parent title, got %+v", snap.ActiveSessions)
+	}
+	if snap.Bubble == nil || snap.Bubble.Text != "用户当前气泡" {
+		t.Fatalf("subagent SessionStart must not overwrite existing user bubble, got %+v", snap.Bubble)
+	}
+
 	preResp, err := h.client.Post(h.baseURL+"/api/hooks/PreToolUse", "application/json",
-		strings.NewReader(`{"conversationId":"sub-worker-1","toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`))
+		strings.NewReader(`{"conversationId":"sub-hook-1","toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`))
 	if err != nil || preResp.StatusCode != http.StatusOK {
 		t.Fatalf("subagent PreToolUse failed: err=%v resp=%v", err, preResp)
 	}
@@ -2478,59 +2630,37 @@ func TestSubagentFilteringSwarmWaitAndOrphanPassiveWait(t *testing.T) {
 	}
 
 	stopResp, err := h.client.Post(h.baseURL+"/api/hooks/Stop", "application/json",
-		strings.NewReader(`{"conversationId":"sub-worker-1","terminationReason":"NO_TOOL_CALL"}`))
+		strings.NewReader(`{"conversationId":"sub-hook-1","terminationReason":"NO_TOOL_CALL"}`))
 	if err != nil || stopResp.StatusCode != http.StatusOK {
 		t.Fatalf("subagent Stop failed: err=%v resp=%v", err, stopResp)
 	}
 	stopResp.Body.Close()
 
-	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 0 {
-		t.Fatalf("subagent hooks polluted sessions/completedTasks: active=%+v done=%+v",
-			snap.ActiveSessions, snap.CompletedTasks)
+	snap = h.machine.Snapshot()
+	if len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 1 {
+		t.Fatalf("expected sub-hook-1 completed cleanly, got active=%+v done=%+v", snap.ActiveSessions, snap.CompletedTasks)
+	}
+	if snap.CompletedTasks[0].ConversationID != "sub-hook-1" || snap.CompletedTasks[0].Summary != "子任务 · 重构状态机" {
+		t.Fatalf("expected enriched subagent summary in completedTasks, got %+v", snap.CompletedTasks[0])
 	}
 
-	// 3) Subagent WITH WaitingForApproval=true MUST surface with "子任务等待审批: " prefix,
-	//    and once resolved MUST vanish cleanly without adding "已完成任务".
-	localData["sub-worker-1"] = agy.LocalConvState{
-		ID:                   "sub-worker-1",
-		Title:                "Swarm worker",
+	// Give any stray goroutine a moment and verify NO Companion Brain summarization or TTS fired.
+	time.Sleep(80 * time.Millisecond)
+	if summaryCalls.Load() != 0 {
+		t.Fatalf("expected 0 Companion Brain summary calls on subagent Stop, got %d", summaryCalls.Load())
+	}
+
+	// 5) Subagent calling swarm_wait in PreToolUse / PostToolUse removes active session and returns allow.
+	h.machine.UpsertSession("sub-sw-1", "pro", "/tmp", "edit_file", "子任务 · 重构状态机", "working")
+	h.machine.SetState(model.StateWorking, "", model.EmotionNeutral, 0, "status", 0)
+	localData["sub-sw-1"] = agy.LocalConvState{
+		ID:                   "sub-sw-1",
 		Status:               "CASCADE_RUN_STATUS_RUNNING",
 		ParentConversationID: "parent-main-1",
-		WaitingForApproval:   true,
 	}
-	transcriptData["sub-worker-1"] = agy.TranscriptTailState{
-		Found:       true,
-		ToolName:    "run_command",
-		ToolSummary: "rm -rf build/",
-	}
-	h.srv.reconcileSessionsOnce()
-	snap := h.machine.Snapshot()
-	if snap.State != model.StateApproval || snap.PendingApprovals != 1 || len(snap.ActiveSessions) != 1 ||
-		snap.ActiveSessions[0].ApprovalSummary != "子任务等待审批: rm -rf build/" {
-		t.Fatalf("expected subagent approval surfaced with prefix, got state=%s pending=%d sessions=%+v",
-			snap.State, snap.PendingApprovals, snap.ActiveSessions)
-	}
-
-	localData["sub-worker-1"] = agy.LocalConvState{
-		ID:                   "sub-worker-1",
-		Title:                "Swarm worker",
-		Status:               "CASCADE_RUN_STATUS_IDLE",
-		ParentConversationID: "parent-main-1",
-		WaitingForApproval:   false,
-	}
-	h.srv.reconcileSessionsOnce()
-	snap = h.machine.Snapshot()
-	if snap.State != model.StateIdle || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 0 {
-		t.Fatalf("expected resolved subagent removed without completedTasks, got state=%s pending=%d active=%d done=%d",
-			snap.State, snap.PendingApprovals, len(snap.ActiveSessions), len(snap.CompletedTasks))
-	}
-
-	// 4) Main conversation calling swarm_wait in PreToolUse / PostToolUse removes active session and returns allow.
-	h.machine.UpsertSession("main-1", "pro", "/tmp", "edit_file", "coordinate", "working")
-	h.machine.SetState(model.StateWorking, "", model.EmotionNeutral, 0, "status", 0)
 
 	swPre, err := h.client.Post(h.baseURL+"/api/hooks/PreToolUse", "application/json",
-		strings.NewReader(`{"conversationId":"main-1","toolCall":{"name":"swarm_wait","args":{"since":4}}}`))
+		strings.NewReader(`{"conversationId":"sub-sw-1","toolCall":{"name":"swarm_wait","args":{"since":4}}}`))
 	if err != nil || swPre.StatusCode != http.StatusOK {
 		t.Fatalf("swarm_wait PreToolUse failed: err=%v resp=%v", err, swPre)
 	}
@@ -2546,7 +2676,7 @@ func TestSubagentFilteringSwarmWaitAndOrphanPassiveWait(t *testing.T) {
 	}
 
 	swPost, err := h.client.Post(h.baseURL+"/api/hooks/PostToolUse", "application/json",
-		strings.NewReader(`{"conversationId":"main-1","toolCall":{"name":"swarm_wait"}}`))
+		strings.NewReader(`{"conversationId":"sub-sw-1","toolCall":{"name":"swarm_wait"}}`))
 	if err != nil || swPost.StatusCode != http.StatusOK {
 		t.Fatalf("swarm_wait PostToolUse failed: err=%v resp=%v", err, swPost)
 	}
