@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1347,6 +1348,315 @@ func TestVoiceWSConcurrentFlushDisconnectAndStaleGenAbort(t *testing.T) {
 		}
 		if _, ok := c.popNext(); ok {
 			t.Fatal("expected queue to be empty after draining preserved control frames")
+		}
+	})
+}
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestVoiceWSHeartbeatPongKeepalivePingEchoAndDisconnectObservability(t *testing.T) {
+	t.Run("PositiveHeartbeatPongKeepaliveClientPingEchoAndAbort", func(t *testing.T) {
+		h := newTestHarness(t, nil)
+		const (
+			pingInterval = 25 * time.Millisecond
+			pongWait     = 80 * time.Millisecond
+		)
+		h.srv.voiceWS.setHeartbeatForTest(pingInterval, pongWait)
+
+		var logBuf syncLogBuffer
+		origLogOut := log.Writer()
+		log.SetOutput(&logBuf)
+		defer log.SetOutput(origLogOut)
+
+		serverConn, clientConn := net.Pipe()
+		defer clientConn.Close()
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			h.srv.serveVoiceWSConn(serverConn, nil)
+		}()
+
+		br := bufio.NewReader(clientConn)
+		_ = clientConn.SetDeadline(time.Now().Add(5 * time.Second))
+
+		// 1. Immediate hello frame on connect.
+		op, helloPayload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+		if err != nil || op != wsOpText || !strings.Contains(string(helloPayload), `"type":"hello"`) {
+			t.Fatalf("expected immediate hello frame, got op=%d payload=%q err=%v", op, string(helloPayload), err)
+		}
+		if !h.srv.voiceWS.HasClients() {
+			t.Fatal("expected HasClients() == true immediately after hello")
+		}
+
+		// 2. Reply to multiple periodic empty server Pings with masked Pong frames,
+		// staying connected well past 2.5 * pongWait without disconnecting.
+		mask := [4]byte{0x12, 0x34, 0x56, 0x78}
+		start := time.Now()
+		pingsReplied := 0
+		for pingsReplied < 5 || time.Since(start) < 220*time.Millisecond {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("connection dropped while replying to server pings (replied=%d elapsed=%v): %v", pingsReplied, time.Since(start), err)
+			}
+			if op != wsOpPing {
+				t.Fatalf("expected server wsOpPing during idle keepalive, got op=0x%x payload=%q", op, string(payload))
+			}
+			if len(payload) != 0 {
+				t.Fatalf("expected empty server ping payload, got %q", string(payload))
+			}
+			if err := WriteWSFrame(clientConn, wsOpPong, nil, true, mask); err != nil {
+				t.Fatalf("WriteWSFrame masked pong failed: %v", err)
+			}
+			pingsReplied++
+		}
+		if !h.srv.voiceWS.HasClients() {
+			t.Fatal("expected client to remain connected after multiple pongWait windows")
+		}
+
+		// 3. Client Ping with payload is echoed back faithfully as Pong with identical payload.
+		wantPingPayload := []byte("agy-client-ping-payload-2026")
+		if err := WriteWSFrame(clientConn, wsOpPing, wantPingPayload, true, mask); err != nil {
+			t.Fatalf("WriteWSFrame client ping failed: %v", err)
+		}
+		gotPongEcho := false
+		for !gotPongEcho {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("ReadWSFrame waiting for Pong echo failed: %v", err)
+			}
+			switch op {
+			case wsOpPing:
+				_ = WriteWSFrame(clientConn, wsOpPong, nil, true, mask)
+			case wsOpPong:
+				if !bytes.Equal(payload, wantPingPayload) {
+					t.Fatalf("Pong payload mismatch: got %q, want %q", string(payload), string(wantPingPayload))
+				}
+				gotPongEcho = true
+			}
+		}
+
+		// 4. Receive stream_tts_start + PCM, send uplink abort, and verify audio_stop + subsequent turn still works.
+		turn1Ctx, gen1 := h.srv.beginVoiceTurn()
+		wantPCM1 := []byte{0x10, 0x20, 0x30, 0x40}
+		h.srv.voiceWS.BroadcastJSON(map[string]any{
+			"type":        "stream_tts_start",
+			"gen":         gen1,
+			"sample_rate": 24000,
+			"channels":    1,
+			"bits":        16,
+		})
+		h.srv.voiceWS.BroadcastPCM(wantPCM1)
+
+		gotStart1 := false
+		gotPCM1 := false
+		for !(gotStart1 && gotPCM1) {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("ReadWSFrame turn 1 failed: %v", err)
+			}
+			switch op {
+			case wsOpPing:
+				_ = WriteWSFrame(clientConn, wsOpPong, nil, true, mask)
+			case wsOpBinary:
+				if bytes.Equal(payload, wantPCM1) {
+					gotPCM1 = true
+				}
+			case wsOpText:
+				if strings.Contains(string(payload), `"type":"stream_tts_start"`) {
+					gotStart1 = true
+				}
+			}
+		}
+
+		abortMsg := fmt.Sprintf(`{"type":"abort","gen":%d,"played_ms":120,"spoken_chars":3}`, gen1)
+		if err := WriteWSFrame(clientConn, wsOpText, []byte(abortMsg), true, mask); err != nil {
+			t.Fatalf("WriteWSFrame abort failed: %v", err)
+		}
+
+		gotStop := false
+		for !gotStop {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("ReadWSFrame waiting for audio_stop failed: %v", err)
+			}
+			switch op {
+			case wsOpPing:
+				_ = WriteWSFrame(clientConn, wsOpPong, nil, true, mask)
+			case wsOpText:
+				var msg map[string]any
+				if err := json.Unmarshal(payload, &msg); err == nil && msg["type"] == "audio_stop" {
+					if g, _ := msg["gen"].(float64); uint64(g) == gen1 && msg["reason"] == "barge_in" {
+						gotStop = true
+					}
+				}
+			}
+		}
+		if turn1Ctx.Err() == nil {
+			t.Fatal("expected turn 1 context cancelled after WS abort")
+		}
+
+		// Subsequent turn 2 streams cleanly on the same kept-alive connection.
+		_, gen2 := h.srv.beginVoiceTurn()
+		wantPCM2 := []byte{0x55, 0x66, 0x77, 0x88}
+		h.srv.voiceWS.BroadcastJSON(map[string]any{"type": "stream_tts_start", "gen": gen2})
+		h.srv.voiceWS.BroadcastPCM(wantPCM2)
+		h.srv.voiceWS.BroadcastJSON(map[string]any{"type": "stream_tts_end", "gen": gen2, "bytes": len(wantPCM2)})
+
+		gotStart2, gotPCM2, gotEnd2 := false, false, false
+		for !(gotStart2 && gotPCM2 && gotEnd2) {
+			op, payload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				t.Fatalf("ReadWSFrame turn 2 failed: %v", err)
+			}
+			switch op {
+			case wsOpPing:
+				_ = WriteWSFrame(clientConn, wsOpPong, nil, true, mask)
+			case wsOpBinary:
+				if bytes.Equal(payload, wantPCM2) {
+					gotPCM2 = true
+				}
+			case wsOpText:
+				s := string(payload)
+				if strings.Contains(s, `"type":"stream_tts_start"`) {
+					gotStart2 = true
+				} else if strings.Contains(s, `"type":"stream_tts_end"`) {
+					gotEnd2 = true
+				}
+			}
+		}
+
+		// Clean client close frame logs RFC 6455 close code.
+		closePayload := append([]byte{0x03, 0xE8}, []byte("normal")...) // code 1000
+		_ = WriteWSFrame(clientConn, wsOpClose, closePayload, true, mask)
+
+		select {
+		case <-serveDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("serveVoiceWSConn did not exit after client close frame")
+		}
+		if h.srv.voiceWS.HasClients() {
+			t.Fatal("expected HasClients() == false after client close frame")
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, `reason=client close frame (code=1000 reason="normal")`) {
+			t.Fatalf("expected close frame disconnect reason in daemon logs, got:\n%s", logs)
+		}
+	})
+
+	t.Run("NegativeSilentClientDisconnectedAfterPongWait", func(t *testing.T) {
+		h := newTestHarness(t, nil)
+		const (
+			pingInterval = 25 * time.Millisecond
+			pongWait     = 90 * time.Millisecond
+		)
+		h.srv.voiceWS.setHeartbeatForTest(pingInterval, pongWait)
+
+		var logBuf syncLogBuffer
+		origLogOut := log.Writer()
+		log.SetOutput(&logBuf)
+		defer log.SetOutput(origLogOut)
+
+		serverConn, clientConn := net.Pipe()
+		defer clientConn.Close()
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			h.srv.serveVoiceWSConn(serverConn, nil)
+		}()
+
+		br := bufio.NewReader(clientConn)
+		_ = clientConn.SetDeadline(time.Now().Add(3 * time.Second))
+
+		op, helloPayload, err := ReadWSFrame(br, wsMaxPayloadBytes)
+		if err != nil || op != wsOpText || !strings.Contains(string(helloPayload), `"type":"hello"`) {
+			t.Fatalf("expected hello frame, got op=%d payload=%q err=%v", op, string(helloPayload), err)
+		}
+		if !h.srv.voiceWS.HasClients() {
+			t.Fatal("expected HasClients() == true after connect")
+		}
+
+		// Keep reading incoming server Pings so write path stays healthy, but NEVER reply with Pong.
+		start := time.Now()
+		pingsSeen := 0
+		for {
+			op, _, err := ReadWSFrame(br, wsMaxPayloadBytes)
+			if err != nil {
+				break
+			}
+			if op == wsOpPing {
+				pingsSeen++
+			}
+		}
+		elapsed := time.Since(start)
+		if pingsSeen == 0 {
+			t.Fatal("expected silent client to receive at least 1 server wsOpPing before timeout")
+		}
+		if elapsed < pongWait-20*time.Millisecond {
+			t.Fatalf("silent client disconnected too early (%v < pongWait %v)", elapsed, pongWait)
+		}
+
+		select {
+		case <-serveDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("serveVoiceWSConn did not exit after silent client pongWait timeout")
+		}
+		if h.srv.voiceWS.HasClients() {
+			t.Fatal("expected HasClients() == false after silent client pongWait timeout")
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, "reason=read timeout (pongWait=") {
+			t.Fatalf("expected read timeout disconnect reason in daemon logs, got:\n%s", logs)
+		}
+	})
+
+	t.Run("ClientAbruptEOFLogsDisconnectReason", func(t *testing.T) {
+		h := newTestHarness(t, nil)
+
+		var logBuf syncLogBuffer
+		origLogOut := log.Writer()
+		log.SetOutput(&logBuf)
+		defer log.SetOutput(origLogOut)
+
+		serverConn, clientConn := net.Pipe()
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			h.srv.serveVoiceWSConn(serverConn, nil)
+		}()
+
+		br := bufio.NewReader(clientConn)
+		_ = clientConn.SetDeadline(time.Now().Add(2 * time.Second))
+		if op, _, err := ReadWSFrame(br, wsMaxPayloadBytes); err != nil || op != wsOpText {
+			t.Fatalf("expected hello frame, got op=%d err=%v", op, err)
+		}
+		_ = clientConn.Close()
+
+		select {
+		case <-serveDone:
+		case <-time.After(2 * time.Second):
+			t.Fatal("serveVoiceWSConn did not exit after client EOF")
+		}
+		if h.srv.voiceWS.HasClients() {
+			t.Fatal("expected HasClients() == false after client EOF")
+		}
+		logs := logBuf.String()
+		if !strings.Contains(logs, "reason=client EOF") {
+			t.Fatalf("expected client EOF disconnect reason in daemon logs, got:\n%s", logs)
 		}
 	})
 }

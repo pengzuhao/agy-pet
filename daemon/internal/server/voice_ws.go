@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,7 +38,59 @@ const (
 	wsWriteTimeout      = 5 * time.Second
 )
 
-var voiceEventSeq atomic.Uint64
+var (
+	voiceEventSeq      atomic.Uint64
+	errWSPongQueueFull = errors.New("send queue full for pong")
+)
+
+func formatWSReadDisconnectReason(err error, pongWait time.Duration) string {
+	if err == nil {
+		return "unknown"
+	}
+	if errors.Is(err, errWSPongQueueFull) {
+		return "send queue full (pong)"
+	}
+	var netErr net.Error
+	if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Sprintf("read timeout (pongWait=%s)", pongWait)
+	}
+	if errors.Is(err, io.EOF) {
+		return "client EOF"
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return "client unexpected EOF"
+	}
+	if errors.Is(err, net.ErrClosed) {
+		return "connection closed"
+	}
+	return fmt.Sprintf("read error: %v", err)
+}
+
+func formatWSWriteDisconnectReason(opcode byte, err error) string {
+	var netErr net.Error
+	if errors.Is(err, os.ErrDeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return fmt.Sprintf("write timeout (op=0x%x)", opcode)
+	}
+	return fmt.Sprintf("write error (op=0x%x): %v", opcode, err)
+}
+
+func formatWSCloseReason(payload []byte) string {
+	if len(payload) < 2 {
+		return "client close frame"
+	}
+	code := binary.BigEndian.Uint16(payload[:2])
+	if len(payload) == 2 {
+		return fmt.Sprintf("client close frame (code=%d)", code)
+	}
+	text := strings.TrimSpace(string(payload[2:]))
+	if len(text) > 80 {
+		text = text[:80]
+	}
+	if text == "" {
+		return fmt.Sprintf("client close frame (code=%d)", code)
+	}
+	return fmt.Sprintf("client close frame (code=%d reason=%q)", code, text)
+}
 
 func nextVoiceEventID(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, voiceEventSeq.Add(1))
@@ -328,7 +381,7 @@ func (c *voiceWSClient) runWriter(pingInterval time.Duration) {
 			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			if err := WriteWSFrame(c.conn, frame.opcode, frame.payload, false, [4]byte{}); err != nil {
 				if c.hub != nil {
-					c.hub.remove(c)
+					c.hub.removeWithReason(c, formatWSWriteDisconnectReason(frame.opcode, err))
 				} else {
 					c.close()
 				}
@@ -344,7 +397,7 @@ func (c *voiceWSClient) runWriter(pingInterval time.Duration) {
 			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
 			if err := WriteWSFrame(c.conn, wsOpPing, nil, false, [4]byte{}); err != nil {
 				if c.hub != nil {
-					c.hub.remove(c)
+					c.hub.removeWithReason(c, formatWSWriteDisconnectReason(wsOpPing, err))
 				} else {
 					c.close()
 				}
@@ -423,6 +476,10 @@ func (h *voiceWSHub) add(c *voiceWSClient) {
 }
 
 func (h *voiceWSHub) remove(c *voiceWSClient) {
+	h.removeWithReason(c, "")
+}
+
+func (h *voiceWSHub) removeWithReason(c *voiceWSClient, reason string) {
 	h.mu.Lock()
 	_, existed := h.clients[c]
 	if existed {
@@ -432,7 +489,11 @@ func (h *voiceWSHub) remove(c *voiceWSClient) {
 	h.mu.Unlock()
 	c.close()
 	if existed {
-		log.Printf("voice ws: client disconnected (clients=%d)", count)
+		if reason != "" {
+			log.Printf("voice ws: client disconnected (reason=%s, clients=%d)", reason, count)
+		} else {
+			log.Printf("voice ws: client disconnected (clients=%d)", count)
+		}
 	}
 }
 
@@ -707,7 +768,11 @@ func (s *Server) serveVoiceWSConn(conn net.Conn, reader *bufio.Reader) {
 	client := newVoiceWSClient(conn, s.voiceWS)
 	client.enqueue(wsOpText, hello)
 	s.voiceWS.add(client)
-	defer s.voiceWS.remove(client)
+
+	disconnectReason := "handler exit"
+	defer func() {
+		s.voiceWS.removeWithReason(client, disconnectReason)
+	}()
 
 	_, pongWait := s.voiceWS.heartbeatTimings()
 	refreshReadDeadline := func() {
@@ -720,21 +785,24 @@ func (s *Server) serveVoiceWSConn(conn net.Conn, reader *bufio.Reader) {
 			refreshReadDeadline()
 			if ctrlOp == wsOpPing {
 				if !client.enqueue(wsOpPong, ctrlPayload) {
-					return net.ErrClosed
+					return errWSPongQueueFull
 				}
 			}
 			return nil
 		})
 		if err != nil {
+			disconnectReason = formatWSReadDisconnectReason(err, pongWait)
 			return
 		}
 		refreshReadDeadline()
 		switch opcode {
 		case wsOpClose:
+			disconnectReason = formatWSCloseReason(payload)
 			client.enqueue(wsOpClose, nil)
 			return
 		case wsOpPing:
 			if !client.enqueue(wsOpPong, payload) {
+				disconnectReason = "send queue full (pong)"
 				return
 			}
 		case wsOpPong:
