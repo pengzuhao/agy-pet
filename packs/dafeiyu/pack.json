@@ -48,10 +48,11 @@
     ],
     "working": [
       "working",
-      "hug_cooker"
+      "deep_think_r1"
     ],
     "thinking": [
-      "deep_think_r1"
+      "deep_think_r1",
+      "working"
     ],
     "speaking": [
       "speaking"
@@ -89,8 +90,8 @@
     ],
     "busy": [
       "working",
-      "tiny_steps",
-      "deep_think_r1"
+      "deep_think_r1",
+      "server_busy_slump"
     ],
     "subtask_done": [
       "happy_bounce"
@@ -127,12 +128,20 @@
     }
   ],
   "dailyIdlePool": [
+    "idle",
     "eat_gobble",
-    "hug_cooker",
-    "full_lounge",
-    "happy_bounce",
+    "stomp_angry",
+    "tiny_steps",
     "server_busy_slump",
+    "happy_bounce",
+    "full_lounge",
+    "hug_cooker",
     "deep_think_r1",
+    "working",
+    "speaking",
+    "sleeping",
+    "pet",
+    "poke",
     "hungry_beg",
     "spin_cheer"
   ],

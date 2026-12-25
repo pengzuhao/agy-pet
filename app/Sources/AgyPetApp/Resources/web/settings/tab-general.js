@@ -332,6 +332,9 @@
     const compChip = formatRuntimeStatusChip(compOn, h.companionStatus);
     setSvcChip(svcStatusCompanion, compChip.text, compChip.kind);
     setSvcChip(svcStatusSysmon, sysOn ? '轮询中' : '已停止', sysOn ? 'is-active' : 'is-off');
+    if (typeof renderVoiceRuntimeStatus === 'function' && state.voiceRuntime) {
+      renderVoiceRuntimeStatus(state.voiceRuntime);
+    }
   }
 
   document.querySelectorAll('#runtime-mode-grid [data-runtime-mode]').forEach((card) => {
@@ -355,6 +358,9 @@
       core.syncAllSwitches();
       if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
       postNative({ type: 'updateConfig', patch: { [key]: checked } });
+      if ((key === 'ttsEnabled' || key === 'sttEnabled') && !state.config.ttsEnabled && !state.config.sttEnabled) {
+        setTimeout(() => core.fetchVoiceRuntime(), 450);
+      }
     };
   }
   bindServiceToggle(swSvcPetWindow, 'petWindowEnabled');
@@ -424,9 +430,11 @@
   const btnTestShowcase = document.getElementById('btn-test-showcase');
   const btnPacksShowcase = document.getElementById('packs-showcase-btn');
 
-  // Managed Voice Runtime Card
+  // Managed Voice Runtime Card (Scheme B: Process-first controls + collapsible danger drawer)
   const voiceRtBadge = document.getElementById('voice-rt-status-badge');
-  const voiceRtBackendChip = document.getElementById('voice-rt-backend-chip');
+  const voiceRtTitle = document.getElementById('voice-rt-title');
+  const voiceRtProcDot = document.getElementById('voice-rt-proc-dot');
+  const voiceRtProcText = document.getElementById('voice-rt-proc-text');
   const voiceRtDiskChip = document.getElementById('voice-rt-disk-chip');
   const voiceRtDevChip = document.getElementById('voice-rt-dev-chip');
   const voiceRtProgressWrap = document.getElementById('voice-rt-progress-wrap');
@@ -435,20 +443,37 @@
   const voiceRtProgressFill = document.getElementById('voice-rt-progress-fill');
   const voiceRtProgressMsg = document.getElementById('voice-rt-progress-msg');
   const voiceRtErrorBox = document.getElementById('voice-rt-error-box');
+  const voiceRtFeedbackBox = document.getElementById('voice-rt-feedback-box');
   const voiceRtInstallControls = document.getElementById('voice-rt-install-controls');
   const voiceRtInstalledControls = document.getElementById('voice-rt-installed-controls');
+  const voiceRtDangerSection = document.getElementById('voice-rt-danger-section');
+  const btnVoiceRtFold = document.getElementById('btn-voice-rt-fold');
+  const voiceRtFoldLabel = document.getElementById('voice-rt-fold-label');
+  const voiceRtFoldArrow = document.getElementById('voice-rt-fold-arrow');
+  const voiceRtFoldBody = document.getElementById('voice-rt-fold-body');
+  const voiceRtCleanModelsSub = document.getElementById('voice-rt-clean-models-sub');
+  const btnVoiceRtCleanModels = document.getElementById('btn-voice-rt-clean-models');
   const voiceRtDevNote = document.getElementById('voice-rt-dev-note');
   const voiceRtConfirmBar = document.getElementById('voice-rt-confirm-bar');
+  const voiceRtConfirmText = document.getElementById('voice-rt-confirm-text');
   const voiceRtMirrorSel = document.getElementById('voice-rt-mirror');
   const voiceRtDownloadModelsChk = document.getElementById('voice-rt-download-models');
   const btnVoiceRtInstall = document.getElementById('btn-voice-rt-install');
+  const btnVoiceRtStopProc = document.getElementById('btn-voice-rt-stop-proc');
+  const btnVoiceRtToggleVoice = document.getElementById('btn-voice-rt-toggle-voice');
+  const btnVoiceRtWarmup = document.getElementById('btn-voice-rt-warmup');
   const btnVoiceRtUninstall = document.getElementById('btn-voice-rt-uninstall');
   const btnVoiceRtConfirmUninstall = document.getElementById('btn-voice-rt-confirm-uninstall');
   const btnVoiceRtCancelUninstall = document.getElementById('btn-voice-rt-cancel-uninstall');
   const btnVoiceRtRefresh = document.getElementById('btn-voice-rt-refresh');
 
-  let voiceUninstallConfirmOpen = false;
+  let voiceFoldOpen = false;
+  let voiceConfirmMode = ''; // '' | 'models' | 'all'
   let voiceUninstallBusy = false;
+  let voiceStopBusy = false;
+  let voiceWarmupBusy = false;
+  let pendingVoiceAction = ''; // '' | 'stop' | 'clean_models' | 'uninstall_all'
+  let voiceFeedbackTimer = null;
 
   const VOICE_STEP_LABELS = {
     uv: '安装独立 uv 工具',
@@ -458,6 +483,46 @@
     verify: '校验本地语音运行时'
   };
 
+  function formatStorageMB(mb) {
+    const val = Math.max(0, Number(mb) || 0);
+    if (val >= 1024) return `${(val / 1024).toFixed(2)} GB`;
+    return `${Math.round(val)} MB`;
+  }
+
+  function showVoiceFeedback(msg) {
+    if (!voiceRtFeedbackBox) return;
+    clearTimeout(voiceFeedbackTimer);
+    if (!msg) {
+      voiceRtFeedbackBox.style.display = 'none';
+      voiceRtFeedbackBox.textContent = '';
+      return;
+    }
+    voiceRtFeedbackBox.textContent = msg;
+    voiceRtFeedbackBox.style.display = '';
+    voiceFeedbackTimer = setTimeout(() => {
+      if (voiceRtFeedbackBox) {
+        voiceRtFeedbackBox.style.display = 'none';
+        voiceRtFeedbackBox.textContent = '';
+      }
+    }, 4500);
+  }
+
+  function isVoiceSwitchEnabled() {
+    return !!state.config.ttsEnabled || state.config.sttEnabled !== false;
+  }
+
+  function resolveVoiceProcessState(status) {
+    const raw = String((status && status.processStatus) || '').toLowerCase();
+    if (raw === 'running' || raw === 'ready') return 'running';
+    if (raw === 'starting') return 'starting';
+    if (raw === 'sleeping') return 'sleeping';
+    const h = state.health || {};
+    const hs = String(h.ttsStatus || h.sttStatus || '').toLowerCase();
+    if (hs === 'ready' || hs === 'running') return 'running';
+    if (hs === 'starting') return 'starting';
+    return 'sleeping';
+  }
+
   function renderVoiceRuntimeStatus(rawStatus) {
     if (!voiceRtBadge) return;
     const status = rawStatus || state.voiceRuntime;
@@ -466,45 +531,108 @@
     if (!status) {
       voiceRtBadge.textContent = '检测中…';
       voiceRtBadge.className = 'voice-rt-badge is-idle';
-      if (voiceRtBackendChip) voiceRtBackendChip.textContent = `后端：${defaultBackend === 'mlx' ? 'Apple MLX' : 'ONNX'}`;
-      if (voiceRtDiskChip) voiceRtDiskChip.textContent = '占用：-- MB';
+      if (voiceRtProcText) voiceRtProcText.textContent = '内存进程：检测中…';
+      if (voiceRtDiskChip) voiceRtDiskChip.textContent = '磁盘环境：检测中…';
       return;
     }
 
     const st = String(status.state || 'idle').toLowerCase();
     const installed = !!status.installed;
-    const ready = !!status.ready;
     const usingDevVenv = !!status.usingDevVenv;
     const pct = Math.max(0, Math.min(100, Math.round(Number(status.progress) || 0)));
     const backendKey = String(status.platformBackend || defaultBackend).toLowerCase();
     const backendLabel = backendKey === 'mlx' ? 'Apple MLX' : 'ONNX';
     const diskMB = Math.max(0, Math.round(Number(status.diskUsageMB) || 0));
+    const modelsMB = Math.max(0, Math.round(Number(status.modelsDiskUsageMB) || 0));
+    const procState = resolveVoiceProcessState(status);
+    const procRunning = procState === 'running';
+    const procStarting = procState === 'starting';
+    const procPID = Math.max(0, Math.round(Number(status.processPid) || 0));
+    const procMemMB = Math.max(0, Math.round(Number(status.processMemMB) || 0));
+    const voiceOn = isVoiceSwitchEnabled();
+
+    if (voiceRtTitle) {
+      voiceRtTitle.textContent = `离线语音运行时（${backendLabel} · Python 3.12）`;
+    }
 
     if (st === 'installing') {
-      voiceUninstallConfirmOpen = false;
+      voiceConfirmMode = '';
       voiceUninstallBusy = false;
+      voiceStopBusy = false;
+      voiceWarmupBusy = false;
       voiceRtBadge.textContent = `安装中 ${pct}%`;
       voiceRtBadge.className = 'voice-rt-badge is-installing';
-    } else if (st === 'ready' || (installed && ready && st !== 'error')) {
-      voiceUninstallBusy = false;
-      voiceRtBadge.textContent = '已就绪';
-      voiceRtBadge.className = 'voice-rt-badge is-ready';
     } else if (st === 'error') {
       voiceUninstallBusy = false;
-      voiceRtBadge.textContent = '安装失败';
+      voiceStopBusy = false;
+      voiceWarmupBusy = false;
+      pendingVoiceAction = '';
+      showVoiceFeedback('');
+      voiceRtBadge.textContent = '操作失败';
       voiceRtBadge.className = 'voice-rt-badge is-error';
-    } else {
-      voiceUninstallConfirmOpen = false;
+    } else if (installed) {
       voiceUninstallBusy = false;
+      if (!procRunning && !procStarting) {
+        if (pendingVoiceAction === 'stop') {
+          pendingVoiceAction = '';
+          showVoiceFeedback('已停止语音进程并释放内存，本地模型已保留。');
+        }
+        voiceStopBusy = false;
+      }
+      if (pendingVoiceAction === 'clean_models') {
+        pendingVoiceAction = '';
+        showVoiceFeedback('已清理本地语音模型缓存，托管 Python 环境已保留。');
+      }
+      if (procRunning) voiceWarmupBusy = false;
+      if (procRunning) {
+        voiceRtBadge.textContent = '进程运行中';
+        voiceRtBadge.className = 'voice-rt-badge is-ready';
+      } else if (procStarting) {
+        voiceRtBadge.textContent = '进程启动中';
+        voiceRtBadge.className = 'voice-rt-badge is-installing';
+      } else {
+        voiceRtBadge.textContent = '进程已停止';
+        voiceRtBadge.className = 'voice-rt-badge is-idle';
+      }
+    } else {
+      voiceFoldOpen = false;
+      voiceConfirmMode = '';
+      voiceUninstallBusy = false;
+      voiceStopBusy = false;
+      voiceWarmupBusy = false;
+      if (pendingVoiceAction === 'uninstall_all') {
+        pendingVoiceAction = '';
+        showVoiceFeedback('已彻底卸载本地语音运行时与模型，并切换为轻量模式。');
+      }
       voiceRtBadge.textContent = '未安装';
       voiceRtBadge.className = 'voice-rt-badge is-idle';
     }
 
-    if (voiceRtBackendChip) {
-      voiceRtBackendChip.textContent = `后端：${backendLabel}`;
+    if (voiceRtProcDot) {
+      voiceRtProcDot.className = 'voice-rt-dot' + (procRunning ? ' is-running' : (procStarting ? ' is-starting' : ''));
     }
+    if (voiceRtProcText) {
+      if (!installed) {
+        voiceRtProcText.textContent = '内存进程：未运行 · 0 MB';
+      } else if (procRunning) {
+        const memPart = procMemMB > 0 ? ` · ${formatStorageMB(procMemMB)}` : '';
+        const pidPart = procPID > 0 ? ` (PID ${procPID})` : '';
+        voiceRtProcText.textContent = `内存进程：运行中${memPart}${pidPart}`;
+      } else if (procStarting) {
+        voiceRtProcText.textContent = '内存进程：启动中…';
+      } else {
+        voiceRtProcText.textContent = '内存进程：未运行 · 0 MB';
+      }
+    }
+
     if (voiceRtDiskChip) {
-      voiceRtDiskChip.textContent = `占用：${diskMB} MB`;
+      if (!installed) {
+        voiceRtDiskChip.textContent = '磁盘环境：未安装';
+      } else if (usingDevVenv) {
+        voiceRtDiskChip.textContent = diskMB > 0 ? `磁盘环境：开发模式 · ${formatStorageMB(diskMB)}` : '磁盘环境：开发模式 (.venv)';
+      } else {
+        voiceRtDiskChip.textContent = `磁盘环境：已安装 · ${formatStorageMB(diskMB)}`;
+      }
     }
     if (voiceRtDevChip) {
       voiceRtDevChip.style.display = usingDevVenv ? '' : 'none';
@@ -531,9 +659,12 @@
       voiceRtErrorBox.textContent = errText ? `⚠️ ${errText}` : '';
     }
 
-    // Action buttons visibility
-    const showInstall = (!installed || st === 'error' || st === 'installing') && !usingDevVenv;
-    const showUninstall = installed && !usingDevVenv && st !== 'installing';
+    // Action buttons visibility:
+    // - Install bar when not installed (or installing)
+    // - Installed runtime controls whenever installed (both managed and dev mode!)
+    const showInstall = (!installed || st === 'installing') && !usingDevVenv;
+    const showInstalledControls = installed && st !== 'installing';
+    const showDangerSection = installed && !usingDevVenv && st !== 'installing';
 
     if (voiceRtInstallControls) {
       voiceRtInstallControls.style.display = showInstall ? '' : 'none';
@@ -552,20 +683,87 @@
     }
 
     if (voiceRtInstalledControls) {
-      voiceRtInstalledControls.style.display = showUninstall ? '' : 'none';
+      voiceRtInstalledControls.style.display = showInstalledControls ? '' : 'none';
+    }
+    if (btnVoiceRtStopProc) {
+      const canStop = (procRunning || procStarting) && !voiceStopBusy && !voiceUninstallBusy;
+      btnVoiceRtStopProc.disabled = !canStop;
+      btnVoiceRtStopProc.classList.toggle('voice-rt-stop-active', procRunning || procStarting);
+      if (voiceStopBusy) {
+        btnVoiceRtStopProc.textContent = '正在停止进程…';
+      } else if (procRunning) {
+        btnVoiceRtStopProc.textContent = procMemMB > 0
+          ? `立即停止进程（释放 ${formatStorageMB(procMemMB)}）`
+          : '立即停止进程';
+      } else if (procStarting) {
+        btnVoiceRtStopProc.textContent = '取消并停止进程';
+      } else {
+        btnVoiceRtStopProc.textContent = '进程已停止（0 内存）';
+      }
+    }
+    if (btnVoiceRtToggleVoice) {
+      btnVoiceRtToggleVoice.disabled = voiceUninstallBusy;
+      if (voiceOn) {
+        btnVoiceRtToggleVoice.textContent = '停用语音（保留模型）';
+        btnVoiceRtToggleVoice.classList.remove('primary-btn');
+        btnVoiceRtToggleVoice.classList.add('secondary-btn');
+      } else {
+        btnVoiceRtToggleVoice.textContent = '恢复启用语音';
+        btnVoiceRtToggleVoice.classList.remove('secondary-btn');
+        btnVoiceRtToggleVoice.classList.add('primary-btn');
+      }
+    }
+    if (btnVoiceRtWarmup) {
+      const showWarmup = showInstalledControls && !procRunning && !procStarting && voiceOn;
+      btnVoiceRtWarmup.style.display = showWarmup ? '' : 'none';
+      btnVoiceRtWarmup.disabled = voiceWarmupBusy || voiceUninstallBusy;
+      btnVoiceRtWarmup.textContent = voiceWarmupBusy ? '预热中…' : '手动预热';
+    }
+
+    // Collapsible danger drawer
+    if (voiceRtDangerSection) {
+      voiceRtDangerSection.style.display = showDangerSection ? '' : 'none';
+    }
+    if (btnVoiceRtFold) {
+      btnVoiceRtFold.setAttribute('aria-expanded', voiceFoldOpen ? 'true' : 'false');
+    }
+    if (voiceRtFoldLabel) {
+      voiceRtFoldLabel.textContent = `以后不用了？磁盘清理与卸载选项（当前占用 ${formatStorageMB(diskMB)}）`;
+    }
+    if (voiceRtFoldArrow) {
+      voiceRtFoldArrow.textContent = voiceFoldOpen ? '收起 ▴' : '展开 ▾';
+    }
+    if (voiceRtFoldBody) {
+      voiceRtFoldBody.style.display = (showDangerSection && voiceFoldOpen) ? '' : 'none';
+    }
+    if (voiceRtCleanModelsSub) {
+      voiceRtCleanModelsSub.textContent = modelsMB > 0
+        ? `释放约 ${formatStorageMB(modelsMB)} 磁盘；下次开启语音仅需重新拉取模型。`
+        : '当前未检测到已缓存模型文件；Python 运行时已保留。';
+    }
+    if (btnVoiceRtCleanModels) {
+      btnVoiceRtCleanModels.disabled = voiceUninstallBusy || modelsMB <= 0;
+      btnVoiceRtCleanModels.textContent = modelsMB <= 0 ? '模型已清空' : '仅清模型';
     }
     if (btnVoiceRtUninstall) {
       btnVoiceRtUninstall.disabled = voiceUninstallBusy;
     }
-    if (voiceRtDevNote) {
-      voiceRtDevNote.style.display = usingDevVenv ? '' : 'none';
-    }
     if (voiceRtConfirmBar) {
-      voiceRtConfirmBar.style.display = (showUninstall && voiceUninstallConfirmOpen) ? '' : 'none';
+      voiceRtConfirmBar.style.display = (showDangerSection && voiceFoldOpen && !!voiceConfirmMode) ? '' : 'none';
+    }
+    if (voiceRtConfirmText && voiceConfirmMode) {
+      if (voiceConfirmMode === 'models') {
+        voiceRtConfirmText.textContent = `确认仅删除已下载语音模型缓存（释放约 ${formatStorageMB(modelsMB)}）？托管 Python 运行时将保留。`;
+      } else {
+        voiceRtConfirmText.textContent = `确认彻底删除托管 Python 运行时与全部语音模型（释放 ${formatStorageMB(diskMB)}）？删除后将切回轻量模式。`;
+      }
     }
     if (btnVoiceRtConfirmUninstall) {
       btnVoiceRtConfirmUninstall.disabled = voiceUninstallBusy;
-      btnVoiceRtConfirmUninstall.textContent = voiceUninstallBusy ? '清理中…' : '确认清理';
+      btnVoiceRtConfirmUninstall.textContent = voiceUninstallBusy ? '清理中…' : '确认删除';
+    }
+    if (voiceRtDevNote) {
+      voiceRtDevNote.style.display = (installed && usingDevVenv) ? '' : 'none';
     }
     if (btnVoiceRtRefresh) {
       btnVoiceRtRefresh.disabled = (st === 'installing');
@@ -576,7 +774,8 @@
     btnVoiceRtInstall.addEventListener('click', () => {
       const mirror = voiceRtMirrorSel ? voiceRtMirrorSel.value : 'auto';
       const downloadModels = voiceRtDownloadModelsChk ? !!voiceRtDownloadModelsChk.checked : true;
-      voiceUninstallConfirmOpen = false;
+      voiceConfirmMode = '';
+      showVoiceFeedback('');
       core.applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
         state: 'installing',
         step: 'uv',
@@ -588,25 +787,86 @@
     });
   }
 
+  if (btnVoiceRtStopProc) {
+    btnVoiceRtStopProc.addEventListener('click', () => {
+      voiceStopBusy = true;
+      pendingVoiceAction = 'stop';
+      showVoiceFeedback('');
+      renderVoiceRuntimeStatus(state.voiceRuntime);
+      core.stopVoiceProcess();
+    });
+  }
+
+  if (btnVoiceRtToggleVoice) {
+    btnVoiceRtToggleVoice.addEventListener('click', () => {
+      const enableNext = !isVoiceSwitchEnabled();
+      state.config.ttsEnabled = enableNext;
+      state.config.sttEnabled = enableNext;
+      state.config.runtimeMode = core.deriveRuntimeMode(state.config);
+      syncRuntimeModeUI();
+      core.syncAllSwitches();
+      if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
+      postNative({ type: 'updateConfig', patch: { ttsEnabled: enableNext, sttEnabled: enableNext } });
+      if (!enableNext) {
+        showVoiceFeedback('已停用 TTS 与 STT 并终止语音进程；本地模型文件已保留。');
+        setTimeout(() => core.fetchVoiceRuntime(), 450);
+      } else {
+        showVoiceFeedback('已恢复 TTS 与 STT 开关（按需启动，当前不占用内存）。');
+      }
+    });
+  }
+
+  if (btnVoiceRtWarmup) {
+    btnVoiceRtWarmup.addEventListener('click', () => {
+      voiceWarmupBusy = true;
+      renderVoiceRuntimeStatus(state.voiceRuntime);
+      core.warmupVoiceProcess();
+      showVoiceFeedback('正在后台预热语音进程，就绪后将显示内存占用…');
+      setTimeout(() => {
+        voiceWarmupBusy = false;
+        renderVoiceRuntimeStatus(state.voiceRuntime);
+      }, 6000);
+    });
+  }
+
+  if (btnVoiceRtFold) {
+    btnVoiceRtFold.addEventListener('click', () => {
+      voiceFoldOpen = !voiceFoldOpen;
+      if (!voiceFoldOpen) voiceConfirmMode = '';
+      renderVoiceRuntimeStatus(state.voiceRuntime);
+    });
+  }
+
+  if (btnVoiceRtCleanModels) {
+    btnVoiceRtCleanModels.addEventListener('click', () => {
+      voiceConfirmMode = (voiceConfirmMode === 'models') ? '' : 'models';
+      renderVoiceRuntimeStatus(state.voiceRuntime);
+    });
+  }
+
   if (btnVoiceRtUninstall) {
     btnVoiceRtUninstall.addEventListener('click', () => {
-      voiceUninstallConfirmOpen = !voiceUninstallConfirmOpen;
+      voiceConfirmMode = (voiceConfirmMode === 'all') ? '' : 'all';
       renderVoiceRuntimeStatus(state.voiceRuntime);
     });
   }
 
   if (btnVoiceRtCancelUninstall) {
     btnVoiceRtCancelUninstall.addEventListener('click', () => {
-      voiceUninstallConfirmOpen = false;
+      voiceConfirmMode = '';
       renderVoiceRuntimeStatus(state.voiceRuntime);
     });
   }
 
   if (btnVoiceRtConfirmUninstall) {
     btnVoiceRtConfirmUninstall.addEventListener('click', () => {
+      const keepRuntime = voiceConfirmMode === 'models';
       voiceUninstallBusy = true;
+      pendingVoiceAction = keepRuntime ? 'clean_models' : 'uninstall_all';
+      voiceConfirmMode = '';
+      showVoiceFeedback('');
       renderVoiceRuntimeStatus(state.voiceRuntime);
-      core.uninstallVoiceRuntime({ removeModels: true });
+      core.uninstallVoiceRuntime({ removeModels: true, keepRuntime });
     });
   }
 

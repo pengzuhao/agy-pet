@@ -83,9 +83,14 @@ extension AppDelegate {
         clickCaptureSilenceTimer = nil
         chatModeResumeTask?.cancel()
         chatModeTurnTimeoutTask?.cancel()
+        chatTurnDetectTask?.cancel()
+        chatSTTKeepaliveTask?.cancel()
         packSwitchFallbackTask?.cancel()
         packSwitchSpeechTask?.cancel()
         bubbleController.hidePanel()
+        voiceCapsuleController.hide()
+        detailCardController.hide()
+        transcriptDrawerController.hide()
         petController.shutdownStageFX()
         petController.stopMouseTracking()
         stopLocalShowcase()
@@ -94,7 +99,9 @@ extension AppDelegate {
         systemMonitor.stop()
         previewMoodResetTask?.cancel()
         voiceRecognizer.cancel()
+        voiceEngine.shutdown()
         audioManager.bargeIn()
+        daemon.stopVoiceWebSocket()
         if !isRelaunching {
             // Synchronously tear down agy-petd + voice-engine process group so zero orphan processes remain.
             daemon.shutdownManagedDaemonSync()
@@ -499,6 +506,7 @@ extension AppDelegate {
             ))
         }
         daemon.startSSE()
+        daemon.startVoiceWebSocket()
     }
 
     func syncAllFromDaemon() async {
@@ -507,12 +515,14 @@ extension AppDelegate {
         async let personasTask = daemon.fetchPersonas()
         async let voicesTask = daemon.fetchVoices()
         async let packsTask = daemon.fetchPacks()
+        async let providersTask = daemon.fetchVoiceProviders()
 
-        let (health, state, fetchedPersonas, fetchedVoices, fetchedPacks) = await (
-            healthTask, stateTask, personasTask, voicesTask, packsTask
+        let (health, state, fetchedPersonas, fetchedVoices, fetchedPacks, providers) = await (
+            healthTask, stateTask, personasTask, voicesTask, packsTask, providersTask
         )
 
         self.latestHealth = health
+        self.voiceProviderStatus = providers
         self.personas = fetchedPersonas
         self.voices = fetchedVoices
         self.packs = fetchedPacks.isEmpty ? PackInfo.defaults : fetchedPacks
@@ -769,10 +779,14 @@ extension AppDelegate {
         appWatcher.config = newConfig
         systemMonitor.config = newConfig
         audioManager.isMuted = !newConfig.ttsEnabled
+        voiceEngine.isMuted = !newConfig.ttsEnabled
 
         if forceAll || prevConfig.antiScreenshare != newConfig.antiScreenshare {
             petController.applyAntiScreenshare(newConfig.antiScreenshare)
             bubbleController.applyAntiScreenshare(newConfig.antiScreenshare)
+            voiceCapsuleController.applyAntiScreenshare(newConfig.antiScreenshare)
+            detailCardController.applyAntiScreenshare(newConfig.antiScreenshare)
+            transcriptDrawerController.applyAntiScreenshare(newConfig.antiScreenshare)
         }
         if forceAll || abs(prevConfig.scale - newConfig.scale) >= 0.0001 {
             petController.setScale(newConfig.scale)
@@ -838,7 +852,8 @@ extension AppDelegate {
             voiceRecognizer.activePackId = newConfig.packId
             voiceRecognizer.contextualStrings = AppConfig.effectiveSTTHotwords(newConfig.sttHotwords, activePack: activePack)
         }
-        if !newConfig.ttsEnabled && audioManager.playbackState.isActive {
+        if !newConfig.ttsEnabled && (audioManager.playbackState.isActive || voiceEngine.isPlayingStream) {
+            _ = voiceEngine.stopStreamPlayback(reason: "tts_disabled")
             audioManager.bargeIn()
         }
         if !newConfig.sttEnabled || !newConfig.companionEnabled {
@@ -940,6 +955,7 @@ extension AppDelegate {
         if let vid = patch["voiceId"] as? String { next.voiceId = AppConfig.normalizeVoiceId(vid) }
         if let nick = patch["userNickname"] as? String { next.userNickname = nick }
         if let chatter = patch["chatterLevel"] as? String { next.chatterLevel = AppConfig.normalizeChatterLevel(chatter) }
+        if let verbosity = patch["voiceVerbosity"] as? String { next.voiceVerbosity = VoiceVerbosity.normalize(verbosity).rawValue }
         if let autoMatch = patch["autoMatchPackPersona"] as? Bool { next.autoMatchPackPersona = autoMatch }
         if let pack = patch["packId"] as? String {
             packChanged = (pack != next.packId)

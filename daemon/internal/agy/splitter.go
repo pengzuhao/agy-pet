@@ -6,11 +6,24 @@ import (
 )
 
 // SentenceSplitter incrementally splits streaming Chinese/mixed text into natural
-// spoken clauses at punctuation boundaries (！/？/。/～/，/!/?/\n) when at least
-// MinRunes characters have accumulated (default 6).
+// spoken clauses.
+//
+// In natural mode (NewNaturalSentenceSplitter):
+//   - First clause may cut early at a comma (，/,) once >= FirstClauseCommaMin (default 10) runes to minimize TTFA.
+//   - Subsequent clauses cut at strong sentence boundaries (。！？；!?;~\n) once >= MinRunes,
+//     falling back to comma only when a clause exceeds MaxClauseRunes (default 42).
+//   - Optional MaxTotalRunes caps total emitted speech per turn to prevent runaway voice monologues.
 type SentenceSplitter struct {
-	MinRunes int
-	buf      strings.Builder
+	MinRunes            int
+	FirstClauseCommaMin int
+	MaxClauseRunes      int
+	MaxTotalRunes       int
+	NaturalMode         bool
+
+	buf          strings.Builder
+	emittedCount int
+	totalRunes   int
+	capped       bool
 }
 
 // NewSentenceSplitter creates a SentenceSplitter with default minimum length of 6 runes.
@@ -21,17 +34,78 @@ func NewSentenceSplitter(minRunes int) *SentenceSplitter {
 	return &SentenceSplitter{MinRunes: minRunes}
 }
 
+// NewNaturalSentenceSplitter creates a natural prosody splitter that avoids 4-char comma chopping:
+//   - firstClauseCommaMin: minimum runes before the very first clause can split on comma (default 10)
+//   - maxTotalRunes: per-turn spoken character cap (0 = unlimited)
+func NewNaturalSentenceSplitter(firstClauseCommaMin, maxTotalRunes int) *SentenceSplitter {
+	if firstClauseCommaMin <= 0 {
+		firstClauseCommaMin = 10
+	}
+	return &SentenceSplitter{
+		MinRunes:            6,
+		FirstClauseCommaMin: firstClauseCommaMin,
+		MaxClauseRunes:      42,
+		MaxTotalRunes:       maxTotalRunes,
+		NaturalMode:         true,
+	}
+}
+
+// Capped reports whether the splitter reached MaxTotalRunes and truncated further speech.
+func (s *SentenceSplitter) Capped() bool {
+	return s.capped
+}
+
 // Feed appends a streaming text delta and returns zero or more ready-to-speak sentences.
 func (s *SentenceSplitter) Feed(chunk string) []string {
+	if s.capped {
+		return nil
+	}
 	var out []string
 	for _, r := range chunk {
+		if s.capped {
+			break
+		}
 		s.buf.WriteRune(r)
-		if isSentenceBreak(r) {
-			cur := strings.TrimSpace(s.buf.String())
-			if utf8.RuneCountInString(cur) >= s.MinRunes {
-				out = append(out, cur)
-				s.buf.Reset()
+		if !s.NaturalMode {
+			if isSentenceBreak(r) {
+				cur := strings.TrimSpace(s.buf.String())
+				if utf8.RuneCountInString(cur) >= s.MinRunes {
+					if emitted, ok := s.acceptClause(cur); ok {
+						out = append(out, emitted)
+					}
+					s.buf.Reset()
+				}
 			}
+			continue
+		}
+
+		cur := strings.TrimSpace(s.buf.String())
+		rc := utf8.RuneCountInString(cur)
+		shouldSplit := false
+		if isStrongSentenceBreak(r) && rc >= s.MinRunes {
+			shouldSplit = true
+		} else if isCommaBreak(r) {
+			firstMin := s.FirstClauseCommaMin
+			if firstMin <= 0 {
+				firstMin = 10
+			}
+			maxClause := s.MaxClauseRunes
+			if maxClause <= 0 {
+				maxClause = 42
+			}
+			if s.emittedCount == 0 && rc >= firstMin {
+				shouldSplit = true
+			} else if rc >= maxClause {
+				shouldSplit = true
+			}
+		} else if s.MaxClauseRunes > 0 && rc >= s.MaxClauseRunes+16 {
+			shouldSplit = true
+		}
+		if shouldSplit && cur != "" {
+			if emitted, ok := s.acceptClause(cur); ok {
+				out = append(out, emitted)
+			}
+			s.buf.Reset()
 		}
 	}
 	return out
@@ -41,12 +115,67 @@ func (s *SentenceSplitter) Feed(chunk string) []string {
 func (s *SentenceSplitter) Flush() string {
 	rem := strings.TrimSpace(s.buf.String())
 	s.buf.Reset()
-	return rem
+	if rem == "" || s.capped {
+		return ""
+	}
+	emitted, ok := s.acceptClause(rem)
+	if !ok {
+		return ""
+	}
+	return emitted
+}
+
+func (s *SentenceSplitter) acceptClause(clause string) (string, bool) {
+	if s.capped || clause == "" {
+		return "", false
+	}
+	if s.MaxTotalRunes > 0 {
+		remaining := s.MaxTotalRunes - s.totalRunes
+		if remaining <= 0 {
+			s.capped = true
+			return "", false
+		}
+		runes := []rune(clause)
+		if len(runes) > remaining {
+			clause = strings.TrimRight(string(runes[:remaining]), "，,、:：;； ")
+			s.capped = true
+			if clause == "" {
+				return "", false
+			}
+			s.totalRunes += utf8.RuneCountInString(clause)
+			s.emittedCount++
+			return clause, true
+		}
+		s.totalRunes += len(runes)
+		if s.totalRunes >= s.MaxTotalRunes {
+			s.capped = true
+		}
+	}
+	s.emittedCount++
+	return clause, true
 }
 
 func isSentenceBreak(r rune) bool {
 	switch r {
 	case '。', '！', '？', '～', '，', '!', '?', '~', '\n':
+		return true
+	default:
+		return false
+	}
+}
+
+func isStrongSentenceBreak(r rune) bool {
+	switch r {
+	case '。', '！', '？', '；', '～', '!', '?', ';', '~', '\n':
+		return true
+	default:
+		return false
+	}
+}
+
+func isCommaBreak(r rune) bool {
+	switch r {
+	case '，', ',':
 		return true
 	default:
 		return false

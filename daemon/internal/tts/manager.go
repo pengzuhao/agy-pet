@@ -3,16 +3,17 @@ package tts
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,15 +38,35 @@ type SynthesizeRequest struct {
 	Speed   float64 `json:"speed"`
 }
 
-// TranscribeResponse matches voice-engine POST /stt/transcribe output.
+// TranscribeResponse matches voice-engine POST /stt/transcribe output (camelCase & snake_case compatible).
 type TranscribeResponse struct {
 	OK          bool    `json:"ok"`
 	Text        string  `json:"text"`
-	Backend     string  `json:"backend"`
-	DurationSec float64 `json:"durationSec"`
-	LatencyMs   int     `json:"latencyMs"`
+	RawText     string  `json:"raw_text,omitempty"`
+	Backend     string  `json:"backend,omitempty"`
+	Engine      string  `json:"engine,omitempty"`
+	DurationSec float64 `json:"durationSec,omitempty"`
+	DurationMs  int     `json:"duration_ms,omitempty"`
+	TrimmedMs   int     `json:"trimmed_ms,omitempty"`
+	LatencyMs   int     `json:"latencyMs,omitempty"`
 	Language    string  `json:"language,omitempty"`
 	Emotion     string  `json:"emotion,omitempty"`
+	Degraded    bool    `json:"degraded,omitempty"`
+}
+
+// PCMStreamMeta describes the raw PCM format returned by POST /synthesize/stream?format=pcm.
+type PCMStreamMeta struct {
+	SampleRate int `json:"sample_rate"`
+	Channels   int `json:"channels"`
+	Bits       int `json:"bits"`
+}
+
+// TurnDetectResponse matches voice-engine POST /vad/turn_detect output.
+type TurnDetectResponse struct {
+	Complete          bool    `json:"complete"`
+	Probability       float64 `json:"probability"`
+	RecommendedWaitMs int     `json:"recommended_wait_ms"`
+	Engine            string  `json:"engine"`
 }
 
 // Options configures the on-demand TTS manager.
@@ -68,6 +89,7 @@ type Manager struct {
 	cfgStore     *config.Store
 	runtime      *RuntimeManager
 	httpClient   *http.Client
+	streamClient *http.Client
 	startTimeout time.Duration
 	disableSpawn bool
 
@@ -86,8 +108,16 @@ func NewManager(opts Options) *Manager {
 		baseURL = "http://127.0.0.1:17389"
 	}
 	client := opts.HTTPClient
+	var streamClient *http.Client
 	if client == nil {
 		client = &http.Client{Timeout: 45 * time.Second}
+		streamClient = &http.Client{
+			Transport: &http.Transport{
+				ResponseHeaderTimeout: 30 * time.Second,
+			},
+		}
+	} else {
+		streamClient = client
 	}
 	startTimeout := opts.StartTimeout
 	if startTimeout <= 0 {
@@ -103,6 +133,7 @@ func NewManager(opts Options) *Manager {
 		cfgStore:     opts.CfgStore,
 		runtime:      rt,
 		httpClient:   client,
+		streamClient: streamClient,
 		startTimeout: startTimeout,
 		disableSpawn: opts.DisableSpawn,
 		status:       StatusSleeping,
@@ -114,11 +145,98 @@ func (m *Manager) RuntimeManager() *RuntimeManager {
 	return m.runtime
 }
 
+// VoiceProcessInfo describes the live voice-engine subprocess status and memory footprint.
+type VoiceProcessInfo struct {
+	Status string // "running" | "starting" | "sleeping"
+	PID    int
+	MemMB  int64
+}
+
 // Status returns "sleeping", "starting", or "ready".
 func (m *Manager) Status() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.status
+}
+
+// ProcessInfo returns the live voice-engine subprocess status, PID, and memory usage (MB).
+// When the subprocess is active, it performs a fast local /health query to read RSS/Metal memory.
+func (m *Manager) ProcessInfo(ctx context.Context) VoiceProcessInfo {
+	m.mu.Lock()
+	st := m.status
+	var pid int
+	if m.cmd != nil && m.cmd.Process != nil {
+		pid = m.cmd.Process.Pid
+	}
+	disableSpawn := m.disableSpawn
+	m.mu.Unlock()
+
+	if st == StatusStarting {
+		return VoiceProcessInfo{Status: StatusStarting, PID: pid}
+	}
+
+	// Probe live /health when managed process is ready/tracked, or (in real mode) to detect
+	// an externally-started voice-engine listening on baseURL.
+	shouldProbe := st == StatusReady || pid > 0 || !disableSpawn
+	if !shouldProbe {
+		return VoiceProcessInfo{Status: StatusSleeping}
+	}
+
+	rssMB, metalMB, healthPID, ok := m.probeHealthMetrics(ctx)
+	if !ok {
+		if st == StatusReady && pid == 0 {
+			m.mu.Lock()
+			if m.status == StatusReady && m.cmd == nil {
+				m.status = StatusSleeping
+			}
+			m.mu.Unlock()
+		}
+		return VoiceProcessInfo{Status: StatusSleeping}
+	}
+
+	if pid == 0 && healthPID > 0 {
+		pid = healthPID
+	}
+	memMB := int64(math.Round(rssMB))
+	if metal := int64(math.Round(metalMB)); metal > memMB {
+		memMB = metal
+	}
+	return VoiceProcessInfo{
+		Status: "running",
+		PID:    pid,
+		MemMB:  memMB,
+	}
+}
+
+func (m *Manager) probeHealthMetrics(ctx context.Context) (rssMB float64, metalActiveMB float64, pid int, ok bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hCtx, cancel := context.WithTimeout(ctx, 350*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(hCtx, http.MethodGet, m.baseURL+"/health", nil)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, 0, false
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
+	if err != nil {
+		return 0, 0, 0, true
+	}
+	var payload struct {
+		RSSMB         float64 `json:"rssMb"`
+		MetalActiveMB float64 `json:"metalActiveMb"`
+		PID           int     `json:"pid"`
+	}
+	_ = json.Unmarshal(raw, &payload)
+	return payload.RSSMB, payload.MetalActiveMB, payload.PID, true
 }
 
 // BaseURL returns the configured local voice-engine HTTP base URL.
@@ -167,7 +285,36 @@ func (m *Manager) WarmupSTT(ctx context.Context, backend string) error {
 	return nil
 }
 
-// Transcribe sends WAV audio bytes to local voice-engine POST /stt/transcribe for high-accuracy ASR.
+// KeepaliveSTT resets the voice-engine STT idle unload timer (aligned with 300s STT idle policy)
+// without spawning the subprocess when already sleeping.
+func (m *Manager) KeepaliveSTT(ctx context.Context) error {
+	if m.Status() != StatusReady {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	kCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(kCtx, http.MethodPost, m.baseURL+"/stt/keepalive", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: stt keepalive status %d", ErrUnavailable, resp.StatusCode)
+	}
+	m.touchIdleTimer()
+	return nil
+}
+
+// Transcribe sends raw WAV/PCM audio bytes directly (binary upload, zero double Base64)
+// to local voice-engine POST /stt/transcribe for high-accuracy ASR.
 func (m *Manager) Transcribe(
 	ctx context.Context,
 	wavBytes []byte,
@@ -187,22 +334,41 @@ func (m *Manager) Transcribe(
 	if err := m.ensureRunning(ctx); err != nil {
 		return TranscribeResponse{}, err
 	}
-	reqBody := map[string]any{
-		"audioBase64": base64.StdEncoding.EncodeToString(wavBytes),
-		"backend":     backend,
-		"language":    language,
-		"hotwords":    hotwords,
-		"packId":      packID,
+
+	q := url.Values{}
+	if b := strings.TrimSpace(backend); b != "" {
+		q.Set("backend", b)
 	}
-	raw, err := json.Marshal(reqBody)
+	if lang := strings.TrimSpace(language); lang != "" {
+		q.Set("language", lang)
+	}
+	if pk := strings.TrimSpace(packID); pk != "" {
+		q.Set("pack_id", pk)
+	}
+	q.Set("sample_rate", "16000")
+	q.Set("trim_silence", "true")
+	if len(hotwords) > 0 {
+		capped := hotwords
+		if len(capped) > 15 {
+			capped = capped[:15]
+		}
+		q.Set("hotwords", strings.Join(capped, ","))
+	}
+
+	endpoint := m.baseURL + "/stt/transcribe"
+	if encoded := q.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+	contentType := "application/octet-stream"
+	if len(wavBytes) >= 12 && string(wavBytes[:4]) == "RIFF" && string(wavBytes[8:12]) == "WAVE" {
+		contentType = "audio/wav"
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wavBytes))
 	if err != nil {
 		return TranscribeResponse{}, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/stt/transcribe", bytes.NewReader(raw))
-	if err != nil {
-		return TranscribeResponse{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Content-Type", contentType)
 
 	resp, err := m.httpClient.Do(httpReq)
 	if err != nil {
@@ -217,11 +383,233 @@ func (m *Manager) Transcribe(
 	if resp.StatusCode != http.StatusOK {
 		return TranscribeResponse{}, fmt.Errorf("%w: stt status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
-	var out TranscribeResponse
-	if err := json.Unmarshal(respBytes, &out); err != nil {
+	var raw struct {
+		OK             *bool   `json:"ok"`
+		Text           string  `json:"text"`
+		RawText        string  `json:"raw_text"`
+		Backend        string  `json:"backend"`
+		Engine         string  `json:"engine"`
+		DurationSec    float64 `json:"durationSec"`
+		DurationMs     int     `json:"duration_ms"`
+		TrimmedMs      int     `json:"trimmed_ms"`
+		LatencyMs      int     `json:"latencyMs"`
+		LatencyMsSnake int     `json:"latency_ms"`
+		Language       string  `json:"language"`
+		Emotion        string  `json:"emotion"`
+		Degraded       bool    `json:"degraded"`
+	}
+	if err := json.Unmarshal(respBytes, &raw); err != nil {
 		return TranscribeResponse{}, err
 	}
+	out := TranscribeResponse{
+		OK:          true,
+		Text:        raw.Text,
+		RawText:     raw.RawText,
+		Backend:     raw.Backend,
+		Engine:      raw.Engine,
+		DurationSec: raw.DurationSec,
+		DurationMs:  raw.DurationMs,
+		TrimmedMs:   raw.TrimmedMs,
+		LatencyMs:   raw.LatencyMs,
+		Language:    raw.Language,
+		Emotion:     raw.Emotion,
+		Degraded:    raw.Degraded,
+	}
+	if raw.OK != nil {
+		out.OK = *raw.OK
+	}
+	if out.Backend == "" {
+		out.Backend = out.Engine
+	}
+	if out.Engine == "" {
+		out.Engine = out.Backend
+	}
+	if out.Backend == "" {
+		out.Backend = backend
+		out.Engine = backend
+	}
+	if out.RawText == "" {
+		out.RawText = out.Text
+	}
+	if out.LatencyMs == 0 && raw.LatencyMsSnake > 0 {
+		out.LatencyMs = raw.LatencyMsSnake
+	}
+	if out.DurationMs == 0 && out.DurationSec > 0 {
+		out.DurationMs = int(math.Round(out.DurationSec * 1000))
+	}
+	if out.DurationSec == 0 && out.DurationMs > 0 {
+		out.DurationSec = float64(out.DurationMs) / 1000.0
+	}
 	return out, nil
+}
+
+// StreamSynthesizePCM streams raw 24kHz mono 16-bit LE PCM chunks from voice-engine
+// POST /synthesize/stream?format=pcm directly to onChunk as soon as each chunk arrives.
+func (m *Manager) StreamSynthesizePCM(
+	ctx context.Context,
+	req SynthesizeRequest,
+	onChunk func(chunk []byte) error,
+) (PCMStreamMeta, error) {
+	if m.cfgStore != nil && !m.cfgStore.Get().TTSEnabled {
+		return PCMStreamMeta{}, fmt.Errorf("%w: tts disabled", ErrUnavailable)
+	}
+	if req.Speed <= 0 {
+		req.Speed = 1.0
+	}
+	m.beginUse()
+	defer m.endUse()
+	if err := m.ensureRunning(ctx); err != nil {
+		return PCMStreamMeta{}, err
+	}
+
+	body, err := json.Marshal(req)
+	if err != nil {
+		return PCMStreamMeta{}, err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/synthesize/stream?format=pcm", bytes.NewReader(body))
+	if err != nil {
+		return PCMStreamMeta{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	client := m.streamClient
+	if client == nil {
+		client = m.httpClient
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		m.markSleepingIfUnhealthy()
+		return PCMStreamMeta{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return PCMStreamMeta{}, fmt.Errorf("%w: stream status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(errBody)))
+	}
+
+	meta := PCMStreamMeta{
+		SampleRate: parseHeaderInt(resp.Header.Get("X-Audio-Sample-Rate"), 24000),
+		Channels:   parseHeaderInt(resp.Header.Get("X-Audio-Channels"), 1),
+		Bits:       parseHeaderInt(resp.Header.Get("X-Audio-Bits"), 16),
+	}
+
+	buf := make([]byte, 4096)
+	var carry byte
+	hasCarry := false
+	bytesPerSample := meta.Bits / 8
+	if bytesPerSample < 1 {
+		bytesPerSample = 2
+	}
+	totalBytes := 0
+	for {
+		if ctx.Err() != nil {
+			return meta, ctx.Err()
+		}
+		n, rErr := resp.Body.Read(buf)
+		if n > 0 {
+			var chunk []byte
+			if hasCarry {
+				chunk = make([]byte, 1+n)
+				chunk[0] = carry
+				copy(chunk[1:], buf[:n])
+				hasCarry = false
+			} else {
+				chunk = make([]byte, n)
+				copy(chunk, buf[:n])
+			}
+			// Preserve 16-bit PCM frame alignment across chunk boundaries.
+			if bytesPerSample == 2 && len(chunk)%2 == 1 {
+				carry = chunk[len(chunk)-1]
+				hasCarry = true
+				chunk = chunk[:len(chunk)-1]
+			}
+			if len(chunk) > 0 {
+				totalBytes += len(chunk)
+				if onChunk != nil {
+					if cbErr := onChunk(chunk); cbErr != nil {
+						return meta, cbErr
+					}
+				}
+			}
+		}
+		if rErr == io.EOF {
+			break
+		}
+		if rErr != nil {
+			return meta, rErr
+		}
+	}
+	if totalBytes == 0 {
+		return meta, fmt.Errorf("%w: empty pcm stream", ErrUnavailable)
+	}
+	return meta, nil
+}
+
+// TurnDetect calls voice-engine POST /vad/turn_detect for semantic + prosodic end-of-turn detection.
+// It never cold-spawns voice-engine so callers can immediately fall back to local heuristics if sleeping.
+func (m *Manager) TurnDetect(ctx context.Context, audioPCM []byte, sampleRate int, partialText string) (TurnDetectResponse, error) {
+	if m.Status() != StatusReady {
+		return TurnDetectResponse{}, ErrUnavailable
+	}
+	if sampleRate <= 0 {
+		sampleRate = 16000
+	}
+
+	var httpReq *http.Request
+	var err error
+	if len(audioPCM) > 0 {
+		q := url.Values{}
+		q.Set("sample_rate", strconv.Itoa(sampleRate))
+		if strings.TrimSpace(partialText) != "" {
+			q.Set("partial_text", strings.TrimSpace(partialText))
+		}
+		endpoint := m.baseURL + "/vad/turn_detect?" + q.Encode()
+		httpReq, err = http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(audioPCM))
+		if err != nil {
+			return TurnDetectResponse{}, err
+		}
+		httpReq.Header.Set("Content-Type", "application/octet-stream")
+	} else {
+		payload, mErr := json.Marshal(map[string]any{
+			"sample_rate":  sampleRate,
+			"partial_text": strings.TrimSpace(partialText),
+		})
+		if mErr != nil {
+			return TurnDetectResponse{}, mErr
+		}
+		httpReq, err = http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/vad/turn_detect", bytes.NewReader(payload))
+		if err != nil {
+			return TurnDetectResponse{}, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		return TurnDetectResponse{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return TurnDetectResponse{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return TurnDetectResponse{}, fmt.Errorf("%w: turn_detect status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out TurnDetectResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return TurnDetectResponse{}, err
+	}
+	return out, nil
+}
+
+func parseHeaderInt(val string, fallback int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(val))
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
 }
 
 // Synthesize ensures voice-engine is running (spawning on demand if available) and synthesizes WAV bytes.
@@ -303,17 +691,30 @@ func (m *Manager) FetchVoices(ctx context.Context) ([]model.VoicePreset, error) 
 }
 
 // Cancel sends a best-effort POST /cancel to voice-engine when running so any
-// queued or in-flight synthesis aborts immediately on barge-in or turn switch.
+// queued or in-flight synthesis/transcription aborts immediately on barge-in or turn switch.
 func (m *Manager) Cancel(ctx context.Context) {
+	m.CancelTarget(ctx, "all")
+}
+
+// CancelTarget sends POST /cancel with {"target": "all" | "tts" | "stt"} to voice-engine.
+func (m *Manager) CancelTarget(ctx context.Context, target string) {
 	if m.Status() != StatusReady {
 		return
 	}
+	t := strings.ToLower(strings.TrimSpace(target))
+	switch t {
+	case "all", "tts", "stt":
+	default:
+		t = "all"
+	}
 	cCtx, cancel := context.WithTimeout(ctx, 600*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(cCtx, http.MethodPost, m.baseURL+"/cancel", nil)
+	payload, _ := json.Marshal(map[string]string{"target": t})
+	req, err := http.NewRequestWithContext(cCtx, http.MethodPost, m.baseURL+"/cancel", bytes.NewReader(payload))
 	if err != nil {
 		return
 	}
+	req.Header.Set("Content-Type", "application/json")
 	if resp, err := m.httpClient.Do(req); err == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
@@ -352,6 +753,32 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		case <-exitCh:
 		case <-time.After(1500 * time.Millisecond):
 			terminateSubprocessGroup(cmd, exitCh)
+		}
+	}
+}
+
+// StopProcess terminates the running voice-engine subprocess (and any orphan instance
+// listening on baseURL) to free memory without changing config or deleting files.
+func (m *Manager) StopProcess(ctx context.Context) {
+	m.mu.Lock()
+	wasActive := m.status != StatusSleeping || m.cmd != nil
+	disableSpawn := m.disableSpawn
+	m.mu.Unlock()
+
+	if wasActive {
+		m.Shutdown(ctx)
+		return
+	}
+
+	// Best-effort cleanup of an externally started or orphaned voice-engine on baseURL.
+	if !disableSpawn && m.checkHealth(ctx) {
+		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, m.baseURL+"/shutdown", nil); err == nil {
+			if resp, err := m.httpClient.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				resp.Body.Close()
+			}
 		}
 	}
 }
@@ -419,9 +846,13 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 		if idleSec < 15 {
 			idleSec = 180
 		}
-		sttIdleSec := 60
-		if idleSec < sttIdleSec {
-			sttIdleSec = idleSec
+		// Align STT idle unload policy to 300s (matches voice-engine/stt.py default) to avoid
+		// cold-reloading Qwen3-ASR mid-conversation; supports env override.
+		sttIdleSec := 300
+		if envSTT := strings.TrimSpace(os.Getenv("AGY_PET_STT_IDLE_UNLOAD_SEC")); envSTT != "" {
+			if parsed, err := strconv.Atoi(envSTT); err == nil && parsed >= 30 {
+				sttIdleSec = parsed
+			}
 		}
 		args := []string{
 			serverPy,

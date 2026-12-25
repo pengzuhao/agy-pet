@@ -81,10 +81,12 @@
           "tiny_steps"
         ],
         "working": [
-          "working"
+          "working",
+          "deep_think_r1"
         ],
         "thinking": [
-          "deep_think_r1"
+          "deep_think_r1",
+          "working"
         ],
         "speaking": [
           "speaking"
@@ -119,15 +121,28 @@
         "poke": [
           "poke",
           "stomp_angry"
+        ],
+        "busy": [
+          "working",
+          "deep_think_r1",
+          "server_busy_slump"
         ]
       },
       "dailyIdlePool": [
+        "idle",
         "eat_gobble",
-        "hug_cooker",
-        "full_lounge",
-        "happy_bounce",
+        "stomp_angry",
+        "tiny_steps",
         "server_busy_slump",
+        "happy_bounce",
+        "full_lounge",
+        "hug_cooker",
         "deep_think_r1",
+        "working",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
         "hungry_beg",
         "spin_cheer"
       ],
@@ -414,10 +429,13 @@
           "tiny_steps"
         ],
         "working": [
-          "working"
+          "working",
+          "brain_freeze",
+          "peek_derp"
         ],
         "thinking": [
-          "brain_freeze"
+          "brain_freeze",
+          "working"
         ],
         "speaking": [
           "speaking"
@@ -453,18 +471,30 @@
         "poke": [
           "poke",
           "sneeze_jolt"
+        ],
+        "busy": [
+          "working",
+          "brain_freeze"
         ]
       },
       "dailyIdlePool": [
-        "drool_scuff",
+        "idle",
         "geyou_lounge",
+        "tiny_steps",
+        "stomp_angry",
         "drool_wipe",
         "brain_freeze",
         "happy_bounce",
         "butt_wiggle",
         "spin_dizzy",
+        "working",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
         "sneeze_jolt",
-        "peek_derp"
+        "peek_derp",
+        "drool_scuff"
       ],
       "clips": [
         {
@@ -767,11 +797,12 @@
           "pace_walk"
         ],
         "working": [
-          "working"
+          "working",
+          "thinking"
         ],
         "thinking": [
           "thinking",
-          "arms_crossed"
+          "working"
         ],
         "speaking": [
           "speaking"
@@ -805,17 +836,28 @@
         "poke": [
           "poke",
           "scarf_adjust"
+        ],
+        "busy": [
+          "working"
         ]
       },
       "dailyIdlePool": [
+        "idle",
         "arms_crossed",
+        "pace_walk",
+        "stomp_angry",
         "hair_flip",
         "blow_kiss",
-        "scarf_adjust",
-        "lean_tease",
         "kneel_apologize",
-        "runway_turn",
-        "pace_walk"
+        "lean_tease",
+        "scarf_adjust",
+        "working",
+        "thinking",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
+        "runway_turn"
       ],
       "clips": [
         {
@@ -1103,11 +1145,12 @@
         ],
         "working": [
           "working",
-          "read_page"
+          "read_page",
+          "quota_sigh"
         ],
         "thinking": [
           "read_page",
-          "quota_sigh"
+          "working"
         ],
         "speaking": [
           "speaking"
@@ -1143,15 +1186,27 @@
         "poke": [
           "poke",
           "ban_threat"
+        ],
+        "busy": [
+          "working",
+          "quota_sigh"
         ]
       },
       "dailyIdlePool": [
+        "idle",
         "ban_threat",
+        "pace_walk",
+        "stomp_angry",
         "read_page",
         "curtsy_bow",
         "tsun_turn",
         "quota_sigh",
         "hair_tuck",
+        "working",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
         "ojou_laugh",
         "waltz_spin"
       ],
@@ -1444,11 +1499,13 @@
           "wing_hover"
         ],
         "working": [
-          "working"
+          "working",
+          "thinking",
+          "queen_command"
         ],
         "thinking": [
           "thinking",
-          "arms_crossed_deny"
+          "working"
         ],
         "speaking": [
           "speaking",
@@ -1484,17 +1541,29 @@
         "poke": [
           "poke",
           "arms_crossed_deny"
+        ],
+        "busy": [
+          "working",
+          "wing_hover"
         ]
       },
       "dailyIdlePool": [
+        "idle",
         "arms_crossed_deny",
+        "pace_walk",
+        "stomp_angry",
         "wing_hover",
         "queen_command",
         "tail_lash_jealous",
         "hair_sweep",
         "noble_nod",
-        "royal_spin",
-        "pace_walk"
+        "working",
+        "thinking",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
+        "royal_spin"
       ],
       "clips": [
         {
@@ -1785,7 +1854,9 @@
           "tiny_steps"
         ],
         "working": [
-          "working"
+          "working",
+          "thinking",
+          "star_magic"
         ],
         "thinking": [
           "thinking",
@@ -1823,17 +1894,29 @@
         ],
         "poke": [
           "poke"
+        ],
+        "busy": [
+          "working",
+          "star_magic"
         ]
       },
       "dailyIdlePool": [
+        "idle",
         "happy_bounce",
+        "tiny_steps",
+        "stomp_angry",
         "cat_wave",
         "star_magic",
         "shy_fidget",
         "cat_stretch",
         "peek_curious",
-        "spin_cheer",
-        "tiny_steps"
+        "working",
+        "thinking",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
+        "spin_cheer"
       ],
       "clips": [
         {
@@ -2121,11 +2204,12 @@
           "pace_walk"
         ],
         "working": [
-          "working"
+          "working",
+          "thinking"
         ],
         "thinking": [
           "thinking",
-          "sarcastic_roast"
+          "working"
         ],
         "speaking": [
           "speaking"
@@ -2162,17 +2246,28 @@
         "poke": [
           "poke",
           "stomp_angry"
+        ],
+        "busy": [
+          "working"
         ]
       },
       "dailyIdlePool": [
+        "idle",
         "wing_flutter_smirk",
         "sarcastic_roast",
         "blow_kiss_wink",
         "hair_flip_ponytail",
-        "pearl_heel_pose",
         "runway_turn",
-        "evil_giggle",
-        "pace_walk"
+        "pace_walk",
+        "stomp_angry",
+        "pearl_heel_pose",
+        "thinking",
+        "working",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
+        "evil_giggle"
       ],
       "clips": [
         {
@@ -2463,11 +2558,12 @@
           "tiny_steps"
         ],
         "working": [
-          "working"
+          "working",
+          "thinking"
         ],
         "thinking": [
           "thinking",
-          "curious_tilt"
+          "working"
         ],
         "speaking": [
           "speaking"
@@ -2503,17 +2599,28 @@
         "poke": [
           "poke",
           "stomp_angry"
+        ],
+        "busy": [
+          "working"
         ]
       },
       "dailyIdlePool": [
+        "idle",
         "open_source_cheer",
-        "twirl_skirt",
         "curious_tilt",
-        "beret_adjust",
-        "star_bow",
+        "twirl_skirt",
+        "tiny_steps",
+        "stomp_angry",
         "happy_bounce",
         "shy_fidget",
-        "tiny_steps"
+        "thinking",
+        "working",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
+        "beret_adjust",
+        "star_bow"
       ],
       "clips": [
         {
@@ -2804,11 +2911,12 @@
           "pace_walk"
         ],
         "working": [
-          "working"
+          "working",
+          "thinking"
         ],
         "thinking": [
           "thinking",
-          "fan_flutter"
+          "working"
         ],
         "speaking": [
           "speaking"
@@ -2845,17 +2953,28 @@
         "poke": [
           "poke",
           "stomp_angry"
+        ],
+        "busy": [
+          "working"
         ]
       },
       "dailyIdlePool": [
+        "idle",
         "fan_flutter",
-        "graceful_twirl",
-        "star_blessing",
-        "shy_peek_fan",
         "two_hand_wave",
-        "sleeve_bow",
+        "star_blessing",
+        "graceful_twirl",
+        "shy_peek_fan",
+        "pace_walk",
+        "stomp_angry",
         "happy_bounce",
-        "pace_walk"
+        "thinking",
+        "working",
+        "speaking",
+        "sleeping",
+        "pet",
+        "poke",
+        "sleeve_bow"
       ],
       "clips": [
         {
@@ -3148,15 +3267,18 @@
         ],
         "working": [
           "lobster_macmini_fry_egg",
-          "lobster_burn_tokens"
+          "lobster_burn_tokens",
+          "lobster_cut_sudo_lock",
+          "lobster_shell_stealth_api"
         ],
         "busy": [
           "lobster_burn_tokens",
+          "lobster_macmini_fry_egg",
           "lobster_ignore_stop_rmrf"
         ],
         "thinking": [
           "lobster_burn_tokens",
-          "lobster_leak_key_candy"
+          "lobster_shell_stealth_api"
         ],
         "speaking": [
           "lobster_ignore_stop_rmrf",
@@ -3198,12 +3320,19 @@
         ]
       },
       "dailyIdlePool": [
+        "lobster_idle",
         "lobster_del_c_drive",
+        "lobster_ignore_stop_rmrf",
         "lobster_macmini_fry_egg",
         "lobster_burn_tokens",
         "lobster_cut_sudo_lock",
+        "lobster_uninstall_cling",
         "lobster_leak_key_candy",
-        "lobster_uninstall_cling"
+        "lobster_midnight_send_boss",
+        "lobster_molt_stuck",
+        "lobster_scuttle_heist",
+        "lobster_pet_boil_blush",
+        "lobster_shell_stealth_api"
       ],
       "stageFx": {
         "lobster_del_c_drive": {
@@ -3590,15 +3719,16 @@
         ],
         "working": [
           "capy_pod_situp_bonk",
-          "capy_p0_alarm_muyu"
+          "capy_p0_alarm_muyu",
+          "capy_slap_talisman_server"
         ],
         "busy": [
           "capy_p0_alarm_muyu",
           "capy_slap_talisman_server"
         ],
         "thinking": [
-          "capy_pod_situp_bonk",
-          "capy_orange_tower_restart"
+          "capy_orange_tower_restart",
+          "capy_pod_situp_bonk"
         ],
         "speaking": [
           "capy_orange_tower_restart",
@@ -3640,11 +3770,18 @@
         ]
       },
       "dailyIdlePool": [
+        "capy_idle",
         "capy_p0_alarm_muyu",
         "capy_slap_talisman_server",
         "capy_pod_situp_bonk",
         "capy_orange_tower_restart",
-        "capy_rmrf_chao_du"
+        "capy_rmrf_chao_du",
+        "capy_kaiguang_deploy",
+        "capy_gyro_orange_walk",
+        "capy_hot_tub_oncall",
+        "capy_jealous_release_fish",
+        "capy_pet_loaf_flat",
+        "capy_poke_zero_reaction"
       ],
       "stageFx": {
         "capy_p0_alarm_muyu": {
@@ -3997,11 +4134,12 @@
         ],
         "working": [
           "mac_floppy_turbo_burn",
-          "mac_128k_oom_paper"
+          "mac_128k_oom_paper",
+          "mac_dvd_corner_rage"
         ],
         "busy": [
           "mac_128k_oom_paper",
-          "mac_floppy_jam_spit"
+          "mac_floppy_turbo_burn"
         ],
         "thinking": [
           "mac_dvd_corner_rage",
@@ -4046,12 +4184,19 @@
         ]
       },
       "dailyIdlePool": [
+        "mac_idle",
         "mac_floppy_jam_spit",
         "mac_magnet_degauss",
         "mac_128k_oom_paper",
-        "mac_dvd_corner_rage",
         "mac_sad_bomb_blackout",
-        "mac_top_slap_fix"
+        "mac_dvd_corner_rage",
+        "mac_floppy_turbo_burn",
+        "mac_8bit_boss_clear",
+        "mac_sudo_lock_dialog",
+        "mac_bsod_jealous",
+        "mac_top_slap_fix",
+        "mac_toaster_sleep",
+        "mac_8bit_pixel_dash"
       ],
       "stageFx": {
         "mac_floppy_jam_spit": {

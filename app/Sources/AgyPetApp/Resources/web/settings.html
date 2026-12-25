@@ -135,65 +135,95 @@
         </div>
 
         <div class="group-heading">
-          <span>本地语音运行时（托管 Python 3.12 · 零系统污染）</span>
+          <span>本地语音引擎</span>
           <span class="voice-rt-badge is-idle" id="voice-rt-status-badge">检测中…</span>
         </div>
-        <div class="panel voice-rt-card" id="voice-runtime-card">
-          <div class="voice-rt-head">
-            <div style="min-width:0;">
-              <div class="sw-title">独立托管 Python 环境（uv）</div>
-              <div class="sw-sub" id="voice-rt-subtitle">独立存放于应用数据目录，不修改系统 Python 或全局 PATH，支持随时一键清理。</div>
+        <div class="panel panel-flush voice-rt-card" id="voice-runtime-card">
+          <div class="voice-rt-main">
+            <div class="voice-rt-head">
+              <div style="min-width:0;">
+                <div class="sw-title" id="voice-rt-title">离线语音运行时（独立 Python 3.12 · 零系统污染）</div>
+                <div class="sw-sub" id="voice-rt-subtitle">停止进程仅释放内存，不会删除已下载的本地模型；独立存放于应用数据目录，不修改系统 Python 或全局 PATH。</div>
+              </div>
+              <button type="button" class="secondary-btn voice-rt-refresh-btn" id="btn-voice-rt-refresh" title="刷新进程与磁盘状态">刷新</button>
             </div>
-            <button type="button" class="secondary-btn voice-rt-refresh-btn" id="btn-voice-rt-refresh" title="刷新运行时状态">刷新</button>
+
+            <div class="voice-rt-meta-row" id="voice-rt-meta-row">
+              <span class="voice-rt-chip" id="voice-rt-proc-chip"><span class="voice-rt-dot" id="voice-rt-proc-dot"></span><span id="voice-rt-proc-text">内存进程：检测中…</span></span>
+              <span class="voice-rt-chip" id="voice-rt-disk-chip">磁盘环境：检测中…</span>
+              <span class="voice-rt-chip is-accent" id="voice-rt-dev-chip" style="display:none;">开发模式 (.venv)</span>
+            </div>
+
+            <div class="voice-rt-progress-wrap" id="voice-rt-progress-wrap" style="display:none;">
+              <div class="voice-rt-progress-head">
+                <span class="voice-rt-step-label" id="voice-rt-step-label">准备中…</span>
+                <span class="voice-rt-pct" id="voice-rt-pct">0%</span>
+              </div>
+              <div class="voice-rt-progress-track">
+                <div class="voice-rt-progress-fill" id="voice-rt-progress-fill" style="width:0%;"></div>
+              </div>
+              <div class="voice-rt-progress-msg" id="voice-rt-progress-msg"></div>
+            </div>
+
+            <div class="voice-rt-error-box" id="voice-rt-error-box" style="display:none;"></div>
+            <div class="voice-rt-feedback-box" id="voice-rt-feedback-box" style="display:none;"></div>
+
+            <div class="voice-rt-actions" id="voice-rt-actions">
+              <div class="voice-rt-install-controls" id="voice-rt-install-controls">
+                <select id="voice-rt-mirror" class="select-input voice-rt-mirror-select" aria-label="镜像源">
+                  <option value="auto">镜像源：自动</option>
+                  <option value="china">镜像源：国内镜像</option>
+                </select>
+                <label class="voice-rt-checkbox">
+                  <input type="checkbox" id="voice-rt-download-models" checked />
+                  <span>同时下载默认模型</span>
+                </label>
+                <button type="button" class="primary-btn" id="btn-voice-rt-install">一键安装本地语音</button>
+              </div>
+
+              <div class="voice-rt-installed-controls" id="voice-rt-installed-controls" style="display:none;">
+                <button type="button" class="secondary-btn" id="btn-voice-rt-stop-proc">进程已停止（0 内存）</button>
+                <button type="button" class="secondary-btn" id="btn-voice-rt-toggle-voice">停用语音（保留模型）</button>
+                <button type="button" class="secondary-btn voice-rt-warmup-btn" id="btn-voice-rt-warmup" style="display:none;">手动预热</button>
+              </div>
+            </div>
           </div>
 
-          <div class="voice-rt-meta-row" id="voice-rt-meta-row">
-            <span class="voice-rt-chip" id="voice-rt-backend-chip">后端：检测中…</span>
-            <span class="voice-rt-chip" id="voice-rt-disk-chip">占用：-- MB</span>
-            <span class="voice-rt-chip is-accent" id="voice-rt-dev-chip" style="display:none;">开发模式 (.venv)</span>
-          </div>
+          <div class="voice-rt-danger-section" id="voice-rt-danger-section" style="display:none;">
+            <button type="button" class="voice-rt-fold-trigger" id="btn-voice-rt-fold" aria-expanded="false">
+              <span id="voice-rt-fold-label">以后不用了？磁盘清理与卸载选项</span>
+              <span class="voice-rt-fold-arrow" id="voice-rt-fold-arrow">展开 ▾</span>
+            </button>
 
-          <div class="voice-rt-progress-wrap" id="voice-rt-progress-wrap" style="display:none;">
-            <div class="voice-rt-progress-head">
-              <span class="voice-rt-step-label" id="voice-rt-step-label">准备中…</span>
-              <span class="voice-rt-pct" id="voice-rt-pct">0%</span>
-            </div>
-            <div class="voice-rt-progress-track">
-              <div class="voice-rt-progress-fill" id="voice-rt-progress-fill" style="width:0%;"></div>
-            </div>
-            <div class="voice-rt-progress-msg" id="voice-rt-progress-msg"></div>
-          </div>
+            <div class="voice-rt-fold-body" id="voice-rt-fold-body" style="display:none;">
+              <div class="voice-rt-clean-row">
+                <div style="min-width:0;">
+                  <div class="sw-title voice-rt-clean-title">仅清理模型缓存（保留 Python 环境）</div>
+                  <div class="sw-sub" id="voice-rt-clean-models-sub">释放已下载语音模型磁盘空间；下次开启语音仅需重新拉取模型。</div>
+                </div>
+                <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-voice-rt-clean-models">仅清模型</button>
+              </div>
 
-          <div class="voice-rt-error-box" id="voice-rt-error-box" style="display:none;"></div>
+              <div class="voice-rt-clean-row is-bordered">
+                <div style="min-width:0;">
+                  <div class="sw-title voice-rt-clean-title">彻底卸载运行时与模型</div>
+                  <div class="sw-sub">以后不再使用本地语音时执行；删除全部托管文件并切回轻量伴侣模式。</div>
+                </div>
+                <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-voice-rt-uninstall">彻底卸载…</button>
+              </div>
 
-          <div class="voice-rt-actions" id="voice-rt-actions">
-            <div class="voice-rt-install-controls" id="voice-rt-install-controls">
-              <select id="voice-rt-mirror" class="select-input voice-rt-mirror-select" aria-label="镜像源">
-                <option value="auto">镜像源：自动</option>
-                <option value="china">镜像源：国内镜像</option>
-              </select>
-              <label class="voice-rt-checkbox">
-                <input type="checkbox" id="voice-rt-download-models" checked />
-                <span>同时下载默认模型</span>
-              </label>
-              <button type="button" class="primary-btn" id="btn-voice-rt-install">一键安装本地语音</button>
-            </div>
-
-            <div class="voice-rt-installed-controls" id="voice-rt-installed-controls" style="display:none;">
-              <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-voice-rt-uninstall">清理语音运行时与模型</button>
-            </div>
-
-            <div class="voice-rt-dev-note" id="voice-rt-dev-note" style="display:none;">
-              当前正在使用开发仓库 <code>voice-engine/.venv</code>，无需重复安装或清理。
+              <div class="voice-rt-confirm-bar" id="voice-rt-confirm-bar" style="display:none;">
+                <span class="voice-rt-confirm-text" id="voice-rt-confirm-text">确认删除托管 Python 运行时与已下载语音模型？</span>
+                <div class="voice-rt-confirm-btns">
+                  <button type="button" class="secondary-btn" id="btn-voice-rt-cancel-uninstall">取消</button>
+                  <button type="button" class="primary-btn voice-rt-confirm-danger-btn" id="btn-voice-rt-confirm-uninstall">确认删除</button>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div class="voice-rt-confirm-bar" id="voice-rt-confirm-bar" style="display:none;">
-            <span class="voice-rt-confirm-text">确认删除托管 Python 运行时与已下载语音模型？清理后将自动切换为极简模式。</span>
-            <div class="voice-rt-confirm-btns">
-              <button type="button" class="secondary-btn" id="btn-voice-rt-cancel-uninstall">取消</button>
-              <button type="button" class="primary-btn voice-rt-confirm-danger-btn" id="btn-voice-rt-confirm-uninstall">确认清理</button>
-            </div>
+          <div class="voice-rt-dev-note" id="voice-rt-dev-note" style="display:none;">
+            当前正在使用开发仓库 <code>voice-engine/.venv</code>，不支持通过界面删除目录（上方仍可随时停止或预热进程）。
           </div>
         </div>
 
@@ -382,14 +412,15 @@
         </div>
       </section>
 
-      <!-- 3. Persona & Voice Tab (Unified from Persona + Voice + STT) -->
+      <!-- 3. Persona & Voice Tab (Unified Companion Studio · Scheme B) -->
       <section class="section" id="tab-voice">
         <div class="sec-header">
           <div>
             <h1 class="sec-title">性格与语音</h1>
-            <p class="sec-desc">统一管理角色性格、称呼习惯、本地情感声线与离线语音识别。</p>
+            <p class="sec-desc">温润陪伴体验：解耦待机搭话与聊天输出量，本地 MLX 默认零费用运行，按需扩展商业云端。</p>
           </div>
           <div class="sec-actions">
+            <span class="voice-save-toast" id="voice-save-toast" aria-live="polite"></span>
             <button type="button" class="secondary-btn" id="btn-toggle-persona-import">+ 导入性格</button>
             <button type="button" class="secondary-btn" id="btn-toggle-voice-import">+ 导入音色</button>
           </div>
@@ -397,7 +428,7 @@
 
         <!-- Collapsible Persona Importer -->
         <div class="collapsible-panel" id="persona-import-collapse">
-          <div class="import-3d-card" id="import-persona-card">
+          <div class="import-3d-card voice-studio-card" id="import-persona-card">
             <div class="import-3d-head">
               <div>
                 <div class="import-3d-title">
@@ -450,7 +481,7 @@
 
         <!-- Collapsible Voice Importer -->
         <div class="collapsible-panel" id="voice-import-collapse">
-          <div class="import-3d-card" id="import-voice-card">
+          <div class="import-3d-card voice-studio-card" id="import-voice-card">
             <div class="import-3d-head">
               <div>
                 <div class="import-3d-title">
@@ -490,9 +521,12 @@
           </div>
         </div>
 
-        <!-- Interaction Preferences -->
-        <div class="group-heading" id="sec-persona-group"><span>互动偏好</span></div>
-        <div class="panel">
+        <!-- 5.1 Interaction Preferences & Decoupled Chatter vs Verbosity (Scheme B) -->
+        <div class="group-heading" id="sec-persona-group">
+          <span>互动偏好与输出量解耦</span>
+          <span class="value-pill">ChatterLevel ≠ VoiceVerbosity</span>
+        </div>
+        <div class="panel voice-studio-card">
           <div class="persona-pref-row">
             <div class="persona-pref-head">
               <div>
@@ -502,10 +536,10 @@
               <span class="value-pill" id="nick-pill">自动</span>
             </div>
             <div class="capsule-group" id="nick-capsules">
-              <button class="capsule-btn active" data-nick="">自动</button>
-              <button class="capsule-btn" data-nick="主人">主人</button>
-              <button class="capsule-btn" data-nick="老板">老板</button>
-              <button class="capsule-btn" data-nick="哥们">哥们</button>
+              <button type="button" class="capsule-btn active" data-nick="">自动</button>
+              <button type="button" class="capsule-btn" data-nick="主人">主人</button>
+              <button type="button" class="capsule-btn" data-nick="老板">老板</button>
+              <button type="button" class="capsule-btn" data-nick="哥们">哥们</button>
               <div class="nick-custom-wrap">
                 <input type="text" id="nick-custom-input" maxlength="12" placeholder="自定义称呼…" />
                 <button type="button" class="secondary-btn" id="nick-custom-save" style="padding:4px 9px; font-size:11.5px;">应用</button>
@@ -514,17 +548,33 @@
           </div>
 
           <div class="persona-pref-row">
-            <div class="persona-pref-head">
-              <div>
-                <div class="sw-title">话痨频率</div>
-                <div class="sw-sub">控制空闲时主动冒出角色小想法的间隔</div>
+            <div class="voice-decouple-grid">
+              <div class="voice-subcard">
+                <div class="persona-pref-head">
+                  <span class="sw-title">待机主动搭话频率</span>
+                  <span class="value-pill voice-pill-accent" id="chatter-pill">适中 · 22–38s</span>
+                </div>
+                <div class="sw-sub">仅控制空闲时桌宠主动冒泡碎碎念的间隔，不影响聊天回答篇幅。</div>
+                <div class="capsule-group" id="chatter-capsules">
+                  <button type="button" class="capsule-btn" data-chatter="quiet">安静（55–80s）</button>
+                  <button type="button" class="capsule-btn active" data-chatter="normal">适中（22–38s）</button>
+                  <button type="button" class="capsule-btn" data-chatter="lively">活跃（12–22s）</button>
+                </div>
               </div>
-              <span class="value-pill" id="chatter-pill">适中 · 22-38s</span>
-            </div>
-            <div class="capsule-group" id="chatter-capsules">
-              <button class="capsule-btn" data-chatter="quiet">安静（55-80s）</button>
-              <button class="capsule-btn active" data-chatter="normal">适中（22-38s）</button>
-              <button class="capsule-btn" data-chatter="lively">爱唠嗑（12-22s）</button>
+
+              <div class="voice-subcard">
+                <div class="persona-pref-head">
+                  <span class="sw-title">聊天输出量档位</span>
+                  <span class="value-pill voice-pill-accent" id="verbosity-pill">智能自动 · L0–L3</span>
+                </div>
+                <div class="sw-sub">控制语音对话口播篇幅与 L3 声画分离策略，互不干扰待机频率。</div>
+                <div class="capsule-group" id="verbosity-capsules" role="radiogroup" aria-label="聊天输出量档位">
+                  <button type="button" class="capsule-btn active" data-verbosity="auto">智能自动</button>
+                  <button type="button" class="capsule-btn" data-verbosity="concise">极简</button>
+                  <button type="button" class="capsule-btn" data-verbosity="balanced">精讲</button>
+                  <button type="button" class="capsule-btn" data-verbosity="text_only">仅看文字</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -541,11 +591,25 @@
         </div>
 
         <div class="group-heading"><span>性格人设</span></div>
-        <div class="card-grid" id="persona-grid" style="margin-bottom:16px;"></div>
+        <div class="card-grid voice-studio-grid" id="persona-grid" style="margin-bottom:16px;"></div>
 
-        <!-- Voice & TTS Controls -->
-        <div class="group-heading" id="sec-voice-group"><span>语音播报与声线</span></div>
-        <div class="panel panel-flush">
+        <!-- 5.2 Local Voice Engine Primary Zone (Default Zero-Cost Privacy Offline) -->
+        <div class="group-heading" id="sec-voice-group">
+          <span>本地语音引擎（默认主力 · 隐私离线零费用）</span>
+          <span class="voice-studio-pill is-success" id="voice-local-badge">本地 MLX 运行 · 0 费用隐私离线</span>
+        </div>
+        <div class="panel voice-studio-card" id="voice-local-studio-card">
+          <div class="voice-local-hero">
+            <div style="min-width:0;">
+              <div class="sw-title">Apple Silicon 本地离线主力栈</div>
+              <div class="sw-sub">全部音频默认在本地处理、不上传云端，完整保留全部自定义角色克隆音色。</div>
+            </div>
+            <div class="voice-stack-chips">
+              <span class="voice-stack-chip" id="voice-local-stt-chip">STT · Qwen3-ASR（静音修剪 + 300s 保活）</span>
+              <span class="voice-stack-chip" id="voice-local-tts-chip">TTS · Qwen3-TTS（24kHz PCM 流式）</span>
+            </div>
+          </div>
+
           <div class="switch-row">
             <div>
               <div class="sw-title">本地语音合成（TTS）</div>
@@ -556,6 +620,7 @@
               <span class="toggle-track"></span>
             </label>
           </div>
+
           <div class="switch-row">
             <div>
               <div class="sw-title">任务结束自动汇报策略</div>
@@ -568,9 +633,83 @@
               <option value="off">关闭任务结束汇报</option>
             </select>
           </div>
+
+          <div class="switch-row">
+            <div>
+              <div class="sw-title">本地语音识别（STT）后端</div>
+              <div class="sw-sub">实时草稿走系统原生，松手后由本地 MLX 精转校对（静音修剪 + 300s 保活）</div>
+            </div>
+            <select id="sel-stt-backend" class="select-input">
+              <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐）</option>
+              <option value="sensevoice">SenseVoiceSmall（极速轻量）</option>
+              <option value="apple">仅 macOS 系统原生</option>
+            </select>
+          </div>
+
+          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:5px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
+              <div>
+                <div class="sw-title">连续聊天断句等待时间</div>
+                <div class="sw-sub">免唤醒连续聊天停顿多久后自动收口发送（默认 2.8s）</div>
+              </div>
+              <span class="value-pill" id="stt-silence-pill">2.8s</span>
+            </div>
+            <input type="range" id="stt-silence-slider" min="1.0" max="8.0" step="0.2" value="2.8" />
+          </div>
+
+          <!-- Personal SSOT Hotwords Tag Manager -->
+          <div class="switch-row voice-hotwords-row">
+            <div class="persona-pref-head" style="width:100%;">
+              <div>
+                <div class="sw-title">个人专词本（SSOT 热词与音素纠错）</div>
+                <div class="sw-sub">自定义专词优先置顶；每次识别动态精选上限 15 词注入本地 ASR + ~10ms 模糊音素纠错。</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                <span class="value-pill" id="stt-hotwords-count">0 词 · 动态精选 ≤15</span>
+                <button type="button" class="ratio-reset-btn" id="btn-stt-hotwords-reset" title="恢复默认开发与角色专词库">恢复默认</button>
+              </div>
+            </div>
+
+            <div class="voice-hotword-tags" id="stt-hotwords-tags"></div>
+
+            <div class="voice-hotword-controls">
+              <input type="text" id="stt-hotword-input" maxlength="64" placeholder="输入专词回车添加（支持逗号批量添加，如 ClickHouse, Istio…）" />
+              <button type="button" class="secondary-btn" id="btn-stt-hotword-add">添加专词</button>
+              <button type="button" class="ratio-reset-btn" id="btn-stt-hotwords-expand" style="display:none;">展开全部</button>
+            </div>
+          </div>
+
+          <!-- Voice Shortcuts Summary -->
+          <div class="switch-row voice-shortcuts-row">
+            <div class="sw-title" style="margin-bottom:8px;">语音交互快捷键</div>
+            <div class="voice-hk-grid">
+              <div class="voice-hk-card">
+                <div class="voice-hk-top">
+                  <span class="voice-hk-name">短输入 · 按住 / 锁定</span>
+                  <div class="voice-hk-caps"><kbd>Right ⌥</kbd><kbd>⌥ Space</kbd></div>
+                </div>
+                <div class="voice-hk-desc">按住说话松手润色；双击锁定长口述，<code>Tab</code> 切去向、<code>Esc</code> 零残留取消</div>
+              </div>
+              <div class="voice-hk-card">
+                <div class="voice-hk-top">
+                  <span class="voice-hk-name">全双工连续聊天</span>
+                  <div class="voice-hk-caps"><kbd>⌥ ⌃ Space</kbd></div>
+                </div>
+                <div class="voice-hk-desc">免唤醒实时开关；支持自然停顿防抢话与播报中随时插话打断</div>
+              </div>
+              <div class="voice-hk-card">
+                <div class="voice-hk-top">
+                  <span class="voice-hk-name">语音直发派活</span>
+                  <div class="voice-hk-caps"><kbd>⌥ ⇧ Space</kbd></div>
+                </div>
+                <div class="voice-hk-desc">按住口述需求直接派发至当前已连接的侧边栏 AI Agent 执行</div>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div class="audition-bar">
+        <!-- Audition & Local Voice Presets -->
+        <div class="audition-bar voice-studio-card">
           <div class="panel-label">实时情绪试听</div>
           <div class="audition-controls">
             <select id="audition-emotion" style="width:110px;">
@@ -588,40 +727,174 @@
           <div class="audition-msg" id="audition-msg"></div>
         </div>
 
-        <div class="card-grid" id="voice-grid" style="margin-bottom:14px;"></div>
+        <div class="card-grid voice-studio-grid" id="voice-grid" style="margin-bottom:16px;"></div>
 
-        <!-- Advanced STT Disclosure -->
-        <details class="native-disclosure">
-          <summary>高级 · 本地语音识别（STT）与热词设置</summary>
-          <div class="switch-row" style="border-top:none;">
-            <div>
-              <div class="sw-title">语音识别引擎</div>
-              <div class="sw-sub">实时草稿走系统原生，松手后由本地 MLX 精转校对</div>
-            </div>
-            <select id="sel-stt-backend" class="select-input">
-              <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐）</option>
-              <option value="sensevoice">SenseVoiceSmall（极速轻量）</option>
-              <option value="apple">仅 macOS 系统原生</option>
-            </select>
-          </div>
-          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:6px;">
-            <div>
-              <div class="sw-title">识别热词（逗号分隔）</div>
-              <div class="sw-sub">提升中英混说技术名词与角色名命中率</div>
-            </div>
-            <input type="text" id="inp-stt-hotwords" placeholder="Antigravity, 大肥鱼, Kubernetes, Docker..." style="width:100%;" />
-          </div>
-          <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:4px; padding-bottom:2px;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <div>
-                <div class="sw-title">连续聊天断句等待时间</div>
-                <div class="sw-sub">免唤醒连续聊天停顿多久后自动发送（默认 2.8s）</div>
+        <!-- 5.3 Optional Commercial Cloud Provider Extension (Collapsed & OFF by Default) -->
+        <div class="group-heading">
+          <span>商业云端 Provider 可选扩展</span>
+          <span class="voice-studio-pill is-success">默认纯本地零费用，仅按需开启</span>
+        </div>
+        <div class="panel panel-flush voice-studio-card cloud-provider-card" id="cloud-provider-card">
+          <div class="cloud-card-header">
+            <button type="button" class="cloud-fold-trigger" id="cloud-provider-fold-btn" aria-expanded="false">
+              <svg class="cloud-fold-chevron" id="cloud-provider-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+              <div style="min-width:0;">
+                <div class="cloud-header-title-row">
+                  <span class="sw-title">商业云端语音 Provider 扩展</span>
+                  <span class="voice-studio-pill is-success">默认纯本地零费用，仅按需开启</span>
+                </div>
+                <div class="sw-sub">如需极致中英混读识别或云端合成，可展开配置自有 API Key；未开启时绝不发起任何外部请求。</div>
               </div>
-              <span class="value-pill" id="stt-silence-pill">2.8s</span>
+            </button>
+            <div class="cloud-header-switch">
+              <span class="cloud-state-label" id="cloud-provider-state-label">已关闭</span>
+              <label class="toggle" aria-label="开启商业云端 Provider 扩展">
+                <input type="checkbox" id="sw-cloud-enabled" />
+                <span class="toggle-track"></span>
+              </label>
             </div>
-            <input type="range" id="stt-silence-slider" min="1.0" max="8.0" step="0.2" value="2.8" />
           </div>
-        </details>
+
+          <div class="cloud-card-body" id="cloud-provider-body" style="display:none;">
+            <!-- 4 Cloud Provider Selection Cards -->
+            <div class="cloud-section">
+              <div class="cloud-section-label">选择商业云端服务商</div>
+              <div class="cloud-provider-grid" id="cloud-provider-grid">
+                <button type="button" class="cloud-prov-card selected" data-cloud-provider="volcengine">
+                  <div class="cloud-prov-head">
+                    <span class="cloud-prov-name">火山引擎</span>
+                    <span class="cloud-prov-status" data-prov-badge="volcengine">未配置</span>
+                  </div>
+                  <div class="cloud-prov-sub">Seed-ASR / Seed TTS</div>
+                </button>
+                <button type="button" class="cloud-prov-card" data-cloud-provider="dashscope">
+                  <div class="cloud-prov-head">
+                    <span class="cloud-prov-name">阿里云百炼</span>
+                    <span class="cloud-prov-status" data-prov-badge="dashscope">未配置</span>
+                  </div>
+                  <div class="cloud-prov-sub">Paraformer / CosyVoice</div>
+                </button>
+                <button type="button" class="cloud-prov-card" data-cloud-provider="deepgram">
+                  <div class="cloud-prov-head">
+                    <span class="cloud-prov-name">Deepgram</span>
+                    <span class="cloud-prov-status" data-prov-badge="deepgram">未配置</span>
+                  </div>
+                  <div class="cloud-prov-sub">Nova-3 STT（仅识别）</div>
+                </button>
+                <button type="button" class="cloud-prov-card" data-cloud-provider="openai_compatible">
+                  <div class="cloud-prov-head">
+                    <span class="cloud-prov-name">OpenAI-Compatible</span>
+                    <span class="cloud-prov-status" data-prov-badge="openai_compatible">未配置</span>
+                  </div>
+                  <div class="cloud-prov-sub">自定义云端网关 / 中转</div>
+                </button>
+              </div>
+            </div>
+
+            <!-- Selected Provider Credentials Form -->
+            <div class="cloud-section cloud-form-box">
+              <div class="cloud-form-head">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="sw-title" id="cp-active-provider-title">火山引擎（Seed-ASR / Seed TTS）</span>
+                  <span class="value-pill" id="cp-active-provider-badge">未配置</span>
+                </div>
+                <label class="cloud-inline-enable">
+                  <span>启用该服务商</span>
+                  <label class="toggle" aria-label="启用当前云端服务商">
+                    <input type="checkbox" id="sw-cp-provider-enabled" />
+                    <span class="toggle-track"></span>
+                  </label>
+                </label>
+              </div>
+
+              <div class="cloud-form-grid">
+                <div class="cloud-field cloud-field-full">
+                  <div class="cloud-field-head">
+                    <label for="cp-api-key">API Key（本地加密存储，接口与日志永不回传明文）</label>
+                    <div class="cloud-key-meta">
+                      <span class="cloud-key-mask" id="cp-api-key-mask-badge" style="display:none;"></span>
+                      <button type="button" class="ratio-reset-btn" id="btn-cp-clear-key" style="display:none;">清除已存 Key</button>
+                    </div>
+                  </div>
+                  <div class="cloud-key-input-row">
+                    <input type="password" id="cp-api-key" autocomplete="off" spellcheck="false" placeholder="输入所选服务商的 API Key…" />
+                    <button type="button" class="secondary-btn" id="btn-cp-toggle-key">显示</button>
+                  </div>
+                </div>
+
+                <div class="cloud-field" id="cp-app-id-wrap">
+                  <label for="cp-app-id" id="cp-app-id-label">App ID（火山引擎必填）</label>
+                  <input type="text" id="cp-app-id" autocomplete="off" spellcheck="false" placeholder="例如：1234567890" />
+                </div>
+
+                <div class="cloud-field">
+                  <label for="cp-base-url">Base URL</label>
+                  <input type="text" id="cp-base-url" autocomplete="off" spellcheck="false" placeholder="https://openspeech.bytedance.com" />
+                </div>
+
+                <div class="cloud-field">
+                  <label for="cp-model">Model</label>
+                  <input type="text" id="cp-model" autocomplete="off" spellcheck="false" placeholder="volc.bigasr.auc_turbo" />
+                </div>
+
+                <div class="cloud-field" id="cp-voice-id-wrap">
+                  <div class="cloud-field-head">
+                    <label for="cp-voice-id">Voice ID（云端 TTS 音色）</label>
+                    <span class="cloud-field-hint" id="cp-voice-id-hint">可选</span>
+                  </div>
+                  <input type="text" id="cp-voice-id" autocomplete="off" spellcheck="false" placeholder="可选，留空使用服务端默认音色" />
+                </div>
+              </div>
+
+              <div class="cloud-form-actions">
+                <span class="cloud-save-status" id="cp-save-status"></span>
+                <button type="button" class="primary-btn" id="btn-cp-save">保存凭证与端点</button>
+              </div>
+            </div>
+
+            <!-- Per-Capability Routing Binding (STT vs TTS Decoupled) -->
+            <div class="cloud-section">
+              <div class="cloud-routing-grid">
+                <div class="cloud-field">
+                  <label for="sel-cp-stt-provider">语音识别（STT）路由绑定</label>
+                  <select id="sel-cp-stt-provider">
+                    <option value="local">本地主力 · Qwen3-ASR / SenseVoice（默认 · 0 费用）</option>
+                    <option value="volcengine">云端 · 火山引擎 Seed-ASR</option>
+                    <option value="dashscope">云端 · 阿里云百炼 Paraformer</option>
+                    <option value="deepgram">云端 · Deepgram Nova-3</option>
+                    <option value="openai_compatible">云端 · OpenAI-Compatible</option>
+                  </select>
+                </div>
+                <div class="cloud-field">
+                  <label for="sel-cp-tts-provider">语音合成（TTS）路由绑定</label>
+                  <select id="sel-cp-tts-provider">
+                    <option value="local" selected>本地主力 · Qwen3-TTS（推荐 · 保留全部角色克隆音色）</option>
+                    <option value="volcengine">云端 · 火山引擎 Seed TTS</option>
+                    <option value="dashscope">云端 · 阿里云百炼 CosyVoice v3.5-flash</option>
+                    <option value="openai_compatible">云端 · OpenAI-Compatible TTS</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <!-- Fallback to Local + Real Connectivity Test -->
+            <div class="cloud-footer-row">
+              <div class="cloud-fallback-wrap">
+                <label class="toggle" aria-label="失败自动降级本地">
+                  <input type="checkbox" id="sw-cp-fallback-local" checked />
+                  <span class="toggle-track"></span>
+                </label>
+                <div>
+                  <div class="sw-title">失败自动降级本地（默认开启）</div>
+                  <div class="sw-sub">云端超时、鉴权失败或断网时自动无缝回退本地 Qwen3 引擎并提示降级</div>
+                </div>
+              </div>
+              <button type="button" class="secondary-btn cloud-test-btn" id="btn-cp-test">测试连通性</button>
+            </div>
+
+            <div class="cloud-test-result" id="cp-test-result" style="display:none;" role="status" aria-live="polite"></div>
+          </div>
+        </div>
       </section>
 
       <!-- 4. AI Agent Integration Tab -->

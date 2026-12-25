@@ -1836,19 +1836,16 @@
       return;
     }
 
-    playStageClip(pack, 'idle', true, false);
-    const pool = Array.isArray(pack.dailyIdlePool) && pack.dailyIdlePool.length > 0
+    const pool = (Array.isArray(pack.dailyIdlePool) && pack.dailyIdlePool.length > 0)
       ? pack.dailyIdlePool.filter((id) => pack.videos[id])
-      : [];
+      : Object.keys(pack.videos || {});
     if (pool.length > 0) {
-      idleTimer = setTimeout(() => {
-        if (!state.daemonOnline || state.playingOneShot) return;
-        const p = currentPack();
-        if (!p || p.id !== pack.id) return;
-        if (getSavedIdleConfig(p).mode !== 'default') return;
-        const pick = pool[Math.floor(Math.random() * pool.length)];
-        playStageClip(p, pick, false, false);
-      }, 9000);
+      const idx = state.carouselIdx % pool.length;
+      const nextClip = pool[idx];
+      state.carouselIdx = (idx + 1) % pool.length;
+      playStageClip(pack, nextClip, pool.length === 1, false);
+    } else {
+      playStageClip(pack, 'idle', true, false);
     }
   }
 

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/voice"
 )
 
 const Version = "0.1.0"
@@ -182,7 +184,7 @@ func DeriveRuntimeMode(petWindow, ttsEnabled, sttEnabled, companionEnabled, syst
 	}
 }
 
-// ChatterLevel controls autonomous thought frequency and conversational verbosity.
+// ChatterLevel controls autonomous idle thought/initiative frequency (decoupled from VoiceVerbosity).
 const (
 	ChatterQuiet  = "quiet"
 	ChatterNormal = "normal"
@@ -197,6 +199,145 @@ func ValidChatterLevel(level string) bool {
 	default:
 		return false
 	}
+}
+
+// VoiceVerbosity controls conversational answer length / L0-L3 verbosity tier (decoupled from ChatterLevel).
+const (
+	VoiceVerbosityAuto     = "auto"      // dynamic L0-L3 selection based on question complexity
+	VoiceVerbosityConcise  = "concise"   // prefer L0/L1 brief spoken answers
+	VoiceVerbosityBalanced = "balanced"  // prefer L1/L2 structured spoken answers
+	VoiceVerbosityTextOnly = "text_only" // silent text/detail card output without TTS speech
+)
+
+// ValidVoiceVerbosity reports whether verbosity is one of auto | concise | balanced | text_only.
+func ValidVoiceVerbosity(v string) bool {
+	switch v {
+	case VoiceVerbosityAuto, VoiceVerbosityConcise, VoiceVerbosityBalanced, VoiceVerbosityTextOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// VoiceProviderID enumerates supported local and optional cloud voice providers.
+const (
+	VoiceProviderLocal            = "local"
+	VoiceProviderVolcengine       = "volcengine"
+	VoiceProviderDashScope        = "dashscope"
+	VoiceProviderDeepgram         = "deepgram"
+	VoiceProviderOpenAICompatible = "openai_compatible"
+)
+
+// ValidVoiceSTTProvider reports whether id is a valid STT provider identifier.
+func ValidVoiceSTTProvider(id string) bool {
+	switch id {
+	case VoiceProviderLocal, VoiceProviderVolcengine, VoiceProviderDashScope, VoiceProviderDeepgram, VoiceProviderOpenAICompatible:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidVoiceTTSProvider reports whether id is a valid TTS provider identifier.
+func ValidVoiceTTSProvider(id string) bool {
+	switch id {
+	case VoiceProviderLocal, VoiceProviderVolcengine, VoiceProviderDashScope, VoiceProviderOpenAICompatible:
+		return true
+	default:
+		return false
+	}
+}
+
+// VoiceProviderEndpointConfig configures one optional commercial/cloud voice provider.
+type VoiceProviderEndpointConfig struct {
+	Enabled bool   `json:"enabled"`
+	BaseURL string `json:"baseUrl,omitempty"`
+	APIKey  string `json:"apiKey,omitempty"`
+	AppID   string `json:"appId,omitempty"`
+	Model   string `json:"model,omitempty"`
+	VoiceID string `json:"voiceId,omitempty"`
+}
+
+// VoiceProviderEndpointPatch supports partial updates without accidentally wiping saved API keys.
+type VoiceProviderEndpointPatch struct {
+	Enabled *bool   `json:"enabled,omitempty"`
+	BaseURL *string `json:"baseUrl,omitempty"`
+	APIKey  *string `json:"apiKey,omitempty"`
+	AppID   *string `json:"appId,omitempty"`
+	Model   *string `json:"model,omitempty"`
+	VoiceID *string `json:"voiceId,omitempty"`
+}
+
+// VoiceProvidersConfig configures local-first STT/TTS routing and optional commercial cloud providers.
+// CloudEnabled is strictly false by default so zero external requests are made unless opted in.
+type VoiceProvidersConfig struct {
+	CloudEnabled     bool                        `json:"cloudEnabled"`
+	STTProvider      string                      `json:"sttProvider"`
+	TTSProvider      string                      `json:"ttsProvider"`
+	FallbackToLocal  bool                        `json:"fallbackToLocal"`
+	Volcengine       VoiceProviderEndpointConfig `json:"volcengine"`
+	DashScope        VoiceProviderEndpointConfig `json:"dashscope"`
+	Deepgram         VoiceProviderEndpointConfig `json:"deepgram"`
+	OpenAICompatible VoiceProviderEndpointConfig `json:"openaiCompatible"`
+}
+
+// VoiceProvidersPatch supports partial merge updates for VoiceProvidersConfig.
+type VoiceProvidersPatch struct {
+	CloudEnabled     *bool                       `json:"cloudEnabled,omitempty"`
+	STTProvider      *string                     `json:"sttProvider,omitempty"`
+	TTSProvider      *string                     `json:"ttsProvider,omitempty"`
+	FallbackToLocal  *bool                       `json:"fallbackToLocal,omitempty"`
+	Volcengine       *VoiceProviderEndpointPatch `json:"volcengine,omitempty"`
+	DashScope        *VoiceProviderEndpointPatch `json:"dashscope,omitempty"`
+	Deepgram         *VoiceProviderEndpointPatch `json:"deepgram,omitempty"`
+	OpenAICompatible *VoiceProviderEndpointPatch `json:"openaiCompatible,omitempty"`
+}
+
+// DefaultVoiceProvidersConfig returns the strict local-only default provider configuration.
+func DefaultVoiceProvidersConfig() VoiceProvidersConfig {
+	return VoiceProvidersConfig{
+		CloudEnabled:    false,
+		STTProvider:     VoiceProviderLocal,
+		TTSProvider:     VoiceProviderLocal,
+		FallbackToLocal: true,
+		Volcengine: VoiceProviderEndpointConfig{
+			Enabled: false,
+			BaseURL: "https://openspeech.bytedance.com",
+			Model:   "volc.bigasr.auc_turbo",
+		},
+		DashScope: VoiceProviderEndpointConfig{
+			Enabled: false,
+			BaseURL: "https://dashscope.aliyuncs.com/api/v1",
+			Model:   "cosyvoice-v3.5-flash",
+		},
+		Deepgram: VoiceProviderEndpointConfig{
+			Enabled: false,
+			BaseURL: "https://api.deepgram.com/v1",
+			Model:   "nova-3",
+		},
+		OpenAICompatible: VoiceProviderEndpointConfig{
+			Enabled: false,
+			BaseURL: "https://api.openai.com/v1",
+			Model:   "gpt-4o-mini-transcribe",
+		},
+	}
+}
+
+// DirectLLMConfig optionally enables a direct OpenAI-compatible streaming chat channel
+// with immediate context cancellation support (disabled by default; defaults to local agy CLI).
+type DirectLLMConfig struct {
+	Enabled bool   `json:"enabled"`
+	BaseURL string `json:"baseUrl,omitempty"`
+	APIKey  string `json:"apiKey,omitempty"`
+	Model   string `json:"model,omitempty"`
+}
+
+// DirectLLMPatch supports partial updates for DirectLLMConfig.
+type DirectLLMPatch struct {
+	Enabled *bool   `json:"enabled,omitempty"`
+	BaseURL *string `json:"baseUrl,omitempty"`
+	APIKey  *string `json:"apiKey,omitempty"`
+	Model   *string `json:"model,omitempty"`
 }
 
 // TaskReportMode controls how completed AGY tasks are announced.
@@ -234,18 +375,9 @@ func ValidSTTBackend(backend string) bool {
 	}
 }
 
-// DefaultSTTHotwords provides common bilingual developer vocabulary for ASR biasing.
+// DefaultSTTHotwords returns the SSOT bilingual developer vocabulary for ASR biasing.
 func DefaultSTTHotwords() []string {
-	return []string{
-		"Antigravity", "AGY-Pet", "大肥鱼", "DeepSeek",
-		"Grok", "Grok 娘", "Claude", "Claude 大小姐",
-		"Gemini", "Gemini 娘", "GPT", "GPT 大小姐", "G姐",
-		"千问娘", "Qwen", "Qwen3", "美女豆姐", "豆姐", "憨批豆包", "豆包",
-		"阿虾", "OpenClaw", "禅豚大师", "小麦机",
-		"Kubernetes", "K8s", "Docker", "GitHub", "PR", "API", "CPU",
-		"RAM", "MLX", "Daemon", "Cursor", "Bug", "Commit",
-		"Deploy", "Swift", "Go", "Python", "SSE", "Pod", "MCP",
-	}
+	return voice.DefaultHotwords()
 }
 
 // PackIdleMotionConfig controls idle motion playback for a single character pack.
@@ -271,9 +403,12 @@ type Config struct {
 	BubbleScaleRatio       float64                         `json:"bubbleScaleRatio"`
 	PersonaID              string                          `json:"personaId"`
 	VoiceID                string   `json:"voiceId"`
-	UserNickname           string   `json:"userNickname"`
-	ChatterLevel           string   `json:"chatterLevel"`
-	AutoMatchPackPersona   bool     `json:"autoMatchPackPersona"`
+	UserNickname           string               `json:"userNickname"`
+	ChatterLevel           string               `json:"chatterLevel"`
+	VoiceVerbosity         string               `json:"voiceVerbosity"`
+	VoiceProviders         VoiceProvidersConfig `json:"voiceProviders"`
+	DirectLLM              DirectLLMConfig      `json:"directLlm,omitempty"`
+	AutoMatchPackPersona   bool                 `json:"autoMatchPackPersona"`
 	TTSEnabled             bool     `json:"ttsEnabled"`
 	STTEnabled             bool     `json:"sttEnabled"`
 	CompanionEnabled       bool     `json:"companionEnabled"`
@@ -325,9 +460,12 @@ type ConfigPatch struct {
 	BubbleScaleRatio       *float64                         `json:"bubbleScaleRatio,omitempty"`
 	PersonaID              *string                          `json:"personaId,omitempty"`
 	VoiceID                *string   `json:"voiceId,omitempty"`
-	UserNickname           *string   `json:"userNickname,omitempty"`
-	ChatterLevel           *string   `json:"chatterLevel,omitempty"`
-	AutoMatchPackPersona   *bool     `json:"autoMatchPackPersona,omitempty"`
+	UserNickname           *string              `json:"userNickname,omitempty"`
+	ChatterLevel           *string              `json:"chatterLevel,omitempty"`
+	VoiceVerbosity         *string              `json:"voiceVerbosity,omitempty"`
+	VoiceProviders         *VoiceProvidersPatch `json:"voiceProviders,omitempty"`
+	DirectLLM              *DirectLLMPatch      `json:"directLlm,omitempty"`
+	AutoMatchPackPersona   *bool                `json:"autoMatchPackPersona,omitempty"`
 	TTSEnabled             *bool     `json:"ttsEnabled,omitempty"`
 	STTEnabled             *bool     `json:"sttEnabled,omitempty"`
 	CompanionEnabled       *bool     `json:"companionEnabled,omitempty"`
@@ -377,6 +515,8 @@ func DefaultConfig() Config {
 		VoiceID:                "neko_sweet",
 		UserNickname:           "",
 		ChatterLevel:           ChatterNormal,
+		VoiceVerbosity:         VoiceVerbosityAuto,
+		VoiceProviders:         DefaultVoiceProvidersConfig(),
 		AutoMatchPackPersona:   true,
 		TTSEnabled:             true,
 		STTEnabled:             true,
@@ -527,11 +667,25 @@ type AudioStopEvent struct {
 	Reason string `json:"reason"`
 }
 
-// VoiceTurnDoneEvent is broadcast via SSE when a companion voice turn finishes.
+// VoiceTurnDoneEvent is broadcast via SSE and WS when a companion voice turn finishes.
 type VoiceTurnDoneEvent struct {
 	Gen      uint64 `json:"gen"`
 	HasAudio bool   `json:"hasAudio"`
 	Route    string `json:"route"`
+	Level    string `json:"level,omitempty"`
+	Degraded bool   `json:"degraded,omitempty"`
+}
+
+// VoiceDetailCardEvent is broadcast via SSE ("voice_detail_card") and WS ("detail_card")
+// for L3 / text_only dual-track replies so the UI displays full Markdown while speech stays concise.
+type VoiceDetailCardEvent struct {
+	ID           string `json:"id"`
+	Gen          uint64 `json:"gen"`
+	Level        string `json:"level"`
+	Title        string `json:"title"`
+	VoiceSummary string `json:"voice_summary"`
+	MarkdownBody string `json:"markdown_body"`
+	Timestamp    string `json:"timestamp"`
 }
 
 // QuotaItem represents one quota bucket.

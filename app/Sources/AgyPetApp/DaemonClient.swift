@@ -4,13 +4,21 @@ final class DaemonClient: @unchecked Sendable {
     let baseURL: URL
     private let session: URLSession
     private let sseSession: URLSession
+    private let wsSession: URLSession
     private let stateLock = NSLock()
     private var _sseTask: Task<Void, Never>?
+    private var _voiceWSLoopTask: Task<Void, Never>?
+    private var _voiceWSTask: URLSessionWebSocketTask?
+    private var _voiceWSConnected = false
     private var _isStopped = false
     private var _isShuttingDown = false
     private var _hasCompletedShutdownSync = false
     private var _managedDaemonProcess: Process?
     private var _daemonRestartTimestamps: [Date] = []
+
+    var isVoiceWebSocketConnected: Bool {
+        stateLock.withLock { _voiceWSConnected }
+    }
 
     private var isStopped: Bool {
         get {
@@ -53,6 +61,13 @@ final class DaemonClient: @unchecked Sendable {
     var onLSStatusChanged: ((Bool) -> Void)?
     var onVoiceSetupProgress: ((VoiceRuntimeStatus) -> Void)?
     var onLifecycleEvent: ((String) -> Void)?
+    var onVoiceWSConnectedChanged: ((Bool) -> Void)?
+    var onStreamTTSStart: ((StreamTTSStartEvent) -> Void)?
+    var onStreamTTSEnd: ((StreamTTSEndEvent) -> Void)?
+    /// High-priority audio PCM callback invoked directly from WebSocket receive loop (24kHz mono PCM16 LE).
+    var onVoiceStreamPCMChunk: (@Sendable (Data) -> Void)?
+    var onVoiceDetailCard: ((VoiceDetailCard) -> Void)?
+    var onVoiceDegraded: ((VoiceDegradedEvent) -> Void)?
 
     init(baseURLString: String = "http://127.0.0.1:17388") {
         self.baseURL = URL(string: baseURLString)!
@@ -68,6 +83,12 @@ final class DaemonClient: @unchecked Sendable {
         sseCfg.waitsForConnectivity = false
         sseCfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         self.sseSession = URLSession(configuration: sseCfg)
+
+        let wsCfg = URLSessionConfiguration.default
+        wsCfg.timeoutIntervalForRequest = 30
+        wsCfg.timeoutIntervalForResource = 60 * 60 * 24
+        wsCfg.waitsForConnectivity = false
+        self.wsSession = URLSession(configuration: wsCfg)
     }
 
     deinit {
@@ -79,10 +100,18 @@ final class DaemonClient: @unchecked Sendable {
         _isStopped = true
         let task = _sseTask
         _sseTask = nil
+        let wsLoop = _voiceWSLoopTask
+        _voiceWSLoopTask = nil
+        let wsTask = _voiceWSTask
+        _voiceWSTask = nil
+        _voiceWSConnected = false
         stateLock.unlock()
         task?.cancel()
+        wsLoop?.cancel()
+        wsTask?.cancel(with: .goingAway, reason: nil)
         session.invalidateAndCancel()
         sseSession.invalidateAndCancel()
+        wsSession.invalidateAndCancel()
     }
 
     struct DaemonLaunchPlan: Sendable {
@@ -136,13 +165,20 @@ final class DaemonClient: @unchecked Sendable {
 
     /// Cleanly restarts the managed agy-petd (and its voice-engine subprocess) from inside the App.
     func restartDaemon() async -> HealthResponse? {
-        let oldSSE: Task<Void, Never>? = stateLock.withLock {
+        let (oldSSE, oldWSLoop, oldWSTask): (Task<Void, Never>?, Task<Void, Never>?, URLSessionWebSocketTask?) = stateLock.withLock {
             _isShuttingDown = true
             let task = _sseTask
             _sseTask = nil
-            return task
+            let wsLoop = _voiceWSLoopTask
+            _voiceWSLoopTask = nil
+            let wsTask = _voiceWSTask
+            _voiceWSTask = nil
+            _voiceWSConnected = false
+            return (task, wsLoop, wsTask)
         }
         oldSSE?.cancel()
+        oldWSLoop?.cancel()
+        oldWSTask?.cancel(with: .goingAway, reason: nil)
 
         await shutdownExistingDaemonAsync()
         terminateManagedProcessIfNeeded()
@@ -155,6 +191,7 @@ final class DaemonClient: @unchecked Sendable {
 
         let health = await ensureDaemonRunning()
         startSSE()
+        startVoiceWebSocket()
         return health
     }
 
@@ -673,6 +710,14 @@ final class DaemonClient: @unchecked Sendable {
             if let done = try? decoder.decode(VoiceTurnDoneEvent.self, from: jsonData) {
                 await MainActor.run { self.onVoiceTurnDone?(done) }
             }
+        case "voice_detail_card", "detail_card":
+            if let card = try? decoder.decode(VoiceDetailCard.self, from: jsonData) {
+                await MainActor.run { self.onVoiceDetailCard?(card) }
+            }
+        case "degraded", "voice_degraded":
+            if let deg = try? decoder.decode(VoiceDegradedEvent.self, from: jsonData) {
+                await MainActor.run { self.onVoiceDegraded?(deg) }
+            }
         case "quota":
             if let quota = try? decoder.decode(QuotaData.self, from: jsonData) {
                 await MainActor.run { self.onQuota?(quota) }
@@ -994,6 +1039,205 @@ final class DaemonClient: @unchecked Sendable {
         }
     }
 
+    // MARK: - Bidirectional Voice WebSocket (/ws/voice)
+
+    private var voiceWebSocketURL: URL? {
+        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
+        comps.scheme = (comps.scheme == "https") ? "wss" : "ws"
+        comps.path = "/ws/voice"
+        return comps.url
+    }
+
+    func startVoiceWebSocket() {
+        let (oldLoop, oldWS): (Task<Void, Never>?, URLSessionWebSocketTask?) = stateLock.withLock {
+            let l = _voiceWSLoopTask
+            let w = _voiceWSTask
+            _voiceWSLoopTask = nil
+            _voiceWSTask = nil
+            _voiceWSConnected = false
+            return (l, w)
+        }
+        oldLoop?.cancel()
+        oldWS?.cancel(with: .normalClosure, reason: nil)
+
+        let loopTask = Task { [weak self] in
+            var backoffSec: Double = 1.0
+            while let self = self, !self.isStopped, !self.isShuttingDown, !Task.isCancelled {
+                do {
+                    try await self.runVoiceWebSocketOnce {
+                        backoffSec = 1.0
+                    }
+                } catch {
+                    // Expected when daemon restarts or doesn't yet expose /ws/voice
+                }
+                let wasConnected = self.stateLock.withLock { () -> Bool in
+                    let prev = self._voiceWSConnected
+                    self._voiceWSConnected = false
+                    self._voiceWSTask = nil
+                    return prev
+                }
+                if wasConnected {
+                    await MainActor.run { [weak self] in
+                        self?.onVoiceWSConnectedChanged?(false)
+                    }
+                }
+                if self.isStopped || self.isShuttingDown || Task.isCancelled { break }
+                try? await Task.sleep(nanoseconds: UInt64(backoffSec * 1_000_000_000))
+                backoffSec = min(backoffSec * 1.7, 6.0)
+            }
+        }
+        stateLock.withLock {
+            _voiceWSLoopTask = loopTask
+        }
+    }
+
+    func stopVoiceWebSocket() {
+        let (oldLoop, oldWS): (Task<Void, Never>?, URLSessionWebSocketTask?) = stateLock.withLock {
+            let l = _voiceWSLoopTask
+            let w = _voiceWSTask
+            _voiceWSLoopTask = nil
+            _voiceWSTask = nil
+            _voiceWSConnected = false
+            return (l, w)
+        }
+        oldLoop?.cancel()
+        oldWS?.cancel(with: .goingAway, reason: nil)
+    }
+
+    private func runVoiceWebSocketOnce(onConnected: () -> Void) async throws {
+        guard let wsURL = voiceWebSocketURL else { return }
+        var req = URLRequest(url: wsURL)
+        req.timeoutInterval = 15
+        let wsTask = wsSession.webSocketTask(with: req)
+        stateLock.withLock {
+            self._voiceWSTask = wsTask
+        }
+        wsTask.resume()
+
+        // Verify handshake succeeds via an initial ping before announcing connected
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            wsTask.sendPing { error in
+                if let error = error {
+                    cont.resume(throwing: error)
+                } else {
+                    cont.resume(returning: ())
+                }
+            }
+        }
+
+        onConnected()
+        stateLock.withLock { self._voiceWSConnected = true }
+        await MainActor.run { [weak self] in
+            self?.onVoiceWSConnectedChanged?(true)
+        }
+
+        defer {
+            wsTask.cancel(with: .normalClosure, reason: nil)
+        }
+
+        while !isStopped && !isShuttingDown && !Task.isCancelled {
+            let message = try await wsTask.receive()
+            switch message {
+            case .data(let binaryData):
+                if !binaryData.isEmpty {
+                    onVoiceStreamPCMChunk?(binaryData)
+                }
+            case .string(let text):
+                await handleVoiceWSControlText(text)
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    private func handleVoiceWSControlText(_ text: String) async {
+        guard let rawData = text.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {
+            return
+        }
+        let rawType = ((obj["type"] as? String) ?? (obj["event"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !rawType.isEmpty else { return }
+
+        // Support both flat envelope {"type":"detail_card", ...} and nested {"type":"detail_card","data":{...}}
+        let payloadData: Data
+        if let nested = obj["data"] ?? obj["payload"],
+           JSONSerialization.isValidJSONObject(nested),
+           let nestedBytes = try? JSONSerialization.data(withJSONObject: nested) {
+            payloadData = nestedBytes
+        } else {
+            payloadData = rawData
+        }
+
+        let decoder = JSONBridge.decoder
+        switch rawType {
+        case "stream_tts_start", "tts_stream_start":
+            if let evt = try? decoder.decode(StreamTTSStartEvent.self, from: payloadData) {
+                await MainActor.run { self.onStreamTTSStart?(evt) }
+            }
+        case "stream_tts_end", "tts_stream_end":
+            let evt = (try? decoder.decode(StreamTTSEndEvent.self, from: payloadData)) ?? StreamTTSEndEvent()
+            await MainActor.run { self.onStreamTTSEnd?(evt) }
+        case "detail_card", "voice_detail_card":
+            if let card = try? decoder.decode(VoiceDetailCard.self, from: payloadData) {
+                await MainActor.run { self.onVoiceDetailCard?(card) }
+            }
+        case "voice_turn_done":
+            if let done = try? decoder.decode(VoiceTurnDoneEvent.self, from: payloadData) {
+                await MainActor.run { self.onVoiceTurnDone?(done) }
+            }
+        case "degraded", "voice_degraded":
+            if let deg = try? decoder.decode(VoiceDegradedEvent.self, from: payloadData) {
+                await MainActor.run { self.onVoiceDegraded?(deg) }
+            }
+        case "audio_stop":
+            let stop = (try? decoder.decode(AudioStopEvent.self, from: payloadData)) ?? AudioStopEvent(reason: "barge_in")
+            await MainActor.run { self.onAudioStop?(stop) }
+        default:
+            break
+        }
+    }
+
+    func sendVoiceWSAbort(
+        gen: UInt64,
+        playedMs: Int,
+        spokenChars: Int = 0,
+        partialSpokenText: String = ""
+    ) {
+        let wsTask = stateLock.withLock { _voiceWSConnected ? _voiceWSTask : nil }
+        guard let wsTask = wsTask else { return }
+        var body: [String: Any] = [
+            "type": "abort",
+            "gen": gen,
+            "played_ms": max(0, playedMs),
+            "playedMs": max(0, playedMs)
+        ]
+        if spokenChars > 0 {
+            body["spoken_chars"] = spokenChars
+            body["spokenChars"] = spokenChars
+        }
+        if !partialSpokenText.isEmpty {
+            body["partial_spoken_text"] = partialSpokenText
+            body["partialSpokenText"] = partialSpokenText
+        }
+        guard let str = JSONBridge.dictToJSONString(body) else { return }
+        wsTask.send(.string(str)) { _ in }
+    }
+
+    func sendVoiceWSPlayedProgress(gen: UInt64, playedMs: Int) {
+        let wsTask = stateLock.withLock { _voiceWSConnected ? _voiceWSTask : nil }
+        guard let wsTask = wsTask else { return }
+        let body: [String: Any] = [
+            "type": "played_progress",
+            "gen": gen,
+            "played_ms": max(0, playedMs),
+            "playedMs": max(0, playedMs)
+        ]
+        guard let str = JSONBridge.dictToJSONString(body) else { return }
+        wsTask.send(.string(str)) { _ in }
+    }
+
     @discardableResult
     func sendVoiceInput(text: String, mode: String, target: String = "app_sidebar") async -> VoiceInputResponse? {
         let body: [String: Any] = [
@@ -1005,12 +1249,47 @@ final class DaemonClient: @unchecked Sendable {
         return try? JSONBridge.decoder.decode(VoiceInputResponse.self, from: data)
     }
 
-    func sendBargeIn() async {
-        _ = await postJSON(path: "api/voice/barge-in", body: [:], timeout: 3)
+    func sendBargeIn(
+        gen: UInt64? = nil,
+        playedMs: Int? = nil,
+        spokenChars: Int? = nil,
+        partialSpokenText: String? = nil
+    ) async {
+        var body: [String: Any] = [:]
+        if let gen = gen {
+            body["gen"] = gen
+        }
+        if let playedMs = playedMs {
+            body["played_ms"] = max(0, playedMs)
+            body["playedMs"] = max(0, playedMs)
+        }
+        if let spokenChars = spokenChars {
+            body["spoken_chars"] = max(0, spokenChars)
+            body["spokenChars"] = max(0, spokenChars)
+        }
+        if let partial = partialSpokenText, !partial.isEmpty {
+            body["partial_spoken_text"] = partial
+            body["partialSpokenText"] = partial
+        }
+        _ = await postJSON(path: "api/voice/barge-in", body: body, timeout: 3)
     }
 
     func sendVoiceWarmup() async {
         _ = await postJSON(path: "api/voice/warmup", body: [:], timeout: 4)
+    }
+
+    func sendSTTKeepalive() async {
+        _ = await postJSON(path: "api/voice/warmup", body: ["target": "stt", "keepalive": true], timeout: 4)
+    }
+
+    @discardableResult
+    func warmupVoiceProcess() async -> Bool {
+        return await postJSON(path: "api/voice/warmup", body: ["target": "both"], timeout: 6) != nil
+    }
+
+    @discardableResult
+    func stopVoiceProcess() async -> VoiceRuntimeStatus? {
+        return await postVoiceRuntimeAction(path: "api/voice/stop", body: [:], timeout: 10)
     }
 
     func fetchVoiceRuntime() async -> VoiceRuntimeStatus? {
@@ -1027,9 +1306,10 @@ final class DaemonClient: @unchecked Sendable {
     }
 
     @discardableResult
-    func uninstallVoiceRuntime(removeModels: Bool = true) async -> VoiceRuntimeStatus? {
+    func uninstallVoiceRuntime(removeModels: Bool = true, keepRuntime: Bool = false) async -> VoiceRuntimeStatus? {
         let body: [String: Any] = [
-            "removeModels": removeModels
+            "removeModels": removeModels,
+            "keepRuntime": keepRuntime
         ]
         return await postVoiceRuntimeAction(path: "api/voice/uninstall", body: body, timeout: 30)
     }
@@ -1079,23 +1359,228 @@ final class DaemonClient: @unchecked Sendable {
         }
     }
 
+    /// Transcribes trimmed 16kHz mono WAV via binary `audio/wav` POST (eliminating double Base64!).
+    /// Automatically falls back to legacy JSON `{audioBase64}` only if an older daemon rejects binary `audio/wav`.
     func transcribeAudio(
         wavData: Data,
         backend: String,
         hotwords: [String],
         language: String = "auto",
-        timeout: TimeInterval = 6.0
+        timeout: TimeInterval = 8.0
     ) async -> VoiceTranscribeResponse? {
+        // Keep hotwords concise (<= 15) so small local ASR models (0.6B) aren't over-biased
+        let compactHotwords = Array(hotwords.prefix(15))
+
+        // 1. Preferred zero-Base64 binary upload
+        if var comps = URLComponents(url: baseURL.appendingPathComponent("api/voice/transcribe"), resolvingAgainstBaseURL: false) {
+            var q: [URLQueryItem] = [
+                URLQueryItem(name: "backend", value: backend),
+                URLQueryItem(name: "language", value: language),
+                URLQueryItem(name: "trim_silence", value: "true")
+            ]
+            if !compactHotwords.isEmpty {
+                q.append(URLQueryItem(name: "hotwords", value: compactHotwords.joined(separator: ",")))
+            }
+            comps.queryItems = q
+            if let url = comps.url {
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = timeout
+                req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+                req.httpBody = wavData
+                do {
+                    let (data, resp) = try await session.data(for: req)
+                    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                    if (200...299).contains(code) {
+                        return try? JSONBridge.decoder.decode(VoiceTranscribeResponse.self, from: data)
+                    }
+                    // If daemon explicitly rejected binary Content-Type (400/415), fall through to legacy JSON
+                    if code != 400 && code != 415 {
+                        return nil
+                    }
+                } catch {
+                    return nil
+                }
+            }
+        }
+
+        // 2. Legacy JSON fallback for older daemon binaries
         let body: [String: Any] = [
             "audioBase64": wavData.base64EncodedString(),
             "backend": backend,
             "language": language,
-            "hotwords": hotwords
+            "hotwords": compactHotwords
         ]
         guard let data = await postJSON(path: "api/voice/transcribe", body: body, timeout: timeout) else {
             return nil
         }
         return try? JSONBridge.decoder.decode(VoiceTranscribeResponse.self, from: data)
+    }
+
+    /// Short-input Dictation endpoint (`POST /api/voice/dictation`):
+    /// prefers binary WAV upload with foreground context headers/query, or JSON text fallback.
+    func sendDictation(
+        wavData: Data?,
+        text: String? = nil,
+        activeApp: String = "",
+        activeBundleID: String = "",
+        windowTitle: String = "",
+        routeHint: String = "type",
+        backend: String = "qwen3_asr",
+        hotwords: [String] = [],
+        timeout: TimeInterval = 12.0
+    ) async -> VoiceDictationResponse? {
+        let compactHotwords = Array(hotwords.prefix(15))
+
+        if let wav = wavData, !wav.isEmpty,
+           var comps = URLComponents(url: baseURL.appendingPathComponent("api/voice/dictation"), resolvingAgainstBaseURL: false) {
+            var q: [URLQueryItem] = [
+                URLQueryItem(name: "backend", value: backend),
+                URLQueryItem(name: "route_hint", value: routeHint)
+            ]
+            if !activeApp.isEmpty { q.append(URLQueryItem(name: "active_app", value: activeApp)) }
+            if !activeBundleID.isEmpty { q.append(URLQueryItem(name: "active_bundle_id", value: activeBundleID)) }
+            if !windowTitle.isEmpty { q.append(URLQueryItem(name: "window_title", value: String(windowTitle.prefix(120)))) }
+            if !compactHotwords.isEmpty { q.append(URLQueryItem(name: "hotwords", value: compactHotwords.joined(separator: ","))) }
+            if let draft = text, !draft.isEmpty { q.append(URLQueryItem(name: "draft_text", value: draft)) }
+            comps.queryItems = q
+            if let url = comps.url {
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = timeout
+                req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+                req.httpBody = wav
+                if let (data, resp) = try? await session.data(for: req),
+                   let http = resp as? HTTPURLResponse {
+                    if (200...299).contains(http.statusCode),
+                       let decoded = try? JSONBridge.decoder.decode(VoiceDictationResponse.self, from: data) {
+                        return decoded
+                    }
+                    if http.statusCode != 400 && http.statusCode != 415 {
+                        return nil
+                    }
+                }
+            }
+        }
+
+        var body: [String: Any] = [
+            "active_app": activeApp,
+            "activeApp": activeApp,
+            "active_bundle_id": activeBundleID,
+            "window_title": String(windowTitle.prefix(120)),
+            "windowTitle": String(windowTitle.prefix(120)),
+            "route_hint": routeHint,
+            "routeHint": routeHint,
+            "backend": backend,
+            "hotwords": compactHotwords
+        ]
+        if let text = text, !text.isEmpty {
+            body["text"] = text
+        }
+        if let wav = wavData, !wav.isEmpty {
+            body["audio_b64"] = wav.base64EncodedString()
+            body["audioBase64"] = wav.base64EncodedString()
+        }
+        guard let data = await postJSON(path: "api/voice/dictation", body: body, timeout: timeout) else {
+            return nil
+        }
+        return try? JSONBridge.decoder.decode(VoiceDictationResponse.self, from: data)
+    }
+
+    /// Semantic End-of-Turn detection (`POST /api/voice/turn-detect`).
+    /// Uses a strict short timeout so endpointing stays snappy even if backend is busy.
+    func detectTurnEnd(
+        pcm16Data: Data?,
+        sampleRate: Int = 16000,
+        partialText: String,
+        silenceMs: Int,
+        timeout: TimeInterval = 0.9
+    ) async -> VoiceTurnDetectResponse? {
+        if let pcm = pcm16Data, !pcm.isEmpty,
+           var comps = URLComponents(url: baseURL.appendingPathComponent("api/voice/turn-detect"), resolvingAgainstBaseURL: false) {
+            comps.queryItems = [
+                URLQueryItem(name: "sample_rate", value: String(sampleRate)),
+                URLQueryItem(name: "partial_text", value: partialText),
+                URLQueryItem(name: "silence_ms", value: String(max(0, silenceMs)))
+            ]
+            if let url = comps.url {
+                var req = URLRequest(url: url)
+                req.httpMethod = "POST"
+                req.timeoutInterval = timeout
+                req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                req.httpBody = pcm
+                if let (data, resp) = try? await session.data(for: req),
+                   let http = resp as? HTTPURLResponse {
+                    if (200...299).contains(http.statusCode),
+                       let decoded = try? JSONBridge.decoder.decode(VoiceTurnDetectResponse.self, from: data) {
+                        return decoded
+                    }
+                    if http.statusCode != 400 && http.statusCode != 415 {
+                        return nil
+                    }
+                }
+            }
+        }
+
+        var body: [String: Any] = [
+            "sample_rate": sampleRate,
+            "sampleRate": sampleRate,
+            "partial_text": partialText,
+            "partialText": partialText,
+            "silence_ms": max(0, silenceMs),
+            "silenceMs": max(0, silenceMs)
+        ]
+        if let pcm = pcm16Data, !pcm.isEmpty {
+            let b64 = pcm.base64EncodedString()
+            body["audio_b64"] = b64
+            body["audio_base64"] = b64
+        }
+        guard let data = await postJSON(path: "api/voice/turn-detect", body: body, timeout: timeout) else {
+            return nil
+        }
+        return try? JSONBridge.decoder.decode(VoiceTurnDetectResponse.self, from: data)
+    }
+
+    /// Fetches voice provider statuses & masked configs (`GET /api/voice/providers`).
+    func fetchVoiceProviders() async -> VoiceProviderStatus? {
+        return await getJSON(path: "api/voice/providers", as: VoiceProviderStatus.self, timeout: 6)
+    }
+
+    /// Tests connectivity for a configured voice provider (`POST /api/voice/providers/test`).
+    /// Preserves non-2xx JSON error bodies (HTTP 400 / 502) so real backend diagnostics are surfaced.
+    func testVoiceProvider(providerId: String) async -> (ok: Bool, message: String) {
+        let body: [String: Any] = [
+            "provider": providerId,
+            "provider_id": providerId,
+            "id": providerId
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else {
+            return (false, "请求编码失败")
+        }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/voice/providers/test"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let ok = ((obj["ok"] as? Bool) ?? false) && (200...299).contains(code)
+                let msg = (obj["message"] as? String)
+                    ?? (obj["error"] as? String)
+                    ?? (ok ? "连通性测试通过" : "连通性测试未通过（HTTP \(code)）")
+                return (ok, msg)
+            }
+            if (200...299).contains(code) {
+                return (true, "连通性测试通过")
+            }
+            let rawText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (false, (rawText?.isEmpty == false) ? rawText! : "连通性测试失败（HTTP \(code)）")
+        } catch {
+            return (false, "测试连通性失败：\(error.localizedDescription)")
+        }
     }
 
     func auditionVoice(voiceId: String, emotion: String, text: String) async -> Bool {

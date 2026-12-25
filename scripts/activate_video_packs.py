@@ -78,7 +78,7 @@ def sync_pack(char_id: str, catalog_entry: dict, dry_run: bool = False) -> int:
     raw_pool = catalog_entry.get("dailyIdlePool", [])
     avail_pool = [c for c in raw_pool if c in videos_map]
     if not avail_pool:
-        avail_pool = [c for c in videos_map.keys() if c != "idle"] or [fallback_clip]
+        avail_pool = [m["id"] for m in motion_catalog] or [fallback_clip]
     manifest["dailyIdlePool"] = avail_pool
 
     # Merge stageFx from catalog for ready clips while preserving existing manual tweaks in pack.json

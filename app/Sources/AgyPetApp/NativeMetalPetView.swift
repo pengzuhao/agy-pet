@@ -441,7 +441,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         var lastPlayed: String
     }
     private var shuffleBags: [String: ShuffleBagState] = [:]
-    private var defaultIdleNeedsBreath: Bool = true
     private var workPhase: String = ""
     private var workPhaseIdx: Int = 0
     private var taskEventActive: Bool = false
@@ -1472,7 +1471,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         self.fadeWaitingForFrame = false
         self.pendingTargetSlot = -1
         self.currentClip = ""
-        self.defaultIdleNeedsBreath = true
         self.workPhase = ""
         self.workPhaseIdx = 0
         self.taskEventActive = false
@@ -1932,7 +1930,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         if (changed || announce) && (packId.isEmpty || packId == self.packId) && !isSwitchingPack && !isShowcase && !taskEventActive {
             if currentState == .idle && currentBehavior == .none {
                 previewActive = false
-                defaultIdleNeedsBreath = false
                 playIdleFromConfig(immediate: false, preferredFirst: addedClip)
             } else if announce {
                 let preview = (nextMode == "pinned" && !nextPin.isEmpty) ? nextPin : (!addedClip.isEmpty ? addedClip : (nextClips.first ?? "idle"))
@@ -2506,9 +2503,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             let valid = custom.filter { videosMap[$0] != nil }
             if !valid.isEmpty { return valid }
         }
-        let raw = (manifest?.dailyIdlePool ?? []).filter { $0 != "idle" && videosMap[$0] != nil }
+        let raw = (manifest?.dailyIdlePool ?? []).filter { videosMap[$0] != nil }
         if !raw.isEmpty { return raw }
-        return (manifest?.motionCatalog ?? []).map { $0.id }.filter { $0 != "idle" && videosMap[$0] != nil }
+        let catalogAll = (manifest?.motionCatalog ?? []).map { $0.id }.filter { videosMap[$0] != nil }
+        if !catalogAll.isEmpty { return catalogAll }
+        return videosMap.keys.sorted()
     }
 
     private func customWorkClips() -> [String] {
@@ -2620,7 +2619,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
         flipX = false
         if currentState == .idle {
-            defaultIdleNeedsBreath = true
             playIdleFromConfig(immediate: immediate)
             return
         }
@@ -2833,11 +2831,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             return
         }
 
-        // Smart default idle: calm idle breath cycles <-> 1 unique clip from Fisher-Yates daily shuffle-bag
+        // Smart default idle: smooth Fisher-Yates shuffle-bag rotation across all clips in defaultDailyPool()
         let daily = defaultDailyPool()
         let idleClip = resolveBestClip([], fallbackState: "idle", preferNonIdle: false)
         if daily.isEmpty {
             if !idleClip.isEmpty { playClip(idleClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil) }
+            return
+        }
+        if daily.count == 1 {
+            playClip(daily[0], loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
             return
         }
 
@@ -2861,23 +2863,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             self.playIdleFromConfig(immediate: false)
         }
 
-        if defaultIdleNeedsBreath && !idleClip.isEmpty && preferredFirst.isEmpty {
-            defaultIdleNeedsBreath = false
-            playClip(idleClip, loop: true, immediate: immediate, forceReplay: false, onFinished: nil)
-            carouselTimer?.invalidate()
-            // Wait ~6.8s then finish the current breath cycle cleanly (~8.8s total) before playing a daily clip.
-            carouselTimer = Timer.scheduledTimer(withTimeInterval: 6.8, repeats: false) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self = self, self.packId == expectedPack else { return }
-                    self.finishCurrentLoopCycleThen(advance)
-                }
-            }
-        } else {
-            defaultIdleNeedsBreath = true
-            let nextDaily = drawFromShuffleBag(bagKey: "default_daily", rawPool: daily, preferredFirst: preferredFirst)
-            guard !nextDaily.isEmpty else { return }
-            playClip(nextDaily, loop: false, immediate: immediate, forceReplay: true, onFinished: advance)
-        }
+        let nextDaily = drawFromShuffleBag(bagKey: "default_daily", rawPool: daily, preferredFirst: preferredFirst)
+        guard !nextDaily.isEmpty else { return }
+        playClip(nextDaily, loop: false, immediate: immediate, forceReplay: true, onFinished: advance)
     }
 
     private func playWorkPhaseLoop(_ phase: String, immediate: Bool) {

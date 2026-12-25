@@ -26,6 +26,14 @@ const (
 
 var safeIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+type diskWriteJob struct {
+	dir      string
+	maxBytes int64
+	cacheKey string
+	wav      []byte
+	done     chan struct{}
+}
+
 // Cache stores recently synthesized WAV files in L0 memory + L1 persistent disk LRU cache,
 // and resolves semantic cue WAVs with variant rotation from <repoRoot>/voice-engine/cues/.
 type Cache struct {
@@ -40,6 +48,9 @@ type Cache struct {
 	diskMaxBytes   int64
 	lastCueVariant map[string]string
 	seq            atomic.Uint64
+
+	diskWriteCh   chan diskWriteJob
+	diskWorkerOne sync.Once
 }
 
 // DefaultDiskCacheDir resolves the L1 TTS disk cache directory.
@@ -122,7 +133,30 @@ func NewCache(maxSize int, repoRoot string) *Cache {
 		diskDir:        DefaultDiskCacheDir(),
 		diskMaxBytes:   DefaultDiskCacheMaxBytes,
 		lastCueVariant: make(map[string]string),
+		diskWriteCh:    make(chan diskWriteJob, 64),
 	}
+}
+
+func (c *Cache) ensureDiskWorker() {
+	c.diskWorkerOne.Do(func() {
+		go func() {
+			for job := range c.diskWriteCh {
+				if job.done != nil {
+					close(job.done)
+					continue
+				}
+				c.writeDiskEntry(job.dir, job.maxBytes, job.cacheKey, job.wav)
+			}
+		}()
+	})
+}
+
+// FlushDisk waits until all queued asynchronous L1 disk writes and LRU sweeps have completed.
+func (c *Cache) FlushDisk() {
+	c.ensureDiskWorker()
+	done := make(chan struct{})
+	c.diskWriteCh <- diskWriteJob{done: done}
+	<-done
 }
 
 // SetDiskCache configures (or disables when dir=="") the L1 disk cache directory and byte cap.
@@ -146,7 +180,8 @@ func (c *Cache) Put(wav []byte) string {
 	return id
 }
 
-// PutTTS stores WAV bytes in L0 memory and persists to the L1 disk LRU cache indexed by cacheKey.
+// PutTTS stores WAV bytes in L0 memory immediately and persists to the L1 disk LRU cache
+// asynchronously off the TTS hot path so disk I/O and LRU directory scans never stall TTFA.
 func (c *Cache) PutTTS(cacheKey string, wav []byte) string {
 	id := fmt.Sprintf("tts-%d", c.seq.Add(1))
 	c.PutWithID(id, wav)
@@ -160,7 +195,19 @@ func (c *Cache) PutTTS(cacheKey string, wav []byte) string {
 		c.mu.Unlock()
 
 		if diskDir != "" && len(wav) > 0 {
-			c.writeDiskEntry(diskDir, diskMax, cacheKey, wav)
+			wavCopy := make([]byte, len(wav))
+			copy(wavCopy, wav)
+			c.ensureDiskWorker()
+			select {
+			case c.diskWriteCh <- diskWriteJob{
+				dir:      diskDir,
+				maxBytes: diskMax,
+				cacheKey: cacheKey,
+				wav:      wavCopy,
+			}:
+			default:
+				// Queue saturated: drop disk write rather than blocking live audio playback.
+			}
 		}
 	}
 	return id

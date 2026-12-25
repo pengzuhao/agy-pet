@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Carbon
 
 enum VoiceHotkeyMode: String, Sendable {
@@ -6,27 +7,62 @@ enum VoiceHotkeyMode: String, Sendable {
     case dispatch = "dispatch"
 }
 
-/// Global voice hotkey manager using Carbon RegisterEventHotKey.
+/// Global voice hotkey manager using Carbon RegisterEventHotKey + NSEvent monitors for Dictation:
 /// - ⌥Space      -> mode = "auto" (push-to-talk: companion brain decides chat / status / dispatch)
 /// - ⌥⇧Space     -> mode = "dispatch" (push-to-talk: force dispatch task to Antigravity sidebar)
 /// - ⌥⌃Space     -> toggle continuous hands-free chat mode
-/// Works without requiring macOS Accessibility permissions and supports both press & release.
+/// - Right-Option (hold) -> short-input Dictation (hold-to-talk, release to polish & inject at cursor)
+/// - Right-Option (double-tap within 300ms) -> lock long-dictation mode (tap Right-Option again to finish)
+/// - Esc (while recording) -> zero-residue cancel
+/// - Tab (while dictating) -> cycle dictation target (打字上屏 / 问桌宠 / 派发任务)
 @MainActor
 final class HotkeyManager {
     nonisolated(unsafe) private var hotKeyRefs: [EventHotKeyRef] = []
     nonisolated(unsafe) private var eventHandlerRef: EventHandlerRef?
+    nonisolated(unsafe) private var globalFlagsMonitor: Any?
+    nonisolated(unsafe) private var localFlagsMonitor: Any?
+    nonisolated(unsafe) private var globalKeyMonitor: Any?
+    nonisolated(unsafe) private var localKeyMonitor: Any?
+
     private var activeMode: VoiceHotkeyMode?
     private var activeModePressedAt: TimeInterval = 0
     private(set) var registrationStatuses: [HotkeyRegistrationStatus] = []
 
+    // Dictation gesture state (Right-Option hold / 300ms double-tap lock / Esc cancel)
+    var dictationHotkeyEnabled: Bool = true
+    private var isRightOptionDown: Bool = false
+    private var rightOptionDownAt: TimeInterval = 0
+    private var rightOptionChordedWithOtherKey: Bool = false
+    private var lastRightOptionTapUpAt: TimeInterval = 0
+    private var dictationHoldTimer: Timer?
+    private(set) var isDictationHoldActive: Bool = false
+    private(set) var isDictationLocked: Bool = false
+    private var ignoreNextRightOptionUp: Bool = false
+
+    /// Optional query telling `HotkeyManager` whether any voice capture/dictation is currently recording
+    /// so `Esc` can cleanly cancel active captures.
+    var isRecordingActiveProvider: (() -> Bool)?
+
+    // Existing voice callbacks (100% backward compatible)
     var onPress: ((VoiceHotkeyMode) -> Void)?
     var onRelease: ((VoiceHotkeyMode) -> Void)?
     var onToggleChatMode: (() -> Void)?
+
+    // New Dictation & Escape callbacks
+    var onDictationStart: ((_ locked: Bool) -> Void)?
+    var onDictationStop: (() -> Void)?
+    var onDictationCancel: (() -> Void)?
+    var onDictationCycleTarget: (() -> Void)?
+    var onEscapeCancel: (() -> Void)?
 
     private static let signature: OSType = 0x41475950 // 'AGYP'
     private static let idAuto: UInt32 = 1
     private static let idDispatch: UInt32 = 2
     private static let idChatModeToggle: UInt32 = 3
+
+    private static let dictationHoldDisambiguationSec: TimeInterval = 0.16
+    private static let dictationDoubleTapWindowSec: TimeInterval = 0.30
+    private static let dictationQuickTapMaxSec: TimeInterval = 0.28
 
     deinit {
         for ref in hotKeyRefs {
@@ -35,11 +71,25 @@ final class HotkeyManager {
         if let handler = eventHandlerRef {
             RemoveEventHandler(handler)
         }
+        if let m = globalFlagsMonitor { NSEvent.removeMonitor(m) }
+        if let m = localFlagsMonitor { NSEvent.removeMonitor(m) }
+        if let m = globalKeyMonitor { NSEvent.removeMonitor(m) }
+        if let m = localKeyMonitor { NSEvent.removeMonitor(m) }
     }
 
     func resetActiveMode() {
         activeMode = nil
         activeModePressedAt = 0
+    }
+
+    func resetDictationGestureState() {
+        dictationHoldTimer?.invalidate()
+        dictationHoldTimer = nil
+        isDictationHoldActive = false
+        isDictationLocked = false
+        isRightOptionDown = false
+        rightOptionChordedWithOtherKey = false
+        ignoreNextRightOptionUp = false
     }
 
     func register() {
@@ -67,43 +117,96 @@ final class HotkeyManager {
             &eventHandlerRef
         )
 
-        guard status == noErr else {
+        if status != noErr {
             let errMsg = "系统事件监听器安装失败（错误码 \(status)）"
             registrationStatuses = [
                 HotkeyRegistrationStatus(id: "chat_mode", shortcut: "⌥ ⌃ Space", label: "开启/关闭连续聊天模式（免唤醒）", registered: false, statusCode: status, message: errMsg),
                 HotkeyRegistrationStatus(id: "voice_auto", shortcut: "⌥ Space", label: "按住语音对话（自动判断）", registered: false, statusCode: status, message: errMsg),
                 HotkeyRegistrationStatus(id: "voice_dispatch", shortcut: "⌥ ⇧ Space", label: "按住直发侧边栏任务", registered: false, statusCode: status, message: errMsg)
             ]
-            return
+        } else {
+            // 3) Option + Control + Space -> toggle hands-free continuous chat mode
+            registerSingle(
+                keyCode: UInt32(kVK_Space),
+                modifiers: UInt32(optionKey | controlKey),
+                id: Self.idChatModeToggle,
+                metaId: "chat_mode",
+                shortcut: "⌥ ⌃ Space",
+                label: "开启/关闭连续聊天模式（免唤醒）"
+            )
+            // 1) Option + Space -> auto
+            registerSingle(
+                keyCode: UInt32(kVK_Space),
+                modifiers: UInt32(optionKey),
+                id: Self.idAuto,
+                metaId: "voice_auto",
+                shortcut: "⌥ Space",
+                label: "按住语音对话（自动判断）"
+            )
+            // 2) Option + Shift + Space -> dispatch
+            registerSingle(
+                keyCode: UInt32(kVK_Space),
+                modifiers: UInt32(optionKey | shiftKey),
+                id: Self.idDispatch,
+                metaId: "voice_dispatch",
+                shortcut: "⌥ ⇧ Space",
+                label: "按住直发侧边栏任务"
+            )
         }
 
-        // 3) Option + Control + Space -> toggle hands-free continuous chat mode
-        registerSingle(
-            keyCode: UInt32(kVK_Space),
-            modifiers: UInt32(optionKey | controlKey),
-            id: Self.idChatModeToggle,
-            metaId: "chat_mode",
-            shortcut: "⌥ ⌃ Space",
-            label: "开启/关闭连续聊天模式（免唤醒）"
-        )
-        // 1) Option + Space -> auto
-        registerSingle(
-            keyCode: UInt32(kVK_Space),
-            modifiers: UInt32(optionKey),
-            id: Self.idAuto,
-            metaId: "voice_auto",
-            shortcut: "⌥ Space",
-            label: "按住语音对话（自动判断）"
-        )
-        // 2) Option + Shift + Space -> dispatch
-        registerSingle(
-            keyCode: UInt32(kVK_Space),
-            modifiers: UInt32(optionKey | shiftKey),
-            id: Self.idDispatch,
-            metaId: "voice_dispatch",
-            shortcut: "⌥ ⇧ Space",
-            label: "按住直发侧边栏任务"
-        )
+        installDictationMonitors()
+    }
+
+    private func installDictationMonitors() {
+        removeDictationMonitors()
+
+        globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleFlagsChanged(event)
+            }
+        }
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.handleFlagsChanged(event)
+            return event
+        }
+
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleKeyDown(event)
+            }
+        }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let consumed = self?.handleKeyDown(event) ?? false
+            return consumed ? nil : event
+        }
+
+        registrationStatuses.append(HotkeyRegistrationStatus(
+            id: "voice_dictation",
+            shortcut: "右 ⌥",
+            label: "短输入上屏（按住说 / 双击锁定 / Esc 取消）",
+            registered: true,
+            statusCode: 0,
+            message: "已生效"
+        ))
+    }
+
+    private func removeDictationMonitors() {
+        if let m = globalFlagsMonitor {
+            NSEvent.removeMonitor(m)
+            globalFlagsMonitor = nil
+        }
+        if let m = localFlagsMonitor {
+            NSEvent.removeMonitor(m)
+            localFlagsMonitor = nil
+        }
+        if let m = globalKeyMonitor {
+            NSEvent.removeMonitor(m)
+            globalKeyMonitor = nil
+        }
+        if let m = localKeyMonitor {
+            NSEvent.removeMonitor(m)
+            localKeyMonitor = nil
+        }
     }
 
     private func registerSingle(
@@ -158,9 +261,143 @@ final class HotkeyManager {
             RemoveEventHandler(handler)
             eventHandlerRef = nil
         }
-        activeMode = nil
-        activeModePressedAt = 0
+        removeDictationMonitors()
+        resetActiveMode()
+        resetDictationGestureState()
     }
+
+    // MARK: - Right-Option Dictation & Esc/Tab Monitors
+
+    private func handleFlagsChanged(_ event: NSEvent) {
+        guard dictationHotkeyEnabled else { return }
+
+        // Only react to Right-Option (keyCode 61)
+        guard event.keyCode == UInt16(kVK_RightOption) else {
+            // Another modifier (Shift/Ctrl/Cmd) pressed while Right-Option is down -> treat as chord, not Dictation!
+            if isRightOptionDown {
+                cancelPendingDictationHold()
+                rightOptionChordedWithOtherKey = true
+            }
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let optionDown = event.modifierFlags.contains(.option)
+        let otherMods = event.modifierFlags.intersection([.command, .control, .shift])
+
+        if optionDown && !isRightOptionDown {
+            isRightOptionDown = true
+            rightOptionDownAt = now
+            rightOptionChordedWithOtherKey = !otherMods.isEmpty
+
+            if rightOptionChordedWithOtherKey {
+                return
+            }
+
+            // If currently in locked long-dictation mode, tapping Right-Option stops & commits!
+            if isDictationLocked {
+                isDictationLocked = false
+                isDictationHoldActive = false
+                ignoreNextRightOptionUp = true
+                lastRightOptionTapUpAt = 0
+                onDictationStop?()
+                return
+            }
+
+            // Check 300ms double-tap window -> enter locked long-dictation mode immediately!
+            if lastRightOptionTapUpAt > 0 && (now - lastRightOptionTapUpAt) <= Self.dictationDoubleTapWindowSec {
+                lastRightOptionTapUpAt = 0
+                cancelPendingDictationHold()
+                isDictationLocked = true
+                isDictationHoldActive = false
+                ignoreNextRightOptionUp = true
+                onDictationStart?(true)
+                return
+            }
+
+            // Otherwise schedule short chord-disambiguation timer (160ms) before starting hold-to-talk
+            cancelPendingDictationHold()
+            dictationHoldTimer = Timer.scheduledTimer(
+                withTimeInterval: Self.dictationHoldDisambiguationSec,
+                repeats: false
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self = self,
+                          self.isRightOptionDown,
+                          !self.rightOptionChordedWithOtherKey,
+                          !self.isDictationLocked,
+                          self.activeMode == nil else { return }
+                    self.dictationHoldTimer = nil
+                    self.isDictationHoldActive = true
+                    self.onDictationStart?(false)
+                }
+            }
+        } else if !optionDown && isRightOptionDown {
+            isRightOptionDown = false
+            cancelPendingDictationHold()
+
+            if ignoreNextRightOptionUp {
+                ignoreNextRightOptionUp = false
+                return
+            }
+
+            if isDictationHoldActive {
+                isDictationHoldActive = false
+                onDictationStop?()
+                return
+            }
+
+            // Quick tap release without chording -> arm 300ms double-tap window
+            let heldSec = now - rightOptionDownAt
+            if !rightOptionChordedWithOtherKey && heldSec <= Self.dictationQuickTapMaxSec {
+                lastRightOptionTapUpAt = now
+            } else {
+                lastRightOptionTapUpAt = 0
+            }
+            rightOptionChordedWithOtherKey = false
+        }
+    }
+
+    @discardableResult
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
+        // Any key pressed while Right-Option is held disqualifies Right-Option hold-to-talk (e.g. Right-Option + Space)
+        if isRightOptionDown && !isDictationHoldActive && !isDictationLocked {
+            cancelPendingDictationHold()
+            rightOptionChordedWithOtherKey = true
+        }
+
+        let keyCode = Int(event.keyCode)
+
+        // Esc during active dictation or voice recording -> zero-residue cancel!
+        if keyCode == kVK_Escape {
+            if isDictationHoldActive || isDictationLocked {
+                resetDictationGestureState()
+                onDictationCancel?()
+                return true
+            }
+            if activeMode != nil || (isRecordingActiveProvider?() == true) {
+                resetActiveMode()
+                onEscapeCancel?()
+                return true
+            }
+            return false
+        }
+
+        // Tab while actively dictating -> cycle dictation route target (打字上屏 / 问桌宠 / 派发任务)
+        if keyCode == kVK_Tab && (isDictationHoldActive || isDictationLocked) {
+            onDictationCycleTarget?()
+            return true
+        }
+
+        return false
+    }
+
+    private func cancelPendingDictationHold() {
+        dictationHoldTimer?.invalidate()
+        dictationHoldTimer = nil
+    }
+
+    // MARK: - Carbon Global Hotkey Handler
 
     private func handleCarbonEvent(_ event: EventRef) -> OSStatus {
         var hotKeyID = EventHotKeyID()
@@ -175,6 +412,12 @@ final class HotkeyManager {
         )
         guard status == noErr, hotKeyID.signature == Self.signature else {
             return OSStatus(eventNotHandledErr)
+        }
+
+        // A Carbon combo hotkey fired (e.g. Right-Option + Space) -> ensure Dictation hold doesn't trigger
+        if isRightOptionDown {
+            cancelPendingDictationHold()
+            rightOptionChordedWithOtherKey = true
         }
 
         let kind = GetEventKind(event)

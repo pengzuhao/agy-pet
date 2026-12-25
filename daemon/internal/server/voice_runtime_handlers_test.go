@@ -70,14 +70,14 @@ func TestVoiceRuntimeHTTPContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var shutdownCalled atomic.Bool
+	var shutdownCalls atomic.Int32
 	ttsClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`))
+			_, _ = w.Write([]byte(`{"ok":true,"pid":42424,"rssMb":1536.4,"metalActiveMb":1840.2}`))
 		case "/shutdown":
-			shutdownCalled.Store(true)
+			shutdownCalls.Add(1)
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -185,13 +185,105 @@ func TestVoiceRuntimeHTTPContracts(t *testing.T) {
 		t.Fatalf("expected setup completion to switch runtimeMode to super, got %q", cfgStore.Get().RuntimeMode)
 	}
 
-	// Put a dummy file in models/ to verify removeModels=true cleans it up.
+	// Put a dummy file in models/ (2 MB) to verify stop keeps it and keepRuntime removes only models.
+	if err := os.MkdirAll(rm.ModelsDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	modelDummy := make([]byte, 2*1024*1024)
+	if err := os.WriteFile(filepath.Join(rm.ModelsDir(), "dummy.bin"), modelDummy, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2b. GET /api/voice/runtime reports live process status/PID/memory when running.
+	resp, err = client.Get(baseURL + "/api/voice/runtime")
+	if err != nil {
+		t.Fatalf("GET /api/voice/runtime (running) failed: %v", err)
+	}
+	var runningSt tts.VoiceRuntimeStatus
+	if err := json.NewDecoder(resp.Body).Decode(&runningSt); err != nil {
+		t.Fatalf("decode running runtime status: %v", err)
+	}
+	resp.Body.Close()
+	if runningSt.ProcessStatus != "running" || runningSt.ProcessPID != 42424 || runningSt.ProcessMemMB != 1840 {
+		t.Fatalf("expected running process info (pid=42424 mem=1840), got %+v", runningSt)
+	}
+
+	// 2c. POST /api/voice/stop kills only the voice subprocess, preserving switches & disk files.
+	resp, err = client.Post(baseURL+"/api/voice/stop", "application/json", bytes.NewBufferString(`{}`))
+	if err != nil {
+		t.Fatalf("POST /api/voice/stop failed: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on /api/voice/stop, got %d", resp.StatusCode)
+	}
+	var afterStop tts.VoiceRuntimeStatus
+	if err := json.NewDecoder(resp.Body).Decode(&afterStop); err != nil {
+		t.Fatalf("decode stop response: %v", err)
+	}
+	resp.Body.Close()
+	if afterStop.ProcessStatus != tts.StatusSleeping || afterStop.ProcessMemMB != 0 {
+		t.Fatalf("expected sleeping process after /api/voice/stop, got %+v", afterStop)
+	}
+	if !afterStop.Installed || !afterStop.Ready {
+		t.Fatalf("expected runtime still installed/ready after /api/voice/stop, got %+v", afterStop)
+	}
+	if shutdownCalls.Load() < 1 {
+		t.Fatal("expected /api/voice/stop to call /shutdown on active voice engine")
+	}
+	if cfgStore.Get().RuntimeMode != model.RuntimeModeSuper || !cfgStore.Get().TTSEnabled || !cfgStore.Get().STTEnabled {
+		t.Fatalf("expected /api/voice/stop to keep TTS/STT switches and super mode intact, got %+v", cfgStore.Get())
+	}
+	if _, err := os.Stat(filepath.Join(rm.ModelsDir(), "dummy.bin")); err != nil {
+		t.Fatalf("expected /api/voice/stop to keep model files intact, err=%v", err)
+	}
+
+	// 2d. Negative case: keepRuntime=true without removeModels=true returns 400 Bad Request.
+	resp, err = client.Post(baseURL+"/api/voice/uninstall", "application/json", bytes.NewBufferString(`{"removeModels": false, "keepRuntime": true}`))
+	if err != nil {
+		t.Fatalf("POST /api/voice/uninstall invalid keepRuntime failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for keepRuntime without removeModels, got %d", resp.StatusCode)
+	}
+
+	// 2e. POST /api/voice/uninstall with keepRuntime=true cleans only models, preserving Python runtime & config.
+	resp, err = client.Post(baseURL+"/api/voice/uninstall", "application/json", bytes.NewBufferString(`{"removeModels": true, "keepRuntime": true}`))
+	if err != nil {
+		t.Fatalf("POST /api/voice/uninstall (keepRuntime) failed: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK on keepRuntime uninstall, got %d", resp.StatusCode)
+	}
+	var afterModelsClean tts.VoiceRuntimeStatus
+	if err := json.NewDecoder(resp.Body).Decode(&afterModelsClean); err != nil {
+		t.Fatalf("decode keepRuntime uninstall response: %v", err)
+	}
+	resp.Body.Close()
+	if !afterModelsClean.Installed || !afterModelsClean.Ready || afterModelsClean.ModelsDiskUsageMB != 0 {
+		t.Fatalf("expected installed/ready with 0 modelsDiskUsageMB after keepRuntime clean, got %+v", afterModelsClean)
+	}
+	if cfgStore.Get().RuntimeMode != model.RuntimeModeSuper {
+		t.Fatalf("expected keepRuntime model clean to keep super mode, got %q", cfgStore.Get().RuntimeMode)
+	}
+	if _, err := os.Stat(rm.RuntimeDir()); err != nil {
+		t.Fatalf("expected runtime dir preserved when keepRuntime=true, err=%v", err)
+	}
+	if _, err := os.Stat(rm.ModelsDir()); !os.IsNotExist(err) {
+		t.Fatalf("expected models dir removed when keepRuntime=true&removeModels=true, err=%v", err)
+	}
+
+	// Warm up again & recreate models/ so full uninstall test verifies shutdown + full cleanup.
+	if err := ttsMgr.Warmup(context.Background()); err != nil {
+		t.Fatalf("re-warmup failed: %v", err)
+	}
 	if err := os.MkdirAll(rm.ModelsDir(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(rm.ModelsDir(), "dummy.bin"), []byte("1234"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	prevShutdowns := shutdownCalls.Load()
 
 	// 3. POST /api/voice/uninstall stops voice engine, removes runtime + models, switches to minimal mode, emits SSE.
 	resp, err = client.Post(baseURL+"/api/voice/uninstall", "application/json", bytes.NewBufferString(`{"removeModels": true}`))
@@ -210,7 +302,7 @@ func TestVoiceRuntimeHTTPContracts(t *testing.T) {
 	if afterUninstall.Installed || afterUninstall.Ready || afterUninstall.State != tts.RuntimeStateIdle {
 		t.Fatalf("expected idle/uninstalled status after uninstall, got %+v", afterUninstall)
 	}
-	if !shutdownCalled.Load() {
+	if shutdownCalls.Load() <= prevShutdowns {
 		t.Fatal("expected uninstall to shut down active voice engine")
 	}
 	if cfgStore.Get().RuntimeMode != model.RuntimeModeMinimal {

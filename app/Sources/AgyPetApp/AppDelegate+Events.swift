@@ -4,10 +4,11 @@ import AppKit
 @MainActor
 extension AppDelegate {
     func wirePetAndBubbleCallbacks() {
-        // Pet -> Bubble anchor & interactions
+        // Pet -> Bubble & DetailCard anchor & interactions
         petController.onFrameChanged = { [weak self] frame in
             guard let self = self else { return }
             self.bubbleController.updateAnchor(petFrame: frame, bubbleOffsetY: self.petController.bubbleOffsetY)
+            self.detailCardController.updateAnchor(petFrame: frame)
         }
 
         petController.onScaleChangedByGesture = { [weak self] newScale in
@@ -189,6 +190,18 @@ extension AppDelegate {
         bubbleController.onStopSpeechRequested = { [weak self] in
             self?.stopAllSpeech(clearBubbles: false)
         }
+
+        bubbleController.onManualCommitUtteranceRequested = { [weak self] in
+            self?.forceCommitCurrentChatUtterance()
+        }
+
+        bubbleController.onManualExtendWaitRequested = { [weak self] in
+            self?.extendCurrentChatWait()
+        }
+
+        bubbleController.onOpenTranscriptDrawerRequested = { [weak self] in
+            self?.openTranscriptDrawer(initialFilter: .interrupted)
+        }
     }
 
     func wireMonitorCallbacks() {
@@ -224,16 +237,26 @@ extension AppDelegate {
         // System Monitor (Plan B 8 hardware & scene sensors + quiet meeting DND)
         systemMonitor.isSelfRecordingChecker = { [weak self] in
             guard let self = self else { return false }
-            return self.voiceRecognizer.isListening || self.activeVoiceMode != nil || self.chatModePhase == .listening
+            return self.voiceRecognizer.isListening
+                || self.voiceEngine.isCapturing
+                || self.activeVoiceMode != nil
+                || self.isDictationRecording
+                || self.chatModePhase == .listening
         }
 
         systemMonitor.onMeetingStateChanged = { [weak self] inMeeting in
             guard let self = self else { return }
-            if inMeeting && self.config.systemMonitorEnabled && self.config.monitorSceneEnabled {
+            let quietMeeting = inMeeting && self.config.systemMonitorEnabled && self.config.monitorSceneEnabled
+            self.updateVoiceEngineMeetingFlag(quietMeeting)
+            if quietMeeting {
                 // Immediately enter quiet companion mode: silence audio & dismiss non-approval bubbles!
-                if self.audioManager.playbackState.isActive {
+                let streamPlayedMs = self.voiceEngine.stopStreamPlayback(reason: "meeting")
+                if self.audioManager.playbackState.isActive || streamPlayedMs > 0 {
                     self.audioManager.bargeIn()
-                    Task { await self.daemon.sendBargeIn() }
+                    Task { await self.daemon.sendBargeIn(gen: self.activeVoiceTurnGen, playedMs: streamPlayedMs) }
+                }
+                if self.isChatModeActive {
+                    self.pauseChatModeForInterruption()
                 }
                 if !self.bubbleController.isShowingQuota && !self.bubbleController.isShowingSystem {
                     self.bubbleController.clearBubbleStack()
@@ -370,12 +393,102 @@ extension AppDelegate {
             self.audioManager.enqueue(audio)
         }
 
-        daemon.onAudioStop = { [weak self] _ in
-            self?.audioManager.bargeIn()
+        daemon.onAudioStop = { [weak self] stop in
+            guard let self = self else { return }
+            _ = self.voiceEngine.stopStreamPlayback(reason: stop.reason ?? "audio_stop")
+            self.audioManager.bargeIn()
+        }
+
+        daemon.onStreamTTSStart = { [weak self] evt in
+            guard let self = self else { return }
+            let inExplicitVoiceReply = self.activeVoiceMode != nil || self.isChatModeActive || Date() < self.userVoiceReplyGraceUntil
+            if self.isQuietMeetingActive && !inExplicitVoiceReply {
+                return
+            }
+            if !self.config.ttsEnabled {
+                if let text = evt.text, !text.isEmpty {
+                    let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
+                    self.bubbleController.pushBubble(BubblePayload(
+                        id: "stream-\(evt.id)",
+                        text: text,
+                        emotion: evt.emotion ?? "neutral",
+                        ttlMs: dynamicTTL,
+                        kind: evt.kind ?? "speech"
+                    ))
+                }
+                return
+            }
+            // Reject stale streaming starts from an older aborted turn
+            if evt.gen > 0 && self.activeVoiceTurnGen > 0 && evt.gen < self.activeVoiceTurnGen {
+                return
+            }
+            if evt.gen > self.activeVoiceTurnGen {
+                self.activeVoiceTurnGen = evt.gen
+            }
+            self.activeStreamingSpeechGen = evt.gen
+            if let text = evt.text, !text.isEmpty {
+                self.activeStreamingSpeechText = self.activeStreamingSpeechText.isEmpty
+                    ? text
+                    : "\(self.activeStreamingSpeechText) \(text)"
+                let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
+                self.bubbleController.pushBubble(BubblePayload(
+                    id: "stream-\(evt.id)",
+                    text: text,
+                    emotion: evt.emotion ?? "neutral",
+                    ttlMs: dynamicTTL,
+                    kind: evt.kind ?? "speech"
+                ))
+                self.recordAssistantTranscriptChunk(gen: evt.gen, text: text, level: evt.level)
+            }
+            if self.isChatModeActive && self.chatAwaitingDaemonTurn {
+                self.chatTurnHadAudio = true
+                if self.chatModePhase == .thinking {
+                    self.setChatModePhase(.speaking)
+                }
+            }
+            self.voiceEngine.beginStreamPlayback(
+                gen: evt.gen,
+                sampleRate: evt.sampleRate,
+                channels: evt.channels,
+                interrupt: evt.interrupt
+            )
+        }
+
+        daemon.onVoiceStreamPCMChunk = { [weak self] pcmChunk in
+            self?.voiceEngine.enqueueStreamPCM(pcmChunk)
+        }
+
+        daemon.onStreamTTSEnd = { [weak self] evt in
+            self?.voiceEngine.finishStreamPlayback(gen: evt.gen)
+        }
+
+        daemon.onVoiceDetailCard = { [weak self] card in
+            guard let self = self else { return }
+            self.latestDetailCard = card
+            self.detailCardCache[card.id] = card
+            self.attachDetailCardToTranscript(card)
+            self.onVoiceDetailCardReceived?(card)
+        }
+
+        daemon.onVoiceDegraded = { [weak self] evt in
+            guard let self = self else { return }
+            let msg = evt.message.isEmpty ? "本地语音引擎已降级" : evt.message
+            self.onVoiceDegraded?(true, msg)
         }
 
         daemon.onVoiceTurnDone = { [weak self] done in
             guard let self = self else { return }
+            // Strict generation validation: reject stale or duplicate turn_done events so an old
+            // turn can NEVER reopen the mic prematurely or cause echo loops!
+            if done.gen > 0 {
+                if self.activeVoiceTurnGen > 0 && done.gen < self.activeVoiceTurnGen {
+                    return
+                }
+                if done.gen <= self.lastCompletedVoiceTurnGen {
+                    return
+                }
+                self.lastCompletedVoiceTurnGen = done.gen
+            }
             guard self.isChatModeActive && self.chatAwaitingDaemonTurn else { return }
             self.chatDaemonTurnDone = true
             if done.hasAudio {

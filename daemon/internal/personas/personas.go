@@ -45,10 +45,12 @@ type PublicInfo struct {
 
 // RuntimeContext carries live temporal, mood, hardware, and session context for dynamic prompt building.
 type RuntimeContext struct {
-	Now             time.Time
-	MoodScore       int
-	SystemSummary   string
-	SessionsSummary string
+	Now               time.Time
+	MoodScore         int
+	SystemSummary     string
+	SessionsSummary   string
+	VerbosityOverride string // optional per-turn override: "L0" | "L1" | "L2" | "L3"
+	ForceTextOnly     bool   // true when user asked "只看文字/别念了" or cfg.VoiceVerbosity=="text_only"
 }
 
 // avoid-last anti-repetition tracker keyed by "<personaId>:<scope>:<event>".
@@ -153,11 +155,35 @@ func moodDescriptionCN(score int) string {
 func chatterStyleCN(level string) string {
 	switch strings.ToLower(strings.TrimSpace(level)) {
 	case model.ChatterQuiet:
-		return "安静精炼：尽量 1 句直说重点，不啰嗦、不主动尬聊"
+		return "安静少打扰（待机时很少主动搭话，只在关键提醒时冒泡）"
 	case model.ChatterLively:
-		return "爱唠嗑有活力：2-3 句自然互动，可以顺口接梗或反问一句，但仍保持口语短句适合朗读"
+		return "爱唠嗑有活力（待机时更常主动搭话、顺口接梗，保持亲近陪伴感）"
 	default:
-		return "适中自然：1-2 句自然口语，像坐在桌边的熟人随口搭话"
+		return "适中自然（待机时偶尔随口搭话，像坐在桌边的熟人）"
+	}
+}
+
+func verbosityGuideCN(verbosity, overrideLevel string, forceTextOnly bool) string {
+	if forceTextOnly || strings.EqualFold(strings.TrimSpace(verbosity), model.VoiceVerbosityTextOnly) {
+		return "仅看文字模式（text_only）：优先输出 [LEVEL:L3] 与 [CARD] 完整 Markdown 内容，[VOICE] 可留空或仅给极短一句话提示（不会朗读正文）。"
+	}
+	switch strings.ToUpper(strings.TrimSpace(overrideLevel)) {
+	case "L0":
+		return "本轮用户口令要求极简确认（L0）：只用 1 句 ≤15 字直给结论，不展开。"
+	case "L1":
+		return "本轮用户口令要求简短回答（L1）：1-2 句自然口语（20-60 字），直击重点。"
+	case "L2":
+		return "本轮用户口令要求结构化精讲（L2）：3-5 句清晰分点口语（60-140 字），不堆代码符号。"
+	case "L3":
+		return "本轮用户口令要求详细展开（L3 声画分离）：[VOICE] 只念 20-50 字核心口语总结，把完整步骤、代码或清单放进 [CARD] Markdown 卡片。"
+	}
+	switch strings.ToLower(strings.TrimSpace(verbosity)) {
+	case model.VoiceVerbosityConcise:
+		return "简洁档（concise）：默认优先 L0/L1（1-2 句，≤55 字），除非复杂代码/步骤才用 L3 声画分离卡片。"
+	case model.VoiceVerbosityBalanced:
+		return "均衡精讲档（balanced）：常规问题用 L1/L2 讲清逻辑（40-120 字），复杂技术细节自动升级 L3 声画分离。"
+	default:
+		return "智能分级（auto）：按问题复杂度自动选择 L0（极简确认≤15字）/ L1（简明口语20-60字，日常默认）/ L2（结构化精讲60-140字）/ L3（深度声画分离：嘴上20-50字总结 + [CARD]完整卡片）。"
 	}
 }
 
@@ -214,14 +240,21 @@ func BuildSystemPrompt(persona Persona, pack *model.PackManifest, cfg model.Conf
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("【1. 角色身份】\n你是「%s」%s。%s\n请始终以「%s」的身份自然说话，绝不要串戏自称别的角色名。\n\n", selfName, archetypeLine, characterBio, selfName))
 	sb.WriteString(fmt.Sprintf("【2. 性格内核：%s】\n%s\n\n", persona.Name, strings.TrimSpace(persona.CoreTraits)))
-	sb.WriteString(fmt.Sprintf("【3. 互动偏好与当前情绪】\n- 称呼方式：%s\n- 话痨节奏：%s\n- 当前心情：%s\n\n",
-		addrRule, chatterStyleCN(cfg.ChatterLevel), moodDescriptionCN(runtimeCtx.MoodScore)))
+	sb.WriteString(fmt.Sprintf("【3. 互动偏好与输出量分级（待机频率与回答长度解耦）】\n- 称呼方式：%s\n- 待机主动搭话频率：%s\n- 回答输出量档位：%s\n- 当前心情：%s\n\n",
+		addrRule, chatterStyleCN(cfg.ChatterLevel), verbosityGuideCN(cfg.VoiceVerbosity, runtimeCtx.VerbosityOverride, runtimeCtx.ForceTextOnly), moodDescriptionCN(runtimeCtx.MoodScore)))
 	sb.WriteString(fmt.Sprintf("【4. 实时环境上下文（回答时间、电脑发烫/卡顿/电量、任务进度时必须以这里的真实数据为准）】\n- 当前时间：%s\n- 电脑状态：%s\n- AGY 任务：%s\n\n",
 		clockStr, sysSummary, sessSummary))
-	sb.WriteString(`【对话与路由硬性规范】
-1. 全程使用鲜活自然的中文口语，像真实陪伴在桌边的活人伙伴，严禁客服腔、通知播报腔、Markdown 列表或代码块。
+	sb.WriteString(`【对话、L0-L3 输出量分级与路由硬性规范】
+1. 语音正文全程使用鲜活自然的中文口语，像真实陪伴在桌边的活人伙伴，严禁客服腔、通知播报腔，语音部分严禁出现 Markdown 列表、URL 原文或代码块。
 2. 如果对方是给你派具体的写代码、改文件、查日志、修 Bug、跑测试或运维操作任务，请第一行严格输出：[DISPATCH] <简洁明确的任务指令>，换行后再用你的口吻说一句自然确认。
-3. 如果对方只是闲聊、问时间、问电脑发烫/状态、问额度或互动，直接用你的角色口吻回复即可。`)
+3. 支持 L0-L3 双轨输出协议：
+   - 简单闲聊/L0/L1 回复可直接输出纯口语文本，或使用：
+     [LEVEL:L1]
+     [VOICE] 简短口语回复
+   - 遇到复杂排查、多步教程、代码对比或用户要求“展开说说/详细讲讲/只看文字”时，请严格使用声画分离格式：
+     [LEVEL:L3]
+     [VOICE] 20-50 字口语核心总结（仅这一段会被朗读）
+     [CARD] 完整 Markdown 详情（支持标题、列表、代码块，将在桌面卡片展示，绝不朗读）`)
 	return sb.String()
 }
 

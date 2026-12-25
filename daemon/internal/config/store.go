@@ -282,6 +282,15 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.ChatterLevel != nil {
 		cfg.ChatterLevel = *p.ChatterLevel
 	}
+	if p.VoiceVerbosity != nil {
+		cfg.VoiceVerbosity = *p.VoiceVerbosity
+	}
+	if p.VoiceProviders != nil {
+		applyVoiceProvidersPatch(&cfg.VoiceProviders, p.VoiceProviders)
+	}
+	if p.DirectLLM != nil {
+		applyDirectLLMPatch(&cfg.DirectLLM, p.DirectLLM)
+	}
 	if p.AutoMatchPackPersona != nil {
 		cfg.AutoMatchPackPersona = *p.AutoMatchPackPersona
 	}
@@ -415,6 +424,18 @@ func sanitizeLoadedConfig(cfg *model.Config) bool {
 		cfg.ChatterLevel = model.ChatterNormal
 		changed = true
 	}
+	if strings.TrimSpace(cfg.VoiceVerbosity) == "" {
+		cfg.VoiceVerbosity = model.VoiceVerbosityAuto
+		changed = true
+	}
+	if strings.TrimSpace(cfg.VoiceProviders.STTProvider) == "" {
+		cfg.VoiceProviders.STTProvider = model.VoiceProviderLocal
+		changed = true
+	}
+	if strings.TrimSpace(cfg.VoiceProviders.TTSProvider) == "" {
+		cfg.VoiceProviders.TTSProvider = model.VoiceProviderLocal
+		changed = true
+	}
 	// Strip legacy false-positive patterns ("BypassSandbox", "curl ", "rm ") from persisted configs.
 	if len(cfg.HighRiskPatterns) > 0 {
 		cleaned := make([]string, 0, len(cfg.HighRiskPatterns))
@@ -469,6 +490,17 @@ func validateAndNormalize(cfg *model.Config) error {
 	if !model.ValidChatterLevel(cfg.ChatterLevel) {
 		return fmt.Errorf("invalid chatterLevel %q", cfg.ChatterLevel)
 	}
+	cfg.VoiceVerbosity = strings.ToLower(strings.TrimSpace(cfg.VoiceVerbosity))
+	if cfg.VoiceVerbosity == "" {
+		cfg.VoiceVerbosity = model.VoiceVerbosityAuto
+	}
+	if !model.ValidVoiceVerbosity(cfg.VoiceVerbosity) {
+		return fmt.Errorf("invalid voiceVerbosity %q", cfg.VoiceVerbosity)
+	}
+	if err := normalizeVoiceProviders(&cfg.VoiceProviders); err != nil {
+		return err
+	}
+	normalizeDirectLLM(&cfg.DirectLLM)
 	if cfg.TaskReportMode == "" {
 		cfg.TaskReportMode = model.TaskReportDispatched
 	}
@@ -664,6 +696,114 @@ func validateAndNormalize(cfg *model.Config) error {
 		cfg.PackBusyMotions = normalized
 	}
 	return nil
+}
+
+func applyVoiceEndpointPatch(dst *model.VoiceProviderEndpointConfig, p *model.VoiceProviderEndpointPatch) {
+	if p == nil {
+		return
+	}
+	if p.Enabled != nil {
+		dst.Enabled = *p.Enabled
+	}
+	if p.BaseURL != nil {
+		dst.BaseURL = strings.TrimSpace(*p.BaseURL)
+	}
+	if p.APIKey != nil {
+		k := strings.TrimSpace(*p.APIKey)
+		// Preserve existing key if caller mistakenly echoes a masked placeholder like "sk-****1234".
+		if !strings.Contains(k, "****") {
+			dst.APIKey = k
+		}
+	}
+	if p.AppID != nil {
+		dst.AppID = strings.TrimSpace(*p.AppID)
+	}
+	if p.Model != nil {
+		dst.Model = strings.TrimSpace(*p.Model)
+	}
+	if p.VoiceID != nil {
+		dst.VoiceID = strings.TrimSpace(*p.VoiceID)
+	}
+}
+
+func applyVoiceProvidersPatch(dst *model.VoiceProvidersConfig, p *model.VoiceProvidersPatch) {
+	if p == nil {
+		return
+	}
+	if p.CloudEnabled != nil {
+		dst.CloudEnabled = *p.CloudEnabled
+	}
+	if p.STTProvider != nil {
+		dst.STTProvider = strings.ToLower(strings.TrimSpace(*p.STTProvider))
+	}
+	if p.TTSProvider != nil {
+		dst.TTSProvider = strings.ToLower(strings.TrimSpace(*p.TTSProvider))
+	}
+	if p.FallbackToLocal != nil {
+		dst.FallbackToLocal = *p.FallbackToLocal
+	}
+	applyVoiceEndpointPatch(&dst.Volcengine, p.Volcengine)
+	applyVoiceEndpointPatch(&dst.DashScope, p.DashScope)
+	applyVoiceEndpointPatch(&dst.Deepgram, p.Deepgram)
+	applyVoiceEndpointPatch(&dst.OpenAICompatible, p.OpenAICompatible)
+}
+
+func applyDirectLLMPatch(dst *model.DirectLLMConfig, p *model.DirectLLMPatch) {
+	if p == nil {
+		return
+	}
+	if p.Enabled != nil {
+		dst.Enabled = *p.Enabled
+	}
+	if p.BaseURL != nil {
+		dst.BaseURL = strings.TrimSpace(*p.BaseURL)
+	}
+	if p.APIKey != nil {
+		k := strings.TrimSpace(*p.APIKey)
+		if !strings.Contains(k, "****") {
+			dst.APIKey = k
+		}
+	}
+	if p.Model != nil {
+		dst.Model = strings.TrimSpace(*p.Model)
+	}
+}
+
+func normalizeVoiceProviders(vp *model.VoiceProvidersConfig) error {
+	vp.STTProvider = strings.ToLower(strings.TrimSpace(vp.STTProvider))
+	if vp.STTProvider == "" {
+		vp.STTProvider = model.VoiceProviderLocal
+	}
+	if !model.ValidVoiceSTTProvider(vp.STTProvider) {
+		return fmt.Errorf("invalid voiceProviders.sttProvider %q", vp.STTProvider)
+	}
+	vp.TTSProvider = strings.ToLower(strings.TrimSpace(vp.TTSProvider))
+	if vp.TTSProvider == "" {
+		vp.TTSProvider = model.VoiceProviderLocal
+	}
+	if !model.ValidVoiceTTSProvider(vp.TTSProvider) {
+		return fmt.Errorf("invalid voiceProviders.ttsProvider %q", vp.TTSProvider)
+	}
+	def := model.DefaultVoiceProvidersConfig()
+	if vp.Volcengine.BaseURL == "" {
+		vp.Volcengine.BaseURL = def.Volcengine.BaseURL
+	}
+	if vp.DashScope.BaseURL == "" {
+		vp.DashScope.BaseURL = def.DashScope.BaseURL
+	}
+	if vp.Deepgram.BaseURL == "" {
+		vp.Deepgram.BaseURL = def.Deepgram.BaseURL
+	}
+	if vp.OpenAICompatible.BaseURL == "" {
+		vp.OpenAICompatible.BaseURL = def.OpenAICompatible.BaseURL
+	}
+	return nil
+}
+
+func normalizeDirectLLM(d *model.DirectLLMConfig) {
+	d.BaseURL = strings.TrimRight(strings.TrimSpace(d.BaseURL), "/")
+	d.Model = strings.TrimSpace(d.Model)
+	d.APIKey = strings.TrimSpace(d.APIKey)
 }
 
 func clampScale(v float64) float64 {

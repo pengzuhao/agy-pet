@@ -1,0 +1,1262 @@
+import Foundation
+import AppKit
+import AVFoundation
+import CoreAudio
+
+/// Unified single-graph full-duplex audio engine for AGY-Pet Voice v2:
+/// - Single `AVAudioEngine` manages both `inputNode` (recording tap + frame-level VAD + barge-in detector)
+///   and `AVAudioPlayerNode` (24kHz mono PCM16 true streaming playback).
+/// - Topology-adaptive AEC guard: enables Apple `VoiceProcessingIO` ONLY when built-in speaker + built-in mic
+///   are both active (with `@available(macOS 14.0, *)` moderate ducking). Automatically disables VPIO on
+///   Bluetooth headsets (AirPods A2DP preservation), wired headphones, or heterogeneous external devices.
+/// - Sub-50ms full-duplex barge-in: sustained human speech >380ms during playback immediately stops `playerNode`,
+///   computes accurate `playedMs`, and triggers `onBargeIn(playedMs, gen)`.
+/// - Mic Guard: auto-suspends on screen lock or active meeting apps (Zoom / Feishu / TencentMeeting),
+///   downgrades to low-power watch after 30s silence, and auto-hibernates after 90s silence.
+final class VoiceSessionEngine: @unchecked Sendable {
+
+    // MARK: - Public Types
+
+    enum AudioTopology: String, Equatable, Sendable {
+        case builtInSpeakerAndMic = "builtin_speaker_mic"
+        case bluetoothHeadset = "bluetooth_headset"
+        case wiredHeadphones = "wired_headphones"
+        case heterogeneous = "heterogeneous"
+
+        var displayLabel: String {
+            switch self {
+            case .builtInSpeakerAndMic: return "内置扬声器 + 麦克风（硬件 AEC 开启）"
+            case .bluetoothHeadset: return "蓝牙耳机（A2DP 保真 · VPIO 关闭）"
+            case .wiredHeadphones: return "有线/外接耳机（VPIO 关闭）"
+            case .heterogeneous: return "异构输入输出设备（VPIO 关闭）"
+            }
+        }
+    }
+
+    enum MicGuardState: String, Equatable, Sendable {
+        case active = "active"
+        case lowPowerWatch = "low_power_watch"
+        case hibernated = "hibernated"
+        case suspendedForMeeting = "suspended_meeting"
+        case suspendedForLock = "suspended_lock"
+    }
+
+    struct BargeInTuning: Sendable {
+        /// Minimum sustained speech duration to trigger barge-in (filters <250ms coughs / keystrokes).
+        let sustainedSpeechMs: Int = 380
+        /// Brief dip tolerance inside a sustained utterance (e.g. plosive stop).
+        let maxGapFrames: Int = 3 // 60ms
+        /// Normalized RMS threshold when wearing headphones (low threshold for natural interruption).
+        let headphoneRMSThreshold: Double = 0.048
+        /// Normalized RMS threshold when using built-in speakers (elevated to reject echo leak).
+        let speakerRMSThreshold: Double = 0.115
+        /// Ratio over current playback amplitude required when on built-in speaker.
+        let speakerPlaybackRatio: Double = 0.55
+    }
+
+    // MARK: - Callbacks (all invoked on MainActor except raw input consumer)
+
+    var onTopologyChanged: (@MainActor @Sendable (AudioTopology, Bool) -> Void)?
+    var onBargeIn: (@MainActor @Sendable (_ playedMs: Int, _ turnGen: UInt64) -> Void)?
+    var onStreamPlaybackStateChanged: (@MainActor @Sendable (_ playing: Bool, _ gen: UInt64) -> Void)?
+    var onStreamPlaybackFinished: (@MainActor @Sendable (_ gen: UInt64, _ playedMs: Int) -> Void)?
+    var onPlaybackProgress: (@MainActor @Sendable (_ playedMs: Int, _ gen: UInt64) -> Void)?
+    var onAmplitudeUpdate: (@MainActor @Sendable (Double) -> Void)?
+    var onMicGuardStateChanged: (@MainActor @Sendable (MicGuardState, String) -> Void)?
+    var onWatchSpeechDetected: (@MainActor @Sendable () -> Void)?
+
+    /// Optional external check for meeting state (wired to `SystemMonitor.metrics.inMeeting`).
+    var externalMeetingCheck: (@Sendable () -> Bool)?
+
+    /// Optional external neural VAD slot (e.g. TEN-VAD ONNX) used for barge-in & low-power watch.
+    var externalVAD: ExternalVADProcessor? {
+        get { stateLock.withLock { _externalVAD } }
+        set { stateLock.withLock { _externalVAD = newValue } }
+    }
+
+    // MARK: - Internal Audio Graph State
+
+    private let audioQueue = DispatchQueue(label: "com.agypet.voice.session.engine", qos: .userInteractive)
+    private let stateLock = NSLock()
+
+    private let engine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private var isPlayerAttached = false
+    private var isTapInstalled = false
+    private var isDuplexSessionPinned = false
+    private var isScreenLocked = false
+
+    private var currentTopology: AudioTopology = .builtInSpeakerAndMic
+    private var aecEnabled: Bool = false
+    private var micGuardState: MicGuardState = .active
+    private var isMutedValue: Bool = false
+
+    // Input consumer & DSP (accessed on audio tap thread under stateLock or tap serial execution)
+    private var inputConsumer: (@Sendable (AVAudioPCMBuffer) -> Void)?
+    private var _externalVAD: ExternalVADProcessor?
+    private let bargeInConverter = PCM16kAntiAliasedConverter()
+    private let bargeInTuning = BargeInTuning()
+    private var bargeInFrameAccum: [Int16] = []
+    private var bargeInSpeechFrames: Int = 0
+    private var bargeInGapFrames: Int = 0
+    private var bargeInNoiseFloor: Float = 0.006
+    private var bargeInTriggeredForCurrentGen: Bool = false
+    private var lowPowerWatchSpeechFrames: Int = 0
+
+    // Streaming PCM playback state (guarded by stateLock / audioQueue)
+    private var playbackFormat: AVAudioFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
+        sampleRate: 24000.0,
+        channels: 1,
+        interleaved: false
+    )!
+    private var activePlaybackGen: UInt64 = 0
+    private var playbackSessionNonce: UInt64 = 0
+    private var isStreamPlayingFlag: Bool = false
+    private var isStreamDraining: Bool = false
+    private var scheduledBuffersCount: Int = 0
+    private var completedSamplesInTurn: Int64 = 0
+    private var totalScheduledSamplesInTurn: Int64 = 0
+    private var currentOutputRMS: Double = 0.0
+    private var streamPlaybackStartedAtUptime: TimeInterval = 0
+    private var lastProgressEmitUptime: TimeInterval = 0
+    private var lastAmplitudeEmitUptime: TimeInterval = 0
+    private var currentStreamSampleRate: Double = 24000.0
+    private var currentStreamChannels: Int = 1
+    private var streamTailCarryByte: UInt8?
+
+    // Observers & Watchdogs
+    private var configChangeObserver: NSObjectProtocol?
+    private var screenLockObserver: NSObjectProtocol?
+    private var screenUnlockObserver: NSObjectProtocol?
+    private var configRebuildWorkItem: DispatchWorkItem?
+    private var guardTimer: DispatchSourceTimer?
+    private var lastUserSpeechUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    private var lastPlaybackEndUptime: TimeInterval = 0
+
+    // Known meeting app bundle IDs for Mic Guard auto-suspend
+    private static let meetingBundleIDs: Set<String> = [
+        "us.zoom.xos",
+        "com.electron.lark",
+        "com.bytedance.feishu",
+        "com.tencent.meeting",
+        "com.microsoft.teams",
+        "com.microsoft.teams2",
+        "com.cisco.webexmeetingsapp",
+        "com.alibaba.DingTalkMac"
+    ]
+
+    // MARK: - Computed Properties
+
+    var topology: AudioTopology {
+        stateLock.withLock { currentTopology }
+    }
+
+    var isAECEnabled: Bool {
+        stateLock.withLock { aecEnabled }
+    }
+
+    var isPlayingStream: Bool {
+        stateLock.withLock { isStreamPlayingFlag }
+    }
+
+    var isCapturing: Bool {
+        stateLock.withLock { isTapInstalled && (inputConsumer != nil || isDuplexSessionPinned) }
+    }
+
+    var currentMicGuardState: MicGuardState {
+        stateLock.withLock { micGuardState }
+    }
+
+    var isMuted: Bool {
+        get { stateLock.withLock { isMutedValue } }
+        set {
+            let becameMuted = stateLock.withLock { () -> Bool in
+                let changed = (!isMutedValue && newValue)
+                isMutedValue = newValue
+                return changed
+            }
+            if becameMuted {
+                _ = stopStreamPlayback(reason: "muted")
+            }
+        }
+    }
+
+    /// Returns accurate played milliseconds in the current streaming turn.
+    var currentPlayedMs: Int {
+        stateLock.withLock { computePlayedMsLocked() }
+    }
+
+    // MARK: - Init / Deinit
+
+    init() {
+        installSystemObservers()
+        startGuardTimer()
+    }
+
+    deinit {
+        shutdown()
+    }
+
+    func shutdown() {
+        configRebuildWorkItem?.cancel()
+        configRebuildWorkItem = nil
+        guardTimer?.cancel()
+        guardTimer = nil
+
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
+        if let obs = screenLockObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+            screenLockObserver = nil
+        }
+        if let obs = screenUnlockObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+            screenUnlockObserver = nil
+        }
+
+        stateLock.withLock {
+            inputConsumer = nil
+            isDuplexSessionPinned = false
+            isStreamPlayingFlag = false
+            scheduledBuffersCount = 0
+        }
+
+        audioQueue.sync {
+            if self.isTapInstalled {
+                self.engine.inputNode.removeTap(onBus: 0)
+                self.isTapInstalled = false
+            }
+            if self.playerNode.isPlaying {
+                self.playerNode.stop()
+            }
+            if self.engine.isRunning {
+                self.engine.stop()
+            }
+        }
+    }
+
+    // MARK: - Input Capture & Full-Duplex Session Control
+
+    /// Starts or attaches to the unified input tap on `audioEngine`.
+    /// When `keepAliveForDuplex` is true (continuous chat mode), the single graph stays alive
+    /// across listening -> thinking -> streaming playback so full-duplex barge-in stays armed.
+    func startInputCapture(
+        keepAliveForDuplex: Bool,
+        consumer: @escaping @Sendable (AVAudioPCMBuffer) -> Void
+    ) async -> Result<Void, Error> {
+        let locked = stateLock.withLock { isScreenLocked }
+        if locked {
+            transitionMicGuard(to: .suspendedForLock, reason: "系统已锁屏，麦克风已自动暂停")
+            return .failure(NSError(domain: "AgyPet.Voice", code: -10, userInfo: [NSLocalizedDescriptionKey: "系统已锁屏，麦克风已自动挂起"]))
+        }
+
+        if keepAliveForDuplex && detectActiveMeetingApp() != nil {
+            transitionMicGuard(to: .suspendedForMeeting, reason: "检测到会议应用运行中，已自动暂停麦克风监听")
+            return .failure(NSError(domain: "AgyPet.Voice", code: -11, userInfo: [NSLocalizedDescriptionKey: "检测到正在开会，已自动保护性暂停麦克风"]))
+        }
+
+        stateLock.withLock {
+            self.inputConsumer = consumer
+            if keepAliveForDuplex {
+                self.isDuplexSessionPinned = true
+            }
+            self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            self.micGuardState = .active
+            self.lowPowerWatchSpeechFrames = 0
+        }
+
+        return await withCheckedContinuation { cont in
+            audioQueue.async { [weak self] in
+                guard let self = self else {
+                    cont.resume(returning: .failure(NSError(domain: "AgyPet.Voice", code: -1, userInfo: [NSLocalizedDescriptionKey: "音频引擎已释放"])))
+                    return
+                }
+                let result = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
+                cont.resume(returning: result)
+            }
+        }
+    }
+
+    /// Detaches the active SFSpeech input consumer. If `stopEngineIfIdle` is true and no stream
+    /// playback is active, stops the audio engine cleanly to save battery.
+    func detachInputConsumer(stopEngineIfIdle: Bool) {
+        let shouldStop: Bool = stateLock.withLock {
+            self.inputConsumer = nil
+            if stopEngineIfIdle {
+                self.isDuplexSessionPinned = false
+            }
+            return stopEngineIfIdle && !self.isStreamPlayingFlag
+        }
+
+        if shouldStop {
+            audioQueue.async { [weak self] in
+                self?.stopEngineOnAudioQueue()
+            }
+        }
+    }
+
+    /// Arms or disarms continuous full-duplex mode (keeps tap alive during TTS streaming for barge-in).
+    func setDuplexSessionPinned(_ pinned: Bool) {
+        let shouldStop: Bool = stateLock.withLock {
+            self.isDuplexSessionPinned = pinned
+            if pinned {
+                self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+                self.micGuardState = .active
+            }
+            return !pinned && self.inputConsumer == nil && !self.isStreamPlayingFlag
+        }
+        if shouldStop {
+            audioQueue.async { [weak self] in
+                self?.stopEngineOnAudioQueue()
+            }
+        }
+    }
+
+    /// Notifies Mic Guard that user speech activity occurred (resets 30s/90s silence watchdogs).
+    func noteUserSpeechActivity() {
+        let wasWatch = stateLock.withLock { () -> Bool in
+            self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            if self.micGuardState == .lowPowerWatch {
+                self.micGuardState = .active
+                return true
+            }
+            return false
+        }
+        if wasWatch {
+            notifyMicGuard(.active, reason: "检测到人声，已恢复全速监听")
+        }
+    }
+
+    // MARK: - Streaming PCM16 Playback (24kHz mono default)
+
+    /// Begins (or seamlessly continues) a streaming TTS turn on `AVAudioPlayerNode`.
+    /// When `interrupt == false` and the same turn `gen` is already actively playing with
+    /// matching format, preserves queued PCM buffers and cumulative `playedMs` counters so
+    /// sentence 2..N append smoothly without truncating sentence 1!
+    func beginStreamPlayback(gen: UInt64, sampleRate: Int = 24000, channels: Int = 1, interrupt: Bool = true) {
+        guard !isMuted else { return }
+        let safeRate = Double(max(8000, min(48000, sampleRate)))
+        let safeChannels = max(1, min(2, channels))
+
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+
+            let (shouldContinueSeamlessly, formatChanged): (Bool, Bool) = self.stateLock.withLock {
+                let fmtChanged = (abs(self.currentStreamSampleRate - safeRate) > 1.0)
+                    || (self.currentStreamChannels != safeChannels)
+                if !interrupt && !fmtChanged && self.isStreamPlayingFlag && (gen == 0 || gen == self.activePlaybackGen) {
+                    // Seamless multi-sentence continuation within the same turn: keep playerNode running & preserve counters!
+                    self.isStreamDraining = false
+                    self.streamTailCarryByte = nil
+                    return (true, false)
+                }
+
+                self.currentStreamSampleRate = safeRate
+                self.currentStreamChannels = safeChannels
+                self.activePlaybackGen = gen
+                self.playbackSessionNonce &+= 1
+                self.isStreamPlayingFlag = true
+                self.isStreamDraining = false
+                self.scheduledBuffersCount = 0
+                self.completedSamplesInTurn = 0
+                self.totalScheduledSamplesInTurn = 0
+                self.currentOutputRMS = 0.0
+                self.streamTailCarryByte = nil
+                self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
+                self.lastProgressEmitUptime = 0
+                self.bargeInSpeechFrames = 0
+                self.bargeInGapFrames = 0
+                self.bargeInTriggeredForCurrentGen = false
+                return (false, fmtChanged)
+            }
+
+            if shouldContinueSeamlessly {
+                if !self.playerNode.isPlaying && self.engine.isRunning {
+                    self.playerNode.play()
+                }
+                return
+            }
+
+            if self.playerNode.isPlaying {
+                self.playerNode.stop()
+            }
+
+            if formatChanged {
+                if let newFmt = AVAudioFormat(
+                    commonFormat: .pcmFormatFloat32,
+                    sampleRate: safeRate,
+                    channels: AVAudioChannelCount(safeChannels),
+                    interleaved: false
+                ) {
+                    self.playbackFormat = newFmt
+                    if self.isPlayerAttached {
+                        self.engine.disconnectNodeOutput(self.playerNode)
+                        self.engine.connect(self.playerNode, to: self.engine.mainMixerNode, format: newFmt)
+                    }
+                }
+            }
+
+            let needTap = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil }
+            let startRes = self.ensureGraphRunningOnAudioQueue(needInputTap: needTap)
+            if case .failure = startRes {
+                self.stateLock.withLock { self.isStreamPlayingFlag = false }
+                return
+            }
+
+            if !self.playerNode.isPlaying {
+                self.playerNode.play()
+            }
+
+            let cb = self.onStreamPlaybackStateChanged
+            Task { @MainActor in
+                cb?(true, gen)
+            }
+        }
+    }
+
+    /// Enqueues a raw 16-bit signed little-endian PCM chunk directly onto `AVAudioPlayerNode`.
+    func enqueueStreamPCM(_ rawData: Data, gen: UInt64? = nil) {
+        guard !rawData.isEmpty, !isMuted else { return }
+
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+
+            let (allowed, activeGen, nonce, channels, carryByte): (Bool, UInt64, UInt64, Int, UInt8?) = self.stateLock.withLock {
+                if let g = gen, g > 0, self.activePlaybackGen > 0, g < self.activePlaybackGen {
+                    return (false, self.activePlaybackGen, self.playbackSessionNonce, self.currentStreamChannels, nil)
+                }
+                if !self.isStreamPlayingFlag {
+                    // Auto-start stream playback if binary PCM arrived before stream_tts_start
+                    self.activePlaybackGen = gen ?? self.activePlaybackGen
+                    self.playbackSessionNonce &+= 1
+                    self.isStreamPlayingFlag = true
+                    self.isStreamDraining = false
+                    self.scheduledBuffersCount = 0
+                    self.completedSamplesInTurn = 0
+                    self.totalScheduledSamplesInTurn = 0
+                    self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
+                    self.bargeInSpeechFrames = 0
+                    self.bargeInGapFrames = 0
+                    self.bargeInTriggeredForCurrentGen = false
+                }
+                let carry = self.streamTailCarryByte
+                self.streamTailCarryByte = nil
+                return (true, self.activePlaybackGen, self.playbackSessionNonce, self.currentStreamChannels, carry)
+            }
+            guard allowed else { return }
+
+            var payload: Data
+            if let carry = carryByte {
+                payload = Data(capacity: 1 + rawData.count)
+                payload.append(carry)
+                payload.append(rawData)
+            } else {
+                payload = rawData
+            }
+
+            // Ensure even byte count for Int16 frames; carry dangling odd byte to next chunk
+            let bytesPerFrame = 2 * max(1, channels)
+            let remainder = payload.count % bytesPerFrame
+            if remainder != 0 {
+                if remainder == 1, let lastByte = payload.last {
+                    self.stateLock.withLock { self.streamTailCarryByte = lastByte }
+                }
+                payload = payload.prefix(payload.count - remainder)
+            }
+            let frameCount = payload.count / bytesPerFrame
+            guard frameCount > 0 else { return }
+
+            let needTap = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil }
+            if !self.engine.isRunning {
+                guard case .success = self.ensureGraphRunningOnAudioQueue(needInputTap: needTap) else { return }
+            }
+
+            guard let pcmBuf = AVAudioPCMBuffer(
+                pcmFormat: self.playbackFormat,
+                frameCapacity: AVAudioFrameCount(frameCount)
+            ), let floatChannels = pcmBuf.floatChannelData else {
+                return
+            }
+            pcmBuf.frameLength = AVAudioFrameCount(frameCount)
+
+            var sumSq: Float = 0
+            let scale: Float = 1.0 / 32768.0
+            payload.withUnsafeBytes { rawPtr in
+                let int16Ptr = rawPtr.bindMemory(to: Int16.self)
+                if channels == 1 {
+                    let dst = floatChannels[0]
+                    for i in 0..<frameCount {
+                        let sample = Float(Int16(littleEndian: int16Ptr[i])) * scale
+                        dst[i] = sample
+                        sumSq += sample * sample
+                    }
+                } else {
+                    for i in 0..<frameCount {
+                        for ch in 0..<channels {
+                            let sample = Float(Int16(littleEndian: int16Ptr[i * channels + ch])) * scale
+                            floatChannels[ch][i] = sample
+                            if ch == 0 { sumSq += sample * sample }
+                        }
+                    }
+                }
+            }
+
+            let chunkRMS = min(1.0, Double(sqrt(sumSq / Float(frameCount)) * 4.2))
+            self.stateLock.withLock {
+                self.scheduledBuffersCount += 1
+                self.totalScheduledSamplesInTurn += Int64(frameCount)
+                self.currentOutputRMS = self.currentOutputRMS * 0.4 + chunkRMS * 0.6
+            }
+
+            if !self.playerNode.isPlaying {
+                self.playerNode.play()
+            }
+
+            let now = ProcessInfo.processInfo.systemUptime
+            let shouldEmitAmp = self.stateLock.withLock { () -> Bool in
+                if now - self.lastAmplitudeEmitUptime >= 0.04 {
+                    self.lastAmplitudeEmitUptime = now
+                    return true
+                }
+                return false
+            }
+            if shouldEmitAmp {
+                let ampCB = self.onAmplitudeUpdate
+                Task { @MainActor in ampCB?(chunkRMS) }
+            }
+
+            self.playerNode.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                guard let self = self else { return }
+                let completionState: (finished: Bool, gen: UInt64, playedMs: Int) = self.stateLock.withLock {
+                    guard self.playbackSessionNonce == nonce else {
+                        return (false, activeGen, 0)
+                    }
+                    self.completedSamplesInTurn += Int64(frameCount)
+                    self.scheduledBuffersCount = max(0, self.scheduledBuffersCount - 1)
+                    let done = self.isStreamDraining && self.scheduledBuffersCount == 0
+                    let ms = self.computePlayedMsLocked()
+                    if done {
+                        self.isStreamPlayingFlag = false
+                        self.isStreamDraining = false
+                        self.currentOutputRMS = 0.0
+                        self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+                    }
+                    return (done, activeGen, ms)
+                }
+
+                if completionState.finished {
+                    self.emitPlaybackEnded(gen: completionState.gen, playedMs: completionState.playedMs)
+                }
+            }
+        }
+    }
+
+    /// Marks end-of-stream for the current TTS turn; once all scheduled PCM buffers finish playing,
+    /// fires `onStreamPlaybackFinished(gen, playedMs)`.
+    func finishStreamPlayback(gen: UInt64) {
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            let immediateDone: (done: Bool, playedMs: Int) = self.stateLock.withLock {
+                guard self.activePlaybackGen == gen || gen == 0 else {
+                    return (false, 0)
+                }
+                self.isStreamDraining = true
+                if self.scheduledBuffersCount == 0 && self.isStreamPlayingFlag {
+                    self.isStreamPlayingFlag = false
+                    self.isStreamDraining = false
+                    self.currentOutputRMS = 0.0
+                    self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+                    return (true, self.computePlayedMsLocked())
+                }
+                return (false, 0)
+            }
+            if immediateDone.done {
+                self.emitPlaybackEnded(gen: gen, playedMs: immediateDone.playedMs)
+            }
+        }
+    }
+
+    /// Hard stop (<50ms): immediately halts `playerNode`, flushes all queued PCM buffers,
+    /// returns exact `playedMs` achieved before interruption.
+    @discardableResult
+    func stopStreamPlayback(reason: String = "barge_in") -> Int {
+        let (wasPlaying, playedMs, gen): (Bool, Int, UInt64) = stateLock.withLock {
+            let ms = self.computePlayedMsLocked()
+            let playing = self.isStreamPlayingFlag
+            let g = self.activePlaybackGen
+            self.playbackSessionNonce &+= 1
+            self.isStreamPlayingFlag = false
+            self.isStreamDraining = false
+            self.scheduledBuffersCount = 0
+            self.currentOutputRMS = 0.0
+            self.streamTailCarryByte = nil
+            self.bargeInSpeechFrames = 0
+            self.bargeInGapFrames = 0
+            self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+            return (playing, ms, g)
+        }
+
+        // Stop playerNode immediately (safe to call asynchronously with ultra-low latency on interactive queue)
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            if self.playerNode.isPlaying {
+                self.playerNode.stop()
+            }
+            let keepAlive = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil }
+            if !keepAlive && self.engine.isRunning {
+                self.stopEngineOnAudioQueue()
+            }
+        }
+
+        if wasPlaying {
+            let stateCB = onStreamPlaybackStateChanged
+            let ampCB = onAmplitudeUpdate
+            Task { @MainActor in
+                ampCB?(0.0)
+                stateCB?(false, gen)
+            }
+        }
+        _ = reason
+        return playedMs
+    }
+
+    // MARK: - Single Audio Graph Construction & Topology-Adaptive AEC
+
+    private func ensureGraphRunningOnAudioQueue(needInputTap: Bool) -> Result<Void, Error> {
+        let detectedTopology = Self.queryCurrentAudioTopology()
+        let wantAEC = (detectedTopology == .builtInSpeakerAndMic)
+
+        let topologyChanged = stateLock.withLock { () -> Bool in
+            let changed = (self.currentTopology != detectedTopology || self.aecEnabled != wantAEC)
+            self.currentTopology = detectedTopology
+            return changed
+        }
+
+        if topologyChanged && engine.isRunning {
+            if isTapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+                isTapInstalled = false
+            }
+            if playerNode.isPlaying {
+                playerNode.stop()
+            }
+            engine.stop()
+        }
+
+        // Attach playerNode once
+        if !isPlayerAttached {
+            engine.attach(playerNode)
+            engine.connect(playerNode, to: engine.mainMixerNode, format: playbackFormat)
+            isPlayerAttached = true
+        }
+
+        // Topology-adaptive VoiceProcessingIO guard:
+        // ONLY enable VPIO when built-in speaker + built-in mic are co-located.
+        // Disable on Bluetooth AirPods (prevents SCO HFP quality collapse) and wired/heterogeneous setups!
+        let inputNode = engine.inputNode
+        var actualAEC = inputNode.isVoiceProcessingEnabled
+        if actualAEC != wantAEC {
+            if engine.isRunning {
+                if isTapInstalled {
+                    inputNode.removeTap(onBus: 0)
+                    isTapInstalled = false
+                }
+                engine.stop()
+            }
+            do {
+                try inputNode.setVoiceProcessingEnabled(wantAEC)
+                actualAEC = inputNode.isVoiceProcessingEnabled
+            } catch {
+                actualAEC = inputNode.isVoiceProcessingEnabled
+            }
+        }
+
+        if actualAEC {
+            if #available(macOS 14.0, *) {
+                let duckConfig = AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                    enableAdvancedDucking: false,
+                    duckingLevel: .min
+                )
+                inputNode.voiceProcessingOtherAudioDuckingConfiguration = duckConfig
+            }
+        }
+
+        stateLock.withLock {
+            self.aecEnabled = actualAEC
+        }
+
+        if topologyChanged {
+            let topoCB = onTopologyChanged
+            Task { @MainActor in
+                topoCB?(detectedTopology, actualAEC)
+            }
+        }
+
+        // Install single input tap if needed and not yet installed
+        if needInputTap && !isTapInstalled {
+            let inputFormat = inputNode.outputFormat(forBus: 0)
+            guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
+                return .failure(NSError(domain: "AgyPet.Voice", code: -2, userInfo: [NSLocalizedDescriptionKey: "未检测到可用麦克风输入设备"]))
+            }
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+                self?.handleAudioTapBuffer(buffer)
+            }
+            isTapInstalled = true
+        }
+
+        if !engine.isRunning {
+            engine.prepare()
+            do {
+                try engine.start()
+            } catch {
+                if isTapInstalled {
+                    inputNode.removeTap(onBus: 0)
+                    isTapInstalled = false
+                }
+                return .failure(error)
+            }
+        }
+
+        return .success(())
+    }
+
+    private func stopEngineOnAudioQueue() {
+        if isTapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            isTapInstalled = false
+        }
+        if playerNode.isPlaying {
+            playerNode.stop()
+        }
+        if engine.isRunning {
+            engine.stop()
+        }
+    }
+
+    // MARK: - Full-Duplex Input Tap (Consumer Forwarding + Barge-In Detector + Low-Power Watch)
+
+    private func handleAudioTapBuffer(_ buffer: AVAudioPCMBuffer) {
+        let snapshot: (
+            consumer: (@Sendable (AVAudioPCMBuffer) -> Void)?,
+            playing: Bool,
+            guardState: MicGuardState,
+            topology: AudioTopology,
+            outputRMS: Double,
+            gen: UInt64,
+            alreadyTriggered: Bool
+        ) = stateLock.withLock {
+            (
+                self.inputConsumer,
+                self.isStreamPlayingFlag,
+                self.micGuardState,
+                self.currentTopology,
+                self.currentOutputRMS,
+                self.activePlaybackGen,
+                self.bargeInTriggeredForCurrentGen
+            )
+        }
+
+        // 1. Forward raw buffer to active VoiceRecognizer consumer if attached
+        if let consumer = snapshot.consumer, snapshot.guardState == .active {
+            consumer(buffer)
+        }
+
+        // 2. Periodic playback progress callback (~250ms) during active streaming
+        if snapshot.playing {
+            let now = ProcessInfo.processInfo.systemUptime
+            let progressInfo: (emit: Bool, playedMs: Int) = stateLock.withLock {
+                if now - self.lastProgressEmitUptime >= 0.25 {
+                    self.lastProgressEmitUptime = now
+                    return (true, self.computePlayedMsLocked())
+                }
+                return (false, 0)
+            }
+            if progressInfo.emit {
+                let progCB = onPlaybackProgress
+                Task { @MainActor in
+                    progCB?(progressInfo.playedMs, snapshot.gen)
+                }
+            }
+        }
+
+        // 3. Run lightweight 16kHz frame VAD for (a) full-duplex barge-in during playback, or
+        //    (b) low-power watch wake-on-speech after 30s idle silence.
+        let needBargeIn = snapshot.playing && !snapshot.alreadyTriggered
+        let needLowPowerWatch = (snapshot.guardState == .lowPowerWatch)
+        guard needBargeIn || needLowPowerWatch else { return }
+
+        let pcm16 = bargeInConverter.convertTo16kMonoPCM16(buffer)
+        guard !pcm16.isEmpty else { return }
+
+        bargeInFrameAccum.append(contentsOf: pcm16)
+        let frameSize = FrameVADTrimmer.frameSamples // 320 samples = 20ms
+        var offset = 0
+        while bargeInFrameAccum.count - offset >= frameSize {
+            let frame = Array(bargeInFrameAccum[offset..<(offset + frameSize)])
+            offset += frameSize
+            evaluateVADFrame(
+                frame,
+                forBargeIn: needBargeIn,
+                forLowPowerWatch: needLowPowerWatch,
+                topology: snapshot.topology,
+                outputRMS: snapshot.outputRMS,
+                activeGen: snapshot.gen
+            )
+        }
+        if offset > 0 {
+            bargeInFrameAccum.removeFirst(offset)
+        }
+    }
+
+    private func evaluateVADFrame(
+        _ frame: [Int16],
+        forBargeIn: Bool,
+        forLowPowerWatch: Bool,
+        topology: AudioTopology,
+        outputRMS: Double,
+        activeGen: UInt64
+    ) {
+        var sumSq: Float = 0
+        var zc = 0
+        var prev = frame[0]
+        let invScale: Float = 1.0 / 32768.0
+        for i in 0..<frame.count {
+            let cur = frame[i]
+            let f = Float(cur) * invScale
+            sumSq += f * f
+            if i > 0 && ((cur >= 0 && prev < 0) || (cur < 0 && prev >= 0)) {
+                zc += 1
+            }
+            prev = cur
+        }
+        let linearRMS = sqrt(sumSq / Float(frame.count))
+        let normRMS = min(1.0, Double(linearRMS * 8.5))
+        let zcr = Float(zc) / Float(frame.count)
+        let zcrSpeechBand = (zcr >= 0.01 && zcr <= 0.45)
+
+        let extVAD = stateLock.withLock { _externalVAD }
+        let extSpeechProb: Float? = extVAD.map { vad in
+            frame.withUnsafeBufferPointer { ptr in
+                vad.process(pcm16Frame: ptr, sampleRate: FrameVADTrimmer.sampleRate)
+            }
+        }
+
+        if forBargeIn {
+            // Dynamic energy threshold adapted by audio topology
+            let baseThreshold: Double
+            switch topology {
+            case .bluetoothHeadset, .wiredHeadphones:
+                baseThreshold = bargeInTuning.headphoneRMSThreshold
+            case .builtInSpeakerAndMic, .heterogeneous:
+                // Raise threshold proportionally when speaker is loud to avoid echo false-barge-in
+                baseThreshold = max(
+                    bargeInTuning.speakerRMSThreshold,
+                    outputRMS * bargeInTuning.speakerPlaybackRatio
+                )
+            }
+
+            let adaptiveFloorNorm = Double(bargeInNoiseFloor * 8.5)
+            let effectiveThresh = max(baseThreshold, adaptiveFloorNorm * 2.1 + 0.025)
+
+            let isVoiceFrame: Bool
+            if let prob = extSpeechProb {
+                isVoiceFrame = (prob >= 0.55) && (normRMS >= baseThreshold * 0.85)
+            } else {
+                isVoiceFrame = (normRMS >= effectiveThresh) && zcrSpeechBand
+            }
+
+            if isVoiceFrame {
+                bargeInSpeechFrames += 1
+                bargeInGapFrames = 0
+            } else {
+                bargeInNoiseFloor = max(0.0025, min(0.03, bargeInNoiseFloor * 0.94 + linearRMS * 0.06))
+                if bargeInSpeechFrames > 0 {
+                    bargeInGapFrames += 1
+                    if bargeInGapFrames > bargeInTuning.maxGapFrames {
+                        // Transient <250ms (cough / keystroke) — reset cleanly
+                        bargeInSpeechFrames = 0
+                        bargeInGapFrames = 0
+                    }
+                }
+            }
+
+            let requiredFrames = max(1, bargeInTuning.sustainedSpeechMs / 20) // 380ms -> 19 frames
+            if bargeInSpeechFrames >= requiredFrames {
+                let triggerResult: (shouldFire: Bool, playedMs: Int) = stateLock.withLock {
+                    guard self.isStreamPlayingFlag, !self.bargeInTriggeredForCurrentGen else {
+                        return (false, 0)
+                    }
+                    self.bargeInTriggeredForCurrentGen = true
+                    let ms = self.computePlayedMsLocked()
+                    self.playbackSessionNonce &+= 1
+                    self.isStreamPlayingFlag = false
+                    self.isStreamDraining = false
+                    self.scheduledBuffersCount = 0
+                    self.currentOutputRMS = 0.0
+                    self.streamTailCarryByte = nil
+                    self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+                    self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+                    return (true, ms)
+                }
+
+                bargeInSpeechFrames = 0
+                bargeInGapFrames = 0
+
+                if triggerResult.shouldFire {
+                    // <50ms hard stop directly on playerNode
+                    if playerNode.isPlaying {
+                        playerNode.stop()
+                    }
+                    let bargeCB = onBargeIn
+                    let stateCB = onStreamPlaybackStateChanged
+                    let ampCB = onAmplitudeUpdate
+                    Task { @MainActor in
+                        ampCB?(0.0)
+                        stateCB?(false, activeGen)
+                        bargeCB?(triggerResult.playedMs, activeGen)
+                    }
+                }
+            }
+        } else if forLowPowerWatch {
+            let isVoiceFrame: Bool
+            if let prob = extSpeechProb {
+                isVoiceFrame = prob >= 0.50
+            } else {
+                isVoiceFrame = (normRMS >= 0.055) && zcrSpeechBand
+            }
+            if isVoiceFrame {
+                lowPowerWatchSpeechFrames += 1
+                if lowPowerWatchSpeechFrames >= 3 { // 60ms speech wakes up from low-power watch
+                    lowPowerWatchSpeechFrames = 0
+                    noteUserSpeechActivity()
+                    let wakeCB = onWatchSpeechDetected
+                    Task { @MainActor in
+                        wakeCB?()
+                    }
+                }
+            } else {
+                lowPowerWatchSpeechFrames = 0
+            }
+        }
+    }
+
+    // MARK: - Accurate `playedMs` Calculation
+
+    private func computePlayedMsLocked() -> Int {
+        guard currentStreamSampleRate > 0 else { return 0 }
+        var playedSamples = completedSamplesInTurn
+
+        if isStreamPlayingFlag,
+           let nodeTime = playerNode.lastRenderTime,
+           let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+           playerTime.sampleRate > 0,
+           playerTime.sampleTime >= 0 {
+            // playerTime.sampleTime counts samples rendered since playerNode.play() in this turn
+            let renderedInStreamRate = Int64((Double(playerTime.sampleTime) / playerTime.sampleRate) * currentStreamSampleRate)
+            playedSamples = max(playedSamples, renderedInStreamRate)
+        } else if isStreamPlayingFlag && streamPlaybackStartedAtUptime > 0 {
+            let wallSec = max(0.0, ProcessInfo.processInfo.systemUptime - streamPlaybackStartedAtUptime)
+            let estSamples = Int64(wallSec * currentStreamSampleRate)
+            playedSamples = max(playedSamples, estSamples)
+        }
+
+        if totalScheduledSamplesInTurn > 0 {
+            playedSamples = min(playedSamples, totalScheduledSamplesInTurn)
+        }
+        return max(0, Int((Double(playedSamples) / currentStreamSampleRate * 1000.0).rounded()))
+    }
+
+    private func emitPlaybackEnded(gen: UInt64, playedMs: Int) {
+        let ampCB = onAmplitudeUpdate
+        let stateCB = onStreamPlaybackStateChanged
+        let finishCB = onStreamPlaybackFinished
+        Task { @MainActor in
+            ampCB?(0.0)
+            stateCB?(false, gen)
+            finishCB?(gen, playedMs)
+        }
+    }
+
+    // MARK: - CoreAudio Hardware Topology Detection
+
+    static func queryCurrentAudioTopology() -> AudioTopology {
+        let inputID = defaultAudioDeviceID(selector: kAudioHardwarePropertyDefaultInputDevice)
+        let outputID = defaultAudioDeviceID(selector: kAudioHardwarePropertyDefaultOutputDevice)
+
+        let inTransport = inputID.flatMap { deviceTransportType($0) } ?? kAudioDeviceTransportTypeUnknown
+        let outTransport = outputID.flatMap { deviceTransportType($0) } ?? kAudioDeviceTransportTypeUnknown
+
+        let isBT: (UInt32) -> Bool = { t in
+            t == kAudioDeviceTransportTypeBluetooth || t == kAudioDeviceTransportTypeBluetoothLE
+        }
+
+        if isBT(inTransport) || isBT(outTransport) {
+            return .bluetoothHeadset
+        }
+
+        if let outID = outputID, isOutputWiredHeadphones(deviceID: outID, transportType: outTransport) {
+            return .wiredHeadphones
+        }
+
+        if inTransport == kAudioDeviceTransportTypeBuiltIn && outTransport == kAudioDeviceTransportTypeBuiltIn {
+            return .builtInSpeakerAndMic
+        }
+
+        return .heterogeneous
+    }
+
+    private static func defaultAudioDeviceID(selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        guard status == noErr, deviceID != kAudioObjectUnknown else { return nil }
+        return deviceID
+    }
+
+    private static func deviceTransportType(_ deviceID: AudioDeviceID) -> UInt32? {
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &transport)
+        return status == noErr ? transport : nil
+    }
+
+    private static func isOutputWiredHeadphones(deviceID: AudioDeviceID, transportType: UInt32) -> Bool {
+        // Check built-in 3.5mm headphone jack data source ('hdpn' = 0x6864706E)
+        var dataSource: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDataSource,
+            mScope: kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &dataSource) == noErr {
+            // 'hdpn' = Headphones, 'line' = Line Out
+            if dataSource == 0x6864706E || dataSource == 0x6C696E65 {
+                return true
+            }
+        }
+
+        // Check device name heuristic for USB-C / external wired headphones
+        if transportType == kAudioDeviceTransportTypeUSB {
+            if let name = audioDeviceName(deviceID)?.lowercased() {
+                let keywords = ["headphone", "headset", "earphone", "earpods", "耳机", "头戴"]
+                if keywords.contains(where: { name.contains($0) }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func audioDeviceName(_ deviceID: AudioDeviceID) -> String? {
+        var cfName: CFString = "" as CFString
+        var size = UInt32(MemoryLayout<CFString>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let status = withUnsafeMutablePointer(to: &cfName) { ptr in
+            AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, ptr)
+        }
+        guard status == noErr else { return nil }
+        return cfName as String
+    }
+
+    // MARK: - Hot-Plug Configuration Change & Mic Guard Watchdog
+
+    private func installSystemObservers() {
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.scheduleGraphRebuildAfterRouteChange()
+        }
+
+        let dnc = DistributedNotificationCenter.default()
+        screenLockObserver = dnc.addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleScreenLockChanged(locked: true)
+        }
+        screenUnlockObserver = dnc.addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.handleScreenLockChanged(locked: false)
+        }
+    }
+
+    private func scheduleGraphRebuildAfterRouteChange() {
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.configRebuildWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                let (needTap, isPlaying) = self.stateLock.withLock {
+                    (self.isDuplexSessionPinned || self.inputConsumer != nil, self.isStreamPlayingFlag)
+                }
+                guard needTap || isPlaying else { return }
+
+                if self.isTapInstalled {
+                    self.engine.inputNode.removeTap(onBus: 0)
+                    self.isTapInstalled = false
+                }
+                if self.engine.isRunning {
+                    self.engine.stop()
+                }
+                _ = self.ensureGraphRunningOnAudioQueue(needInputTap: needTap)
+                if isPlaying && !self.playerNode.isPlaying {
+                    self.playerNode.play()
+                }
+            }
+            self.configRebuildWorkItem = item
+            self.audioQueue.asyncAfter(deadline: .now() + 0.16, execute: item)
+        }
+    }
+
+    private func handleScreenLockChanged(locked: Bool) {
+        stateLock.withLock { self.isScreenLocked = locked }
+        if locked {
+            let wasActive = stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil }
+            if wasActive {
+                suspendMicForGuard(.suspendedForLock, reason: "检测到系统锁屏，已自动挂起麦克风保护隐私")
+            }
+        }
+    }
+
+    private func startGuardTimer() {
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 3.0, repeating: 3.0, leeway: .milliseconds(500))
+        timer.setEventHandler { [weak self] in
+            self?.tickMicGuard()
+        }
+        timer.resume()
+        guardTimer = timer
+    }
+
+    private func tickMicGuard() {
+        let snap = stateLock.withLock {
+            (
+                pinned: self.isDuplexSessionPinned,
+                playing: self.isStreamPlayingFlag,
+                guardState: self.micGuardState,
+                lastSpeech: self.lastUserSpeechUptime,
+                lastPlayEnd: self.lastPlaybackEndUptime,
+                locked: self.isScreenLocked
+            )
+        }
+        guard snap.pinned else { return }
+
+        if snap.locked {
+            if snap.guardState != .suspendedForLock {
+                suspendMicForGuard(.suspendedForLock, reason: "系统已锁屏，麦克风已自动挂起")
+            }
+            return
+        }
+
+        // Check active meeting apps (Zoom / Feishu / TencentMeeting) or SystemMonitor meeting flag
+        if let meetingApp = detectActiveMeetingApp() {
+            if snap.guardState != .suspendedForMeeting {
+                suspendMicForGuard(.suspendedForMeeting, reason: "检测到「\(meetingApp)」会议运行中，已自动暂停麦克风")
+            }
+            return
+        }
+        if externalMeetingCheck?() == true {
+            if snap.guardState != .suspendedForMeeting {
+                suspendMicForGuard(.suspendedForMeeting, reason: "检测到正在开会，已自动暂停麦克风")
+            }
+            return
+        }
+
+        // Do not count silence while assistant is actively speaking
+        guard !snap.playing else { return }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let silenceBase = max(snap.lastSpeech, snap.lastPlayEnd)
+        let silentSec = max(0, now - silenceBase)
+
+        if silentSec >= 90.0 && snap.guardState != .hibernated {
+            suspendMicForGuard(.hibernated, reason: "超过 90 秒无人声，麦克风已自动休眠省电")
+        } else if silentSec >= 30.0 && snap.guardState == .active {
+            transitionMicGuard(to: .lowPowerWatch, reason: "30 秒无人声，已切入轻监听模式（开口即唤醒）")
+        }
+    }
+
+    private func suspendMicForGuard(_ target: MicGuardState, reason: String) {
+        stateLock.withLock {
+            self.micGuardState = target
+            self.isDuplexSessionPinned = false
+            self.inputConsumer = nil
+        }
+        audioQueue.async { [weak self] in
+            guard let self = self else { return }
+            if !self.stateLock.withLock({ self.isStreamPlayingFlag }) {
+                self.stopEngineOnAudioQueue()
+            }
+        }
+        notifyMicGuard(target, reason: reason)
+    }
+
+    private func transitionMicGuard(to target: MicGuardState, reason: String) {
+        let changed = stateLock.withLock { () -> Bool in
+            guard self.micGuardState != target else { return false }
+            self.micGuardState = target
+            return true
+        }
+        if changed {
+            notifyMicGuard(target, reason: reason)
+        }
+    }
+
+    private func notifyMicGuard(_ state: MicGuardState, reason: String) {
+        let cb = onMicGuardStateChanged
+        Task { @MainActor in
+            cb?(state, reason)
+        }
+    }
+
+    /// Checks whether a known conferencing app (Zoom / Feishu / TencentMeeting) is frontmost or active.
+    private func detectActiveMeetingApp() -> String? {
+        // Check frontmost app first on main-safe NSWorkspace API
+        if let front = NSWorkspace.shared.frontmostApplication,
+           let bid = front.bundleIdentifier,
+           Self.meetingBundleIDs.contains(bid) {
+            return front.localizedName ?? bid
+        }
+        // Also check running Zoom/TencentMeeting processes (dedicated meeting-only apps)
+        let dedicatedMeetingIDs: Set<String> = ["us.zoom.xos", "com.tencent.meeting"]
+        for app in NSWorkspace.shared.runningApplications {
+            guard let bid = app.bundleIdentifier, dedicatedMeetingIDs.contains(bid) else { continue }
+            // Only flag when app is actually active/visible with windows or foreground
+            if !app.isHidden {
+                return app.localizedName ?? bid
+            }
+        }
+        return nil
+    }
+}
