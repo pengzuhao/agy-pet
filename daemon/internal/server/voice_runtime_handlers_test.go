@@ -75,7 +75,7 @@ func TestVoiceRuntimeHTTPContracts(t *testing.T) {
 		switch r.URL.Path {
 		case "/health":
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true,"pid":42424,"rssMb":1536.4,"metalActiveMb":1840.2}`))
+			_, _ = w.Write([]byte(`{"ok":true,"pid":42424,"rssMb":1536.4,"metalActiveMb":1840.2,"metalPeakMb":2450.5,"metalCacheMb":64.0}`))
 		case "/shutdown":
 			shutdownCalls.Add(1)
 			w.WriteHeader(http.StatusOK)
@@ -206,6 +206,9 @@ func TestVoiceRuntimeHTTPContracts(t *testing.T) {
 	resp.Body.Close()
 	if runningSt.ProcessStatus != "running" || runningSt.ProcessPID != 42424 || runningSt.ProcessMemMB != 1840 {
 		t.Fatalf("expected running process info (pid=42424 mem=1840), got %+v", runningSt)
+	}
+	if runningSt.ProcessRSSMB != 1536.4 || runningSt.MetalActiveMB != 1840.2 || runningSt.MetalPeakMB != 2450.5 || runningSt.MetalCacheMB != 64.0 {
+		t.Fatalf("expected detailed RSS/Metal runtime metrics, got %+v", runningSt)
 	}
 
 	// 2c. POST /api/voice/stop kills only the voice subprocess, preserving switches & disk files.
@@ -340,5 +343,147 @@ func TestVoiceRuntimeHTTPContracts(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 Bad Request for malformed JSON, got %d", resp.StatusCode)
+	}
+}
+
+func TestVoiceUnloadHTTPContracts(t *testing.T) {
+	t.Setenv("AGY_PET_TTS_CACHE_DIR", t.TempDir())
+	repoRoot := t.TempDir()
+	cfgStore, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var totalVoiceHits atomic.Int32
+	var sttUnloadHits atomic.Int32
+	var ttsUnloadHits atomic.Int32
+	ttsClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalVoiceHits.Add(1)
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true,"pid":5151,"rssMb":34.0,"metalActiveMb":3600.0,"metalPeakMb":3800.0}`))
+		case "/stt/warmup":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/stt/unload":
+			sttUnloadHits.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"modelLoaded":false}`))
+		case "/tts/unload":
+			ttsUnloadHits.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"modelLoaded":false}`))
+		case "/shutdown":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	hub := sse.NewHub()
+	defer hub.Close()
+	machine := state.NewMachine(cfgStore, hub, state.Options{IdleFallbackDelay: 5 * time.Second})
+	defer machine.Close()
+
+	ttsMgr := tts.NewManager(tts.Options{
+		BaseURL:      "http://mock-unload-api.local",
+		RepoRoot:     repoRoot,
+		CfgStore:     cfgStore,
+		HTTPClient:   ttsClient,
+		DisableSpawn: true,
+	})
+	defer ttsMgr.Close()
+
+	srv := New(Dependencies{
+		ConfigStore: cfgStore,
+		Hub:         hub,
+		Machine:     machine,
+		Approvals:   approval.NewManager(),
+		AudioCache:  audio.NewCache(16, repoRoot),
+		PackLoader:  packs.NewLoader(repoRoot),
+		TTS:         ttsMgr,
+		Dispatcher:  agy.NewDispatcher("nonexistent-agy", nil),
+		Companion:   agy.NewCompanionBrainWithBackend(&stubCompanion{}),
+		Quota:       agy.NewQuotaFetcher("nonexistent-agy"),
+	})
+	defer srv.Close()
+
+	baseURL := "http://127.0.0.1:17388"
+	unauthClient := inMemClient(srv.Handler())
+	authClient := inMemAuthClient(srv.Handler(), srv.AuthToken())
+
+	// 1. Auth enforcement: POST /api/voice/unload without token returns 401.
+	resp, err := unauthClient.Post(baseURL+"/api/voice/unload", "application/json", bytes.NewBufferString(`{"target":"stt"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized without Bearer token, got %d", resp.StatusCode)
+	}
+
+	// 2. Sleeping path: returns 200 {"ok":true,"target":"stt","skipped":true} and never cold-starts voice-engine.
+	resp, err = authClient.Post(baseURL+"/api/voice/unload", "application/json", bytes.NewBufferString(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var skippedResp struct {
+		OK      bool   `json:"ok"`
+		Target  string `json:"target"`
+		Skipped bool   `json:"skipped"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&skippedResp); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !skippedResp.OK || skippedResp.Target != "stt" || !skippedResp.Skipped {
+		t.Fatalf("unexpected sleeping unload response: status=%d body=%+v", resp.StatusCode, skippedResp)
+	}
+	if totalVoiceHits.Load() != 0 {
+		t.Fatalf("expected 0 voice-engine calls when sleeping, got %d", totalVoiceHits.Load())
+	}
+
+	// 3. Running path: forwards /stt/unload, /tts/unload, and both for "all".
+	if err := ttsMgr.WarmupSTT(context.Background(), "qwen3_asr"); err != nil {
+		t.Fatalf("WarmupSTT failed: %v", err)
+	}
+	for _, tc := range []struct {
+		body       string
+		wantTarget string
+		wantSTT    int32
+		wantTTS    int32
+	}{
+		{body: `{"target":"stt"}`, wantTarget: "stt", wantSTT: 1, wantTTS: 0},
+		{body: `{"target":"tts"}`, wantTarget: "tts", wantSTT: 1, wantTTS: 1},
+		{body: `{"target":"all"}`, wantTarget: "all", wantSTT: 2, wantTTS: 2},
+		{body: ``, wantTarget: "stt", wantSTT: 3, wantTTS: 2},
+	} {
+		resp, err := authClient.Post(baseURL+"/api/voice/unload", "application/json", bytes.NewBufferString(tc.body))
+		if err != nil {
+			t.Fatalf("POST /api/voice/unload (%s) failed: %v", tc.body, err)
+		}
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || out["ok"] != true || out["target"] != tc.wantTarget {
+			t.Fatalf("POST /api/voice/unload (%s) unexpected response: status=%d out=%+v", tc.body, resp.StatusCode, out)
+		}
+		if _, hasSkipped := out["skipped"]; hasSkipped {
+			t.Fatalf("expected no skipped field when running, got %+v", out)
+		}
+		if sttUnloadHits.Load() != tc.wantSTT || ttsUnloadHits.Load() != tc.wantTTS {
+			t.Fatalf("after %s expected stt=%d tts=%d, got stt=%d tts=%d", tc.body, tc.wantSTT, tc.wantTTS, sttUnloadHits.Load(), ttsUnloadHits.Load())
+		}
+	}
+
+	// 4. Invalid target & malformed JSON return 400 Bad Request.
+	for _, badBody := range []string{`{"target":"bogus"}`, `{bad`} {
+		resp, err := authClient.Post(baseURL+"/api/voice/unload", "application/json", bytes.NewBufferString(badBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for body %q, got %d", badBody, resp.StatusCode)
+		}
 	}
 }

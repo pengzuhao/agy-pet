@@ -307,6 +307,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/voice/runtime", s.handleVoiceRuntime)
 	s.mux.HandleFunc("POST /api/voice/setup", s.handleVoiceSetup)
 	s.mux.HandleFunc("POST /api/voice/stop", s.handleVoiceStop)
+	s.mux.HandleFunc("POST /api/voice/unload", s.handleVoiceUnload)
 	s.mux.HandleFunc("POST /api/voice/uninstall", s.handleVoiceUninstall)
 	s.mux.HandleFunc("POST /api/voice/input", s.handleVoiceInput)
 	s.mux.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
@@ -939,8 +940,12 @@ func (s *Server) handleSystemResources(w http.ResponseWriter, r *http.Request) {
 	if s.deps.TTS != nil {
 		ttsURL = s.deps.TTS.BaseURL()
 	}
-	ttsStatus, _, _ := s.computeServiceStatuses(cfg)
-	res := state.CollectReadOnlyResources(r.Context(), ttsURL, ttsStatus)
+	ttsStatus, sttStatus, _ := s.computeServiceStatuses(cfg)
+	voiceStatus := ttsStatus
+	if (voiceStatus == "disabled" || voiceStatus == "sleeping") && sttStatus == "ready" {
+		voiceStatus = sttStatus
+	}
+	res := state.CollectReadOnlyResources(r.Context(), ttsURL, voiceStatus)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
 		"resources": res,
@@ -955,10 +960,14 @@ func (s *Server) enrichedSystemSummary() string {
 	if s.deps.TTS != nil {
 		ttsURL = s.deps.TTS.BaseURL()
 	}
-	ttsStatus, _, _ := s.computeServiceStatuses(cfg)
+	ttsStatus, sttStatus, _ := s.computeServiceStatuses(cfg)
+	voiceStatus := ttsStatus
+	if (voiceStatus == "disabled" || voiceStatus == "sleeping") && sttStatus == "ready" {
+		voiceStatus = sttStatus
+	}
 	// Never block the voice hot path on external subprocess probes: use the cached snapshot
 	// immediately and refresh asynchronously in the background if stale.
-	res, ok := state.CachedReadOnlyResources(s.closeCtx, ttsURL, ttsStatus)
+	res, ok := state.CachedReadOnlyResources(s.closeCtx, ttsURL, voiceStatus)
 	if !ok {
 		return base
 	}

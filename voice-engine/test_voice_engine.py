@@ -41,7 +41,7 @@ if str(BASE_DIR) not in sys.path:
 
 import server  # noqa: E402
 import stt  # noqa: E402
-from turn_detect import TurnDetector  # noqa: E402
+from turn_detect import TurnDetector, _extract_acoustic_features  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +278,8 @@ class TestSTTEngine(unittest.TestCase):
                 captured["max_tokens"] = kwargs["max_tokens"]
                 captured["hotwords"] = kwargs["hotwords"]
                 captured["system_prompt"] = kwargs["system_prompt"]
-                return SimpleNamespace(text="大飞鱼你好", language="zh")
+                captured["language"] = kwargs["language"]
+                return SimpleNamespace(text="大飞鱼你好", language="Chinese")
 
         eng = stt.LocalSTTEngine(Path("/nonexistent"), threading.Lock())
         eng._model = _FakeQwenModel()
@@ -298,6 +299,52 @@ class TestSTTEngine(unittest.TestCase):
         self.assertLess(int(captured["max_tokens"]), 150)
         self.assertLessEqual(len(captured["hotwords"]), 15)
         self.assertIn("测试上下文", str(captured["system_prompt"]))
+        self.assertEqual(captured["language"], "Chinese")
+        eng.unload()
+
+    def test_qwen3_and_sensevoice_language_locking_and_overrides(self) -> None:
+        # Default / auto / zh-en / mixed all lock Qwen3-ASR to Chinese and SenseVoice to zh.
+        for raw in (None, "", "auto", "zh", "zh-CN", "zh_CN", "zh-en", "mixed", "Chinese", "mandarin"):
+            self.assertEqual(stt.resolve_qwen3_language(raw), "Chinese", msg=f"raw={raw!r}")
+            self.assertEqual(stt.resolve_sensevoice_language(raw), "zh", msg=f"raw={raw!r}")
+
+        # Explicit non-Mandarin languages pass through unchanged.
+        self.assertEqual(stt.resolve_qwen3_language("English"), "English")
+        self.assertEqual(stt.resolve_qwen3_language("Cantonese"), "Cantonese")
+        self.assertEqual(stt.resolve_sensevoice_language("yue"), "yue")
+
+        # Explicit free-LID escape hatch.
+        for raw in ("force_auto", "force-auto", "detect", "none"):
+            self.assertIsNone(stt.resolve_qwen3_language(raw), msg=f"raw={raw!r}")
+            self.assertEqual(stt.resolve_sensevoice_language(raw), "auto", msg=f"raw={raw!r}")
+
+        # Env override applies when request uses auto/empty, without overriding explicit language.
+        with mock.patch.dict(os.environ, {"AGY_PET_STT_LANGUAGE": "force_auto"}):
+            self.assertIsNone(stt.resolve_qwen3_language("auto"))
+            self.assertEqual(stt.resolve_qwen3_language("zh"), "Chinese")
+            self.assertEqual(stt.resolve_sensevoice_language("auto"), "auto")
+
+        # End-to-end LocalSTTEngine.transcribe forwards forced language to model.generate().
+        sr = 16000
+        wav_bytes = float_to_wav_bytes(make_sine_float(300.0, 0.5, sr=sr, amp=0.15), sr=sr)
+        seen_languages: list[object] = []
+
+        class _CaptureLangModel:
+            def generate(self, samples, **kwargs):
+                seen_languages.append(kwargs.get("language"))
+                return SimpleNamespace(text="见不到啊", language=kwargs.get("language") or "Chinese")
+
+        eng = stt.LocalSTTEngine(Path("/nonexistent"), threading.Lock())
+        eng._model = _CaptureLangModel()
+        eng._loaded_backend = "qwen3_asr"
+        eng._loaded_impl = "mlx"
+        eng.ensure_loaded = mock.MagicMock(return_value="qwen3_asr")
+
+        eng.transcribe(wav_bytes, backend="qwen3_asr", language="auto")
+        eng.transcribe(wav_bytes, backend="qwen3_asr", language="zh-en")
+        eng.transcribe(wav_bytes, backend="qwen3_asr", language="English")
+        eng.transcribe(wav_bytes, backend="qwen3_asr", language="force_auto")
+        self.assertEqual(seen_languages, ["Chinese", "Chinese", "English", None])
         eng.unload()
 
     def test_trim_silence_negative_pure_silence_skips_model_load(self) -> None:
@@ -531,6 +578,185 @@ class TestTurnDetector(unittest.TestCase):
         self.assertEqual(res_sil["probability"], 0.0)
         self.assertEqual(res_sil["engine"], "heuristic")
 
+    def test_vpio_agc_elevated_noise_floor_and_isolated_click_completes(self) -> None:
+        """1.5s speech + 1.2s VPIO-AGC elevated noise (~-35 dBFS) + 20ms click -> trailing >= 900ms & complete."""
+        td = TurnDetector(Path("/nonexistent/models"))
+        sr = 16000
+        rng = np.random.default_rng(42)
+
+        # Build 1.5s speech + 1.2s elevated AGC noise (RMS ~0.017, ~-35.4 dBFS)
+        speech_body = make_sine_float(220.0, 1.2, sr=sr, amp=0.20)
+        speech_tail = make_sine_float(220.0, 0.3, sr=sr, amp=0.09)
+        speech = np.concatenate([speech_body, speech_tail]) + rng.normal(
+            0.0, 0.016, int(1.5 * sr)
+        ).astype(np.float32)
+
+        # Case A: frame-aligned isolated 20ms click inside trailing AGC noise
+        tail_noise_a = rng.normal(0.0, 0.017, int(1.2 * sr)).astype(np.float32)
+        click_len = int(0.02 * sr)  # 20ms = 320 samples
+        click_start = int(0.70 * sr)  # exact 20ms frame boundary
+        tail_noise_a[click_start : click_start + click_len] = make_sine_float(
+            800.0, 0.02, sr=sr, amp=0.25
+        )
+        samples_a = np.concatenate([speech, tail_noise_a])
+
+        feat_a = _extract_acoustic_features(samples_a, sr)
+        self.assertEqual(feat_a["has_speech"], 1.0)
+        self.assertGreaterEqual(feat_a["trailing_silence_ms"], 900.0)
+
+        res_a = td.detect(
+            float_to_pcm16_bytes(samples_a),
+            sample_rate=sr,
+            input_format="pcm16",
+            partial_text="帮我查一下今天的日志",
+        )
+        self.assertTrue(res_a["complete"])
+        self.assertGreaterEqual(res_a["probability"], 0.64)
+
+        # Case B: non-frame-aligned 20ms click straddling two 20ms frames + empty partial_text
+        tail_noise_b = rng.normal(0.0, 0.017, int(1.2 * sr)).astype(np.float32)
+        straddle_start = int(0.71 * sr)  # 10ms into a 20ms frame
+        tail_noise_b[straddle_start : straddle_start + click_len] = make_sine_float(
+            800.0, 0.02, sr=sr, amp=0.25
+        )
+        flat_speech = make_sine_float(220.0, 1.5, sr=sr, amp=0.18) + rng.normal(
+            0.0, 0.016, int(1.5 * sr)
+        ).astype(np.float32)
+        samples_b = np.concatenate([flat_speech, tail_noise_b])
+
+        feat_b = _extract_acoustic_features(samples_b, sr)
+        self.assertEqual(feat_b["has_speech"], 1.0)
+        self.assertGreaterEqual(feat_b["trailing_silence_ms"], 900.0)
+
+        res_b = td.detect(
+            float_to_pcm16_bytes(samples_b),
+            sample_rate=sr,
+            input_format="pcm16",
+            partial_text="",
+        )
+        self.assertTrue(res_b["complete"])
+        self.assertGreaterEqual(res_b["probability"], 0.64)
+
+        # Case C: client VAD silence_ms telemetry (>= 350ms) prevents spurious short-pause penalty
+        abrupt_speech = float_to_pcm16_bytes(make_sine_float(220.0, 1.0, sr=sr, amp=0.20))
+        res_client_sil = td.detect(
+            abrupt_speech,
+            sample_rate=sr,
+            input_format="pcm16",
+            partial_text="今天的构建都通过了吗",
+            silence_ms=650,
+        )
+        self.assertTrue(res_client_sil["complete"])
+        self.assertGreaterEqual(res_client_sil["probability"], 0.70)
+
+    def test_incomplete_conjunctions_and_comma_hold_with_moderate_pause(self) -> None:
+        """Incomplete conjunctions ('因为'/'帮我把'/'但是') or trailing comma must stay complete=False."""
+        td = TurnDetector(Path("/nonexistent/models"))
+        sr = 16000
+        rng = np.random.default_rng(7)
+        speech = make_sine_float(230.0, 1.1, sr=sr, amp=0.20)
+        moderate_pause = rng.normal(0.0, 0.016, int(0.7 * sr)).astype(np.float32)
+        pcm = float_to_pcm16_bytes(np.concatenate([speech, moderate_pause]))
+
+        for text in (
+            "因为",
+            "我觉得这个问题是因为",
+            "帮我把",
+            "但是",
+            "帮我把那个日志，",
+            "check the logs,",
+        ):
+            with self.subTest(partial_text=text):
+                res = td.detect(
+                    pcm,
+                    sample_rate=sr,
+                    input_format="pcm16",
+                    partial_text=text,
+                    silence_ms=700,
+                )
+                self.assertFalse(res["complete"], f"expected complete=False for {text!r}, got {res}")
+                self.assertGreaterEqual(res["recommended_wait_ms"], 550)
+
+    def test_pure_stationary_vpio_agc_noise_does_not_complete(self) -> None:
+        """Pure elevated stationary AGC noise (~-35 dBFS) with empty partial_text must NOT complete."""
+        td = TurnDetector(Path("/nonexistent/models"))
+        sr = 16000
+        rng = np.random.default_rng(123)
+        noise = rng.normal(0.0, 0.017, int(2.5 * sr)).astype(np.float32)
+        # Even with an isolated 20ms click inside stationary noise
+        noise_with_click = noise.copy()
+        click_start = int(1.21 * sr)
+        noise_with_click[click_start : click_start + int(0.02 * sr)] = make_sine_float(
+            900.0, 0.02, sr=sr, amp=0.25
+        )
+
+        for label, buf in (("stationary", noise), ("stationary_with_click", noise_with_click)):
+            with self.subTest(case=label):
+                feat = _extract_acoustic_features(buf, sr)
+                self.assertEqual(feat["has_speech"], 0.0)
+                res = td.detect(
+                    float_to_pcm16_bytes(buf),
+                    sample_rate=sr,
+                    input_format="pcm16",
+                    partial_text="",
+                    silence_ms=1200,
+                )
+                self.assertFalse(res["complete"])
+                self.assertEqual(res["probability"], 0.0)
+
+    def test_slow_speaker_internal_pauses_and_auto_period_hold_vs_crisp_question(self) -> None:
+        """Slow speakers with internal pauses or auto-inserted '。' on incomplete phrases hold;
+        crisp finished questions commit quickly without stalling."""
+        td = TurnDetector(Path("/nonexistent/models"))
+        sr = 16000
+
+        # Slow/deliberative speech: 0.45s speech + 0.55s internal pause + 0.45s speech + 0.70s trailing pause
+        seg1 = make_sine_float(220.0, 0.45, sr=sr, amp=0.22)
+        mid_pause = np.zeros(int(0.55 * sr), dtype=np.float32)
+        seg2 = make_sine_float(220.0, 0.45, sr=sr, amp=0.20)
+        end_pause = np.zeros(int(0.70 * sr), dtype=np.float32)
+        slow_pcm = float_to_pcm16_bytes(np.concatenate([seg1, mid_pause, seg2, end_pause]))
+
+        feat = _extract_acoustic_features(np.concatenate([seg1, mid_pause, seg2, end_pause]), sr)
+        self.assertGreaterEqual(feat["max_internal_pause_ms"], 450.0)
+
+        res_slow = td.detect(
+            slow_pcm,
+            sample_rate=sr,
+            input_format="pcm16",
+            partial_text="刚才那个接口返回有问题",
+            silence_ms=700,
+        )
+        self.assertFalse(res_slow["complete"])
+        self.assertGreaterEqual(res_slow["recommended_wait_ms"], 550)
+
+        # Apple SFSpeech auto-inserted '。' on an incomplete starter ("我想问一下。") must still hold!
+        normal_speech = make_sine_float(230.0, 0.8, sr=sr, amp=0.22)
+        short_pause = np.zeros(int(0.70 * sr), dtype=np.float32)
+        res_auto_dot = td.detect(
+            float_to_pcm16_bytes(np.concatenate([normal_speech, short_pause])),
+            sample_rate=sr,
+            input_format="pcm16",
+            partial_text="我想问一下。",
+            silence_ms=700,
+        )
+        self.assertFalse(res_auto_dot["complete"])
+        self.assertGreaterEqual(res_auto_dot["recommended_wait_ms"], 900)
+
+        # Crisp finished question with decaying tail + 700ms pause completes promptly
+        body = make_sine_float(220.0, 0.6, sr=sr, amp=0.24)
+        tail = make_sine_float(220.0, 0.25, sr=sr, amp=0.09)
+        res_crisp = td.detect(
+            float_to_pcm16_bytes(np.concatenate([body, tail, short_pause])),
+            sample_rate=sr,
+            input_format="pcm16",
+            partial_text="今天天气怎么样",
+            silence_ms=700,
+        )
+        self.assertTrue(res_crisp["complete"])
+        self.assertGreaterEqual(res_crisp["probability"], 0.82)
+        self.assertEqual(res_crisp["recommended_wait_ms"], 0)
+
 
 # ---------------------------------------------------------------------------
 # 4. FastAPI HTTP Endpoint Integration Tests (ASGI)
@@ -655,8 +881,11 @@ class TestFastAPIEndpoints(unittest.TestCase):
         wav_bytes = float_to_wav_bytes(speech, sr=sr)
         pcm_bytes = float_to_pcm16_bytes(speech)
 
+        seen_langs: list[object] = []
+
         class _FakeASR:
             def generate(self, samples, **kwargs):
+                seen_langs.append(kwargs.get("language"))
                 return SimpleNamespace(text="hello API", language="zh,en")
 
         self.engine.stt._model = _FakeASR()
@@ -719,6 +948,17 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertEqual(code3, 200)
         res3 = json.loads(body3.decode("utf-8"))
         self.assertEqual(res3["text"], "hello API")
+
+        # Header override when query param is omitted must take effect instead of being shadowed by default.
+        code_hdr, _, _ = call_asgi(
+            self.app,
+            "POST",
+            "/stt/transcribe",
+            body=wav_bytes,
+            headers={"content-type": "audio/wav", "x-stt-language": "English"},
+        )
+        self.assertEqual(code_hdr, 200)
+        self.assertEqual(seen_langs, ["Chinese", "Chinese", "Chinese", "English"])
 
         # 4) Negative: empty binary body -> 400
         code4, _, _ = call_asgi(
@@ -923,6 +1163,368 @@ class TestFastAPIEndpoints(unittest.TestCase):
             headers={"authorization": f"Bearer {token}"},
         )
         self.assertEqual(c_check_ok, 200)
+
+    def test_tts_and_stt_unload_endpoints_loaded_and_unloaded_idempotent(self) -> None:
+        # 1) POST /tts/unload when backend is loaded
+        self.assertIsNotNone(self.engine.active_backend)
+        self.assertTrue(self.engine.active_backend.loaded)
+        with mock.patch.object(server, "_get_metal_memory_mb", return_value=(12.5, 512.0, 4.0)):
+            c1, _, b1 = call_asgi(self.app, "POST", "/tts/unload")
+        self.assertEqual(c1, 200)
+        d1 = json.loads(b1.decode("utf-8"))
+        self.assertTrue(d1["ok"])
+        self.assertFalse(d1["modelLoaded"])
+        self.assertEqual(d1["metalActiveMb"], 12.5)
+        self.assertEqual(d1["metalCacheMb"], 4.0)
+        self.assertIsNone(self.engine.active_backend)
+
+        # 2) POST /tts/unload again when no TTS model is loaded (safe & idempotent)
+        with mock.patch.object(server, "_get_metal_memory_mb", return_value=(0.0, 512.0, 0.0)):
+            c2, _, b2 = call_asgi(self.app, "POST", "/tts/unload")
+        self.assertEqual(c2, 200)
+        d2 = json.loads(b2.decode("utf-8"))
+        self.assertTrue(d2["ok"])
+        self.assertFalse(d2["modelLoaded"])
+        self.assertEqual(d2["metalActiveMb"], 0.0)
+        self.assertEqual(d2["metalCacheMb"], 0.0)
+
+        # 3) POST /stt/unload when STT model is loaded
+        self.engine.stt._model = object()
+        self.engine.stt._loaded_backend = "qwen3_asr"
+        self.engine.stt._loaded_impl = "mlx"
+        with mock.patch.object(server, "_get_metal_memory_mb", return_value=(8.0, 960.0, 2.0)):
+            c3, _, b3 = call_asgi(self.app, "POST", "/stt/unload")
+        self.assertEqual(c3, 200)
+        d3 = json.loads(b3.decode("utf-8"))
+        self.assertTrue(d3["ok"])
+        self.assertFalse(d3["modelLoaded"])
+        self.assertIn("idleUnloadSec", d3)
+        self.assertIn("available", d3)
+        self.assertEqual(d3["metalActiveMb"], 8.0)
+        self.assertEqual(d3["metalCacheMb"], 2.0)
+        self.assertIsNone(self.engine.stt._model)
+
+        # 4) POST /stt/unload again when no STT model is loaded (safe & idempotent)
+        with mock.patch.object(server, "_get_metal_memory_mb", return_value=(0.0, 960.0, 0.0)):
+            c4, _, b4 = call_asgi(self.app, "POST", "/stt/unload")
+        self.assertEqual(c4, 200)
+        d4 = json.loads(b4.decode("utf-8"))
+        self.assertTrue(d4["ok"])
+        self.assertFalse(d4["modelLoaded"])
+        self.assertEqual(d4["metalActiveMb"], 0.0)
+        self.assertEqual(d4["metalCacheMb"], 0.0)
+
+    def test_health_and_stt_health_report_memory_visibility_fields(self) -> None:
+        with (
+            mock.patch.object(server, "_get_metal_memory_mb", return_value=(123.4, 987.6, 32.1)),
+            mock.patch.object(server, "get_total_unified_mb", return_value=16384.0),
+        ):
+            c_h, _, b_h = call_asgi(self.app, "GET", "/health")
+            c_s, _, b_s = call_asgi(self.app, "GET", "/stt/health")
+
+        self.assertEqual(c_h, 200)
+        dh = json.loads(b_h.decode("utf-8"))
+        for key in ("rssMb", "peakRssMb", "metalActiveMb", "metalCacheMb", "metalPeakMb", "totalUnifiedMb"):
+            self.assertIn(key, dh, f"/health missing {key}")
+            self.assertIsInstance(dh[key], (int, float))
+        self.assertEqual(dh["metalActiveMb"], 123.4)
+        self.assertEqual(dh["metalCacheMb"], 32.1)
+        self.assertEqual(dh["metalPeakMb"], 987.6)
+        self.assertEqual(dh["totalUnifiedMb"], 16384.0)
+        self.assertIn("ttsIdleUnloadSec", dh)
+        self.assertIn("stt", dh)
+
+        self.assertEqual(c_s, 200)
+        ds = json.loads(b_s.decode("utf-8"))
+        for key in ("rssMb", "peakRssMb", "metalActiveMb", "metalCacheMb", "metalPeakMb", "totalUnifiedMb"):
+            self.assertIn(key, ds, f"/stt/health missing {key}")
+            self.assertIsInstance(ds[key], (int, float))
+        self.assertEqual(ds["metalActiveMb"], 123.4)
+        self.assertEqual(ds["metalCacheMb"], 32.1)
+        self.assertEqual(ds["metalPeakMb"], 987.6)
+        self.assertEqual(ds["totalUnifiedMb"], 16384.0)
+
+
+# ---------------------------------------------------------------------------
+# 5. MLX Memory Release Ordering, Ref Audio LRU & Low-Memory Policy Tests
+# ---------------------------------------------------------------------------
+
+
+class TestMemoryReleaseAndLowMemPolicy(unittest.TestCase):
+    def _make_fake_mlx_core(
+        self,
+        events: list[str],
+        lock_to_check: threading.Lock | None = None,
+        lock_states: list[bool] | None = None,
+    ) -> SimpleNamespace:
+        def _sync() -> None:
+            events.append("mx.synchronize")
+            if lock_to_check is not None and lock_states is not None:
+                lock_states.append(lock_to_check.locked())
+
+        def _clear_cache() -> None:
+            events.append("mx.clear_cache")
+            if lock_to_check is not None and lock_states is not None:
+                lock_states.append(lock_to_check.locked())
+
+        return SimpleNamespace(
+            synchronize=_sync,
+            clear_cache=_clear_cache,
+            get_active_memory=lambda: 128 * 1024 * 1024,
+            get_cache_memory=lambda: 32 * 1024 * 1024,
+            get_peak_memory=lambda: 512 * 1024 * 1024,
+        )
+
+    def test_mlx_backend_unload_gc_precedes_sync_and_clear_cache_under_metal_lock(self) -> None:
+        events: list[str] = []
+        lock_states: list[bool] = []
+        metal_lock = threading.Lock()
+        backend = server.MlxQwenVoiceDesignBackend(Path("/nonexistent"), metal_lock=metal_lock)
+        backend._model = object()
+        backend._model_id = "fake-base"
+        backend._ref_audio_cache["k1"] = object()
+        backend.loaded = True
+
+        fake_mx = self._make_fake_mlx_core(events, lock_to_check=metal_lock, lock_states=lock_states)
+
+        def _fake_gc() -> int:
+            self.assertIsNone(backend._model)
+            self.assertEqual(len(backend._ref_audio_cache), 0)
+            self.assertFalse(backend.loaded)
+            events.append("gc.collect")
+            return 0
+
+        def _wrapped_clear() -> None:
+            events.append("_clear_mlx_cache")
+            self.assertTrue(metal_lock.locked())
+            fake_mx.clear_cache()
+
+        with (
+            mock.patch.dict(sys.modules, {"mlx.core": fake_mx}),
+            mock.patch.object(server.gc, "collect", side_effect=_fake_gc),
+            mock.patch.object(server, "_clear_mlx_cache", side_effect=_wrapped_clear),
+        ):
+            backend.unload()
+
+        self.assertEqual(events, ["gc.collect", "mx.synchronize", "_clear_mlx_cache", "mx.clear_cache"])
+        self.assertEqual(lock_states, [True, True])
+        self.assertFalse(metal_lock.locked())
+
+    def test_mlx_backend_swap_gc_precedes_sync_clear_and_reload(self) -> None:
+        events: list[str] = []
+        metal_lock = threading.Lock()
+        backend = server.MlxQwenVoiceDesignBackend(Path("/nonexistent"), metal_lock=metal_lock)
+        backend._model = object()
+        backend._model_id = "fake-base"
+        backend._ref_audio_cache["k1"] = object()
+        backend.loaded = True
+
+        fake_mx = self._make_fake_mlx_core(events)
+        new_model = object()
+
+        def _fake_load_model(ref: str):
+            events.append(f"load_model:{ref}")
+            return new_model
+
+        def _fake_gc() -> int:
+            self.assertIsNone(backend._model)
+            self.assertEqual(len(backend._ref_audio_cache), 0)
+            events.append("gc.collect")
+            return 0
+
+        def _wrapped_clear() -> None:
+            events.append("_clear_mlx_cache")
+            self.assertTrue(metal_lock.locked())
+            fake_mx.clear_cache()
+
+        fake_utils = SimpleNamespace(load_model=_fake_load_model)
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "mlx.core": fake_mx,
+                    "mlx_audio": SimpleNamespace(),
+                    "mlx_audio.tts": SimpleNamespace(),
+                    "mlx_audio.tts.utils": fake_utils,
+                },
+            ),
+            mock.patch.object(server.gc, "collect", side_effect=_fake_gc),
+            mock.patch.object(server, "_clear_mlx_cache", side_effect=_wrapped_clear),
+        ):
+            with backend._lock:
+                backend._swap_model_locked("/fake/vd", switched_to_vd=True)
+
+        self.assertEqual(
+            events,
+            ["gc.collect", "mx.synchronize", "_clear_mlx_cache", "mx.clear_cache", "load_model:/fake/vd"],
+        )
+        self.assertIs(backend._model, new_model)
+        self.assertTrue(backend._fallback_switched_to_vd)
+        self.assertEqual(len(backend._ref_audio_cache), 0)
+
+    def test_voice_engine_unload_tts_gc_precedes_clear_cache_under_metal_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            backend = _DummyStreamingBackend([(make_sine_float(220.0, 0.1, sr=24000), 24000)])
+            engine = _build_test_engine(tmp, backend=backend)
+
+            events: list[str] = []
+            lock_states: list[bool] = []
+            fake_mx = self._make_fake_mlx_core(
+                events, lock_to_check=server.METAL_LOCK, lock_states=lock_states
+            )
+
+            def _fake_gc() -> int:
+                self.assertIsNone(engine.active_backend)
+                events.append("gc.collect")
+                return 0
+
+            def _wrapped_clear() -> None:
+                events.append("_clear_mlx_cache")
+                self.assertTrue(server.METAL_LOCK.locked())
+                fake_mx.clear_cache()
+
+            with (
+                mock.patch.dict(sys.modules, {"mlx.core": fake_mx}),
+                mock.patch.object(server.gc, "collect", side_effect=_fake_gc),
+                mock.patch.object(server, "_clear_mlx_cache", side_effect=_wrapped_clear),
+            ):
+                engine.unload_tts()
+
+            self.assertEqual(
+                events,
+                ["gc.collect", "mx.synchronize", "_clear_mlx_cache", "mx.clear_cache"],
+            )
+            self.assertEqual(lock_states, [True, True])
+            self.assertFalse(server.METAL_LOCK.locked())
+
+    def test_stt_unload_gc_precedes_sync_and_clear_cache_under_metal_lock(self) -> None:
+        events: list[str] = []
+        lock_states: list[bool] = []
+        metal_lock = threading.Lock()
+        eng = stt.LocalSTTEngine(Path("/nonexistent"), metal_lock)
+        eng._model = object()
+        eng._loaded_backend = "qwen3_asr"
+        eng._loaded_impl = "mlx"
+
+        fake_mx = self._make_fake_mlx_core(events, lock_to_check=metal_lock, lock_states=lock_states)
+
+        def _fake_gc() -> int:
+            self.assertIsNone(eng._model)
+            events.append("gc.collect")
+            return 0
+
+        def _wrapped_clear() -> None:
+            events.append("_clear_mlx_cache")
+            self.assertTrue(metal_lock.locked())
+            fake_mx.clear_cache()
+
+        with (
+            mock.patch.dict(sys.modules, {"mlx.core": fake_mx}),
+            mock.patch.object(stt.gc, "collect", side_effect=_fake_gc),
+            mock.patch.object(stt, "_clear_mlx_cache", side_effect=_wrapped_clear),
+        ):
+            eng.unload()
+            # Calling unload again when already unloaded must be a safe no-op
+            eng.unload()
+
+        self.assertEqual(events, ["gc.collect", "mx.synchronize", "_clear_mlx_cache", "mx.clear_cache"])
+        self.assertEqual(lock_states, [True, True])
+        self.assertFalse(metal_lock.locked())
+
+    def test_ref_audio_cache_lru_caps_at_4_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            paths = []
+            for idx in range(6):
+                p = tmp / f"voice_{idx}.wav"
+                p.write_bytes(b"fake")
+                paths.append(p)
+
+            load_calls: list[str] = []
+
+            def _fake_load_audio(path_str: str, sample_rate: int = 24000):
+                load_calls.append(Path(path_str).name)
+                return f"mx_arr:{Path(path_str).name}"
+
+            backend = server.MlxQwenVoiceDesignBackend(tmp)
+            fake_utils = SimpleNamespace(load_audio=_fake_load_audio)
+            with mock.patch.dict(
+                sys.modules,
+                {"mlx_audio": SimpleNamespace(), "mlx_audio.utils": fake_utils},
+            ):
+                for idx in range(4):
+                    backend._load_ref_audio_mx(paths[idx])
+                self.assertEqual(len(backend._ref_audio_cache), 4)
+
+                # Touch voice_0 so it becomes most recently used (no reload)
+                self.assertEqual(backend._load_ref_audio_mx(paths[0]), "mx_arr:voice_0.wav")
+                self.assertEqual(len(load_calls), 4)
+
+                # Adding voice_4 evicts voice_1 (LRU), keeping voice_0
+                backend._load_ref_audio_mx(paths[4])
+                self.assertEqual(len(backend._ref_audio_cache), 4)
+                keys = [Path(k).name for k in backend._ref_audio_cache.keys()]
+                self.assertEqual(keys, ["voice_2.wav", "voice_3.wav", "voice_0.wav", "voice_4.wav"])
+
+                # Adding voice_5 evicts voice_2
+                backend._load_ref_audio_mx(paths[5])
+                self.assertEqual(len(backend._ref_audio_cache), 4)
+                keys2 = [Path(k).name for k in backend._ref_audio_cache.keys()]
+                self.assertEqual(keys2, ["voice_3.wav", "voice_0.wav", "voice_4.wav", "voice_5.wav"])
+
+    def test_low_mem_mode_env_and_default_tts_idle_cap(self) -> None:
+        # Existing default constant and CLI arg parsing remain unchanged
+        self.assertEqual(server.DEFAULT_TTS_IDLE_UNLOAD_SEC, 180)
+        self.assertEqual(server.parse_args([]).tts_idle_unload_sec, 180)
+        self.assertEqual(server.parse_args(["--tts-idle-unload-sec", "240"]).tts_idle_unload_sec, 240)
+        self.assertEqual(server.parse_args(["--tts-idle-unload-sec", "45"]).tts_idle_unload_sec, 45)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1) auto on 16GB macOS -> low-mem enabled (caps default 180s to 90s, preserves smaller 45s)
+            with (
+                mock.patch.dict(os.environ, {"AGY_PET_LOW_MEM": "auto"}),
+                mock.patch.object(server.sys, "platform", "darwin"),
+                mock.patch.object(server, "get_total_unified_mb", return_value=16384.0),
+            ):
+                self.assertTrue(server.is_low_mem_mode())
+                self.assertEqual(server.resolve_tts_idle_unload_sec(180), server.LOW_MEM_TTS_IDLE_UNLOAD_SEC)
+                self.assertEqual(server.resolve_tts_idle_unload_sec(45), 45)
+                eng_low = _build_test_engine(tmp)
+                self.assertTrue(eng_low._low_mem_mode)
+                self.assertEqual(eng_low._tts_idle_unload_sec, server.LOW_MEM_TTS_IDLE_UNLOAD_SEC)
+                eng_low.unload()
+
+            # 2) auto on 32GB macOS -> low-mem disabled (keeps 180s)
+            with (
+                mock.patch.dict(os.environ, {"AGY_PET_LOW_MEM": "auto"}),
+                mock.patch.object(server.sys, "platform", "darwin"),
+                mock.patch.object(server, "get_total_unified_mb", return_value=32768.0),
+            ):
+                self.assertFalse(server.is_low_mem_mode())
+                self.assertEqual(server.resolve_tts_idle_unload_sec(180), 180)
+                eng_hi = _build_test_engine(tmp)
+                self.assertFalse(eng_hi._low_mem_mode)
+                self.assertEqual(eng_hi._tts_idle_unload_sec, 180)
+                eng_hi.unload()
+
+            # 3) explicit AGY_PET_LOW_MEM=1 overrides 32GB detection
+            with (
+                mock.patch.dict(os.environ, {"AGY_PET_LOW_MEM": "1"}),
+                mock.patch.object(server, "get_total_unified_mb", return_value=32768.0),
+            ):
+                self.assertTrue(server.is_low_mem_mode())
+                self.assertEqual(server.resolve_tts_idle_unload_sec(180), server.LOW_MEM_TTS_IDLE_UNLOAD_SEC)
+
+            # 4) explicit AGY_PET_LOW_MEM=0 overrides 16GB detection
+            with (
+                mock.patch.dict(os.environ, {"AGY_PET_LOW_MEM": "0"}),
+                mock.patch.object(server.sys, "platform", "darwin"),
+                mock.patch.object(server, "get_total_unified_mb", return_value=16384.0),
+            ):
+                self.assertFalse(server.is_low_mem_mode())
+                self.assertEqual(server.resolve_tts_idle_unload_sec(180), 180)
 
 
 if __name__ == "__main__":

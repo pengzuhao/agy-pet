@@ -39,20 +39,23 @@ CAMPPLUS_FILENAME = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
 # Enrollment & verification parameters
 ENROLL_MIN_SPEECH_SEC = 0.55
 ENROLL_MIN_SPEECH_RATIO = 0.22
-LOCK_MIN_ENROLLED_SEC = 2.0
+LOCK_MIN_ENROLLED_SEC = 1.8
 VERIFY_MIN_SPEECH_SEC = 0.35
 MAX_ENROLLED_SPEECH_SEC = 12.0
 REFINE_LOCKED_MIN_SCORE = 0.72
-REFINE_PROVISIONAL_MIN_SCORE = 0.58
+REFINE_PROVISIONAL_MIN_SCORE = 0.32
+PROVISIONAL_THRESHOLD_RELAX = 0.05
+PROVISIONAL_THRESHOLD_FLOOR = 0.26
 
 # Broadband unstructured white-noise spectral flatness guard (speech is ~0.003-0.02; white noise ~0.55)
 BROADBAND_NOISE_SFM_THRESHOLD = 0.35
 
 # Duration-aware cosine similarity thresholds: (<1.0s, 1.0-2.5s, >=2.5s)
+# Balanced for macOS VPIO mic dynamics while firmly rejecting bystander / other-computer speech (~0.05-0.25).
 MODE_THRESHOLDS: dict[str, tuple[float, float, float]] = {
-    "balanced": (0.34, 0.45, 0.50),
-    "relaxed": (0.27, 0.38, 0.43),
-    "strict": (0.41, 0.52, 0.57),
+    "balanced": (0.30, 0.40, 0.45),
+    "relaxed": (0.24, 0.33, 0.38),
+    "strict": (0.38, 0.48, 0.53),
 }
 
 
@@ -867,7 +870,11 @@ class SpeakerGateManager:
                     filtered = False
                     filter_reason = ""
                 else:
-                    threshold = threshold_for_duration(norm_mode, speech_sec)
+                    base_threshold = threshold_for_duration(norm_mode, speech_sec)
+                    if sess.state == "provisional":
+                        threshold = max(PROVISIONAL_THRESHOLD_FLOOR, base_threshold - PROVISIONAL_THRESHOLD_RELAX)
+                    else:
+                        threshold = base_threshold
                     speaker_score = float(np.dot(emb, sess.centroid))
                     if speaker_score < threshold:
                         sess.rejected_streak += 1

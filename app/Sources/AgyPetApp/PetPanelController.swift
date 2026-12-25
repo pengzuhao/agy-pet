@@ -76,6 +76,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var isDisabledByConfig = false
     private var isManuallyHidden = false
     private var isAutoHidden = false
+    private var isWindowOccluded = false
+    private var isScreenAsleepOrLocked = false
+    private var lastAppliedVisibility: Bool? = nil
+    private var lastAppliedRenderPaused: Bool? = nil
 
     // Shimeji Desktop Physics & Autonomous Patrol State
     private var behavior: ShimejiBehavior = .none
@@ -144,6 +148,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private nonisolated(unsafe) var globalMouseMonitor: Any?
     private nonisolated(unsafe) var localMouseMonitor: Any?
     private nonisolated(unsafe) var screenParamsObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var workspaceSleepObservers: [NSObjectProtocol] = []
     private var lastPointerPushAt: TimeInterval = 0
     private var lastPointerNX: CGFloat = 0
     private var lastPointerNY: CGFloat = 0
@@ -216,11 +222,56 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
                 self?.reconcilePositionForCurrentScreens()
             }
         }
+
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: panel,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isVisible, self.panel.isVisible else { return }
+                let occluded = !self.panel.occlusionState.contains(.visible)
+                if self.isWindowOccluded != occluded {
+                    self.isWindowOccluded = occluded
+                    self.syncEffectiveRenderPaused()
+                }
+            }
+        }
+
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let sleepObs = wsCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.setScreenAsleepOrLocked(true)
+            }
+        }
+        let wakeObs = wsCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.setScreenAsleepOrLocked(false)
+            }
+        }
+        let resignObs = wsCenter.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.setScreenAsleepOrLocked(true)
+            }
+        }
+        let activeObs = wsCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.setScreenAsleepOrLocked(false)
+            }
+        }
+        workspaceSleepObservers = [sleepObs, wakeObs, resignObs, activeObs]
     }
 
     deinit {
         if let obs = screenParamsObserver {
             NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = occlusionObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for obs in workspaceSleepObservers {
+            wsCenter.removeObserver(obs)
         }
         hidePeekTimer?.invalidate()
         edgeDwellTimer?.invalidate()
@@ -254,6 +305,15 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             NotificationCenter.default.removeObserver(obs)
             screenParamsObserver = nil
         }
+        if let obs = occlusionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            occlusionObserver = nil
+        }
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for obs in workspaceSleepObservers {
+            wsCenter.removeObserver(obs)
+        }
+        workspaceSleepObservers.removeAll()
     }
 
     func shutdownStageFX() {
@@ -430,7 +490,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         isUsingMetal = true
         metalView.frame = NSRect(origin: .zero, size: panel.frame.size)
         panel.contentView = metalView
-        metalView.setRenderPaused(!isVisible)
+        lastAppliedRenderPaused = shouldPauseRender
+        metalView.setRenderPaused(shouldPauseRender)
 
         // Sync cached state into NativeMetalPetView
         metalView.setSceneOptions(sceneBackground: sceneBackgroundEnabled, autonomousLife: autonomousLifeEnabled)
@@ -806,7 +867,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     private func canStartPatrol() -> Bool {
         return patrolEnabled
-            && isVisible
+            && !shouldPauseRender
             && isRendererReady
             && currentState == .idle
             && !isHovering
@@ -1130,15 +1191,17 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     func show() {
         isManuallyHidden = false
-        updatePanelVisibility()
+        updatePanelVisibility(force: true)
     }
 
     func setManuallyHidden(_ hidden: Bool) {
+        guard isManuallyHidden != hidden else { return }
         isManuallyHidden = hidden
         updatePanelVisibility()
     }
 
     func setAutoHidden(_ hidden: Bool) {
+        guard isAutoHidden != hidden else { return }
         isAutoHidden = hidden
         updatePanelVisibility()
     }
@@ -1153,20 +1216,21 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         !isDisabledByConfig && !isManuallyHidden && !isAutoHidden
     }
 
-    private func updatePanelVisibility() {
-        if isVisible {
-            if isUsingMetal {
-                metalView.setRenderPaused(false)
-            } else {
-                callPetMethod("setRenderPaused", args: [false])
-            }
-            panel.orderFrontRegardless()
-            onFrameChanged?(panel.frame)
-            if isUsingMetal {
-                metalView.syncHoverWithCurrentPointer()
-            }
-            scheduleNextPatrol()
-        } else {
+    private var shouldPauseRender: Bool {
+        !isVisible || isWindowOccluded || isScreenAsleepOrLocked
+    }
+
+    private func setScreenAsleepOrLocked(_ asleep: Bool) {
+        guard isScreenAsleepOrLocked != asleep else { return }
+        isScreenAsleepOrLocked = asleep
+        syncEffectiveRenderPaused()
+    }
+
+    private func syncEffectiveRenderPaused(force: Bool = false) {
+        let paused = shouldPauseRender
+        guard force || lastAppliedRenderPaused != paused else { return }
+        lastAppliedRenderPaused = paused
+        if paused {
             cancelStageFXAndTrajectory(restoreOrigin: true)
             pausePatrol()
             stopAllPhysicsAndTimers()
@@ -1175,6 +1239,31 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             } else {
                 callPetMethod("setRenderPaused", args: [true])
             }
+        } else {
+            if isUsingMetal {
+                metalView.setRenderPaused(false)
+            } else {
+                callPetMethod("setRenderPaused", args: [false])
+            }
+            scheduleNextPatrol()
+        }
+    }
+
+    private func updatePanelVisibility(force: Bool = false) {
+        let visible = isVisible
+        guard force || lastAppliedVisibility != visible else { return }
+        lastAppliedVisibility = visible
+        if visible {
+            isWindowOccluded = false
+            panel.orderFrontRegardless()
+            onFrameChanged?(panel.frame)
+            if isUsingMetal {
+                metalView.syncHoverWithCurrentPointer()
+            }
+            syncEffectiveRenderPaused(force: force)
+        } else {
+            isWindowOccluded = false
+            syncEffectiveRenderPaused(force: force)
             panel.orderOut(nil)
         }
     }
@@ -2674,7 +2763,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         setChatModeState(lastChatModePhase)
         setSpeechActive(lastSpeechActive)
         setQuotaButtonActive(lastQuotaActive)
-        if !isVisible {
+        if shouldPauseRender {
             callPetMethod("setRenderPaused", args: [true])
         } else {
             scheduleNextPatrol(delayRange: 4.5...9.0)

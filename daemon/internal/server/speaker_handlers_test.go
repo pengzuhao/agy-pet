@@ -100,6 +100,7 @@ func TestVoiceTranscribeFilteredShortCircuitAndSourceGating(t *testing.T) {
 	hdrChat := lastHeaders
 	mu.Unlock()
 	if !strings.Contains(qChat, "session_id=chat-sess-1") || !strings.Contains(qChat, "source=chat") ||
+		!strings.Contains(qChat, "language=zh") ||
 		!strings.Contains(qChat, "neural_vad=true") || !strings.Contains(qChat, "speaker_lock=true") ||
 		!strings.Contains(qChat, "lock_mode=balanced") {
 		t.Fatalf("unexpected chat transcribe query: %q", qChat)

@@ -591,3 +591,223 @@ func TestTranscribeWithOptionsAndSpeakerGateClientMethods(t *testing.T) {
 		t.Fatalf("unexpected SpeakerReset result: %+v body=%+v", rs, gotResetBody)
 	}
 }
+
+func TestKeepaliveSTTDecoupledFromTTSIdleUnload(t *testing.T) {
+	var ttsUnloadHits atomic.Int32
+	var sttKeepaliveHits atomic.Int32
+	var shutdownHits atomic.Int32
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/synthesize":
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write([]byte("RIFF-WAV"))
+		case "/stt/transcribe":
+			_, _ = w.Write([]byte(`{"ok":true,"text":"hi","engine":"qwen3_asr"}`))
+		case "/stt/keepalive":
+			sttKeepaliveHits.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/tts/unload":
+			ttsUnloadHits.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"modelLoaded":false}`))
+		case "/shutdown":
+			shutdownHits.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+
+	mgr := NewManager(Options{
+		BaseURL:      "http://mock-layered-idle.local",
+		HTTPClient:   client,
+		DisableSpawn: true,
+	})
+	defer mgr.Close()
+
+	mgr.mu.Lock()
+	mgr.ttsIdleOverride = 70 * time.Millisecond
+	mgr.sttIdleOverride = 210 * time.Millisecond
+	mgr.mu.Unlock()
+
+	ctx := context.Background()
+	if _, err := mgr.Synthesize(ctx, SynthesizeRequest{Text: "hello", VoiceID: "neko_sweet"}); err != nil {
+		t.Fatalf("Synthesize failed: %v", err)
+	}
+	wav := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), []byte{1, 2, 3, 4}...)
+	if _, err := mgr.Transcribe(ctx, wav, "qwen3_asr", "zh", nil, ""); err != nil {
+		t.Fatalf("Transcribe failed: %v", err)
+	}
+
+	// Send KeepaliveSTT before TTS idle deadline expires: must NOT extend TTS idle unload,
+	// while keeping the voice-engine process alive past ttsIdleOverride.
+	time.Sleep(35 * time.Millisecond)
+	if err := mgr.KeepaliveSTT(ctx); err != nil {
+		t.Fatalf("KeepaliveSTT failed: %v", err)
+	}
+	if sttKeepaliveHits.Load() != 1 {
+		t.Fatalf("expected 1 /stt/keepalive hit, got %d", sttKeepaliveHits.Load())
+	}
+
+	// Wait until TTS idle unload fires, while STT is still alive.
+	ttsDeadline := time.Now().Add(200 * time.Millisecond)
+	for time.Now().Before(ttsDeadline) && ttsUnloadHits.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ttsUnloadHits.Load() < 1 {
+		t.Fatalf("expected /tts/unload to fire independently while STT is kept alive")
+	}
+	if shutdownHits.Load() != 0 {
+		t.Fatalf("expected process NOT to shutdown while STT keepalive window is active, got %d shutdowns", shutdownHits.Load())
+	}
+	if mgr.Status() != StatusReady {
+		t.Fatalf("expected StatusReady while STT keepalive is active, got %s", mgr.Status())
+	}
+
+	// Once KeepaliveSTT stops and sttIdleOverride elapses, full process shutdown fires.
+	shutDeadline := time.Now().Add(450 * time.Millisecond)
+	for time.Now().Before(shutDeadline) && shutdownHits.Load() == 0 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if shutdownHits.Load() < 1 {
+		t.Fatalf("expected /shutdown after STT idle window elapsed")
+	}
+	if mgr.Status() != StatusSleeping {
+		t.Fatalf("expected StatusSleeping after full idle shutdown, got %s", mgr.Status())
+	}
+}
+
+func TestUnloadModelsAndSleepingNoColdStart(t *testing.T) {
+	const token = "unload-secret-token"
+	var totalCalls atomic.Int32
+	var sttUnloadHits atomic.Int32
+	var ttsUnloadHits atomic.Int32
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalCalls.Add(1)
+		if r.URL.Path != "/health" && r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/stt/warmup":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/stt/unload":
+			sttUnloadHits.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"modelLoaded":false}`))
+		case "/tts/unload":
+			ttsUnloadHits.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"modelLoaded":false}`))
+		case "/shutdown":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+
+	mgr := NewManager(Options{
+		BaseURL:      "http://mock-unload.local",
+		HTTPClient:   client,
+		DisableSpawn: true,
+		AuthToken:    token,
+	})
+	defer mgr.Close()
+
+	ctx := context.Background()
+	// 1. Sleeping: MUST NOT cold-start or issue any HTTP request.
+	for _, target := range []string{"", "stt", "tts", "all"} {
+		skipped, err := mgr.UnloadModels(ctx, target)
+		if err != nil || !skipped {
+			t.Fatalf("UnloadModels(%q) while sleeping expected skipped=true err=nil, got skipped=%v err=%v", target, skipped, err)
+		}
+	}
+	if totalCalls.Load() != 0 {
+		t.Fatalf("expected 0 HTTP calls while sleeping, got %d", totalCalls.Load())
+	}
+	if mgr.Status() != StatusSleeping {
+		t.Fatalf("expected StatusSleeping, got %s", mgr.Status())
+	}
+
+	// 2. Invalid target returns error even while sleeping.
+	if _, err := mgr.UnloadModels(ctx, "invalid"); err == nil {
+		t.Fatal("expected error for invalid unload target")
+	}
+
+	// 3. Ready: forwards to /stt/unload and /tts/unload with Bearer auth.
+	if err := mgr.WarmupSTT(ctx, "qwen3_asr"); err != nil {
+		t.Fatalf("WarmupSTT failed: %v", err)
+	}
+	if skipped, err := mgr.UnloadModels(ctx, ""); err != nil || skipped {
+		t.Fatalf("UnloadModels(default) failed: skipped=%v err=%v", skipped, err)
+	}
+	if sttUnloadHits.Load() != 1 || ttsUnloadHits.Load() != 0 {
+		t.Fatalf("expected stt=1 tts=0, got stt=%d tts=%d", sttUnloadHits.Load(), ttsUnloadHits.Load())
+	}
+	if skipped, err := mgr.UnloadModels(ctx, "tts"); err != nil || skipped {
+		t.Fatalf("UnloadModels(tts) failed: skipped=%v err=%v", skipped, err)
+	}
+	if sttUnloadHits.Load() != 1 || ttsUnloadHits.Load() != 1 {
+		t.Fatalf("expected stt=1 tts=1, got stt=%d tts=%d", sttUnloadHits.Load(), ttsUnloadHits.Load())
+	}
+	if skipped, err := mgr.UnloadModels(ctx, "all"); err != nil || skipped {
+		t.Fatalf("UnloadModels(all) failed: skipped=%v err=%v", skipped, err)
+	}
+	if sttUnloadHits.Load() != 2 || ttsUnloadHits.Load() != 2 {
+		t.Fatalf("expected stt=2 tts=2, got stt=%d tts=%d", sttUnloadHits.Load(), ttsUnloadHits.Load())
+	}
+}
+
+func TestProcessInfoSeparatesRSSAndMetalMetrics(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true,"pid":7777,"rssMb":34.2,"metalActiveMb":3620.5,"metalPeakMb":3890.0,"metalCacheMb":128.4}`))
+		case "/shutdown":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		}),
+	}
+	mgr := NewManager(Options{
+		BaseURL:      "http://mock-metal-health.local",
+		HTTPClient:   client,
+		DisableSpawn: true,
+	})
+	defer mgr.Close()
+
+	if err := mgr.Warmup(context.Background()); err != nil {
+		t.Fatalf("Warmup failed: %v", err)
+	}
+	info := mgr.ProcessInfo(context.Background())
+	if info.Status != "running" || info.PID != 7777 || info.MemMB != 3621 {
+		t.Fatalf("unexpected headline ProcessInfo: %+v", info)
+	}
+	if info.RSSMB != 34.2 || info.MetalActiveMB != 3620.5 || info.MetalPeakMB != 3890.0 || info.MetalCacheMB != 128.4 {
+		t.Fatalf("expected separated RSS/Metal metrics, got %+v", info)
+	}
+}

@@ -237,49 +237,145 @@
       "id": "hanpi_doubao",
       "name": "憨批豆包音",
       "emoji": "🤤",
-      "tagline": "女配反串蜡笔小新风格，温暖圆润中音闷鼻卡通腔",
-      "description": "26岁成熟女配音员反串的经典蜡笔小新风格卡通声线，温暖圆润带厚实闷鼻音，锁死中音卡通区不漂男低音，憨批豆包专属",
+      "tagline": "女配闷憨蜡笔小新腔，圆润傻萌不尖锐",
+      "description": "女配音员反串的闷憨蜡笔小新风格卡通声线，圆润浑厚又傻萌呆呆的，饱满清晰不尖锐，憨批豆包默认专属",
       "archetype": "moe",
       "default": false,
+      "speed": 1.0,
       "tags": [
         "女配反串",
-        "蜡笔小新味",
-        "闷鼻音",
+        "闷憨小新",
+        "傻萌",
         "憨批豆包"
       ],
-      "sampleText": "老大老大，俺刚才想跟你说啥来着……一擦口水全忘光光啦哦嚯嚯~",
+      "sampleText": "老大老大，俺刚才想跟你说啥来着……一擦口水全忘光光啦，嘿嘿~",
       "seed": 3666,
-      "characterDsp": "shinchan_nasal",
-      "characterDeliveryLock": "全程稳定保持同一位成熟女配音员反串的温暖中音闷鼻卡通腔，音高平稳统一，语速自然流畅、吐字清晰干脆",
-      "instruct": "26岁成熟女配音员反串演绎的经典蜡笔小新国语卡通声线，温暖圆润的中音女声，音色厚实柔和带着明显憨憨呆呆的闷鼻音，像嘴里含着软包子一样傻乎乎的喜剧感。",
+      "characterDeliveryLock": "全程稳定保持同一位女配反串的闷憨蜡笔小新卡通声线，圆润傻萌、响亮饱满不尖锐",
+      "instruct": "女配音员反串演绎的闷憨蜡笔小新国语卡通声线，声音圆润浑厚带着呆萌闷鼻感，傻乎乎又饱满清晰，绝不尖锐刺耳。",
       "mlxSampling": {
         "language": "chinese",
         "temperature": 0.45,
         "topP": 0.8,
         "topK": 20,
-        "repetitionPenalty": 1.12
+        "repetitionPenalty": 1.15
       },
       "kokoro": {
         "sid": 40,
         "speakerName": "zf_073",
-        "baseSpeed": 0.9,
+        "baseSpeed": 0.94,
         "pitchSemitones": 0.0,
         "eqPreset": "soft_loli"
       },
       "mlxCosyvoice": {
-        "instruct": "26岁成熟女配音员反串演绎的经典蜡笔小新国语卡通声线，温暖圆润的中音女声，音色厚实柔和带着明显憨憨呆呆的闷鼻音，像嘴里含着软包子一样傻乎乎的喜剧感。",
+        "instruct": "女配音员反串演绎的闷憨蜡笔小新国语卡通声线，声音圆润浑厚带着呆萌闷鼻感，傻乎乎又饱满清晰，绝不尖锐刺耳。",
         "refAudio": "refs/hanpi_doubao.wav",
-        "refText": "老大老大，俺蹲在桌角帮你看着屏幕呢，刚才想说个大事来着，一转头全忘光光啦，哦嚯嚯。"
+        "refText": "妈妈今天做咖喱饭啦，我最喜欢吃咖喱啦，香喷喷的，小葵都流口水了呢。啊，对了对了，我要去找风间他们玩，等会再回来吃。"
       },
       "say": {
         "voice": "Tingting",
         "fallbackVoice": "Meijia",
-        "rate": 162,
+        "rate": 172,
         "pitchSemitones": 0.0,
         "eqPreset": "soft_loli"
       },
       "refAudio": "refs/hanpi_doubao.wav",
-      "refText": "老大老大，俺蹲在桌角帮你看着屏幕呢，刚才想说个大事来着，一转头全忘光光啦，哦嚯嚯。"
+      "refText": "妈妈今天做咖喱饭啦，我最喜欢吃咖喱啦，香喷喷的，小葵都流口水了呢。啊，对了对了，我要去找风间他们玩，等会再回来吃。"
+    },
+    {
+      "id": "nailong_goof",
+      "name": "傻萌奶龙音",
+      "emoji": "🦖",
+      "tagline": "女配呆萌奶龙声线，圆钝吃货傻萌感",
+      "description": "女配音员演绎的傻萌呆呆奶龙声线，圆滚滚带吃货憨傻感，饱满清晰不尖锐",
+      "archetype": "moe",
+      "default": false,
+      "speed": 1.0,
+      "tags": [
+        "女配反串",
+        "傻萌",
+        "奶龙",
+        "吃货呆萌"
+      ],
+      "sampleText": "哇，老大今天的代码香喷喷的，俺好想吃棉花糖哦，嘿嘿~",
+      "seed": 3688,
+      "characterDeliveryLock": "全程稳定保持同一位女配演绎的圆钝傻萌奶龙卡通声线，憨态可掬、饱满自然",
+      "instruct": "女配音员演绎的傻萌呆呆奶龙卡通声线，圆润憨厚带着可爱的吃货呆傻感，声音饱满清晰不尖锐。",
+      "mlxSampling": {
+        "language": "chinese",
+        "temperature": 0.45,
+        "topP": 0.8,
+        "topK": 20,
+        "repetitionPenalty": 1.15
+      },
+      "kokoro": {
+        "sid": 40,
+        "speakerName": "zf_073",
+        "baseSpeed": 0.96,
+        "pitchSemitones": 0.0,
+        "eqPreset": "soft_loli"
+      },
+      "mlxCosyvoice": {
+        "instruct": "女配音员演绎的傻萌呆呆奶龙卡通声线，圆润憨厚带着可爱的吃货呆傻感，声音饱满清晰不尖锐。",
+        "refAudio": "refs/nailong_goof.wav",
+        "refText": "咦，你看那朵云，好像一只在跳舞的兔子呀！哇，它变成棉花糖了，我好想吃棉花糖哦，上次买的还藏在抽屉里呢。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 176,
+        "pitchSemitones": 0.0,
+        "eqPreset": "soft_loli"
+      },
+      "refAudio": "refs/nailong_goof.wav",
+      "refText": "咦，你看那朵云，好像一只在跳舞的兔子呀！哇，它变成棉花糖了，我好想吃棉花糖哦，上次买的还藏在抽屉里呢。"
+    },
+    {
+      "id": "shinchan_classic",
+      "name": "台配小新音",
+      "emoji": "🖍️",
+      "tagline": "经典台配活宝小新腔，招牌鼻音调皮呆萌",
+      "description": "经典台湾国语女配反串活宝小新声线，招牌鼻音与滑稽起伏原汁原味，搞怪又傻萌",
+      "archetype": "moe",
+      "default": false,
+      "speed": 1.0,
+      "tags": [
+        "女配反串",
+        "蜡笔小新",
+        "台配",
+        "傻萌"
+      ],
+      "sampleText": "嘿嘿，动感超人光波来啦！老大别写代码啦，陪俺跳屁屁舞嘛~",
+      "seed": 3699,
+      "characterDeliveryLock": "全程稳定保持经典台配女声反串小新卡通声线，招牌鼻音调皮傻萌、流畅自然",
+      "instruct": "经典台湾国语女配音员反串的活宝小新卡通声线，招牌鼻音与俏皮滑稽起伏原汁原味，傻萌逗趣。",
+      "mlxSampling": {
+        "language": "chinese",
+        "temperature": 0.45,
+        "topP": 0.8,
+        "topK": 20,
+        "repetitionPenalty": 1.15
+      },
+      "kokoro": {
+        "sid": 40,
+        "speakerName": "zf_073",
+        "baseSpeed": 0.98,
+        "pitchSemitones": 0.0,
+        "eqPreset": "soft_loli"
+      },
+      "mlxCosyvoice": {
+        "instruct": "经典台湾国语女配音员反串的活宝小新卡通声线，招牌鼻音与俏皮滑稽起伏原汁原味，傻萌逗趣。",
+        "refAudio": "refs/shinchan_classic.wav",
+        "refText": "嘿，我是蜡笔小新哦！我可喜欢动感超人啦，每天都活力满满呢。我会跳屁屁外星人的舞蹈，还会说一些让大家哭笑不得的话。"
+      },
+      "say": {
+        "voice": "Tingting",
+        "fallbackVoice": "Meijia",
+        "rate": 182,
+        "pitchSemitones": 0.0,
+        "eqPreset": "soft_loli"
+      },
+      "refAudio": "refs/shinchan_classic.wav",
+      "refText": "嘿，我是蜡笔小新哦！我可喜欢动感超人啦，每天都活力满满呢。我会跳屁屁外星人的舞蹈，还会说一些让大家哭笑不得的话。"
     },
     {
       "id": "claw_bro",

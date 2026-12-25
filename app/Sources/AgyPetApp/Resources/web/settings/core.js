@@ -413,6 +413,47 @@
     }
   });
 
+  let voiceRuntimeEnrichInFlight = false;
+  let lastVoiceRuntimeEnrichAt = 0;
+
+  function maybeEnrichVoiceRuntimeMetrics(rawStatus) {
+    if (!bridge || !rawStatus || typeof rawStatus !== 'object') return;
+    const procSt = String(rawStatus.processStatus || '').toLowerCase();
+    if (procSt !== 'running' && procSt !== 'ready') return;
+    const hasDetailedMetrics = Object.prototype.hasOwnProperty.call(rawStatus, 'metalActiveMb')
+      || Object.prototype.hasOwnProperty.call(rawStatus, 'metalPeakMb')
+      || Object.prototype.hasOwnProperty.call(rawStatus, 'processRssMb');
+    if (hasDetailedMetrics) return;
+    const now = Date.now();
+    if (voiceRuntimeEnrichInFlight || (now - lastVoiceRuntimeEnrichAt) < 1500) return;
+    voiceRuntimeEnrichInFlight = true;
+    lastVoiceRuntimeEnrichAt = now;
+    const base = getDaemonBaseUrl();
+    fetch(`${base}/api/voice/runtime`, { method: 'GET' })
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((data) => {
+        if (!data || typeof data !== 'object') return;
+        const cur = state.voiceRuntime;
+        if (!cur) return;
+        const curProc = String(cur.processStatus || '').toLowerCase();
+        if (curProc !== 'running' && curProc !== 'ready') return;
+        state.voiceRuntime = Object.assign({}, cur, {
+          processMemMB: data.processMemMB != null ? data.processMemMB : cur.processMemMB,
+          processRssMb: Number(data.processRssMb) || 0,
+          metalActiveMb: Number(data.metalActiveMb) || 0,
+          metalPeakMb: Number(data.metalPeakMb) || 0,
+          metalCacheMb: Number(data.metalCacheMb) || 0
+        });
+        if (modules.general && modules.general.renderVoiceRuntimeStatus) {
+          modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        voiceRuntimeEnrichInFlight = false;
+      });
+  }
+
   function applyVoiceRuntimeStatus(status) {
     if (!status || typeof status !== 'object') return;
     state.voiceRuntime = Object.assign({
@@ -428,7 +469,11 @@
       venvPath: '',
       modelsDir: '',
       diskUsageMB: 0,
-      usingDevVenv: false
+      usingDevVenv: false,
+      processRssMb: 0,
+      metalActiveMb: 0,
+      metalPeakMb: 0,
+      metalCacheMb: 0
     }, status);
     if (state.voiceRuntime.state === 'installing') {
       if (!bridge) ensureVoiceRuntimeSSE();
@@ -441,6 +486,7 @@
     if (modules.persona && modules.persona.syncLocalVoiceBadge) {
       modules.persona.syncLocalVoiceBadge();
     }
+    maybeEnrichVoiceRuntimeMetrics(status);
   }
 
   window.__applyVoiceRuntimeStatus = applyVoiceRuntimeStatus;

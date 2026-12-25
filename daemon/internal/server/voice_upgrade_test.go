@@ -1660,3 +1660,178 @@ func TestVoiceWSHeartbeatPongKeepalivePingEchoAndDisconnectObservability(t *test
 		}
 	})
 }
+
+func TestLocalTurnDetectHeuristicAndEndpointWithSilenceMs(t *testing.T) {
+	// 1. Complete Chinese sentence tails (了/啦/哦/吧/吗/呢) with silenceMs >= 650 complete cleanly with wait=0.
+	completeCases := []struct {
+		text      string
+		silenceMs int
+	}{
+		{"好了", 650},
+		{"测试跑完了", 700},
+		{"就这样啦", 650},
+		{"我知道了哦", 700},
+		{"行吧", 650},
+		{"对吗", 650},
+		{"你觉得呢", 700},
+		{"check the error", 1450},  // must NOT falsely match English "or"
+		{"I need this also", 1450}, // must NOT falsely match English "so"
+	}
+	for _, tc := range completeCases {
+		res := localTurnDetectHeuristic(tc.text, tc.silenceMs)
+		if !res.Complete || res.Engine != "daemon-heuristic" {
+			t.Fatalf("localTurnDetectHeuristic(%q, %d) = %+v, want complete=true", tc.text, tc.silenceMs, res)
+		}
+		if strings.HasSuffix(tc.text, "了") || strings.HasSuffix(tc.text, "啦") || strings.HasSuffix(tc.text, "哦") ||
+			strings.HasSuffix(tc.text, "吧") || strings.HasSuffix(tc.text, "吗") || strings.HasSuffix(tc.text, "呢") {
+			if res.RecommendedWaitMs != 0 || res.Probability < 0.85 {
+				t.Fatalf("expected immediate completion for Chinese tail %q with silenceMs=%d, got %+v", tc.text, tc.silenceMs, res)
+			}
+		}
+	}
+
+	// 2. Incomplete conjunctions, dangling prepositions, commas, and empty text must stay incomplete even with moderate silenceMs.
+	incompleteCases := []struct {
+		text      string
+		silenceMs int
+	}{
+		{"", 1200},
+		{"因为", 700},
+		{"帮我把", 700},
+		{"但是", 700},
+		{"先帮我看看，", 700},
+		{"check the logs and", 700},
+	}
+	for _, tc := range incompleteCases {
+		res := localTurnDetectHeuristic(tc.text, tc.silenceMs)
+		if res.Complete || res.RecommendedWaitMs < 600 || res.Engine != "daemon-heuristic" {
+			t.Fatalf("localTurnDetectHeuristic(%q, %d) = %+v, want complete=false wait>=600", tc.text, tc.silenceMs, res)
+		}
+	}
+
+	// 3. HTTP endpoint /api/voice/turn-detect: fallback on sleeping engine, fallback on voice-engine failure, and binary silence_ms forwarding.
+	h := newTestHarness(t, nil)
+
+	// 3a. Sleeping engine -> daemon-heuristic with silenceMs (camelCase) and Chinese complete tail.
+	rComplete, err := h.client.Post(h.baseURL+"/api/voice/turn-detect", "application/json",
+		strings.NewReader(`{"partialText":"任务已经完成了","silenceMs":700}`))
+	if err != nil || rComplete.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/voice/turn-detect complete failed: err=%v resp=%v", err, rComplete)
+	}
+	var outComplete tts.TurnDetectResponse
+	_ = json.NewDecoder(rComplete.Body).Decode(&outComplete)
+	rComplete.Body.Close()
+	if !outComplete.Complete || outComplete.RecommendedWaitMs != 0 || outComplete.Engine != "daemon-heuristic" {
+		t.Fatalf("unexpected complete turn-detect fallback: %+v", outComplete)
+	}
+
+	// 3b. Sleeping engine -> incomplete "帮我把" with silence_ms=700 stays incomplete.
+	rIncomplete, err := h.client.Post(h.baseURL+"/api/voice/turn-detect", "application/json",
+		strings.NewReader(`{"partial_text":"帮我把","silence_ms":700}`))
+	if err != nil || rIncomplete.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/voice/turn-detect incomplete failed: err=%v resp=%v", err, rIncomplete)
+	}
+	var outIncomplete tts.TurnDetectResponse
+	_ = json.NewDecoder(rIncomplete.Body).Decode(&outIncomplete)
+	rIncomplete.Body.Close()
+	if outIncomplete.Complete || outIncomplete.RecommendedWaitMs < 600 {
+		t.Fatalf("unexpected incomplete turn-detect fallback: %+v", outIncomplete)
+	}
+
+	// 3c. Voice-engine ready -> binary PCM + silence_ms query param forwarded; error falls back cleanly to daemon-heuristic.
+	var forwardedSilence string
+	var shouldFail atomic.Bool
+	mockVE := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/vad/turn_detect":
+			forwardedSilence = r.URL.Query().Get("silence_ms")
+			if shouldFail.Load() {
+				http.Error(w, "engine overloaded", http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write([]byte(`{"complete":true,"probability":0.86,"recommended_wait_ms":0,"engine":"heuristic"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	h.ttsMgr.Close()
+	h.ttsMgr = tts.NewManager(tts.Options{
+		BaseURL:      "http://mock-td-fallback.local",
+		CfgStore:     h.srv.deps.ConfigStore,
+		HTTPClient:   mockVE,
+		DisableSpawn: true,
+	})
+	h.srv.deps.TTS = h.ttsMgr
+	// Mark manager Ready via Warmup health check.
+	if err := h.ttsMgr.Warmup(context.Background()); err != nil {
+		t.Fatalf("mock warmup failed: %v", err)
+	}
+
+	rBin, err := h.client.Post(h.baseURL+"/api/voice/turn-detect?sample_rate=16000&silence_ms=920&partial_text=%E5%A5%BD%E4%BA%86",
+		"application/octet-stream", bytes.NewReader(make([]byte, 320)))
+	if err != nil || rBin.StatusCode != http.StatusOK {
+		t.Fatalf("binary /api/voice/turn-detect failed: err=%v resp=%v", err, rBin)
+	}
+	rBin.Body.Close()
+	if forwardedSilence != "920" {
+		t.Fatalf("expected binary silence_ms=920 forwarded to voice-engine, got %q", forwardedSilence)
+	}
+
+	// When voice-engine fails (HTTP 500), daemon falls back to daemon-heuristic without failing HTTP request.
+	shouldFail.Store(true)
+	rFallback, err := h.client.Post(h.baseURL+"/api/voice/turn-detect", "application/json",
+		strings.NewReader(`{"partial_text":"看完了哦","silence_ms":750}`))
+	if err != nil || rFallback.StatusCode != http.StatusOK {
+		t.Fatalf("fallback /api/voice/turn-detect failed: err=%v resp=%v", err, rFallback)
+	}
+	var outFb tts.TurnDetectResponse
+	_ = json.NewDecoder(rFallback.Body).Decode(&outFb)
+	rFallback.Body.Close()
+	if !outFb.Complete || outFb.Engine != "daemon-heuristic" {
+		t.Fatalf("expected graceful daemon-heuristic fallback on voice-engine error, got %+v", outFb)
+	}
+}
+
+func TestLocalTurnDetectAdaptiveAntiCutoff(t *testing.T) {
+	// Mid-sentence traps, auto-inserted '。' on incomplete phrases, short subject fragments,
+	// and barely-paused aspectual '了' must NOT prematurely complete at 600-700ms.
+	holdCases := []struct {
+		text      string
+		silenceMs int
+	}{
+		{"我想问一下。", 700},
+		{"你看看这个是不是", 700},
+		{"帮我查一下", 700},
+		{"今天天气", 700},
+		{"刚才那个接口返回有问题", 700},
+		{"我刚刚部署了", 700},
+	}
+	for _, tc := range holdCases {
+		res := localTurnDetectHeuristic(tc.text, tc.silenceMs)
+		if res.Complete {
+			t.Fatalf("localTurnDetectHeuristic(%q, %d) prematurely completed: %+v", tc.text, tc.silenceMs, res)
+		}
+		if res.RecommendedWaitMs < 350 {
+			t.Fatalf("localTurnDetectHeuristic(%q, %d) wait too short: %+v", tc.text, tc.silenceMs, res)
+		}
+	}
+
+	// Crisp finished questions & standalone confirmations complete immediately once paused >= 450ms.
+	crispCases := []struct {
+		text      string
+		silenceMs int
+	}{
+		{"好的", 450},
+		{"今天天气怎么样", 650},
+		{"帮我查一下今天的日志吧", 650},
+		{"我刚刚部署了", 1100},
+	}
+	for _, tc := range crispCases {
+		res := localTurnDetectHeuristic(tc.text, tc.silenceMs)
+		if !res.Complete || res.RecommendedWaitMs != 0 {
+			t.Fatalf("localTurnDetectHeuristic(%q, %d) = %+v, want immediate complete", tc.text, tc.silenceMs, res)
+		}
+	}
+}

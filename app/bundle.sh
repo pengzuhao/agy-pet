@@ -167,8 +167,9 @@ PY_VOICES
   echo "==> Embedded lightweight voice-engine source + public refs/ & cues/ (${#PUBLIC_VOICE_IDS[@]} voices) into Contents/Resources/voice-engine"
 fi
 
-# Generate crisp native macOS AppIcon.icns directly in Swift (sandbox-safe, zero external deps)
-swift - "$RESOURCES_DIR/AppIcon.icns" <<'SWIFT_ICON'
+# Generate crisp native macOS AppIcon.icns directly in Swift (stage in /tmp to avoid macOS .app bundle write restrictions)
+TMP_ICON_PATH="${TMPDIR%/}/agy-pet-appicon-$$.icns"
+swift - "$TMP_ICON_PATH" <<'SWIFT_ICON'
 import Foundation
 import AppKit
 import CoreGraphics
@@ -347,6 +348,7 @@ appendUInt32BE(UInt32(8 + body.count), to: &icns)
 icns.append(body)
 try icns.write(to: URL(fileURLWithPath: outPath))
 SWIFT_ICON
+mv -f "$TMP_ICON_PATH" "$RESOURCES_DIR/AppIcon.icns"
 echo "==> Generated native AppIcon.icns"
 
 cat > "$CONTENTS_DIR/Info.plist" <<EOF

@@ -9,6 +9,7 @@ final class AppWatcher {
     private nonisolated(unsafe) var fullscreenPollTimer: Timer?
     private let windowProbeQueue = DispatchQueue(label: "com.agypet.appwatcher.windowprobe", qos: .utility)
     private var isWindowProbeInFlight = false
+    private var pendingFullscreenReprobe = false
     private var probeGeneration: UInt64 = 0
     private var lastJealousyTriggerAt: Date = .distantPast
     private var isAutoHidden = false
@@ -80,7 +81,7 @@ final class AppWatcher {
         // Light periodic check (every 3.0s) ONLY when frontmost app is a browser or fullscreen-blacklisted app
         fullscreenPollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self else { return }
+                guard let self = self, self.isRunning else { return }
                 let front = NSWorkspace.shared.frontmostApplication
                 let isBrowser = self.isBrowserApp(front)
                 let isBlacklisted = self.isBlacklistedFullscreenApp(front)
@@ -101,6 +102,7 @@ final class AppWatcher {
         isRunning = false
         probeGeneration &+= 1
         isWindowProbeInFlight = false
+        pendingFullscreenReprobe = false
         let center = NSWorkspace.shared.notificationCenter
         for obs in workspaceObservers {
             center.removeObserver(obs)
@@ -258,12 +260,16 @@ final class AppWatcher {
 
     private func evaluateFullscreenAutoHide() {
         guard let front = NSWorkspace.shared.frontmostApplication else {
+            pendingFullscreenReprobe = false
+            probeGeneration &+= 1
             setAutoHidden(false)
             return
         }
         let isBlacklisted = isBlacklistedFullscreenApp(front)
         let isBrowser = isBrowserApp(front)
         guard isBlacklisted || isBrowser else {
+            pendingFullscreenReprobe = false
+            probeGeneration &+= 1
             setAutoHidden(false)
             return
         }
@@ -271,8 +277,13 @@ final class AppWatcher {
     }
 
     private func probeFullscreenAsync(for app: NSRunningApplication, isBlacklisted: Bool, isBrowser: Bool) {
-        guard isRunning, !isWindowProbeInFlight else { return }
+        guard isRunning else { return }
+        if isWindowProbeInFlight {
+            pendingFullscreenReprobe = true
+            return
+        }
         isWindowProbeInFlight = true
+        pendingFullscreenReprobe = false
         probeGeneration &+= 1
         let gen = probeGeneration
         let targetPID = app.processIdentifier
@@ -283,12 +294,19 @@ final class AppWatcher {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.isWindowProbeInFlight = false
-                guard self.isRunning, self.probeGeneration == gen else { return }
-                guard let currentFront = NSWorkspace.shared.frontmostApplication,
-                      currentFront.processIdentifier == targetPID else { return }
-                self.setAutoHidden(isBlacklisted && fullscreen)
-                if isBrowser {
-                    self.notifyForegroundScene(currentFront, knownFullscreen: fullscreen)
+                let shouldReprobe = self.pendingFullscreenReprobe
+                self.pendingFullscreenReprobe = false
+                guard self.isRunning else { return }
+                if self.probeGeneration == gen,
+                   let currentFront = NSWorkspace.shared.frontmostApplication,
+                   currentFront.processIdentifier == targetPID {
+                    self.setAutoHidden(isBlacklisted && fullscreen)
+                    if isBrowser {
+                        self.notifyForegroundScene(currentFront, knownFullscreen: fullscreen)
+                    }
+                }
+                if shouldReprobe {
+                    self.evaluateFullscreenAutoHide()
                 }
             }
         }

@@ -45,10 +45,63 @@ def _resolve_default_stt_idle_unload_sec() -> int:
 
 
 DEFAULT_STT_IDLE_UNLOAD_SEC = _resolve_default_stt_idle_unload_sec()
+DEFAULT_STT_LANGUAGE = "zh"
 DEFAULT_MLX_CACHE_LIMIT_MB = 64
 DEFAULT_MAX_HOTWORDS = 15
 DEFAULT_TRIM_PAD_MS = 180.0
 DEFAULT_SEGMENT_MAX_SEC = 25.0
+
+_FORCE_AUTO_LANGUAGE_ALIASES = frozenset({"force-auto", "detect", "none"})
+_AUTO_LANGUAGE_ALIASES = frozenset({"", "auto", "zh-en", "mixed"})
+_MANDARIN_LANGUAGE_ALIASES = frozenset(
+    {"", "auto", "zh-en", "mixed", "zh", "zh-cn", "zh-hans", "chinese", "mandarin", "cmn"}
+)
+
+
+def _resolve_default_stt_language() -> str:
+    raw = os.environ.get("AGY_PET_STT_LANGUAGE", "").strip()
+    return raw or DEFAULT_STT_LANGUAGE
+
+
+def resolve_qwen3_language(language: str | None) -> str | None:
+    """Resolve Qwen3-ASR forced language, locking Mandarin+English code-switching by default.
+
+    Qwen3-ASR 0.6B runs free 30-language LID when ``language=None``, which frequently
+    misclassifies short Mandarin utterances as Cantonese (e.g. ``見唔到啊！``).
+    Forcing ``"Chinese"`` injects ``language Chinese<asr_text>`` while still retaining
+    code-switched English technical terms guided by hotwords & system_prompt.
+    Callers can explicitly opt into free LID with ``language="force_auto"`` (or env
+    ``AGY_PET_STT_LANGUAGE=force_auto``), or pass any supported language such as
+    ``"English"`` / ``"Cantonese"`` / ``"Japanese"``.
+    """
+    raw = (language or "").strip()
+    norm = raw.lower().replace("_", "-")
+    if norm in _FORCE_AUTO_LANGUAGE_ALIASES:
+        return None
+    if norm in _AUTO_LANGUAGE_ALIASES:
+        raw = _resolve_default_stt_language()
+        norm = raw.lower().replace("_", "-")
+        if norm in _FORCE_AUTO_LANGUAGE_ALIASES:
+            return None
+    if norm in _MANDARIN_LANGUAGE_ALIASES:
+        return "Chinese"
+    return raw
+
+
+def resolve_sensevoice_language(language: str | None) -> str:
+    """Resolve SenseVoice language tag, defaulting to ``"zh"`` unless explicitly overridden."""
+    raw = (language or "").strip()
+    norm = raw.lower().replace("_", "-")
+    if norm in _FORCE_AUTO_LANGUAGE_ALIASES:
+        return "auto"
+    if norm in _AUTO_LANGUAGE_ALIASES:
+        raw = _resolve_default_stt_language()
+        norm = raw.lower().replace("_", "-")
+        if norm in _FORCE_AUTO_LANGUAGE_ALIASES:
+            return "auto"
+    if norm in _MANDARIN_LANGUAGE_ALIASES:
+        return "zh"
+    return norm
 
 
 class STTCancelledError(Exception):
@@ -324,18 +377,51 @@ def _configure_mlx_limits() -> None:
         pass
 
 
-def _clear_mlx_cache() -> None:
-    if "mlx.core" not in sys.modules:
+def _synchronize_mlx() -> None:
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
         return
     try:
-        import mlx.core as mx
+        if hasattr(mx, "synchronize"):
+            mx.synchronize()
+    except Exception:
+        pass
 
+
+def _clear_mlx_cache() -> None:
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return
+    try:
         if hasattr(mx, "clear_cache"):
             mx.clear_cache()
         elif hasattr(mx, "metal") and hasattr(mx.metal, "clear_cache"):
             mx.metal.clear_cache()
     except Exception:
         pass
+
+
+def _get_metal_memory_mb(mlx_active: bool = False) -> tuple[float, float, float]:
+    """Return (metalActiveMb, metalPeakMb, metalCacheMb) when MLX is loaded, else (0.0, 0.0, 0.0)."""
+    mx = sys.modules.get("mlx.core")
+    if mx is None:
+        return 0.0, 0.0, 0.0
+    try:
+        active_fn = getattr(mx, "get_active_memory", None)
+        peak_fn = getattr(mx, "get_peak_memory", None)
+        cache_fn = getattr(mx, "get_cache_memory", None)
+        if active_fn is None and hasattr(mx, "metal"):
+            active_fn = getattr(mx.metal, "get_active_memory", None)
+        if peak_fn is None and hasattr(mx, "metal"):
+            peak_fn = getattr(mx.metal, "get_peak_memory", None)
+        if cache_fn is None and hasattr(mx, "metal"):
+            cache_fn = getattr(mx.metal, "get_cache_memory", None)
+        active_mb = round(float(active_fn()) / (1024 * 1024), 1) if active_fn else 0.0
+        peak_mb = round(float(peak_fn()) / (1024 * 1024), 1) if peak_fn else 0.0
+        cache_mb = round(float(cache_fn()) / (1024 * 1024), 1) if cache_fn else 0.0
+        return active_mb, peak_mb, cache_mb
+    except Exception:
+        return 0.0, 0.0, 0.0
 
 
 def _decode_audio_to_16k_mono(
@@ -693,17 +779,30 @@ class LocalSTTEngine:
                 self._idle_timer = None
             was_mlx = self._loaded_impl == "mlx"
             had_model = self._model is not None
+            before_active, _, before_cache = (
+                _get_metal_memory_mb(mlx_active=was_mlx) if had_model else (0.0, 0.0, 0.0)
+            )
             self._model = None
             self._loaded_backend = None
             self._loaded_model_ref = None
             self._loaded_impl = None
 
         if had_model:
+            gc.collect()
             if was_mlx:
                 with self._metal_lock:
+                    _synchronize_mlx()
                     _clear_mlx_cache()
-            gc.collect()
-            logger.info("Unloaded local STT model cleanly")
+                    after_active, _, after_cache = _get_metal_memory_mb(mlx_active=True)
+                logger.info(
+                    "Unloaded local STT model cleanly (metalActiveMb=%.1f->%.1f, metalCacheMb=%.1f->%.1f)",
+                    before_active,
+                    after_active,
+                    before_cache,
+                    after_cache,
+                )
+            else:
+                logger.info("Unloaded local STT model cleanly")
 
     def ensure_loaded(self, requested_backend: str = "auto") -> str:
         target = self._pick_backend(requested_backend)
@@ -738,10 +837,12 @@ class LocalSTTEngine:
                 model_dir, onnx_file = sherpa_found
                 import sherpa_onnx
 
+                sv_lang = resolve_sensevoice_language(None)
                 loaded = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                     model=str(onnx_file),
                     tokens=str(model_dir / "tokens.txt"),
                     num_threads=self._num_threads,
+                    language="" if sv_lang == "auto" else sv_lang,
                     use_itn=True,
                     provider="cpu",
                 )
@@ -781,7 +882,7 @@ class LocalSTTEngine:
         self,
         audio_bytes: bytes,
         backend: str = "auto",
-        language: str = "auto",
+        language: str = "zh",
         hotwords: list[str] | None = None,
         pack_id: str = "",
         *,
@@ -914,15 +1015,12 @@ class LocalSTTEngine:
                     segments.append(seg)
 
         if active_backend == "qwen3_asr":
-            lang_arg = None
-            lang_norm = (language or "").strip().lower()
-            if lang_norm and lang_norm not in ("auto", "zh-en", "mixed"):
-                lang_arg = language
+            lang_arg = resolve_qwen3_language(language)
 
             # Constrain Qwen3-ASR to verbatim code-switching transcription so English
             # technical terms (API, PR, K8s, Docker, Antigravity) stay intact.
             system_prompt = (
-                "请逐字忠实转写这段中文或中英混说口语，保留英文技术术语原样，不要翻译或改写。"
+                "请用简体中文普通话逐字忠实转写这段中文或中英混说口语，保留英文技术术语原样，不要转成粤语或繁体，也不要翻译或改写。"
             )
             extra_prompt = (prompt or "").strip()
             if extra_prompt:
@@ -976,9 +1074,7 @@ class LocalSTTEngine:
                 _check_cancelled(f"after_sherpa_seg_{seg_idx}")
 
         elif active_backend == "sensevoice" and impl == "mlx":
-            lang_arg = (language or "auto").strip().lower() or "auto"
-            if lang_arg in ("zh-cn", "chinese"):
-                lang_arg = "zh"
+            lang_arg = resolve_sensevoice_language(language)
             for seg_idx, seg_samples in enumerate(segments):
                 _check_cancelled(f"before_mlx_sv_seg_{seg_idx}")
                 with self._metal_lock:

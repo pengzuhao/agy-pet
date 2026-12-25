@@ -32,8 +32,10 @@ type PetResourceSummary struct {
 	TotalCPUPct   float64           `json:"totalCpuPercent"`
 	TTSStatus     string            `json:"ttsStatus,omitempty"`
 	TTSBackend    string            `json:"ttsBackend,omitempty"`
+	VoiceRSSMB    float64           `json:"voiceRssMb,omitempty"`
 	MetalActiveMB float64           `json:"metalActiveMb,omitempty"`
 	MetalPeakMB   float64           `json:"metalPeakMb,omitempty"`
+	MetalCacheMB  float64           `json:"metalCacheMb,omitempty"`
 	Processes     []ProcessResource `json:"processes"`
 }
 
@@ -223,8 +225,10 @@ func collectReadOnlyResourcesFresh(ctx context.Context, ttsBaseURL, ttsStatus st
 			fetchTTSHealth(probeCtx, strings.TrimRight(ttsBaseURL, "/")+"/health", &petCopy)
 			mu.Lock()
 			snap.Pet.TTSBackend = petCopy.TTSBackend
+			snap.Pet.VoiceRSSMB = petCopy.VoiceRSSMB
 			snap.Pet.MetalActiveMB = petCopy.MetalActiveMB
 			snap.Pet.MetalPeakMB = petCopy.MetalPeakMB
+			snap.Pet.MetalCacheMB = petCopy.MetalCacheMB
 			mu.Unlock()
 		}()
 	}
@@ -254,8 +258,20 @@ func FormatResourceSummary(s ResourceUsageSnapshot) string {
 		}
 		ttsBit := ""
 		if s.Pet.TTSStatus != "" {
-			if s.Pet.MetalActiveMB > 0 {
-				ttsBit = fmt.Sprintf("，TTS %s(%s，Metal 显存 %.0fMB)", s.Pet.TTSStatus, s.Pet.TTSBackend, s.Pet.MetalActiveMB)
+			if s.Pet.MetalActiveMB > 0 || s.Pet.MetalPeakMB > 0 {
+				var detailBits []string
+				if s.Pet.TTSBackend != "" {
+					detailBits = append(detailBits, s.Pet.TTSBackend)
+				}
+				if s.Pet.VoiceRSSMB > 0 {
+					detailBits = append(detailBits, fmt.Sprintf("进程 RSS %.0fMB", s.Pet.VoiceRSSMB))
+				}
+				if s.Pet.MetalPeakMB > 0 {
+					detailBits = append(detailBits, fmt.Sprintf("Metal 显存 %.0fMB/峰值 %.0fMB", s.Pet.MetalActiveMB, s.Pet.MetalPeakMB))
+				} else {
+					detailBits = append(detailBits, fmt.Sprintf("Metal 显存 %.0fMB", s.Pet.MetalActiveMB))
+				}
+				ttsBit = fmt.Sprintf("，TTS %s(%s)", s.Pet.TTSStatus, strings.Join(detailBits, "，"))
 			} else {
 				ttsBit = fmt.Sprintf("，TTS 状态:%s", s.Pet.TTSStatus)
 			}
@@ -540,15 +556,19 @@ func fetchTTSHealth(ctx context.Context, url string, pet *PetResourceSummary) {
 	}
 	var payload struct {
 		Backend       string  `json:"backend"`
+		RSSMB         float64 `json:"rssMb"`
 		MetalActiveMB float64 `json:"metalActiveMb"`
 		MetalPeakMB   float64 `json:"metalPeakMb"`
+		MetalCacheMB  float64 `json:"metalCacheMb"`
 	}
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(resp.Body)
 	if json.Unmarshal(buf.Bytes(), &payload) == nil {
 		pet.TTSBackend = payload.Backend
+		pet.VoiceRSSMB = round1(payload.RSSMB)
 		pet.MetalActiveMB = round1(payload.MetalActiveMB)
 		pet.MetalPeakMB = round1(payload.MetalPeakMB)
+		pet.MetalCacheMB = round1(payload.MetalCacheMB)
 	}
 }
 

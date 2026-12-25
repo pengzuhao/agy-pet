@@ -2,6 +2,8 @@ package state
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -107,5 +109,63 @@ func TestCachedReadOnlyResourcesNonBlocking(t *testing.T) {
 		default:
 			time.Sleep(25 * time.Millisecond)
 		}
+	}
+}
+
+func TestFetchTTSHealthAndMetalPeakSummary(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"backend":"mlx","rssMb":34.2,"metalActiveMb":3620.5,"metalPeakMb":3890.4,"metalCacheMb":96.1}`))
+	}))
+	defer ts.Close()
+
+	var pet PetResourceSummary
+	fetchTTSHealth(context.Background(), ts.URL+"/health", &pet)
+	if pet.TTSBackend != "mlx" || pet.VoiceRSSMB != 34.2 || pet.MetalActiveMB != 3620.5 || pet.MetalPeakMB != 3890.4 || pet.MetalCacheMB != 96.1 {
+		t.Fatalf("unexpected fetched TTS health metrics: %+v", pet)
+	}
+
+	summary := FormatResourceSummary(ResourceUsageSnapshot{
+		ReadOnly: true,
+		Pet: PetResourceSummary{
+			TotalRSSMB:    180.0,
+			TotalCPUPct:   1.5,
+			TTSStatus:     "ready",
+			TTSBackend:    "mlx",
+			VoiceRSSMB:    34.2,
+			MetalActiveMB: 3620.5,
+			MetalPeakMB:   3890.4,
+			Processes: []ProcessResource{
+				{PID: 100, Name: "Python", Role: "voice-engine(语音引擎)", RSSMB: 34.2, CPUPct: 0.4},
+			},
+		},
+	})
+	for _, want := range []string{"进程 RSS 34MB", "Metal 显存 3620MB/峰值 3890MB"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("summary missing %q:\n%s", want, summary)
+		}
+	}
+
+	// Peak Metal memory remains visible even when active Metal drops to 0 after model unload.
+	unloadedSummary := FormatResourceSummary(ResourceUsageSnapshot{
+		ReadOnly: true,
+		Pet: PetResourceSummary{
+			TotalRSSMB:    180.0,
+			TotalCPUPct:   0.5,
+			TTSStatus:     "ready",
+			TTSBackend:    "mlx",
+			VoiceRSSMB:    34.0,
+			MetalActiveMB: 0,
+			MetalPeakMB:   3600.0,
+			Processes: []ProcessResource{
+				{PID: 100, Name: "Python", Role: "voice-engine(语音引擎)", RSSMB: 34.0, CPUPct: 0.1},
+			},
+		},
+	})
+	if !strings.Contains(unloadedSummary, "Metal 显存 0MB/峰值 3600MB") {
+		t.Errorf("expected unloaded summary to retain Metal peak visibility, got:\n%s", unloadedSummary)
 	}
 }

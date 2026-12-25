@@ -288,11 +288,29 @@ struct VoicePreset: Codable, Identifiable {
         VoicePreset(
             id: "hanpi_doubao",
             name: "憨批豆包音",
-            description: "肉乎乎带闷鼻音的憨憨搞怪卡通少女女声，傻乎乎慢半拍超可爱",
+            description: "女配闷憨蜡笔小新腔，圆润浑厚又傻萌呆呆的，饱满不尖锐，憨批豆包默认专属",
             archetype: "moe",
-            tags: ["憨憨女声", "闷鼻呆萌", "憨批豆包"],
-            defaultSample: "老大老大，俺刚才想跟你说啥来着……全忘光光啦哦嚯嚯~",
+            tags: ["女配反串", "闷憨小新", "傻萌", "憨批豆包"],
+            defaultSample: "老大老大，俺刚才想跟你说啥来着……一擦口水全忘光光啦，嘿嘿~",
             emoji: "🤤"
+        ),
+        VoicePreset(
+            id: "nailong_goof",
+            name: "傻萌奶龙音",
+            description: "女配演绎的傻萌呆呆奶龙声线，圆滚滚带吃货憨傻感，饱满不尖锐",
+            archetype: "moe",
+            tags: ["女配反串", "傻萌", "奶龙", "吃货呆萌"],
+            defaultSample: "哇，老大今天的代码香喷喷的，俺好想吃棉花糖哦，嘿嘿~",
+            emoji: "🦖"
+        ),
+        VoicePreset(
+            id: "shinchan_classic",
+            name: "台配小新音",
+            description: "经典台湾国语女配反串活宝小新声线，招牌鼻音与滑稽起伏原汁原味",
+            archetype: "moe",
+            tags: ["女配反串", "蜡笔小新", "台配", "傻萌"],
+            defaultSample: "嘿嘿，动感超人光波来啦！老大别写代码啦，陪俺跳屁屁舞嘛~",
+            emoji: "🖍️"
         )
     ]
 }

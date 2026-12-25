@@ -144,44 +144,44 @@ def _build_engine(tmp_dir: Path, models_dir: Path) -> server.VoiceEngine:
 
 class TestSpeakerGateUnit(unittest.TestCase):
     def test_duration_aware_thresholds(self) -> None:
-        self.assertAlmostEqual(threshold_for_duration("balanced", 0.7), 0.34)
-        self.assertAlmostEqual(threshold_for_duration("balanced", 1.5), 0.45)
-        self.assertAlmostEqual(threshold_for_duration("balanced", 3.0), 0.50)
+        self.assertAlmostEqual(threshold_for_duration("balanced", 0.7), 0.30)
+        self.assertAlmostEqual(threshold_for_duration("balanced", 1.5), 0.40)
+        self.assertAlmostEqual(threshold_for_duration("balanced", 3.0), 0.45)
 
-        self.assertAlmostEqual(threshold_for_duration("relaxed", 0.5), 0.27)
-        self.assertAlmostEqual(threshold_for_duration("relaxed", 1.8), 0.38)
-        self.assertAlmostEqual(threshold_for_duration("relaxed", 2.5), 0.43)
+        self.assertAlmostEqual(threshold_for_duration("relaxed", 0.5), 0.24)
+        self.assertAlmostEqual(threshold_for_duration("relaxed", 1.8), 0.33)
+        self.assertAlmostEqual(threshold_for_duration("relaxed", 2.5), 0.38)
 
-        self.assertAlmostEqual(threshold_for_duration("strict", 0.9), 0.41)
-        self.assertAlmostEqual(threshold_for_duration("strict", 1.0), 0.52)
-        self.assertAlmostEqual(threshold_for_duration("strict", 4.0), 0.57)
+        self.assertAlmostEqual(threshold_for_duration("strict", 0.9), 0.38)
+        self.assertAlmostEqual(threshold_for_duration("strict", 1.0), 0.48)
+        self.assertAlmostEqual(threshold_for_duration("strict", 4.0), 0.53)
 
         # Invalid mode falls back to balanced
-        self.assertAlmostEqual(threshold_for_duration("unknown_mode", 1.5), 0.45)
+        self.assertAlmostEqual(threshold_for_duration("unknown_mode", 1.5), 0.40)
 
     def test_anti_poisoning_centroid_refinement_and_upgrade(self) -> None:
         lock = SessionSpeakerLock(session_id="s1")
         e0 = np.zeros(192, dtype=np.float32)
         e0[0] = 1.0
-        lock.enroll_initial(e0, speech_sec=1.1)
+        lock.enroll_initial(e0, speech_sec=0.7)
         self.assertEqual(lock.state, "provisional")
-        self.assertAlmostEqual(lock.enrolled_speech_sec, 1.1, places=3)
+        self.assertAlmostEqual(lock.enrolled_speech_sec, 0.7, places=3)
 
-        # Provisional requires score >= 0.58; score=0.50 should NOT refine
+        # Provisional requires score >= 0.32; low bystander score=0.25 should NOT refine
         e_noise = np.zeros(192, dtype=np.float32)
-        e_noise[0] = 0.50
-        e_noise[1] = math.sqrt(1.0 - 0.25)
-        self.assertFalse(lock.maybe_refine(e_noise, speech_sec=1.2, score=0.50, allow_enroll=True))
+        e_noise[0] = 0.25
+        e_noise[1] = math.sqrt(1.0 - 0.0625)
+        self.assertFalse(lock.maybe_refine(e_noise, speech_sec=1.2, score=0.25, allow_enroll=True))
         self.assertEqual(lock.state, "provisional")
-        self.assertAlmostEqual(lock.enrolled_speech_sec, 1.1, places=3)
+        self.assertAlmostEqual(lock.enrolled_speech_sec, 0.7, places=3)
 
-        # Provisional with score >= 0.58 refines & upgrades to locked once >= 2.0s
+        # Provisional with genuine owner second utterance (score=0.38 >= 0.32, 1.15s) refines & upgrades to locked (>=1.8s)
         e_good = np.zeros(192, dtype=np.float32)
-        e_good[0] = 0.95
-        e_good[1] = math.sqrt(1.0 - 0.95**2)
-        self.assertTrue(lock.maybe_refine(e_good, speech_sec=1.2, score=0.95, allow_enroll=True))
+        e_good[0] = 0.38
+        e_good[1] = math.sqrt(1.0 - 0.38**2)
+        self.assertTrue(lock.maybe_refine(e_good, speech_sec=1.15, score=0.38, allow_enroll=True))
         self.assertEqual(lock.state, "locked")
-        self.assertAlmostEqual(lock.enrolled_speech_sec, 2.3, places=3)
+        self.assertAlmostEqual(lock.enrolled_speech_sec, 1.85, places=3)
         self.assertAlmostEqual(float(np.linalg.norm(lock.centroid)), 1.0, places=5)
 
         # Locked requires score >= 0.72; score=0.65 passes verification but does NOT update centroid
@@ -196,6 +196,32 @@ class TestSpeakerGateUnit(unittest.TestCase):
         self.assertTrue(lock.maybe_refine(e_good, speech_sec=20.0, score=0.99, allow_enroll=True))
         self.assertAlmostEqual(lock.enrolled_speech_sec, 12.0, places=3)
         self.assertFalse(lock.maybe_refine(e_good, speech_sec=1.0, score=0.99, allow_enroll=True))
+
+    def test_provisional_state_relaxes_threshold_for_single_short_enroll(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mgr = SpeakerGateManager(Path(td))
+            e0 = np.zeros(192, dtype=np.float32)
+            e0[0] = 1.0
+            e_shifted = np.zeros(192, dtype=np.float32)
+            e_shifted[0] = 0.41  # below locked balanced long threshold (0.45), above provisional relaxed (0.40)
+            e_shifted[1] = math.sqrt(1.0 - 0.41**2)
+
+            with mgr._sessions_lock:
+                sess = mgr._get_or_create_session_locked("prov_s1", "balanced")
+                sess.enroll_initial(e0, speech_sec=0.7)
+                self.assertEqual(sess.state, "provisional")
+
+            speech = (0.15 * np.sin(2 * np.pi * 240.0 * np.arange(16000 * 3) / 16000.0)).astype(np.float32)
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_shifted),
+            ):
+                res = mgr.evaluate(speech, session_id="prov_s1", mode="balanced", neural_vad=False, speaker_lock=True)
+            self.assertTrue(res.allowed, f"provisional should relax threshold to avoid self-lockout: {res}")
+            self.assertFalse(res.filtered)
+            self.assertAlmostEqual(res.threshold, 0.40, places=3)
+            self.assertEqual(res.lock_state, "locked")
 
     def test_lru_session_eviction(self) -> None:
         with tempfile.TemporaryDirectory() as td:
