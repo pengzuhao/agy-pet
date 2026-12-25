@@ -151,6 +151,55 @@ func TestInspectTranscriptExplicitApprovalAvoidsRunningCommandFalsePositives(t *
 	}
 }
 
+func TestInspectTranscriptPassiveWaitAndGenericStep(t *testing.T) {
+	// 1) PLANNER_RESPONSE with solely swarm_wait sets IsPassiveWait=true and HasPendingToolCall=false.
+	pWait := createTestGeminiTranscript(t, `{"step_index":10,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"swarm_wait","args":{"since":4}}]}`)
+	stWait := InspectTranscriptFile(pWait)
+	if !stWait.Found || !stWait.IsPassiveWait || stWait.HasPendingToolCall || stWait.ExplicitApprovalTool || stWait.IsTerminal {
+		t.Fatalf("expected IsPassiveWait=true and no pending approval for swarm_wait, got %+v", stWait)
+	}
+	if stWait.LastStepType != "PLANNER_RESPONSE" || stWait.LastStepStatus != "DONE" {
+		t.Fatalf("expected LastStepType=PLANNER_RESPONSE LastStepStatus=DONE, got %+v", stWait)
+	}
+
+	// 2) PLANNER_RESPONSE with both swarm_wait and an actionable tool is NOT passive wait.
+	pMixed := createTestGeminiTranscript(t, `{"step_index":11,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"post_message","args":{"text":"hi"}},{"name":"swarm_wait","args":{"since":4}}]}`)
+	stMixed := InspectTranscriptFile(pMixed)
+	if stMixed.IsPassiveWait || !stMixed.HasPendingToolCall || stMixed.ToolName != "post_message" {
+		t.Fatalf("expected IsPassiveWait=false HasPendingToolCall=true for mixed tool_calls, got %+v", stMixed)
+	}
+
+	// 3) Mid-turn GENERIC step with status DONE must NOT be falsely marked IsTerminal, while exposing LastStepType/LastStepStatus.
+	pGen := createTestGeminiTranscript(t, `{"step_index":12,"type":"GENERIC","status":"DONE"}`)
+	stGen := InspectTranscriptFile(pGen)
+	if !stGen.Found || stGen.IsTerminal || stGen.HasPendingToolCall || stGen.IsPassiveWait {
+		t.Fatalf("expected GENERIC/DONE not marked terminal/pending/passive, got %+v", stGen)
+	}
+	if stGen.LastStepType != "GENERIC" || stGen.LastStepStatus != "DONE" {
+		t.Fatalf("expected LastStepType=GENERIC LastStepStatus=DONE, got %+v", stGen)
+	}
+
+	// 4) PLANNER_RESPONSE without tool_calls: DONE is terminal, RUNNING is not.
+	pDone := createTestGeminiTranscript(t, `{"step_index":13,"type":"PLANNER_RESPONSE","status":"DONE","content":"All finished."}`)
+	stDone := InspectTranscriptFile(pDone)
+	if !stDone.IsTerminal || stDone.LastStepType != "PLANNER_RESPONSE" || stDone.LastStepStatus != "DONE" {
+		t.Fatalf("expected PLANNER_RESPONSE/DONE without tool_calls to be terminal, got %+v", stDone)
+	}
+
+	pRunning := createTestGeminiTranscript(t, `{"step_index":14,"type":"PLANNER_RESPONSE","status":"RUNNING","content":"Still streaming..."}`)
+	stRunning := InspectTranscriptFile(pRunning)
+	if stRunning.IsTerminal || stRunning.LastStepType != "PLANNER_RESPONSE" || stRunning.LastStepStatus != "RUNNING" {
+		t.Fatalf("expected PLANNER_RESPONSE/RUNNING without tool_calls not terminal, got %+v", stRunning)
+	}
+
+	// 5) CANCELED step preserves LastStepType/LastStepStatus.
+	pCancel := createTestGeminiTranscript(t, `{"step_index":15,"type":"GENERIC","status":"CANCELED"}`)
+	stCancel := InspectTranscriptFile(pCancel)
+	if !stCancel.IsTerminal || !stCancel.IsCanceled || stCancel.LastStepType != "GENERIC" || stCancel.LastStepStatus != "CANCELED" {
+		t.Fatalf("expected CANCELED terminal state with step metadata, got %+v", stCancel)
+	}
+}
+
 func TestExtractLastAssistantTextPreservesHeadTailAndStripsNoise(t *testing.T) {
 	middle := strings.Repeat("中间详细日志与分析内容。", 80)
 	reply := "### 修改总结\n开头说明：已完成语音汇报逻辑重构。\n```go\nfmt.Println(\"noisy\")\n```\n查看 [server.go](file:///tmp/server.go) 和 https://example.com\n| col | val |\n|---|---|\n" + middle + "\n最终结论：所有单测已通过，可以直接使用。"

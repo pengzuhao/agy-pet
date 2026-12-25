@@ -18,8 +18,11 @@ import (
 type TranscriptTailState struct {
 	Found                bool
 	ModTime              time.Time
+	LastStepType         string
+	LastStepStatus       string
 	HasPendingToolCall   bool
 	ExplicitApprovalTool bool
+	IsPassiveWait        bool
 	ToolName             string
 	ToolSummary          string
 	IsTerminal           bool
@@ -134,25 +137,30 @@ func parseTranscriptTail(path string, size int64, modTime time.Time) TranscriptT
 	}
 	typ, _ := obj["type"].(string)
 	status, _ := obj["status"].(string)
+	out.LastStepType = strings.TrimSpace(typ)
+	out.LastStepStatus = strings.TrimSpace(status)
 
-	if strings.EqualFold(status, "CANCELED") || strings.EqualFold(status, "CANCELLED") {
+	if strings.EqualFold(out.LastStepStatus, "CANCELED") || strings.EqualFold(out.LastStepStatus, "CANCELLED") {
 		out.IsTerminal = true
 		out.IsCanceled = true
 		return out
 	}
-	if strings.EqualFold(status, "ERROR") {
+	if strings.EqualFold(out.LastStepStatus, "ERROR") {
 		out.IsTerminal = true
 		return out
 	}
 
-	if typ == "PLANNER_RESPONSE" {
+	if out.LastStepType == "PLANNER_RESPONSE" {
 		rawTCs, _ := obj["tool_calls"].([]any)
 		if len(rawTCs) == 0 {
-			out.IsTerminal = true
+			if !isInProgressStepStatus(out.LastStepStatus) {
+				out.IsTerminal = true
+			}
 			return out
 		}
 		var firstToolName, firstToolSummary string
 		hasActionableTool := false
+		hasPassiveWaitTool := false
 		explicitApproval := false
 		for _, item := range rawTCs {
 			tc, ok := item.(map[string]any)
@@ -162,7 +170,8 @@ func parseTranscriptTail(path string, size int64, modTime time.Time) TranscriptT
 			name := strings.TrimSpace(asString(tc["name"]))
 			nameLower := strings.ToLower(name)
 			// Passive swarm park tool is not a user approval wait.
-			if nameLower == "swarm_wait" {
+			if isPassiveWaitTool(nameLower) {
+				hasPassiveWaitTool = true
 				continue
 			}
 			hasActionableTool = true
@@ -179,11 +188,28 @@ func parseTranscriptTail(path string, size int64, modTime time.Time) TranscriptT
 			}
 		}
 		out.HasPendingToolCall = hasActionableTool
+		out.IsPassiveWait = !hasActionableTool && hasPassiveWaitTool
 		out.ExplicitApprovalTool = explicitApproval
 		out.ToolName = firstToolName
 		out.ToolSummary = firstToolSummary
 	}
+	// Non-PLANNER_RESPONSE steps (e.g. GENERIC with status == "DONE") are intentionally NOT
+	// marked IsTerminal here because mid-turn tool results and internal steps share GENERIC/DONE;
+	// callers can inspect LastStepType and LastStepStatus directly when needed.
 	return out
+}
+
+func isPassiveWaitTool(nameLower string) bool {
+	return nameLower == "swarm_wait"
+}
+
+func isInProgressStepStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "RUNNING", "PENDING", "IN_PROGRESS", "GENERATING":
+		return true
+	default:
+		return false
+	}
 }
 
 func asString(v any) string {

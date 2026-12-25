@@ -400,8 +400,10 @@ func (d *Dispatcher) ListConversations(ctx context.Context, pageSize int) ([]LSC
 	if !isLoopbackLSAddress(ls.LSAddress) {
 		return nil, ErrInvalidLSAddress
 	}
-	if pageSize <= 0 || pageSize > 50 {
-		pageSize = 30
+	if pageSize <= 0 {
+		pageSize = 50
+	} else if pageSize > 100 {
+		pageSize = 100
 	}
 	rawBody, err := json.Marshal(map[string]any{
 		"pageSize":        pageSize,
