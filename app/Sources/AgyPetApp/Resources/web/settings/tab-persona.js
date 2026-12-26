@@ -495,6 +495,29 @@
   const swSpeakerLock = document.getElementById('sw-speaker-lock');
   const selSpeakerLockMode = document.getElementById('sel-speaker-lock-mode');
   const btnResetSpeakerLock = document.getElementById('btn-reset-speaker-lock');
+  const swSpeakerGuestBypass = document.getElementById('sw-speaker-guest-bypass');
+  const swSpeakerGuestWake = document.getElementById('sw-speaker-guest-wake');
+  const guestWakeDynamicHint = document.getElementById('guest-wake-dynamic-hint');
+  const inputSpeakerGuestWakeWords = document.getElementById('input-speaker-guest-wake-words');
+  const swSpeakerOverlapSep = document.getElementById('sw-speaker-overlap-sep');
+  const speakerOverlapSepSub = document.getElementById('speaker-overlap-sep-sub');
+  const micIsolationRow = document.getElementById('mic-isolation-row');
+  const micIsolationBadge = document.getElementById('mic-isolation-badge');
+  const btnOpenMicModePicker = document.getElementById('btn-open-mic-mode-picker');
+  const ownerVpStatusPill = document.getElementById('owner-vp-status-pill');
+  const ownerVpActions = document.getElementById('owner-vp-actions');
+  const btnOwnerVpEnroll = document.getElementById('btn-owner-vp-enroll');
+  const btnOwnerVpReenroll = document.getElementById('btn-owner-vp-reenroll');
+  const btnOwnerVpDelete = document.getElementById('btn-owner-vp-delete');
+  const ownerVpRecorder = document.getElementById('owner-vp-recorder');
+  const ownerVpRecDot = document.getElementById('owner-vp-rec-dot');
+  const ownerVpRecLabel = document.getElementById('owner-vp-rec-label');
+  const ownerVpTimer = document.getElementById('owner-vp-timer');
+  const ownerVpLevelFill = document.getElementById('owner-vp-level-fill');
+  const ownerVpVoicedMeta = document.getElementById('owner-vp-voiced-meta');
+  const btnOwnerVpFinish = document.getElementById('btn-owner-vp-finish');
+  const btnOwnerVpCancel = document.getElementById('btn-owner-vp-cancel');
+  const ownerVpBanner = document.getElementById('owner-vp-banner');
   const voiceLocalBadge = document.getElementById('voice-local-badge');
   const voiceLocalSttChip = document.getElementById('voice-local-stt-chip');
   const voiceLocalTtsChip = document.getElementById('voice-local-tts-chip');
@@ -690,6 +713,231 @@
     }
   }
 
+  // =========================================================================
+  // Persistent Owner Voiceprint Enrollment & Guest Mode Controls
+  // =========================================================================
+  let ownerEnrollState = 'idle'; // 'idle' | 'recording' | 'uploading' | 'done' | 'error'
+  let ownerBannerTimer = null;
+
+  function setOwnerBanner(text, kind) {
+    if (!ownerVpBanner) return;
+    clearTimeout(ownerBannerTimer);
+    if (!text) {
+      ownerVpBanner.style.display = 'none';
+      ownerVpBanner.textContent = '';
+      ownerVpBanner.className = 'owner-vp-banner';
+      return;
+    }
+    ownerVpBanner.textContent = text;
+    ownerVpBanner.className = `owner-vp-banner${kind ? ' is-' + kind : ''}`;
+    ownerVpBanner.style.display = '';
+    if (kind === 'ok') {
+      ownerBannerTimer = setTimeout(() => {
+        if (ownerVpBanner && ownerVpBanner.classList.contains('is-ok')) {
+          ownerVpBanner.style.display = 'none';
+        }
+      }, 5000);
+    }
+  }
+
+  function renderOwnerVoiceprintStatus(rawStatus) {
+    const vp = rawStatus || state.ownerVoiceprint;
+    const enrolled = !!(vp && vp.enrolled);
+    const speechSec = Math.max(0, Number((vp && vp.speechSec) || 0));
+    const isBusy = ownerEnrollState === 'recording' || ownerEnrollState === 'uploading';
+    const hasNative = !!core.bridge;
+
+    if (ownerVpStatusPill) {
+      if (enrolled) {
+        const secLabel = speechSec > 0 ? `${speechSec.toFixed(1)}s · ` : '';
+        ownerVpStatusPill.textContent = `已录入主人声纹 (${secLabel}对话即锁)`;
+        ownerVpStatusPill.className = 'owner-vp-pill is-enrolled';
+      } else {
+        ownerVpStatusPill.textContent = '未录入 · 当前使用首句动态锁定';
+        ownerVpStatusPill.className = 'owner-vp-pill is-idle';
+      }
+    }
+
+    if (ownerVpActions) {
+      ownerVpActions.style.display = isBusy ? 'none' : '';
+    }
+    if (btnOwnerVpEnroll) {
+      btnOwnerVpEnroll.style.display = enrolled ? 'none' : '';
+      btnOwnerVpEnroll.disabled = isBusy || !hasNative;
+    }
+    if (btnOwnerVpReenroll) {
+      btnOwnerVpReenroll.style.display = enrolled ? '' : 'none';
+      btnOwnerVpReenroll.disabled = isBusy || !hasNative;
+    }
+    if (btnOwnerVpDelete) {
+      btnOwnerVpDelete.style.display = enrolled ? '' : 'none';
+      btnOwnerVpDelete.disabled = isBusy;
+    }
+    syncOverlapSepSubtitle(vp);
+  }
+
+  function syncOverlapSepSubtitle(rawStatus) {
+    if (!speakerOverlapSepSub) return;
+    const vp = rawStatus || state.ownerVoiceprint || {};
+    const voxAvail = !!(vp.voxlockAvailable ?? vp.voxlock_available);
+    const voxRefReady = !!(vp.voxlockRefReady ?? vp.voxlock_ref_ready);
+    if (voxAvail && voxRefReady) {
+      speakerOverlapSepSub.textContent = '已就绪 · 同秒重叠说话时自动按需抠出你的声音（单人对话零开销）';
+    } else if (voxAvail && !voxRefReady) {
+      speakerOverlapSepSub.textContent = '本地模型已就绪 · 录入或重新录入一次主人声纹即可启用';
+    } else {
+      speakerOverlapSepSub.textContent = '未检测到本地 VoxLock 模型（当前使用 1 秒滑动窗切片）';
+    }
+  }
+
+  function onOwnerEnrollProgress(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const nextState = String(payload.state || 'idle').toLowerCase();
+    ownerEnrollState = nextState;
+
+    const elapsed = Math.max(0, Number(payload.elapsedSec) || 0);
+    const target = Math.max(1, Number(payload.targetSec) || 8.0);
+    const level = Math.max(0, Math.min(1, Number(payload.level) || 0));
+    const voiced = Math.max(0, Number(payload.voicedSec) || 0);
+    const canFinishEarly = !!payload.canFinishEarly;
+
+    if (nextState === 'recording' || nextState === 'uploading') {
+      if (ownerVpRecorder) ownerVpRecorder.style.display = '';
+      setOwnerBanner('', '');
+      if (ownerVpTimer) {
+        ownerVpTimer.textContent = `${elapsed.toFixed(1)}s / ${target.toFixed(1)}s`;
+      }
+      if (ownerVpVoicedMeta) {
+        ownerVpVoicedMeta.textContent = nextState === 'uploading'
+          ? '正在本地提取 CAM++ 声纹特征…'
+          : `已录人声 ${voiced.toFixed(1)}s`;
+      }
+      if (ownerVpRecLabel) {
+        ownerVpRecLabel.textContent = nextState === 'uploading'
+          ? '录音完成 · 正在本地提取声纹向量…'
+          : '正在录音 · 请以自然音量朗读下方句子';
+      }
+      if (ownerVpRecDot) {
+        ownerVpRecDot.classList.toggle('is-uploading', nextState === 'uploading');
+      }
+      if (ownerVpLevelFill) {
+        const pct = nextState === 'uploading' ? 100 : Math.max(4, Math.round(level * 100));
+        ownerVpLevelFill.style.width = `${pct}%`;
+        ownerVpLevelFill.classList.toggle('is-uploading', nextState === 'uploading');
+      }
+      if (btnOwnerVpFinish) {
+        btnOwnerVpFinish.disabled = nextState === 'uploading' || !canFinishEarly;
+        btnOwnerVpFinish.textContent = nextState === 'uploading' ? '提取中…' : '提前完成';
+      }
+      if (btnOwnerVpCancel) {
+        btnOwnerVpCancel.disabled = nextState === 'uploading';
+      }
+    } else {
+      if (ownerVpRecorder) ownerVpRecorder.style.display = 'none';
+      if (ownerVpLevelFill) {
+        ownerVpLevelFill.style.width = '0%';
+        ownerVpLevelFill.classList.remove('is-uploading');
+      }
+      if (nextState === 'error') {
+        setOwnerBanner(`⚠️ ${payload.error || '主人声纹录入失败，请重试。'}`, 'err');
+      } else if (nextState === 'done') {
+        setOwnerBanner(`✓ ${payload.message || '主人声纹录入完成，连续聊天开局即锁。'}`, 'ok');
+        flashVoiceToast('主人声纹已保存');
+      } else if (payload.message) {
+        setOwnerBanner(payload.message, 'ok');
+        flashVoiceToast(payload.message);
+      } else {
+        setOwnerBanner('', '');
+      }
+    }
+    renderOwnerVoiceprintStatus(state.ownerVoiceprint);
+  }
+
+  if (btnOwnerVpEnroll) {
+    btnOwnerVpEnroll.addEventListener('click', () => {
+      setOwnerBanner('', '');
+      core.startOwnerVoiceEnroll();
+    });
+  }
+  if (btnOwnerVpReenroll) {
+    btnOwnerVpReenroll.addEventListener('click', () => {
+      setOwnerBanner('', '');
+      core.startOwnerVoiceEnroll();
+    });
+  }
+  if (btnOwnerVpFinish) {
+    btnOwnerVpFinish.addEventListener('click', () => {
+      core.finishOwnerVoiceEnroll();
+    });
+  }
+  if (btnOwnerVpCancel) {
+    btnOwnerVpCancel.addEventListener('click', () => {
+      core.cancelOwnerVoiceEnroll();
+    });
+  }
+  if (btnOwnerVpDelete) {
+    btnOwnerVpDelete.addEventListener('click', () => {
+      setOwnerBanner('', '');
+      core.deleteOwnerVoiceprint();
+    });
+  }
+
+  function renderMicIsolationStatus(rawMode) {
+    if (!micIsolationRow || !micIsolationBadge) return;
+    if (core.isWindowsPlatform || !core.bridge) {
+      micIsolationRow.style.display = 'none';
+      return;
+    }
+    micIsolationRow.style.display = '';
+    const mode = String(rawMode || state.micIsolationMode || 'unknown');
+    if (mode === 'voiceIsolation') {
+      micIsolationBadge.textContent = '系统语音突显已开启（Mac 3麦阵列定向收音）';
+      micIsolationBadge.className = 'mic-iso-badge is-on';
+      if (btnOpenMicModePicker) btnOpenMicModePicker.style.display = 'none';
+    } else {
+      micIsolationBadge.textContent = '建议开启 macOS「语音突显」压低旁人同频说话';
+      micIsolationBadge.className = 'mic-iso-badge is-off';
+      if (btnOpenMicModePicker) btnOpenMicModePicker.style.display = '';
+    }
+  }
+
+  if (btnOpenMicModePicker) {
+    btnOpenMicModePicker.addEventListener('click', () => {
+      core.openMicModePicker();
+    });
+  }
+
+  function resolveActivePackDisplayName() {
+    const packs = Array.isArray(state.packs) ? state.packs : [];
+    const active = packs.find((p) => p && p.id === state.config.packId);
+    if (active) {
+      const candidate = String(active.selfName || active.name || '').trim();
+      if (candidate) return candidate;
+    }
+    return '当前角色';
+  }
+
+  function parseWakeWordsInput(raw) {
+    const parts = String(raw || '').split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean);
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const term = parts[i].slice(0, 24);
+      const key = term.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(term);
+      }
+    }
+    return out.slice(0, 12);
+  }
+
+  function syncGuestWakeHint() {
+    if (!guestWakeDynamicHint) return;
+    const packLabel = resolveActivePackDisplayName();
+    guestWakeDynamicHint.textContent = `喊「${packLabel}」或「小宠物 / 桌宠 / 小助手」可解锁旁人提问，30秒内可连续追问`;
+  }
+
   function syncSwitches() {
     syncPersonaPrefs();
     if (swTts) swTts.checked = !!state.config.ttsEnabled;
@@ -700,12 +948,36 @@
       if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
     }
     if (swNeuralVad) swNeuralVad.checked = state.config.neuralVadEnabled !== false;
-    if (swSpeakerLock) swSpeakerLock.checked = state.config.speakerLockEnabled !== false;
+    const speakerLockOn = state.config.speakerLockEnabled !== false;
+    if (swSpeakerLock) swSpeakerLock.checked = speakerLockOn;
     if (selSpeakerLockMode) {
       const m = String(state.config.speakerLockMode || 'balanced').toLowerCase();
       selSpeakerLockMode.value = (m === 'relaxed' || m === 'strict') ? m : 'balanced';
-      selSpeakerLockMode.disabled = state.config.speakerLockEnabled === false;
+      selSpeakerLockMode.disabled = !speakerLockOn;
     }
+    if (swSpeakerGuestBypass) {
+      swSpeakerGuestBypass.checked = !!state.config.speakerGuestBypass;
+      swSpeakerGuestBypass.disabled = !speakerLockOn;
+    }
+    const guestWakeOn = state.config.speakerGuestWakeEnabled !== false;
+    if (swSpeakerGuestWake) {
+      swSpeakerGuestWake.checked = guestWakeOn;
+      swSpeakerGuestWake.disabled = !speakerLockOn;
+    }
+    if (inputSpeakerGuestWakeWords) {
+      const words = Array.isArray(state.config.speakerGuestWakeWords) ? state.config.speakerGuestWakeWords : [];
+      if (document.activeElement !== inputSpeakerGuestWakeWords) {
+        inputSpeakerGuestWakeWords.value = words.join(', ');
+      }
+      inputSpeakerGuestWakeWords.disabled = !speakerLockOn || !guestWakeOn;
+    }
+    if (swSpeakerOverlapSep) {
+      swSpeakerOverlapSep.checked = state.config.speakerOverlapSepEnabled !== false;
+      swSpeakerOverlapSep.disabled = !speakerLockOn;
+    }
+    syncGuestWakeHint();
+    renderOwnerVoiceprintStatus(state.ownerVoiceprint);
+    renderMicIsolationStatus(state.micIsolationMode);
     renderHotwordsTags();
     syncLocalVoiceBadge();
   }
@@ -747,8 +1019,51 @@
     const enabled = !!swSpeakerLock.checked;
     state.config.speakerLockEnabled = enabled;
     if (selSpeakerLockMode) selSpeakerLockMode.disabled = !enabled;
+    if (swSpeakerGuestBypass) swSpeakerGuestBypass.disabled = !enabled;
+    if (swSpeakerGuestWake) swSpeakerGuestWake.disabled = !enabled;
+    if (swSpeakerOverlapSep) swSpeakerOverlapSep.disabled = !enabled;
+    if (inputSpeakerGuestWakeWords) {
+      inputSpeakerGuestWakeWords.disabled = !enabled || state.config.speakerGuestWakeEnabled === false;
+    }
     core.saveConfigPatch({ speakerLockEnabled: enabled });
     flashVoiceToast(enabled ? '已开启连续聊天首音锁定' : '已关闭连续聊天首音锁定');
+  };
+  if (swSpeakerGuestBypass) swSpeakerGuestBypass.onchange = () => {
+    const enabled = !!swSpeakerGuestBypass.checked;
+    state.config.speakerGuestBypass = enabled;
+    core.saveConfigPatch({ speakerGuestBypass: enabled });
+    flashVoiceToast(enabled ? '已开启访客模式（临时放行所有说话人）' : '已关闭访客模式，恢复主人声纹锁');
+  };
+  if (swSpeakerGuestWake) swSpeakerGuestWake.onchange = () => {
+    const enabled = !!swSpeakerGuestWake.checked;
+    state.config.speakerGuestWakeEnabled = enabled;
+    if (inputSpeakerGuestWakeWords) {
+      inputSpeakerGuestWakeWords.disabled = state.config.speakerLockEnabled === false || !enabled;
+    }
+    core.saveConfigPatch({ speakerGuestWakeEnabled: enabled });
+    flashVoiceToast(enabled ? '已开启喊称呼临时解锁旁人（30秒客串）' : '已关闭喊称呼临时解锁旁人');
+  };
+  if (inputSpeakerGuestWakeWords) {
+    const commitGuestWakeWords = () => {
+      const words = parseWakeWordsInput(inputSpeakerGuestWakeWords.value);
+      state.config.speakerGuestWakeWords = words;
+      inputSpeakerGuestWakeWords.value = words.join(', ');
+      core.saveConfigPatch({ speakerGuestWakeWords: words });
+      flashVoiceToast(words.length > 0 ? `已保存 ${words.length} 个额外唤醒昵称` : '已清空额外唤醒昵称');
+    };
+    inputSpeakerGuestWakeWords.addEventListener('change', commitGuestWakeWords);
+    inputSpeakerGuestWakeWords.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        inputSpeakerGuestWakeWords.blur();
+      }
+    });
+  }
+  if (swSpeakerOverlapSep) swSpeakerOverlapSep.onchange = () => {
+    const enabled = !!swSpeakerOverlapSep.checked;
+    state.config.speakerOverlapSepEnabled = enabled;
+    core.saveConfigPatch({ speakerOverlapSepEnabled: enabled });
+    flashVoiceToast(enabled ? '已开启同秒抢话人声分离（VoxLock）' : '已关闭同秒抢话人声分离');
   };
   if (selSpeakerLockMode) selSpeakerLockMode.onchange = () => {
     const mode = selSpeakerLockMode.value || 'balanced';
@@ -1336,6 +1651,9 @@
     syncSwitches,
     syncLocalVoiceBadge,
     renderVoiceProviders,
+    renderOwnerVoiceprintStatus,
+    renderMicIsolationStatus,
+    onOwnerEnrollProgress,
     onAuditionDone({ ok, message }) {
       if (auditionBtn) auditionBtn.disabled = false;
       if (auditionMsg) auditionMsg.textContent = (ok ? '🎵 ' : '⚠️ ') + (message || '');

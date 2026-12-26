@@ -48,6 +48,10 @@
       sttFinalizeTimeoutSec: 1.2,
       speakerLockEnabled: true,
       speakerLockMode: 'balanced',
+      speakerGuestBypass: false,
+      speakerGuestWakeEnabled: true,
+      speakerGuestWakeWords: [],
+      speakerOverlapSepEnabled: true,
       neuralVadEnabled: true,
       jealousyEnabled: true,
       antiScreenshare: true,
@@ -74,6 +78,8 @@
     metrics: null,
     voiceRuntime: null,
     voiceProviders: null,
+    ownerVoiceprint: null,
+    micIsolationMode: 'unknown',
     appPrefs: { showInDock: true, launchAtLogin: false },
     baseUrl: initialDaemonUrl
   };
@@ -261,6 +267,8 @@
       if (modules.persona && modules.persona.syncSwitches) modules.persona.syncSwitches();
       if (modules.persona && modules.persona.syncLocalVoiceBadge) modules.persona.syncLocalVoiceBadge();
       if (modules.persona && modules.persona.renderVoiceProviders) modules.persona.renderVoiceProviders(state.voiceProviders);
+      if (modules.persona && modules.persona.renderOwnerVoiceprintStatus) modules.persona.renderOwnerVoiceprintStatus(state.ownerVoiceprint);
+      if (modules.persona && modules.persona.renderMicIsolationStatus) modules.persona.renderMicIsolationStatus(state.micIsolationMode);
       if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
     } else if (tab === 'agents') {
       if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
@@ -312,6 +320,8 @@
       }
       if (tab === 'voice') {
         fetchVoiceProviders();
+        fetchOwnerVoiceprintStatus();
+        refreshMicIsolationMode();
       }
       if (tab === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
         modules.packs.fetchPackCatalog(false);
@@ -392,6 +402,13 @@
         try {
           const parsed = JSON.parse(ev.data);
           applyVoiceRuntimeStatus(parsed);
+        } catch (e) {}
+      });
+      es.addEventListener('owner_voiceprint', (ev) => {
+        if (!ev || !ev.data) return;
+        try {
+          const parsed = JSON.parse(ev.data);
+          applyOwnerVoiceprintStatus(parsed);
         } catch (e) {}
       });
       es.onerror = () => {
@@ -757,6 +774,86 @@
     scheduleIdleTabPrewarm();
   }
 
+  function applyOwnerVoiceprintStatus(status) {
+    if (!status || typeof status !== 'object') return;
+    state.ownerVoiceprint = Object.assign({
+      ok: true,
+      enrolled: false,
+      available: false,
+      dim: 0,
+      speechSec: 0,
+      sampleCount: 0,
+      rmsRef: 0,
+      createdAt: '',
+      updatedAt: '',
+      model: '',
+      voxlockAvailable: false,
+      voxlockRefReady: false
+    }, status);
+    if (modules.persona && modules.persona.renderOwnerVoiceprintStatus) {
+      modules.persona.renderOwnerVoiceprintStatus(state.ownerVoiceprint);
+    }
+  }
+
+  async function fetchOwnerVoiceprintStatus() {
+    if (bridge) {
+      postNative({ type: 'fetchOwnerVoiceprintStatus' });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/speaker/owner/status`, { method: 'GET' });
+      const data = await resp.json().catch(() => null);
+      if (resp.ok && data) {
+        applyOwnerVoiceprintStatus(data);
+      }
+    } catch (e) {}
+  }
+
+  function startOwnerVoiceEnroll() {
+    if (bridge) {
+      postNative({ type: 'startOwnerVoiceEnroll' });
+    }
+  }
+
+  function finishOwnerVoiceEnroll() {
+    if (bridge) {
+      postNative({ type: 'finishOwnerVoiceEnroll' });
+    }
+  }
+
+  function cancelOwnerVoiceEnroll() {
+    if (bridge) {
+      postNative({ type: 'cancelOwnerVoiceEnroll' });
+    }
+  }
+
+  async function deleteOwnerVoiceprint() {
+    if (bridge) {
+      postNative({ type: 'deleteOwnerVoiceprint' });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/voice/speaker/owner`, { method: 'DELETE' });
+      if (resp.ok) {
+        applyOwnerVoiceprintStatus({ ok: true, enrolled: false, available: true });
+      }
+    } catch (e) {}
+  }
+
+  function openMicModePicker() {
+    if (bridge) {
+      postNative({ type: 'openMicModePicker' });
+    }
+  }
+
+  function refreshMicIsolationMode() {
+    if (bridge) {
+      postNative({ type: 'refreshMicIsolationMode' });
+    }
+  }
+
   window.__agySettings = {
     bridge,
     isWindowsPlatform,
@@ -768,6 +865,14 @@
     warmupVoiceProcess,
     uninstallVoiceRuntime,
     applyVoiceRuntimeStatus,
+    fetchOwnerVoiceprintStatus,
+    startOwnerVoiceEnroll,
+    finishOwnerVoiceEnroll,
+    cancelOwnerVoiceEnroll,
+    deleteOwnerVoiceprint,
+    applyOwnerVoiceprintStatus,
+    openMicModePicker,
+    refreshMicIsolationMode,
     saveConfigPatch,
     fetchVoiceProviders,
     testVoiceProvider,
@@ -801,6 +906,12 @@
       state.connected = !!data.connected;
       if (typeof data.showcaseActive === 'boolean') state.showcaseActive = data.showcaseActive;
       state.health = data.health || null;
+      if (data.ownerVoiceprint && typeof data.ownerVoiceprint === 'object') {
+        state.ownerVoiceprint = data.ownerVoiceprint;
+      }
+      if (typeof data.micIsolationMode === 'string' && data.micIsolationMode) {
+        state.micIsolationMode = data.micIsolationMode;
+      }
       if (data.metrics) state.metrics = data.metrics;
       if (data.appPrefs && typeof data.appPrefs === 'object') {
         state.appPrefs = Object.assign({}, state.appPrefs, data.appPrefs);
@@ -867,6 +978,18 @@
     onSpeakerLockResetDone(payload) {
       if (modules.persona && modules.persona.onSpeakerLockResetDone) modules.persona.onSpeakerLockResetDone(payload);
     },
+    updateOwnerVoiceprintStatus(status) {
+      applyOwnerVoiceprintStatus(status);
+    },
+    onOwnerEnrollProgress(payload) {
+      if (modules.persona && modules.persona.onOwnerEnrollProgress) modules.persona.onOwnerEnrollProgress(payload);
+    },
+    updateMicIsolationMode(mode) {
+      state.micIsolationMode = String(mode || 'unknown');
+      if (modules.persona && modules.persona.renderMicIsolationStatus) {
+        modules.persona.renderMicIsolationStatus(state.micIsolationMode);
+      }
+    },
     onImport3DProgress(payload) {
       if (modules.packs && modules.packs.onImport3DProgress) modules.packs.onImport3DProgress(payload);
     },
@@ -916,11 +1039,13 @@
       postNative({ type: 'ready' });
       fetchVoiceRuntime();
       fetchVoiceProviders();
+      fetchOwnerVoiceprintStatus();
     } else {
       ensureVoiceRuntimeSSE();
       fetchConfigStandalone();
       fetchVoiceRuntime();
       fetchVoiceProviders();
+      fetchOwnerVoiceprintStatus();
     }
   }
   if (document.readyState === 'complete') {

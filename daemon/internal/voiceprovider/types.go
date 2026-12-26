@@ -25,10 +25,14 @@ type STTRequest struct {
 	PackID      string
 	SessionID   string
 	Source      string
-	NeuralVAD   bool
-	SpeakerLock bool
-	LockMode    string
-	AllowEnroll *bool
+	NeuralVAD        bool
+	SpeakerLock      bool
+	GuestBypass      bool
+	GuestWakeEnabled bool
+	GuestWakeWords   []string
+	OverlapSep       bool
+	LockMode         string
+	AllowEnroll      *bool
 }
 
 // STTResult is the normalized transcription result across local and cloud providers.
@@ -55,6 +59,14 @@ type STTResult struct {
 	LockState         string  `json:"lockState,omitempty"`
 	EnrolledSpeechSec float64 `json:"enrolledSpeechSec,omitempty"`
 	RejectedStreak    int     `json:"rejectedStreak,omitempty"`
+	OwnerEnrolled     bool    `json:"ownerEnrolled"`
+	OwnerSpeechSec    float64 `json:"ownerSpeechSec,omitempty"`
+	LockSource        string  `json:"lockSource,omitempty"`
+	GuestWakeMatched  string  `json:"guestWakeMatched,omitempty"`
+	OverlapSliced     bool    `json:"overlapSliced,omitempty"`
+	TSEApplied        bool    `json:"tseApplied,omitempty"`
+	TSEBackend        string  `json:"tseBackend,omitempty"`
+	TSELatencyMs      int     `json:"tseLatencyMs,omitempty"`
 }
 
 // TTSRequest describes a text-to-speech synthesis request.

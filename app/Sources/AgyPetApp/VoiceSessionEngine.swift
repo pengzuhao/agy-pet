@@ -390,8 +390,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
     static func shouldEnableVPIO(
         topology: AudioTopology,
         micGuardState: MicGuardState,
-        isPlaybackActive: Bool
+        isPlaybackActive: Bool,
+        isInputCaptureNeeded: Bool = true
     ) -> Bool {
+        guard isInputCaptureNeeded else { return false }
         guard topology == .builtInSpeakerAndMic else { return false }
         if micGuardState == .lowPowerWatch && !isPlaybackActive {
             return false
@@ -425,6 +427,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private let playerNode = AVAudioPlayerNode()
     private var isPlayerAttached = false
     private var isTapInstalled = false
+    private var hasTouchedInputNode = false
     private var isDuplexSessionPinned = false
     private var isScreenLocked = false
 
@@ -1611,6 +1614,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     topology: self.currentTopology,
                     guardState: self.micGuardState,
                     playbackActive: self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag,
+                    captureNeeded: self.isDuplexSessionPinned || self.inputConsumer != nil,
                     hook: self._vpioTransitionHookForTesting
                 )
             }
@@ -1623,7 +1627,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 let wantAEC = Self.shouldEnableVPIO(
                     topology: snap.topology,
                     micGuardState: snap.guardState,
-                    isPlaybackActive: snap.playbackActive
+                    isPlaybackActive: snap.playbackActive,
+                    isInputCaptureNeeded: needInputTap || snap.captureNeeded
                 )
                 let changed = stateLock.withLock { () -> Bool in
                     guard self.lastTestingVPIOState != wantAEC else { return false }
@@ -1639,13 +1644,18 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         let detectedTopology = Self.queryCurrentAudioTopology()
-        let (guardState, playbackActive) = stateLock.withLock {
-            (self.micGuardState, self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag)
+        let (guardState, playbackActive, captureNeeded) = stateLock.withLock {
+            (
+                self.micGuardState,
+                self.isStreamPlayingFlag || self.isExternalPlaybackActiveFlag,
+                self.isDuplexSessionPinned || self.inputConsumer != nil
+            )
         }
         let wantAEC = Self.shouldEnableVPIO(
             topology: detectedTopology,
             micGuardState: guardState,
-            isPlaybackActive: playbackActive
+            isPlaybackActive: playbackActive,
+            isInputCaptureNeeded: needInputTap || captureNeeded
         )
 
         let hardwareTopologyChanged = stateLock.withLock { () -> Bool in
@@ -1654,13 +1664,18 @@ final class VoiceSessionEngine: @unchecked Sendable {
             return changed
         }
 
-        let inputNode = engine.inputNode
-        var actualAEC = inputNode.isVoiceProcessingEnabled
-        let needVPIOToggle = (actualAEC != wantAEC)
+        let shouldAccessInputNode = needInputTap || captureNeeded || hasTouchedInputNode
+        var actualAEC = false
+        var needVPIOToggle = false
+        if shouldAccessInputNode {
+            hasTouchedInputNode = true
+            actualAEC = engine.inputNode.isVoiceProcessingEnabled
+            needVPIOToggle = (actualAEC != wantAEC)
+        }
 
         if (hardwareTopologyChanged || needVPIOToggle) && engine.isRunning {
             if isTapInstalled {
-                inputNode.removeTap(onBus: 0)
+                engine.inputNode.removeTap(onBus: 0)
                 isTapInstalled = false
             }
             if playerNode.isPlaying {
@@ -1684,6 +1699,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
         // capture or playback is running. Disable in silent lowPowerWatch (eliminates idle
         // BNNSGraphContextExecute_v2 neural AEC CPU burn) and on Bluetooth AirPods / wired / heterogeneous setups!
         if needVPIOToggle {
+            let inputNode = engine.inputNode
             if isTapInstalled {
                 inputNode.removeTap(onBus: 0)
                 isTapInstalled = false
@@ -1714,7 +1730,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     enableAdvancedDucking: false,
                     duckingLevel: .min
                 )
-                inputNode.voiceProcessingOtherAudioDuckingConfiguration = duckConfig
+                engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = duckConfig
             }
         }
 
@@ -1751,6 +1767,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
         // Install single input tap if needed and not yet installed
         if needInputTap && !isTapInstalled {
+            hasTouchedInputNode = true
+            let inputNode = engine.inputNode
             let inputFormat = inputNode.outputFormat(forBus: 0)
             guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
                 return .failure(NSError(domain: "AgyPet.Voice", code: -2, userInfo: [NSLocalizedDescriptionKey: "未检测到可用麦克风输入设备"]))
@@ -1767,7 +1785,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 try engine.start()
             } catch {
                 if isTapInstalled {
-                    inputNode.removeTap(onBus: 0)
+                    engine.inputNode.removeTap(onBus: 0)
                     isTapInstalled = false
                 }
                 return .failure(error)
@@ -1816,9 +1834,21 @@ final class VoiceSessionEngine: @unchecked Sendable {
         if engine.isRunning {
             engine.stop()
         }
+        // Release macOS VoiceProcessingIO aggregate mic hardware completely when idle so
+        // CoreAudio does not leave the mic active and trigger false inMeeting detection.
+        // Only touch `engine.inputNode` if input was previously activated; accessing `inputNode`
+        // lazily attaches the mic input unit to `AVAudioEngine` even on pure speaker playback.
+        if hasTouchedInputNode && engine.inputNode.isVoiceProcessingEnabled {
+            lastSelfVPIOToggleUptime = ProcessInfo.processInfo.systemUptime
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+            if isPlayerAttached && engine.outputConnectionPoints(for: playerNode, outputBus: 0).isEmpty {
+                engine.connect(playerNode, to: engine.mainMixerNode, format: playbackFormat)
+            }
+        }
         bargeInFrameAccum.removeAll(keepingCapacity: false)
         bargeInConverter.releaseResources()
         stateLock.withLock {
+            self.aecEnabled = false
             self.needsBargeInDSPReset = true
             self.cachedRenderedSamplesAnchor = 0
             self.cachedRenderedAnchorUptime = 0

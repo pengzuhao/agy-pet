@@ -3110,6 +3110,238 @@
     color: var(--text-muted);
   }
 
+  /* Persistent Owner Voiceprint Enrollment Card */
+  .owner-vp-card {
+    margin: 6px 0 4px;
+    padding: 12px 13px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .owner-vp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .owner-vp-title-wrap {
+    flex: 1;
+    min-width: 220px;
+  }
+
+  .owner-vp-title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .owner-vp-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .owner-vp-pill.is-enrolled {
+    background: var(--success-soft);
+    border-color: rgba(52, 199, 89, 0.34);
+    color: var(--success);
+  }
+
+  .owner-vp-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .owner-vp-danger-btn {
+    color: var(--danger);
+    border-color: rgba(215, 0, 21, 0.24);
+  }
+
+  .owner-vp-danger-btn:hover:not(:disabled) {
+    background: var(--danger-soft);
+    border-color: rgba(215, 0, 21, 0.42);
+  }
+
+  .owner-vp-recorder {
+    padding: 11px 12px;
+    border-radius: 9px;
+    background: var(--bg-surface);
+    border: 1px solid var(--accent-border);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .owner-vp-rec-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .owner-vp-rec-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-main);
+  }
+
+  .owner-vp-rec-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--danger);
+    flex-shrink: 0;
+    animation: ownerVpPulse 1.15s ease-in-out infinite;
+  }
+
+  .owner-vp-rec-dot.is-uploading {
+    background: var(--accent);
+  }
+
+  @keyframes ownerVpPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.85); }
+  }
+
+  .owner-vp-prompt {
+    margin: 0;
+    padding: 9px 11px;
+    border-radius: 7px;
+    background: var(--bg-subtle);
+    border-left: 3px solid var(--accent);
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--text-main);
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  .owner-vp-meter-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .owner-vp-meter-track {
+    flex: 1;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--bg-pill);
+    overflow: hidden;
+  }
+
+  .owner-vp-meter-fill {
+    width: 0%;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--accent);
+    transition: width 0.09s linear;
+  }
+
+  .owner-vp-meter-fill.is-uploading {
+    background: var(--success);
+  }
+
+  .owner-vp-voiced-meta {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .owner-vp-rec-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 7px;
+  }
+
+  .owner-vp-banner {
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+  }
+
+  .owner-vp-banner.is-ok {
+    background: var(--success-soft);
+    border-color: rgba(52, 199, 89, 0.34);
+    color: var(--success);
+  }
+
+  .owner-vp-banner.is-err {
+    background: var(--danger-soft);
+    border-color: rgba(215, 0, 21, 0.30);
+    color: var(--danger);
+  }
+
+  .mic-iso-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid var(--divider);
+  }
+
+  .mic-iso-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    border: 1px solid var(--border);
+  }
+
+  .mic-iso-badge.is-on {
+    background: var(--success-soft);
+    border-color: rgba(52, 199, 89, 0.34);
+    color: var(--success);
+  }
+
+  .mic-iso-badge.is-off {
+    background: var(--warn-soft);
+    border-color: rgba(255, 149, 0, 0.34);
+    color: var(--warn);
+  }
+
+  .mic-iso-btn {
+    padding: 4px 10px;
+    font-size: 11.5px;
+  }
+
+  .guest-wake-words-input {
+    min-width: 190px;
+    max-width: 240px;
+    width: 220px;
+    flex-shrink: 0;
+  }
+
   @media (max-width: 720px) {
     .card-grid,
     .card-grid-3,

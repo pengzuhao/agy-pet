@@ -63,7 +63,13 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from speaker_gate import SpeakerGateManager
+from speaker_gate import (
+    GATE_SAMPLE_RATE,
+    InsufficientSpeechError,
+    OWNER_ENROLL_MIN_SPEECH_SEC,
+    SpeakerGateManager,
+    matches_guest_wake,
+)
 from stt import (
     DEFAULT_MLX_CACHE_LIMIT_MB,
     DEFAULT_STT_IDLE_UNLOAD_SEC,
@@ -2425,6 +2431,160 @@ def create_app(
         words = [w.strip() for w in raw.split(",") if w.strip()]
         return words if words else None
 
+    @app.get("/speaker/owner/status")
+    def speaker_owner_status() -> JSONResponse:
+        return JSONResponse(engine.speaker_gate.owner_status())
+
+    @app.post("/speaker/owner/enroll")
+    async def speaker_owner_enroll(
+        request: Request,
+        sample_rate: int | None = Query(default=None),
+        sampleRate: int | None = Query(default=None),
+        append: bool | None = Query(default=None),
+        min_speech_sec: float | None = Query(default=None),
+        minSpeechSec: float | None = Query(default=None),
+    ) -> JSONResponse:
+        content_type = (request.headers.get("content-type") or "").lower()
+        req_sample_rate: int | None = sample_rate if sample_rate is not None else sampleRate
+        if req_sample_rate is None:
+            raw_sr = (
+                request.headers.get("x-audio-sample-rate")
+                or request.headers.get("x-sample-rate")
+                or ""
+            ).strip()
+            if raw_sr:
+                try:
+                    req_sample_rate = int(raw_sr)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail="invalid sample_rate header") from exc
+        if req_sample_rate is None:
+            req_sample_rate = 16000
+
+        req_append = (
+            bool(append)
+            if append is not None
+            else _parse_bool_flag(request.headers.get("x-speaker-append"), default=False)
+        )
+        req_min_speech_sec = (
+            float(min_speech_sec)
+            if min_speech_sec is not None
+            else (
+                float(minSpeechSec)
+                if minSpeechSec is not None
+                else OWNER_ENROLL_MIN_SPEECH_SEC
+            )
+        )
+        raw_min_hdr = (request.headers.get("x-speaker-min-speech-sec") or "").strip()
+        if min_speech_sec is None and minSpeechSec is None and raw_min_hdr:
+            try:
+                req_min_speech_sec = float(raw_min_hdr)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="invalid min_speech_sec header") from exc
+
+        max_raw_bytes = 24 * 1024 * 1024
+        cl_raw = (request.headers.get("content-length") or "").strip()
+        if cl_raw:
+            try:
+                if int(cl_raw) > max_raw_bytes:
+                    raise HTTPException(status_code=413, detail="audio payload too large")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="invalid content-length") from exc
+
+        chunks: list[bytes] = []
+        total_read = 0
+        async for chunk in request.stream():
+            total_read += len(chunk)
+            if total_read > max_raw_bytes:
+                raise HTTPException(status_code=413, detail="audio payload too large")
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
+
+        input_format = "auto"
+        if "application/json" in content_type:
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid json: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=400, detail="json object expected")
+            b64 = str(
+                payload.get("audioBase64")
+                or payload.get("audio_base64")
+                or payload.get("audio_b64")
+                or ""
+            ).strip()
+            if not b64:
+                raise HTTPException(status_code=400, detail="audioBase64 or audio_base64 is required")
+            try:
+                audio_bytes = base64.b64decode(b64)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"invalid base64: {exc}") from exc
+            sr_val = payload.get("sample_rate") if "sample_rate" in payload else payload.get("sampleRate")
+            if sr_val is not None:
+                try:
+                    req_sample_rate = int(sr_val)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="invalid sample_rate") from exc
+            if "append" in payload:
+                req_append = _parse_bool_flag(payload["append"], default=False)
+            ms_val = payload.get("min_speech_sec") if "min_speech_sec" in payload else payload.get("minSpeechSec")
+            if ms_val is not None:
+                try:
+                    req_min_speech_sec = float(ms_val)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=400, detail="invalid min_speech_sec") from exc
+        else:
+            audio_bytes = raw_body
+            if not audio_bytes:
+                raise HTTPException(status_code=400, detail="empty audio body")
+            if "audio/wav" in content_type or "audio/x-wav" in content_type or "audio/wave" in content_type:
+                input_format = "wav"
+            elif "audio/pcm" in content_type or "application/octet-stream" in content_type:
+                input_format = "pcm16"
+
+        if len(audio_bytes) > 16 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="audio payload too large")
+
+        try:
+            samples, _ = await asyncio.to_thread(
+                decode_audio_to_16k_mono,
+                audio_bytes,
+                req_sample_rate,
+                input_format,
+            )
+            status_res = await asyncio.to_thread(
+                engine.speaker_gate.enroll_owner,
+                samples,
+                append=req_append,
+                min_speech_sec=req_min_speech_sec,
+            )
+            return JSONResponse(status_res)
+        except InsufficientSpeechError as exc:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "code": "insufficient_speech",
+                    "error": str(exc),
+                    "speechSec": round(exc.speech_sec, 3),
+                },
+                status_code=400,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            return JSONResponse(
+                {"ok": False, "code": "speaker_unavailable", "error": str(exc)},
+                status_code=503,
+            )
+        except Exception as exc:
+            logger.exception("Owner voiceprint enrollment failed: %s", exc)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.delete("/speaker/owner")
+    @app.post("/speaker/owner/delete")
+    def speaker_owner_delete() -> JSONResponse:
+        return JSONResponse(engine.speaker_gate.delete_owner())
+
     @app.get("/speaker/status")
     def speaker_status(
         session_id: str = Query(default=""),
@@ -2474,6 +2634,8 @@ def create_app(
         neuralVad: bool | None = Query(default=None),
         speaker_lock: bool | None = Query(default=None),
         speakerLock: bool | None = Query(default=None),
+        guest_bypass: bool | None = Query(default=None),
+        guestBypass: bool | None = Query(default=None),
     ) -> JSONResponse:
         content_type = (request.headers.get("content-type") or "").lower()
         req_session_id = (
@@ -2520,6 +2682,19 @@ def create_app(
                 bool(speakerLock)
                 if speakerLock is not None
                 else _parse_bool_flag(request.headers.get("x-stt-speaker-lock"), default=True)
+            )
+        )
+        req_guest_bypass = (
+            bool(guest_bypass)
+            if guest_bypass is not None
+            else (
+                bool(guestBypass)
+                if guestBypass is not None
+                else _parse_bool_flag(
+                    request.headers.get("x-stt-guest-bypass")
+                    or request.headers.get("x-speaker-guest-bypass"),
+                    default=False,
+                )
             )
         )
         req_sample_rate: int | None = sample_rate
@@ -2595,6 +2770,23 @@ def create_app(
                 req_speaker_lock = _parse_bool_flag(payload["speaker_lock"], default=True)
             elif "speakerLock" in payload:
                 req_speaker_lock = _parse_bool_flag(payload["speakerLock"], default=True)
+            if "guest_bypass" in payload:
+                req_guest_bypass = _parse_bool_flag(payload["guest_bypass"], default=False)
+            elif "guestBypass" in payload:
+                req_guest_bypass = _parse_bool_flag(payload["guestBypass"], default=False)
+            if "guest_wake_enabled" in payload:
+                req_guest_wake_enabled = _parse_bool_flag(payload["guest_wake_enabled"], default=False)
+            elif "guestWakeEnabled" in payload:
+                req_guest_wake_enabled = _parse_bool_flag(payload["guestWakeEnabled"], default=False)
+            gww = payload.get("guest_wake_words") if "guest_wake_words" in payload else payload.get("guestWakeWords")
+            if isinstance(gww, list):
+                req_guest_wake_words = [str(w).strip() for w in gww if str(w).strip()]
+            elif isinstance(gww, str):
+                req_guest_wake_words = _parse_hotwords_str(gww) or []
+            if "overlap_sep" in payload:
+                req_overlap_sep = _parse_bool_flag(payload["overlap_sep"], default=False)
+            elif "overlapSep" in payload:
+                req_overlap_sep = _parse_bool_flag(payload["overlapSep"], default=False)
         else:
             audio_bytes = raw_body
             if not audio_bytes:
@@ -2622,6 +2814,7 @@ def create_app(
                 allow_enroll=req_allow_enroll,
                 neural_vad=req_neural_vad,
                 speaker_lock=req_speaker_lock,
+                guest_bypass=req_guest_bypass,
             )
             return JSONResponse(gate_res.to_probe_dict())
         except ValueError as exc:
@@ -2652,6 +2845,14 @@ def create_app(
         lockMode: str = Query(default=""),
         allow_enroll: bool | None = Query(default=None),
         allowEnroll: bool | None = Query(default=None),
+        guest_bypass: bool | None = Query(default=None),
+        guestBypass: bool | None = Query(default=None),
+        guest_wake_enabled: bool | None = Query(default=None),
+        guestWakeEnabled: bool | None = Query(default=None),
+        guest_wake_words: str = Query(default=""),
+        guestWakeWords: str = Query(default=""),
+        overlap_sep: bool | None = Query(default=None),
+        overlapSep: bool | None = Query(default=None),
     ) -> Response:
         content_type = (request.headers.get("content-type") or "").lower()
         req_backend = backend or (request.headers.get("x-stt-backend") or "auto")
@@ -2695,6 +2896,37 @@ def create_app(
                 bool(allowEnroll)
                 if allowEnroll is not None
                 else _parse_bool_flag(request.headers.get("x-stt-allow-enroll"), default=True)
+            )
+        )
+        req_guest_bypass = (
+            bool(guest_bypass)
+            if guest_bypass is not None
+            else (
+                bool(guestBypass)
+                if guestBypass is not None
+                else _parse_bool_flag(request.headers.get("x-stt-guest-bypass"), default=False)
+            )
+        )
+        req_guest_wake_enabled = (
+            bool(guest_wake_enabled)
+            if guest_wake_enabled is not None
+            else (
+                bool(guestWakeEnabled)
+                if guestWakeEnabled is not None
+                else _parse_bool_flag(request.headers.get("x-stt-guest-wake-enabled"), default=False)
+            )
+        )
+        hdr_wake_words = request.headers.get("x-stt-guest-wake-words") or ""
+        req_guest_wake_words: list[str] = (
+            _parse_hotwords_str(guest_wake_words or guestWakeWords or hdr_wake_words) or []
+        )
+        req_overlap_sep = (
+            bool(overlap_sep)
+            if overlap_sep is not None
+            else (
+                bool(overlapSep)
+                if overlapSep is not None
+                else _parse_bool_flag(request.headers.get("x-stt-overlap-sep"), default=False)
             )
         )
 
@@ -2786,6 +3018,23 @@ def create_app(
                 req_allow_enroll = _parse_bool_flag(payload["allow_enroll"], default=True)
             elif "allowEnroll" in payload:
                 req_allow_enroll = _parse_bool_flag(payload["allowEnroll"], default=True)
+            if "guest_bypass" in payload:
+                req_guest_bypass = _parse_bool_flag(payload["guest_bypass"], default=False)
+            elif "guestBypass" in payload:
+                req_guest_bypass = _parse_bool_flag(payload["guestBypass"], default=False)
+            if "guest_wake_enabled" in payload:
+                req_guest_wake_enabled = _parse_bool_flag(payload["guest_wake_enabled"], default=False)
+            elif "guestWakeEnabled" in payload:
+                req_guest_wake_enabled = _parse_bool_flag(payload["guestWakeEnabled"], default=False)
+            gww = payload.get("guest_wake_words") if "guest_wake_words" in payload else payload.get("guestWakeWords")
+            if isinstance(gww, list):
+                req_guest_wake_words = [str(w).strip() for w in gww if str(w).strip()]
+            elif isinstance(gww, str):
+                req_guest_wake_words = _parse_hotwords_str(gww) or []
+            if "overlap_sep" in payload:
+                req_overlap_sep = _parse_bool_flag(payload["overlap_sep"], default=False)
+            elif "overlapSep" in payload:
+                req_overlap_sep = _parse_bool_flag(payload["overlapSep"], default=False)
             sr_val = payload.get("sample_rate") if "sample_rate" in payload else payload.get("sampleRate")
             if sr_val is not None:
                 try:
@@ -2812,7 +3061,7 @@ def create_app(
         if await request.is_disconnected():
             return Response(status_code=499)
 
-        gate_enabled = req_neural_vad or req_speaker_lock
+        gate_enabled = req_neural_vad or req_speaker_lock or req_guest_bypass
         gate_res = None
         predecoded_samples = None
         original_duration_sec: float | None = None
@@ -2833,9 +3082,57 @@ def create_app(
                     allow_enroll=req_allow_enroll,
                     neural_vad=req_neural_vad,
                     speaker_lock=req_speaker_lock,
+                    guest_bypass=req_guest_bypass,
+                    allow_guest_wake=bool(req_guest_wake_enabled and req_guest_wake_words),
+                    allow_tse=bool(req_overlap_sep),
                     source=req_source,
                 )
                 if gate_res.filtered:
+                    if (
+                        gate_res.guest_wake_candidate
+                        and req_guest_wake_enabled
+                        and req_guest_wake_words
+                    ):
+                        if await request.is_disconnected():
+                            engine.speaker_gate.clear_pending_guest(req_session_id)
+                            return Response(status_code=499)
+                        wake_res = await asyncio.to_thread(
+                            engine.stt.transcribe,
+                            audio_bytes,
+                            req_backend,
+                            req_language,
+                            req_hotwords,
+                            req_pack_id,
+                            sample_rate=req_sample_rate,
+                            input_format=input_format,
+                            prompt=req_prompt,
+                            trim_silence=req_trim_silence,
+                            cancel_gen=stt_cancel_gen,
+                            predecoded_samples=decoded_samples,
+                            original_duration_sec=original_duration_sec,
+                            skip_energy_gate=False,
+                        )
+                        matched_wake, wake_kw = matches_guest_wake(
+                            str(wake_res.get("text") or ""),
+                            req_guest_wake_words,
+                        )
+                        if matched_wake:
+                            promo = engine.speaker_gate.promote_pending_guest(req_session_id)
+                            if promo.get("promoted"):
+                                return JSONResponse(
+                                    {
+                                        **wake_res,
+                                        **gate_res.to_stt_fields(),
+                                        "filtered": False,
+                                        "filterReason": "",
+                                        "lockState": "guest_active",
+                                        "lockSource": "guest_window",
+                                        "rejectedStreak": 0,
+                                        "guestWakeMatched": wake_kw,
+                                    }
+                                )
+                        engine.speaker_gate.clear_pending_guest(req_session_id)
+
                     dur_ms = int(round(original_duration_sec * 1000.0))
                     return JSONResponse(
                         {
@@ -2856,10 +3153,15 @@ def create_app(
                             "latency_ms": gate_res.latency_ms,
                         }
                     )
-                # Keep original decoded samples for ASR (with gentle 180ms-padded trim_silence_pcm
-                # preserving soft syllables and natural intra-utterance pauses) instead of feeding
-                # zero-gap concatenated TEN-VAD hard slices that can clip quiet syllables.
-                predecoded_samples = decoded_samples
+                if (gate_res.tse_applied or gate_res.overlap_sliced) and gate_res.speech_samples.size > 0:
+                    # Feed ONLY the VoxLock-extracted or sliced owner audio segments to ASR.
+                    predecoded_samples = gate_res.speech_samples
+                    original_duration_sec = float(gate_res.speech_samples.size) / float(GATE_SAMPLE_RATE)
+                else:
+                    # Keep original decoded samples for ASR (with gentle 180ms-padded trim_silence_pcm
+                    # preserving soft syllables and natural intra-utterance pauses) instead of feeding
+                    # zero-gap concatenated TEN-VAD hard slices that can clip quiet syllables.
+                    predecoded_samples = decoded_samples
 
             if await request.is_disconnected():
                 return Response(status_code=499)
@@ -2898,6 +3200,13 @@ def create_app(
                     "lockState": st["lockState"],
                     "enrolledSpeechSec": st["enrolledSpeechSec"],
                     "rejectedStreak": st["rejectedStreak"],
+                    "ownerEnrolled": st["ownerEnrolled"],
+                    "ownerSpeechSec": st["ownerSpeechSec"],
+                    "lockSource": st["lockSource"],
+                    "overlapSliced": False,
+                    "tseApplied": False,
+                    "tseBackend": "",
+                    "tseLatencyMs": 0,
                 }
             return JSONResponse(res)
         except STTCancelledError:

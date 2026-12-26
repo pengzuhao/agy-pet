@@ -447,6 +447,18 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.SpeakerLockMode != nil {
 		cfg.SpeakerLockMode = *p.SpeakerLockMode
 	}
+	if p.SpeakerGuestBypass != nil {
+		cfg.SpeakerGuestBypass = *p.SpeakerGuestBypass
+	}
+	if p.SpeakerGuestWakeEnabled != nil {
+		cfg.SpeakerGuestWakeEnabled = *p.SpeakerGuestWakeEnabled
+	}
+	if p.SpeakerGuestWakeWords != nil {
+		cfg.SpeakerGuestWakeWords = append([]string{}, (*p.SpeakerGuestWakeWords)...)
+	}
+	if p.SpeakerOverlapSepEnabled != nil {
+		cfg.SpeakerOverlapSepEnabled = *p.SpeakerOverlapSepEnabled
+	}
 	if p.NeuralVADEnabled != nil {
 		cfg.NeuralVADEnabled = *p.NeuralVADEnabled
 	}
@@ -697,6 +709,28 @@ func validateAndNormalize(cfg *model.Config) error {
 		cfg.STTFinalizeTimeoutSec = 3.0
 	}
 	cfg.SpeakerLockMode = model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode)
+	if cfg.SpeakerGuestWakeWords == nil {
+		cfg.SpeakerGuestWakeWords = []string{}
+	} else {
+		cleaned := make([]string, 0, len(cfg.SpeakerGuestWakeWords))
+		seen := make(map[string]struct{}, len(cfg.SpeakerGuestWakeWords))
+		for _, w := range cfg.SpeakerGuestWakeWords {
+			w = strings.TrimSpace(w)
+			if w == "" {
+				continue
+			}
+			key := strings.ToLower(w)
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			cleaned = append(cleaned, w)
+			if len(cleaned) >= 32 {
+				break
+			}
+		}
+		cfg.SpeakerGuestWakeWords = cleaned
+	}
 	if cfg.JealousyCooldownSec < 0 {
 		cfg.JealousyCooldownSec = 0
 	}
@@ -1121,6 +1155,7 @@ func cloneClipListMap(src map[string][]string) map[string][]string {
 
 func cloneConfig(c model.Config) model.Config {
 	c.STTHotwords = append([]string{}, c.STTHotwords...)
+	c.SpeakerGuestWakeWords = append([]string{}, c.SpeakerGuestWakeWords...)
 	c.HideOnFullscreenApps = append([]string{}, c.HideOnFullscreenApps...)
 	c.HighRiskTools = append([]string{}, c.HighRiskTools...)
 	c.HighRiskPatterns = append([]string{}, c.HighRiskPatterns...)

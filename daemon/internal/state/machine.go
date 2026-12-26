@@ -54,22 +54,22 @@ type showcaseStepSpec struct {
 
 // InteractResult describes the outcome of an interaction call.
 type InteractResult struct {
-	OK         bool            `json:"ok"`
-	State      model.PetState  `json:"state"`
-	Bubble     *model.Bubble   `json:"bubble,omitempty"`
-	Cue        model.Cue       `json:"cue,omitempty"`
-	Suppressed bool            `json:"suppressed,omitempty"`
-	Reason     string          `json:"reason,omitempty"`
+	OK         bool           `json:"ok"`
+	State      model.PetState `json:"state"`
+	Bubble     *model.Bubble  `json:"bubble,omitempty"`
+	Cue        model.Cue      `json:"cue,omitempty"`
+	Suppressed bool           `json:"suppressed,omitempty"`
+	Reason     string         `json:"reason,omitempty"`
 }
 
 // Machine manages the 9-state pet FSM, bubbles, sessions, quota, interactions, and timers.
 type Machine struct {
-	mu            sync.Mutex
-	cfgStore      *config.Store
-	hub           *sse.Hub
-	opts          Options
-	now           func() time.Time
-	bubbleSeq     atomic.Uint64
+	mu        sync.Mutex
+	cfgStore  *config.Store
+	hub       *sse.Hub
+	opts      Options
+	now       func() time.Time
+	bubbleSeq atomic.Uint64
 
 	petState             model.PetState
 	bubble               *model.Bubble
@@ -82,11 +82,11 @@ type Machine struct {
 	completedTasks       []model.CompletedTask
 	recentlyCompleted    map[string]time.Time
 
-	lastJealousAt     time.Time
-	lastPokeAt        time.Time
-	pokeStreak        int
-	moodScore         int
-	moodUpdatedAt     time.Time
+	lastJealousAt       time.Time
+	lastPokeAt          time.Time
+	pokeStreak          int
+	moodScore           int
+	moodUpdatedAt       time.Time
 	systemSnap          *model.SystemSnapshot
 	meetingLatch        bool
 	lastSystemAt        map[string]time.Time
@@ -120,10 +120,10 @@ func NewMachine(cfgStore *config.Store, hub *sse.Hub, opts Options) *Machine {
 	}
 
 	m := &Machine{
-		cfgStore: cfgStore,
-		hub:      hub,
-		opts:     opts,
-		now:      nowFn,
+		cfgStore:            cfgStore,
+		hub:                 hub,
+		opts:                opts,
+		now:                 nowFn,
 		petState:            model.StateIdle,
 		sessions:            make(map[string]*model.ActiveSession),
 		sessionCwds:         make(map[string]string),
@@ -211,6 +211,13 @@ func (m *Machine) UpdateSystemSnapshot(snap model.SystemSnapshot) {
 		return
 	}
 	mergeSystemSnapshot(m.systemSnap, snap)
+}
+
+// IsInMeeting returns true when the native SystemMonitor currently reports an active meeting/mic session.
+func (m *Machine) IsInMeeting() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.meetingLatch
 }
 
 // SystemSummary returns a concise Chinese summary of the most recently received SystemSnapshot

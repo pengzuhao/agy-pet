@@ -759,6 +759,44 @@ extension BubblePanelController {
         }
     }
 
+    func updateSpeakerLockBadgeState(
+        speakerLockEnabled: Bool,
+        ownerEnrolled: Bool,
+        guestBypass: Bool,
+        chatSpeakerLockState: String = "unlocked"
+    ) {
+        let changed = (speakerLockEnabledForStage != speakerLockEnabled)
+            || (ownerVoiceprintEnrolledForStage != ownerEnrolled)
+            || (speakerGuestBypassForStage != guestBypass)
+            || (chatSpeakerLockStateForStage != chatSpeakerLockState)
+        speakerLockEnabledForStage = speakerLockEnabled
+        ownerVoiceprintEnrolledForStage = ownerEnrolled
+        speakerGuestBypassForStage = guestBypass
+        chatSpeakerLockStateForStage = chatSpeakerLockState
+        guard changed else { return }
+        if case let .voiceChatStage(stage) = activeContent {
+            renderVoiceChatStage(stage, animatePopIn: false)
+            reposition()
+        }
+    }
+
+    func handleSpeakerStagePillClick() {
+        let pillState = Self.resolveSpeakerStagePillState(
+            speakerLockEnabled: speakerLockEnabledForStage,
+            ownerEnrolled: ownerVoiceprintEnrolledForStage,
+            guestBypass: speakerGuestBypassForStage,
+            chatSpeakerLockState: chatSpeakerLockStateForStage
+        )
+        switch Self.resolveSpeakerStagePillClickAction(for: pillState) {
+        case .none:
+            break
+        case .resetSpeakerLock:
+            onResetSpeakerLockRequested?()
+        case .toggleGuestBypass:
+            onToggleSpeakerGuestBypassRequested?()
+        }
+    }
+
     func renderVoiceChatStage(_ state: VoiceChatStageState, animatePopIn: Bool) {
         clearLiveRefs()
         let s = CGFloat(bubbleScale)
@@ -836,7 +874,7 @@ extension BubblePanelController {
             card.layer?.add(breathe, forKey: "waitMoreAmberBreathe")
         }
 
-        // 1. Header Row: Badge + Close/Exit button
+        // 1. Header Row: Badge + optional minimal Owner-Lock / Guest-Mode pill + Close/Exit button
         let badge = BubbleBadgeView(text: badgeText, style: badgeStyle, scale: s, pulsingDotColor: dotColor)
         let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s))
         closeBtn.toolTip = "退出连续聊天模式（⌥⌃Space）"
@@ -844,10 +882,32 @@ extension BubblePanelController {
             self?.onListeningCancelRequested?()
         }
 
-        let headerRow = NSStackView(views: [badge, makeSpacer(), closeBtn])
+        var headerItems: [NSView] = [badge, makeSpacer()]
+        let speakerPillState = Self.resolveSpeakerStagePillState(
+            speakerLockEnabled: speakerLockEnabledForStage,
+            ownerEnrolled: ownerVoiceprintEnrolledForStage,
+            guestBypass: speakerGuestBypassForStage,
+            chatSpeakerLockState: chatSpeakerLockStateForStage
+        )
+        if speakerPillState != .hidden {
+            let guestBtn = BubblePillButton(
+                icon: nil,
+                title: speakerPillState.title,
+                scale: max(0.85, s * 0.92)
+            )
+            guestBtn.setHighlightedState(speakerPillState.isHighlighted)
+            guestBtn.toolTip = speakerPillState.toolTip
+            guestBtn.onClick = { [weak self] in
+                self?.handleSpeakerStagePillClick()
+            }
+            headerItems.append(guestBtn)
+        }
+        headerItems.append(closeBtn)
+
+        let headerRow = NSStackView(views: headerItems)
         headerRow.orientation = .horizontal
         headerRow.alignment = .centerY
-        headerRow.spacing = 8
+        headerRow.spacing = 6
         headerRow.translatesAutoresizingMaskIntoConstraints = false
 
         var bodyViews: [NSView] = [headerRow]

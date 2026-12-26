@@ -48,6 +48,8 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var hotkeyStatuses: [HotkeyRegistrationStatus] = []
     private var daemonBaseURL: String = "http://127.0.0.1:17388"
     private var latestVoiceRuntimeStatus: VoiceRuntimeStatus?
+    private var latestOwnerVoiceprintStatus: OwnerVoiceprintStatus?
+    private var latestMicIsolationMode: String = VoiceIsolationHelper.currentMicrophoneMode().rawValue
     private var pendingTab: String?
     private var showInDock: Bool = true
     private var launchAtLogin: Bool = false
@@ -59,6 +61,11 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
 
     var onConfigPatch: (([String: Any]) -> Void)?
     var onResetSpeakerLockRequested: (() -> Void)?
+    var onFetchOwnerVoiceprintStatusRequested: (() -> Void)?
+    var onStartOwnerVoiceEnrollRequested: (() -> Void)?
+    var onFinishOwnerVoiceEnrollRequested: (() -> Void)?
+    var onCancelOwnerVoiceEnrollRequested: (() -> Void)?
+    var onDeleteOwnerVoiceprintRequested: (() -> Void)?
     var onLiveScalePreview: ((Double) -> Void)?
     var onLiveBubbleScalePreview: ((Double) -> Void)?
     var onAuditionRequested: ((String, String, String) -> Void)?
@@ -107,6 +114,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         window.makeKeyAndOrderFront(nil)
         if !created && isWebLoaded {
             pushBootstrapState(force: false)
+            refreshMicIsolationMode()
         }
         flushPendingTabIfNeeded()
     }
@@ -162,6 +170,28 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         if let json = JSONBridge.dictToJSONString(["ok": ok, "message": message]) {
             callSettingsMethod("onSpeakerLockResetDone", jsonString: json)
         }
+    }
+
+    func updateOwnerVoiceprintStatus(_ status: OwnerVoiceprintStatus) {
+        self.latestOwnerVoiceprintStatus = status
+        guard isWebLoaded, window?.isVisible == true else { return }
+        if let json = JSONBridge.encodeToString(status) {
+            callSettingsMethod("updateOwnerVoiceprintStatus", jsonString: json)
+        }
+    }
+
+    func notifyOwnerEnrollProgress(_ payload: [String: Any]) {
+        guard isWebLoaded else { return }
+        if let json = JSONBridge.dictToJSONString(payload) {
+            callSettingsMethod("onOwnerEnrollProgress", jsonString: json)
+        }
+    }
+
+    func refreshMicIsolationMode() {
+        let mode = VoiceIsolationHelper.currentMicrophoneMode().rawValue
+        self.latestMicIsolationMode = mode
+        guard isWebLoaded, window?.isVisible == true else { return }
+        callSettingsMethod("updateMicIsolationMode", value: mode)
     }
 
     func notifyImport3DStarting(fileName: String) {
@@ -354,8 +384,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         let voiceSig = voices.map(\.id).joined(separator: ",")
         let hkSig = hotkeyStatuses.map { "\($0.id):\($0.registered)" }.joined(separator: ",")
         let healthSig = "\(health?.ok ?? false):\(health?.lsConnected ?? false):\(health?.ttsStatus ?? ""):\(health?.sttStatus ?? ""):\(health?.runtimeMode ?? "")"
+        let ownerSig = "\(latestOwnerVoiceprintStatus?.enrolled ?? false):\(latestOwnerVoiceprintStatus?.speechSec ?? 0):\(latestOwnerVoiceprintStatus?.updatedAt ?? ""):\(latestOwnerVoiceprintStatus?.voxlockAvailable ?? false):\(latestOwnerVoiceprintStatus?.voxlockRefReady ?? false)"
+        let micSig = latestMicIsolationMode
         let cfgStr = JSONBridge.encodeToString(config) ?? ""
-        return "\(daemonConnected)|\(isShowcaseActive)|\(showInDock)|\(launchAtLogin)|\(daemonBaseURL)|\(healthSig)|\(hkSig)|\(packSig)|\(personaSig)|\(voiceSig)|\(cfgStr)"
+        return "\(daemonConnected)|\(isShowcaseActive)|\(showInDock)|\(launchAtLogin)|\(daemonBaseURL)|\(healthSig)|\(ownerSig)|\(micSig)|\(hkSig)|\(packSig)|\(personaSig)|\(voiceSig)|\(cfgStr)"
     }
 
     private func pushBootstrapState(force: Bool = true) {
@@ -379,6 +411,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
 
         let metricsObj = (try? JSONSerialization.jsonObject(with: enc.encode(latestMetrics))) ?? [:]
         let hotkeysObj = (try? JSONSerialization.jsonObject(with: enc.encode(hotkeyStatuses))) ?? []
+        var ownerVPObj: Any = NSNull()
+        if let vp = latestOwnerVoiceprintStatus,
+           let data = try? enc.encode(vp),
+           let obj = try? JSONSerialization.jsonObject(with: data) {
+            ownerVPObj = obj
+        }
+
+        latestMicIsolationMode = VoiceIsolationHelper.currentMicrophoneMode().rawValue
 
         let payload: [String: Any] = [
             "config": cfgObj,
@@ -388,6 +428,8 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             "connected": daemonConnected,
             "showcaseActive": isShowcaseActive,
             "health": healthObj,
+            "ownerVoiceprint": ownerVPObj,
+            "micIsolationMode": latestMicIsolationMode,
             "metrics": metricsObj,
             "hotkeys": hotkeysObj,
             "baseUrl": AgyPetSchemeHandler.origin,
@@ -500,6 +542,26 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             }
         case "resetSpeakerLock":
             onResetSpeakerLockRequested?()
+        case "fetchOwnerVoiceprintStatus":
+            onFetchOwnerVoiceprintStatusRequested?()
+        case "startOwnerVoiceEnroll":
+            onStartOwnerVoiceEnrollRequested?()
+        case "finishOwnerVoiceEnroll":
+            onFinishOwnerVoiceEnrollRequested?()
+        case "cancelOwnerVoiceEnroll":
+            onCancelOwnerVoiceEnrollRequested?()
+        case "deleteOwnerVoiceprint":
+            onDeleteOwnerVoiceprintRequested?()
+        case "openMicModePicker":
+            VoiceIsolationHelper.openSystemMicrophoneModePicker()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                self?.refreshMicIsolationMode()
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                self?.refreshMicIsolationMode()
+            }
+        case "refreshMicIsolationMode":
+            refreshMicIsolationMode()
         case "audition":
             let voiceId = (dict["voiceId"] as? String) ?? config.voiceId
             let emotion = (dict["emotion"] as? String) ?? "tsundere"
@@ -845,12 +907,17 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         flushPendingTabIfNeeded()
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        refreshMicIsolationMode()
+    }
+
     func windowWillClose(_ notification: Notification) {
         // Keep WKWebView warm for 120s so reopening Settings is instant (0ms cold start),
         // then release the WebContent process automatically if idle to stay memory-frugal.
         if isWebLoaded {
             callSettingsNoArg("onWindowHidden")
         }
+        onCancelOwnerVoiceEnrollRequested?()
         onStopMotionPreviewRequested?(false)
         latestPreviewReqId = ""
         idleTeardownTimer?.invalidate()
