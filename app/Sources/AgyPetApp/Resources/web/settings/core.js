@@ -1333,6 +1333,11 @@
         modules.persona.onMicIsolationFeedback(String(message || ''));
       }
     },
+    onMicIsolationPickerState(payload) {
+      if (modules.persona && modules.persona.onMicIsolationPickerState) {
+        modules.persona.onMicIsolationPickerState(payload || {});
+      }
+    },
     onImport3DProgress(payload) {
       if (modules.packs && modules.packs.onImport3DProgress) modules.packs.onImport3DProgress(payload);
     },

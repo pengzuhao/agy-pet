@@ -676,6 +676,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         case "deleteOwnerVoiceprint":
             onDeleteOwnerVoiceprintRequested?()
         case "openMicModePicker":
+            if VoiceIsolationHelper.isPickerSessionActive {
+                VoiceIsolationHelper.stopPickerSession(notifyIdle: true)
+                return
+            }
             let capturing = isVoiceCaptureActive?() ?? false
             VoiceIsolationHelper.openSystemMicrophoneModePicker(
                 hasExternalCapture: capturing,
@@ -685,9 +689,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
                         self?.callSettingsMethod("updateMicIsolationMode", value: mode.rawValue)
                     }
                 },
-                onFeedback: { [weak self] message in
-                    if self?.isWebLoaded == true, self?.window?.isVisible == true {
-                        self?.callSettingsMethod("onMicIsolationFeedback", value: message)
+                onStateChanged: { [weak self] payload in
+                    if let self = self, self.isWebLoaded, self.window?.isVisible == true,
+                       let json = JSONBridge.dictToJSONString(payload) {
+                        self.callSettingsMethod("onMicIsolationPickerState", jsonString: json)
                     }
                 }
             )

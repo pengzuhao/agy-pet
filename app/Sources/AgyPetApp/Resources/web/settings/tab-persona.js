@@ -504,6 +504,8 @@
   const micIsolationRow = document.getElementById('mic-isolation-row');
   const micIsolationBadge = document.getElementById('mic-isolation-badge');
   const btnOpenMicModePicker = document.getElementById('btn-open-mic-mode-picker');
+  const micIsolationGuide = document.getElementById('mic-isolation-guide');
+  let micPickerActive = false;
   const ownerVpStatusPill = document.getElementById('owner-vp-status-pill');
   const ownerVpActions = document.getElementById('owner-vp-actions');
   const btnOwnerVpEnroll = document.getElementById('btn-owner-vp-enroll');
@@ -882,6 +884,19 @@
     });
   }
 
+  function setMicIsolationGuide(msg, kind) {
+    if (!micIsolationGuide) return;
+    if (!msg) {
+      micIsolationGuide.style.display = 'none';
+      micIsolationGuide.textContent = '';
+      micIsolationGuide.className = 'mic-iso-guide';
+      return;
+    }
+    micIsolationGuide.style.display = '';
+    micIsolationGuide.textContent = msg;
+    micIsolationGuide.className = 'mic-iso-guide' + (kind === 'ok' ? ' is-ok' : kind === 'err' ? ' is-err' : '');
+  }
+
   function renderMicIsolationStatus(rawMode) {
     if (!micIsolationRow || !micIsolationBadge) return;
     if (core.isWindowsPlatform || !core.bridge) {
@@ -891,18 +906,56 @@
     micIsolationRow.style.display = '';
     const mode = String(rawMode || state.micIsolationMode || 'unknown');
     if (mode === 'voiceIsolation') {
+      micPickerActive = false;
       micIsolationBadge.textContent = '系统语音突显已开启（Mac 3麦阵列定向收音）';
       micIsolationBadge.className = 'mic-iso-badge is-on';
-      if (btnOpenMicModePicker) btnOpenMicModePicker.style.display = 'none';
+      if (btnOpenMicModePicker) {
+        btnOpenMicModePicker.style.display = 'none';
+        btnOpenMicModePicker.classList.remove('is-active');
+        btnOpenMicModePicker.textContent = '开启系统语音突显';
+      }
     } else {
       micIsolationBadge.textContent = '建议开启 macOS「语音突显」压低旁人同频说话';
       micIsolationBadge.className = 'mic-iso-badge is-off';
-      if (btnOpenMicModePicker) btnOpenMicModePicker.style.display = '';
+      if (btnOpenMicModePicker) {
+        btnOpenMicModePicker.style.display = '';
+        if (!micPickerActive) {
+          btnOpenMicModePicker.classList.remove('is-active');
+          btnOpenMicModePicker.textContent = '开启系统语音突显';
+        }
+      }
     }
+  }
+
+  function onMicIsolationPickerState(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const active = !!payload.active;
+    const remainingSec = Number(payload.remainingSec || 0);
+    const mode = String(payload.mode || state.micIsolationMode || 'unknown');
+    const kind = String(payload.kind || 'info');
+    const msg = String(payload.message || '');
+    micPickerActive = active;
+    state.micIsolationMode = mode;
+    renderMicIsolationStatus(mode);
+    if (btnOpenMicModePicker && mode !== 'voiceIsolation') {
+      if (active) {
+        btnOpenMicModePicker.classList.add('is-active');
+        btnOpenMicModePicker.textContent = remainingSec > 0 ? `等待切换 (${remainingSec}s) · 取消` : '等待切换中 · 取消';
+      } else {
+        btnOpenMicModePicker.classList.remove('is-active');
+        btnOpenMicModePicker.textContent = '开启系统语音突显';
+      }
+    }
+    setMicIsolationGuide(msg, kind);
   }
 
   if (btnOpenMicModePicker) {
     btnOpenMicModePicker.addEventListener('click', () => {
+      if (!micPickerActive) {
+        btnOpenMicModePicker.classList.add('is-active');
+        btnOpenMicModePicker.textContent = '正在激活麦克风…';
+        setMicIsolationGuide('正在临时激活麦克风，以便屏幕右上角菜单栏出现橙色麦克风图标…', 'info');
+      }
       core.openMicModePicker();
     });
   }
@@ -1653,8 +1706,9 @@
     renderVoiceProviders,
     renderOwnerVoiceprintStatus,
     renderMicIsolationStatus,
+    onMicIsolationPickerState,
     onMicIsolationFeedback(message) {
-      if (message) flashVoiceToast(message);
+      if (message) setMicIsolationGuide(message, 'info');
     },
     onOwnerEnrollProgress,
     onAuditionDone({ ok, message }) {
