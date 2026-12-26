@@ -460,9 +460,13 @@ type Config struct {
 	STTHotwords            []string `json:"sttHotwords"`
 	STTSilenceTimeoutSec   float64  `json:"sttSilenceTimeoutSec"`
 	STTFinalizeTimeoutSec  float64  `json:"sttFinalizeTimeoutSec"`
-	SpeakerLockEnabled     bool     `json:"speakerLockEnabled"`
-	SpeakerLockMode        string   `json:"speakerLockMode"`
-	NeuralVADEnabled       bool     `json:"neuralVadEnabled"`
+	SpeakerLockEnabled      bool     `json:"speakerLockEnabled"`
+	SpeakerLockMode         string   `json:"speakerLockMode"`
+	SpeakerGuestBypass      bool     `json:"speakerGuestBypass"`
+	SpeakerGuestWakeEnabled  bool     `json:"speakerGuestWakeEnabled"`
+	SpeakerGuestWakeWords    []string `json:"speakerGuestWakeWords"`
+	SpeakerOverlapSepEnabled bool     `json:"speakerOverlapSepEnabled"`
+	NeuralVADEnabled         bool     `json:"neuralVadEnabled"`
 	TaskReportMode         string   `json:"taskReportMode"`
 	JealousyEnabled      bool     `json:"jealousyEnabled"`
 	JealousyCooldownSec  int      `json:"jealousyCooldownSec"`
@@ -521,9 +525,13 @@ type ConfigPatch struct {
 	STTHotwords            *[]string `json:"sttHotwords,omitempty"`
 	STTSilenceTimeoutSec   *float64  `json:"sttSilenceTimeoutSec,omitempty"`
 	STTFinalizeTimeoutSec  *float64  `json:"sttFinalizeTimeoutSec,omitempty"`
-	SpeakerLockEnabled     *bool     `json:"speakerLockEnabled,omitempty"`
-	SpeakerLockMode        *string   `json:"speakerLockMode,omitempty"`
-	NeuralVADEnabled       *bool     `json:"neuralVadEnabled,omitempty"`
+	SpeakerLockEnabled      *bool     `json:"speakerLockEnabled,omitempty"`
+	SpeakerLockMode         *string   `json:"speakerLockMode,omitempty"`
+	SpeakerGuestBypass      *bool     `json:"speakerGuestBypass,omitempty"`
+	SpeakerGuestWakeEnabled  *bool     `json:"speakerGuestWakeEnabled,omitempty"`
+	SpeakerGuestWakeWords    *[]string `json:"speakerGuestWakeWords,omitempty"`
+	SpeakerOverlapSepEnabled *bool     `json:"speakerOverlapSepEnabled,omitempty"`
+	NeuralVADEnabled         *bool     `json:"neuralVadEnabled,omitempty"`
 	TaskReportMode         *string   `json:"taskReportMode,omitempty"`
 	JealousyEnabled        *bool     `json:"jealousyEnabled,omitempty"`
 	JealousyCooldownSec    *int      `json:"jealousyCooldownSec,omitempty"`
@@ -576,9 +584,13 @@ func DefaultConfig() Config {
 		STTHotwords:            DefaultSTTHotwords(),
 		STTSilenceTimeoutSec:   2.8,
 		STTFinalizeTimeoutSec:  1.2,
-		SpeakerLockEnabled:     true,
-		SpeakerLockMode:        SpeakerLockModeBalanced,
-		NeuralVADEnabled:       true,
+		SpeakerLockEnabled:      true,
+		SpeakerLockMode:         SpeakerLockModeBalanced,
+		SpeakerGuestBypass:      false,
+		SpeakerGuestWakeEnabled:  true,
+		SpeakerGuestWakeWords:    []string{},
+		SpeakerOverlapSepEnabled: true,
+		NeuralVADEnabled:         true,
 		TaskReportMode:         TaskReportDispatched,
 		JealousyEnabled:        true,
 		JealousyCooldownSec:    900,

@@ -876,10 +876,12 @@ final class SystemMonitor {
     }
 
     private func isCurrentlySelfRecordingOrInTeardownGrace() -> Bool {
-        if isSelfRecordingVoice { return true }
-        if isSelfRecordingChecker?() == true { return true }
-        // 1.5s teardown grace after VoiceRecognizer stops so CoreAudio HAL release latency
-        // never triggers a false 1-tick microphone meeting spike when talking to the pet!
+        if isSelfRecordingVoice || isSelfRecordingChecker?() == true {
+            lastSelfRecordingEndedAt = Date()
+            return true
+        }
+        // 1.5s teardown grace after VoiceRecognizer / VoiceSessionEngine stops so CoreAudio HAL
+        // release latency never triggers a false 1-tick microphone meeting spike!
         if Date().timeIntervalSince(lastSelfRecordingEndedAt) < 1.5 { return true }
         return false
     }

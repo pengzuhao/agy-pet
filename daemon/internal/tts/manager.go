@@ -64,22 +64,34 @@ type TranscribeResponse struct {
 	LockState         string  `json:"lockState,omitempty"`
 	EnrolledSpeechSec float64 `json:"enrolledSpeechSec,omitempty"`
 	RejectedStreak    int     `json:"rejectedStreak,omitempty"`
+	OwnerEnrolled     bool    `json:"ownerEnrolled"`
+	OwnerSpeechSec    float64 `json:"ownerSpeechSec,omitempty"`
+	LockSource        string  `json:"lockSource,omitempty"`
+	GuestWakeMatched  string  `json:"guestWakeMatched,omitempty"`
+	OverlapSliced     bool    `json:"overlapSliced,omitempty"`
+	TSEApplied        bool    `json:"tseApplied,omitempty"`
+	TSEBackend        string  `json:"tseBackend,omitempty"`
+	TSELatencyMs      int     `json:"tseLatencyMs,omitempty"`
 }
 
 // TranscribeOptions configures a POST /stt/transcribe request to voice-engine.
 type TranscribeOptions struct {
-	Backend     string
-	Language    string
-	Hotwords    []string
-	PackID      string
-	SampleRate  int
-	ContentType string
-	SessionID   string
-	Source      string
-	NeuralVAD   bool
-	SpeakerLock bool
-	LockMode    string
-	AllowEnroll *bool
+	Backend          string
+	Language         string
+	Hotwords         []string
+	PackID           string
+	SampleRate       int
+	ContentType      string
+	SessionID        string
+	Source           string
+	NeuralVAD        bool
+	SpeakerLock      bool
+	GuestBypass      bool
+	GuestWakeEnabled bool
+	GuestWakeWords   []string
+	OverlapSep       bool
+	LockMode         string
+	AllowEnroll      *bool
 }
 
 // SpeakerStatusResponse matches voice-engine GET /speaker/status output.
@@ -96,6 +108,12 @@ type SpeakerStatusResponse struct {
 	EnrolledSpeechSec float64 `json:"enrolledSpeechSec"`
 	RejectedStreak    int     `json:"rejectedStreak"`
 	Mode              string  `json:"mode,omitempty"`
+	OwnerEnrolled     bool    `json:"ownerEnrolled"`
+	OwnerSpeechSec    float64 `json:"ownerSpeechSec"`
+	LockSource        string  `json:"lockSource,omitempty"`
+	GuestBypass       bool    `json:"guestBypass"`
+	GuestWakeMatched  string  `json:"guestWakeMatched,omitempty"`
+	OverlapSliced     bool    `json:"overlapSliced,omitempty"`
 }
 
 // SpeakerProbeResponse matches voice-engine POST /speaker/probe output.
@@ -114,6 +132,10 @@ type SpeakerProbeResponse struct {
 	EnrolledSpeechSec float64 `json:"enrolledSpeechSec"`
 	RejectedStreak    int     `json:"rejectedStreak"`
 	LatencyMs         int     `json:"latencyMs"`
+	OwnerEnrolled     bool    `json:"ownerEnrolled"`
+	OwnerSpeechSec    float64 `json:"ownerSpeechSec"`
+	LockSource        string  `json:"lockSource,omitempty"`
+	OverlapSliced     bool    `json:"overlapSliced,omitempty"`
 }
 
 // SpeakerResetResponse matches voice-engine POST /speaker/reset output.
@@ -122,6 +144,50 @@ type SpeakerResetResponse struct {
 	SessionID string `json:"sessionId,omitempty"`
 	LockState string `json:"lockState"`
 	Reset     bool   `json:"reset"`
+}
+
+// OwnerVoiceprintStatus matches GET /speaker/owner/status and POST /speaker/owner/enroll output.
+type OwnerVoiceprintStatus struct {
+	OK               bool    `json:"ok"`
+	Enrolled         bool    `json:"enrolled"`
+	Available        bool    `json:"available"`
+	Dim              int     `json:"dim"`
+	SpeechSec        float64 `json:"speechSec"`
+	SampleCount      int     `json:"sampleCount"`
+	RMSRef           float64 `json:"rmsRef"`
+	CreatedAt        string  `json:"createdAt"`
+	UpdatedAt        string  `json:"updatedAt"`
+	Model            string  `json:"model"`
+	VoxLockAvailable bool    `json:"voxlockAvailable"`
+	VoxLockRefReady  bool    `json:"voxlockRefReady"`
+}
+
+// OwnerDeleteResponse matches DELETE /speaker/owner output.
+type OwnerDeleteResponse struct {
+	OK       bool `json:"ok"`
+	Enrolled bool `json:"enrolled"`
+	Deleted  bool `json:"deleted"`
+}
+
+// OwnerEnrollError carries structured voice-engine errors (e.g. HTTP 400 insufficient_speech).
+type OwnerEnrollError struct {
+	StatusCode int
+	Code       string
+	Message    string
+	SpeechSec  float64
+}
+
+func (e *OwnerEnrollError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Code != "" {
+		return e.Code
+	}
+	return fmt.Sprintf("owner enroll failed with status %d", e.StatusCode)
 }
 
 // PCMStreamMeta describes the raw PCM format returned by POST /synthesize/stream?format=pcm.
@@ -607,6 +673,20 @@ func (m *Manager) TranscribeWithOptions(
 	}
 	q.Set("neural_vad", strconv.FormatBool(opts.NeuralVAD))
 	q.Set("speaker_lock", strconv.FormatBool(opts.SpeakerLock))
+	q.Set("guest_bypass", strconv.FormatBool(opts.GuestBypass))
+	if opts.GuestWakeEnabled {
+		q.Set("guest_wake_enabled", "true")
+		if len(opts.GuestWakeWords) > 0 {
+			capped := opts.GuestWakeWords
+			if len(capped) > 32 {
+				capped = capped[:32]
+			}
+			q.Set("guest_wake_words", strings.Join(capped, ","))
+		}
+	}
+	if opts.OverlapSep {
+		q.Set("overlap_sep", "true")
+	}
 	if lockMode != "" {
 		q.Set("lock_mode", lockMode)
 	}
@@ -638,6 +718,13 @@ func (m *Manager) TranscribeWithOptions(
 	}
 	httpReq.Header.Set("X-STT-Neural-Vad", strconv.FormatBool(opts.NeuralVAD))
 	httpReq.Header.Set("X-STT-Speaker-Lock", strconv.FormatBool(opts.SpeakerLock))
+	httpReq.Header.Set("X-STT-Guest-Bypass", strconv.FormatBool(opts.GuestBypass))
+	if opts.GuestWakeEnabled {
+		httpReq.Header.Set("X-STT-Guest-Wake-Enabled", "true")
+	}
+	if opts.OverlapSep {
+		httpReq.Header.Set("X-STT-Overlap-Sep", "true")
+	}
 	if lockMode != "" {
 		httpReq.Header.Set("X-STT-Lock-Mode", lockMode)
 	}
@@ -687,6 +774,14 @@ func (m *Manager) TranscribeWithOptions(
 		LockState         string  `json:"lockState"`
 		EnrolledSpeechSec float64 `json:"enrolledSpeechSec"`
 		RejectedStreak    int     `json:"rejectedStreak"`
+		OwnerEnrolled     bool    `json:"ownerEnrolled"`
+		OwnerSpeechSec    float64 `json:"ownerSpeechSec"`
+		LockSource        string  `json:"lockSource"`
+		GuestWakeMatched  string  `json:"guestWakeMatched"`
+		OverlapSliced     bool    `json:"overlapSliced"`
+		TSEApplied        bool    `json:"tseApplied"`
+		TSEBackend        string  `json:"tseBackend"`
+		TSELatencyMs      int     `json:"tseLatencyMs"`
 	}
 	if err := json.Unmarshal(respBytes, &raw); err != nil {
 		return TranscribeResponse{}, err
@@ -718,6 +813,14 @@ func (m *Manager) TranscribeWithOptions(
 		LockState:         raw.LockState,
 		EnrolledSpeechSec: raw.EnrolledSpeechSec,
 		RejectedStreak:    raw.RejectedStreak,
+		OwnerEnrolled:     raw.OwnerEnrolled,
+		OwnerSpeechSec:    raw.OwnerSpeechSec,
+		LockSource:        raw.LockSource,
+		GuestWakeMatched:  raw.GuestWakeMatched,
+		OverlapSliced:     raw.OverlapSliced,
+		TSEApplied:        raw.TSEApplied,
+		TSEBackend:        raw.TSEBackend,
+		TSELatencyMs:      raw.TSELatencyMs,
 	}
 	if raw.OK != nil {
 		out.OK = *raw.OK
@@ -823,6 +926,152 @@ func (m *Manager) SpeakerReset(ctx context.Context, sessionID, reason string) (S
 	return out, nil
 }
 
+// SpeakerOwnerStatus queries voice-engine GET /speaker/owner/status without cold-spawning the subprocess.
+func (m *Manager) SpeakerOwnerStatus(ctx context.Context) (OwnerVoiceprintStatus, error) {
+	if m.Status() != StatusReady {
+		return OwnerVoiceprintStatus{}, ErrUnavailable
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/speaker/owner/status", nil)
+	if err != nil {
+		return OwnerVoiceprintStatus{}, err
+	}
+	m.applyAuth(httpReq)
+	resp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		return OwnerVoiceprintStatus{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return OwnerVoiceprintStatus{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return OwnerVoiceprintStatus{}, fmt.Errorf("%w: speaker owner status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out OwnerVoiceprintStatus
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return OwnerVoiceprintStatus{}, err
+	}
+	return out, nil
+}
+
+// SpeakerOwnerEnroll wakes voice-engine if needed and posts enrollment audio to POST /speaker/owner/enroll.
+func (m *Manager) SpeakerOwnerEnroll(
+	ctx context.Context,
+	audioBytes []byte,
+	contentType string,
+	sampleRate int,
+	appendMode bool,
+	minSpeechSec float64,
+) (OwnerVoiceprintStatus, error) {
+	if len(audioBytes) == 0 {
+		return OwnerVoiceprintStatus{}, errors.New("empty audio")
+	}
+	m.beginUse()
+	defer m.endUse(usageSTT)
+	if err := m.ensureRunning(ctx); err != nil {
+		return OwnerVoiceprintStatus{}, err
+	}
+	if sampleRate <= 0 {
+		sampleRate = 16000
+	}
+	if minSpeechSec <= 0 {
+		minSpeechSec = 3.0
+	}
+
+	q := url.Values{}
+	q.Set("sample_rate", strconv.Itoa(sampleRate))
+	q.Set("append", strconv.FormatBool(appendMode))
+	q.Set("min_speech_sec", strconv.FormatFloat(minSpeechSec, 'f', 2, 64))
+
+	ct := "audio/pcm"
+	if len(audioBytes) >= 12 && string(audioBytes[:4]) == "RIFF" && string(audioBytes[8:12]) == "WAVE" {
+		ct = "audio/wav"
+	} else if trimmed := strings.TrimSpace(contentType); trimmed != "" && !strings.HasPrefix(strings.ToLower(trimmed), "application/json") {
+		ct = trimmed
+	}
+
+	endpoint := m.baseURL + "/speaker/owner/enroll?" + q.Encode()
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(audioBytes))
+	if err != nil {
+		return OwnerVoiceprintStatus{}, err
+	}
+	httpReq.Header.Set("Content-Type", ct)
+	httpReq.Header.Set("X-Audio-Sample-Rate", strconv.Itoa(sampleRate))
+	httpReq.Header.Set("X-Speaker-Append", strconv.FormatBool(appendMode))
+	m.applyAuth(httpReq)
+
+	resp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		m.markSleepingIfUnhealthy()
+		return OwnerVoiceprintStatus{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if err != nil {
+		return OwnerVoiceprintStatus{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			m.markSleeping()
+		}
+		var errBody struct {
+			Code      string  `json:"code"`
+			Error     string  `json:"error"`
+			Detail    string  `json:"detail"`
+			SpeechSec float64 `json:"speechSec"`
+		}
+		_ = json.Unmarshal(raw, &errBody)
+		msg := strings.TrimSpace(errBody.Error)
+		if msg == "" {
+			msg = strings.TrimSpace(errBody.Detail)
+		}
+		if msg == "" {
+			msg = strings.TrimSpace(string(raw))
+		}
+		return OwnerVoiceprintStatus{}, &OwnerEnrollError{
+			StatusCode: resp.StatusCode,
+			Code:       strings.TrimSpace(errBody.Code),
+			Message:    msg,
+			SpeechSec:  errBody.SpeechSec,
+		}
+	}
+	var out OwnerVoiceprintStatus
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return OwnerVoiceprintStatus{}, err
+	}
+	return out, nil
+}
+
+// SpeakerOwnerDelete calls voice-engine DELETE /speaker/owner without cold-spawning the subprocess.
+func (m *Manager) SpeakerOwnerDelete(ctx context.Context) (OwnerDeleteResponse, error) {
+	if m.Status() != StatusReady {
+		return OwnerDeleteResponse{}, ErrUnavailable
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodDelete, m.baseURL+"/speaker/owner", nil)
+	if err != nil {
+		return OwnerDeleteResponse{}, err
+	}
+	m.applyAuth(httpReq)
+	resp, err := m.httpClient.Do(httpReq)
+	if err != nil {
+		return OwnerDeleteResponse{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return OwnerDeleteResponse{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return OwnerDeleteResponse{}, fmt.Errorf("%w: speaker owner delete status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var out OwnerDeleteResponse
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return OwnerDeleteResponse{}, err
+	}
+	return out, nil
+}
+
 // SpeakerProbe calls voice-engine POST /speaker/probe without cold-spawning the subprocess.
 func (m *Manager) SpeakerProbe(
 	ctx context.Context,
@@ -834,6 +1083,7 @@ func (m *Manager) SpeakerProbe(
 	allowEnroll bool,
 	neuralVAD bool,
 	speakerLock bool,
+	guestBypass ...bool,
 ) (SpeakerProbeResponse, error) {
 	if m.Status() != StatusReady {
 		return SpeakerProbeResponse{}, ErrUnavailable
@@ -846,6 +1096,10 @@ func (m *Manager) SpeakerProbe(
 	}
 	normMode := model.NormalizeSpeakerLockMode(mode)
 	sid := strings.TrimSpace(sessionID)
+	gb := false
+	if len(guestBypass) > 0 {
+		gb = guestBypass[0]
+	}
 
 	q := url.Values{}
 	q.Set("sample_rate", strconv.Itoa(sampleRate))
@@ -856,6 +1110,7 @@ func (m *Manager) SpeakerProbe(
 	q.Set("allow_enroll", strconv.FormatBool(allowEnroll))
 	q.Set("neural_vad", strconv.FormatBool(neuralVAD))
 	q.Set("speaker_lock", strconv.FormatBool(speakerLock))
+	q.Set("guest_bypass", strconv.FormatBool(gb))
 
 	ct := "audio/pcm"
 	if len(audioBytes) >= 12 && string(audioBytes[:4]) == "RIFF" && string(audioBytes[8:12]) == "WAVE" {
@@ -877,6 +1132,7 @@ func (m *Manager) SpeakerProbe(
 	httpReq.Header.Set("X-STT-Allow-Enroll", strconv.FormatBool(allowEnroll))
 	httpReq.Header.Set("X-STT-Neural-Vad", strconv.FormatBool(neuralVAD))
 	httpReq.Header.Set("X-STT-Speaker-Lock", strconv.FormatBool(speakerLock))
+	httpReq.Header.Set("X-STT-Guest-Bypass", strconv.FormatBool(gb))
 	m.applyAuth(httpReq)
 
 	resp, err := m.httpClient.Do(httpReq)
@@ -1383,7 +1639,9 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 		}
 		if useManaged && m.runtime != nil {
 			env = setEnv(env, "AGY_PET_MODELS_DIR", m.runtime.ModelsDir())
-			env = setEnv(env, "AGY_PET_VOICE_DATA_DIR", m.runtime.VoiceDataDir())
+			if strings.TrimSpace(os.Getenv("AGY_PET_VOICE_DATA_DIR")) == "" {
+				env = setEnv(env, "AGY_PET_VOICE_DATA_DIR", m.runtime.VoiceDataDir())
+			}
 		}
 		cmd.Env = env
 		if err := cmd.Start(); err != nil {

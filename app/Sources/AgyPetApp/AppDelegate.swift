@@ -150,6 +150,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var chatSpeakerRelockHintShownAt: Date = .distantPast
     var chatUtteranceFollowedBargeIn: Bool = false
 
+    // Persistent Owner Voiceprint & Guided VPIO Enrollment state
+    var ownerVoiceprintStatus: OwnerVoiceprintStatus?
+    var isOwnerVoiceEnrolling: Bool = false
+    var ownerEnrollSessionToken: UInt64 = 0
+    var ownerEnrollRecorder: OwnerVoiceEnrollRecorder?
+    var ownerEnrollTimer: Timer?
+    var ownerEnrollStartedAt: Date = .distantPast
+    var ownerEnrollUploadTask: Task<Void, Never>?
+
     // UI-ready callbacks for Voice v2 (keeps BubblePanel*.swift decoupled until UI prototype is approved)
     var onDictationStateChanged: ((DictationSessionState) -> Void)?
     var onVoiceDetailCardReceived: ((VoiceDetailCard) -> Void)?

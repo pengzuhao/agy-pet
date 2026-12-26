@@ -269,6 +269,26 @@ extension AppDelegate {
             }
         }
 
+        settingsController.onFetchOwnerVoiceprintStatusRequested = { [weak self] in
+            self?.refreshOwnerVoiceprintStatus()
+        }
+
+        settingsController.onStartOwnerVoiceEnrollRequested = { [weak self] in
+            self?.startOwnerVoiceEnrollment()
+        }
+
+        settingsController.onFinishOwnerVoiceEnrollRequested = { [weak self] in
+            self?.finishOwnerVoiceEnrollmentEarly()
+        }
+
+        settingsController.onCancelOwnerVoiceEnrollRequested = { [weak self] in
+            self?.cancelOwnerVoiceEnrollment()
+        }
+
+        settingsController.onDeleteOwnerVoiceprintRequested = { [weak self] in
+            self?.deleteOwnerVoiceprint()
+        }
+
         settingsController.onAuditionRequested = { [weak self] voiceId, emotion, text in
             guard let self = self else { return }
             Task {
@@ -727,6 +747,9 @@ extension AppDelegate {
         let loginEnabled = Self.isLaunchAtLoginEnabled()
         statusBarController.isLaunchAtLoginEnabled = loginEnabled
         settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: loginEnabled)
+        if let ownerVP = ownerVoiceprintStatus {
+            settingsController.updateOwnerVoiceprintStatus(ownerVP)
+        }
         settingsController.updateData(
             config: config,
             personas: personas,

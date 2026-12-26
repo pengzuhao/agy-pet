@@ -286,6 +286,7 @@ func (s *Server) registerRoutes() {
 	// 4.2 Config, Personas, Voices, Packs & Static Assets
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("POST /api/config", s.handlePostConfig)
+	s.mux.HandleFunc("PATCH /api/config", s.handlePostConfig)
 	s.mux.HandleFunc("GET /api/personas", s.handlePersonas)
 	s.mux.HandleFunc("GET /api/personas/template", s.handlePersonaTemplate)
 	s.mux.HandleFunc("POST /api/personas/import", s.handleImportPersona)
@@ -316,6 +317,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/voice/speaker/status", s.handleVoiceSpeakerStatus)
 	s.mux.HandleFunc("POST /api/voice/speaker/reset", s.handleVoiceSpeakerReset)
 	s.mux.HandleFunc("POST /api/voice/speaker/probe", s.handleVoiceSpeakerProbe)
+	s.mux.HandleFunc("GET /api/voice/speaker/owner/status", s.handleVoiceSpeakerOwnerStatus)
+	s.mux.HandleFunc("POST /api/voice/speaker/owner/enroll", s.handleVoiceSpeakerOwnerEnroll)
+	s.mux.HandleFunc("DELETE /api/voice/speaker/owner", s.handleVoiceSpeakerOwnerDelete)
 	s.mux.HandleFunc("GET /api/voice/providers", s.handleVoiceProviders)
 	s.mux.HandleFunc("POST /api/voice/providers/test", s.handleVoiceProvidersTest)
 	s.mux.HandleFunc("POST /api/voice/warmup", s.handleVoiceWarmup)

@@ -181,8 +181,78 @@ final class BubblePanelController: NSObject {
     var onManualExtendWaitRequested: (() -> Void)?
     var onOpenTranscriptDrawerRequested: (() -> Void)?
     var onResetSpeakerLockRequested: (() -> Void)?
+    var onToggleSpeakerGuestBypassRequested: (() -> Void)?
     var shouldIgnoreQuotaOutsideClick: (() -> Bool)?
     var onQuotaStateChanged: ((_ visible: Bool, _ pinned: Bool) -> Void)?
+
+    // Minimal owner-lock / temporary guest-window / guest-mode indicator state for Voice Chat Stage
+    enum SpeakerStagePillState: Equatable, Sendable {
+        case hidden
+        case guestActive
+        case guestBypass
+        case ownerLocked
+
+        var title: String {
+            switch self {
+            case .hidden: return ""
+            case .guestActive: return "客串对话中"
+            case .guestBypass: return "访客模式"
+            case .ownerLocked: return "主人锁"
+            }
+        }
+
+        var isHighlighted: Bool {
+            switch self {
+            case .guestActive, .guestBypass: return true
+            case .hidden, .ownerLocked: return false
+            }
+        }
+
+        var toolTip: String {
+            switch self {
+            case .hidden:
+                return ""
+            case .guestActive:
+                return "旁人已通过称呼临时解锁（30秒客串窗口），点击立即恢复仅听主人"
+            case .guestBypass:
+                return "访客模式已开启：临时放行所有说话人，点击恢复主人声纹锁"
+            case .ownerLocked:
+                return "已启用主人声纹锁（对话即锁），点击临时切换为访客模式"
+            }
+        }
+    }
+
+    enum SpeakerStagePillAction: Equatable, Sendable {
+        case none
+        case resetSpeakerLock
+        case toggleGuestBypass
+    }
+
+    nonisolated static func resolveSpeakerStagePillState(
+        speakerLockEnabled: Bool,
+        ownerEnrolled: Bool,
+        guestBypass: Bool,
+        chatSpeakerLockState: String
+    ) -> SpeakerStagePillState {
+        guard speakerLockEnabled else { return .hidden }
+        if guestBypass { return .guestBypass }
+        if chatSpeakerLockState == "guest_active" { return .guestActive }
+        if ownerEnrolled { return .ownerLocked }
+        return .hidden
+    }
+
+    nonisolated static func resolveSpeakerStagePillClickAction(for state: SpeakerStagePillState) -> SpeakerStagePillAction {
+        switch state {
+        case .hidden: return .none
+        case .guestActive: return .resetSpeakerLock
+        case .guestBypass, .ownerLocked: return .toggleGuestBypass
+        }
+    }
+
+    var speakerLockEnabledForStage: Bool = true
+    var ownerVoiceprintEnrolledForStage: Bool = false
+    var speakerGuestBypassForStage: Bool = false
+    var chatSpeakerLockStateForStage: String = "unlocked"
 
     // ISO-8601 formatters (MainActor-isolated)
     static let isoFormatterWithFractional: ISO8601DateFormatter = {

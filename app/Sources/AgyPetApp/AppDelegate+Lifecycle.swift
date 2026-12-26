@@ -517,13 +517,19 @@ extension AppDelegate {
         async let voicesTask = daemon.fetchVoices()
         async let packsTask = daemon.fetchPacks()
         async let providersTask = daemon.fetchVoiceProviders()
+        async let ownerVoiceprintTask = daemon.fetchOwnerVoiceprintStatus()
 
-        let (health, state, fetchedPersonas, fetchedVoices, fetchedPacks, providers) = await (
-            healthTask, stateTask, personasTask, voicesTask, packsTask, providersTask
+        let (health, state, fetchedPersonas, fetchedVoices, fetchedPacks, providers, ownerVP) = await (
+            healthTask, stateTask, personasTask, voicesTask, packsTask, providersTask, ownerVoiceprintTask
         )
 
         self.latestHealth = health
         self.voiceProviderStatus = providers
+        if let ownerVP = ownerVP {
+            self.ownerVoiceprintStatus = ownerVP
+            self.settingsController.updateOwnerVoiceprintStatus(ownerVP)
+        }
+        self.syncChatSpeakerLockStateForConfigOrOwnerChange()
         self.personas = fetchedPersonas
         self.voices = fetchedVoices
         self.packs = fetchedPacks.isEmpty ? PackInfo.defaults : fetchedPacks
@@ -573,7 +579,11 @@ extension AppDelegate {
             syncShowcaseUI()
         }
 
-        let nextState = PetState(rawValue: snapshot.state) ?? .idle
+        let inExplicitVoiceReply = activeVoiceMode != nil || isChatModeActive || Date() < userVoiceReplyGraceUntil
+        let rawState = PetState(rawValue: snapshot.state) ?? .idle
+        let nextState: PetState = (isQuietMeetingActive && !inExplicitVoiceReply && rawState == .speaking)
+            ? (activeList.isEmpty ? .idle : .working)
+            : rawState
         self.lastDaemonState = nextState
         if !isAudioSpeaking && nextState != petController.currentState {
             petController.setState(nextState)
@@ -858,6 +868,9 @@ extension AppDelegate {
             voiceRecognizer.activePackId = newConfig.packId
             voiceRecognizer.contextualStrings = AppConfig.effectiveSTTHotwords(newConfig.sttHotwords, activePack: activePack)
         }
+        if forceAll || prevConfig.speakerGuestBypass != newConfig.speakerGuestBypass || prevConfig.speakerLockEnabled != newConfig.speakerLockEnabled {
+            syncChatSpeakerLockStateForConfigOrOwnerChange()
+        }
         if !newConfig.ttsEnabled && (audioManager.playbackState.isActive || voiceEngine.isPlayingStream) {
             _ = voiceEngine.stopStreamPlayback(reason: "tts_disabled")
             audioManager.bargeIn()
@@ -1041,6 +1054,20 @@ extension AppDelegate {
         }
         if let speakerMode = patch["speakerLockMode"] as? String {
             next.speakerLockMode = AppConfig.normalizeSpeakerLockMode(speakerMode)
+        }
+        if let guestBypass = patch["speakerGuestBypass"] as? Bool {
+            next.speakerGuestBypass = guestBypass
+        }
+        if let guestWake = patch["speakerGuestWakeEnabled"] as? Bool {
+            next.speakerGuestWakeEnabled = guestWake
+        }
+        if let wakeWords = patch["speakerGuestWakeWords"] as? [String] {
+            next.speakerGuestWakeWords = wakeWords
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        }
+        if let overlapSep = patch["speakerOverlapSepEnabled"] as? Bool {
+            next.speakerOverlapSepEnabled = overlapSep
         }
         if let neuralVad = patch["neuralVadEnabled"] as? Bool {
             next.neuralVadEnabled = neuralVad

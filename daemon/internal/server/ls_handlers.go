@@ -1271,6 +1271,12 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 		emotion = p.EmotionForState(model.StateHappy)
 	}
 
+	// Quiet meeting mode: never trigger speaking state, TTS synthesis, or disturbing report bubbles
+	// while the user is in a meeting / external mic call.
+	if cfg.SystemMonitorEnabled && cfg.MonitorSceneEnabled && s.deps.Machine.IsInMeeting() {
+		return
+	}
+
 	// Non-speaking mode (normal IDE task under default "dispatched" mode, "bubble_only", or TTS muted):
 	// show a single concise silent bubble immediately with zero LLM/TTS call or queue blocking.
 	if !shouldSpeak || !cfg.TTSEnabled || (!wasDispatched && rawSummary == "" && !isErr) {

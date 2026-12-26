@@ -48,10 +48,14 @@ func (l *LocalProvider) Transcribe(ctx context.Context, req STTRequest) (STTResu
 		ContentType: req.ContentType,
 		SessionID:   req.SessionID,
 		Source:      req.Source,
-		NeuralVAD:   req.NeuralVAD,
-		SpeakerLock: req.SpeakerLock,
-		LockMode:    req.LockMode,
-		AllowEnroll: req.AllowEnroll,
+		NeuralVAD:        req.NeuralVAD,
+		SpeakerLock:      req.SpeakerLock,
+		GuestBypass:      req.GuestBypass,
+		GuestWakeEnabled: req.GuestWakeEnabled,
+		GuestWakeWords:   req.GuestWakeWords,
+		OverlapSep:       req.OverlapSep,
+		LockMode:         req.LockMode,
+		AllowEnroll:      req.AllowEnroll,
 	})
 	if err != nil {
 		return STTResult{}, err
@@ -79,6 +83,14 @@ func (l *LocalProvider) Transcribe(ctx context.Context, req STTRequest) (STTResu
 		LockState:         res.LockState,
 		EnrolledSpeechSec: res.EnrolledSpeechSec,
 		RejectedStreak:    res.RejectedStreak,
+		OwnerEnrolled:     res.OwnerEnrolled,
+		OwnerSpeechSec:    res.OwnerSpeechSec,
+		LockSource:        res.LockSource,
+		GuestWakeMatched:  res.GuestWakeMatched,
+		OverlapSliced:     res.OverlapSliced,
+		TSEApplied:        res.TSEApplied,
+		TSEBackend:        res.TSEBackend,
+		TSELatencyMs:      res.TSELatencyMs,
 	}, nil
 }
 

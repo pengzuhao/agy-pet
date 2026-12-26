@@ -89,6 +89,14 @@ final class VoicePowerAndIsolationTests: XCTestCase {
             micGuardState: .lowPowerWatch,
             isPlaybackActive: true
         ))
+        // One-way speaker-only playback (no mic tap / full-duplex capture) must NEVER enable VPIO
+        // so CoreAudio mic hardware is not opened during autonomous task reports.
+        XCTAssertFalse(VoiceSessionEngine.shouldEnableVPIO(
+            topology: .builtInSpeakerAndMic,
+            micGuardState: .active,
+            isPlaybackActive: true,
+            isInputCaptureNeeded: false
+        ))
 
         // Non-built-in topologies always keep VPIO disabled
         for topo in [

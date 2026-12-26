@@ -531,6 +531,14 @@ struct VoiceTranscribeResponse: Codable {
     let lockState: String?
     let enrolledSpeechSec: Double?
     let rejectedStreak: Int?
+    let ownerEnrolled: Bool?
+    let ownerSpeechSec: Double?
+    let lockSource: String?
+    let guestWakeMatched: String?
+    let overlapSliced: Bool?
+    let tseApplied: Bool?
+    let tseBackend: String?
+    let tseLatencyMs: Int?
 
     enum CodingKeys: String, CodingKey {
         case ok, text, rawText, raw_text, backend, engine
@@ -546,6 +554,14 @@ struct VoiceTranscribeResponse: Codable {
         case lockState, lock_state
         case enrolledSpeechSec, enrolled_speech_sec
         case rejectedStreak, rejected_streak
+        case ownerEnrolled, owner_enrolled
+        case ownerSpeechSec, owner_speech_sec
+        case lockSource, lock_source
+        case guestWakeMatched, guest_wake_matched
+        case overlapSliced, overlap_sliced
+        case tseApplied, tse_applied
+        case tseBackend, tse_backend
+        case tseLatencyMs, tse_latency_ms
     }
 
     init(
@@ -569,7 +585,15 @@ struct VoiceTranscribeResponse: Codable {
         threshold: Double? = nil,
         lockState: String? = nil,
         enrolledSpeechSec: Double? = nil,
-        rejectedStreak: Int? = nil
+        rejectedStreak: Int? = nil,
+        ownerEnrolled: Bool? = nil,
+        ownerSpeechSec: Double? = nil,
+        lockSource: String? = nil,
+        guestWakeMatched: String? = nil,
+        overlapSliced: Bool? = nil,
+        tseApplied: Bool? = nil,
+        tseBackend: String? = nil,
+        tseLatencyMs: Int? = nil
     ) {
         self.ok = ok
         self.text = text
@@ -592,6 +616,14 @@ struct VoiceTranscribeResponse: Codable {
         self.lockState = lockState
         self.enrolledSpeechSec = enrolledSpeechSec
         self.rejectedStreak = rejectedStreak
+        self.ownerEnrolled = ownerEnrolled
+        self.ownerSpeechSec = ownerSpeechSec
+        self.lockSource = lockSource
+        self.guestWakeMatched = guestWakeMatched
+        self.overlapSliced = overlapSliced
+        self.tseApplied = tseApplied
+        self.tseBackend = tseBackend
+        self.tseLatencyMs = tseLatencyMs
     }
 
     init(from decoder: Decoder) throws {
@@ -639,6 +671,25 @@ struct VoiceTranscribeResponse: Codable {
             ?? (try? c.decode(Double.self, forKey: .enrolled_speech_sec))
         self.rejectedStreak = (try? c.decode(Int.self, forKey: .rejectedStreak))
             ?? (try? c.decode(Int.self, forKey: .rejected_streak))
+        self.ownerEnrolled = (try? c.decode(Bool.self, forKey: .ownerEnrolled))
+            ?? (try? c.decode(Bool.self, forKey: .owner_enrolled))
+        self.ownerSpeechSec = (try? c.decode(Double.self, forKey: .ownerSpeechSec))
+            ?? (try? c.decode(Double.self, forKey: .owner_speech_sec))
+        let rawLockSource = (try? c.decode(String.self, forKey: .lockSource))
+            ?? (try? c.decode(String.self, forKey: .lock_source))
+        self.lockSource = (rawLockSource?.isEmpty == false) ? rawLockSource : nil
+        let rawGuestWake = (try? c.decode(String.self, forKey: .guestWakeMatched))
+            ?? (try? c.decode(String.self, forKey: .guest_wake_matched))
+        self.guestWakeMatched = (rawGuestWake?.isEmpty == false) ? rawGuestWake : nil
+        self.overlapSliced = (try? c.decode(Bool.self, forKey: .overlapSliced))
+            ?? (try? c.decode(Bool.self, forKey: .overlap_sliced))
+        self.tseApplied = (try? c.decode(Bool.self, forKey: .tseApplied))
+            ?? (try? c.decode(Bool.self, forKey: .tse_applied))
+        let rawTseBackend = (try? c.decode(String.self, forKey: .tseBackend))
+            ?? (try? c.decode(String.self, forKey: .tse_backend))
+        self.tseBackend = (rawTseBackend?.isEmpty == false) ? rawTseBackend : nil
+        self.tseLatencyMs = (try? c.decode(Int.self, forKey: .tseLatencyMs))
+            ?? (try? c.decode(Int.self, forKey: .tse_latency_ms))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -664,6 +715,14 @@ struct VoiceTranscribeResponse: Codable {
         try c.encodeIfPresent(lockState, forKey: .lockState)
         try c.encodeIfPresent(enrolledSpeechSec, forKey: .enrolledSpeechSec)
         try c.encodeIfPresent(rejectedStreak, forKey: .rejectedStreak)
+        try c.encodeIfPresent(ownerEnrolled, forKey: .ownerEnrolled)
+        try c.encodeIfPresent(ownerSpeechSec, forKey: .ownerSpeechSec)
+        try c.encodeIfPresent(lockSource, forKey: .lockSource)
+        try c.encodeIfPresent(guestWakeMatched, forKey: .guestWakeMatched)
+        try c.encodeIfPresent(overlapSliced, forKey: .overlapSliced)
+        try c.encodeIfPresent(tseApplied, forKey: .tseApplied)
+        try c.encodeIfPresent(tseBackend, forKey: .tseBackend)
+        try c.encodeIfPresent(tseLatencyMs, forKey: .tseLatencyMs)
     }
 }
 
@@ -682,6 +741,9 @@ struct SpeakerProbeResponse: Codable, Equatable, Sendable {
     let enrolledSpeechSec: Double
     let rejectedStreak: Int
     let latencyMs: Int
+    let ownerEnrolled: Bool?
+    let ownerSpeechSec: Double?
+    let lockSource: String?
 
     enum CodingKeys: String, CodingKey {
         case ok, available
@@ -696,6 +758,9 @@ struct SpeakerProbeResponse: Codable, Equatable, Sendable {
         case enrolledSpeechSec, enrolled_speech_sec
         case rejectedStreak, rejected_streak
         case latencyMs, latency_ms
+        case ownerEnrolled, owner_enrolled
+        case ownerSpeechSec, owner_speech_sec
+        case lockSource, lock_source
     }
 
     init(
@@ -712,7 +777,10 @@ struct SpeakerProbeResponse: Codable, Equatable, Sendable {
         lockState: String = "unlocked",
         enrolledSpeechSec: Double = 0,
         rejectedStreak: Int = 0,
-        latencyMs: Int = 0
+        latencyMs: Int = 0,
+        ownerEnrolled: Bool? = nil,
+        ownerSpeechSec: Double? = nil,
+        lockSource: String? = nil
     ) {
         self.ok = ok
         self.available = available
@@ -728,6 +796,9 @@ struct SpeakerProbeResponse: Codable, Equatable, Sendable {
         self.enrolledSpeechSec = enrolledSpeechSec
         self.rejectedStreak = rejectedStreak
         self.latencyMs = latencyMs
+        self.ownerEnrolled = ownerEnrolled
+        self.ownerSpeechSec = ownerSpeechSec
+        self.lockSource = lockSource
     }
 
     init(from decoder: Decoder) throws {
@@ -756,6 +827,13 @@ struct SpeakerProbeResponse: Codable, Equatable, Sendable {
             ?? (try? c.decode(Int.self, forKey: .rejected_streak)) ?? 0
         self.latencyMs = (try? c.decode(Int.self, forKey: .latencyMs))
             ?? (try? c.decode(Int.self, forKey: .latency_ms)) ?? 0
+        self.ownerEnrolled = (try? c.decode(Bool.self, forKey: .ownerEnrolled))
+            ?? (try? c.decode(Bool.self, forKey: .owner_enrolled))
+        self.ownerSpeechSec = (try? c.decode(Double.self, forKey: .ownerSpeechSec))
+            ?? (try? c.decode(Double.self, forKey: .owner_speech_sec))
+        let rawLockSource = (try? c.decode(String.self, forKey: .lockSource))
+            ?? (try? c.decode(String.self, forKey: .lock_source))
+        self.lockSource = (rawLockSource?.isEmpty == false) ? rawLockSource : nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -774,6 +852,9 @@ struct SpeakerProbeResponse: Codable, Equatable, Sendable {
         try c.encode(enrolledSpeechSec, forKey: .enrolledSpeechSec)
         try c.encode(rejectedStreak, forKey: .rejectedStreak)
         try c.encode(latencyMs, forKey: .latencyMs)
+        try c.encodeIfPresent(ownerEnrolled, forKey: .ownerEnrolled)
+        try c.encodeIfPresent(ownerSpeechSec, forKey: .ownerSpeechSec)
+        try c.encodeIfPresent(lockSource, forKey: .lockSource)
     }
 }
 
@@ -790,6 +871,12 @@ struct SpeakerStatusResponse: Codable, Equatable, Sendable {
     let enrolledSpeechSec: Double
     let rejectedStreak: Int
     let mode: String
+    let ownerEnrolled: Bool?
+    let ownerSpeechSec: Double?
+    let lockSource: String?
+    let guestBypass: Bool?
+    let guestWakeMatched: String?
+    let overlapSliced: Bool?
 
     enum CodingKeys: String, CodingKey {
         case ok, available
@@ -803,6 +890,12 @@ struct SpeakerStatusResponse: Codable, Equatable, Sendable {
         case enrolledSpeechSec, enrolled_speech_sec
         case rejectedStreak, rejected_streak
         case mode
+        case ownerEnrolled, owner_enrolled
+        case ownerSpeechSec, owner_speech_sec
+        case lockSource, lock_source
+        case guestBypass, guest_bypass
+        case guestWakeMatched, guest_wake_matched
+        case overlapSliced, overlap_sliced
     }
 
     init(
@@ -817,7 +910,13 @@ struct SpeakerStatusResponse: Codable, Equatable, Sendable {
         lockState: String = "unlocked",
         enrolledSpeechSec: Double = 0,
         rejectedStreak: Int = 0,
-        mode: String = "balanced"
+        mode: String = "balanced",
+        ownerEnrolled: Bool? = nil,
+        ownerSpeechSec: Double? = nil,
+        lockSource: String? = nil,
+        guestBypass: Bool? = nil,
+        guestWakeMatched: String? = nil,
+        overlapSliced: Bool? = nil
     ) {
         self.ok = ok
         self.available = available
@@ -831,6 +930,12 @@ struct SpeakerStatusResponse: Codable, Equatable, Sendable {
         self.enrolledSpeechSec = enrolledSpeechSec
         self.rejectedStreak = rejectedStreak
         self.mode = mode
+        self.ownerEnrolled = ownerEnrolled
+        self.ownerSpeechSec = ownerSpeechSec
+        self.lockSource = lockSource
+        self.guestBypass = guestBypass
+        self.guestWakeMatched = guestWakeMatched
+        self.overlapSliced = overlapSliced
     }
 
     init(from decoder: Decoder) throws {
@@ -856,6 +961,20 @@ struct SpeakerStatusResponse: Codable, Equatable, Sendable {
         self.rejectedStreak = (try? c.decode(Int.self, forKey: .rejectedStreak))
             ?? (try? c.decode(Int.self, forKey: .rejected_streak)) ?? 0
         self.mode = (try? c.decode(String.self, forKey: .mode)) ?? "balanced"
+        self.ownerEnrolled = (try? c.decode(Bool.self, forKey: .ownerEnrolled))
+            ?? (try? c.decode(Bool.self, forKey: .owner_enrolled))
+        self.ownerSpeechSec = (try? c.decode(Double.self, forKey: .ownerSpeechSec))
+            ?? (try? c.decode(Double.self, forKey: .owner_speech_sec))
+        let rawLockSource = (try? c.decode(String.self, forKey: .lockSource))
+            ?? (try? c.decode(String.self, forKey: .lock_source))
+        self.lockSource = (rawLockSource?.isEmpty == false) ? rawLockSource : nil
+        self.guestBypass = (try? c.decode(Bool.self, forKey: .guestBypass))
+            ?? (try? c.decode(Bool.self, forKey: .guest_bypass))
+        let rawGuestWake = (try? c.decode(String.self, forKey: .guestWakeMatched))
+            ?? (try? c.decode(String.self, forKey: .guest_wake_matched))
+        self.guestWakeMatched = (rawGuestWake?.isEmpty == false) ? rawGuestWake : nil
+        self.overlapSliced = (try? c.decode(Bool.self, forKey: .overlapSliced))
+            ?? (try? c.decode(Bool.self, forKey: .overlap_sliced))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -872,6 +991,130 @@ struct SpeakerStatusResponse: Codable, Equatable, Sendable {
         try c.encode(enrolledSpeechSec, forKey: .enrolledSpeechSec)
         try c.encode(rejectedStreak, forKey: .rejectedStreak)
         try c.encode(mode, forKey: .mode)
+        try c.encodeIfPresent(ownerEnrolled, forKey: .ownerEnrolled)
+        try c.encodeIfPresent(ownerSpeechSec, forKey: .ownerSpeechSec)
+        try c.encodeIfPresent(lockSource, forKey: .lockSource)
+        try c.encodeIfPresent(guestBypass, forKey: .guestBypass)
+        try c.encodeIfPresent(guestWakeMatched, forKey: .guestWakeMatched)
+        try c.encodeIfPresent(overlapSliced, forKey: .overlapSliced)
+    }
+}
+
+struct OwnerVoiceprintStatus: Codable, Equatable, Sendable {
+    let ok: Bool
+    let enrolled: Bool
+    let available: Bool
+    let dim: Int
+    let speechSec: Double
+    let sampleCount: Int
+    let rmsRef: Double
+    let createdAt: String
+    let updatedAt: String
+    let model: String
+    let voxlockAvailable: Bool?
+    let voxlockRefReady: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, enrolled, available, dim
+        case speechSec, speech_sec
+        case sampleCount, sample_count
+        case rmsRef, rms_ref
+        case createdAt, created_at
+        case updatedAt, updated_at
+        case model
+        case voxlockAvailable, voxlock_available
+        case voxlockRefReady, voxlock_ref_ready
+    }
+
+    init(
+        ok: Bool = true,
+        enrolled: Bool = false,
+        available: Bool = false,
+        dim: Int = 0,
+        speechSec: Double = 0,
+        sampleCount: Int = 0,
+        rmsRef: Double = 0,
+        createdAt: String = "",
+        updatedAt: String = "",
+        model: String = "",
+        voxlockAvailable: Bool? = nil,
+        voxlockRefReady: Bool? = nil
+    ) {
+        self.ok = ok
+        self.enrolled = enrolled
+        self.available = available
+        self.dim = dim
+        self.speechSec = speechSec
+        self.sampleCount = sampleCount
+        self.rmsRef = rmsRef
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.model = model
+        self.voxlockAvailable = voxlockAvailable
+        self.voxlockRefReady = voxlockRefReady
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
+        self.enrolled = (try? c.decode(Bool.self, forKey: .enrolled)) ?? false
+        self.available = (try? c.decode(Bool.self, forKey: .available)) ?? self.enrolled
+        self.dim = (try? c.decode(Int.self, forKey: .dim)) ?? 0
+        self.speechSec = (try? c.decode(Double.self, forKey: .speechSec))
+            ?? (try? c.decode(Double.self, forKey: .speech_sec)) ?? 0
+        self.sampleCount = (try? c.decode(Int.self, forKey: .sampleCount))
+            ?? (try? c.decode(Int.self, forKey: .sample_count)) ?? 0
+        self.rmsRef = (try? c.decode(Double.self, forKey: .rmsRef))
+            ?? (try? c.decode(Double.self, forKey: .rms_ref)) ?? 0
+        self.createdAt = (try? c.decode(String.self, forKey: .createdAt))
+            ?? (try? c.decode(String.self, forKey: .created_at)) ?? ""
+        self.updatedAt = (try? c.decode(String.self, forKey: .updatedAt))
+            ?? (try? c.decode(String.self, forKey: .updated_at)) ?? ""
+        self.model = (try? c.decode(String.self, forKey: .model)) ?? ""
+        self.voxlockAvailable = (try? c.decode(Bool.self, forKey: .voxlockAvailable))
+            ?? (try? c.decode(Bool.self, forKey: .voxlock_available))
+        self.voxlockRefReady = (try? c.decode(Bool.self, forKey: .voxlockRefReady))
+            ?? (try? c.decode(Bool.self, forKey: .voxlock_ref_ready))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ok, forKey: .ok)
+        try c.encode(enrolled, forKey: .enrolled)
+        try c.encode(available, forKey: .available)
+        try c.encode(dim, forKey: .dim)
+        try c.encode(speechSec, forKey: .speechSec)
+        try c.encode(sampleCount, forKey: .sampleCount)
+        try c.encode(rmsRef, forKey: .rmsRef)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(model, forKey: .model)
+        try c.encodeIfPresent(voxlockAvailable, forKey: .voxlockAvailable)
+        try c.encodeIfPresent(voxlockRefReady, forKey: .voxlockRefReady)
+    }
+
+    static let empty = OwnerVoiceprintStatus()
+}
+
+struct OwnerEnrollResult: Equatable, Sendable {
+    let ok: Bool
+    let status: OwnerVoiceprintStatus?
+    let code: String?
+    let error: String?
+    let speechSec: Double?
+
+    init(
+        ok: Bool,
+        status: OwnerVoiceprintStatus? = nil,
+        code: String? = nil,
+        error: String? = nil,
+        speechSec: Double? = nil
+    ) {
+        self.ok = ok
+        self.status = status
+        self.code = code
+        self.error = error
+        self.speechSec = speechSec
     }
 }
 

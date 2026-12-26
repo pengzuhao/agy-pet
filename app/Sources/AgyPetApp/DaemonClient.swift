@@ -133,6 +133,7 @@ final class DaemonClient: @unchecked Sendable {
     var onVoiceStreamPCMChunk: (@Sendable (Data) -> Void)?
     var onVoiceDetailCard: ((VoiceDetailCard) -> Void)?
     var onVoiceDegraded: ((VoiceDegradedEvent) -> Void)?
+    var onOwnerVoiceprintStatus: ((OwnerVoiceprintStatus) -> Void)?
 
     init(baseURLString: String = "http://127.0.0.1:17388") {
         self.baseURL = URL(string: baseURLString)!
@@ -822,6 +823,10 @@ final class DaemonClient: @unchecked Sendable {
         case "voice_setup_progress":
             if let status = try? decoder.decode(VoiceRuntimeStatus.self, from: jsonData) {
                 await MainActor.run { self.onVoiceSetupProgress?(status) }
+            }
+        case "owner_voiceprint":
+            if let status = try? decoder.decode(OwnerVoiceprintStatus.self, from: jsonData) {
+                await MainActor.run { self.onOwnerVoiceprintStatus?(status) }
             }
         case "lifecycle":
             if let evt = try? decoder.decode(LifecycleEvent.self, from: jsonData) {
@@ -1975,6 +1980,114 @@ final class DaemonClient: @unchecked Sendable {
             return try? JSONBridge.decoder.decode(SpeakerStatusResponse.self, from: data)
         } catch {
             return nil
+        }
+    }
+
+    /// Queries the persistent owner voiceprint metadata (`GET /api/voice/speaker/owner/status`).
+    func fetchOwnerVoiceprintStatus() async -> OwnerVoiceprintStatus? {
+        return await getJSON(path: "api/voice/speaker/owner/status", as: OwnerVoiceprintStatus.self, timeout: 4.0)
+    }
+
+    /// Enrolls (or replaces/appends) the persistent owner voiceprint via raw 16kHz mono WAV upload
+    /// (`POST /api/voice/speaker/owner/enroll`).
+    func enrollOwnerVoiceprint(
+        wavData: Data,
+        sampleRate: Int = 16000,
+        append: Bool = false,
+        minSpeechSec: Double = 3.0
+    ) async -> OwnerEnrollResult {
+        guard !wavData.isEmpty else {
+            return OwnerEnrollResult(ok: false, code: "empty_audio", error: "录音数据为空，请重新录制")
+        }
+        guard var comps = URLComponents(
+            url: baseURL.appendingPathComponent("api/voice/speaker/owner/enroll"),
+            resolvingAgainstBaseURL: false
+        ) else {
+            return OwnerEnrollResult(ok: false, code: "invalid_url", error: "无效的本地服务地址")
+        }
+        comps.queryItems = [
+            URLQueryItem(name: "sample_rate", value: String(max(8000, sampleRate))),
+            URLQueryItem(name: "append", value: append ? "true" : "false"),
+            URLQueryItem(name: "min_speech_sec", value: String(format: "%.1f", max(1.0, minSpeechSec)))
+        ]
+        guard let url = comps.url else {
+            return OwnerEnrollResult(ok: false, code: "invalid_url", error: "无效的本地服务地址")
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 28.0
+        req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
+        req.httpBody = wavData
+
+        do {
+            let (data, resp) = try await performDataRequest(req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if (200...299).contains(code) {
+                if let status = try? JSONBridge.decoder.decode(OwnerVoiceprintStatus.self, from: data), status.ok {
+                    return OwnerEnrollResult(
+                        ok: true,
+                        status: status,
+                        code: nil,
+                        error: nil,
+                        speechSec: status.speechSec
+                    )
+                }
+            }
+
+            if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let errCode = (obj["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let errMsg = (obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let spSec = (obj["speechSec"] as? Double)
+                    ?? (obj["speech_sec"] as? Double)
+                    ?? (obj["speechSec"] as? NSNumber)?.doubleValue
+                    ?? (obj["speech_sec"] as? NSNumber)?.doubleValue
+                return OwnerEnrollResult(
+                    ok: false,
+                    status: nil,
+                    code: (errCode?.isEmpty == false) ? errCode : (code == 503 ? "unavailable" : "http_\(code)"),
+                    error: (errMsg?.isEmpty == false) ? errMsg : "声纹录入失败（HTTP \(code)）",
+                    speechSec: spSec
+                )
+            }
+
+            let rawText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return OwnerEnrollResult(
+                ok: false,
+                status: nil,
+                code: code == 503 ? "unavailable" : "http_\(code)",
+                error: (rawText?.isEmpty == false) ? rawText : "声纹录入失败（HTTP \(code)）",
+                speechSec: nil
+            )
+        } catch {
+            return OwnerEnrollResult(
+                ok: false,
+                status: nil,
+                code: "network_error",
+                error: error.localizedDescription,
+                speechSec: nil
+            )
+        }
+    }
+
+    /// Deletes the persisted owner voiceprint (`DELETE /api/voice/speaker/owner`).
+    @discardableResult
+    func deleteOwnerVoiceprint() async -> Bool {
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/voice/speaker/owner"))
+        req.httpMethod = "DELETE"
+        req.timeoutInterval = 6.0
+        do {
+            let (data, resp) = try await performDataRequest(req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return false
+            }
+            if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let ok = obj["ok"] as? Bool {
+                return ok
+            }
+            return true
+        } catch {
+            return false
         }
     }
 

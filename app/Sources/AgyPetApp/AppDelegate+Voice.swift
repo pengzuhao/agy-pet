@@ -1,8 +1,143 @@
 import Foundation
 import AppKit
+import AVFoundation
+
+/// Dedicated serial-queue recorder for Guided Owner Voiceprint Enrollment over the shared
+/// macOS `VoiceSessionEngine` VPIO pipeline. Captures 16kHz mono PCM16 with zero realtime-tap locking
+/// and tracks live normalized level & voiced speech duration via `FrameVADTrimmer`.
+final class OwnerVoiceEnrollRecorder: @unchecked Sendable {
+    static let targetSampleRate: Int = 16000
+    static let maxCaptureSamples: Int = 16000 * 12 // 12s safety cap (~384 KB)
+
+    private struct BoxedPCMBuffer: @unchecked Sendable {
+        let buffer: AVAudioPCMBuffer
+    }
+
+    private let processingQueue = DispatchQueue(label: "com.agypet.voice.owner.enroll", qos: .userInitiated)
+    private let metricsLock = NSLock()
+    private let converter = PCM16kAntiAliasedConverter()
+    private let vadTrimmer = FrameVADTrimmer()
+    private var samples: [Int16] = []
+    private var isStopped: Bool = false
+
+    private var _latestLevel: Double = 0.0
+    private var _voicedSec: Double = 0.0
+    private var _capturedSec: Double = 0.0
+
+    init() {
+        samples.reserveCapacity(Self.targetSampleRate * 9)
+        vadTrimmer.reset(skipCalibration: false)
+    }
+
+    var latestMetrics: (level: Double, voicedSec: Double, capturedSec: Double) {
+        metricsLock.withLock { (_latestLevel, _voicedSec, _capturedSec) }
+    }
+
+    /// Safe to invoke directly on CoreAudio realtime tap thread.
+    func enqueueTapBuffer(_ buffer: AVAudioPCMBuffer) {
+        guard let mono = PCM16kAntiAliasedConverter.normalizeToStandardMono(buffer) else { return }
+        let boxed = BoxedPCMBuffer(buffer: mono)
+        processingQueue.async { [weak self] in
+            guard let self = self, !self.isStopped else { return }
+            let pcm16 = self.converter.convertTo16kMonoPCM16(boxed.buffer)
+            guard !pcm16.isEmpty else { return }
+            let remaining = max(0, Self.maxCaptureSamples - self.samples.count)
+            if remaining > 0 {
+                if pcm16.count <= remaining {
+                    self.samples.append(contentsOf: pcm16)
+                } else {
+                    self.samples.append(contentsOf: pcm16.prefix(remaining))
+                }
+            }
+            let telemetry = self.vadTrimmer.ingest(pcm16Samples: pcm16)
+            let voiced = Double(telemetry.speechDurationMs) / 1000.0
+            let captured = Double(self.samples.count) / Double(Self.targetSampleRate)
+            self.metricsLock.withLock {
+                self._latestLevel = telemetry.normalizedRMS
+                self._voicedSec = voiced
+                self._capturedSec = captured
+            }
+        }
+    }
+
+    /// Stops accepting new frames, encodes all captured 16kHz mono PCM16 into WAV, and releases buffers.
+    func finalizeWAV() async -> (wavData: Data, voicedSec: Double, capturedSec: Double) {
+        await withCheckedContinuation { cont in
+            processingQueue.async { [weak self] in
+                guard let self = self else {
+                    cont.resume(returning: (Data(), 0, 0))
+                    return
+                }
+                self.isStopped = true
+                let capturedSamples = self.samples
+                let capturedSec = Double(capturedSamples.count) / Double(Self.targetSampleRate)
+                let voicedSec = self.metricsLock.withLock { self._voicedSec }
+                let wavData = capturedSamples.isEmpty
+                    ? Data()
+                    : AppDelegate.encodeOwnerEnrollWAV(pcm16Samples: capturedSamples, sampleRate: Self.targetSampleRate)
+                self.samples.removeAll(keepingCapacity: false)
+                self.converter.releaseResources()
+                self.vadTrimmer.releaseStorage()
+                self.metricsLock.withLock {
+                    self._latestLevel = 0.0
+                }
+                cont.resume(returning: (wavData, voicedSec, capturedSec))
+            }
+        }
+    }
+
+    func clear() {
+        processingQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.isStopped = true
+            self.samples.removeAll(keepingCapacity: false)
+            self.converter.releaseResources()
+            self.vadTrimmer.releaseStorage()
+            self.metricsLock.withLock {
+                self._latestLevel = 0.0
+                self._voicedSec = 0.0
+                self._capturedSec = 0.0
+            }
+        }
+    }
+}
 
 @MainActor
 extension AppDelegate {
+    /// Resolves the initial `chatSpeakerLockState` at t=0s when entering continuous voice chat,
+    /// resetting speaker lock, or toggling `speakerGuestBypass` / `speakerLockEnabled`.
+    nonisolated static func resolveInitialChatSpeakerLockState(
+        speakerLockEnabled: Bool,
+        speakerGuestBypass: Bool,
+        ownerEnrolled: Bool
+    ) -> String {
+        guard speakerLockEnabled else {
+            return "unlocked"
+        }
+        if speakerGuestBypass {
+            return "guest_bypass"
+        }
+        return ownerEnrolled ? "locked" : "unlocked"
+    }
+
+    /// Determines whether CAM++ speaker-lock verification should run during full-duplex barge-in
+    /// or mid-utterance L1 probing. Always disabled when `speakerGuestBypass` is active.
+    nonisolated static func shouldRunSpeakerLockInBargeIn(
+        speakerLockEnabled: Bool,
+        speakerGuestBypass: Bool,
+        chatSpeakerLockState: String
+    ) -> Bool {
+        return speakerLockEnabled && !speakerGuestBypass && chatSpeakerLockState == "locked"
+    }
+
+    /// Encodes 16kHz mono signed PCM16 samples into a standard RIFF WAVE payload for owner enrollment.
+    nonisolated static func encodeOwnerEnrollWAV(
+        pcm16Samples: [Int16],
+        sampleRate: Int = 16000
+    ) -> Data {
+        let pcm16Data = FrameVADTrimmer.packPCM16Data(pcm16Samples)
+        return FrameVADTrimmer.encodeWAV(pcm16Data: pcm16Data, sampleRate: UInt32(max(8000, sampleRate)))
+    }
     enum ChatPostPlaybackAction: Equatable {
         case none
         case resumeListeningNow(delay: TimeInterval)
@@ -217,8 +352,11 @@ extension AppDelegate {
             let topology = self.voiceEngine.topology
             let ctx: (active: Bool, sessionId: String, mode: String, neuralVad: Bool, speakerLock: Bool, client: DaemonClient) = await MainActor.run {
                 let speakerTopology = (topology == .builtInSpeakerAndMic || topology == .heterogeneous)
-                let isLocked = (self.chatSpeakerLockState == "locked")
-                let effectiveSpeakerLock = self.config.speakerLockEnabled && isLocked
+                let effectiveSpeakerLock = Self.shouldRunSpeakerLockInBargeIn(
+                    speakerLockEnabled: self.config.speakerLockEnabled,
+                    speakerGuestBypass: self.config.speakerGuestBypass,
+                    chatSpeakerLockState: self.chatSpeakerLockState
+                )
                 let effectiveMode = (speakerTopology && effectiveSpeakerLock)
                     ? "relaxed"
                     : self.config.speakerLockMode
@@ -719,6 +857,11 @@ extension AppDelegate {
         let speakerScore: Double?
         let lockState: String?
         let rejectedStreak: Int?
+        let guestWakeMatched: String?
+        let overlapSliced: Bool
+        let tseApplied: Bool
+        let tseBackend: String?
+        let tseLatencyMs: Int?
     }
 
     /// Distinguishes cold-start (22s) vs warm-state (8s) local STT refinement timeout.
@@ -756,7 +899,12 @@ extension AppDelegate {
                 filterReason: nil,
                 speakerScore: nil,
                 lockState: nil,
-                rejectedStreak: nil
+                rejectedStreak: nil,
+                guestWakeMatched: nil,
+                overlapSliced: false,
+                tseApplied: false,
+                tseBackend: nil,
+                tseLatencyMs: nil
             )
         }
 
@@ -773,7 +921,12 @@ extension AppDelegate {
                 filterReason: nil,
                 speakerScore: nil,
                 lockState: nil,
-                rejectedStreak: nil
+                rejectedStreak: nil,
+                guestWakeMatched: nil,
+                overlapSliced: false,
+                tseApplied: false,
+                tseBackend: nil,
+                tseLatencyMs: nil
             )
         }
 
@@ -788,7 +941,12 @@ extension AppDelegate {
                 filterReason: nil,
                 speakerScore: nil,
                 lockState: nil,
-                rejectedStreak: nil
+                rejectedStreak: nil,
+                guestWakeMatched: nil,
+                overlapSliced: false,
+                tseApplied: false,
+                tseBackend: nil,
+                tseLatencyMs: nil
             )
         }
 
@@ -811,6 +969,12 @@ extension AppDelegate {
             if source == "chat" {
                 if let ls = resp.lockState, !ls.isEmpty {
                     chatSpeakerLockState = ls
+                    bubbleController.updateSpeakerLockBadgeState(
+                        speakerLockEnabled: config.speakerLockEnabled,
+                        ownerEnrolled: ownerVoiceprintStatus?.enrolled ?? false,
+                        guestBypass: config.speakerGuestBypass,
+                        chatSpeakerLockState: ls
+                    )
                 }
                 if let streak = resp.rejectedStreak {
                     chatSpeakerRejectedStreak = streak
@@ -830,7 +994,12 @@ extension AppDelegate {
                     filterReason: resp.filterReason,
                     speakerScore: resp.speakerScore,
                     lockState: resp.lockState,
-                    rejectedStreak: resp.rejectedStreak
+                    rejectedStreak: resp.rejectedStreak,
+                    guestWakeMatched: resp.guestWakeMatched,
+                    overlapSliced: resp.overlapSliced ?? false,
+                    tseApplied: resp.tseApplied ?? false,
+                    tseBackend: resp.tseBackend,
+                    tseLatencyMs: resp.tseLatencyMs
                 )
             }
 
@@ -855,7 +1024,12 @@ extension AppDelegate {
                     filterReason: nil,
                     speakerScore: resp.speakerScore,
                     lockState: resp.lockState,
-                    rejectedStreak: resp.rejectedStreak
+                    rejectedStreak: resp.rejectedStreak,
+                    guestWakeMatched: resp.guestWakeMatched,
+                    overlapSliced: resp.overlapSliced ?? false,
+                    tseApplied: resp.tseApplied ?? false,
+                    tseBackend: resp.tseBackend,
+                    tseLatencyMs: resp.tseLatencyMs
                 )
             }
         }
@@ -875,7 +1049,12 @@ extension AppDelegate {
             filterReason: nil,
             speakerScore: nil,
             lockState: nil,
-            rejectedStreak: nil
+            rejectedStreak: nil,
+            guestWakeMatched: nil,
+            overlapSliced: false,
+            tseApplied: false,
+            tseBackend: nil,
+            tseLatencyMs: nil
         )
     }
 
@@ -1319,10 +1498,15 @@ extension AppDelegate {
         chatTurnDetectTask?.cancel()
         chatTurnDetectInFlight = false
 
-        // Initialize fresh first-speaker lock session for this continuous chat session
+        // Initialize speaker lock session for this continuous chat session:
+        // t=0s owner lock when owner voiceprint is enrolled (unless guest bypass is active).
         let newSpeakerSessionID = UUID().uuidString
         chatSpeakerSessionID = newSpeakerSessionID
-        chatSpeakerLockState = "unlocked"
+        chatSpeakerLockState = Self.resolveInitialChatSpeakerLockState(
+            speakerLockEnabled: config.speakerLockEnabled,
+            speakerGuestBypass: config.speakerGuestBypass,
+            ownerEnrolled: ownerVoiceprintStatus?.enrolled ?? false
+        )
         chatSpeakerRejectedStreak = 0
         chatL1ProbeTask?.cancel()
         chatL1ProbeTask = nil
@@ -1330,6 +1514,12 @@ extension AppDelegate {
         chatL1Blocked = false
         chatSpeakerRelockHintShownAt = .distantPast
         bubbleController.updateSpeakerRelockBanner(text: nil)
+        bubbleController.updateSpeakerLockBadgeState(
+            speakerLockEnabled: config.speakerLockEnabled,
+            ownerEnrolled: ownerVoiceprintStatus?.enrolled ?? false,
+            guestBypass: config.speakerGuestBypass,
+            chatSpeakerLockState: chatSpeakerLockState
+        )
         Task { _ = await self.daemon.resetSpeakerLock(sessionId: newSpeakerSessionID, reason: "chat_enter") }
 
         // Pin unified full-duplex audio graph + start STT keepalive loop (keeps 300s idle model warm)
@@ -1340,15 +1530,52 @@ extension AppDelegate {
         startChatModeListening()
     }
 
+    func syncChatSpeakerLockStateForConfigOrOwnerChange() {
+        let ownerEnrolled = ownerVoiceprintStatus?.enrolled ?? false
+        if isChatModeActive {
+            let resolved = Self.resolveInitialChatSpeakerLockState(
+                speakerLockEnabled: config.speakerLockEnabled,
+                speakerGuestBypass: config.speakerGuestBypass,
+                ownerEnrolled: ownerEnrolled
+            )
+            // Preserve temporary `guest_active` window unless speaker lock was disabled or guest bypass enabled
+            if !(chatSpeakerLockState == "guest_active" && config.speakerLockEnabled && !config.speakerGuestBypass && ownerEnrolled) {
+                chatSpeakerLockState = resolved
+            }
+            if config.speakerGuestBypass || !config.speakerLockEnabled {
+                chatL1ProbeTask?.cancel()
+                chatL1ProbeTask = nil
+                chatL1Blocked = false
+                bubbleController.updateSpeakerRelockBanner(text: nil)
+            }
+        }
+        bubbleController.updateSpeakerLockBadgeState(
+            speakerLockEnabled: config.speakerLockEnabled,
+            ownerEnrolled: ownerEnrolled,
+            guestBypass: config.speakerGuestBypass,
+            chatSpeakerLockState: chatSpeakerLockState
+        )
+    }
+
     func resetChatSpeakerLock(reason: String, notifyUser: Bool = false, completion: ((Bool) -> Void)? = nil) {
         chatL1ProbeTask?.cancel()
         chatL1ProbeTask = nil
-        chatSpeakerLockState = "unlocked"
+        chatSpeakerLockState = Self.resolveInitialChatSpeakerLockState(
+            speakerLockEnabled: config.speakerLockEnabled,
+            speakerGuestBypass: config.speakerGuestBypass,
+            ownerEnrolled: ownerVoiceprintStatus?.enrolled ?? false
+        )
         chatSpeakerRejectedStreak = 0
         chatL1Blocked = false
         chatL1LastProbeAt = .distantPast
         chatSpeakerRelockHintShownAt = .distantPast
         bubbleController.updateSpeakerRelockBanner(text: nil)
+        bubbleController.updateSpeakerLockBadgeState(
+            speakerLockEnabled: config.speakerLockEnabled,
+            ownerEnrolled: ownerVoiceprintStatus?.enrolled ?? false,
+            guestBypass: config.speakerGuestBypass,
+            chatSpeakerLockState: chatSpeakerLockState
+        )
 
         let targetSessionID: String? = chatSpeakerSessionID.isEmpty ? nil : chatSpeakerSessionID
         Task { @MainActor [weak self] in
@@ -1369,6 +1596,302 @@ extension AppDelegate {
         }
     }
 
+    // MARK: - Guided Owner Voiceprint Enrollment (macOS VPIO Pipeline)
+
+    private static let ownerEnrollTargetSec: TimeInterval = 8.0
+    private static let ownerEnrollAutoFinishSec: TimeInterval = 8.5
+    private static let ownerEnrollEarlyFinishMinVoicedSec: TimeInterval = 3.5
+
+    func refreshOwnerVoiceprintStatus() {
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            if let status = await self.daemon.fetchOwnerVoiceprintStatus() {
+                self.ownerVoiceprintStatus = status
+                self.settingsController.updateOwnerVoiceprintStatus(status)
+                self.syncChatSpeakerLockStateForConfigOrOwnerChange()
+            } else if let existing = self.ownerVoiceprintStatus {
+                self.settingsController.updateOwnerVoiceprintStatus(existing)
+            } else {
+                self.settingsController.updateOwnerVoiceprintStatus(.empty)
+            }
+        }
+    }
+
+    private func requestMicrophonePermissionForEnrollment() async -> Bool {
+        await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized:
+                cont.resume(returning: true)
+            case .denied, .restricted:
+                cont.resume(returning: false)
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .audio) { granted in
+                    cont.resume(returning: granted)
+                }
+            @unknown default:
+                cont.resume(returning: false)
+            }
+        }
+    }
+
+    func startOwnerVoiceEnrollment() {
+        guard daemonConnected else {
+            settingsController.notifyOwnerEnrollProgress([
+                "state": "error",
+                "error": "本地语音服务未连接，请等待 Daemon 就绪后再录入主人声纹。"
+            ])
+            return
+        }
+
+        // Cleanly halt any active voice chat, PTT, dictation, or TTS playback before capturing
+        if isChatModeActive {
+            exitChatMode(reason: nil)
+        }
+        if activeVoiceMode != nil {
+            cancelVoiceCapture()
+        }
+        if isDictationRecording {
+            cancelDictationCapture()
+        }
+        stopAllSpeech(clearBubbles: false)
+        teardownOwnerEnrollCaptureOnly()
+
+        ownerEnrollSessionToken &+= 1
+        let token = ownerEnrollSessionToken
+
+        Task { @MainActor [weak self] in
+            guard let self = self, self.ownerEnrollSessionToken == token else { return }
+
+            let micGranted = await self.requestMicrophonePermissionForEnrollment()
+            guard self.ownerEnrollSessionToken == token else { return }
+            guard micGranted else {
+                self.settingsController.notifyOwnerEnrollProgress([
+                    "state": "error",
+                    "error": "请在「系统设置 → 隐私与安全性 → 麦克风」开启 AGY-Pet 权限后再录入声纹。"
+                ])
+                return
+            }
+
+            let recorder = OwnerVoiceEnrollRecorder()
+            self.ownerEnrollRecorder = recorder
+            self.isOwnerVoiceEnrolling = true
+            self.systemMonitor.isSelfRecordingVoice = true
+
+            // Use the exact same macOS VPIO single-graph pipeline as continuous voice chat
+            let startResult = await self.voiceEngine.startInputCapture(
+                keepAliveForDuplex: false,
+                consumer: { buffer in
+                    recorder.enqueueTapBuffer(buffer)
+                }
+            )
+
+            guard self.ownerEnrollSessionToken == token else {
+                self.voiceEngine.detachInputConsumer(stopEngineIfIdle: true)
+                recorder.clear()
+                return
+            }
+
+            if case let .failure(err) = startResult {
+                self.teardownOwnerEnrollCaptureOnly()
+                self.settingsController.notifyOwnerEnrollProgress([
+                    "state": "error",
+                    "error": "无法启动麦克风录音：\(err.localizedDescription)"
+                ])
+                return
+            }
+
+            self.ownerEnrollStartedAt = Date()
+            VoiceDiagnostics.log("owner_enroll_start", fields: "topology=\(self.voiceEngine.topology.rawValue) aec=\(self.voiceEngine.isAECEnabled)")
+
+            self.settingsController.notifyOwnerEnrollProgress([
+                "state": "recording",
+                "elapsedSec": 0.0,
+                "targetSec": Self.ownerEnrollTargetSec,
+                "level": 0.0,
+                "voicedSec": 0.0,
+                "canFinishEarly": false
+            ])
+
+            self.ownerEnrollTimer?.invalidate()
+            self.ownerEnrollTimer = Timer.scheduledTimer(withTimeInterval: 0.10, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.tickOwnerVoiceEnrollment(token: token)
+                }
+            }
+        }
+    }
+
+    private func tickOwnerVoiceEnrollment(token: UInt64) {
+        guard isOwnerVoiceEnrolling, ownerEnrollSessionToken == token, let recorder = ownerEnrollRecorder else {
+            ownerEnrollTimer?.invalidate()
+            ownerEnrollTimer = nil
+            return
+        }
+        let elapsed = max(0.0, Date().timeIntervalSince(ownerEnrollStartedAt))
+        let metrics = recorder.latestMetrics
+        let canFinishEarly = metrics.voicedSec >= Self.ownerEnrollEarlyFinishMinVoicedSec
+
+        settingsController.notifyOwnerEnrollProgress([
+            "state": "recording",
+            "elapsedSec": min(elapsed, Self.ownerEnrollTargetSec),
+            "targetSec": Self.ownerEnrollTargetSec,
+            "level": max(0.0, min(1.0, metrics.level)),
+            "voicedSec": metrics.voicedSec,
+            "canFinishEarly": canFinishEarly
+        ])
+
+        if elapsed >= Self.ownerEnrollAutoFinishSec {
+            finishOwnerVoiceEnrollment(token: token)
+        }
+    }
+
+    func finishOwnerVoiceEnrollmentEarly() {
+        guard isOwnerVoiceEnrolling else { return }
+        finishOwnerVoiceEnrollment(token: ownerEnrollSessionToken)
+    }
+
+    private func finishOwnerVoiceEnrollment(token: UInt64) {
+        guard isOwnerVoiceEnrolling, ownerEnrollSessionToken == token, let recorder = ownerEnrollRecorder else { return }
+        ownerEnrollTimer?.invalidate()
+        ownerEnrollTimer = nil
+        ownerEnrollRecorder = nil
+        voiceEngine.detachInputConsumer(stopEngineIfIdle: true)
+        systemMonitor.isSelfRecordingVoice = (activeVoiceMode != nil || isDictationRecording || chatModePhase == .listening)
+
+        let elapsed = max(0.0, Date().timeIntervalSince(ownerEnrollStartedAt))
+        let preMetrics = recorder.latestMetrics
+        settingsController.notifyOwnerEnrollProgress([
+            "state": "uploading",
+            "elapsedSec": min(elapsed, Self.ownerEnrollTargetSec),
+            "targetSec": Self.ownerEnrollTargetSec,
+            "level": 0.0,
+            "voicedSec": preMetrics.voicedSec,
+            "canFinishEarly": false
+        ])
+
+        ownerEnrollUploadTask?.cancel()
+        ownerEnrollUploadTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let finalized = await recorder.finalizeWAV()
+            guard !Task.isCancelled, self.ownerEnrollSessionToken == token else { return }
+
+            guard !finalized.wavData.isEmpty else {
+                self.isOwnerVoiceEnrolling = false
+                self.settingsController.notifyOwnerEnrollProgress([
+                    "state": "error",
+                    "error": "未录到有效音频，请确认麦克风未静音后重试。"
+                ])
+                return
+            }
+
+            let result = await self.daemon.enrollOwnerVoiceprint(
+                wavData: finalized.wavData,
+                sampleRate: OwnerVoiceEnrollRecorder.targetSampleRate,
+                append: false,
+                minSpeechSec: 3.0
+            )
+            guard !Task.isCancelled, self.ownerEnrollSessionToken == token else { return }
+            self.isOwnerVoiceEnrolling = false
+
+            if result.ok, let status = result.status {
+                self.ownerVoiceprintStatus = status
+                self.settingsController.updateOwnerVoiceprintStatus(status)
+                self.syncChatSpeakerLockStateForConfigOrOwnerChange()
+                VoiceDiagnostics.log(
+                    "owner_enroll_done",
+                    fields: String(format: "speechSec=%.2f sampleCount=%d rmsRef=%.4f", status.speechSec, status.sampleCount, status.rmsRef)
+                )
+                self.settingsController.notifyOwnerEnrollProgress([
+                    "state": "done",
+                    "elapsedSec": Self.ownerEnrollTargetSec,
+                    "targetSec": Self.ownerEnrollTargetSec,
+                    "level": 0.0,
+                    "voicedSec": status.speechSec,
+                    "canFinishEarly": false,
+                    "message": String(format: "主人声纹录入完成（有效人声 %.1fs），连续聊天开局即锁。", status.speechSec)
+                ])
+            } else {
+                let errText: String
+                if result.code == "insufficient_speech" {
+                    let detected = result.speechSec ?? finalized.voicedSec
+                    errText = String(format: "有效人声时长不足（检测到 %.1fs，至少需要 3.0s），请靠近麦克风清晰朗读示例文本后重试。", detected)
+                } else if result.code == "unavailable" {
+                    errText = "本地声纹模型暂不可用，请先在「通用 → 离线语音运行时」确认语音环境已安装就绪。"
+                } else if let raw = result.error, !raw.isEmpty {
+                    errText = raw
+                } else {
+                    errText = "主人声纹录入失败，请检查本地语音服务状态后重试。"
+                }
+                VoiceDiagnostics.log("owner_enroll_error", fields: "code=\(result.code ?? "")")
+                self.settingsController.notifyOwnerEnrollProgress([
+                    "state": "error",
+                    "error": errText
+                ])
+            }
+        }
+    }
+
+    func cancelOwnerVoiceEnrollment() {
+        let wasActive = isOwnerVoiceEnrolling || ownerEnrollRecorder != nil || ownerEnrollTimer != nil || ownerEnrollUploadTask != nil
+        ownerEnrollSessionToken &+= 1
+        teardownOwnerEnrollCaptureOnly()
+        if wasActive {
+            settingsController.notifyOwnerEnrollProgress([
+                "state": "idle",
+                "elapsedSec": 0.0,
+                "targetSec": Self.ownerEnrollTargetSec,
+                "level": 0.0,
+                "voicedSec": 0.0,
+                "canFinishEarly": false
+            ])
+        }
+    }
+
+    private func teardownOwnerEnrollCaptureOnly() {
+        ownerEnrollTimer?.invalidate()
+        ownerEnrollTimer = nil
+        ownerEnrollUploadTask?.cancel()
+        ownerEnrollUploadTask = nil
+        if let rec = ownerEnrollRecorder {
+            ownerEnrollRecorder = nil
+            voiceEngine.detachInputConsumer(stopEngineIfIdle: true)
+            rec.clear()
+        } else if isOwnerVoiceEnrolling {
+            voiceEngine.detachInputConsumer(stopEngineIfIdle: true)
+        }
+        isOwnerVoiceEnrolling = false
+        systemMonitor.isSelfRecordingVoice = (activeVoiceMode != nil || isDictationRecording || chatModePhase == .listening)
+    }
+
+    func deleteOwnerVoiceprint() {
+        cancelOwnerVoiceEnrollment()
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let ok = await self.daemon.deleteOwnerVoiceprint()
+            if ok {
+                let updated = OwnerVoiceprintStatus(
+                    ok: true,
+                    enrolled: false,
+                    available: self.ownerVoiceprintStatus?.available ?? true,
+                    voxlockAvailable: self.ownerVoiceprintStatus?.voxlockAvailable,
+                    voxlockRefReady: false
+                )
+                self.ownerVoiceprintStatus = updated
+                self.settingsController.updateOwnerVoiceprintStatus(updated)
+                self.syncChatSpeakerLockStateForConfigOrOwnerChange()
+                self.settingsController.notifyOwnerEnrollProgress([
+                    "state": "idle",
+                    "message": "已删除主人声纹，已恢复为首句动态锁定。"
+                ])
+            } else {
+                self.settingsController.notifyOwnerEnrollProgress([
+                    "state": "error",
+                    "error": "删除主人声纹失败，请检查本地 Daemon 连接状态。"
+                ])
+            }
+        }
+    }
+
     private func triggerChatL1SpeakerProbeIfNeeded() {
         // Only run mid-utterance L1 speaker blocking AFTER a speaker is firmly locked and we have
         // collected enough voiced speech (>= 650ms) for a reliable CAM++ embedding.
@@ -1377,8 +1900,11 @@ extension AppDelegate {
               activeVoiceMode == nil,
               !isDictationRecording,
               daemonConnected,
-              config.speakerLockEnabled,
-              chatSpeakerLockState == "locked",
+              Self.shouldRunSpeakerLockInBargeIn(
+                  speakerLockEnabled: config.speakerLockEnabled,
+                  speakerGuestBypass: config.speakerGuestBypass,
+                  chatSpeakerLockState: chatSpeakerLockState
+              ),
               chatVADSpeechDurationMs >= 650,
               !chatSpeakerSessionID.isEmpty,
               !voiceEngine.isWithinTTSPostGraceWindow else {
@@ -1422,6 +1948,12 @@ extension AppDelegate {
             guard resp.ok && resp.available else { return }
 
             self.chatSpeakerLockState = resp.lockState
+            self.bubbleController.updateSpeakerLockBadgeState(
+                speakerLockEnabled: self.config.speakerLockEnabled,
+                ownerEnrolled: self.ownerVoiceprintStatus?.enrolled ?? false,
+                guestBypass: self.config.speakerGuestBypass,
+                chatSpeakerLockState: resp.lockState
+            )
             // Only engage L1 block on explicit `speaker_mismatch` (verified bystander);
             // NEVER block partial transcription on transient `non_speech` probes.
             if resp.filtered && resp.filterReason == "speaker_mismatch" {
@@ -2070,9 +2602,10 @@ extension AppDelegate {
                 source: "chat"
             )
             let scoreStr = outcome.speakerScore.map { String(format: "%.3f", $0) } ?? "nil"
+            let tseLatStr = outcome.tseLatencyMs.map(String.init) ?? "0"
             VoiceDiagnostics.log(
                 "refine_result",
-                fields: "mode=chat engine=\(outcome.engine) degraded=\(outcome.degraded) filtered=\(outcome.filtered) filterReason=\(outcome.filterReason ?? "") score=\(scoreStr) lockState=\(outcome.lockState ?? "") wavSec=\(String(format: "%.2f", wavDur)) draftLen=\(appleDraft.count) finalLen=\(outcome.text.count)"
+                fields: "mode=chat engine=\(outcome.engine) degraded=\(outcome.degraded) filtered=\(outcome.filtered) filterReason=\(outcome.filterReason ?? "") score=\(scoreStr) lockState=\(outcome.lockState ?? "") overlapSliced=\(outcome.overlapSliced) tseApplied=\(outcome.tseApplied) tseBackend=\(outcome.tseBackend ?? "") tseLatencyMs=\(tseLatStr) guestWakeMatched=\(outcome.guestWakeMatched ?? "") wavSec=\(String(format: "%.2f", wavDur)) draftLen=\(appleDraft.count) finalLen=\(outcome.text.count)"
             )
             let transcript = outcome.text
             guard self.chatModeSessionToken == token, self.isChatModeActive else { return }

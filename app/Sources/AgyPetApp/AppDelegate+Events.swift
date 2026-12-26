@@ -219,6 +219,12 @@ extension AppDelegate {
         bubbleController.onResetSpeakerLockRequested = { [weak self] in
             self?.resetChatSpeakerLock(reason: "manual", notifyUser: true)
         }
+
+        bubbleController.onToggleSpeakerGuestBypassRequested = { [weak self] in
+            guard let self = self else { return }
+            let nextGuest = !self.config.speakerGuestBypass
+            self.applyConfigPatch(["speakerGuestBypass": nextGuest])
+        }
     }
 
     func wireMonitorCallbacks() {
@@ -256,8 +262,10 @@ extension AppDelegate {
             guard let self = self else { return false }
             return self.voiceRecognizer.isListening
                 || self.voiceEngine.isCapturing
+                || self.voiceEngine.isPlayingStream
                 || self.activeVoiceMode != nil
                 || self.isDictationRecording
+                || self.isOwnerVoiceEnrolling
                 || self.chatModePhase == .listening
         }
 
@@ -454,9 +462,11 @@ extension AppDelegate {
             guard let self = self else { return }
             let inExplicitVoiceReply = self.activeVoiceMode != nil || self.isChatModeActive || Date() < self.userVoiceReplyGraceUntil
             if self.isQuietMeetingActive && !inExplicitVoiceReply {
+                streamingGenMirror.set(0)
                 return
             }
             if !self.config.ttsEnabled {
+                streamingGenMirror.set(0)
                 if let text = evt.text, !text.isEmpty {
                     let dynamicTTL = max(6500, min(16000, text.count * 200 + 3000))
                     self.bubbleController.pushBubble(BubblePayload(
@@ -555,6 +565,7 @@ extension AppDelegate {
         daemon.onVoiceStreamPCMChunk = { [weak self] pcmChunk in
             guard let self = self else { return }
             let streamGen = streamingGenMirror.get()
+            guard streamGen > 0 else { return }
             self.voiceEngine.enqueueStreamPCM(pcmChunk, gen: streamGen)
         }
 
@@ -710,6 +721,13 @@ extension AppDelegate {
                     await self?.syncAllFromDaemon()
                 }
             }
+        }
+
+        daemon.onOwnerVoiceprintStatus = { [weak self] status in
+            guard let self = self else { return }
+            self.ownerVoiceprintStatus = status
+            self.settingsController.updateOwnerVoiceprintStatus(status)
+            self.syncChatSpeakerLockStateForConfigOrOwnerChange()
         }
 
         daemon.onLifecycleEvent = { [weak self] action in

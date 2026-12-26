@@ -129,12 +129,15 @@ def _build_engine(tmp_dir: Path, models_dir: Path) -> server.VoiceEngine:
         ),
         encoding="utf-8",
     )
-    return server.VoiceEngine(
-        voices_file=voices_path,
-        models_dir=models_dir,
-        requested_backend="say",
-        lazy=True,
-    )
+    voice_data_dir = tmp_dir / "voice_data"
+    voice_data_dir.mkdir(parents=True, exist_ok=True)
+    with mock.patch.dict(os.environ, {"AGY_PET_VOICE_DATA_DIR": str(voice_data_dir)}):
+        return server.VoiceEngine(
+            voices_file=voices_path,
+            models_dir=models_dir,
+            requested_backend="say",
+            lazy=True,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +202,7 @@ class TestSpeakerGateUnit(unittest.TestCase):
 
     def test_provisional_state_relaxes_threshold_for_single_short_enroll(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            mgr = SpeakerGateManager(Path(td))
+            mgr = SpeakerGateManager(Path(td), voice_data_dir=Path(td))
             e0 = np.zeros(192, dtype=np.float32)
             e0[0] = 1.0
             e_shifted = np.zeros(192, dtype=np.float32)
@@ -225,7 +228,7 @@ class TestSpeakerGateUnit(unittest.TestCase):
 
     def test_short_greeting_does_not_enroll_and_noisy_provisional_auto_recovers(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            mgr = SpeakerGateManager(Path(td))
+            mgr = SpeakerGateManager(Path(td), voice_data_dir=Path(td))
             e_bad = np.zeros(192, dtype=np.float32)
             e_bad[0] = 1.0
             e_owner = np.zeros(192, dtype=np.float32)
@@ -275,7 +278,7 @@ class TestSpeakerGateUnit(unittest.TestCase):
 
     def test_lru_session_eviction(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            mgr = SpeakerGateManager(Path(td), max_sessions=3)
+            mgr = SpeakerGateManager(Path(td), max_sessions=3, voice_data_dir=Path(td))
             with mgr._sessions_lock:
                 for sid in ("s1", "s2", "s3", "s4"):
                     mgr._get_or_create_session_locked(sid, "balanced")
@@ -293,6 +296,251 @@ class TestSpeakerGateUnit(unittest.TestCase):
             # Adding ten-vad.onnx takes priority over silero_vad.onnx
             (tmp / "ten-vad.onnx").write_bytes(b"placeholder")
             self.assertEqual(vad.backend_name(), "ten_vad")
+
+    def test_owner_voiceprint_atomic_persist_reload_append_and_near_field_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            vdir = Path(td) / "voice_data"
+            with mock.patch.dict(os.environ, {"AGY_PET_VOICE_DATA_DIR": str(vdir)}):
+                mgr = SpeakerGateManager(Path(td))
+                self.assertEqual(mgr.owner_voiceprint_path, vdir / "owner_voiceprint.json")
+                self.assertFalse(mgr.owner_status()["enrolled"])
+
+                # Build 6.0s clean speech-like sine wave (RMS ~ 0.14)
+                t = np.arange(int(6.0 * 16000), dtype=np.float32) / 16000.0
+                speech_6s = (0.20 * np.sin(2 * np.pi * 240.0 * t)).astype(np.float32)
+                e1 = np.zeros(192, dtype=np.float32)
+                e1[0] = 1.0
+                e2 = np.zeros(192, dtype=np.float32)
+                e2[0] = 0.96
+                e2[1] = math.sqrt(1.0 - 0.96**2)
+
+                extract_calls: list[int] = []
+
+                def _fake_extract(samples: np.ndarray) -> np.ndarray:
+                    extract_calls.append(samples.size)
+                    return e1 if len(extract_calls) % 2 == 1 else e2
+
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", side_effect=_fake_extract),
+                ):
+                    st = mgr.enroll_owner(speech_6s, append=False, min_speech_sec=3.0)
+
+                # Multi-window extraction for >= 5.5s speech
+                self.assertGreaterEqual(len(extract_calls), 2)
+                self.assertTrue(st["ok"])
+                self.assertTrue(st["enrolled"])
+                self.assertEqual(st["dim"], 192)
+                self.assertEqual(st["sampleCount"], 1)
+                self.assertGreaterEqual(st["speechSec"], 5.5)
+                self.assertGreater(st["rmsRef"], 0.10)
+                self.assertEqual(st["model"], "campplus")
+
+                # Verify atomic file, 0600 permissions, exact JSON schema, zero raw audio
+                vp_path = vdir / "owner_voiceprint.json"
+                self.assertTrue(vp_path.is_file())
+                mode_bits = vp_path.stat().st_mode & 0o777
+                self.assertEqual(mode_bits, 0o600)
+                raw = json.loads(vp_path.read_text(encoding="utf-8"))
+                self.assertEqual(raw["version"], 1)
+                self.assertEqual(raw["model"], CAMPPLUS_FILENAME)
+                self.assertEqual(raw["dim"], 192)
+                self.assertEqual(len(raw["embedding"]), 192)
+                self.assertAlmostEqual(float(np.linalg.norm(np.asarray(raw["embedding"], dtype=np.float32))), 1.0, places=4)
+                self.assertIn("rmsRef", raw)
+                self.assertIn("rmsP50", raw)
+                self.assertIn("createdAt", raw)
+                self.assertIn("updatedAt", raw)
+                self.assertNotIn("audio", raw)
+                self.assertNotIn("pcm", raw)
+
+                # Reload into a brand-new SpeakerGateManager -> immediately locked at t=0s
+                mgr2 = SpeakerGateManager(Path(td))
+                st2 = mgr2.status(session_id="fresh_session")
+                self.assertTrue(st2["ownerEnrolled"])
+                self.assertEqual(st2["lockState"], "locked")
+                self.assertEqual(st2["lockSource"], "owner")
+                self.assertGreaterEqual(st2["ownerSpeechSec"], 5.5)
+
+                # Near-field RMS sanity guard:
+                # 1) Far-field very quiet (< 0.12 * rmsRef) with borderline score (< threshold + 0.06) -> REJECTED
+                owner_emb = mgr2._get_owner_snapshot().embedding.copy()
+                borderline_score = 0.48  # threshold for 3.0s balanced is 0.45; 0.48 < 0.45 + 0.06
+                orth = np.zeros(192, dtype=np.float32)
+                orth[5] = 1.0
+                e_borderline = speaker_gate._l2_normalize(
+                    borderline_score * owner_emb + math.sqrt(1.0 - borderline_score**2) * orth
+                )
+                quiet_3s = (0.015 * np.sin(2 * np.pi * 240.0 * np.arange(int(3.0 * 16000)) / 16000.0)).astype(np.float32)
+                with (
+                    mock.patch.object(mgr2, "speaker_available", return_value=True),
+                    mock.patch.object(mgr2, "vad_available", return_value=False),
+                    mock.patch.object(mgr2, "extract_embedding", return_value=e_borderline),
+                ):
+                    r_far = mgr2.evaluate(quiet_3s, session_id="nf_s1", mode="balanced", neural_vad=False, speaker_lock=True)
+                self.assertFalse(r_far.allowed)
+                self.assertTrue(r_far.filtered)
+                self.assertEqual(r_far.filter_reason, "speaker_mismatch")
+                self.assertEqual(r_far.lock_source, "owner")
+
+                # 2) Quiet utterance with CLEAR high cosine score (>= threshold + 0.06) -> ALLOWED
+                with (
+                    mock.patch.object(mgr2, "speaker_available", return_value=True),
+                    mock.patch.object(mgr2, "vad_available", return_value=False),
+                    mock.patch.object(mgr2, "extract_embedding", return_value=owner_emb),
+                ):
+                    r_whisper = mgr2.evaluate(quiet_3s, session_id="nf_s1", mode="balanced", neural_vad=False, speaker_lock=True)
+                self.assertTrue(r_whisper.allowed)
+                self.assertFalse(r_whisper.filtered)
+
+                # Append mode increments sampleCount & accumulates speechSec
+                speech_4s = (0.18 * np.sin(2 * np.pi * 240.0 * np.arange(int(4.0 * 16000)) / 16000.0)).astype(np.float32)
+                with (
+                    mock.patch.object(mgr2, "speaker_available", return_value=True),
+                    mock.patch.object(mgr2, "vad_available", return_value=False),
+                    mock.patch.object(mgr2, "extract_embedding", return_value=e2),
+                ):
+                    st_app = mgr2.enroll_owner(speech_4s, append=True, min_speech_sec=3.0)
+                self.assertEqual(st_app["sampleCount"], 2)
+                self.assertGreaterEqual(st_app["speechSec"], 9.5)
+
+                # Delete clears file & resets state
+                del_res = mgr2.delete_owner()
+                self.assertEqual(del_res, {"ok": True, "enrolled": False, "deleted": True})
+                self.assertFalse(vp_path.exists())
+                self.assertFalse(mgr2.owner_status()["enrolled"])
+                self.assertEqual(mgr2.status(session_id="fresh_session")["lockState"], "unlocked")
+
+    def test_matches_guest_wake_leading_window_fillers_and_boundaries(self) -> None:
+        aliases = ["Claude 大小姐", "Claude", "大小姐", "千问娘", "千问", "小宠物", "桌宠"]
+        ok, kw = speaker_gate.matches_guest_wake("嘿，你好，千问帮我看一下天气", aliases)
+        self.assertTrue(ok)
+        self.assertEqual(kw, "千问")
+
+        ok2, kw2 = speaker_gate.matches_guest_wake("Hey, Claude 大小姐, check this PR", aliases)
+        self.assertTrue(ok2)
+        self.assertEqual(kw2, "Claude 大小姐")
+
+        # Beyond leading 14-rune window must NOT match
+        ok_late, _ = speaker_gate.matches_guest_wake(
+            "今天我们来聊聊人工智能大模型的发展历史和未来趋势顺便提一下千问", aliases
+        )
+        self.assertFalse(ok_late)
+
+        # ASCII word boundary guard
+        ok_word, _ = speaker_gate.matches_guest_wake("unclauded speech here", aliases)
+        self.assertFalse(ok_word)
+
+    def test_guest_wake_near_field_and_replay_guards_plus_30s_ttl_and_owner_priority(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            vdir = Path(td) / "voice_data"
+            with mock.patch.dict(os.environ, {"AGY_PET_VOICE_DATA_DIR": str(vdir)}):
+                mgr = SpeakerGateManager(Path(td))
+                e_owner = np.zeros(192, dtype=np.float32)
+                e_owner[0] = 1.0
+                e_guest = np.zeros(192, dtype=np.float32)
+                e_guest[1] = 1.0
+                e_other = np.zeros(192, dtype=np.float32)
+                e_other[2] = 1.0
+
+                t = np.arange(int(6.0 * 16000), dtype=np.float32) / 16000.0
+                owner_enroll = (0.20 * np.sin(2 * np.pi * 240.0 * t)).astype(np.float32)  # rms ~ 0.141
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+                ):
+                    mgr.enroll_owner(owner_enroll, min_speech_sec=3.0)
+
+                # 1) Far-field quiet guest (< 0.22 * 0.141 = 0.031) is NOT granted guest_wake_candidate
+                far_guest = (0.025 * np.sin(2 * np.pi * 260.0 * np.arange(int(2.0 * 16000)) / 16000.0)).astype(np.float32)
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", return_value=e_guest),
+                    mock.patch.object(mgr, "_check_guest_wake_replay_blocked", return_value=False),
+                ):
+                    r_far = mgr.evaluate(
+                        far_guest, session_id="gw1", neural_vad=False, speaker_lock=True, allow_guest_wake=True
+                    )
+                self.assertTrue(r_far.filtered)
+                self.assertFalse(r_far.guest_wake_candidate)
+
+                # 2) Near-field guest blocked when high-confidence replay detector flags it
+                near_guest = (0.16 * np.sin(2 * np.pi * 260.0 * np.arange(int(2.0 * 16000)) / 16000.0)).astype(np.float32)
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", return_value=e_guest),
+                    mock.patch.object(mgr, "_check_guest_wake_replay_blocked", return_value=True),
+                ):
+                    r_rep = mgr.evaluate(
+                        near_guest, session_id="gw1", neural_vad=False, speaker_lock=True, allow_guest_wake=True
+                    )
+                self.assertTrue(r_rep.filtered)
+                self.assertFalse(r_rep.guest_wake_candidate)
+
+                # 3) Near-field live guest gets guest_wake_candidate=True, promotes to 30s guest window
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", return_value=e_guest),
+                    mock.patch.object(mgr, "_check_guest_wake_replay_blocked", return_value=False),
+                ):
+                    r_cand = mgr.evaluate(
+                        near_guest, session_id="gw1", neural_vad=False, speaker_lock=True, allow_guest_wake=True
+                    )
+                self.assertTrue(r_cand.filtered)
+                self.assertTrue(r_cand.guest_wake_candidate)
+
+                promo = mgr.promote_pending_guest("gw1")
+                self.assertTrue(promo["promoted"])
+                self.assertEqual(mgr.status("gw1")["lockState"], "guest_active")
+                self.assertEqual(mgr.status("gw1")["lockSource"], "guest_window")
+
+                # 4) Same guest passes follow-up without needing wake word; third speaker still rejected
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", return_value=e_guest),
+                ):
+                    r_fu = mgr.evaluate(near_guest, session_id="gw1", neural_vad=False, speaker_lock=True)
+                self.assertTrue(r_fu.allowed)
+                self.assertFalse(r_fu.filtered)
+                self.assertEqual(r_fu.lock_state, "guest_active")
+                self.assertEqual(r_fu.lock_source, "guest_window")
+
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", return_value=e_other),
+                ):
+                    r_other = mgr.evaluate(near_guest, session_id="gw1", neural_vad=False, speaker_lock=True)
+                self.assertTrue(r_other.filtered)
+
+                # 5) Owner ALWAYS passes during active guest window (never locked out!)
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+                ):
+                    r_own = mgr.evaluate(near_guest, session_id="gw1", neural_vad=False, speaker_lock=True)
+                self.assertTrue(r_own.allowed)
+                self.assertEqual(r_own.lock_state, "locked")
+                self.assertEqual(r_own.lock_source, "owner")
+
+                # 6) Expiry after 30s TTL revokes guest window automatically
+                with mgr._sessions_lock:
+                    mgr._sessions["gw1"].guest_expires_at = time.monotonic() - 1.0
+                with (
+                    mock.patch.object(mgr, "speaker_available", return_value=True),
+                    mock.patch.object(mgr, "vad_available", return_value=False),
+                    mock.patch.object(mgr, "extract_embedding", return_value=e_guest),
+                ):
+                    r_exp = mgr.evaluate(near_guest, session_id="gw1", neural_vad=False, speaker_lock=True)
+                self.assertTrue(r_exp.filtered)
+                self.assertEqual(mgr.status("gw1")["lockState"], "locked")
 
     def test_graceful_bypass_when_models_absent(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -714,6 +962,503 @@ class TestSpeakerGateRealModels(unittest.TestCase):
         self.assertFalse(self.engine.speaker_gate.model_loaded())
         self.assertFalse(self.engine.speaker_gate.vad.is_loaded())
         self.assertIsNone(self.engine.speaker_gate._extractor)
+
+    def test_owner_enroll_http_insufficient_speech_t0_lock_guest_bypass_and_delete(self) -> None:
+        asr_calls: list[int] = []
+
+        def _fake_transcribe(*args, **kwargs):
+            asr_calls.append(1)
+            return {
+                "ok": True,
+                "text": "主人识别成功",
+                "raw_text": "主人识别成功",
+                "rawText": "主人识别成功",
+                "language": "zh",
+                "duration_ms": 2400,
+                "trimmed_ms": 100,
+                "engine": "qwen3_asr",
+                "degraded": False,
+                "latency_ms": 10,
+                "backend": "qwen3_asr",
+                "durationSec": 2.4,
+                "latencyMs": 10,
+                "emotion": "",
+            }
+
+        self.engine.stt.transcribe = mock.MagicMock(side_effect=_fake_transcribe)
+
+        # Build >= 6.0s clean owner speech from neko_sweet (concatenated twice if shorter than 6.5s)
+        vad_neko = self.engine.speaker_gate.vad.extract_speech(self.neko_16k)
+        self.assertTrue(vad_neko.has_speech)
+        neko_voiced = vad_neko.speech_samples
+        neko_enroll_audio = (
+            neko_voiced
+            if neko_voiced.size >= int(6.5 * 16000)
+            else np.concatenate([neko_voiced, neko_voiced])
+        )[: int(7.0 * 16000)]
+        neko_test = neko_voiced[: int(2.6 * 16000)]
+        boss_test = self.boss_16k[: int(3.0 * 16000)]
+
+        # 1) Initial GET /speaker/owner/status -> not enrolled, available=True
+        st0 = self.client.get("/speaker/owner/status")
+        self.assertEqual(st0.status_code, 200)
+        d0 = st0.json()
+        self.assertTrue(d0["ok"])
+        self.assertFalse(d0["enrolled"])
+        self.assertTrue(d0["available"])
+        self.assertEqual(d0["model"], "campplus")
+
+        # 2) POST /speaker/owner/enroll with < 3.0s speech -> HTTP 400 insufficient_speech
+        short_clip = neko_voiced[: int(1.1 * 16000)]
+        bad_enroll = self.client.post(
+            "/speaker/owner/enroll?sample_rate=16000&min_speech_sec=3.0",
+            content=_to_wav_bytes(short_clip),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(bad_enroll.status_code, 400)
+        bad_json = bad_enroll.json()
+        self.assertFalse(bad_json["ok"])
+        self.assertEqual(bad_json["code"], "insufficient_speech")
+        self.assertLess(bad_json["speechSec"], 3.0)
+
+        # 3) POST /speaker/owner/enroll with >= 6s owner speech -> HTTP 200 enrolled=True, persisted on disk
+        ok_enroll = self.client.post(
+            "/speaker/owner/enroll?sample_rate=16000",
+            content=_to_wav_bytes(neko_enroll_audio),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(ok_enroll.status_code, 200)
+        en = ok_enroll.json()
+        self.assertTrue(en["ok"])
+        self.assertTrue(en["enrolled"])
+        self.assertEqual(en["dim"], 192)
+        self.assertGreaterEqual(en["speechSec"], 5.5)
+        self.assertEqual(en["sampleCount"], 1)
+        self.assertGreater(en["rmsRef"], 0.0)
+        self.assertEqual(en["model"], "campplus")
+
+        vp_path = self.engine.speaker_gate.owner_voiceprint_path
+        self.assertTrue(vp_path.is_file())
+        saved_before_chat = json.loads(vp_path.read_text(encoding="utf-8"))["embedding"]
+
+        # 4) Brand-new session starts IMMEDIATELY locked from t=0s against owner!
+        sp_st = self.client.get("/speaker/status?session_id=brand_new_t0").json()
+        self.assertTrue(sp_st["ownerEnrolled"])
+        self.assertEqual(sp_st["lockState"], "locked")
+        self.assertEqual(sp_st["lockSource"], "owner")
+        self.assertGreaterEqual(sp_st["ownerSpeechSec"], 5.5)
+
+        # Bystander rtx_boss on brand-new session at t=0s is IMMEDIATELY rejected (short-circuits ASR)
+        r_boss = self.client.post(
+            "/stt/transcribe?session_id=brand_new_t0&neural_vad=true&speaker_lock=true",
+            content=_to_wav_bytes(boss_test),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_boss.status_code, 200)
+        jb = r_boss.json()
+        self.assertTrue(jb["filtered"])
+        self.assertEqual(jb["filterReason"], "speaker_mismatch")
+        self.assertEqual(jb["lockState"], "locked")
+        self.assertEqual(jb["lockSource"], "owner")
+        self.assertTrue(jb["ownerEnrolled"])
+        self.assertEqual(len(asr_calls), 0)
+
+        # Owner neko_sweet on brand-new session at t=0s PASSES & never overwrites persisted centroid
+        r_owner = self.client.post(
+            "/stt/transcribe?session_id=brand_new_t0&neural_vad=true&speaker_lock=true",
+            content=_to_wav_bytes(neko_test),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_owner.status_code, 200)
+        jo = r_owner.json()
+        self.assertFalse(jo["filtered"])
+        self.assertEqual(jo["text"], "主人识别成功")
+        self.assertEqual(jo["lockState"], "locked")
+        self.assertEqual(jo["lockSource"], "owner")
+        self.assertTrue(jo["ownerEnrolled"])
+        self.assertEqual(len(asr_calls), 1)
+        saved_after_chat = json.loads(vp_path.read_text(encoding="utf-8"))["embedding"]
+        self.assertEqual(saved_before_chat, saved_after_chat)
+
+        # 5) guest_bypass=true: bystander speech passes, BUT pure silence/noise is STILL filtered by Neural VAD!
+        r_guest_boss = self.client.post(
+            "/stt/transcribe?session_id=brand_new_t0&neural_vad=true&speaker_lock=true&guest_bypass=true",
+            content=_to_wav_bytes(boss_test),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_guest_boss.status_code, 200)
+        jgb = r_guest_boss.json()
+        self.assertFalse(jgb["filtered"])
+        self.assertEqual(jgb["lockState"], "guest_bypass")
+        self.assertEqual(jgb["lockSource"], "guest")
+        self.assertTrue(jgb["ownerEnrolled"])
+        self.assertEqual(len(asr_calls), 2)
+
+        r_guest_sil = self.client.post(
+            "/stt/transcribe?session_id=brand_new_t0&neural_vad=true&speaker_lock=true&guest_bypass=true",
+            content=_to_wav_bytes(np.zeros(24000, dtype=np.float32)),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_guest_sil.status_code, 200)
+        jgs = r_guest_sil.json()
+        self.assertTrue(jgs["filtered"])
+        self.assertEqual(jgs["filterReason"], "non_speech")
+        self.assertEqual(jgs["lockState"], "guest_bypass")
+        self.assertEqual(jgs["lockSource"], "guest")
+        self.assertEqual(len(asr_calls), 2)
+
+        # Probe with guest_bypass=true also allows bystander speech
+        r_probe_guest = self.client.post(
+            "/speaker/probe?session_id=brand_new_t0&guest_bypass=true",
+            content=_to_wav_bytes(boss_test),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_probe_guest.status_code, 200)
+        jpg = r_probe_guest.json()
+        self.assertTrue(jpg["allowed"])
+        self.assertFalse(jpg["filtered"])
+        self.assertEqual(jpg["lockState"], "guest_bypass")
+        self.assertEqual(jpg["lockSource"], "guest")
+
+        # 6) JSON audioBase64 enroll with append=true increments sampleCount
+        r_append = self.client.post(
+            "/speaker/owner/enroll",
+            json={
+                "audioBase64": base64.b64encode(_to_wav_bytes(neko_enroll_audio[: int(4.0 * 16000)])).decode("ascii"),
+                "sample_rate": 16000,
+                "append": True,
+                "min_speech_sec": 3.0,
+            },
+        )
+        self.assertEqual(r_append.status_code, 200)
+        self.assertEqual(r_append.json()["sampleCount"], 2)
+
+        # 7) DELETE /speaker/owner removes file and restores dynamic first-speaker session lock
+        r_del = self.client.delete("/speaker/owner")
+        self.assertEqual(r_del.status_code, 200)
+        self.assertEqual(r_del.json(), {"ok": True, "enrolled": False, "deleted": True})
+        self.assertFalse(vp_path.exists())
+
+        st_after_del = self.client.get("/speaker/status?session_id=dyn_after_del").json()
+        self.assertFalse(st_after_del["ownerEnrolled"])
+        self.assertEqual(st_after_del["lockState"], "unlocked")
+
+        # Dynamic first-speaker lock: rtx_boss locks dynamically with lockSource="session"
+        r_dyn = self.client.post(
+            "/stt/transcribe?session_id=dyn_after_del&neural_vad=true&speaker_lock=true",
+            content=_to_wav_bytes(boss_test),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_dyn.status_code, 200)
+        jdyn = r_dyn.json()
+        self.assertFalse(jdyn["filtered"])
+        self.assertEqual(jdyn["lockState"], "locked")
+        self.assertEqual(jdyn["lockSource"], "session")
+        self.assertFalse(jdyn["ownerEnrolled"])
+
+        # POST /speaker/owner/delete alias also works cleanly
+        r_del_alias = self.client.post("/speaker/owner/delete")
+        self.assertEqual(r_del_alias.status_code, 200)
+        self.assertEqual(r_del_alias.json(), {"ok": True, "enrolled": False, "deleted": True})
+
+    def test_http_guest_wake_promote_followup_and_reset_real_models(self) -> None:
+        # Enroll neko_sweet as persistent owner
+        vad_neko = self.engine.speaker_gate.vad.extract_speech(self.neko_16k)
+        neko_voiced = vad_neko.speech_samples
+        neko_enroll = (
+            neko_voiced
+            if neko_voiced.size >= int(6.0 * 16000)
+            else np.concatenate([neko_voiced, neko_voiced])
+        )[: int(6.5 * 16000)]
+        r_en = self.client.post(
+            "/speaker/owner/enroll?sample_rate=16000",
+            content=_to_wav_bytes(neko_enroll),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_en.status_code, 200)
+
+        transcript_box = ["无关的旁人闲聊内容"]
+
+        def _fake_transcribe(*args, **kwargs):
+            txt = transcript_box[0]
+            return {
+                "ok": True,
+                "text": txt,
+                "raw_text": txt,
+                "rawText": txt,
+                "language": "zh",
+                "duration_ms": 2500,
+                "trimmed_ms": 100,
+                "engine": "qwen3_asr",
+                "degraded": False,
+                "latency_ms": 10,
+                "backend": "qwen3_asr",
+                "durationSec": 2.5,
+                "latencyMs": 10,
+                "emotion": "",
+            }
+
+        self.engine.stt.transcribe = mock.MagicMock(side_effect=_fake_transcribe)
+        boss_clip = self.boss_16k[: int(2.8 * 16000)]
+        neko_clip = neko_voiced[: int(2.4 * 16000)]
+
+        # 1) Bystander says non-wake chatter -> rejected (filtered=True, text="")
+        r1 = self.client.post(
+            "/stt/transcribe?session_id=gw_http&neural_vad=true&speaker_lock=true&guest_wake_enabled=true&guest_wake_words=千问,小宠物",
+            content=_to_wav_bytes(boss_clip),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r1.status_code, 200)
+        j1 = r1.json()
+        self.assertTrue(j1["filtered"])
+        self.assertEqual(j1["filterReason"], "speaker_mismatch")
+        self.assertEqual(j1["text"], "")
+
+        # 2) Bystander calls wake word -> promoted to 30s guest_active window!
+        transcript_box[0] = "嘿，千问帮我看下明天天气"
+        r2 = self.client.post(
+            "/stt/transcribe?session_id=gw_http&neural_vad=true&speaker_lock=true&guest_wake_enabled=true&guest_wake_words=千问,小宠物",
+            content=_to_wav_bytes(boss_clip),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r2.status_code, 200)
+        j2 = r2.json()
+        self.assertFalse(j2["filtered"])
+        self.assertEqual(j2["text"], "嘿，千问帮我看下明天天气")
+        self.assertEqual(j2["lockState"], "guest_active")
+        self.assertEqual(j2["lockSource"], "guest_window")
+        self.assertEqual(j2["guestWakeMatched"], "千问")
+
+        # 3) Follow-up from same guest WITHOUT wake word passes during 30s TTL
+        transcript_box[0] = "那后天呢？"
+        r3 = self.client.post(
+            "/stt/transcribe?session_id=gw_http&neural_vad=true&speaker_lock=true&guest_wake_enabled=true&guest_wake_words=千问,小宠物",
+            content=_to_wav_bytes(boss_clip),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r3.status_code, 200)
+        j3 = r3.json()
+        self.assertFalse(j3["filtered"])
+        self.assertEqual(j3["text"], "那后天呢？")
+        self.assertEqual(j3["lockState"], "guest_active")
+        self.assertEqual(j3["lockSource"], "guest_window")
+
+        # 4) Owner still passes immediately while guest window is active
+        transcript_box[0] = "主人插话测试"
+        r4 = self.client.post(
+            "/stt/transcribe?session_id=gw_http&neural_vad=true&speaker_lock=true&guest_wake_enabled=true&guest_wake_words=千问,小宠物",
+            content=_to_wav_bytes(neko_clip),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r4.status_code, 200)
+        j4 = r4.json()
+        self.assertFalse(j4["filtered"])
+        self.assertEqual(j4["lockState"], "locked")
+        self.assertEqual(j4["lockSource"], "owner")
+
+        # 5) POST /speaker/reset clears active guest window immediately back to owner-only
+        rst = self.client.post("/speaker/reset", json={"session_id": "gw_http", "reason": "manual_lock"})
+        self.assertEqual(rst.status_code, 200)
+        self.assertEqual(self.client.get("/speaker/status?session_id=gw_http").json()["lockState"], "locked")
+
+        transcript_box[0] = "没喊名字的追问"
+        r5 = self.client.post(
+            "/stt/transcribe?session_id=gw_http&neural_vad=true&speaker_lock=true&guest_wake_enabled=true&guest_wake_words=千问,小宠物",
+            content=_to_wav_bytes(boss_clip),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r5.status_code, 200)
+        self.assertTrue(r5.json()["filtered"])
+
+    def test_sliding_window_overlap_slicing_separates_owner_and_bystander(self) -> None:
+        # Enroll neko_sweet as persistent owner
+        vad_neko = self.engine.speaker_gate.vad.extract_speech(self.neko_16k)
+        vad_boss = self.engine.speaker_gate.vad.extract_speech(self.boss_16k)
+        neko_v = vad_neko.speech_samples
+        boss_v = vad_boss.speech_samples
+        neko_enroll = (
+            neko_v if neko_v.size >= int(6.0 * 16000) else np.concatenate([neko_v, neko_v])
+        )[: int(6.5 * 16000)]
+
+        r_en = self.client.post(
+            "/speaker/owner/enroll?sample_rate=16000",
+            content=_to_wav_bytes(neko_enroll),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_en.status_code, 200)
+
+        # Build mixed utterance: 2.5s bystander (rtx_boss) + 2.0s owner (neko_sweet) = 4.5s total
+        # Same RMS level so near-field segment selector keeps both and sliding-window slicing must isolate owner!
+        boss_part = boss_v[: int(2.5 * 16000)].copy()
+        neko_part = neko_v[: int(2.0 * 16000)].copy()
+        target_rms = 0.12
+        boss_part *= target_rms / max(float(np.sqrt(np.mean(boss_part * boss_part))), 1e-6)
+        neko_part *= target_rms / max(float(np.sqrt(np.mean(neko_part * neko_part))), 1e-6)
+        mixed = np.concatenate([boss_part, neko_part]).astype(np.float32)
+
+        seen_samples_len: list[int] = []
+
+        def _fake_transcribe(*args, **kwargs):
+            pre = kwargs.get("predecoded_samples")
+            if pre is not None:
+                seen_samples_len.append(int(pre.size))
+            return {
+                "ok": True,
+                "text": "只有主人的片段",
+                "raw_text": "只有主人的片段",
+                "rawText": "只有主人的片段",
+                "language": "zh",
+                "duration_ms": 2000,
+                "trimmed_ms": 0,
+                "engine": "qwen3_asr",
+                "degraded": False,
+                "latency_ms": 11,
+                "backend": "qwen3_asr",
+                "durationSec": 2.0,
+                "latencyMs": 11,
+                "emotion": "",
+            }
+
+        self.engine.stt.transcribe = mock.MagicMock(side_effect=_fake_transcribe)
+
+        r_mix = self.client.post(
+            "/stt/transcribe?session_id=slice_s1&neural_vad=true&speaker_lock=true",
+            content=_to_wav_bytes(mixed),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_mix.status_code, 200)
+        jm = r_mix.json()
+        self.assertFalse(jm["filtered"], f"owner segment inside mixed clip should be rescued by overlap slicing: {jm}")
+        self.assertTrue(jm["overlapSliced"], f"expected overlapSliced=True on mixed clip: {jm}")
+        self.assertEqual(jm["text"], "只有主人的片段")
+        self.assertEqual(len(seen_samples_len), 1)
+        # ASR must receive ONLY the sliced owner audio (significantly shorter than full 4.5s mixed audio!)
+        self.assertLess(seen_samples_len[0], int(mixed.size * 0.75))
+        self.assertGreaterEqual(seen_samples_len[0], int(0.75 * 16000))
+
+    def test_voxlock_l3_gated_simultaneous_overlap_and_ref_lifecycle(self) -> None:
+        mgr = self.engine.speaker_gate
+        if not mgr.tse.voxlock_available():
+            self.skipTest("Requires installed sherpa-onnx-voxlock-int8 weights")
+
+        vad_neko = mgr.vad.extract_speech(self.neko_16k)
+        vad_boss = mgr.vad.extract_speech(self.boss_16k)
+        neko_v = vad_neko.speech_samples
+        boss_v = vad_boss.speech_samples
+        # Use second half for enrollment, first half for held-out simultaneous overlap test
+        neko_enroll = (
+            neko_v[int(2.8 * 16000) :]
+            if neko_v.size >= int(8.8 * 16000)
+            else np.concatenate([neko_v, neko_v])
+        )[: int(6.2 * 16000)]
+
+        # 1) Enroll owner -> creates BOTH owner_voiceprint.json AND owner_voxlock_ref.wav (0600)
+        r_en = self.client.post(
+            "/speaker/owner/enroll?sample_rate=16000",
+            content=_to_wav_bytes(neko_enroll),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_en.status_code, 200)
+        en = r_en.json()
+        self.assertTrue(en["enrolled"])
+        self.assertTrue(en["voxlockAvailable"])
+        self.assertTrue(en["voxlockRefReady"])
+        self.assertTrue(mgr.owner_voiceprint_path.is_file())
+        self.assertTrue(mgr.owner_voxlock_ref_path.is_file())
+        self.assertEqual(mgr.owner_voxlock_ref_path.stat().st_mode & 0o777, 0o600)
+
+        asr_samples: list[np.ndarray] = []
+
+        def _fake_transcribe(*args, **kwargs):
+            pre = kwargs.get("predecoded_samples")
+            if pre is not None:
+                asr_samples.append(pre.copy())
+            return {
+                "ok": True,
+                "text": "同秒分离成功",
+                "raw_text": "同秒分离成功",
+                "rawText": "同秒分离成功",
+                "language": "zh",
+                "duration_ms": 2500,
+                "trimmed_ms": 0,
+                "engine": "qwen3_asr",
+                "degraded": False,
+                "latency_ms": 9,
+                "backend": "qwen3_asr",
+                "durationSec": 2.5,
+                "latencyMs": 9,
+                "emotion": "",
+            }
+
+        self.engine.stt.transcribe = mock.MagicMock(side_effect=_fake_transcribe)
+
+        # 2) Clean solo owner speech -> 0 ms VoxLock overhead (tse.extract NEVER called!)
+        neko_solo = neko_v[: int(2.6 * 16000)].copy()
+        with mock.patch.object(mgr.tse, "extract", wraps=mgr.tse.extract) as spy_extract:
+            r_clean = self.client.post(
+                "/stt/transcribe?session_id=vox_s1&neural_vad=true&speaker_lock=true&overlap_sep=true",
+                content=_to_wav_bytes(neko_solo),
+                headers={"content-type": "audio/wav"},
+            )
+            self.assertEqual(r_clean.status_code, 200)
+            jc = r_clean.json()
+            self.assertFalse(jc["filtered"])
+            self.assertFalse(jc["tseApplied"])
+            self.assertEqual(spy_extract.call_count, 0)
+
+        # 3) Pure bystander -> rejected, VoxLock does NOT falsely accept
+        boss_solo = boss_v[: int(2.6 * 16000)].copy()
+        r_byst = self.client.post(
+            "/stt/transcribe?session_id=vox_s1&neural_vad=true&speaker_lock=true&overlap_sep=true",
+            content=_to_wav_bytes(boss_solo),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_byst.status_code, 200)
+        jb = r_byst.json()
+        self.assertTrue(jb["filtered"])
+        self.assertFalse(jb["tseApplied"])
+
+        # 4) 0 dB simultaneous same-second overlap (owner + bystander at equal RMS) -> VoxLock rescues!
+        mix_len = min(neko_solo.size, boss_solo.size, int(2.6 * 16000))
+        a = neko_solo[:mix_len].copy()
+        b = boss_solo[:mix_len].copy()
+        a *= 0.14 / max(float(np.sqrt(np.mean(a * a))), 1e-6)
+        b *= 0.14 / max(float(np.sqrt(np.mean(b * b))), 1e-6)
+        sim_mix = np.clip(a + b, -0.98, 0.98).astype(np.float32)
+
+        # L1 probe MUST NOT run VoxLock
+        with mock.patch.object(mgr.tse, "extract", wraps=mgr.tse.extract) as spy_probe:
+            r_pr = self.client.post(
+                "/speaker/probe?session_id=vox_s1",
+                content=_to_wav_bytes(sim_mix),
+                headers={"content-type": "audio/wav"},
+            )
+            self.assertEqual(r_pr.status_code, 200)
+            self.assertEqual(spy_probe.call_count, 0)
+
+        # L2 /stt/transcribe with overlap_sep=true rescues simultaneous 0 dB overlap via VoxLock!
+        r_sim = self.client.post(
+            "/stt/transcribe?session_id=vox_s1&neural_vad=true&speaker_lock=true&overlap_sep=true&lock_mode=strict",
+            content=_to_wav_bytes(sim_mix),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(r_sim.status_code, 200)
+        js = r_sim.json()
+        self.assertFalse(js["filtered"], f"VoxLock L3 should rescue 0 dB simultaneous overlap: {js}")
+        self.assertTrue(js["tseApplied"], f"expected tseApplied=True on 0 dB overlap: {js}")
+        self.assertEqual(js["tseBackend"], "sherpa_voxlock")
+        self.assertGreater(js["tseLatencyMs"], 0)
+        self.assertGreaterEqual(js["speakerScore"], js["threshold"])
+        self.assertEqual(js["text"], "同秒分离成功")
+
+        # 5) DELETE /speaker/owner removes BOTH owner_voiceprint.json AND owner_voxlock_ref.wav
+        r_del = self.client.delete("/speaker/owner")
+        self.assertEqual(r_del.status_code, 200)
+        self.assertFalse(mgr.owner_voiceprint_path.exists())
+        self.assertFalse(mgr.owner_voxlock_ref_path.exists())
+        st_after = self.client.get("/speaker/owner/status").json()
+        self.assertFalse(st_after["enrolled"])
+        self.assertFalse(st_after["voxlockRefReady"])
 
 
 if __name__ == "__main__":

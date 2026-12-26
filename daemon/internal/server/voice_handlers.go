@@ -3,11 +3,14 @@ package server
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -577,6 +580,8 @@ type voiceTranscribeRequest struct {
 	SampleRateC   int      `json:"sampleRate"`
 	AllowEnroll   *bool    `json:"allowEnroll"`
 	AllowEnrollSn *bool    `json:"allow_enroll"`
+	GuestBypass   *bool    `json:"guestBypass"`
+	GuestBypassSn *bool    `json:"guest_bypass"`
 }
 
 func parseBoolParam(raw string) (bool, bool) {
@@ -625,6 +630,10 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 	var allowEnroll *bool
 	if v, ok := parseBoolParam(firstNonEmpty(q.Get("allow_enroll"), q.Get("allowEnroll"), r.Header.Get("X-STT-Allow-Enroll"))); ok {
 		allowEnroll = &v
+	}
+	guestBypass := cfg.SpeakerGuestBypass
+	if v, ok := parseBoolParam(firstNonEmpty(q.Get("guest_bypass"), q.Get("guestBypass"), r.Header.Get("X-STT-Guest-Bypass"))); ok {
+		guestBypass = v
 	}
 	if sr, err := strconv.Atoi(firstNonEmpty(q.Get("sample_rate"), q.Get("sampleRate"), r.Header.Get("X-Audio-Sample-Rate"))); err == nil && sr > 0 {
 		sampleRate = sr
@@ -681,6 +690,11 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		} else if req.AllowEnrollSn != nil {
 			allowEnroll = req.AllowEnrollSn
 		}
+		if req.GuestBypass != nil {
+			guestBypass = *req.GuestBypass
+		} else if req.GuestBypassSn != nil {
+			guestBypass = *req.GuestBypassSn
+		}
 	} else {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil || len(raw) == 0 {
@@ -718,6 +732,33 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	lockMode := model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode)
 
+	guestWakeEnabled := cfg.SpeakerGuestWakeEnabled && speakerLock && !guestBypass
+	var guestWakeWords []string
+	if guestWakeEnabled {
+		var packDisplayName, packSelfName, voiceDisplayName, personaDisplayName string
+		if s.deps.PackLoader != nil {
+			if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok {
+				packDisplayName = pk.Name
+				packSelfName = pk.SelfName
+			}
+		}
+		if preset, ok := voices.Get(voices.ResolveVoiceID(cfg.VoiceID)); ok {
+			voiceDisplayName = preset.Name
+		}
+		if p := personas.MustGet(cfg.PersonaID); p.Name != "" {
+			personaDisplayName = p.Name
+		}
+		guestWakeWords = voice.BuildGuestWakeAliases(
+			packDisplayName,
+			packSelfName,
+			voiceDisplayName,
+			personaDisplayName,
+			cfg.SpeakerGuestWakeWords,
+		)
+	}
+
+	overlapSep := cfg.SpeakerOverlapSepEnabled && speakerLock && !guestBypass
+
 	tCtx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 	defer cancel()
 
@@ -727,35 +768,43 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 	)
 	if s.deps.VoiceProviders != nil {
 		out, err = s.deps.VoiceProviders.Transcribe(tCtx, voiceprovider.STTRequest{
-			Audio:       audioBytes,
-			ContentType: ct,
-			SampleRate:  sampleRate,
-			Language:    language,
-			Hotwords:    selectedHotwords,
-			Backend:     backend,
-			PackID:      cfg.PackID,
-			SessionID:   sessionID,
-			Source:      source,
-			NeuralVAD:   neuralVAD,
-			SpeakerLock: speakerLock,
-			LockMode:    lockMode,
-			AllowEnroll: allowEnroll,
+			Audio:            audioBytes,
+			ContentType:      ct,
+			SampleRate:       sampleRate,
+			Language:         language,
+			Hotwords:         selectedHotwords,
+			Backend:          backend,
+			PackID:           cfg.PackID,
+			SessionID:        sessionID,
+			Source:           source,
+			NeuralVAD:        neuralVAD,
+			SpeakerLock:      speakerLock,
+			GuestBypass:      guestBypass,
+			GuestWakeEnabled: guestWakeEnabled,
+			GuestWakeWords:   guestWakeWords,
+			OverlapSep:       overlapSep,
+			LockMode:         lockMode,
+			AllowEnroll:      allowEnroll,
 		})
 	} else {
 		var res tts.TranscribeResponse
 		res, err = s.deps.TTS.TranscribeWithOptions(tCtx, audioBytes, tts.TranscribeOptions{
-			Backend:     backend,
-			Language:    language,
-			Hotwords:    selectedHotwords,
-			PackID:      cfg.PackID,
-			SampleRate:  sampleRate,
-			ContentType: ct,
-			SessionID:   sessionID,
-			Source:      source,
-			NeuralVAD:   neuralVAD,
-			SpeakerLock: speakerLock,
-			LockMode:    lockMode,
-			AllowEnroll: allowEnroll,
+			Backend:          backend,
+			Language:         language,
+			Hotwords:         selectedHotwords,
+			PackID:           cfg.PackID,
+			SampleRate:       sampleRate,
+			ContentType:      ct,
+			SessionID:        sessionID,
+			Source:           source,
+			NeuralVAD:        neuralVAD,
+			SpeakerLock:      speakerLock,
+			GuestBypass:      guestBypass,
+			GuestWakeEnabled: guestWakeEnabled,
+			GuestWakeWords:   guestWakeWords,
+			OverlapSep:       overlapSep,
+			LockMode:         lockMode,
+			AllowEnroll:      allowEnroll,
 		})
 		out = voiceprovider.STTResult{
 			OK:                res.OK,
@@ -780,6 +829,14 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 			LockState:         res.LockState,
 			EnrolledSpeechSec: res.EnrolledSpeechSec,
 			RejectedStreak:    res.RejectedStreak,
+			OwnerEnrolled:     res.OwnerEnrolled,
+			OwnerSpeechSec:    res.OwnerSpeechSec,
+			LockSource:        res.LockSource,
+			GuestWakeMatched:  res.GuestWakeMatched,
+			OverlapSliced:     res.OverlapSliced,
+			TSEApplied:        res.TSEApplied,
+			TSEBackend:        res.TSEBackend,
+			TSELatencyMs:      res.TSELatencyMs,
 		}
 	}
 	if err != nil {
@@ -1308,11 +1365,387 @@ type voiceSpeakerProbeRequest struct {
 	NeuralVADC    *bool  `json:"neuralVad"`
 	SpeakerLock   *bool  `json:"speaker_lock"`
 	SpeakerLockC  *bool  `json:"speakerLock"`
+	GuestBypass   *bool  `json:"guest_bypass"`
+	GuestBypassC  *bool  `json:"guestBypass"`
+}
+
+type voiceSpeakerOwnerEnrollRequest struct {
+	AudioBase64    string   `json:"audioBase64"`
+	AudioBase64Sn  string   `json:"audio_base64"`
+	AudioB64       string   `json:"audio_b64"`
+	SampleRate     int      `json:"sample_rate"`
+	SampleRateC    int      `json:"sampleRate"`
+	Append         *bool    `json:"append"`
+	MinSpeechSec   *float64 `json:"min_speech_sec"`
+	MinSpeechSecC  *float64 `json:"minSpeechSec"`
+}
+
+const (
+	ownerVoiceprintFilename = "owner_voiceprint.json"
+	ownerVoxLockRefFilename = "owner_voxlock_ref.wav"
+	campplusModelFilename   = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+	voxlockModelDirname     = "sherpa-onnx-voxlock-int8"
+)
+
+func (s *Server) ownerVoxLockRefPaths() []string {
+	vpPaths := s.ownerVoiceprintPaths()
+	out := make([]string, 0, len(vpPaths))
+	for _, p := range vpPaths {
+		out = append(out, filepath.Join(filepath.Dir(p), ownerVoxLockRefFilename))
+	}
+	return out
+}
+
+func (s *Server) hasLocalVoxLockRef() bool {
+	for _, p := range s.ownerVoxLockRefPaths() {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 44 {
+			return true
+		}
+	}
+	return false
+}
+
+func isVoxLockDirValid(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	enrollInfo, err := os.Stat(filepath.Join(dir, "enroll.onnx"))
+	if err != nil || enrollInfo.IsDir() {
+		return false
+	}
+	if chunkInfo, err := os.Stat(filepath.Join(dir, "chunk_int8.onnx")); err == nil && !chunkInfo.IsDir() {
+		return true
+	}
+	if chunkInfo, err := os.Stat(filepath.Join(dir, "chunk.onnx")); err == nil && !chunkInfo.IsDir() {
+		return true
+	}
+	return false
+}
+
+func (s *Server) isVoxLockModelAvailableOnDisk() bool {
+	if envVox := strings.TrimSpace(os.Getenv("AGY_PET_VOXLOCK_DIR")); envVox != "" {
+		low := strings.ToLower(envVox)
+		if low == "none" || low == "off" || low == "0" || low == "false" {
+			return false
+		}
+		if isVoxLockDirValid(envVox) {
+			return true
+		}
+	}
+	var dirs []string
+	if envModels := strings.TrimSpace(os.Getenv("AGY_PET_MODELS_DIR")); envModels != "" {
+		dirs = append(dirs, envModels)
+	}
+	if s.deps.VoiceRuntime != nil {
+		if d := strings.TrimSpace(s.deps.VoiceRuntime.ModelsDir()); d != "" {
+			dirs = append(dirs, d)
+		}
+		if src := strings.TrimSpace(s.deps.VoiceRuntime.ResolveVoiceEngineSourceDir()); src != "" {
+			dirs = append(dirs, filepath.Join(src, "models"))
+		}
+	}
+	if strings.TrimSpace(os.Getenv("AGY_PET_DATA_DIR")) == "" {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			dirs = append(dirs, filepath.Join(home, "Library", "Application Support", "AgyPet", "models"))
+		}
+	}
+	for _, d := range dirs {
+		if isVoxLockDirValid(filepath.Join(d, voxlockModelDirname)) || isVoxLockDirValid(filepath.Join(d, "voxlock")) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) ownerVoiceprintPaths() []string {
+	if envDir := strings.TrimSpace(os.Getenv("AGY_PET_VOICE_DATA_DIR")); envDir != "" {
+		return []string{filepath.Join(filepath.Clean(envDir), ownerVoiceprintFilename)}
+	}
+	if dataDir := strings.TrimSpace(os.Getenv("AGY_PET_DATA_DIR")); dataDir != "" {
+		dir := filepath.Join(filepath.Clean(dataDir), "voice-data")
+		if s.deps.VoiceRuntime != nil && strings.TrimSpace(s.deps.VoiceRuntime.VoiceDataDir()) != "" {
+			dir = s.deps.VoiceRuntime.VoiceDataDir()
+		}
+		return []string{filepath.Join(dir, ownerVoiceprintFilename)}
+	}
+	var out []string
+	seen := map[string]struct{}{}
+	add := func(p string) {
+		p = filepath.Clean(p)
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	if s.deps.VoiceRuntime != nil && strings.TrimSpace(s.deps.VoiceRuntime.VoiceDataDir()) != "" {
+		add(filepath.Join(s.deps.VoiceRuntime.VoiceDataDir(), ownerVoiceprintFilename))
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		add(filepath.Join(home, ".config", "agy-pet", ownerVoiceprintFilename))
+	}
+	return out
+}
+
+func (s *Server) isSpeakerModelAvailableOnDisk() bool {
+	if envModel := strings.TrimSpace(os.Getenv("AGY_PET_SPEAKER_MODEL")); envModel != "" {
+		if info, err := os.Stat(envModel); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	var dirs []string
+	if envModels := strings.TrimSpace(os.Getenv("AGY_PET_MODELS_DIR")); envModels != "" {
+		dirs = append(dirs, envModels)
+	}
+	if s.deps.VoiceRuntime != nil {
+		if d := strings.TrimSpace(s.deps.VoiceRuntime.ModelsDir()); d != "" {
+			dirs = append(dirs, d)
+		}
+		if src := strings.TrimSpace(s.deps.VoiceRuntime.ResolveVoiceEngineSourceDir()); src != "" {
+			dirs = append(dirs, filepath.Join(src, "models"))
+		}
+	}
+	for _, d := range dirs {
+		if info, err := os.Stat(filepath.Join(d, campplusModelFilename)); err == nil && !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) readLocalOwnerVoiceprintStatus() tts.OwnerVoiceprintStatus {
+	st := tts.OwnerVoiceprintStatus{
+		OK:               true,
+		Enrolled:         false,
+		Available:        s.isSpeakerModelAvailableOnDisk(),
+		Model:            "campplus",
+		VoxLockAvailable: s.isVoxLockModelAvailableOnDisk(),
+		VoxLockRefReady:  s.hasLocalVoxLockRef(),
+	}
+	for _, p := range s.ownerVoiceprintPaths() {
+		raw, err := os.ReadFile(p)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		var disk struct {
+			Version     int       `json:"version"`
+			Model       string    `json:"model"`
+			Dim         int       `json:"dim"`
+			Embedding   []float64 `json:"embedding"`
+			SpeechSec   float64   `json:"speechSec"`
+			SampleCount int       `json:"sampleCount"`
+			RMSRef      float64   `json:"rmsRef"`
+			CreatedAt   string    `json:"createdAt"`
+			UpdatedAt   string    `json:"updatedAt"`
+		}
+		if err := json.Unmarshal(raw, &disk); err != nil {
+			continue
+		}
+		if disk.Version != 1 || len(disk.Embedding) == 0 {
+			continue
+		}
+		dim := disk.Dim
+		if dim <= 0 {
+			dim = len(disk.Embedding)
+		}
+		if dim != len(disk.Embedding) {
+			continue
+		}
+		sampleCount := disk.SampleCount
+		if sampleCount <= 0 {
+			sampleCount = 1
+		}
+		st.Enrolled = true
+		st.Dim = dim
+		st.SpeechSec = disk.SpeechSec
+		st.SampleCount = sampleCount
+		st.RMSRef = disk.RMSRef
+		st.CreatedAt = disk.CreatedAt
+		st.UpdatedAt = disk.UpdatedAt
+		if st.UpdatedAt == "" {
+			st.UpdatedAt = st.CreatedAt
+		}
+		return st
+	}
+	return st
+}
+
+// handleVoiceSpeakerOwnerStatus implements GET /api/voice/speaker/owner/status.
+// When voice-engine is sleeping, reads owner_voiceprint.json metadata directly without waking it.
+func (s *Server) handleVoiceSpeakerOwnerStatus(w http.ResponseWriter, r *http.Request) {
+	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
+		stCtx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		res, err := s.deps.TTS.SpeakerOwnerStatus(stCtx)
+		cancel()
+		if err == nil {
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		log.Printf("voice speaker owner status: voice-engine failed, falling back to local metadata: %v", err)
+	}
+	writeJSON(w, http.StatusOK, s.readLocalOwnerVoiceprintStatus())
+}
+
+// handleVoiceSpeakerOwnerEnroll implements POST /api/voice/speaker/owner/enroll.
+// Accepts raw WAV/PCM16 or JSON audioBase64, proxies to voice-engine (waking if needed),
+// broadcasts SSE "owner_voiceprint" on success, and returns HTTP 400 on insufficient_speech.
+func (s *Server) handleVoiceSpeakerOwnerEnroll(w http.ResponseWriter, r *http.Request) {
+	if s.deps.TTS == nil {
+		writeError(w, http.StatusServiceUnavailable, "voice engine unavailable")
+		return
+	}
+
+	q := r.URL.Query()
+	sampleRate := 16000
+	if sr, err := strconv.Atoi(firstNonEmpty(q.Get("sample_rate"), q.Get("sampleRate"), r.Header.Get("X-Audio-Sample-Rate"))); err == nil && sr > 0 {
+		sampleRate = sr
+	}
+	appendMode := false
+	if v, ok := parseBoolParam(firstNonEmpty(q.Get("append"), r.Header.Get("X-Speaker-Append"))); ok {
+		appendMode = v
+	}
+	minSpeechSec := 3.0
+	if rawMin := firstNonEmpty(q.Get("min_speech_sec"), q.Get("minSpeechSec"), r.Header.Get("X-Speaker-Min-Speech-Sec")); rawMin != "" {
+		if parsed, err := strconv.ParseFloat(rawMin, 64); err == nil && parsed > 0 {
+			minSpeechSec = parsed
+		}
+	}
+
+	var (
+		audioBytes []byte
+		audioCT    string
+	)
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	audioCT = ct
+
+	if strings.HasPrefix(ct, "application/json") {
+		var req voiceSpeakerOwnerEnrollRequest
+		if err := decodeJSON(r.Body, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
+			return
+		}
+		b64 := firstNonEmpty(req.AudioBase64, req.AudioBase64Sn, req.AudioB64)
+		decoded, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(decoded) == 0 {
+			writeError(w, http.StatusBadRequest, "valid audioBase64 is required")
+			return
+		}
+		audioBytes = decoded
+		if isValidWAVAudio(decoded, false) {
+			audioCT = "audio/wav"
+		} else {
+			audioCT = "audio/pcm"
+		}
+		if req.SampleRate > 0 {
+			sampleRate = req.SampleRate
+		} else if req.SampleRateC > 0 {
+			sampleRate = req.SampleRateC
+		}
+		if req.Append != nil {
+			appendMode = *req.Append
+		}
+		if req.MinSpeechSec != nil && *req.MinSpeechSec > 0 {
+			minSpeechSec = *req.MinSpeechSec
+		} else if req.MinSpeechSecC != nil && *req.MinSpeechSecC > 0 {
+			minSpeechSec = *req.MinSpeechSecC
+		}
+	} else {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil || len(raw) == 0 {
+			writeError(w, http.StatusBadRequest, "non-empty audio body is required")
+			return
+		}
+		if isWAVContentType(ct) && !isValidWAVAudio(raw, false) {
+			writeError(w, http.StatusBadRequest, "invalid wav audio header")
+			return
+		}
+		audioBytes = raw
+		if audioCT == "" {
+			if isValidWAVAudio(raw, false) {
+				audioCT = "audio/wav"
+			} else {
+				audioCT = "audio/pcm"
+			}
+		}
+	}
+
+	eCtx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	res, err := s.deps.TTS.SpeakerOwnerEnroll(eCtx, audioBytes, audioCT, sampleRate, appendMode, minSpeechSec)
+	if err != nil {
+		var enrollErr *tts.OwnerEnrollError
+		if errors.As(err, &enrollErr) {
+			status := enrollErr.StatusCode
+			if status < 400 || status >= 600 {
+				status = http.StatusBadRequest
+			}
+			payload := map[string]any{
+				"ok":    false,
+				"error": enrollErr.Error(),
+			}
+			if enrollErr.Code != "" {
+				payload["code"] = enrollErr.Code
+			}
+			if enrollErr.Code == "insufficient_speech" || enrollErr.SpeechSec > 0 {
+				payload["speechSec"] = enrollErr.SpeechSec
+			}
+			writeJSON(w, status, payload)
+			return
+		}
+		log.Printf("voice speaker owner enroll failed: %v", err)
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+
+	s.broadcastEvent("owner_voiceprint", res)
+	writeJSON(w, http.StatusOK, res)
+}
+
+// handleVoiceSpeakerOwnerDelete implements DELETE /api/voice/speaker/owner.
+// Removes local owner_voiceprint.json, notifies running voice-engine if ready, and broadcasts SSE "owner_voiceprint".
+func (s *Server) handleVoiceSpeakerOwnerDelete(w http.ResponseWriter, r *http.Request) {
+	for _, p := range s.ownerVoiceprintPaths() {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("voice speaker owner delete: remove %s failed: %v", p, err)
+		}
+	}
+	for _, p := range s.ownerVoxLockRefPaths() {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("voice speaker owner delete: remove %s failed: %v", p, err)
+		}
+	}
+	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
+		dCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		_, err := s.deps.TTS.SpeakerOwnerDelete(dCtx)
+		cancel()
+		if err != nil {
+			log.Printf("voice speaker owner delete: voice-engine call failed: %v", err)
+		}
+	}
+	clearedStatus := s.readLocalOwnerVoiceprintStatus()
+	clearedStatus.Enrolled = false
+	clearedStatus.VoxLockRefReady = false
+	clearedStatus.Dim = 0
+	clearedStatus.SpeechSec = 0
+	clearedStatus.SampleCount = 0
+	clearedStatus.RMSRef = 0
+	clearedStatus.CreatedAt = ""
+	clearedStatus.UpdatedAt = ""
+	s.broadcastEvent("owner_voiceprint", clearedStatus)
+	writeJSON(w, http.StatusOK, tts.OwnerDeleteResponse{
+		OK:       true,
+		Enrolled: false,
+		Deleted:  true,
+	})
 }
 
 // handleVoiceSpeakerStatus implements GET /api/voice/speaker/status, proxying to voice-engine
-// when ready and returning a graceful 200 unavailable status when sleeping or unreachable.
+// when ready and returning a graceful 200 status (enriched with local owner metadata & guestBypass) when sleeping.
 func (s *Server) handleVoiceSpeakerStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := model.DefaultConfig()
+	if s.deps.ConfigStore != nil {
+		cfg = s.deps.ConfigStore.Get()
+	}
 	q := r.URL.Query()
 	sessionID := firstNonEmpty(q.Get("session_id"), q.Get("sessionId"), r.Header.Get("X-STT-Session-Id"))
 	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
@@ -1320,21 +1753,51 @@ func (s *Server) handleVoiceSpeakerStatus(w http.ResponseWriter, r *http.Request
 		res, err := s.deps.TTS.SpeakerStatus(stCtx, sessionID)
 		cancel()
 		if err == nil {
+			res.GuestBypass = cfg.SpeakerGuestBypass
+			if cfg.SpeakerGuestBypass {
+				res.LockState = "guest_bypass"
+				res.LockSource = "guest"
+			} else if res.LockSource == "" {
+				if res.OwnerEnrolled {
+					res.LockSource = "owner"
+				} else if res.LockState != "" && res.LockState != "unlocked" {
+					res.LockSource = "session"
+				} else {
+					res.LockSource = "none"
+				}
+			}
 			writeJSON(w, http.StatusOK, res)
 			return
 		}
 		log.Printf("voice speaker status: voice-engine failed, returning graceful unavailable: %v", err)
 	}
-	mode := model.SpeakerLockModeBalanced
-	if s.deps.ConfigStore != nil {
-		mode = model.NormalizeSpeakerLockMode(s.deps.ConfigStore.Get().SpeakerLockMode)
+	mode := model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode)
+	ownerSt := s.readLocalOwnerVoiceprintStatus()
+	lockState := "unlocked"
+	lockSource := "none"
+	enrolledSec := 0.0
+	if cfg.SpeakerGuestBypass {
+		lockState = "guest_bypass"
+		lockSource = "guest"
+		if ownerSt.Enrolled {
+			enrolledSec = ownerSt.SpeechSec
+		}
+	} else if ownerSt.Enrolled {
+		lockState = "locked"
+		lockSource = "owner"
+		enrolledSec = ownerSt.SpeechSec
 	}
 	writeJSON(w, http.StatusOK, tts.SpeakerStatusResponse{
-		OK:        true,
-		Available: false,
-		LockState: "unlocked",
-		SessionID: sessionID,
-		Mode:      mode,
+		OK:                true,
+		Available:         false,
+		LockState:         lockState,
+		EnrolledSpeechSec: enrolledSec,
+		SessionID:         sessionID,
+		Mode:              mode,
+		OwnerEnrolled:     ownerSt.Enrolled,
+		OwnerSpeechSec:    ownerSt.SpeechSec,
+		LockSource:        lockSource,
+		GuestBypass:       cfg.SpeakerGuestBypass,
 	})
 }
 
@@ -1405,6 +1868,10 @@ func (s *Server) handleVoiceSpeakerProbe(w http.ResponseWriter, r *http.Request)
 	if v, ok := parseBoolParam(firstNonEmpty(q.Get("speaker_lock"), q.Get("speakerLock"), r.Header.Get("X-STT-Speaker-Lock"))); ok {
 		speakerLock = v
 	}
+	guestBypass := cfg.SpeakerGuestBypass
+	if v, ok := parseBoolParam(firstNonEmpty(q.Get("guest_bypass"), q.Get("guestBypass"), r.Header.Get("X-STT-Guest-Bypass"), r.Header.Get("X-Speaker-Guest-Bypass"))); ok {
+		guestBypass = v
+	}
 
 	var (
 		audioBytes []byte
@@ -1458,6 +1925,11 @@ func (s *Server) handleVoiceSpeakerProbe(w http.ResponseWriter, r *http.Request)
 		} else if req.SpeakerLockC != nil {
 			speakerLock = *req.SpeakerLockC
 		}
+		if req.GuestBypass != nil {
+			guestBypass = *req.GuestBypass
+		} else if req.GuestBypassC != nil {
+			guestBypass = *req.GuestBypassC
+		}
 	} else {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil || len(raw) == 0 {
@@ -1480,7 +1952,7 @@ func (s *Server) handleVoiceSpeakerProbe(w http.ResponseWriter, r *http.Request)
 
 	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
 		pCtx, cancel := context.WithTimeout(r.Context(), 650*time.Millisecond)
-		res, err := s.deps.TTS.SpeakerProbe(pCtx, audioBytes, audioCT, sampleRate, sessionID, mode, allowEnroll, neuralVAD, speakerLock)
+		res, err := s.deps.TTS.SpeakerProbe(pCtx, audioBytes, audioCT, sampleRate, sessionID, mode, allowEnroll, neuralVAD, speakerLock, guestBypass)
 		cancel()
 		if err == nil {
 			writeJSON(w, http.StatusOK, res)
@@ -1489,13 +1961,20 @@ func (s *Server) handleVoiceSpeakerProbe(w http.ResponseWriter, r *http.Request)
 		log.Printf("voice speaker probe: voice-engine failed/timed out, allowing pass-through: %v", err)
 	}
 
+	fallbackLockState := "unlocked"
+	fallbackLockSource := "none"
+	if guestBypass {
+		fallbackLockState = "guest_bypass"
+		fallbackLockSource = "guest"
+	}
 	writeJSON(w, http.StatusOK, tts.SpeakerProbeResponse{
-		OK:        true,
-		Available: false,
-		HasSpeech: true,
-		Allowed:   true,
-		Filtered:  false,
-		LockState: "unlocked",
+		OK:         true,
+		Available:  false,
+		HasSpeech:  true,
+		Allowed:    true,
+		Filtered:   false,
+		LockState:  fallbackLockState,
+		LockSource: fallbackLockSource,
 	})
 }
 

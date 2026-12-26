@@ -441,6 +441,10 @@ struct AppConfig: Codable, Equatable {
     var sttFinalizeTimeoutSec: Double
     var speakerLockEnabled: Bool
     var speakerLockMode: String
+    var speakerGuestBypass: Bool
+    var speakerGuestWakeEnabled: Bool
+    var speakerGuestWakeWords: [String]
+    var speakerOverlapSepEnabled: Bool
     var neuralVadEnabled: Bool
     var taskReportMode: String
     var jealousyEnabled: Bool
@@ -862,6 +866,10 @@ struct AppConfig: Codable, Equatable {
         sttFinalizeTimeoutSec: 1.2,
         speakerLockEnabled: true,
         speakerLockMode: "balanced",
+        speakerGuestBypass: false,
+        speakerGuestWakeEnabled: true,
+        speakerGuestWakeWords: [],
+        speakerOverlapSepEnabled: true,
         neuralVadEnabled: true,
         taskReportMode: TaskReportMode.dispatched.rawValue,
         jealousyEnabled: true,
@@ -933,6 +941,10 @@ struct AppConfig: Codable, Equatable {
         sttFinalizeTimeoutSec: Double = 1.2,
         speakerLockEnabled: Bool = true,
         speakerLockMode: String = "balanced",
+        speakerGuestBypass: Bool = false,
+        speakerGuestWakeEnabled: Bool = true,
+        speakerGuestWakeWords: [String] = [],
+        speakerOverlapSepEnabled: Bool = true,
         neuralVadEnabled: Bool = true,
         taskReportMode: String = TaskReportMode.dispatched.rawValue,
         jealousyEnabled: Bool,
@@ -989,6 +1001,10 @@ struct AppConfig: Codable, Equatable {
         self.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalizeTimeoutSec))
         self.speakerLockEnabled = speakerLockEnabled
         self.speakerLockMode = Self.normalizeSpeakerLockMode(speakerLockMode)
+        self.speakerGuestBypass = speakerGuestBypass
+        self.speakerGuestWakeEnabled = speakerGuestWakeEnabled
+        self.speakerGuestWakeWords = speakerGuestWakeWords
+        self.speakerOverlapSepEnabled = speakerOverlapSepEnabled
         self.neuralVadEnabled = neuralVadEnabled
         self.taskReportMode = taskReportMode
         self.jealousyEnabled = jealousyEnabled
@@ -1079,6 +1095,10 @@ struct AppConfig: Codable, Equatable {
         self.sttFinalizeTimeoutSec = min(3.0, max(0.4, rawFinalize > 0 ? rawFinalize : d.sttFinalizeTimeoutSec))
         self.speakerLockEnabled = (try? c.decode(Bool.self, forKey: .speakerLockEnabled)) ?? d.speakerLockEnabled
         self.speakerLockMode = Self.normalizeSpeakerLockMode(try? c.decode(String.self, forKey: .speakerLockMode))
+        self.speakerGuestBypass = (try? c.decode(Bool.self, forKey: .speakerGuestBypass)) ?? d.speakerGuestBypass
+        self.speakerGuestWakeEnabled = (try? c.decode(Bool.self, forKey: .speakerGuestWakeEnabled)) ?? d.speakerGuestWakeEnabled
+        self.speakerGuestWakeWords = (try? c.decode([String].self, forKey: .speakerGuestWakeWords)) ?? d.speakerGuestWakeWords
+        self.speakerOverlapSepEnabled = (try? c.decode(Bool.self, forKey: .speakerOverlapSepEnabled)) ?? d.speakerOverlapSepEnabled
         self.neuralVadEnabled = (try? c.decode(Bool.self, forKey: .neuralVadEnabled)) ?? d.neuralVadEnabled
         self.taskReportMode = (try? c.decode(String.self, forKey: .taskReportMode)) ?? d.taskReportMode
         self.jealousyEnabled = (try? c.decode(Bool.self, forKey: .jealousyEnabled)) ?? d.jealousyEnabled

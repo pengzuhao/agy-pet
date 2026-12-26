@@ -14,18 +14,24 @@ Runs strictly on CPU via `sherpa-onnx` (NEVER touches MLX `METAL_LOCK`):
 from __future__ import annotations
 
 import gc
+import json
 import logging
 import os
+import tempfile
 import threading
 import time
+import wave
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
+import unicodedata
 
 import numpy as np
 
 from stt import STT_SAMPLE_RATE, _resolve_default_stt_idle_unload_sec, trim_silence_pcm
+from tse_extractor import TargetSpeakerExtractor, should_trigger_tse
 
 logger = logging.getLogger("agy-pet.voice-engine.speaker_gate")
 
@@ -35,6 +41,68 @@ MAX_SESSIONS = 16
 TEN_VAD_FILENAME = "ten-vad.onnx"
 SILERO_VAD_FILENAME = "silero_vad.onnx"
 CAMPPLUS_FILENAME = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+OWNER_VOICEPRINT_FILENAME = "owner_voiceprint.json"
+OWNER_VOXLOCK_REF_FILENAME = "owner_voxlock_ref.wav"
+OWNER_VOICEPRINT_VERSION = 1
+
+# Persistent owner voiceprint enrollment & verification parameters
+OWNER_ENROLL_MIN_SPEECH_SEC = 3.0
+OWNER_MULTI_WINDOW_MIN_SEC = 5.5
+OWNER_VOXLOCK_REF_TARGET_SEC = 4.0
+OWNER_VOXLOCK_REF_MAX_SEC = 4.5
+OWNER_NEAR_FIELD_MIN_REF_RMS = 0.04
+OWNER_NEAR_FIELD_MIN_RATIO = 0.12
+OWNER_NEAR_FIELD_SCORE_MARGIN = 0.06
+TSE_GATE_MIN_OWNER_FLOOR = 0.24
+TSE_BORDERLINE_MARGIN = 0.04
+
+# Temporary guest wake unlock & 30s guest window parameters
+GUEST_SESSION_TTL_SEC = 30.0
+PENDING_GUEST_TTL_SEC = 5.0
+GUEST_WAKE_NEAR_FIELD_RATIO = 0.22
+GUEST_WAKE_REPLAY_REJECT_SCORE = 0.80
+GUEST_WAKE_REPLAY_REJECT_CONF = 0.65
+GUEST_WAKE_LEADING_WINDOW_RUNES = 14
+
+_GUEST_WAKE_LEADING_FILLERS: tuple[str, ...] = (
+    "帮我问一下",
+    "麻烦问一下",
+    "我想问一下",
+    "帮我问下",
+    "麻烦问下",
+    "我想问下",
+    "请问一下",
+    "请问",
+    "你好",
+    "您好",
+    "哈喽",
+    "hello",
+    "hey",
+    "hi",
+    "那个",
+    "这个",
+    "哎呀",
+    "喂",
+    "嘿",
+    "嗨",
+    "哎",
+    "诶",
+    "欸",
+    "嗯",
+    "呃",
+    "啊",
+    "哦",
+)
+
+# 1-second sliding-window overlap slicing parameters
+OVERLAP_SLICE_WINDOW_SEC = 1.0
+OVERLAP_SLICE_HOP_SEC = 0.5
+OVERLAP_SLICE_MAX_WINDOWS = 10
+OVERLAP_SLICE_MIN_TOTAL_SEC = 1.6
+OVERLAP_SLICE_BORDERLINE_MIN_SEC = 2.2
+OVERLAP_SLICE_BORDERLINE_MARGIN = 0.08
+OVERLAP_SLICE_MIN_KEPT_SEC = 0.75
+OVERLAP_SLICE_PAD_SEC = 0.08
 
 # Enrollment & verification parameters
 # Require >= 1.10s of clean voiced speech before initial enrollment so 2-3 char greetings
@@ -119,6 +187,290 @@ def _median_spectral_flatness(samples: np.ndarray, frame_len: int = 400) -> floa
     return float(np.median(geo / arith))
 
 
+class InsufficientSpeechError(ValueError):
+    """Raised when owner enrollment audio has less voiced speech than min_speech_sec."""
+
+    def __init__(self, speech_sec: float, min_speech_sec: float) -> None:
+        self.speech_sec = float(speech_sec)
+        self.min_speech_sec = float(min_speech_sec)
+        super().__init__(
+            f"有效语音时长不足（{self.speech_sec:.1f}s < {self.min_speech_sec:.1f}s），请靠近麦克风清晰朗读。"
+        )
+
+
+def resolve_owner_voiceprint_path(voice_data_dir: Path | None = None) -> Path:
+    """Resolve persistent owner_voiceprint.json path (AGY_PET_VOICE_DATA_DIR or ~/.config/agy-pet)."""
+    if voice_data_dir is not None:
+        return Path(voice_data_dir).expanduser() / OWNER_VOICEPRINT_FILENAME
+    env_dir = os.environ.get("AGY_PET_VOICE_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser() / OWNER_VOICEPRINT_FILENAME
+    return Path.home() / ".config" / "agy-pet" / OWNER_VOICEPRINT_FILENAME
+
+
+def _select_voxlock_ref_window(samples_16k_f32: np.ndarray, sample_rate: int = GATE_SAMPLE_RATE) -> np.ndarray:
+    """Pick a clean 3.5-4.5s contiguous voiced slice for VoxLock local speaker enrollment."""
+    x = np.asarray(samples_16k_f32, dtype=np.float32)
+    max_len = int(round(OWNER_VOXLOCK_REF_MAX_SEC * sample_rate))
+    target_len = int(round(OWNER_VOXLOCK_REF_TARGET_SEC * sample_rate))
+    if x.size <= max_len:
+        return x.copy()
+    # Slide in 0.25s steps to pick the highest-RMS contiguous 4.0s voiced window
+    step = max(1, int(round(0.25 * sample_rate)))
+    best_start = 0
+    best_energy = -1.0
+    for s in range(0, x.size - target_len + 1, step):
+        seg = x[s : s + target_len]
+        e = float(np.mean(seg * seg))
+        if e > best_energy:
+            best_energy = e
+            best_start = s
+    return x[best_start : best_start + target_len].copy()
+
+
+def _write_wav_16k_mono_atomic_0600(path: Path, samples_16k_f32: np.ndarray, sample_rate: int = GATE_SAMPLE_RATE) -> None:
+    """Atomically write 16kHz mono PCM16 WAV with 0600 permissions for local-only VoxLock ref."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    x = np.asarray(samples_16k_f32, dtype=np.float32)
+    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+    pcm = (np.clip(x, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=str(path.parent),
+            prefix=".owner_voxlock_ref.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = tmp.name
+            os.chmod(tmp_path, 0o600)
+            with wave.open(tmp, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(int(sample_rate))
+                wf.writeframes(pcm)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _compute_voiced_rms_stats(samples: np.ndarray, sample_rate: int = GATE_SAMPLE_RATE) -> tuple[float, float]:
+    """Compute (rms_ref, rms_p50) over voiced speech samples."""
+    x = np.asarray(samples, dtype=np.float32)
+    if x.size == 0:
+        return 0.0, 0.0
+    overall_rms = float(np.sqrt(np.mean(x * x)))
+    frame_len = max(160, int(round(sample_rate * 0.05)))  # 50ms frames
+    if x.size < frame_len:
+        return round(overall_rms, 5), round(overall_rms, 5)
+    n_frames = x.size // frame_len
+    frames = x[: n_frames * frame_len].reshape(n_frames, frame_len)
+    frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+    active = frame_rms[frame_rms >= 0.002]
+    src = active if active.size > 0 else frame_rms
+    rms_p50 = float(np.percentile(src, 50))
+    return round(overall_rms, 5), round(rms_p50, 5)
+
+
+@dataclass
+class OwnerVoiceprintProfile:
+    embedding: np.ndarray
+    dim: int
+    speech_sec: float
+    sample_count: int
+    rms_ref: float
+    rms_p50: float
+    created_at: str
+    updated_at: str
+    model: str = CAMPPLUS_FILENAME
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "version": OWNER_VOICEPRINT_VERSION,
+            "model": self.model or CAMPPLUS_FILENAME,
+            "dim": int(self.dim),
+            "embedding": [float(v) for v in self.embedding.tolist()],
+            "speechSec": round(float(self.speech_sec), 3),
+            "sampleCount": int(self.sample_count),
+            "rmsRef": round(float(self.rms_ref), 5),
+            "rmsP50": round(float(self.rms_p50), 5),
+            "createdAt": self.created_at,
+            "updatedAt": self.updated_at,
+        }
+
+    @classmethod
+    def from_json_dict(cls, data: dict[str, Any]) -> OwnerVoiceprintProfile | None:
+        if not isinstance(data, dict):
+            return None
+        version = data.get("version")
+        if version != OWNER_VOICEPRINT_VERSION:
+            return None
+        raw_emb = data.get("embedding")
+        if not isinstance(raw_emb, list) or len(raw_emb) == 0:
+            return None
+        try:
+            arr = np.asarray(raw_emb, dtype=np.float32)
+        except Exception:
+            return None
+        if arr.ndim != 1 or not np.all(np.isfinite(arr)):
+            return None
+        dim = int(data.get("dim") or arr.size)
+        if dim <= 0 or dim != int(arr.size):
+            return None
+        normed = _l2_normalize(arr)
+        if normed is None:
+            return None
+        try:
+            speech_sec = max(0.0, float(data.get("speechSec") or 0.0))
+            sample_count = max(1, int(data.get("sampleCount") or 1))
+            rms_ref = max(0.0, float(data.get("rmsRef") or 0.0))
+            rms_p50 = max(0.0, float(data.get("rmsP50") or 0.0))
+        except (TypeError, ValueError):
+            return None
+        created_at = str(data.get("createdAt") or "")
+        updated_at = str(data.get("updatedAt") or created_at)
+        model_name = str(data.get("model") or CAMPPLUS_FILENAME)
+        return cls(
+            embedding=normed,
+            dim=dim,
+            speech_sec=speech_sec,
+            sample_count=sample_count,
+            rms_ref=rms_ref,
+            rms_p50=rms_p50,
+            created_at=created_at,
+            updated_at=updated_at,
+            model=model_name,
+        )
+
+
+def _is_ascii_alnum(ch: str) -> bool:
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9")
+
+
+def _is_pure_ascii_alnum(s: str) -> bool:
+    return bool(s) and all(_is_ascii_alnum(c) for c in s)
+
+
+def _normalize_wake_token(s: str) -> str:
+    out: list[str] = []
+    for ch in (s or "").strip().lower():
+        cat = unicodedata.category(ch)
+        if cat and cat[0] in ("L", "N"):
+            out.append(ch)
+    return "".join(out)
+
+
+def _trim_leading_wake_punct(s: str) -> str:
+    idx = 0
+    n = len(s)
+    while idx < n:
+        ch = s[idx]
+        cat = unicodedata.category(ch)
+        if ch.isspace() or ch in ("\ufe0f", "\u200d") or (cat and cat[0] in ("P", "S")):
+            idx += 1
+        else:
+            break
+    return s[idx:]
+
+
+def _strip_leading_wake_fillers(s: str) -> str:
+    cur = (s or "").strip()
+    for _ in range(5):
+        cur = _trim_leading_wake_punct(cur)
+        if not cur:
+            return ""
+        lower = cur.lower()
+        stripped = False
+        for filler in _GUEST_WAKE_LEADING_FILLERS:
+            if lower.startswith(filler):
+                rest = cur[len(filler) :]
+                if _is_pure_ascii_alnum(filler) and rest and _is_ascii_alnum(rest[0]):
+                    continue
+                cur = rest
+                stripped = True
+                break
+        if not stripped:
+            break
+    return _trim_leading_wake_punct(cur)
+
+
+def _match_wake_in_leading(leading: str, norm_alias: str) -> bool:
+    if norm_alias not in leading:
+        return False
+    if not _is_pure_ascii_alnum(norm_alias):
+        return True
+    start = 0
+    alen = len(norm_alias)
+    llen = len(leading)
+    while True:
+        pos = leading.find(norm_alias, start)
+        if pos < 0:
+            return False
+        before_ok = pos == 0 or not _is_ascii_alnum(leading[pos - 1])
+        after_pos = pos + alen
+        after_ok = after_pos >= llen or not _is_ascii_alnum(leading[after_pos])
+        if before_ok and after_ok:
+            return True
+        start = pos + 1
+
+
+def matches_guest_wake(transcript: str, aliases: Sequence[str]) -> tuple[bool, str]:
+    """Check whether any alias appears in the leading 14-rune window after stripping fillers."""
+    if not transcript or not transcript.strip() or not aliases:
+        return False, ""
+    trimmed = _strip_leading_wake_fillers(transcript)
+    if not trimmed:
+        return False, ""
+    compact = _normalize_wake_token(trimmed)
+    if not compact:
+        return False, ""
+    leading = compact[:GUEST_WAKE_LEADING_WINDOW_RUNES]
+
+    best_alias = ""
+    best_len = 0
+    for raw_alias in aliases:
+        norm_alias = _normalize_wake_token(str(raw_alias))
+        alen = len(norm_alias)
+        if alen < 2 or alen <= best_len:
+            continue
+        if _match_wake_in_leading(leading, norm_alias):
+            best_alias = str(raw_alias).strip()
+            best_len = alen
+    if best_alias:
+        return True, best_alias
+    return False, ""
+
+
+def _concat_with_fade(segments: list[np.ndarray], sample_rate: int = GATE_SAMPLE_RATE) -> np.ndarray:
+    """Concatenate sliced audio segments with gentle 10ms fade edges to avoid splice clicks."""
+    valid = [np.asarray(seg, dtype=np.float32) for seg in segments if seg.size > 0]
+    if not valid:
+        return np.zeros(0, dtype=np.float32)
+    if len(valid) == 1:
+        return valid[0].copy()
+    fade = max(16, int(round(sample_rate * 0.010)))
+    parts: list[np.ndarray] = []
+    for idx, seg in enumerate(valid):
+        s = seg.copy()
+        f = min(fade, s.size // 4)
+        if f > 1:
+            if idx > 0:
+                s[:f] *= np.linspace(0.0, 1.0, f, dtype=np.float32)
+            if idx < len(valid) - 1:
+                s[-f:] *= np.linspace(1.0, 0.0, f, dtype=np.float32)
+        parts.append(s)
+    return np.concatenate(parts).astype(np.float32)
+
+
 def _select_near_field_segments(segments: list[np.ndarray], sample_rate: int = GATE_SAMPLE_RATE) -> list[np.ndarray]:
     """Keep near-field dominant speech segments for CAM++ when far-field chatter is mixed in."""
     if len(segments) <= 1:
@@ -159,12 +511,27 @@ class SessionSpeakerLock:
     rejected_streak: int = 0
     mode: str = "balanced"
     updated_at: float = field(default_factory=time.monotonic)
+    guest_centroid: np.ndarray | None = None
+    guest_expires_at: float = 0.0
+    pending_guest_emb: np.ndarray | None = None
+    pending_guest_at: float = 0.0
+
+    def has_active_guest(self, now: float | None = None) -> bool:
+        t = time.monotonic() if now is None else now
+        return self.guest_centroid is not None and t < self.guest_expires_at
+
+    def clear_guest(self) -> None:
+        self.guest_centroid = None
+        self.guest_expires_at = 0.0
+        self.pending_guest_emb = None
+        self.pending_guest_at = 0.0
 
     def reset(self) -> None:
         self.state = "unlocked"
         self.centroid = None
         self.enrolled_speech_sec = 0.0
         self.rejected_streak = 0
+        self.clear_guest()
         self.updated_at = time.monotonic()
 
     def enroll_initial(self, embedding: np.ndarray, speech_sec: float) -> None:
@@ -238,6 +605,14 @@ class SpeakerGateResult:
     rejected_streak: int
     mode: str
     latency_ms: int
+    owner_enrolled: bool = False
+    owner_speech_sec: float = 0.0
+    lock_source: str = "none"  # owner | session | guest | guest_window | none
+    guest_wake_candidate: bool = False
+    overlap_sliced: bool = False
+    tse_applied: bool = False
+    tse_backend: str = ""
+    tse_latency_ms: int = 0
 
     def to_probe_dict(self) -> dict[str, Any]:
         return {
@@ -255,6 +630,10 @@ class SpeakerGateResult:
             "enrolledSpeechSec": round(self.enrolled_speech_sec, 3),
             "rejectedStreak": self.rejected_streak,
             "latencyMs": self.latency_ms,
+            "ownerEnrolled": self.owner_enrolled,
+            "ownerSpeechSec": round(self.owner_speech_sec, 3),
+            "lockSource": self.lock_source,
+            "overlapSliced": self.overlap_sliced,
         }
 
     def to_stt_fields(self) -> dict[str, Any]:
@@ -269,6 +648,13 @@ class SpeakerGateResult:
             "lockState": self.lock_state,
             "enrolledSpeechSec": round(self.enrolled_speech_sec, 3),
             "rejectedStreak": self.rejected_streak,
+            "ownerEnrolled": self.owner_enrolled,
+            "ownerSpeechSec": round(self.owner_speech_sec, 3),
+            "lockSource": self.lock_source,
+            "overlapSliced": self.overlap_sliced,
+            "tseApplied": self.tse_applied,
+            "tseBackend": self.tse_backend,
+            "tseLatencyMs": self.tse_latency_ms,
         }
 
 
@@ -522,6 +908,7 @@ class SpeakerGateManager:
         vad_num_threads: int = 1,
         speaker_num_threads: int = 2,
         max_sessions: int = MAX_SESSIONS,
+        voice_data_dir: Path | None = None,
     ) -> None:
         self.models_dir = Path(models_dir)
         resolved_idle = (
@@ -532,12 +919,23 @@ class SpeakerGateManager:
         self._idle_unload_sec = max(15, resolved_idle)
         self._speaker_num_threads = max(1, min(4, int(speaker_num_threads)))
         self._max_sessions = max(1, int(max_sessions))
+        self._owner_path: Path = resolve_owner_voiceprint_path(voice_data_dir)
+        self._owner_voxlock_ref_path: Path = self._owner_path.parent / OWNER_VOXLOCK_REF_FILENAME
 
         self.vad = NeuralVADFilter(self.models_dir, num_threads=vad_num_threads)
+        self.tse = TargetSpeakerExtractor(
+            models_dir=self.models_dir,
+            num_threads=4,
+            allow_spectral_fallback=False,
+        )
 
         self._speaker_lock = threading.Lock()
         self._extractor: Any = None
         self._loaded_speaker_path: str | None = None
+
+        self._owner_lock = threading.Lock()
+        self._owner: OwnerVoiceprintProfile | None = None
+        self._load_owner_voiceprint()
 
         self._sessions_lock = threading.Lock()
         self._sessions: OrderedDict[str, SessionSpeakerLock] = OrderedDict()
@@ -545,6 +943,235 @@ class SpeakerGateManager:
         self._idle_lock = threading.Lock()
         self._last_used: float = 0.0
         self._idle_timer: threading.Timer | None = None
+        self._replay_detector: Any = None
+        self._replay_detector_checked: bool = False
+
+    @property
+    def owner_voiceprint_path(self) -> Path:
+        return self._owner_path
+
+    @property
+    def owner_voxlock_ref_path(self) -> Path:
+        return self._owner_voxlock_ref_path
+
+    def _load_owner_voiceprint(self) -> None:
+        path = self._owner_path
+        if not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("Failed to read owner voiceprint from %s: %s", path, exc)
+            return
+        profile = OwnerVoiceprintProfile.from_json_dict(raw)
+        if profile is None:
+            logger.warning("Ignoring invalid owner voiceprint file at %s", path)
+            return
+        with self._owner_lock:
+            self._owner = profile
+        logger.info(
+            "Loaded persistent owner voiceprint from %s (dim=%d, speechSec=%.2f, samples=%d, rmsRef=%.4f)",
+            path,
+            profile.dim,
+            profile.speech_sec,
+            profile.sample_count,
+            profile.rms_ref,
+        )
+
+    def _save_owner_voiceprint_locked(self, profile: OwnerVoiceprintProfile) -> None:
+        path = self._owner_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(profile.to_json_dict(), ensure_ascii=False, indent=2) + "\n"
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(path.parent),
+                prefix=".owner_voiceprint.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = tmp.name
+                os.chmod(tmp_path, 0o600)
+                tmp.write(payload)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    def _get_owner_snapshot(self) -> OwnerVoiceprintProfile | None:
+        with self._owner_lock:
+            return self._owner
+
+    def owner_status(self) -> dict[str, Any]:
+        spk_avail = self.speaker_available()
+        owner = self._get_owner_snapshot()
+        return {
+            "ok": True,
+            "enrolled": owner is not None,
+            "available": bool(spk_avail),
+            "dim": int(owner.dim) if owner is not None else 0,
+            "speechSec": round(float(owner.speech_sec), 3) if owner is not None else 0.0,
+            "sampleCount": int(owner.sample_count) if owner is not None else 0,
+            "rmsRef": round(float(owner.rms_ref), 5) if owner is not None else 0.0,
+            "createdAt": owner.created_at if owner is not None else "",
+            "updatedAt": owner.updated_at if owner is not None else "",
+            "model": "campplus",
+            "voxlockAvailable": bool(self.tse.voxlock_available()),
+            "voxlockRefReady": bool(self._owner_voxlock_ref_path.is_file()),
+        }
+
+    def enroll_owner(
+        self,
+        samples_16k_f32: np.ndarray,
+        *,
+        append: bool = False,
+        min_speech_sec: float = OWNER_ENROLL_MIN_SPEECH_SEC,
+    ) -> dict[str, Any]:
+        if not self.speaker_available():
+            raise RuntimeError("Speaker embedding model (CAM++) is not available")
+        req_min_sec = max(0.5, float(min_speech_sec))
+
+        x = np.asarray(samples_16k_f32, dtype=np.float32)
+        if x.ndim > 1:
+            x = x.mean(axis=-1)
+        x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
+        if x.size == 0:
+            raise InsufficientSpeechError(0.0, req_min_sec)
+
+        # Stage 1: Neural VAD + near-field dominant segment selection (fallback to energy trim if VAD absent)
+        if self.vad_available():
+            vad_res = self.vad.extract_speech(x)
+            with self._idle_lock:
+                self._touch_idle_timer_locked()
+            if not vad_res.has_speech:
+                raise InsufficientSpeechError(0.0, req_min_sec)
+            eval_samples = (
+                vad_res.dominant_samples
+                if vad_res.dominant_samples is not None and vad_res.dominant_samples.size > 0
+                else vad_res.speech_samples
+            )
+            eval_sec = float(eval_samples.size) / float(GATE_SAMPLE_RATE)
+        else:
+            trimmed, _, energy_speech = trim_silence_pcm(x, GATE_SAMPLE_RATE)
+            if not energy_speech or trimmed.size == 0:
+                raise InsufficientSpeechError(0.0, req_min_sec)
+            eval_samples = trimmed
+            eval_sec = float(eval_samples.size) / float(GATE_SAMPLE_RATE)
+
+        if eval_sec < req_min_sec:
+            raise InsufficientSpeechError(eval_sec, req_min_sec)
+
+        # Stage 2: Extract CAM++ embedding (multi-window average for >= 5.5s speech)
+        new_emb: np.ndarray | None = None
+        if eval_sec >= OWNER_MULTI_WINDOW_MIN_SEC:
+            n_chunks = 3 if eval_sec >= 7.5 else 2
+            chunk_embs: list[np.ndarray] = []
+            chunk_len = eval_samples.size // n_chunks
+            for idx in range(n_chunks):
+                start = idx * chunk_len
+                end = eval_samples.size if idx == n_chunks - 1 else (idx + 1) * chunk_len
+                seg = eval_samples[start:end]
+                if seg.size >= int(1.0 * GATE_SAMPLE_RATE):
+                    ce = self.extract_embedding(seg)
+                    if ce is not None:
+                        chunk_embs.append(ce)
+            if len(chunk_embs) >= 2:
+                new_emb = _l2_normalize(np.mean(np.stack(chunk_embs, axis=0), axis=0))
+        if new_emb is None:
+            new_emb = self.extract_embedding(eval_samples)
+        with self._idle_lock:
+            self._touch_idle_timer_locked()
+        if new_emb is None:
+            raise RuntimeError("Failed to extract speaker embedding from enrollment audio")
+
+        rms_ref, rms_p50 = _compute_voiced_rms_stats(eval_samples, GATE_SAMPLE_RATE)
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with self._owner_lock:
+            existing = self._owner
+            if append and existing is not None and existing.embedding.shape == new_emb.shape:
+                old_w = max(1.0, float(existing.speech_sec))
+                new_w = max(1.0, float(eval_sec))
+                merged = _l2_normalize(existing.embedding * old_w + new_emb * new_w)
+                if merged is None:
+                    merged = new_emb
+                total_w = old_w + new_w
+                profile = OwnerVoiceprintProfile(
+                    embedding=merged,
+                    dim=int(merged.size),
+                    speech_sec=round(float(existing.speech_sec) + float(eval_sec), 3),
+                    sample_count=int(existing.sample_count) + 1,
+                    rms_ref=round((existing.rms_ref * old_w + rms_ref * new_w) / total_w, 5),
+                    rms_p50=round((existing.rms_p50 * old_w + rms_p50 * new_w) / total_w, 5),
+                    created_at=existing.created_at or now_iso,
+                    updated_at=now_iso,
+                    model=CAMPPLUS_FILENAME,
+                )
+            else:
+                profile = OwnerVoiceprintProfile(
+                    embedding=new_emb,
+                    dim=int(new_emb.size),
+                    speech_sec=round(float(eval_sec), 3),
+                    sample_count=1,
+                    rms_ref=rms_ref,
+                    rms_p50=rms_p50,
+                    created_at=now_iso,
+                    updated_at=now_iso,
+                    model=CAMPPLUS_FILENAME,
+                )
+            self._save_owner_voiceprint_locked(profile)
+            if self.tse.voxlock_available() and eval_samples.size >= int(OWNER_ENROLL_MIN_SPEECH_SEC * GATE_SAMPLE_RATE):
+                try:
+                    ref_slice = _select_voxlock_ref_window(eval_samples, GATE_SAMPLE_RATE)
+                    _write_wav_16k_mono_atomic_0600(self._owner_voxlock_ref_path, ref_slice, GATE_SAMPLE_RATE)
+                    # Clear cached VoxLock denoiser so next call loads the fresh owner ref WAV
+                    self.tse.unload()
+                except Exception as exc:
+                    logger.warning("Failed to write local owner VoxLock ref WAV: %s", exc)
+            self._owner = profile
+
+        with self._sessions_lock:
+            self._sessions.clear()
+
+        logger.info(
+            "Enrolled persistent owner voiceprint (append=%s, dim=%d, speechSec=%.2f, samples=%d, rmsRef=%.4f)",
+            append,
+            profile.dim,
+            profile.speech_sec,
+            profile.sample_count,
+            profile.rms_ref,
+        )
+        return self.owner_status()
+
+    def delete_owner(self) -> dict[str, Any]:
+        with self._owner_lock:
+            try:
+                self._owner_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Failed to unlink owner voiceprint %s: %s", self._owner_path, exc)
+            try:
+                self._owner_voxlock_ref_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Failed to unlink owner VoxLock ref %s: %s", self._owner_voxlock_ref_path, exc)
+            self._owner = None
+        self.tse.unload()
+        with self._sessions_lock:
+            self._sessions.clear()
+        logger.info("Deleted persistent owner voiceprint, VoxLock ref WAV, and reset speaker sessions")
+        return {
+            "ok": True,
+            "enrolled": False,
+            "deleted": True,
+        }
 
     def _resolve_speaker_model(self) -> Path | None:
         env_path = os.environ.get("AGY_PET_SPEAKER_MODEL", "").strip()
@@ -664,12 +1291,13 @@ class SpeakerGateManager:
                 self._idle_timer = None
         had_models = self.model_loaded()
         self.vad.unload()
+        self.tse.unload()
         with self._speaker_lock:
             self._extractor = None
             self._loaded_speaker_path = None
         if had_models:
             gc.collect()
-            logger.info("Unloaded SpeakerGate VAD + CAM++ models cleanly")
+            logger.info("Unloaded SpeakerGate VAD + CAM++ + TSE models cleanly")
 
     def _normalize_session_id(self, session_id: str | None) -> str:
         sid = (session_id or "").strip()
@@ -687,22 +1315,165 @@ class SpeakerGateManager:
             self._sessions.popitem(last=False)
         return sess
 
+    def _check_guest_wake_replay_blocked(self, samples_16k_f32: np.ndarray) -> bool:
+        """Non-blocking soft PA replay guard for guest wake candidates (optional replay_detector)."""
+        if not self._replay_detector_checked:
+            self._replay_detector_checked = True
+            try:
+                from replay_detector import ReplayDetector
+
+                self._replay_detector = ReplayDetector(models_dir=self.models_dir)
+            except Exception:
+                self._replay_detector = None
+        det = self._replay_detector
+        if det is None:
+            return False
+        try:
+            res = det.detect(samples_16k_f32, sample_rate=GATE_SAMPLE_RATE)
+            return bool(
+                res.replay_score >= GUEST_WAKE_REPLAY_REJECT_SCORE
+                and res.confidence >= GUEST_WAKE_REPLAY_REJECT_CONF
+            )
+        except Exception as exc:
+            logger.debug("Guest wake replay guard skipped due to error: %s", exc)
+            return False
+
+    def _try_overlap_slice(
+        self,
+        voiced_samples: np.ndarray,
+        target_centroid: np.ndarray,
+        mode: str,
+    ) -> tuple[tuple[np.ndarray, float, float] | None, list[float]]:
+        """1-second sliding-window CAM++ slicing returning ((kept_audio, re_score, re_thresh) | None, window_scores)."""
+        x = np.asarray(voiced_samples, dtype=np.float32)
+        n = x.size
+        min_total = int(round(OVERLAP_SLICE_MIN_TOTAL_SEC * GATE_SAMPLE_RATE))
+        win_len = int(round(OVERLAP_SLICE_WINDOW_SEC * GATE_SAMPLE_RATE))
+        hop_len = int(round(OVERLAP_SLICE_HOP_SEC * GATE_SAMPLE_RATE))
+        if n < min_total or n < win_len:
+            return None, []
+
+        starts = list(range(0, n - win_len + 1, hop_len))
+        if not starts or starts[-1] + win_len < n:
+            tail_start = max(0, n - win_len)
+            if not starts or tail_start != starts[-1]:
+                starts.append(tail_start)
+        if len(starts) > OVERLAP_SLICE_MAX_WINDOWS:
+            idxs = np.linspace(0, len(starts) - 1, OVERLAP_SLICE_MAX_WINDOWS, dtype=int)
+            starts = [starts[int(i)] for i in idxs]
+
+        win_thresh = max(0.28, threshold_for_duration(mode, OVERLAP_SLICE_WINDOW_SEC) - 0.04)
+        kept_intervals: list[tuple[int, int]] = []
+        window_scores: list[float] = []
+        for s in starts:
+            e = min(n, s + win_len)
+            emb = self.extract_embedding(x[s:e])
+            if emb is None or emb.shape != target_centroid.shape:
+                continue
+            sc = float(np.dot(emb, target_centroid))
+            window_scores.append(sc)
+            if sc >= win_thresh:
+                kept_intervals.append((s, e))
+
+        if not kept_intervals:
+            return None, window_scores
+
+        pad = int(round(OVERLAP_SLICE_PAD_SEC * GATE_SAMPLE_RATE))
+        merged: list[list[int]] = []
+        for s, e in kept_intervals:
+            ps = max(0, s - pad)
+            pe = min(n, e + pad)
+            if merged and ps <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], pe)
+            else:
+                merged.append([ps, pe])
+
+        kept_audio = _concat_with_fade([x[s:e] for s, e in merged], GATE_SAMPLE_RATE)
+        kept_sec = float(kept_audio.size) / float(GATE_SAMPLE_RATE)
+        if kept_sec < OVERLAP_SLICE_MIN_KEPT_SEC:
+            return None, window_scores
+
+        re_emb = self.extract_embedding(kept_audio)
+        if re_emb is None or re_emb.shape != target_centroid.shape:
+            return None, window_scores
+        re_thresh = threshold_for_duration(mode, kept_sec)
+        re_score = float(np.dot(re_emb, target_centroid))
+        if re_score < re_thresh:
+            return None, window_scores
+        return (kept_audio, re_score, re_thresh), window_scores
+
+    def promote_pending_guest(self, session_id: str) -> dict[str, Any]:
+        """Promote a verified guest-wake pending embedding into an active 30s guest window."""
+        sid = self._normalize_session_id(session_id)
+        now = time.monotonic()
+        with self._sessions_lock:
+            sess = self._sessions.get(sid)
+            if (
+                sess is None
+                or sess.pending_guest_emb is None
+                or (now - sess.pending_guest_at) > PENDING_GUEST_TTL_SEC
+            ):
+                if sess is not None:
+                    sess.pending_guest_emb = None
+                    sess.pending_guest_at = 0.0
+                return {"promoted": False, "lockState": "locked", "lockSource": "owner"}
+            sess.guest_centroid = sess.pending_guest_emb.copy()
+            sess.guest_expires_at = now + GUEST_SESSION_TTL_SEC
+            sess.pending_guest_emb = None
+            sess.pending_guest_at = 0.0
+            sess.rejected_streak = 0
+            sess.updated_at = now
+        logger.info("Promoted temporary guest window for session=%s (ttl=%.0fs)", sid, GUEST_SESSION_TTL_SEC)
+        return {
+            "promoted": True,
+            "lockState": "guest_active",
+            "lockSource": "guest_window",
+            "guestExpiresInSec": GUEST_SESSION_TTL_SEC,
+        }
+
+    def clear_pending_guest(self, session_id: str) -> None:
+        sid = self._normalize_session_id(session_id)
+        with self._sessions_lock:
+            sess = self._sessions.get(sid)
+            if sess is not None:
+                sess.pending_guest_emb = None
+                sess.pending_guest_at = 0.0
+
     def status(self, session_id: str = "") -> dict[str, Any]:
         sid = self._normalize_session_id(session_id)
         vad_avail = self.vad_available()
         spk_avail = self.speaker_available()
+        owner = self._get_owner_snapshot()
+        owner_enrolled = owner is not None
+        owner_speech_sec = round(float(owner.speech_sec), 3) if owner is not None else 0.0
+        now = time.monotonic()
         with self._sessions_lock:
             sess = self._sessions.get(sid)
-            if sess is not None:
+            if owner is not None:
+                if sess is not None and sess.has_active_guest(now):
+                    lock_state = "guest_active"
+                    lock_source = "guest_window"
+                else:
+                    if sess is not None and sess.guest_centroid is not None:
+                        sess.guest_centroid = None
+                        sess.guest_expires_at = 0.0
+                    lock_state = "locked"
+                    lock_source = "owner"
+                enrolled_sec = owner_speech_sec
+                rejected_streak = sess.rejected_streak if sess is not None else 0
+                mode = sess.mode if sess is not None else "balanced"
+            elif sess is not None:
                 lock_state = sess.state
                 enrolled_sec = round(sess.enrolled_speech_sec, 3)
                 rejected_streak = sess.rejected_streak
                 mode = sess.mode
+                lock_source = "session" if sess.state != "unlocked" else "none"
             else:
                 lock_state = "unlocked"
                 enrolled_sec = 0.0
                 rejected_streak = 0
                 mode = "balanced"
+                lock_source = "none"
         return {
             "ok": True,
             "available": bool(vad_avail or spk_avail),
@@ -716,6 +1487,9 @@ class SpeakerGateManager:
             "enrolledSpeechSec": enrolled_sec,
             "rejectedStreak": rejected_streak,
             "mode": mode,
+            "ownerEnrolled": owner_enrolled,
+            "ownerSpeechSec": owner_speech_sec,
+            "lockSource": lock_source,
         }
 
     def reset(self, session_id: str = "", reason: str = "") -> dict[str, Any]:
@@ -733,10 +1507,11 @@ class SpeakerGateManager:
                     raw_sid,
                     reason or "unspecified",
                 )
+        owner = self._get_owner_snapshot()
         return {
             "ok": True,
             "sessionId": raw_sid,
-            "lockState": "unlocked",
+            "lockState": "locked" if owner is not None else "unlocked",
             "reset": True,
         }
 
@@ -749,6 +1524,9 @@ class SpeakerGateManager:
         allow_enroll: bool = True,
         neural_vad: bool = True,
         speaker_lock: bool = True,
+        guest_bypass: bool = False,
+        allow_guest_wake: bool = False,
+        allow_tse: bool = False,
         source: str = "",
     ) -> SpeakerGateResult:
         del source  # Reserved for diagnostics/policy extensions
@@ -759,6 +1537,9 @@ class SpeakerGateManager:
         vad_avail = self.vad_available()
         spk_avail = self.speaker_available()
         available = bool(vad_avail or spk_avail)
+        owner = self._get_owner_snapshot()
+        owner_enrolled = owner is not None
+        owner_speech_sec = float(owner.speech_sec) if owner is not None else 0.0
 
         x = np.asarray(samples_16k_f32, dtype=np.float32)
         if x.ndim > 1:
@@ -766,14 +1547,21 @@ class SpeakerGateManager:
         x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
         total_sec = float(x.size) / float(GATE_SAMPLE_RATE)
 
-        def _snapshot_session() -> tuple[str, float, int]:
+        def _snapshot_session() -> tuple[str, float, int, str]:
             with self._sessions_lock:
                 s = self._sessions.get(sid)
+                rej = s.rejected_streak if s is not None else 0
+                if guest_bypass:
+                    enrolled_s = owner_speech_sec if owner_enrolled else (s.enrolled_speech_sec if s is not None else 0.0)
+                    return "guest_bypass", enrolled_s, rej, "guest"
+                if owner_enrolled:
+                    return "locked", owner_speech_sec, rej, "owner"
                 if s is None:
-                    return "unlocked", 0.0, 0
-                return s.state, s.enrolled_speech_sec, s.rejected_streak
+                    return "unlocked", 0.0, 0, "none"
+                src = "session" if s.state != "unlocked" else "none"
+                return s.state, s.enrolled_speech_sec, s.rejected_streak, src
 
-        # Stage 1: Neural VAD
+        # Stage 1: Neural VAD (always runs when enabled, even under guest_bypass)
         vad_applied = False
         speaker_eval_samples = x
         speaker_eval_sec = total_sec
@@ -796,7 +1584,7 @@ class SpeakerGateManager:
                 self._touch_idle_timer_locked()
 
             if vad_applied and not has_speech:
-                lock_state, enrolled_sec, rejected_streak = _snapshot_session()
+                lock_state, enrolled_sec, rejected_streak, lock_source = _snapshot_session()
                 latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
                 return SpeakerGateResult(
                     available=available,
@@ -820,10 +1608,13 @@ class SpeakerGateManager:
                     rejected_streak=rejected_streak,
                     mode=norm_mode,
                     latency_ms=latency_ms,
+                    owner_enrolled=owner_enrolled,
+                    owner_speech_sec=owner_speech_sec,
+                    lock_source=lock_source,
                 )
         else:
             # Either neural_vad was disabled or VAD model is missing on disk.
-            if speaker_lock and spk_avail and x.size > 0:
+            if speaker_lock and not guest_bypass and spk_avail and x.size > 0:
                 trimmed, _, energy_speech = trim_silence_pcm(x, GATE_SAMPLE_RATE)
                 if energy_speech and trimmed.size > 0:
                     speech_samples = trimmed
@@ -846,9 +1637,42 @@ class SpeakerGateManager:
             speaker_eval_samples = speech_samples
             speaker_eval_sec = speech_sec
 
-        # Stage 2: First-speaker session lock (CAM++)
+        # Stage 2a: Guest bypass — Neural VAD ran above, now bypass speaker identity verification
+        if guest_bypass:
+            _, enrolled_sec, rejected_streak, _ = _snapshot_session()
+            latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            return SpeakerGateResult(
+                available=available,
+                vad_available=vad_avail,
+                speaker_available=spk_avail,
+                vad_applied=vad_applied,
+                has_speech=has_speech,
+                speech_samples=speech_samples,
+                speech_sec=speech_sec,
+                total_sec=total_sec,
+                speech_ratio=speech_ratio,
+                segments_count=segments_count,
+                allowed=True,
+                filtered=False,
+                filter_reason="",
+                speaker_score=None,
+                threshold=None,
+                session_id=sid,
+                lock_state="guest_bypass",
+                enrolled_speech_sec=enrolled_sec,
+                rejected_streak=rejected_streak,
+                mode=norm_mode,
+                latency_ms=latency_ms,
+                owner_enrolled=owner_enrolled,
+                owner_speech_sec=owner_speech_sec,
+                lock_source="guest",
+            )
+
+        # Stage 2b: Speaker lock disabled or CAM++ unavailable or empty speech
         if not speaker_lock or not spk_avail or not has_speech:
-            lock_state, enrolled_sec, rejected_streak = _snapshot_session()
+            lock_state, enrolled_sec, rejected_streak, lock_source = _snapshot_session()
+            if not speaker_lock and not owner_enrolled:
+                lock_source = "none"
             latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
             return SpeakerGateResult(
                 available=available,
@@ -872,8 +1696,272 @@ class SpeakerGateManager:
                 rejected_streak=rejected_streak,
                 mode=norm_mode,
                 latency_ms=latency_ms,
+                owner_enrolled=owner_enrolled,
+                owner_speech_sec=owner_speech_sec,
+                lock_source=lock_source,
             )
 
+        # Stage 2c: Persistent Owner Voiceprint verification (locked from t=0s, read-only centroid)
+        # Supports: (1) clean owner check (0ms overhead), (2) 1s overlap slicing,
+        # (3) L2-only gray-zone gated VoxLock TSE, (4) active 30s guest window, (5) guest wake candidate.
+        if owner is not None:
+            allowed = True
+            filtered = False
+            filter_reason = ""
+            speaker_score: float | None = None
+            threshold: float | None = None
+            lock_state_out = "locked"
+            lock_source_out = "owner"
+            guest_wake_candidate = False
+            overlap_sliced = False
+            tse_applied = False
+            tse_backend = ""
+            tse_latency_ms = 0
+            out_speech_samples = speech_samples
+
+            emb: np.ndarray | None = None
+            if speaker_eval_sec >= VERIFY_MIN_SPEECH_SEC:
+                emb = self.extract_embedding(speaker_eval_samples)
+                with self._idle_lock:
+                    self._touch_idle_timer_locked()
+
+            if speaker_eval_sec < VERIFY_MIN_SPEECH_SEC or emb is None or emb.shape != owner.embedding.shape:
+                with self._sessions_lock:
+                    sess = self._get_or_create_session_locked(sid, norm_mode)
+                    sess.state = "locked"
+                    rejected_streak = sess.rejected_streak
+            else:
+                threshold = threshold_for_duration(norm_mode, speaker_eval_sec)
+                raw_score = float(np.dot(emb, owner.embedding))
+                speaker_score = raw_score
+                utt_rms = (
+                    float(np.sqrt(np.mean(speaker_eval_samples * speaker_eval_samples)))
+                    if speaker_eval_samples.size > 0
+                    else 0.0
+                )
+                near_field_reject = (
+                    owner.rms_ref >= OWNER_NEAR_FIELD_MIN_REF_RMS
+                    and utt_rms < OWNER_NEAR_FIELD_MIN_RATIO * owner.rms_ref
+                    and raw_score < threshold + OWNER_NEAR_FIELD_SCORE_MARGIN
+                )
+                owner_passed = (raw_score >= threshold) and (not near_field_reject)
+
+                # Step 2: 1-second sliding-window analysis & overlap slicing (skipped on clean owner speech!)
+                voiced_sec = float(speech_samples.size) / float(GATE_SAMPLE_RATE)
+                window_scores: list[float] = []
+                should_try_slice = voiced_sec >= OVERLAP_SLICE_MIN_TOTAL_SEC and (
+                    (not owner_passed)
+                    or (
+                        voiced_sec >= OVERLAP_SLICE_BORDERLINE_MIN_SEC
+                        and raw_score < threshold + OVERLAP_SLICE_BORDERLINE_MARGIN
+                    )
+                )
+                if should_try_slice:
+                    sliced, window_scores = self._try_overlap_slice(speech_samples, owner.embedding, norm_mode)
+                    with self._idle_lock:
+                        self._touch_idle_timer_locked()
+                    if sliced is not None:
+                        kept_audio, re_score, re_thresh = sliced
+                        kept_rms = (
+                            float(np.sqrt(np.mean(kept_audio * kept_audio)))
+                            if kept_audio.size > 0
+                            else 0.0
+                        )
+                        kept_near_field_reject = (
+                            owner.rms_ref >= OWNER_NEAR_FIELD_MIN_REF_RMS
+                            and kept_rms < OWNER_NEAR_FIELD_MIN_RATIO * owner.rms_ref
+                            and re_score < re_thresh + OWNER_NEAR_FIELD_SCORE_MARGIN
+                        )
+                        if not kept_near_field_reject:
+                            if not owner_passed:
+                                owner_passed = True
+                                overlap_sliced = True
+                                out_speech_samples = kept_audio
+                                speaker_score = re_score
+                                threshold = re_thresh
+                            elif kept_audio.size < int(speech_samples.size * 0.92) and re_score > speaker_score:
+                                overlap_sliced = True
+                                out_speech_samples = kept_audio
+                                speaker_score = re_score
+                                threshold = re_thresh
+
+                # Step 3: Strict L2-only gray-zone gated VoxLock TSE for simultaneous overlap
+                need_tse_check = (not owner_passed) or (
+                    owner_passed
+                    and not overlap_sliced
+                    and raw_score < threshold + TSE_BORDERLINE_MARGIN
+                )
+                if (
+                    allow_tse
+                    and need_tse_check
+                    and self.tse.voxlock_available()
+                    and self._owner_voxlock_ref_path.is_file()
+                    and should_trigger_tse(
+                        raw_score,
+                        threshold,
+                        window_scores,
+                        voiced_sec,
+                        min_owner_floor=TSE_GATE_MIN_OWNER_FLOOR,
+                    )
+                ):
+                    def _score_against_owner(audio_f32: np.ndarray) -> float | None:
+                        e_post = self.extract_embedding(audio_f32)
+                        if e_post is None or e_post.shape != owner.embedding.shape:
+                            return None
+                        return float(np.dot(e_post, owner.embedding))
+
+                    tse_input = speech_samples if speech_samples.size > 0 else x
+                    tse_res = self.tse.extract(
+                        tse_input,
+                        owner_wav_path=self._owner_voxlock_ref_path,
+                        owner_embedding=owner.embedding,
+                        owner_score=raw_score,
+                        threshold=threshold,
+                        window_scores=window_scores,
+                        force=True,
+                        score_fn=_score_against_owner,
+                        require_score_gain=True,
+                    )
+                    with self._idle_lock:
+                        self._touch_idle_timer_locked()
+                    if tse_res.applied and tse_res.audio.size > 0:
+                        post_score = (
+                            tse_res.output_score
+                            if tse_res.output_score is not None
+                            else _score_against_owner(tse_res.audio)
+                        )
+                        post_sec = float(tse_res.audio.size) / float(GATE_SAMPLE_RATE)
+                        post_thresh = threshold_for_duration(norm_mode, post_sec)
+                        if post_score is not None and post_score >= post_thresh and post_score > raw_score:
+                            owner_passed = True
+                            overlap_sliced = False
+                            tse_applied = True
+                            tse_backend = tse_res.backend
+                            tse_latency_ms = int(tse_res.latency_ms)
+                            out_speech_samples = tse_res.audio
+                            speaker_score = float(post_score)
+                            threshold = post_thresh
+                            logger.info(
+                                "Gated VoxLock L3 TSE rescued overlap (session=%s, raw=%.3f -> post=%.3f, thr=%.3f, %dms)",
+                                sid,
+                                raw_score,
+                                post_score,
+                                post_thresh,
+                                tse_latency_ms,
+                            )
+
+                now = time.monotonic()
+                if owner_passed:
+                    # Owner ALWAYS passes and is never locked out by any active guest window.
+                    with self._sessions_lock:
+                        sess = self._get_or_create_session_locked(sid, norm_mode)
+                        sess.state = "locked"
+                        sess.rejected_streak = 0
+                        sess.pending_guest_emb = None
+                        sess.pending_guest_at = 0.0
+                        sess.updated_at = now
+                        rejected_streak = sess.rejected_streak
+                    allowed = True
+                    filtered = False
+                    filter_reason = ""
+                    lock_state_out = "locked"
+                    lock_source_out = "owner"
+                else:
+                    # Owner check failed: check active non-expired temporary guest window
+                    guest_matched = False
+                    guest_score: float | None = None
+                    with self._sessions_lock:
+                        sess = self._get_or_create_session_locked(sid, norm_mode)
+                        sess.state = "locked"
+                        if sess.has_active_guest(now) and sess.guest_centroid is not None and sess.guest_centroid.shape == emb.shape:
+                            guest_score = float(np.dot(emb, sess.guest_centroid))
+                            if guest_score >= threshold:
+                                guest_matched = True
+                                sess.guest_expires_at = now + GUEST_SESSION_TTL_SEC
+                                sess.rejected_streak = 0
+                                sess.pending_guest_emb = None
+                                sess.pending_guest_at = 0.0
+                                sess.updated_at = now
+                        elif sess.guest_centroid is not None and now >= sess.guest_expires_at:
+                            sess.guest_centroid = None
+                            sess.guest_expires_at = 0.0
+                        rejected_streak = sess.rejected_streak
+
+                    if guest_matched:
+                        allowed = True
+                        filtered = False
+                        filter_reason = ""
+                        speaker_score = guest_score
+                        lock_state_out = "guest_active"
+                        lock_source_out = "guest_window"
+                    else:
+                        # Neither owner nor active guest matched; check if eligible as guest wake candidate
+                        can_candidate = False
+                        if allow_guest_wake:
+                            near_field_ok = (
+                                owner.rms_ref < OWNER_NEAR_FIELD_MIN_REF_RMS
+                                or utt_rms >= GUEST_WAKE_NEAR_FIELD_RATIO * owner.rms_ref
+                            )
+                            if near_field_ok and not self._check_guest_wake_replay_blocked(speaker_eval_samples):
+                                can_candidate = True
+                        with self._sessions_lock:
+                            sess = self._get_or_create_session_locked(sid, norm_mode)
+                            sess.state = "locked"
+                            sess.rejected_streak += 1
+                            sess.updated_at = now
+                            if can_candidate:
+                                sess.pending_guest_emb = emb.copy()
+                                sess.pending_guest_at = now
+                                guest_wake_candidate = True
+                            else:
+                                sess.pending_guest_emb = None
+                                sess.pending_guest_at = 0.0
+                            rejected_streak = sess.rejected_streak
+                        allowed = False
+                        filtered = True
+                        filter_reason = "speaker_mismatch"
+                        lock_state_out = "locked"
+                        lock_source_out = "owner"
+
+            latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            out_speech_sec = (
+                float(out_speech_samples.size) / float(GATE_SAMPLE_RATE)
+                if (overlap_sliced or tse_applied)
+                else speech_sec
+            )
+            return SpeakerGateResult(
+                available=available,
+                vad_available=vad_avail,
+                speaker_available=spk_avail,
+                vad_applied=vad_applied,
+                has_speech=has_speech,
+                speech_samples=out_speech_samples,
+                speech_sec=out_speech_sec,
+                total_sec=total_sec,
+                speech_ratio=speech_ratio,
+                segments_count=segments_count,
+                allowed=allowed,
+                filtered=filtered,
+                filter_reason=filter_reason,
+                speaker_score=speaker_score,
+                threshold=threshold,
+                session_id=sid,
+                lock_state=lock_state_out,
+                enrolled_speech_sec=owner_speech_sec,
+                rejected_streak=rejected_streak,
+                mode=norm_mode,
+                latency_ms=latency_ms,
+                owner_enrolled=True,
+                owner_speech_sec=owner_speech_sec,
+                lock_source=lock_source_out,
+                guest_wake_candidate=guest_wake_candidate,
+                overlap_sliced=overlap_sliced,
+                tse_applied=tse_applied,
+                tse_backend=tse_backend,
+                tse_latency_ms=tse_latency_ms,
+            )
+
+        # Stage 2d: Dynamic first-speaker session lock (when no owner voiceprint is enrolled)
         # Peek current session state to decide whether we need an embedding
         with self._sessions_lock:
             existing = self._sessions.get(sid)
@@ -888,7 +1976,7 @@ class SpeakerGateManager:
             if speaker_eval_sec >= VERIFY_MIN_SPEECH_SEC:
                 need_embedding = True
 
-        emb: np.ndarray | None = None
+        emb = None
         if need_embedding:
             emb = self.extract_embedding(speaker_eval_samples)
             with self._idle_lock:
@@ -897,8 +1985,33 @@ class SpeakerGateManager:
         allowed = True
         filtered = False
         filter_reason = ""
-        speaker_score: float | None = None
-        threshold: float | None = None
+        speaker_score = None
+        threshold = None
+        overlap_sliced = False
+        out_speech_samples = speech_samples
+
+        # Check if locked dynamic session qualifies for overlap slicing before holding sessions_lock during inference
+        locked_centroid_snap: np.ndarray | None = None
+        with self._sessions_lock:
+            existing_s = self._sessions.get(sid)
+            if existing_s is not None and existing_s.state == "locked" and existing_s.centroid is not None:
+                locked_centroid_snap = existing_s.centroid.copy()
+
+        sliced_dyn_result: tuple[np.ndarray, float, float] | None = None
+        if locked_centroid_snap is not None and emb is not None and speaker_eval_sec >= VERIFY_MIN_SPEECH_SEC:
+            pre_thresh = threshold_for_duration(norm_mode, speaker_eval_sec)
+            pre_score = float(np.dot(emb, locked_centroid_snap))
+            voiced_sec = float(speech_samples.size) / float(GATE_SAMPLE_RATE)
+            if voiced_sec >= OVERLAP_SLICE_MIN_TOTAL_SEC and (
+                pre_score < pre_thresh
+                or (
+                    voiced_sec >= OVERLAP_SLICE_BORDERLINE_MIN_SEC
+                    and pre_score < pre_thresh + OVERLAP_SLICE_BORDERLINE_MARGIN
+                )
+            ):
+                sliced_dyn_result, _ = self._try_overlap_slice(speech_samples, locked_centroid_snap, norm_mode)
+                with self._idle_lock:
+                    self._touch_idle_timer_locked()
 
         with self._sessions_lock:
             sess = self._get_or_create_session_locked(sid, norm_mode)
@@ -938,38 +2051,58 @@ class SpeakerGateManager:
                         threshold = base_threshold
                     speaker_score = float(np.dot(emb, sess.centroid))
                     if speaker_score < threshold:
-                        sess.rejected_streak += 1
-                        sess.updated_at = time.monotonic()
-                        # Anti-self-lockout guard: if a noisy single-utterance `provisional` centroid
-                        # rejects two consecutive substantive utterances on L2 (`allow_enroll=True`),
-                        # re-enroll on the clean substantive utterance instead of locking out the owner.
-                        if (
-                            sess.state == "provisional"
-                            and allow_enroll
-                            and sess.rejected_streak >= PROVISIONAL_AUTO_RESET_STREAK
-                            and speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC
-                        ):
-                            logger.info(
-                                "Provisional centroid rejected %d times (score=%.3f < %.3f); re-enrolling session=%s (%.2fs)",
-                                sess.rejected_streak,
-                                speaker_score,
-                                threshold,
-                                sid,
-                                speaker_eval_sec,
-                            )
-                            sess.enroll_initial(emb, speaker_eval_sec)
-                            speaker_score = 1.0
+                        if sess.state == "locked" and sliced_dyn_result is not None:
+                            kept_audio, re_score, re_thresh = sliced_dyn_result
+                            sess.rejected_streak = 0
+                            sess.updated_at = time.monotonic()
                             allowed = True
                             filtered = False
                             filter_reason = ""
+                            overlap_sliced = True
+                            out_speech_samples = kept_audio
+                            speaker_score = re_score
+                            threshold = re_thresh
                         else:
-                            allowed = False
-                            filtered = True
-                            filter_reason = "speaker_mismatch"
+                            sess.rejected_streak += 1
+                            sess.updated_at = time.monotonic()
+                            # Anti-self-lockout guard: if a noisy single-utterance `provisional` centroid
+                            # rejects two consecutive substantive utterances on L2 (`allow_enroll=True`),
+                            # re-enroll on the clean substantive utterance instead of locking out the owner.
+                            if (
+                                sess.state == "provisional"
+                                and allow_enroll
+                                and sess.rejected_streak >= PROVISIONAL_AUTO_RESET_STREAK
+                                and speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC
+                            ):
+                                logger.info(
+                                    "Provisional centroid rejected %d times (score=%.3f < %.3f); re-enrolling session=%s (%.2fs)",
+                                    sess.rejected_streak,
+                                    speaker_score,
+                                    threshold,
+                                    sid,
+                                    speaker_eval_sec,
+                                )
+                                sess.enroll_initial(emb, speaker_eval_sec)
+                                speaker_score = 1.0
+                                allowed = True
+                                filtered = False
+                                filter_reason = ""
+                            else:
+                                allowed = False
+                                filtered = True
+                                filter_reason = "speaker_mismatch"
                     else:
                         sess.rejected_streak = 0
                         sess.updated_at = time.monotonic()
-                        sess.maybe_refine(emb, speaker_eval_sec, speaker_score, allow_enroll=allow_enroll)
+                        if sess.state == "locked" and sliced_dyn_result is not None:
+                            kept_audio, re_score, re_thresh = sliced_dyn_result
+                            if kept_audio.size < int(speech_samples.size * 0.92) and re_score > speaker_score:
+                                overlap_sliced = True
+                                out_speech_samples = kept_audio
+                                speaker_score = re_score
+                                threshold = re_thresh
+                        if not overlap_sliced:
+                            sess.maybe_refine(emb, speaker_eval_sec, speaker_score, allow_enroll=allow_enroll)
                         allowed = True
                         filtered = False
                         filter_reason = ""
@@ -979,14 +2112,15 @@ class SpeakerGateManager:
             rejected_streak = sess.rejected_streak
 
         latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
+        out_speech_sec = float(out_speech_samples.size) / float(GATE_SAMPLE_RATE) if overlap_sliced else speech_sec
         return SpeakerGateResult(
             available=available,
             vad_available=vad_avail,
             speaker_available=spk_avail,
             vad_applied=vad_applied,
             has_speech=has_speech,
-            speech_samples=speech_samples,
-            speech_sec=speech_sec,
+            speech_samples=out_speech_samples,
+            speech_sec=out_speech_sec,
             total_sec=total_sec,
             speech_ratio=speech_ratio,
             segments_count=segments_count,
@@ -1001,4 +2135,8 @@ class SpeakerGateManager:
             rejected_streak=rejected_streak,
             mode=norm_mode,
             latency_ms=latency_ms,
+            owner_enrolled=False,
+            owner_speech_sec=0.0,
+            lock_source="session",
+            overlap_sliced=overlap_sliced,
         )
