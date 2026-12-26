@@ -217,8 +217,8 @@ extension AppDelegate {
             let topology = self.voiceEngine.topology
             let ctx: (active: Bool, sessionId: String, mode: String, neuralVad: Bool, speakerLock: Bool, client: DaemonClient) = await MainActor.run {
                 let speakerTopology = (topology == .builtInSpeakerAndMic || topology == .heterogeneous)
-                let isLockedOrProvisional = (self.chatSpeakerLockState == "locked" || self.chatSpeakerLockState == "provisional")
-                let effectiveSpeakerLock = self.config.speakerLockEnabled && isLockedOrProvisional
+                let isLocked = (self.chatSpeakerLockState == "locked")
+                let effectiveSpeakerLock = self.config.speakerLockEnabled && isLocked
                 let effectiveMode = (speakerTopology && effectiveSpeakerLock)
                     ? "relaxed"
                     : self.config.speakerLockMode

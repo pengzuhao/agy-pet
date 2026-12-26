@@ -223,6 +223,56 @@ class TestSpeakerGateUnit(unittest.TestCase):
             self.assertAlmostEqual(res.threshold, 0.40, places=3)
             self.assertEqual(res.lock_state, "locked")
 
+    def test_short_greeting_does_not_enroll_and_noisy_provisional_auto_recovers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mgr = SpeakerGateManager(Path(td))
+            e_bad = np.zeros(192, dtype=np.float32)
+            e_bad[0] = 1.0
+            e_owner = np.zeros(192, dtype=np.float32)
+            e_owner[1] = 1.0  # orthogonal to poisoned centroid
+
+            # 1) 0.75s short greeting ("你好"/"豆包") must stay probing and NEVER lock a weak centroid
+            short_greet = (0.15 * np.sin(2 * np.pi * 240.0 * np.arange(int(0.75 * 16000)) / 16000.0)).astype(np.float32)
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_bad),
+            ):
+                r_short = mgr.evaluate(short_greet, session_id="short_s1", allow_enroll=True, neural_vad=False, speaker_lock=True)
+            self.assertTrue(r_short.allowed)
+            self.assertEqual(r_short.lock_state, "probing")
+            self.assertEqual(r_short.enrolled_speech_sec, 0.0)
+
+            # 2) If a noisy 1.2s clip creates a bad provisional centroid and rejects twice consecutively,
+            # the 2nd substantive L2 utterance re-enrolls cleanly instead of permanently locking out the owner.
+            with mgr._sessions_lock:
+                sess = mgr._get_or_create_session_locked("recover_s1", "balanced")
+                sess.enroll_initial(e_bad, speech_sec=1.2)
+                self.assertEqual(sess.state, "provisional")
+
+            substantive = (0.15 * np.sin(2 * np.pi * 260.0 * np.arange(int(2.2 * 16000)) / 16000.0)).astype(np.float32)
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+            ):
+                r_fail1 = mgr.evaluate(substantive, session_id="recover_s1", allow_enroll=True, neural_vad=False, speaker_lock=True)
+                self.assertTrue(r_fail1.filtered)
+                self.assertEqual(r_fail1.rejected_streak, 1)
+
+                r_recover = mgr.evaluate(substantive, session_id="recover_s1", allow_enroll=True, neural_vad=False, speaker_lock=True)
+                self.assertTrue(r_recover.allowed)
+                self.assertFalse(r_recover.filtered)
+                self.assertEqual(r_recover.lock_state, "locked")
+                self.assertEqual(r_recover.rejected_streak, 0)
+
+    def test_near_field_dominant_segment_selection_drops_far_field_chatter(self) -> None:
+        far_quiet = np.full(int(1.0 * 16000), 0.015, dtype=np.float32)
+        near_loud = np.full(int(1.4 * 16000), 0.16, dtype=np.float32)
+        selected = speaker_gate._select_near_field_segments([far_quiet, near_loud, far_quiet], 16000)
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0].size, near_loud.size)
+
     def test_lru_session_eviction(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             mgr = SpeakerGateManager(Path(td), max_sessions=3)
@@ -384,20 +434,20 @@ class TestSpeakerGateRealModels(unittest.TestCase):
         sp = vad_neko.speech_samples
         self.assertGreater(sp.size, int(5.0 * 16000))
 
-        # 1a) Too-short vocal clip (VAD speech_sec < 0.55s) -> probing, allowed pass-through
+        # 1a) Short vocal clip (VAD speech_sec < 1.10s, e.g. 2-3 char greeting) -> probing, allowed pass-through
         short_clip = np.concatenate(
-            [np.zeros(4000, dtype=np.float32), sp[: int(0.20 * 16000)], np.zeros(4000, dtype=np.float32)]
+            [np.zeros(4000, dtype=np.float32), sp[: int(0.65 * 16000)], np.zeros(4000, dtype=np.float32)]
         )
         r1 = mgr.evaluate(short_clip, session_id="life1", allow_enroll=True)
         self.assertTrue(r1.allowed)
         self.assertTrue(r1.has_speech)
-        self.assertLess(r1.speech_sec, 0.55)
+        self.assertLess(r1.speech_sec, 1.10)
         self.assertEqual(r1.lock_state, "probing")
         self.assertEqual(r1.enrolled_speech_sec, 0.0)
 
-        # 1b) Low speech_ratio (< 0.22) despite speech_sec >= 0.55 -> still probing, does NOT lock
+        # 1b) Low speech_ratio (< 0.22) despite speech_sec >= 1.10 -> still probing, does NOT lock
         low_ratio_clip = np.concatenate(
-            [np.zeros(24000, dtype=np.float32), sp[: int(0.60 * 16000)], np.zeros(32000, dtype=np.float32)]
+            [np.zeros(48000, dtype=np.float32), sp[: int(1.25 * 16000)], np.zeros(64000, dtype=np.float32)]
         )
         r1b = mgr.evaluate(low_ratio_clip, session_id="life1", allow_enroll=True)
         self.assertTrue(r1b.allowed)
@@ -406,13 +456,13 @@ class TestSpeakerGateRealModels(unittest.TestCase):
         self.assertEqual(r1b.lock_state, "probing")
         self.assertEqual(r1b.enrolled_speech_sec, 0.0)
 
-        # 2) Medium clip (~1.1s voiced) -> provisional
-        med_clip = sp[6000 : 6000 + int(1.15 * 16000)]
+        # 2) Medium clip (~1.35s voiced) -> provisional
+        med_clip = sp[6000 : 6000 + int(1.35 * 16000)]
         r2 = mgr.evaluate(med_clip, session_id="life1", allow_enroll=True)
         self.assertTrue(r2.allowed)
         self.assertEqual(r2.lock_state, "provisional")
-        self.assertGreaterEqual(r2.enrolled_speech_sec, 0.55)
-        self.assertLess(r2.enrolled_speech_sec, 2.0)
+        self.assertGreaterEqual(r2.enrolled_speech_sec, 1.10)
+        self.assertLess(r2.enrolled_speech_sec, 1.8)
 
         # 3) Second clip from same speaker (~1.8s voiced) -> passes & upgrades to locked!
         clip3 = sp[int(2.0 * 16000) : int(3.9 * 16000)]
