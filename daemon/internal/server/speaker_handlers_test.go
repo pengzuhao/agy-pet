@@ -273,8 +273,8 @@ func TestVoiceSpeakerEndpointsReadyAndSleepingFallback(t *testing.T) {
 	var prSleep tts.SpeakerProbeResponse
 	_ = json.NewDecoder(rProbeSleep.Body).Decode(&prSleep)
 	rProbeSleep.Body.Close()
-	if !prSleep.OK || prSleep.Available || !prSleep.Allowed || prSleep.Filtered || !prSleep.HasSpeech {
-		t.Fatalf("unexpected sleeping probe fallback: %+v", prSleep)
+	if !prSleep.OK || prSleep.Available || prSleep.Allowed || !prSleep.Filtered || prSleep.HasSpeech || prSleep.FilterReason != "voice_engine_unavailable" || prSleep.Reason != "voice_engine_unavailable" {
+		t.Fatalf("expected fail-closed sleeping probe fallback, got: %+v", prSleep)
 	}
 
 	// Negative input check: empty audio or corrupted WAV returns 400.
@@ -368,7 +368,7 @@ func TestVoiceSpeakerEndpointsReadyAndSleepingFallback(t *testing.T) {
 		t.Fatalf("unexpected proxied probe query: %q", gotProbeQuery)
 	}
 
-	// Ready POST /api/voice/speaker/probe timeout -> graceful 200 allow-through within ~650ms!
+	// Ready POST /api/voice/speaker/probe timeout -> fail-closed 200 within ~650ms!
 	slowProbe = true
 	t0 := time.Now()
 	rProbeTimeout, err := h.client.Post(h.baseURL+"/api/voice/speaker/probe?session_id=live-1", "audio/pcm", bytes.NewReader(pcm))
@@ -380,8 +380,8 @@ func TestVoiceSpeakerEndpointsReadyAndSleepingFallback(t *testing.T) {
 	var prTimeout tts.SpeakerProbeResponse
 	_ = json.NewDecoder(rProbeTimeout.Body).Decode(&prTimeout)
 	rProbeTimeout.Body.Close()
-	if !prTimeout.OK || prTimeout.Available || !prTimeout.Allowed || prTimeout.Filtered || !prTimeout.HasSpeech {
-		t.Fatalf("unexpected timeout probe fallback: %+v", prTimeout)
+	if !prTimeout.OK || prTimeout.Available || prTimeout.Allowed || !prTimeout.Filtered || prTimeout.HasSpeech || prTimeout.FilterReason != "speaker_probe_timeout" {
+		t.Fatalf("expected fail-closed timeout probe fallback, got: %+v", prTimeout)
 	}
 	if elapsed > 1200*time.Millisecond {
 		t.Fatalf("timeout probe took too long (%v), expected ~650ms timeout", elapsed)

@@ -451,6 +451,93 @@ final class VoiceSessionEngine: @unchecked Sendable {
     /// Conservative default normalized output amplitude used when external `AudioManager`
     /// playback is active without live metering (e.g., Native Metal video mode).
     static let defaultExternalOutputRMS: Double = 0.75
+    /// Required consecutive 20ms speech frames (200ms) to wake from `lowPowerWatch`.
+    static let lowPowerWatchRequiredSpeechFrames: Int = 10
+
+    /// Tracks playback output RMS per scheduled `AVAudioPlayerNode` buffer (FIFO aligned with
+    /// `.dataPlayedBack` completion callbacks) instead of updating at enqueue time.
+    /// Prevents echo-protection threshold collapse when fast local MLX TTS finishes enqueuing
+    /// trailing silence chunks seconds before `playerNode` finishes rendering loud speech.
+    struct ScheduledOutputRMSTracker: Sendable {
+        struct Entry: Sendable {
+            let rms: Double
+            let frames: Int64
+        }
+
+        private(set) var queue: [Entry] = []
+        private var lastCompletedRMS: Double = 0.0
+        private var lastCompletedUptime: TimeInterval = 0.0
+        static let completedTailHoldSec: TimeInterval = 0.25
+
+        mutating func reset() {
+            queue.removeAll(keepingCapacity: true)
+            lastCompletedRMS = 0.0
+            lastCompletedUptime = 0.0
+        }
+
+        mutating func enqueue(rms: Double, frames: Int64) {
+            let clamped = max(0.0, min(1.0, rms))
+            queue.append(Entry(rms: clamped, frames: max(1, frames)))
+        }
+
+        mutating func dequeueCompleted(nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+            guard !queue.isEmpty else { return }
+            let finished = queue.removeFirst()
+            lastCompletedRMS = max(finished.rms, decayedCompletedRMS(at: nowUptime))
+            lastCompletedUptime = nowUptime
+        }
+
+        private func decayedCompletedRMS(at nowUptime: TimeInterval) -> Double {
+            guard lastCompletedRMS > 0.0, lastCompletedUptime > 0.0 else { return 0.0 }
+            let elapsed = max(0.0, nowUptime - lastCompletedUptime)
+            guard elapsed < Self.completedTailHoldSec else { return 0.0 }
+            let factor = 1.0 - (elapsed / Self.completedTailHoldSec)
+            return lastCompletedRMS * factor
+        }
+
+        func currentRMS(
+            sampleRate: Double = 24000.0,
+            nowUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
+        ) -> Double {
+            let tailRMS = decayedCompletedRMS(at: nowUptime)
+            guard !queue.isEmpty else {
+                return tailRMS
+            }
+            let safeRate = max(8000.0, sampleRate)
+            let windowFrames = max(Int64(1), Int64((safeRate * 0.25).rounded()))
+            var coveredFrames: Int64 = 0
+            var activePeak: Double = queue[0].rms
+            for entry in queue {
+                if entry.rms > activePeak {
+                    activePeak = entry.rms
+                }
+                coveredFrames += entry.frames
+                if coveredFrames >= windowFrames {
+                    break
+                }
+            }
+            return max(activePeak, tailRMS)
+        }
+    }
+
+    /// Determines how much recent mic audio may be re-injected as seed PCM into `VoiceRecognizer`
+    /// after barge-in. Under non-AEC topologies or external `AudioManager` playback (outside VPIO),
+    /// returning `0` prevents re-feeding speaker echo back into SFSpeechRecognizer in a self-loop.
+    static func bargeInSeedMaxSeconds(
+        topology: AudioTopology,
+        aecEnabled: Bool,
+        wasExternalPlayback: Bool
+    ) -> TimeInterval {
+        guard aecEnabled, !wasExternalPlayback else {
+            return 0.0
+        }
+        switch topology {
+        case .builtInSpeakerAndMic:
+            return 0.45
+        case .bluetoothHeadset, .wiredHeadphones, .heterogeneous:
+            return 0.0
+        }
+    }
 
     private struct BargeInValidationToken: Equatable {
         let streamNonce: UInt64
@@ -515,6 +602,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var cachedRenderedSamplesAnchor: Int64 = 0
     private var cachedRenderedAnchorUptime: TimeInterval = 0
     private var currentOutputRMS: Double = 0.0
+    private var outputRMSTracker = ScheduledOutputRMSTracker()
     private var streamPlaybackStartedAtUptime: TimeInterval = 0
     private var lastProgressEmitUptime: TimeInterval = 0
     private var lastAmplitudeEmitUptime: TimeInterval = 0
@@ -729,11 +817,34 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
 
     private func effectiveOutputRMSLocked() -> Double {
-        let streamRMS = isStreamPlayingFlag ? currentOutputRMS : 0.0
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let streamRMS: Double
+        if isStreamPlayingFlag {
+            let tracked = outputRMSTracker.currentRMS(sampleRate: currentStreamSampleRate, nowUptime: nowUptime)
+            currentOutputRMS = tracked
+            streamRMS = tracked
+        } else {
+            streamRMS = 0.0
+        }
         let extRMS = isExternalPlaybackActiveFlag
             ? (hasExternalOutputRMS ? externalOutputRMS : Self.defaultExternalOutputRMS)
             : 0.0
         return max(streamRMS, extRMS)
+    }
+
+    /// Snapshot of currently playing stream output RMS (for deterministic unit tests).
+    var currentStreamOutputRMSForTesting: Double {
+        stateLock.withLock {
+            guard isStreamPlayingFlag else { return 0.0 }
+            let tracked = outputRMSTracker.currentRMS(sampleRate: currentStreamSampleRate)
+            currentOutputRMS = tracked
+            return tracked
+        }
+    }
+
+    /// True while macOS screen is locked (tracked via `com.apple.screenIsLocked`).
+    var isScreenLockedNow: Bool {
+        stateLock.withLock { isScreenLocked }
     }
 
     /// Returns accurate played milliseconds in the current streaming turn.
@@ -1120,11 +1231,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
     }
 
-    /// Notifies Mic Guard that user speech activity occurred (resets 15s/90s silence watchdogs
-    /// and restores VPIO on `audioQueue` when waking from `lowPowerWatch`).
-    func noteUserSpeechActivity() {
+    /// Notifies Mic Guard that user speech activity occurred (resets 45s/90s silence watchdogs
+    /// unless `preserveIdleClock` is true, and restores VPIO on `audioQueue` when waking from `lowPowerWatch`).
+    func noteUserSpeechActivity(preserveIdleClock: Bool = false) {
         let wakeAction: (wasWatch: Bool, shouldRestoreGraph: Bool) = stateLock.withLock {
-            self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            if !preserveIdleClock {
+                self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            }
             if self.micGuardState == .lowPowerWatch {
                 self.micGuardState = .active
                 let needRestore = (self.isDuplexSessionPinned || self.inputConsumer != nil) && !self.isScreenLocked
@@ -1222,6 +1335,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.cachedRenderedSamplesAnchor = 0
                 self.cachedRenderedAnchorUptime = 0
                 self.currentOutputRMS = 0.0
+                self.outputRMSTracker.reset()
                 self.streamTailCarryByte = nil
                 self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
                 self.lastProgressEmitUptime = 0
@@ -1446,10 +1560,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
 
             let chunkRMS = min(1.0, Double(sqrt(sumSq / Float(frameCount)) * 4.2))
-            self.stateLock.withLock {
+            let playingRMS: Double = self.stateLock.withLock {
                 self.scheduledBuffersCount += 1
                 self.totalScheduledSamplesInTurn += Int64(frameCount)
-                self.currentOutputRMS = self.currentOutputRMS * 0.4 + chunkRMS * 0.6
+                self.outputRMSTracker.enqueue(rms: chunkRMS, frames: Int64(frameCount))
+                let activeRMS = self.outputRMSTracker.currentRMS(sampleRate: self.currentStreamSampleRate)
+                self.currentOutputRMS = activeRMS
+                return activeRMS
             }
 
             if !self.disableHardwareAudioGraph && !self.playerNode.isPlaying {
@@ -1467,8 +1584,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
             if shouldEmitAmp {
                 let ampCB = self.onAmplitudeUpdate
-                Task { @MainActor in ampCB?(chunkRMS) }
+                Task { @MainActor in ampCB?(playingRMS) }
             }
+
+            guard !self.disableHardwareAudioGraph else { return }
 
             self.playerNode.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 guard let self = self else { return }
@@ -1478,6 +1597,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     }
                     self.completedSamplesInTurn += Int64(frameCount)
                     self.scheduledBuffersCount = max(0, self.scheduledBuffersCount - 1)
+                    let nowUptime = ProcessInfo.processInfo.systemUptime
+                    self.outputRMSTracker.dequeueCompleted(nowUptime: nowUptime)
                     let done = self.isStreamDraining && self.scheduledBuffersCount == 0
                     let ms = self.computePlayedMsLocked()
                     var downgradeWatch = false
@@ -1486,10 +1607,11 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         self.isStreamPlayingFlag = false
                         self.isStreamDraining = false
                         self.currentOutputRMS = 0.0
+                        self.outputRMSTracker.reset()
                         self.cachedRenderedSamplesAnchor = 0
                         self.cachedRenderedAnchorUptime = 0
                         self.needsBargeInDSPReset = true
-                        self.lastPlaybackEndUptime = ProcessInfo.processInfo.systemUptime
+                        self.lastPlaybackEndUptime = nowUptime
                         downgradeWatch = (self.micGuardState == .lowPowerWatch)
                             && !self.isExternalPlaybackActiveFlag
                             && self.isDuplexSessionPinned
@@ -1497,6 +1619,11 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         stopIdleEngine = !self.isDuplexSessionPinned
                             && self.inputConsumer == nil
                             && !self.isExternalPlaybackActiveFlag
+                    } else {
+                        self.currentOutputRMS = self.outputRMSTracker.currentRMS(
+                            sampleRate: self.currentStreamSampleRate,
+                            nowUptime: nowUptime
+                        )
                     }
                     return (done, activeGen, ms, downgradeWatch, stopIdleEngine)
                 }
@@ -1557,6 +1684,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     self.isStreamPlayingFlag = false
                     self.isStreamDraining = false
                     self.currentOutputRMS = 0.0
+                    self.outputRMSTracker.reset()
                     self.cachedRenderedSamplesAnchor = 0
                     self.cachedRenderedAnchorUptime = 0
                     self.needsBargeInDSPReset = true
@@ -1638,6 +1766,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.isStreamDraining = false
             self.scheduledBuffersCount = 0
             self.currentOutputRMS = 0.0
+            self.outputRMSTracker.reset()
             self.streamTailCarryByte = nil
             self.cachedRenderedSamplesAnchor = 0
             self.cachedRenderedAnchorUptime = 0
@@ -2020,8 +2149,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
             thinkingWatchGapFrames = 0
         }
 
-        // 1. Forward raw buffer to active VoiceRecognizer consumer if attached and no external legacy audio is playing
-        if let consumer = snapshot.consumer, snapshot.guardState == .active, !snapshot.externalPlaying {
+        // 1. Forward raw buffer to active VoiceRecognizer consumer ONLY when neither streaming PCM nor external legacy audio is playing
+        if let consumer = snapshot.consumer, snapshot.guardState == .active, !snapshot.playing, !snapshot.externalPlaying {
             consumer(buffer)
         }
 
@@ -2294,17 +2423,25 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 )
             }
         } else if forThinkingWatch {
-            // Lightweight quiet-room speech watch while `.thinking` (zero playback echo, no extra engines).
+            // Hardened quiet-room speech watch while `.thinking`:
+            // - Raised RMS threshold to reject low-energy room noise/TV/keystrokes.
+            // - Stricter threshold & duration when speaker lock is NOT firmly `locked`
+            //   so unlocked/provisional/guest turns are never aborted by ambient sound.
             let normRMS = min(1.0, Double(max(0, linearRMS) * 8.5))
-            let zcrSpeechBand = (zcr >= 0.008 && zcr <= 0.48)
+            let zcrSpeechBand = (zcr >= 0.01 && zcr <= 0.45)
             let adaptiveFloorNorm = Double(max(0.0, bargeInEvaluator.noiseFloorLinear) * 8.5)
-            let quietThresh = max(0.055, adaptiveFloorNorm * 2.1 + 0.025)
+            let quietThresh: Double
+            if speakerLockActive {
+                quietThresh = max(0.12, adaptiveFloorNorm * 2.6 + 0.045)
+            } else {
+                quietThresh = max(0.18, adaptiveFloorNorm * 3.0 + 0.065)
+            }
 
             let isVoiceFrame: Bool
             if let prob = extSpeechProb {
-                isVoiceFrame = (prob >= 0.48) && (normRMS >= 0.035)
+                isVoiceFrame = (prob >= 0.58) && (normRMS >= quietThresh * 0.75)
             } else {
-                isVoiceFrame = (normRMS >= quietThresh) && (zcrSpeechBand || normRMS >= quietThresh * 1.8)
+                isVoiceFrame = (normRMS >= quietThresh) && zcrSpeechBand
             }
 
             if isVoiceFrame {
@@ -2341,9 +2478,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
             guard validatorSnap.canFire else { return false }
 
-            let reqFrames = (validatorSnap.hasValidator || speakerLockActive)
+            // Require sustained speech (>= 380ms locked, >= 440ms when unlocked) before interrupting `.thinking`
+            let reqFrames = speakerLockActive
                 ? bargeInTuning.requiredThinkingSupplementFrames
-                : bargeInTuning.requiredSpeechFrames
+                : max(bargeInTuning.requiredThinkingSupplementFrames, 22)
             guard thinkingWatchSpeechFrames >= reqFrames else { return false }
 
             thinkingWatchSpeechFrames = 0
@@ -2380,13 +2518,14 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 } else {
                     resolvedValidator = { _ in .allowed }
                 }
-                let failOpen = !speakerLockActive
+                // Always fail-closed on probe timeout during `.thinking`: let the ongoing answer finish
+                // rather than cancelling it on an unverified noise burst.
                 let expectedNonce = validatorSnap.nonce
                 Task.detached(priority: .userInitiated) { [weak self] in
                     let outcome = await Self.runDetailedBargeInValidatorWithTimeout(
                         pcm16Data: probePCM,
                         timeoutNs: 550_000_000,
-                        failOpenOnTimeout: failOpen,
+                        failOpenOnTimeout: false,
                         validator: resolvedValidator
                     )
                     guard let self = self else { return }
@@ -2400,16 +2539,14 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
             return commitThinkingSupplementTrigger(expectedNonce: validatorSnap.nonce)
         } else if forLowPowerWatch {
-            let zcrSpeechBand = (zcr >= 0.006 && zcr <= 0.50)
-            // When VPIO is disabled in lowPowerWatch, macOS built-in mics lose Apple's +15-25dB
-            // hardware AGC, so normal conversational speech has much lower raw linear RMS (~0.004-0.025)
-            // and quiet ambient floor is ~0.0004-0.002. Use AGC-aware floor & threshold so soft/normal
-            // speech ALWAYS wakes the mic reliably instead of being swallowed.
-            let minFloor: Float = aecEnabled ? 0.0025 : 0.0004
-            let maxFloor: Float = aecEnabled ? 0.05 : 0.02
-            let baseMinThreshold: Float = aecEnabled ? 0.012 : 0.0038
-            let marginThreshold: Float = aecEnabled ? 0.007 : 0.0020
-            let immediateCalibSpeech: Float = aecEnabled ? 0.045 : 0.012
+            let zcrSpeechBand = (zcr >= 0.01 && zcr <= 0.45)
+            // Hardened thresholds & noise-floor margin for low-power watch so keyboard/mouse clicks,
+            // fan hum, and distant room sounds cannot wake VPIO or keep 90s auto-hibernate alive.
+            let minFloor: Float = aecEnabled ? 0.0025 : 0.0006
+            let maxFloor: Float = aecEnabled ? 0.05 : 0.025
+            let baseMinThreshold: Float = aecEnabled ? 0.022 : 0.0095
+            let marginThreshold: Float = aecEnabled ? 0.012 : 0.0045
+            let immediateCalibSpeech: Float = aecEnabled ? 0.055 : 0.020
 
             // Brief ~100ms (5 frames) calibration after VPIO teardown; loud immediate onset still counts!
             if lowPowerWatchCalibFrames < 5 {
@@ -2428,19 +2565,16 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 return false
             }
 
-            let dynLinearThreshold = max(baseMinThreshold, min(Float(0.08), lowPowerWatchNoiseFloor * 2.1 + marginThreshold))
+            let dynLinearThreshold = max(baseMinThreshold, min(Float(0.10), lowPowerWatchNoiseFloor * 2.8 + marginThreshold))
             let isVoiceFrame: Bool
             if let prob = extSpeechProb {
-                isVoiceFrame = prob >= 0.45
+                isVoiceFrame = prob >= 0.55 && linearRMS >= baseMinThreshold * 0.75
             } else {
-                isVoiceFrame = (linearRMS >= dynLinearThreshold) && (zcrSpeechBand || linearRMS >= dynLinearThreshold * 1.8)
+                isVoiceFrame = (linearRMS >= dynLinearThreshold) && zcrSpeechBand
             }
             if isVoiceFrame {
                 lowPowerWatchSpeechFrames += 1
-                if linearRMS < dynLinearThreshold * 1.65 {
-                    lowPowerWatchNoiseFloor = min(maxFloor, lowPowerWatchNoiseFloor * 0.985 + linearRMS * 0.015)
-                }
-                if lowPowerWatchSpeechFrames >= 3 { // 60ms speech wakes up from low-power watch
+                if lowPowerWatchSpeechFrames >= Self.lowPowerWatchRequiredSpeechFrames { // 200ms sustained speech wakes low-power watch
                     lowPowerWatchSpeechFrames = 0
                     VoiceDiagnostics.log(
                         "watch_wake",
@@ -2453,7 +2587,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         )
                     )
                     capturePendingSeedPCM16(maxSeconds: 0.65)
-                    noteUserSpeechActivity()
+                    // CRITICAL: preserveIdleClock: true so a false noise wake NEVER resets the 90s auto-hibernate clock!
+                    noteUserSpeechActivity(preserveIdleClock: true)
                     let wakeCB = onWatchSpeechDetected
                     Task { @MainActor in
                         wakeCB?()
@@ -2680,6 +2815,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.isStreamDraining = false
                 self.scheduledBuffersCount = 0
                 self.currentOutputRMS = 0.0
+                self.outputRMSTracker.reset()
                 self.streamTailCarryByte = nil
                 self.cachedRenderedSamplesAnchor = 0
                 self.cachedRenderedAnchorUptime = 0
@@ -2701,9 +2837,19 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         if triggerResult.shouldFire {
-            // Preserve up to ~950ms of user speech that triggered barge-in (covering the 360ms trigger
-            // + async speaker-gate probe) so opening words ("等一下/不对/停") are never clipped.
-            capturePendingSeedPCM16(maxSeconds: 0.95)
+            // Only re-inject a tight pre-roll seed under AEC-enabled streaming playback;
+            // under non-AEC topologies or external AudioManager playback, drop seed completely
+            // so speaker echo is NEVER fed back into SFSpeechRecognizer in a self-loop.
+            let seedMaxSec = Self.bargeInSeedMaxSeconds(
+                topology: topology,
+                aecEnabled: aecEnabled,
+                wasExternalPlayback: triggerResult.wasExternalPlayback
+            )
+            if seedMaxSec > 0 {
+                capturePendingSeedPCM16(maxSeconds: seedMaxSec)
+            } else {
+                stateLock.withLock { self.pendingSeedPCM16 = nil }
+            }
 
             diagLogger.log(BargeInDiagRecord(
                 timestampEpochSec: Date().timeIntervalSince1970,
@@ -3116,6 +3262,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     self.isStreamDraining = false
                     self.scheduledBuffersCount = 0
                     self.currentOutputRMS = 0.0
+                    self.outputRMSTracker.reset()
                     self.streamTailCarryByte = nil
                     self.cachedRenderedSamplesAnchor = 0
                     self.cachedRenderedAnchorUptime = 0

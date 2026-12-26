@@ -89,7 +89,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var ambientNoiseFloorRMS: Double = 0.015
     var chatShowingHoldHint: Bool = false
 
+    enum ChatPauseReason: String, Hashable, Equatable {
+        case approval
+        case meeting
+        case screenLock = "screen_lock"
+        case ptt
+        case dictation
+        case showcase
+        case idleRetry = "idle_retry"
+        case other
+    }
+
     var chatModePhase: ChatModePhase = .off
+    var chatPauseReasons: Set<ChatPauseReason> = []
     var isChatModeActive: Bool { chatModePhase != .off }
     var chatModeSessionToken: UInt64 = 0
     var chatModeSilenceTimer: Timer?
@@ -168,8 +180,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Thinking-phase supplemental speech capture & utterance stitching state
     static let maxChatSupplementSegments: Int = 4
+    nonisolated static let maxChatSupplementRecoveriesPerUtterance: Int = 1
+    nonisolated static let chatSupplementRecoveryCooldownSec: TimeInterval = 6.0
     var chatPendingSupplementParts: [String] = []
     var chatActiveThinkingUtterance: String = ""
+    var chatSupplementRecoveryCount: Int = 0
+    var chatSupplementSuppressUntil: Date = .distantPast
     var chatActiveRefineToken: UInt64 = 0
     var chatRefiningInterruptedForSupplementToken: UInt64 = 0
     var chatDispatchToken: UInt64 = 0

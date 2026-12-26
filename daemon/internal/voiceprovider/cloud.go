@@ -18,6 +18,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
@@ -335,10 +337,25 @@ func (c *CloudProvider) Transcribe(ctx context.Context, req STTRequest) (STTResu
 		return STTResult{}, err
 	}
 	lat := int(time.Since(start).Milliseconds())
+	trimmed := strings.TrimSpace(text)
+	if filtered, reason := filterCloudTranscript(trimmed, req.Hotwords); filtered {
+		return STTResult{
+			OK:           true,
+			Text:         "",
+			RawText:      "",
+			Filtered:     true,
+			FilterReason: reason,
+			Backend:      c.id,
+			Engine:       c.id,
+			Provider:     c.id,
+			Language:     lang,
+			LatencyMs:    lat,
+		}, nil
+	}
 	return STTResult{
 		OK:        true,
-		Text:      strings.TrimSpace(text),
-		RawText:   strings.TrimSpace(text),
+		Text:      trimmed,
+		RawText:   trimmed,
 		Backend:   c.id,
 		Engine:    c.id,
 		Provider:  c.id,
@@ -676,8 +693,8 @@ func (c *CloudProvider) transcribeOpenAICompatible(ctx context.Context, req STTR
 	if req.Language != "" && req.Language != "auto" {
 		_ = mw.WriteField("language", req.Language)
 	}
-	if len(req.Hotwords) > 0 {
-		_ = mw.WriteField("prompt", strings.Join(req.Hotwords, ", "))
+	if prompt := buildBoundedOpenAIPrompt(req.Hotwords); prompt != "" {
+		_ = mw.WriteField("prompt", prompt)
 	}
 	_ = mw.Close()
 
@@ -1096,4 +1113,182 @@ func extractPCMFromWAVOrRaw(data []byte) (pcm []byte, sampleRate, channels, bits
 		pos = start + step
 	}
 	return data[44:], sampleRate, channels, bits
+}
+
+const (
+	maxOpenAIPromptHotwords = 5
+	maxOpenAIPromptRunes    = 60
+)
+
+// buildBoundedOpenAIPrompt caps hotwords forwarded to OpenAI-compatible Whisper/ASR endpoints
+// so a long hotword list never floods the prompt window and triggers silence-echo hallucinations.
+func buildBoundedOpenAIPrompt(hotwords []string) string {
+	if len(hotwords) == 0 {
+		return ""
+	}
+	seen := make(map[string]struct{}, maxOpenAIPromptHotwords)
+	selected := make([]string, 0, maxOpenAIPromptHotwords)
+	totalRunes := 0
+	for _, raw := range hotwords {
+		term := strings.TrimSpace(strings.NewReplacer("\n", " ", "\r", " ", ",", " ", "，", " ").Replace(raw))
+		term = strings.Join(strings.Fields(term), " ")
+		if term == "" {
+			continue
+		}
+		rc := utf8.RuneCountInString(term)
+		if rc == 0 || rc > 24 {
+			continue
+		}
+		key := strings.ToLower(term)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		sep := 0
+		if len(selected) > 0 {
+			sep = 2 // ", "
+		}
+		if totalRunes+sep+rc > maxOpenAIPromptRunes {
+			break
+		}
+		seen[key] = struct{}{}
+		selected = append(selected, term)
+		totalRunes += sep + rc
+		if len(selected) >= maxOpenAIPromptHotwords {
+			break
+		}
+	}
+	return strings.Join(selected, ", ")
+}
+
+var cloudHallucinationExact = map[string]struct{}{
+	"谢谢观看":                {},
+	"感谢观看":                {},
+	"感谢收看":                {},
+	"谢谢收看":                {},
+	"请不吝点赞":               {},
+	"点赞订阅":                {},
+	"请点赞订阅":               {},
+	"订阅频道":                {},
+	"感谢您的观看":              {},
+	"谢谢大家的观看":             {},
+	"字幕组":                 {},
+	"中文字幕":                {},
+	"优优独播剧场":              {},
+	"明镜与点点":               {},
+	"thankyouforwatching": {},
+	"thanksforwatching":   {},
+	"pleasesubscribe":     {},
+	"likeandsubscribe":    {},
+	"subtitlesby":         {},
+	"captionsby":          {},
+	"amaraorg":            {},
+	"mbcnews":             {},
+	"mbc":                 {},
+}
+
+var cloudHallucinationSubstrings = []string{
+	"thank you for watching",
+	"thanks for watching",
+	"subtitles by",
+	"captions by",
+	"amara.org",
+	"优优独播剧场",
+	"请不吝点赞",
+	"感谢您的观看",
+	"谢谢大家的观看",
+	"中文字幕组",
+}
+
+func normalizeAlnumCJK(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func filterCloudTranscript(text string, hotwords []string) (bool, string) {
+	trimmed := strings.TrimSpace(text)
+	norm := normalizeAlnumCJK(trimmed)
+	if trimmed == "" || norm == "" {
+		return true, "empty_transcript"
+	}
+
+	if _, hit := cloudHallucinationExact[norm]; hit {
+		return true, "hallucination_phrase"
+	}
+	lower := strings.ToLower(trimmed)
+	for _, sub := range cloudHallucinationSubstrings {
+		if strings.Contains(lower, sub) {
+			return true, "hallucination_phrase"
+		}
+	}
+
+	if isHotwordEchoHallucination(trimmed, hotwords) {
+		return true, "hotword_echo_hallucination"
+	}
+	return false, ""
+}
+
+func isHotwordEchoHallucination(text string, hotwords []string) bool {
+	if len(hotwords) == 0 {
+		return false
+	}
+	hwSet := make(map[string]struct{}, len(hotwords))
+	for _, hw := range hotwords {
+		if n := normalizeAlnumCJK(hw); n != "" {
+			hwSet[n] = struct{}{}
+		}
+	}
+	if len(hwSet) == 0 {
+		return false
+	}
+
+	segments := strings.FieldsFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || r == ',' || r == '，' || r == '、' || r == ';' || r == '；' || r == '。' || r == '.' || r == '!' || r == '！' || r == '?' || r == '？' || r == ':' || r == '：'
+	})
+	if len(segments) < 2 {
+		return false
+	}
+	totalRunes := 0
+	matchedRunes := 0
+	matchedCount := 0
+	for _, seg := range segments {
+		n := normalizeAlnumCJK(seg)
+		if n == "" {
+			continue
+		}
+		rc := utf8.RuneCountInString(n)
+		totalRunes += rc
+		if _, ok := hwSet[n]; ok {
+			matchedRunes += rc
+			matchedCount++
+		}
+	}
+	return totalRunes > 0 && matchedCount >= 2 && matchedRunes*100 >= totalRunes*65
+}
+
+func normalizeSTTResultFiltering(res STTResult, hotwords []string) STTResult {
+	if res.Filtered {
+		res.OK = true
+		res.Text = ""
+		res.RawText = ""
+		if strings.TrimSpace(res.FilterReason) == "" {
+			res.FilterReason = "filtered"
+		}
+		return res
+	}
+	if normalizeAlnumCJK(res.Text) == "" {
+		res.OK = true
+		res.Text = ""
+		res.RawText = ""
+		res.Filtered = true
+		if strings.TrimSpace(res.FilterReason) == "" {
+			res.FilterReason = "empty_transcript"
+		}
+		return res
+	}
+	return res
 }

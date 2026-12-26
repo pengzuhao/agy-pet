@@ -53,6 +53,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 	if strings.TrimSpace(bubbleKind) == "" {
 		bubbleKind = "chat"
 	}
+	defer s.finishVoiceTurn(gen)
 	first := true
 	emittedAudio := false
 	voiceID = voices.ResolveVoiceID(voiceID)
@@ -243,6 +244,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				log.Printf("voice tts_cached_fallback: gen=%d kind=%s voice=%s emotion=%s id=%s durMs=%d text=%q", gen, bubbleKind, voiceID, emotion, id, wavDur.Milliseconds(), sentence)
 				s.broadcastAudioPlay(model.AudioPlayEvent{
 					ID:        id,
+					Gen:       int64(gen),
 					URL:       "/audio/" + id + ".wav",
 					Text:      sentence,
 					Emotion:   emotion,
@@ -258,7 +260,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
 					recordHold(cueDur + 150*time.Millisecond)
 				}
-				s.emitCueForVoice(model.CuePet, voiceID, "", emotion, true)
+				s.emitCueForVoiceWithGen(model.CuePet, voiceID, "", emotion, true, int64(gen))
 				emittedAudio = true
 				first = false
 			}
@@ -319,6 +321,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				log.Printf("voice tts_cached: gen=%d kind=%s voice=%s emotion=%s id=%s durMs=%d text=%q", gen, bubbleKind, voiceID, emotion, sr.id, sr.wavDur.Milliseconds(), sentence)
 				s.broadcastAudioPlay(model.AudioPlayEvent{
 					ID:        sr.id,
+					Gen:       int64(gen),
 					URL:       "/audio/" + sr.id + ".wav",
 					Cue:       "",
 					Text:      sentence,
@@ -336,7 +339,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
 					recordHold(cueDur + 150*time.Millisecond)
 				}
-				s.emitCueForVoice(model.CuePet, voiceID, "", emotion, true)
+				s.emitCueForVoiceWithGen(model.CuePet, voiceID, "", emotion, true, int64(gen))
 				emittedAudio = true
 				first = false
 			}
@@ -425,6 +428,7 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 		log.Printf("voice tts_single: gen=%d voice=%s emotion=%s id=%s text=%q", gen, voiceID, emotion, id, text)
 		s.broadcastAudioPlay(model.AudioPlayEvent{
 			ID:        id,
+			Gen:       int64(gen),
 			URL:       "/audio/" + id + ".wav",
 			Cue:       "",
 			Text:      text,
@@ -437,7 +441,7 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 		return false
 	}
 	if fallbackCue != "" {
-		s.emitCueForVoice(fallbackCue, voiceID, "", emotion, interrupt)
+		s.emitCueForVoiceWithGen(fallbackCue, voiceID, "", emotion, interrupt, int64(gen))
 		return true
 	}
 	return false
@@ -536,6 +540,7 @@ func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emo
 }
 
 func (s *Server) runVoiceShowcase(ctx context.Context, gen uint64, cfg model.Config, p personas.Persona) {
+	defer s.finishVoiceTurn(gen)
 	if ctx.Err() != nil || s.voiceGen.Load() != gen {
 		return
 	}
@@ -552,6 +557,7 @@ func (s *Server) runVoiceShowcase(ctx context.Context, gen uint64, cfg model.Con
 			log.Printf("voice tts_showcase: gen=%d voice=%s emotion=%s id=%s text=%q", gen, cfg.VoiceID, emotion, id, intro)
 			s.broadcastAudioPlay(model.AudioPlayEvent{
 				ID:        id,
+				Gen:       int64(gen),
 				URL:       "/audio/" + id + ".wav",
 				Cue:       "",
 				Text:      intro,
@@ -568,7 +574,7 @@ func (s *Server) runVoiceShowcase(ctx context.Context, gen uint64, cfg model.Con
 		if cueDur := s.cuePlaybackDuration(model.CueHappy, cfg.VoiceID); cueDur > 0 {
 			audioHold = cueDur + 150*time.Millisecond
 		}
-		s.emitCueForVoice(model.CueHappy, cfg.VoiceID, "", emotion, true)
+		s.emitCueForVoiceWithGen(model.CueHappy, cfg.VoiceID, "", emotion, true, int64(gen))
 	}
 
 	if audioHold > 0 {
@@ -651,6 +657,35 @@ func voiceSpeed(voiceID string) float64 {
 	return 1.0
 }
 
+const (
+	defaultTaskReportQuietCooldown = 3 * time.Second
+	ttsCancelSyncTimeout           = 150 * time.Millisecond
+)
+
+func (s *Server) isQuietMeetingMode() bool {
+	return s.deps.Machine != nil && s.deps.Machine.IsInMeeting()
+}
+
+func (s *Server) hasActiveVoiceTurn() bool {
+	s.voiceMu.Lock()
+	active := s.voiceCancel != nil
+	s.voiceMu.Unlock()
+	return active
+}
+
+func (s *Server) cancelTTSOnlySync(ttsMgr *tts.Manager) {
+	if ttsMgr == nil {
+		return
+	}
+	// Ordered, bounded synchronous cancel of target:"tts" ONLY:
+	// 1) Never sends target:"all", so concurrent /stt/transcribe is never aborted.
+	// 2) Completes before returning to the caller, so a stale cancel from turn N can never
+	//    arrive late and kill turn N+1's newly started /synthesize/stream.
+	cancelCtx, c := context.WithTimeout(context.Background(), ttsCancelSyncTimeout)
+	ttsMgr.CancelTarget(cancelCtx, "tts")
+	c()
+}
+
 func (s *Server) beginVoiceTurn() (context.Context, uint64) {
 	s.voiceMu.Lock()
 	hadActive := s.voiceCancel != nil
@@ -668,23 +703,37 @@ func (s *Server) beginVoiceTurn() (context.Context, uint64) {
 		if s.voiceWS != nil {
 			s.voiceWS.DropPendingPCM()
 		}
-		if s.deps.TTS != nil {
-			// Dispatch TTS /cancel asynchronously so new-turn preemption never blocks for 150ms
-			// while still signaling voice-engine promptly to release METAL_LOCK.
-			go func(ttsMgr *tts.Manager) {
-				cancelCtx, c := context.WithTimeout(context.Background(), 300*time.Millisecond)
-				ttsMgr.Cancel(cancelCtx)
-				c()
-			}(s.deps.TTS)
-		}
+		s.cancelTTSOnlySync(s.deps.TTS)
 	}
 	return ctx, gen
 }
 
+// tryBeginBackgroundVoiceTurn atomically claims a voice turn ONLY when no voice turn is
+// currently active and no voice turn just finished within the quiet cooldown window.
+func (s *Server) tryBeginBackgroundVoiceTurn() (ctx context.Context, gen uint64, ok bool, skipReason string) {
+	s.voiceMu.Lock()
+	defer s.voiceMu.Unlock()
+	if s.voiceCancel != nil {
+		return nil, 0, false, "active_voice_turn"
+	}
+	cooldown := s.taskReportQuietCooldown
+	if cooldown <= 0 {
+		cooldown = defaultTaskReportQuietCooldown
+	}
+	if !s.voiceLastFinishedAt.IsZero() && time.Since(s.voiceLastFinishedAt) < cooldown {
+		return nil, 0, false, "recent_voice_turn"
+	}
+	gen = s.voiceGen.Add(1)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.voiceCancel = cancel
+	return ctx, gen, true, ""
+}
+
 func (s *Server) finishVoiceTurn(gen uint64) {
 	s.voiceMu.Lock()
-	if s.voiceGen.Load() == gen {
+	if s.voiceGen.Load() == gen && s.voiceCancel != nil {
 		s.voiceCancel = nil
+		s.voiceLastFinishedAt = time.Now()
 	}
 	s.voiceMu.Unlock()
 	s.clearPlayedProgress(gen)
@@ -710,14 +759,8 @@ func (s *Server) cancelVoiceTurnForGen(gen uint64) (prevGen uint64, wasActive bo
 	s.voiceGen.Add(1)
 	s.voiceMu.Unlock()
 
-	if wasActive && s.deps.TTS != nil {
-		// Non-blocking /cancel keeps WS/HTTP barge-in latency sub-millisecond while still
-		// preempting MLX synthesis promptly to free METAL_LOCK and GPU load.
-		go func(ttsMgr *tts.Manager) {
-			cancelCtx, c := context.WithTimeout(context.Background(), 300*time.Millisecond)
-			ttsMgr.Cancel(cancelCtx)
-			c()
-		}(s.deps.TTS)
+	if wasActive {
+		s.cancelTTSOnlySync(s.deps.TTS)
 	}
 	return prevGen, wasActive, false
 }
@@ -735,13 +778,44 @@ func (s *Server) speakTaskReport(
 	finalState model.PetState,
 	finalFallback time.Duration,
 ) {
-	// Active voice reporting: preempt any stale speech turn so reports never pile up or block,
-	// protect against casual click barge-in while summarizing & speaking, and transition to
-	// StateSpeaking right before TTS playback for accurate lipsync animation.
-	turnCtx, turnGen := s.beginVoiceTurn()
+	var (
+		turnCtx context.Context
+		turnGen uint64
+	)
+	if !wasDispatched {
+		// Non-intrusive guard: background (non-dispatched) task reports must NEVER preempt
+		// an active voice conversation, another ongoing report, or a just-finished voice turn.
+		var (
+			ok         bool
+			skipReason string
+		)
+		turnCtx, turnGen, ok, skipReason = s.tryBeginBackgroundVoiceTurn()
+		if !ok {
+			log.Printf("voice task_report skipped: agent=%s wasDispatched=%v skipped_reason=%s text=%q",
+				agentName, wasDispatched, skipReason, fallbackReportText)
+			if skipReason == "active_voice_turn" {
+				s.deps.Machine.ShowBubble(fallbackReportText, emotion, 7000, "report")
+			} else if finalState != "" {
+				snap := s.deps.Machine.Snapshot()
+				if snap.State != model.StateSpeaking && snap.State != model.StateApproval && snap.PendingApprovals == 0 && snap.Approval == nil {
+					s.deps.Machine.SetStateFromHook(finalState, fallbackReportText, emotion, 7000, "report", finalFallback)
+				} else {
+					s.deps.Machine.ShowBubble(fallbackReportText, emotion, 7000, "report")
+				}
+			} else {
+				s.deps.Machine.ShowBubble(fallbackReportText, emotion, 7000, "report")
+			}
+			return
+		}
+		s.clearPlayedProgress(0)
+	} else {
+		// Dispatched task reports explicitly requested by the user can start their voice turn.
+		turnCtx, turnGen = s.beginVoiceTurn()
+	}
 	s.reportGen.Store(turnGen)
 	defer func() {
 		s.reportGen.CompareAndSwap(turnGen, 0)
+		s.finishVoiceTurn(turnGen)
 	}()
 
 	cfg := s.deps.ConfigStore.Get()

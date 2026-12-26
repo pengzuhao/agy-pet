@@ -246,8 +246,9 @@ class TestSpeakerGateUnit(unittest.TestCase):
             self.assertEqual(r_short.lock_state, "probing")
             self.assertEqual(r_short.enrolled_speech_sec, 0.0)
 
-            # 2) If a noisy 1.2s clip creates a bad provisional centroid and rejects twice consecutively,
-            # the 2nd substantive L2 utterance re-enrolls cleanly instead of permanently locking out the owner.
+            # 2) If a noisy 1.2s clip creates a bad provisional centroid, 2-3 rejections must NOT
+            # allow TV/bystanders to hijack it; only PROVISIONAL_AUTO_RESET_STREAK (4) consecutive
+            # clean near-field substantive L2 utterances trigger re-enrollment.
             with mgr._sessions_lock:
                 sess = mgr._get_or_create_session_locked("recover_s1", "balanced")
                 sess.enroll_initial(e_bad, speech_sec=1.2)
@@ -259,9 +260,12 @@ class TestSpeakerGateUnit(unittest.TestCase):
                 mock.patch.object(mgr, "vad_available", return_value=False),
                 mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
             ):
-                r_fail1 = mgr.evaluate(substantive, session_id="recover_s1", allow_enroll=True, neural_vad=False, speaker_lock=True)
-                self.assertTrue(r_fail1.filtered)
-                self.assertEqual(r_fail1.rejected_streak, 1)
+                for expected_streak in range(1, speaker_gate.PROVISIONAL_AUTO_RESET_STREAK):
+                    r_fail = mgr.evaluate(
+                        substantive, session_id="recover_s1", allow_enroll=True, neural_vad=False, speaker_lock=True
+                    )
+                    self.assertTrue(r_fail.filtered)
+                    self.assertEqual(r_fail.rejected_streak, expected_streak)
 
                 r_recover = mgr.evaluate(substantive, session_id="recover_s1", allow_enroll=True, neural_vad=False, speaker_lock=True)
                 self.assertTrue(r_recover.allowed)
@@ -731,14 +735,15 @@ class TestSpeakerGateRealModels(unittest.TestCase):
         self.assertIsNotNone(r4.speaker_score)
         self.assertLess(r4.speaker_score, r4.threshold)
 
-        # 5) Crisp short vocal fragment (<0.35s) passes through without updating centroid
+        # 5) Short vocal fragment (<0.35s) while locked MUST fail closed (never bypass CAM++ unverified)
         prev_enrolled = r4.enrolled_speech_sec
         tiny_clip = sp[: int(0.24 * 16000)]
         r5 = mgr.evaluate(tiny_clip, session_id="life1", allow_enroll=True, neural_vad=False)
         self.assertTrue(r5.has_speech)
         self.assertLess(r5.speech_sec, 0.35)
-        self.assertTrue(r5.allowed)
-        self.assertFalse(r5.filtered)
+        self.assertFalse(r5.allowed)
+        self.assertTrue(r5.filtered)
+        self.assertEqual(r5.filter_reason, "too_short_unverified")
         self.assertIsNone(r5.speaker_score)
         self.assertAlmostEqual(r5.enrolled_speech_sec, prev_enrolled, places=3)
 

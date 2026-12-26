@@ -109,6 +109,10 @@ OVERLAP_SLICE_PAD_SEC = 0.08
 # ("你好"/"豆包", ~0.3-0.75s) never create a noisy, high-variance centroid that locks out turn #2.
 ENROLL_MIN_SPEECH_SEC = 1.10
 ENROLL_MIN_SPEECH_RATIO = 0.22
+ENROLL_MIN_RMS = 0.022
+ENROLL_MAX_SFM = 0.22
+ENROLL_MAX_VOICE_BAND_SFM = 0.28
+ENROLL_MIN_VOICE_BAND_RATIO = 0.45
 LOCK_MIN_ENROLLED_SEC = 1.8
 VERIFY_MIN_SPEECH_SEC = 0.35
 MAX_ENROLLED_SPEECH_SEC = 12.0
@@ -116,14 +120,18 @@ REFINE_LOCKED_MIN_SCORE = 0.72
 REFINE_PROVISIONAL_MIN_SCORE = 0.32
 PROVISIONAL_THRESHOLD_RELAX = 0.05
 PROVISIONAL_THRESHOLD_FLOOR = 0.26
-PROVISIONAL_AUTO_RESET_STREAK = 2
+PROVISIONAL_AUTO_RESET_STREAK = 4
+PROVISIONAL_RESET_MIN_RMS = 0.045
+PROVISIONAL_RESET_MIN_SNR_RATIO = 2.0
 
 # Near-field dominant-segment filtering for CAM++ under moderately noisy environments:
 # When multiple VAD segments exist and the strongest near-field segment is clear speech,
-# drop much quieter far-field background chatter segments before computing speaker embeddings.
+# drop much quieter far-field background chatter segments before computing speaker embeddings
+# AND crop the ASR audio around the kept near-field spans with gentle padding.
 NEAR_FIELD_MIN_PEAK_RMS = 0.035
 NEAR_FIELD_RELATIVE_RMS_RATIO = 0.30
 NEAR_FIELD_MIN_KEPT_SEC = 0.55
+NEAR_FIELD_CROP_PAD_SEC = 0.20
 
 # Broadband unstructured white-noise spectral flatness guard (speech is ~0.003-0.02; white noise ~0.55)
 BROADBAND_NOISE_SFM_THRESHOLD = 0.35
@@ -185,6 +193,82 @@ def _median_spectral_flatness(samples: np.ndarray, frame_len: int = 400) -> floa
     geo = np.exp(np.mean(np.log(p_act), axis=1))
     arith = np.mean(p_act, axis=1)
     return float(np.median(geo / arith))
+
+
+def _voice_band_metrics(
+    samples: np.ndarray,
+    sample_rate: int = GATE_SAMPLE_RATE,
+    frame_len: int = 320,
+) -> tuple[float, float]:
+    """Return (voice_band_sfm, voice_band_energy_ratio) over 150-4000 Hz active frames."""
+    x = np.asarray(samples, dtype=np.float32)
+    if x.size < frame_len or sample_rate <= 0:
+        return 0.0, 1.0
+    n_frames = x.size // frame_len
+    frames = x[: n_frames * frame_len].reshape(n_frames, frame_len)
+    win = np.hanning(frame_len).astype(np.float32)
+    power = np.abs(np.fft.rfft(frames * win, axis=1)) ** 2 + 1e-12
+    frame_energy = np.mean(power, axis=1)
+    max_e = float(np.max(frame_energy))
+    if max_e <= 1e-10:
+        return 1.0, 0.0
+    active = frame_energy >= max_e * 0.05
+    if not np.any(active):
+        return 1.0, 0.0
+    p_act = power[active]
+    freqs = np.fft.rfftfreq(frame_len, d=1.0 / float(sample_rate))
+    vb_mask = (freqs >= 150.0) & (freqs <= 4000.0)
+    if not np.any(vb_mask):
+        return 0.0, 1.0
+    p_vb = p_act[:, vb_mask]
+    vb_ratio = float(np.median(np.sum(p_vb, axis=1) / np.sum(p_act, axis=1)))
+    geo = np.exp(np.mean(np.log(p_vb), axis=1))
+    arith = np.mean(p_vb, axis=1)
+    vb_sfm = float(np.median(geo / arith))
+    return vb_sfm, vb_ratio
+
+
+def _is_clean_enroll_audio(
+    eval_samples: np.ndarray,
+    total_samples: np.ndarray | None = None,
+    *,
+    require_near_field_snr: bool = False,
+    sample_rate: int = GATE_SAMPLE_RATE,
+) -> bool:
+    """Verify that audio has real speech-like energy, voice-band spectral structure, and
+    sufficient SNR before creating or replacing a dynamic session speaker centroid."""
+    x = np.asarray(eval_samples, dtype=np.float32)
+    if x.size < int(round(VERIFY_MIN_SPEECH_SEC * sample_rate)):
+        return False
+
+    eval_rms = float(np.sqrt(np.mean(x * x)))
+    min_rms = PROVISIONAL_RESET_MIN_RMS if require_near_field_snr else ENROLL_MIN_RMS
+    if eval_rms < min_rms:
+        return False
+
+    full_sfm = _median_spectral_flatness(x)
+    if full_sfm >= ENROLL_MAX_SFM:
+        return False
+
+    vb_sfm, vb_ratio = _voice_band_metrics(x, sample_rate=sample_rate)
+    if vb_sfm >= ENROLL_MAX_VOICE_BAND_SFM or vb_ratio < ENROLL_MIN_VOICE_BAND_RATIO:
+        return False
+
+    ref = np.asarray(total_samples, dtype=np.float32) if total_samples is not None else x
+    frame_len = max(160, int(round(sample_rate * 0.02)))
+    n_frames = ref.size // frame_len
+    if n_frames >= 5:
+        frames = ref[: n_frames * frame_len].reshape(n_frames, frame_len)
+        frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+        p15 = float(np.percentile(frame_rms, 15))
+        if require_near_field_snr:
+            if p15 >= 0.003 and eval_rms < 0.08 and (eval_rms / max(p15, 1e-6)) < PROVISIONAL_RESET_MIN_SNR_RATIO:
+                return False
+        else:
+            if p15 >= 0.004 and eval_rms < 0.06 and (eval_rms / max(p15, 1e-6)) < 1.8:
+                return False
+
+    return True
 
 
 class InsufficientSpeechError(ValueError):
@@ -403,37 +487,46 @@ def _strip_leading_wake_fillers(s: str) -> str:
     return _trim_leading_wake_punct(cur)
 
 
-def _match_wake_in_leading(leading: str, norm_alias: str) -> bool:
-    if norm_alias not in leading:
+def _match_wake_prefix(trimmed: str, norm_alias: str) -> bool:
+    """Strictly match `norm_alias` at the beginning of `trimmed` (sentence-start boundary),
+    ignoring punctuation/whitespace inside multi-word aliases while enforcing ASCII word boundaries."""
+    if not trimmed or not norm_alias:
         return False
-    if not _is_pure_ascii_alnum(norm_alias):
-        return True
-    start = 0
+    a_idx = 0
     alen = len(norm_alias)
-    llen = len(leading)
-    while True:
-        pos = leading.find(norm_alias, start)
-        if pos < 0:
+    t_idx = 0
+    tlen = len(trimmed)
+    while t_idx < tlen and a_idx < alen:
+        ch = trimmed[t_idx]
+        cat = unicodedata.category(ch)
+        if cat and cat[0] in ("L", "N"):
+            if ch.lower() != norm_alias[a_idx]:
+                return False
+            a_idx += 1
+            t_idx += 1
+        elif ch.isspace() or ch in ("\ufe0f", "\u200d") or (cat and cat[0] in ("P", "S")):
+            # Allow punctuation/whitespace only after matching at least the first character
+            if a_idx == 0:
+                return False
+            t_idx += 1
+        else:
             return False
-        before_ok = pos == 0 or not _is_ascii_alnum(leading[pos - 1])
-        after_pos = pos + alen
-        after_ok = after_pos >= llen or not _is_ascii_alnum(leading[after_pos])
-        if before_ok and after_ok:
-            return True
-        start = pos + 1
+    if a_idx < alen:
+        return False
+    # Enforce trailing ASCII word boundary when alias ends with an ASCII alphanumeric char
+    if _is_ascii_alnum(norm_alias[-1]):
+        if t_idx < tlen and _is_ascii_alnum(trimmed[t_idx]):
+            return False
+    return True
 
 
 def matches_guest_wake(transcript: str, aliases: Sequence[str]) -> tuple[bool, str]:
-    """Check whether any alias appears in the leading 14-rune window after stripping fillers."""
+    """Check whether any alias matches at the sentence-start boundary after stripping leading fillers."""
     if not transcript or not transcript.strip() or not aliases:
         return False, ""
     trimmed = _strip_leading_wake_fillers(transcript)
     if not trimmed:
         return False, ""
-    compact = _normalize_wake_token(trimmed)
-    if not compact:
-        return False, ""
-    leading = compact[:GUEST_WAKE_LEADING_WINDOW_RUNES]
 
     best_alias = ""
     best_len = 0
@@ -442,7 +535,7 @@ def matches_guest_wake(transcript: str, aliases: Sequence[str]) -> tuple[bool, s
         alen = len(norm_alias)
         if alen < 2 or alen <= best_len:
             continue
-        if _match_wake_in_leading(leading, norm_alias):
+        if _match_wake_prefix(trimmed, norm_alias):
             best_alias = str(raw_alias).strip()
             best_len = alen
     if best_alias:
@@ -471,22 +564,59 @@ def _concat_with_fade(segments: list[np.ndarray], sample_rate: int = GATE_SAMPLE
     return np.concatenate(parts).astype(np.float32)
 
 
-def _select_near_field_segments(segments: list[np.ndarray], sample_rate: int = GATE_SAMPLE_RATE) -> list[np.ndarray]:
-    """Keep near-field dominant speech segments for CAM++ when far-field chatter is mixed in."""
+def _select_near_field_indices(segments: list[np.ndarray], sample_rate: int = GATE_SAMPLE_RATE) -> list[int]:
+    """Return indices of near-field dominant speech segments when far-field chatter is mixed in."""
     if len(segments) <= 1:
-        return segments
+        return list(range(len(segments)))
     seg_rms = [float(np.sqrt(np.mean(seg * seg))) if seg.size > 0 else 0.0 for seg in segments]
     peak_rms = max(seg_rms, default=0.0)
     if peak_rms < NEAR_FIELD_MIN_PEAK_RMS:
-        return segments
+        return list(range(len(segments)))
     cutoff = peak_rms * NEAR_FIELD_RELATIVE_RMS_RATIO
-    dominant = [seg for seg, r in zip(segments, seg_rms) if r >= cutoff]
-    if not dominant:
-        return segments
-    kept_sec = sum(seg.size for seg in dominant) / float(sample_rate)
+    dominant_idxs = [idx for idx, r in enumerate(seg_rms) if r >= cutoff]
+    if not dominant_idxs:
+        return list(range(len(segments)))
+    kept_sec = sum(segments[i].size for i in dominant_idxs) / float(sample_rate)
     if kept_sec < NEAR_FIELD_MIN_KEPT_SEC:
-        return segments
-    return dominant
+        return list(range(len(segments)))
+    return dominant_idxs
+
+
+def _select_near_field_segments(segments: list[np.ndarray], sample_rate: int = GATE_SAMPLE_RATE) -> list[np.ndarray]:
+    """Keep near-field dominant speech segments for CAM++ when far-field chatter is mixed in."""
+    idxs = _select_near_field_indices(segments, sample_rate)
+    return [segments[i] for i in idxs]
+
+
+def _build_padded_asr_samples(
+    full_samples: np.ndarray,
+    spans: list[tuple[int, int]],
+    *,
+    pad_sec: float = NEAR_FIELD_CROP_PAD_SEC,
+    sample_rate: int = GATE_SAMPLE_RATE,
+) -> np.ndarray:
+    """Slice padded near-field spans from `full_samples`, merging overlapping windows."""
+    x = np.asarray(full_samples, dtype=np.float32)
+    if x.size == 0 or not spans:
+        return np.zeros(0, dtype=np.float32)
+    pad = max(0, int(round(pad_sec * sample_rate)))
+    intervals: list[tuple[int, int]] = []
+    for s, e in spans:
+        ps = max(0, int(s) - pad)
+        pe = min(x.size, int(e) + pad)
+        if pe > ps:
+            intervals.append((ps, pe))
+    if not intervals:
+        return np.zeros(0, dtype=np.float32)
+    intervals.sort(key=lambda pair: pair[0])
+    merged: list[list[int]] = []
+    for ps, pe in intervals:
+        if merged and ps <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], pe)
+        else:
+            merged.append([ps, pe])
+    slices = [x[s:e] for s, e in merged if e > s]
+    return _concat_with_fade(slices, sample_rate)
 
 
 @dataclass
@@ -500,6 +630,8 @@ class VADResult:
     backend: str
     dominant_samples: np.ndarray | None = None
     dominant_speech_sec: float = 0.0
+    asr_samples: np.ndarray | None = None
+    near_field_cropped: bool = False
 
 
 @dataclass
@@ -613,6 +745,8 @@ class SpeakerGateResult:
     tse_applied: bool = False
     tse_backend: str = ""
     tse_latency_ms: int = 0
+    asr_samples: np.ndarray | None = None
+    near_field_cropped: bool = False
 
     def to_probe_dict(self) -> dict[str, Any]:
         return {
@@ -821,7 +955,7 @@ class NeuralVADFilter:
             vad = self._vad
             ws = self._window_size
             backend = self._loaded_backend or "ten_vad"
-            raw_segments: list[np.ndarray] = []
+            raw_segments: list[tuple[int, int, np.ndarray]] = []
 
             try:
                 vad.reset()
@@ -833,9 +967,17 @@ class NeuralVADFilter:
                     vad.accept_waveform(chunk)
                 vad.flush()
                 while not vad.empty():
-                    seg = np.asarray(vad.front.samples, dtype=np.float32)
+                    front = vad.front
+                    seg = np.asarray(front.samples, dtype=np.float32)
                     if seg.size > 0:
-                        raw_segments.append(seg)
+                        raw_start = int(getattr(front, "start", -1))
+                        if 0 <= raw_start < n:
+                            span_start = raw_start
+                            span_end = min(n, raw_start + seg.size)
+                        else:
+                            span_start = -1
+                            span_end = -1
+                        raw_segments.append((span_start, span_end, seg))
                     vad.pop()
             finally:
                 # Always reset recurrent hidden state so requests never leak into one another
@@ -844,13 +986,13 @@ class NeuralVADFilter:
                 except Exception:
                     pass
 
-        valid_segments: list[np.ndarray] = []
-        for seg in raw_segments:
+        valid_entries: list[tuple[int, int, np.ndarray]] = []
+        for span_start, span_end, seg in raw_segments:
             if seg.size >= 400 and _median_spectral_flatness(seg) >= BROADBAND_NOISE_SFM_THRESHOLD:
                 continue
-            valid_segments.append(seg)
+            valid_entries.append((span_start, span_end, seg))
 
-        if not valid_segments:
+        if not valid_entries:
             return VADResult(
                 has_speech=False,
                 speech_samples=np.zeros(0, dtype=np.float32),
@@ -861,6 +1003,7 @@ class NeuralVADFilter:
                 backend=backend,
             )
 
+        valid_segments = [entry[2] for entry in valid_entries]
         speech_samples = np.concatenate(valid_segments).astype(np.float32)
         speech_sec = float(speech_samples.size) / float(GATE_SAMPLE_RATE)
         speech_ratio = min(1.0, speech_sec / total_sec) if total_sec > 0.0 else 0.0
@@ -876,14 +1019,34 @@ class NeuralVADFilter:
                 backend=backend,
                 dominant_samples=np.zeros(0, dtype=np.float32),
                 dominant_speech_sec=0.0,
+                asr_samples=np.zeros(0, dtype=np.float32),
+                near_field_cropped=False,
             )
-        dominant_segs = _select_near_field_segments(valid_segments, GATE_SAMPLE_RATE)
+        dominant_idxs = _select_near_field_indices(valid_segments, GATE_SAMPLE_RATE)
+        dominant_segs = [valid_segments[i] for i in dominant_idxs]
+        near_field_cropped = len(dominant_idxs) < len(valid_segments)
         dominant_samples = (
             speech_samples
-            if len(dominant_segs) == len(valid_segments)
+            if not near_field_cropped
             else np.concatenate(dominant_segs).astype(np.float32)
         )
         dominant_speech_sec = float(dominant_samples.size) / float(GATE_SAMPLE_RATE)
+
+        dominant_spans = [
+            (valid_entries[i][0], valid_entries[i][1])
+            for i in dominant_idxs
+            if valid_entries[i][0] >= 0 and valid_entries[i][1] > valid_entries[i][0]
+        ]
+        if dominant_spans:
+            asr_samples = _build_padded_asr_samples(
+                x,
+                dominant_spans,
+                pad_sec=NEAR_FIELD_CROP_PAD_SEC,
+                sample_rate=GATE_SAMPLE_RATE,
+            )
+        else:
+            asr_samples = dominant_samples
+
         return VADResult(
             has_speech=True,
             speech_samples=speech_samples,
@@ -894,6 +1057,8 @@ class NeuralVADFilter:
             backend=backend,
             dominant_samples=dominant_samples,
             dominant_speech_sec=dominant_speech_sec,
+            asr_samples=asr_samples,
+            near_field_cropped=near_field_cropped,
         )
 
 
@@ -1565,6 +1730,8 @@ class SpeakerGateManager:
         vad_applied = False
         speaker_eval_samples = x
         speaker_eval_sec = total_sec
+        asr_samples: np.ndarray | None = None
+        near_field_cropped = False
         if neural_vad and vad_avail:
             vad_res = self.vad.extract_speech(x)
             vad_applied = vad_res.backend != "none"
@@ -1573,12 +1740,18 @@ class SpeakerGateManager:
             speech_sec = vad_res.speech_sec
             speech_ratio = vad_res.speech_ratio
             segments_count = vad_res.segments_count
+            near_field_cropped = bool(vad_res.near_field_cropped)
             if vad_res.dominant_samples is not None and vad_res.dominant_samples.size > 0:
                 speaker_eval_samples = vad_res.dominant_samples
                 speaker_eval_sec = vad_res.dominant_speech_sec
             else:
                 speaker_eval_samples = speech_samples
                 speaker_eval_sec = speech_sec
+            if vad_applied and has_speech:
+                if vad_res.asr_samples is not None and vad_res.asr_samples.size > 0:
+                    asr_samples = vad_res.asr_samples
+                elif vad_res.dominant_samples is not None and vad_res.dominant_samples.size > 0:
+                    asr_samples = vad_res.dominant_samples
 
             with self._idle_lock:
                 self._touch_idle_timer_locked()
@@ -1666,6 +1839,8 @@ class SpeakerGateManager:
                 owner_enrolled=owner_enrolled,
                 owner_speech_sec=owner_speech_sec,
                 lock_source="guest",
+                asr_samples=asr_samples,
+                near_field_cropped=near_field_cropped,
             )
 
         # Stage 2b: Speaker lock disabled or CAM++ unavailable or empty speech
@@ -1674,6 +1849,33 @@ class SpeakerGateManager:
             if not speaker_lock and not owner_enrolled:
                 lock_source = "none"
             latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            if speaker_lock and spk_avail and not has_speech:
+                return SpeakerGateResult(
+                    available=available,
+                    vad_available=vad_avail,
+                    speaker_available=spk_avail,
+                    vad_applied=vad_applied,
+                    has_speech=False,
+                    speech_samples=np.zeros(0, dtype=np.float32),
+                    speech_sec=0.0,
+                    total_sec=total_sec,
+                    speech_ratio=0.0,
+                    segments_count=0,
+                    allowed=False,
+                    filtered=True,
+                    filter_reason="non_speech",
+                    speaker_score=None,
+                    threshold=None,
+                    session_id=sid,
+                    lock_state=lock_state,
+                    enrolled_speech_sec=enrolled_sec,
+                    rejected_streak=rejected_streak,
+                    mode=norm_mode,
+                    latency_ms=latency_ms,
+                    owner_enrolled=owner_enrolled,
+                    owner_speech_sec=owner_speech_sec,
+                    lock_source=lock_source,
+                )
             return SpeakerGateResult(
                 available=available,
                 vad_available=vad_avail,
@@ -1699,6 +1901,8 @@ class SpeakerGateManager:
                 owner_enrolled=owner_enrolled,
                 owner_speech_sec=owner_speech_sec,
                 lock_source=lock_source,
+                asr_samples=asr_samples,
+                near_field_cropped=near_field_cropped,
             )
 
         # Stage 2c: Persistent Owner Voiceprint verification (locked from t=0s, read-only centroid)
@@ -1725,13 +1929,20 @@ class SpeakerGateManager:
                 with self._idle_lock:
                     self._touch_idle_timer_locked()
 
-            if speaker_eval_sec < VERIFY_MIN_SPEECH_SEC or emb is None or emb.shape != owner.embedding.shape:
-                if not allow_enroll and speaker_eval_sec < VERIFY_MIN_SPEECH_SEC:
-                    # On L1 / barge-in probe, never let an unverified <0.35s burst bypass CAM++
-                    # and interrupt active TTS playback.
-                    allowed = False
-                    filtered = True
-                    filter_reason = "insufficient_speech"
+            if speaker_eval_sec < VERIFY_MIN_SPEECH_SEC:
+                # Fail closed whenever owner voiceprint lock is active: never let unverified
+                # <0.35s bursts/coughs bypass CAM++ into ASR or barge-in.
+                allowed = False
+                filtered = True
+                filter_reason = "too_short_unverified"
+                with self._sessions_lock:
+                    sess = self._get_or_create_session_locked(sid, norm_mode)
+                    sess.state = "locked"
+                    rejected_streak = sess.rejected_streak
+            elif emb is None or emb.shape != owner.embedding.shape:
+                allowed = False
+                filtered = True
+                filter_reason = "embedding_unavailable"
                 with self._sessions_lock:
                     sess = self._get_or_create_session_locked(sid, norm_mode)
                     sess.state = "locked"
@@ -1965,6 +2176,8 @@ class SpeakerGateManager:
                 tse_applied=tse_applied,
                 tse_backend=tse_backend,
                 tse_latency_ms=tse_latency_ms,
+                asr_samples=asr_samples,
+                near_field_cropped=near_field_cropped,
             )
 
         # Stage 2d: Dynamic first-speaker session lock (when no owner voiceprint is enrolled)
@@ -1974,10 +2187,19 @@ class SpeakerGateManager:
             cur_state = existing.state if existing is not None else "unlocked"
             cur_has_centroid = existing is not None and existing.centroid is not None
 
+        clean_enroll_ok = False
         need_embedding = False
         if cur_state in ("unlocked", "probing") or not cur_has_centroid:
-            if allow_enroll and speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC and speech_ratio >= ENROLL_MIN_SPEECH_RATIO:
-                need_embedding = True
+            if (
+                allow_enroll
+                and speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC
+                and speech_ratio >= ENROLL_MIN_SPEECH_RATIO
+            ):
+                clean_enroll_ok = _is_clean_enroll_audio(
+                    speaker_eval_samples, x, require_near_field_snr=False
+                )
+                if clean_enroll_ok:
+                    need_embedding = True
         else:
             if speaker_eval_sec >= VERIFY_MIN_SPEECH_SEC:
                 need_embedding = True
@@ -2024,7 +2246,11 @@ class SpeakerGateManager:
 
             if sess.state in ("unlocked", "probing") or sess.centroid is None:
                 if allow_enroll:
-                    if speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC and speech_ratio >= ENROLL_MIN_SPEECH_RATIO:
+                    if (
+                        speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC
+                        and speech_ratio >= ENROLL_MIN_SPEECH_RATIO
+                        and clean_enroll_ok
+                    ):
                         if emb is not None:
                             sess.enroll_initial(emb, speaker_eval_sec)
                             speaker_score = 1.0
@@ -2038,24 +2264,15 @@ class SpeakerGateManager:
                 filtered = False
                 filter_reason = ""
             else:
-                # State is provisional or locked
+                # State is provisional or locked — fail closed on unverified short bursts or missing embeddings.
                 if speaker_eval_sec < VERIFY_MIN_SPEECH_SEC:
-                    if not allow_enroll:
-                        # On L1 / barge-in probe, require >= VERIFY_MIN_SPEECH_SEC so brief
-                        # background bursts/coughs cannot bypass CAM++ and interrupt TTS.
-                        allowed = False
-                        filtered = True
-                        filter_reason = "insufficient_speech"
-                    else:
-                        # Crisp short vocal utterance ("好/停") passes through on L2 without updating centroid
-                        allowed = True
-                        filtered = False
-                        filter_reason = ""
-                elif emb is None:
-                    # Graceful bypass if extractor failed unexpectedly
-                    allowed = True
-                    filtered = False
-                    filter_reason = ""
+                    allowed = False
+                    filtered = True
+                    filter_reason = "too_short_unverified"
+                elif emb is None or emb.shape != sess.centroid.shape:
+                    allowed = False
+                    filtered = True
+                    filter_reason = "embedding_unavailable"
                 else:
                     base_threshold = threshold_for_duration(norm_mode, speaker_eval_sec)
                     if sess.state == "provisional":
@@ -2078,14 +2295,18 @@ class SpeakerGateManager:
                         else:
                             sess.rejected_streak += 1
                             sess.updated_at = time.monotonic()
-                            # Anti-self-lockout guard: if a noisy single-utterance `provisional` centroid
-                            # rejects two consecutive substantive utterances on L2 (`allow_enroll=True`),
-                            # re-enroll on the clean substantive utterance instead of locking out the owner.
+                            # Anti-self-lockout guard: only allow replacing a provisional centroid
+                            # after PROVISIONAL_AUTO_RESET_STREAK (4) consecutive rejections AND
+                            # when the current utterance passes strict near-field speech quality/SNR,
+                            # preventing TV or far-field bystanders from hijacking the session.
                             if (
                                 sess.state == "provisional"
                                 and allow_enroll
                                 and sess.rejected_streak >= PROVISIONAL_AUTO_RESET_STREAK
                                 and speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC
+                                and _is_clean_enroll_audio(
+                                    speaker_eval_samples, x, require_near_field_snr=True
+                                )
                             ):
                                 logger.info(
                                     "Provisional centroid rejected %d times (score=%.3f < %.3f); re-enrolling session=%s (%.2fs)",
@@ -2152,4 +2373,6 @@ class SpeakerGateManager:
             owner_speech_sec=0.0,
             lock_source="session",
             overlap_sliced=overlap_sliced,
+            asr_samples=asr_samples,
+            near_field_cropped=near_field_cropped,
         )

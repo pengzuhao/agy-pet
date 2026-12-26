@@ -270,6 +270,8 @@ type CompanionBrain struct {
 	inFlightTime             time.Time
 	inFlightRecorded         bool
 	activeTurns              int
+	activeAGYTurns           int
+	lastAGYTurnEndedAt       time.Time
 	idleTimeout              time.Duration
 	idleTimer                *time.Timer
 	closed                   bool
@@ -747,26 +749,101 @@ func (c *CompanionBrain) RegisterOwnConversation(convID string) {
 }
 
 // IsOwnHook reports whether an incoming AGY hook event originated from the companion brain itself.
-// Matches either known companion conversationId OR transcriptPath containing "antigravity-cli/"
-// coupled with the companion prompt marker (recording convID on first sight).
+// Matches known companion conversationId, companion prompt markers in lastUserInput or transcript file,
+// or an in-flight antigravity-cli hook racing ahead of stdout conversationId delivery.
 func (c *CompanionBrain) IsOwnHook(convID, transcriptPath, lastUserInput string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	convID = strings.TrimSpace(convID)
+	transcriptPath = strings.TrimSpace(transcriptPath)
 
+	recordOwn := func(id string) {
+		if id == "" {
+			return
+		}
+		c.mu.Lock()
+		c.ownConvIDs[id] = struct{}{}
+		c.mu.Unlock()
+	}
+
+	c.mu.Lock()
 	if convID != "" {
 		if _, ok := c.ownConvIDs[convID]; ok {
+			c.mu.Unlock()
 			return true
 		}
 	}
-	if strings.Contains(transcriptPath, "antigravity-cli/") {
-		if strings.Contains(lastUserInput, CompanionPromptMarker) {
-			if convID != "" {
-				c.ownConvIDs[convID] = struct{}{}
-			}
+	c.mu.Unlock()
+
+	if containsCompanionMarker(lastUserInput) {
+		recordOwn(convID)
+		return true
+	}
+
+	transcriptCheckedNonEmpty := false
+	if transcriptPath != "" {
+		hasMarker, nonEmpty := inspectTranscriptForCompanionMarker(transcriptPath)
+		if hasMarker {
+			recordOwn(convID)
+			return true
+		}
+		transcriptCheckedNonEmpty = nonEmpty
+	}
+
+	// Race guard: Stop/PreToolUse hook from our own `agy -p=` / SummarizeTaskReport subprocess
+	// may arrive before stdout delivers conversation_id and with empty/truncated lastUserInput.
+	if strings.Contains(transcriptPath, "antigravity-cli/") && strings.TrimSpace(lastUserInput) == "" && !transcriptCheckedNonEmpty {
+		c.mu.Lock()
+		ownActiveOrRecent := c.activeAGYTurns > 0 ||
+			(!c.lastAGYTurnEndedAt.IsZero() && time.Since(c.lastAGYTurnEndedAt) < 5*time.Second)
+		if ownActiveOrRecent && convID != "" {
+			c.ownConvIDs[convID] = struct{}{}
+		}
+		c.mu.Unlock()
+		if ownActiveOrRecent {
 			return true
 		}
 	}
+
 	return false
+}
+
+func containsCompanionMarker(s string) bool {
+	return strings.Contains(s, CompanionPromptMarker) || strings.Contains(s, TaskReportSummaryMarker)
+}
+
+func inspectTranscriptForCompanionMarker(transcriptPath string) (hasMarker bool, nonEmpty bool) {
+	f, err := os.Open(transcriptPath)
+	if err != nil {
+		return false, false
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return false, false
+	}
+
+	const maxChunk = 64 * 1024
+	head := make([]byte, min(info.Size(), maxChunk))
+	n, _ := io.ReadFull(f, head)
+	if n > 0 {
+		nonEmpty = true
+		if containsCompanionMarker(string(head[:n])) {
+			return true, true
+		}
+	}
+	if info.Size() > maxChunk {
+		tailSize := min(info.Size()-maxChunk, maxChunk)
+		tail := make([]byte, tailSize)
+		if _, err := f.Seek(info.Size()-tailSize, io.SeekStart); err == nil {
+			if m, _ := io.ReadFull(f, tail); m > 0 {
+				nonEmpty = true
+				if containsCompanionMarker(string(tail[:m])) {
+					return true, true
+				}
+			}
+		}
+	}
+	return false, nonEmpty
 }
 
 // Chat sends a user utterance together with persona system prompt and active AGY context,
@@ -806,8 +883,12 @@ func (c *CompanionBrain) ChatWithContext(
 		c.idleTimer.Stop()
 	}
 	var backend CompanionBackend = c.backend
+	usingDirectLLM := false
 	if c.directLLM != nil && c.directLLM.Enabled() {
 		backend = c.directLLM
+		usingDirectLLM = true
+	} else {
+		c.activeAGYTurns++
 	}
 	now := rtCtx.Now
 	if now.IsZero() {
@@ -822,6 +903,12 @@ func (c *CompanionBrain) ChatWithContext(
 	defer func() {
 		c.mu.Lock()
 		c.activeTurns--
+		if !usingDirectLLM {
+			if c.activeAGYTurns > 0 {
+				c.activeAGYTurns--
+			}
+			c.lastAGYTurnEndedAt = time.Now()
+		}
 		if c.activeTurns == 0 {
 			c.inFlightUser = ""
 			c.inFlightChar = ""
@@ -1218,6 +1305,7 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 		return "", errors.New("companion brain closed")
 	}
 	c.activeTurns++
+	c.activeAGYTurns++
 	if c.idleTimer != nil {
 		c.idleTimer.Stop()
 	}
@@ -1232,6 +1320,10 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 	defer func() {
 		c.mu.Lock()
 		c.activeTurns--
+		if c.activeAGYTurns > 0 {
+			c.activeAGYTurns--
+		}
+		c.lastAGYTurnEndedAt = time.Now()
 		if c.activeTurns == 0 {
 			c.inFlightUser = ""
 			c.inFlightChar = ""

@@ -22,6 +22,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -557,25 +558,294 @@ def trim_silence_pcm(
 
 
 _HOTWORD_SPLIT_RE = re.compile(r"[，,、;；。！？!?\s]+")
+_HOTWORD_CLAUSE_SPLIT_RE = re.compile(r"[，,、;；。！？!?]+")
+
+# Unmistakable system-prompt leakage phrases (Qwen3-ASR / instruction-following ASR).
+_PROMPT_LEAK_SUBSTRINGS: tuple[str, ...] = (
+    "请用简体中文普通话",
+    "逐字忠实转写",
+    "中英混说口语",
+    "保留英文技术术语",
+    "不要转成粤语",
+    "不要翻译或改写",
+    "没有清晰人声",
+    "直接输出空字符串",
+    "输出空字符串",
+    "绝对不要复述热词",
+    "复述热词表",
+    "简体中文普通话逐字",
+    "转写这段中文",
+    "如果没有清晰",
+    "output empty string",
+    "do not repeat hotwords",
+)
+
+# Shorter prompt-label tokens that are prompt leaks when standalone/short or colon-prefixed.
+_PROMPT_LABEL_SUBSTRINGS: tuple[str, ...] = (
+    "技术热词",
+    "热词表",
+    "上下文提示",
+)
+
+# Common silence / noise ASR hallucination phrases (Chinese & English).
+_SILENCE_HALLUCINATION_EXACT_ZH: frozenset[str] = frozenset(
+    {
+        "谢谢观看",
+        "感谢观看",
+        "感谢收看",
+        "谢谢收看",
+        "感谢大家观看",
+        "感谢大家的观看",
+        "谢谢大家观看",
+        "谢谢大家的观看",
+        "感谢您的观看",
+        "谢谢您的观看",
+        "请不吝点赞",
+        "点赞订阅",
+        "点赞关注",
+        "订阅频道",
+        "请订阅频道",
+        "欢迎订阅",
+        "记得点赞",
+        "点赞投币收藏",
+        "一键三连",
+        "关注转发",
+        "打赏支持",
+        "感谢支持",
+        "字幕",
+        "字幕组",
+        "中文字幕",
+        "字幕提供",
+        "字幕制作",
+        "字幕由",
+        "优优独播剧场",
+        "明镜与点点栏目",
+        "明镜电视",
+        "未完待续",
+        "音乐",
+        "纯音乐",
+        "背景音乐",
+        "掌声",
+        "笑声",
+        "本期视频到此结束",
+        "视频到此结束",
+        "下期再见",
+        "我们下期再见",
+    }
+)
+
+_SILENCE_HALLUCINATION_SUBSTRINGS_ZH: tuple[str, ...] = (
+    "请不吝点赞",
+    "明镜与点点",
+    "优优独播剧场",
+    "字幕组",
+    "字幕提供",
+    "字幕制作",
+    "中文字幕由",
+    "感谢收看本",
+    "感谢观看本",
+    "谢谢观看本",
+    "订阅我的频道",
+    "订阅本频道",
+    "点赞订阅转发",
+    "点赞投币收藏",
+)
+
+_SILENCE_HALLUCINATION_EXACT_EN: frozenset[str] = frozenset(
+    {
+        "thank you for watching",
+        "thanks for watching",
+        "thank you for listening",
+        "thanks for listening",
+        "please subscribe",
+        "like and subscribe",
+        "subscribe to my channel",
+        "subscribe to the channel",
+        "subtitles",
+        "subtitles by",
+        "captioned by",
+        "transcribed by",
+        "mbc",
+        "mbc news",
+        "amara.org",
+        "amara",
+        "www.mooji.org",
+        "mooji.org",
+        "music",
+        "applause",
+        "laughter",
+        "silence",
+    }
+)
+
+_SILENCE_HALLUCINATION_SUBSTRINGS_EN: tuple[str, ...] = (
+    "thank you for watching",
+    "thanks for watching",
+    "thank you for listening",
+    "thanks for listening",
+    "subtitles by",
+    "captioned by",
+    "transcribed by",
+    "amara.org",
+    "mbc news",
+    "subscribe to my channel",
+    "subscribe to the channel",
+    "don't forget to subscribe",
+    "like and subscribe",
+    "www.mooji.org",
+)
+
+# Meaningless single-token vocal fillers/noises rejected under very short duration or low SNR.
+_MEANINGLESS_FILLERS_ZH: frozenset[str] = frozenset(
+    {
+        "嗯",
+        "呃",
+        "额",
+        "啊",
+        "哦",
+        "噢",
+        "喔",
+        "哎",
+        "诶",
+        "欸",
+        "唉",
+        "哼",
+        "呵",
+        "哈",
+        "唔",
+        "呜",
+        "呀",
+        "哇",
+        "哟",
+        "呦",
+        "呐",
+        "呢",
+        "吧",
+        "嘛",
+        "啦",
+        "咯",
+        "哒",
+        "嘟",
+        "嘶",
+        "噗",
+        "咳",
+    }
+)
+
+_MEANINGLESS_FILLERS_EN: frozenset[str] = frozenset(
+    {
+        "a",
+        "o",
+        "e",
+        "i",
+        "u",
+        "m",
+        "mm",
+        "mmm",
+        "hm",
+        "hmm",
+        "uh",
+        "um",
+        "ah",
+        "oh",
+        "eh",
+        "er",
+        "huh",
+        "you",
+    }
+)
+
+
+def _strip_punct_and_symbols(text: str) -> str:
+    """Keep only letters and numbers (preserving internal spaces for English phrases)."""
+    out: list[str] = []
+    for ch in text or "":
+        cat = unicodedata.category(ch)
+        if cat and cat[0] in ("L", "N"):
+            out.append(ch)
+        elif ch.isspace():
+            out.append(" ")
+    return _MULTI_SPACE_RE.sub(" ", "".join(out)).strip()
+
+
+def _compact_alnum(text: str) -> str:
+    return "".join(
+        ch for ch in (text or "").lower()
+        if (unicodedata.category(ch)[:1] in ("L", "N"))
+    )
+
+
+def _normalize_en_phrase(text: str) -> str:
+    """Normalize English hallucination phrases while preserving dots in domains like amara.org."""
+    cleaned = re.sub(r"[^a-z0-9.\s']+", " ", (text or "").lower())
+    cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip(" .'")
+    return cleaned
+
+
+def is_prompt_leak_hallucination(text: str) -> bool:
+    """Detect ASR system-prompt leakage (e.g. '没有清晰人声', '输出空字符串', '技术热词')."""
+    raw = (text or "").strip()
+    if not raw:
+        return False
+    lower = raw.lower()
+    compact = _compact_alnum(raw)
+    for phrase in _PROMPT_LEAK_SUBSTRINGS:
+        if phrase in lower or _compact_alnum(phrase) in compact:
+            return True
+    for label in _PROMPT_LABEL_SUBSTRINGS:
+        if label in lower:
+            if len(compact) <= 28 or re.search(rf"{re.escape(label)}\s*[:：]", raw):
+                return True
+    return False
 
 
 def is_hotword_echo_hallucination(text: str, hotwords: list[str] | None) -> bool:
-    """Detect Qwen3-ASR prompt-echo hallucinations where weak/noisy audio causes the model
-    to regurgitate the injected hotwords list verbatim (e.g. '大肥鱼, DeepSeek, Antigravity, ...').
+    """Detect ASR prompt/hotword-echo hallucinations where weak/noisy audio causes the model
+    to regurgitate system prompt fragments or injected hotwords (including 1-2 pure hotwords
+    with punctuation/commas, repeated hotwords, or >=3 hotword list echoes).
 
     Conservative by design: normal sentences mentioning several tech terms (e.g.
     '帮我看看 K8s 和 Docker 的 API 日志') have substantial non-hotword tokens and are NEVER flagged.
     """
     raw = (text or "").strip()
-    if not raw or not hotwords:
+    if not raw:
         return False
 
-    hw_norm = {w.strip().lower() for w in hotwords if isinstance(w, str) and w.strip()}
-    if len(hw_norm) < 3:
+    if is_prompt_leak_hallucination(raw):
+        return True
+
+    if not hotwords:
         return False
 
+    hw_norm: set[str] = set()
+    hw_compact: set[str] = set()
+    for w in hotwords:
+        if not isinstance(w, str):
+            continue
+        nw = _MULTI_SPACE_RE.sub(" ", w.strip().lower())
+        if nw:
+            hw_norm.add(nw)
+            c = _compact_alnum(nw)
+            if c:
+                hw_compact.add(c)
+    if not hw_norm:
+        return False
+
+    # 1) Check 1-2 pure hotwords separated by punctuation/commas (preserving multi-word hotwords
+    # like 'Claude 大小姐' or 'Grok 娘').
+    clauses = [
+        _MULTI_SPACE_RE.sub(" ", c.strip().lower())
+        for c in _HOTWORD_CLAUSE_SPLIT_RE.split(raw)
+        if c.strip()
+    ]
+    if 1 <= len(clauses) <= 2:
+        if all((c in hw_norm) or (_compact_alnum(c) in hw_compact) for c in clauses):
+            return True
+
+    # 2) Token-level check (handles space-separated 1-2 pure hotwords, repeated hotwords,
+    # and >=3 hotword list regurgitation).
     tokens = [t.strip().lower() for t in _HOTWORD_SPLIT_RE.split(raw) if t.strip()]
-    if len(tokens) < 3:
+    if not tokens:
         return False
 
     matched_tokens = 0
@@ -584,12 +854,16 @@ def is_hotword_echo_hallucination(text: str, hotwords: list[str] | None) -> bool
     total_chars = 0
     for tok in tokens:
         total_chars += len(tok)
-        if tok in hw_norm:
+        if tok in hw_norm or _compact_alnum(tok) in hw_compact:
             matched_tokens += 1
             matched_distinct.add(tok)
             matched_chars += len(tok)
 
-    if len(matched_distinct) < 3:
+    # Pure 1-2 hotword echo or pure repeated hotwords (100% of tokens are hotwords)
+    if matched_tokens == len(tokens) and matched_tokens >= 1:
+        return True
+
+    if len(hw_norm) < 3 or len(tokens) < 3 or len(matched_distinct) < 3:
         return False
 
     token_ratio = matched_tokens / float(len(tokens))
@@ -602,6 +876,86 @@ def is_hotword_echo_hallucination(text: str, hotwords: list[str] | None) -> bool
     if len(matched_distinct) >= 3 and non_hw_chars <= 3 and token_ratio >= 0.75:
         return True
     return False
+
+
+def detect_asr_hallucination(
+    text: str,
+    *,
+    effective_duration_sec: float | None = None,
+    active_rms: float | None = None,
+    snr_ratio: float | None = None,
+) -> str | None:
+    """Detect general silence/noise ASR hallucinations, prompt leaks, pure punctuation,
+    and meaningless single-char vocal noise fillers under very short duration or low SNR.
+
+    Returns a non-empty filter_reason string if the transcript must be rejected, else None.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return "empty_transcript"
+
+    stripped = _strip_punct_and_symbols(raw)
+    if not stripped:
+        return "punctuation_only"
+
+    if is_prompt_leak_hallucination(raw):
+        return "prompt_leak_hallucination"
+
+    compact_zh = _compact_alnum(raw)
+    if compact_zh in _SILENCE_HALLUCINATION_EXACT_ZH:
+        return "noise_hallucination"
+    for sub in _SILENCE_HALLUCINATION_SUBSTRINGS_ZH:
+        if sub in raw or sub in compact_zh:
+            return "noise_hallucination"
+
+    norm_en = _normalize_en_phrase(raw)
+    if norm_en in _SILENCE_HALLUCINATION_EXACT_EN:
+        return "noise_hallucination"
+    for sub in _SILENCE_HALLUCINATION_SUBSTRINGS_EN:
+        if sub in norm_en:
+            return "noise_hallucination"
+
+    is_very_short = effective_duration_sec is not None and effective_duration_sec < 0.65
+    is_low_rms = active_rms is not None and active_rms < 0.015
+    is_low_snr = (
+        snr_ratio is not None
+        and snr_ratio < 2.0
+        and (active_rms is None or active_rms < 0.025)
+    )
+    weak_audio = is_very_short or is_low_rms or is_low_snr
+
+    lower_stripped = stripped.lower()
+    if compact_zh in _MEANINGLESS_FILLERS_ZH or lower_stripped in _MEANINGLESS_FILLERS_EN:
+        if weak_audio or (effective_duration_sec is None and active_rms is None and snr_ratio is None):
+            return "short_noise_filler"
+
+    # Reject any isolated 1-char CJK or 1-2 char ASCII artifact under ultra-short + ultra-low energy.
+    if (
+        effective_duration_sec is not None
+        and effective_duration_sec < 0.40
+        and active_rms is not None
+        and active_rms < 0.010
+    ):
+        if len(compact_zh) <= 1 or (lower_stripped.isascii() and len(lower_stripped) <= 2):
+            return "short_noise_filler"
+
+    return None
+
+
+def _estimate_audio_snr_ratio(samples: np.ndarray, sample_rate: int = STT_SAMPLE_RATE) -> float | None:
+    """Estimate frame-level p90/p20 RMS ratio when a non-zero noise floor exists."""
+    x = np.asarray(samples, dtype=np.float32)
+    frame_len = max(160, int(round(sample_rate * 0.02)))
+    n_frames = x.size // frame_len
+    if n_frames < 5:
+        return None
+    frames = x[: n_frames * frame_len].reshape(n_frames, frame_len)
+    frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+    p20 = float(np.percentile(frame_rms, 20))
+    if p20 < 0.002:
+        return None
+    p90 = float(np.percentile(frame_rms, 90))
+    return p90 / max(p20, 1e-6)
 
 
 def _clean_transcript(text: str, pack_id: str = "") -> str:
@@ -943,6 +1297,7 @@ class LocalSTTEngine:
         predecoded_samples: np.ndarray | None = None,
         original_duration_sec: float | None = None,
         skip_energy_gate: bool = False,
+        max_hotwords: int | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
 
@@ -957,6 +1312,8 @@ class LocalSTTEngine:
             engine_name: str,
             duration_sec_val: float,
             trimmed_ms_val: int,
+            filter_reason: str = "empty_transcript",
+            language_val: str = "",
         ) -> dict[str, Any]:
             latency_ms_val = int(round((time.perf_counter() - t0) * 1000.0))
             duration_ms_val = int(round(duration_sec_val * 1000.0))
@@ -965,11 +1322,14 @@ class LocalSTTEngine:
                 "text": "",
                 "raw_text": "",
                 "rawText": "",
-                "language": "",
+                "language": language_val,
                 "duration_ms": duration_ms_val,
                 "trimmed_ms": trimmed_ms_val,
                 "engine": engine_name,
                 "degraded": False,
+                "filtered": True,
+                "filterReason": filter_reason,
+                "filter_reason": filter_reason,
                 "latency_ms": latency_ms_val,
                 "backend": engine_name,
                 "durationSec": round(duration_sec_val, 3),
@@ -1000,6 +1360,7 @@ class LocalSTTEngine:
                 engine_name=backend,
                 duration_sec_val=duration_sec,
                 trimmed_ms_val=duration_ms,
+                filter_reason="duration_gate",
             )
 
         # Frame-level energy silence trimming avoids global RMS dilution on long buffers
@@ -1017,21 +1378,30 @@ class LocalSTTEngine:
             trimmed_ms = pre_trimmed_ms
 
         effective_duration_sec = float(work_samples.size) / float(STT_SAMPLE_RATE)
-        if not has_speech or effective_duration_sec < 0.10:
+        if not has_speech:
             return _empty_result(
                 engine_name=backend,
                 duration_sec_val=duration_sec,
                 trimmed_ms_val=trimmed_ms,
+                filter_reason="energy_gate",
+            )
+        if effective_duration_sec < 0.10:
+            return _empty_result(
+                engine_name=backend,
+                duration_sec_val=duration_sec,
+                trimmed_ms_val=trimmed_ms,
+                filter_reason="duration_gate",
             )
 
-        if not skip_energy_gate:
-            active_rms = float(np.sqrt(np.mean(work_samples * work_samples)))
-            if active_rms < 0.0018:
-                return _empty_result(
-                    engine_name=backend,
-                    duration_sec_val=duration_sec,
-                    trimmed_ms_val=trimmed_ms,
-                )
+        active_rms = float(np.sqrt(np.mean(work_samples * work_samples))) if work_samples.size > 0 else 0.0
+        if not skip_energy_gate and active_rms < 0.0018:
+            return _empty_result(
+                engine_name=backend,
+                duration_sec_val=duration_sec,
+                trimmed_ms_val=trimmed_ms,
+                filter_reason="energy_gate",
+            )
+        snr_ratio = _estimate_audio_snr_ratio(samples, STT_SAMPLE_RATE)
 
         _check_cancelled("before_load")
         active_backend = self.ensure_loaded(backend)
@@ -1044,7 +1414,9 @@ class LocalSTTEngine:
             raise RuntimeError("STT model unexpectedly unloaded")
 
         _check_cancelled("after_load")
-        effective_hotwords = _effective_hotwords(hotwords, pack_id=pack_id)
+        effective_hotwords = _effective_hotwords(
+            hotwords, pack_id=pack_id, max_hotwords=max_hotwords
+        )
 
         detected_lang = ""
         detected_emotion = ""
@@ -1149,33 +1521,45 @@ class LocalSTTEngine:
         raw_text = " ".join(raw_parts).strip()
         text = _clean_transcript(raw_text, pack_id=pack_id)
 
-        if is_hotword_echo_hallucination(text, effective_hotwords):
-            latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
+        if not text:
+            return _empty_result(
+                engine_name=active_backend,
+                duration_sec_val=duration_sec,
+                trimmed_ms_val=trimmed_ms,
+                filter_reason="empty_transcript",
+                language_val=detected_lang,
+            )
+
+        hallucination_reason: str | None = None
+        if is_prompt_leak_hallucination(text):
+            hallucination_reason = "prompt_leak_hallucination"
+        elif is_hotword_echo_hallucination(text, effective_hotwords):
+            hallucination_reason = "hotword_echo_hallucination"
+        else:
+            hallucination_reason = detect_asr_hallucination(
+                text,
+                effective_duration_sec=effective_duration_sec,
+                active_rms=active_rms,
+                snr_ratio=snr_ratio,
+            )
+
+        if hallucination_reason is not None:
             logger.warning(
-                "STT rejected hotword-echo hallucination (%.2fs audio, %d chars) via %s: %r",
+                "STT rejected %s (%.2fs audio, rms=%.4f, %d chars) via %s: %r",
+                hallucination_reason,
                 duration_sec,
+                active_rms,
                 len(text),
                 active_backend,
                 text[:120],
             )
-            return {
-                "ok": True,
-                "text": "",
-                "raw_text": "",
-                "rawText": "",
-                "language": detected_lang,
-                "duration_ms": duration_ms,
-                "trimmed_ms": trimmed_ms,
-                "engine": active_backend,
-                "degraded": False,
-                "filtered": True,
-                "filterReason": "hotword_echo_hallucination",
-                "latency_ms": latency_ms,
-                "backend": active_backend,
-                "durationSec": round(duration_sec, 3),
-                "latencyMs": latency_ms,
-                "emotion": "",
-            }
+            return _empty_result(
+                engine_name=active_backend,
+                duration_sec_val=duration_sec,
+                trimmed_ms_val=trimmed_ms,
+                filter_reason=hallucination_reason,
+                language_val=detected_lang,
+            )
 
         latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
         logger.info(
@@ -1197,6 +1581,9 @@ class LocalSTTEngine:
             "trimmed_ms": trimmed_ms,
             "engine": active_backend,
             "degraded": False,
+            "filtered": False,
+            "filterReason": "",
+            "filter_reason": "",
             "latency_ms": latency_ms,
             # Backwards-compatible aliases
             "backend": active_backend,

@@ -182,8 +182,23 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			status = "error"
 		}
 		rawSummary := strings.TrimSpace(ev.Summary)
+		preparedSummary := agy.PrepareTextForSummary(rawSummary, 2000)
 		shortSummary := agy.CleanForSpeech(rawSummary, 110)
 		remaining := s.deps.Machine.CompleteSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.Cwd, tagPrefix+shortSummary, status)
+
+		if cfg.TaskReportMode == model.TaskReportOff {
+			s.deps.Machine.SetStateFromHook(model.StateIdle, "", p.EmotionForState(model.StateIdle), 0, "status", 0)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+
+		// Unified content+session dedup prevents duplicate external agent Stop/Webhook callbacks
+		// from repeating the same announcement.
+		if already, _, _, skipReason := s.markReported(ev.ConversationID, preparedSummary); already {
+			log.Printf("voice task_report skipped: agent=%s convID=%s skipped_reason=%s", ev.AgentName, ev.ConversationID, skipReason)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deduped": true})
+			return
+		}
 
 		reportLine := tagPrefix + p.FormatTaskReportForUser(ev.IsError, false, shortSummary, cfg.UserNickname)
 		nextState := model.StateHappy
@@ -192,24 +207,25 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			nextState = model.StateError
 			em = model.EmotionWorried
 		}
-		quietMeeting := cfg.SystemMonitorEnabled && cfg.MonitorSceneEnabled && s.deps.Machine.IsInMeeting()
-		shouldSpeak := !quietMeeting && cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled && rawSummary != ""
+		quietMeeting := s.isQuietMeetingMode()
+		if quietMeeting {
+			log.Printf("voice task_report skipped: agent=%s convID=%s skipped_reason=in_meeting", ev.AgentName, ev.ConversationID)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+			return
+		}
+		shouldSpeak := cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled && rawSummary != ""
 		if shouldSpeak {
 			finalState := nextState
 			finalFallback := 5 * time.Second
 			if remaining > 0 {
 				finalState = model.StateWorking
 				finalFallback = 0
-			} else {
-				s.deps.Machine.SetStateFromHook(nextState, "", em, 0, "status", 5*time.Second)
 			}
-			go s.speakTaskReport(ev.AgentName, ev.IsError, false, agy.PrepareTextForSummary(rawSummary, 2000), ev.Prompt, reportLine, em, finalState, finalFallback)
+			go s.speakTaskReport(ev.AgentName, ev.IsError, false, preparedSummary, ev.Prompt, reportLine, em, finalState, finalFallback)
 		} else if remaining > 0 {
 			s.deps.Machine.ShowBubble(reportLine, em, 5200, "report")
-		} else if cfg.TaskReportMode != model.TaskReportOff {
-			s.deps.Machine.SetStateFromHook(nextState, reportLine, em, 5600, "report", 5*time.Second)
 		} else {
-			s.deps.Machine.SetStateFromHook(model.StateIdle, "", p.EmotionForState(model.StateIdle), 0, "status", 0)
+			s.deps.Machine.SetStateFromHook(nextState, reportLine, em, 5600, "report", 5*time.Second)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
@@ -366,7 +382,7 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 				em = model.EmotionWorried
 				st = model.StateError
 			}
-			quietMeeting := curCfg.SystemMonitorEnabled && curCfg.MonitorSceneEnabled && s.deps.Machine.IsInMeeting()
+			quietMeeting := s.isQuietMeetingMode()
 			if !quietMeeting && curCfg.TTSEnabled && curCfg.TaskReportMode != model.TaskReportOff && curCfg.TaskReportMode != model.TaskReportBubbleOnly {
 				s.deps.Machine.SetState(st, "", em, 0, "status", 5*time.Second)
 				s.speakTaskReport(res.AgentName, isErr, true, agy.PrepareTextForSummary(rawSummary, 2000), prompt, line, em, st, 5*time.Second)

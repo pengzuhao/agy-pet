@@ -107,6 +107,10 @@ func (s *Server) emitCue(cue model.Cue, text string, emotion model.Emotion, inte
 }
 
 func (s *Server) emitCueForVoice(cue model.Cue, voiceID, text string, emotion model.Emotion, interrupt bool) {
+	s.emitCueForVoiceWithGen(cue, voiceID, text, emotion, interrupt, 0)
+}
+
+func (s *Server) emitCueForVoiceWithGen(cue model.Cue, voiceID, text string, emotion model.Emotion, interrupt bool, gen int64) {
 	cfg := s.deps.ConfigStore.Get()
 	if !cfg.TTSEnabled {
 		return
@@ -114,6 +118,7 @@ func (s *Server) emitCueForVoice(cue model.Cue, voiceID, text string, emotion mo
 	audioURL := s.deps.AudioCache.CueURLForVoice(string(cue), voiceID)
 	s.broadcastAudioPlay(model.AudioPlayEvent{
 		ID:        fmt.Sprintf("cue-%d", s.audioSeq.Add(1)),
+		Gen:       gen,
 		URL:       audioURL,
 		Cue:       string(cue),
 		Text:      text,

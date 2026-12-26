@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
@@ -226,7 +227,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		if snap := s.deps.Machine.Snapshot(); snap.PendingApprovals == 0 && snap.Approval == nil && snap.State != model.StateApproval {
 			s.deps.Machine.SetState(model.StateIdle, msg, em, 3200, "status", 0)
 		}
-		s.emitCueForVoice(model.CuePoke, cfg.VoiceID, "", em, true)
+		s.emitCueForVoiceWithGen(model.CuePoke, cfg.VoiceID, "", em, true, int64(turnGen))
 		s.finishVoiceTurn(turnGen)
 		s.emitVoiceTurnDoneEvent(turnGen, cfg.TTSEnabled, "chat")
 		writeJSON(w, http.StatusOK, voiceInputResponse{
@@ -247,7 +248,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 			if snap := s.deps.Machine.Snapshot(); snap.PendingApprovals == 0 && snap.Approval == nil && snap.State != model.StateApproval {
 				s.deps.Machine.SetState(model.StateError, errMsg, model.EmotionWorried, 6500, "error", 6*time.Second)
 			}
-			s.emitCue(model.CueError, "", model.EmotionWorried, true)
+			s.emitCueForVoiceWithGen(model.CueError, cfg.VoiceID, "", model.EmotionWorried, true, int64(turnGen))
 			s.finishVoiceTurn(turnGen)
 			s.emitVoiceTurnDoneEvent(turnGen, cfg.TTSEnabled, "error")
 			writeError(w, http.StatusBadGateway, err.Error())
@@ -260,6 +261,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 			s.deps.Machine.SetState(model.StateWorking, ack, p.EmotionForState(model.StateHappy), 5000, "chat", 0)
 		}
 		go func() {
+			defer s.finishVoiceTurn(turnGen)
 			hasAudio := s.speakSingle(turnCtx, turnGen, ack, cfg.VoiceID, p.EmotionForState(model.StateHappy), model.CueHappy, true)
 			if turnCtx.Err() == nil {
 				s.finishVoiceTurn(turnGen)
@@ -874,21 +876,46 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		out.Text = ""
 		out.RawText = ""
 		out.Degraded = false
+		if strings.TrimSpace(out.FilterReason) == "" {
+			out.FilterReason = "filtered"
+		}
 		writeJSON(w, http.StatusOK, out)
 		return
 	}
 
-	rawText := out.RawText
+	rawText := strings.TrimSpace(out.RawText)
 	if rawText == "" {
-		rawText = out.Text
+		rawText = strings.TrimSpace(out.Text)
 	}
 	corrected, _ := voice.CorrectTranscript(out.Text, hotwords)
+	corrected = strings.TrimSpace(corrected)
+	if corrected == "" || isTranscriptPunctOrSpaceOnly(corrected) {
+		out.OK = true
+		out.Text = ""
+		out.RawText = ""
+		out.Filtered = true
+		out.Degraded = false
+		if strings.TrimSpace(out.FilterReason) == "" {
+			out.FilterReason = "empty_transcript"
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
 	out.RawText = rawText
 	out.Text = corrected
 	if out.Degraded {
 		s.emitVoiceDegraded("stt_fallback", cfg.VoiceProviders.STTProvider, model.VoiceProviderLocal, s.voiceGen.Load())
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func isTranscriptPunctOrSpaceOnly(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }
 
 type voiceBargeInRequest struct {
@@ -1992,31 +2019,51 @@ func (s *Server) handleVoiceSpeakerProbe(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	var (
+		probeErr      error
+		probeTimedOut bool
+	)
 	if s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
 		pCtx, cancel := context.WithTimeout(r.Context(), 650*time.Millisecond)
 		res, err := s.deps.TTS.SpeakerProbe(pCtx, audioBytes, audioCT, sampleRate, sessionID, mode, allowEnroll, neuralVAD, speakerLock, guestBypass)
+		probeTimedOut = errors.Is(pCtx.Err(), context.DeadlineExceeded)
 		cancel()
 		if err == nil {
 			writeJSON(w, http.StatusOK, res)
 			return
 		}
-		log.Printf("voice speaker probe: voice-engine failed/timed out, allowing pass-through: %v", err)
+		probeErr = err
+		log.Printf("voice speaker probe: voice-engine failed/timed out (speakerLock=%v guestBypass=%v), failing closed: %v", speakerLock, guestBypass, err)
 	}
 
-	fallbackLockState := "unlocked"
+	// Fail-closed: NEVER return allowed:true when voice-engine is sleeping, unavailable,
+	// timed out, or errored. Aligns with Swift App fail-closed speaker/VAD gating.
+	reason := "voice_engine_unavailable"
+	if probeErr != nil {
+		if probeTimedOut || errors.Is(probeErr, context.DeadlineExceeded) {
+			reason = "speaker_probe_timeout"
+		} else {
+			reason = "speaker_probe_error"
+		}
+	}
+	fallbackLockState := "unavailable"
 	fallbackLockSource := "none"
 	if guestBypass {
 		fallbackLockState = "guest_bypass"
 		fallbackLockSource = "guest"
+	} else if !speakerLock {
+		fallbackLockState = "unlocked"
 	}
 	writeJSON(w, http.StatusOK, tts.SpeakerProbeResponse{
-		OK:         true,
-		Available:  false,
-		HasSpeech:  true,
-		Allowed:    true,
-		Filtered:   false,
-		LockState:  fallbackLockState,
-		LockSource: fallbackLockSource,
+		OK:           true,
+		Available:    false,
+		HasSpeech:    false,
+		Allowed:      false,
+		Filtered:     true,
+		FilterReason: reason,
+		Reason:       reason,
+		LockState:    fallbackLockState,
+		LockSource:   fallbackLockSource,
 	})
 }
 
@@ -2416,6 +2463,7 @@ func (s *Server) handleVoiceAudition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	turnCtx, turnGen := s.beginVoiceTurn()
+	defer s.finishVoiceTurn(turnGen)
 	s.deps.Machine.SetState(model.StateSpeaking, req.Text, req.Emotion, 6000, "chat", 5*time.Second)
 
 	if !cfg.TTSEnabled {
@@ -2450,6 +2498,7 @@ func (s *Server) handleVoiceAudition(w http.ResponseWriter, r *http.Request) {
 		audioURL := "/audio/" + id + ".wav"
 		s.broadcastAudioPlay(model.AudioPlayEvent{
 			ID:        id,
+			Gen:       int64(turnGen),
 			URL:       audioURL,
 			Cue:       "",
 			Text:      "",
@@ -2474,7 +2523,7 @@ func (s *Server) handleVoiceAudition(w http.ResponseWriter, r *http.Request) {
 
 	// Degrade gracefully when TTS engine is not installed/running.
 	cue := cueForEmotion(req.Emotion)
-	s.emitCueForVoice(cue, req.VoiceID, "", req.Emotion, true)
+	s.emitCueForVoiceWithGen(cue, req.VoiceID, "", req.Emotion, true, int64(turnGen))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"degraded": true,
@@ -2519,6 +2568,18 @@ func (s *Server) handleVoiceSpeak(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if s.isQuietMeetingMode() {
+		log.Printf("voice speak skipped: skipped_reason=in_meeting text=%q", text)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"muted":       true,
+			"skipped":     true,
+			"reason":      "in_meeting",
+			"degraded":    false,
+			"runtimeMode": cfg.RuntimeMode,
+		})
+		return
+	}
 
 	voiceID := strings.TrimSpace(req.VoiceID)
 	if voiceID == "" {
@@ -2544,6 +2605,7 @@ func (s *Server) handleVoiceSpeak(w http.ResponseWriter, r *http.Request) {
 	}
 
 	turnCtx, turnGen := s.beginVoiceTurn()
+	defer s.finishVoiceTurn(turnGen)
 	synthCtx, cancel := context.WithCancel(turnCtx)
 	defer cancel()
 	go func() {
@@ -2565,6 +2627,7 @@ func (s *Server) handleVoiceSpeak(w http.ResponseWriter, r *http.Request) {
 		audioURL := "/audio/" + id + ".wav"
 		s.broadcastAudioPlay(model.AudioPlayEvent{
 			ID:        id,
+			Gen:       int64(turnGen),
 			URL:       audioURL,
 			Cue:       "",
 			Text:      "",
@@ -2589,7 +2652,7 @@ func (s *Server) handleVoiceSpeak(w http.ResponseWriter, r *http.Request) {
 
 	if fallbackCue {
 		cue := cueForEmotion(emotion)
-		s.emitCueForVoice(cue, voiceID, "", emotion, interrupt)
+		s.emitCueForVoiceWithGen(cue, voiceID, "", emotion, interrupt, int64(turnGen))
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":       true,
 			"degraded": true,

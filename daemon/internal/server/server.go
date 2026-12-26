@@ -57,6 +57,11 @@ type dispatchedTask struct {
 	CreatedAt time.Time
 }
 
+type reportedSessionEntry struct {
+	LastHash   string
+	ReportedAt time.Time
+}
+
 type playedProgressState struct {
 	Gen               uint64
 	PlayedMs          int
@@ -72,21 +77,26 @@ type Server struct {
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
 
-	voiceWS     *voiceWSHub
-	voiceMu     sync.Mutex
-	voiceCancel context.CancelFunc
-	voiceGen    atomic.Uint64
-	reportGen   atomic.Uint64
-	audioSeq    atomic.Uint64
-	cardSeq     atomic.Uint64
-	lastLSConn  atomic.Bool
+	voiceWS                 *voiceWSHub
+	voiceMu                 sync.Mutex
+	voiceCancel             context.CancelFunc
+	voiceLastFinishedAt     time.Time
+	taskReportQuietCooldown time.Duration
+	voiceGen                atomic.Uint64
+	reportGen               atomic.Uint64
+	audioSeq                atomic.Uint64
+	cardSeq                 atomic.Uint64
+	lastLSConn              atomic.Bool
 
 	progressMu   sync.Mutex
 	lastProgress playedProgressState
 
-	dispatchMu sync.Mutex
-	dispatched map[string]dispatchedTask
-	reported   map[string]time.Time
+	dispatchMu      sync.Mutex
+	dispatched      map[string]dispatchedTask
+	reported        map[string]reportedSessionEntry
+	reportedContent map[string]time.Time
+	reportedOrder   []string
+	reportedAnyHash map[string]time.Time
 
 	watchPollInterval time.Duration
 	watchStopGrace    time.Duration
@@ -137,9 +147,12 @@ func New(deps Dependencies) *Server {
 		mux:               http.NewServeMux(),
 		closeCtx:          closeCtx,
 		closeCancel:       closeCancel,
-		voiceWS:           newVoiceWSHub(),
-		dispatched:        make(map[string]dispatchedTask),
-		reported:          make(map[string]time.Time),
+		voiceWS:                 newVoiceWSHub(),
+		taskReportQuietCooldown: defaultTaskReportQuietCooldown,
+		dispatched:              make(map[string]dispatchedTask),
+		reported:                make(map[string]reportedSessionEntry),
+		reportedContent:         make(map[string]time.Time),
+		reportedAnyHash:         make(map[string]time.Time),
 		watchPollInterval: 3 * time.Second,
 		watchStopGrace:    1500 * time.Millisecond,
 		authToken:         authToken,
@@ -882,6 +895,18 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 	}
 	if !res.Suppressed && res.Cue != "" {
 		cfg := s.deps.ConfigStore.Get()
+		// Quiet meeting mode: never synthesize TTS or play audio cues during an active meeting.
+		if s.isQuietMeetingMode() {
+			log.Printf("voice interact skipped: action=%s skipped_reason=in_meeting", action)
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		// Never let background jealousy preempt an active voice conversation or speech turn.
+		if action == "jealous" && s.hasActiveVoiceTurn() {
+			log.Printf("voice interact skipped: action=%s skipped_reason=active_voice_turn", action)
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
 		em := model.EmotionNeutral
 		bubbleText := ""
 		if res.Bubble != nil {
@@ -895,6 +920,7 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 			voiceID := voices.ResolveVoiceID(cfg.VoiceID)
 			fallbackCue := res.Cue
 			go func() {
+				defer s.finishVoiceTurn(turnGen)
 				if id, _, ok := s.synthesizeCached(turnCtx, bubbleText, voiceID, em, voiceSpeed(voiceID)); ok {
 					if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
 						return
@@ -902,6 +928,7 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 					// Keep Text empty: Machine.Interact() already broadcast res.Bubble, avoiding duplicate bubbles.
 					s.broadcastAudioPlay(model.AudioPlayEvent{
 						ID:        id,
+						Gen:       int64(turnGen),
 						URL:       "/audio/" + id + ".wav",
 						Cue:       "",
 						Text:      "",
@@ -911,7 +938,7 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if turnCtx.Err() == nil && s.voiceGen.Load() == turnGen {
-					s.emitCueForVoice(fallbackCue, voiceID, "", em, true)
+					s.emitCueForVoiceWithGen(fallbackCue, voiceID, "", em, true, int64(turnGen))
 				}
 			}()
 		} else {

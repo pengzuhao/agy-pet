@@ -80,21 +80,28 @@ func (r *ProviderRegistry) resolveCloudEndpoint(vp model.VoiceProvidersConfig, i
 func (r *ProviderRegistry) Transcribe(ctx context.Context, req STTRequest) (STTResult, error) {
 	vp := r.currentProvidersConfig()
 	if !vp.CloudEnabled || vp.STTProvider == "" || vp.STTProvider == model.VoiceProviderLocal {
-		return r.local.Transcribe(ctx, req)
+		res, err := r.local.Transcribe(ctx, req)
+		if err != nil {
+			return res, err
+		}
+		return normalizeSTTResultFiltering(res, req.Hotwords), nil
 	}
 	ep, ok := r.resolveCloudEndpoint(vp, vp.STTProvider)
 	if !ok {
 		if vp.FallbackToLocal {
 			res, err := r.local.Transcribe(ctx, req)
+			if err != nil {
+				return res, err
+			}
 			res.Degraded = true
-			return res, err
+			return normalizeSTTResultFiltering(res, req.Hotwords), nil
 		}
 		return STTResult{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, vp.STTProvider)
 	}
 	cloud := newCloudProviderWithValidator(vp.STTProvider, vp.CloudEnabled, ep, r.httpClient, r.urlValidator)
 	res, err := cloud.Transcribe(ctx, req)
 	if err == nil {
-		return res, nil
+		return normalizeSTTResultFiltering(res, req.Hotwords), nil
 	}
 	log.Printf("cloud stt provider %s failed (fallbackToLocal=%v): %v", vp.STTProvider, vp.FallbackToLocal, err)
 	if !vp.FallbackToLocal {
@@ -105,7 +112,7 @@ func (r *ProviderRegistry) Transcribe(ctx context.Context, req STTRequest) (STTR
 		return STTResult{}, fmt.Errorf("cloud stt (%s) failed: %v; local fallback also failed: %w", vp.STTProvider, err, fbErr)
 	}
 	fallbackRes.Degraded = true
-	return fallbackRes, nil
+	return normalizeSTTResultFiltering(fallbackRes, req.Hotwords), nil
 }
 
 // Synthesize routes TTS to the active provider (local by default) with automatic local fallback on failure.

@@ -613,6 +613,8 @@ final class FrameVADTrimmer: @unchecked Sendable {
     static let paddingSamples: Int = 2880         // 180ms @ 16kHz pre/post padding
     static let maxActiveSamples: Int = 16000 * 60 // 60s of active speech (~1.92 MB)
     static let maxNoiseFloorLinear: Float = 0.05  // ~-26 dBFS linear RMS cap (covers -43..-29 dBFS VPIO AGC floor)
+    static let minConfirmedSpeechFrames: Int = 10 // 200ms minimum speech before onset is sticky across long silence
+    static let falseOnsetSilenceResetMs: Int = 500 // 500ms sustained silence after brief (<200ms) pulse resets false onset
 
     var externalVAD: ExternalVADProcessor?
 
@@ -818,6 +820,22 @@ final class FrameVADTrimmer: @unchecked Sendable {
             }
             if effectiveSpeech {
                 lastSpeechEndTotalSample = totalRecordedSamples
+            } else if speechFramesCount < Self.minConfirmedSpeechFrames {
+                // Transient noise pulse (<200ms) followed by sustained silence (>=500ms):
+                // reset false speech onset so scattered clicks/keystrokes never accumulate
+                // into 200ms and misfire `Path A: vadNoPartial`.
+                let currentTrailingSamples = max(0, totalRecordedSamples - lastSpeechEndTotalSample)
+                let currentTrailingMs = Int((Double(currentTrailingSamples) / Double(Self.sampleRate) * 1000.0).rounded())
+                if currentTrailingMs >= Self.falseOnsetSilenceResetMs {
+                    hasDetectedSpeech = false
+                    speechFramesCount = 0
+                    consecutiveSpeechFrames = 0
+                    hangoverFramesRemaining = 0
+                    recordedRing.clearKeepingCapacity()
+                    totalRecordedSamples = 0
+                    lastSpeechEndTotalSample = 0
+                    _ = preRollRing.append(frame)
+                }
             }
         }
 

@@ -231,7 +231,17 @@ extension AppDelegate {
 
         // Foreground App Watcher
         appWatcher.onJealousyTriggered = { [weak self] appName in
-            guard let self = self, !self.isShowcaseActive, !self.isQuietMeetingActive else { return }
+            guard let self = self,
+                  !Self.shouldSuppressJealousyTrigger(
+                      isShowcaseActive: self.isShowcaseActive,
+                      isQuietMeetingActive: self.isQuietMeetingActive,
+                      isChatModeActive: self.isChatModeActive,
+                      isScreenLocked: self.voiceEngine.isScreenLockedNow,
+                      hasActiveVoiceMode: self.activeVoiceMode != nil,
+                      isDictationRecording: self.isDictationRecording
+                  ) else {
+                return
+            }
             self.petController.setState(.jealous, emotion: "jealous")
             self.petController.triggerBurstEffect("jealous")
             Task {
@@ -285,11 +295,13 @@ extension AppDelegate {
                     Task { await self.daemon.sendBargeIn(gen: meetingGen, playedMs: streamPlayedMs) }
                 }
                 if self.isChatModeActive {
-                    self.pauseChatModeForInterruption()
+                    self.pauseChatModeForInterruption(reason: .meeting)
                 }
                 if !self.bubbleController.isShowingQuota && !self.bubbleController.isShowingSystem {
                     self.bubbleController.clearBubbleStack()
                 }
+            } else {
+                self.chatPauseReasons.remove(.meeting)
             }
             if self.previewMoodResetTask == nil {
                 self.petController.setSystemState(self.systemMonitor.metrics, enabled: self.config.systemMonitorEnabled)
@@ -365,7 +377,7 @@ extension AppDelegate {
         daemon.onApprovalRequest = { [weak self] req in
             guard let self = self else { return }
             if self.isChatModeActive {
-                self.pauseChatModeForInterruption()
+                self.pauseChatModeForInterruption(reason: .approval)
             }
             self.stopLocalShowcase()
             self.isDaemonShowcaseActive = false
@@ -380,7 +392,17 @@ extension AppDelegate {
             guard let self = self else { return }
             self.bubbleController.resolveApproval(requestId: resolved.requestId)
             self.refreshApprovalsAfterResolution()
-            if self.chatModePhase == .paused && !self.isShowcaseActive {
+            let shouldResume = Self.shouldResumeChatAfterApprovalResolved(
+                phase: self.chatModePhase,
+                pauseReasons: self.chatPauseReasons,
+                isShowcaseActive: self.isShowcaseActive,
+                isQuietMeetingActive: self.isQuietMeetingActive,
+                isScreenLocked: self.voiceEngine.isScreenLockedNow,
+                hasActiveVoiceMode: self.activeVoiceMode != nil,
+                isDictationRecording: self.isDictationRecording
+            )
+            self.chatPauseReasons.remove(.approval)
+            if shouldResume {
                 self.chatIdleSince = Date()
                 self.scheduleChatModeResumeListening(delay: 0.65)
             }
@@ -388,16 +410,53 @@ extension AppDelegate {
 
         daemon.onAudioPlay = { [weak self] audio in
             guard let self = self else { return }
+            // Reject stale SSE WAV playback from an already-completed or superseded voice turn generation
+            if Self.shouldDropStaleAudioPlay(
+                eventGen: audio.gen,
+                activeVoiceTurnGen: self.activeVoiceTurnGen,
+                lastCompletedVoiceTurnGen: self.lastCompletedVoiceTurnGen
+            ) {
+                let staleGen = UInt64(max(0, audio.gen ?? 0))
+                self.voiceEngine.logStaleStreamEvent("drop_audio_play_stale", gen: staleGen)
+                VoiceDiagnostics.log(
+                    "audio_play_dropped",
+                    fields: "reason=stale_gen id=\(audio.id) gen=\(staleGen) activeGen=\(self.activeVoiceTurnGen) completedGen=\(self.lastCompletedVoiceTurnGen)"
+                )
+                return
+            }
             // Meeting quiet mode: strict zero sound & zero unsolicited bubble during meetings,
             // but always allow audio replies to an explicit user-initiated voice turn!
             let inExplicitVoiceReply = self.activeVoiceMode != nil || self.isChatModeActive || Date() < self.userVoiceReplyGraceUntil
             if self.isQuietMeetingActive && !inExplicitVoiceReply {
                 return
             }
+            let userActivelySpeaking = !self.chatLastTranscriptCoreText.isEmpty
+                || (self.chatVADHasDetectedSpeech && self.chatVADSpeechDurationMs >= 250)
+            if Self.shouldYieldBackgroundReport(
+                kind: audio.kind,
+                isChatModeActive: self.isChatModeActive,
+                chatModePhase: self.chatModePhase,
+                chatAwaitingDaemonTurn: self.chatAwaitingDaemonTurn,
+                userActivelySpeaking: userActivelySpeaking,
+                hasActiveVoiceMode: self.activeVoiceMode != nil,
+                isDictationRecording: self.isDictationRecording
+            ) {
+                VoiceDiagnostics.log(
+                    "audio_play_dropped",
+                    fields: "reason=report_yielded id=\(audio.id) awaiting=\(self.chatAwaitingDaemonTurn) speaking=\(userActivelySpeaking)"
+                )
+                return
+            }
+            if let g = audio.gen, g > 0 {
+                let genU64 = UInt64(g)
+                if genU64 > self.activeVoiceTurnGen {
+                    self.activeVoiceTurnGen = genU64
+                }
+            }
             if let text = audio.text, !text.isEmpty {
                 VoiceDiagnostics.log(
                     "audio_play",
-                    fields: "id=\(audio.id) kind=\(audio.kind ?? "") cue=\(audio.cue ?? "") url=\(audio.url) text=\(text)"
+                    fields: "id=\(audio.id) gen=\(audio.gen ?? 0) kind=\(audio.kind ?? "") cue=\(audio.cue ?? "") url=\(audio.url) text=\(text)"
                 )
             }
             // Secondary Swift-side mute gate: never enqueue or play audio when TTS is disabled.
@@ -415,10 +474,12 @@ extension AppDelegate {
                 }
                 return
             }
-            if self.isChatModeActive && self.chatAwaitingDaemonTurn && !audio.url.isEmpty {
+            if self.isChatModeActive && self.chatAwaitingDaemonTurn && audio.kind != "report" && !audio.url.isEmpty {
                 self.chatTurnHadAudio = true
                 self.chatActiveThinkingUtterance = ""
                 self.chatPendingSupplementParts.removeAll()
+                self.chatSupplementRecoveryCount = 0
+                self.chatSupplementSuppressUntil = .distantPast
                 if self.chatModePhase == .thinking {
                     self.setChatModePhase(.speaking)
                 }
@@ -498,6 +559,27 @@ extension AppDelegate {
                     return
                 }
             }
+            // Never let a background task report (`kind == "report"`) kill active user speech capture,
+            // hijack `chatAwaitingDaemonTurn`, or wipe `chatActiveThinkingUtterance`/`chatPendingSupplementParts`.
+            let userActivelySpeaking = !self.chatLastTranscriptCoreText.isEmpty
+                || (self.chatVADHasDetectedSpeech && self.chatVADSpeechDurationMs >= 250)
+            if Self.shouldYieldBackgroundReport(
+                kind: evt.kind,
+                isChatModeActive: self.isChatModeActive,
+                chatModePhase: self.chatModePhase,
+                chatAwaitingDaemonTurn: self.chatAwaitingDaemonTurn,
+                userActivelySpeaking: userActivelySpeaking,
+                hasActiveVoiceMode: self.activeVoiceMode != nil,
+                isDictationRecording: self.isDictationRecording
+            ) {
+                streamingGenMirror.set(0)
+                VoiceDiagnostics.log(
+                    "stream_report_yielded",
+                    fields: "gen=\(evt.gen) awaiting=\(self.chatAwaitingDaemonTurn) speaking=\(userActivelySpeaking) phase=\(self.chatModePhase.rawValue)"
+                )
+                return
+            }
+
             if evt.gen > self.activeVoiceTurnGen {
                 self.activeVoiceTurnGen = evt.gen
             }
@@ -515,9 +597,9 @@ extension AppDelegate {
             self.chatPostPlaybackWatchdogTask = nil
 
             // If an unsolicited streaming speech turn (e.g. completed background task report or
-            // delayed reply) starts while continuous chat is actively listening, pause mic capture
-            // cleanly and arm automatic post-playback resume so the chat stage NEVER gets stuck
-            // in `.speaking` after playback ends.
+            // delayed reply) starts while continuous chat is actively listening (and user is NOT speaking),
+            // pause mic capture cleanly and arm automatic post-playback resume so the chat stage NEVER
+            // gets stuck in `.speaking` after playback ends.
             if self.isChatModeActive && self.chatModePhase == .listening && self.activeVoiceMode == nil && !self.isDictationRecording {
                 self.chatPausedForExternalAudio = true
                 self.chatModeSilenceTimer?.invalidate()
@@ -557,10 +639,12 @@ extension AppDelegate {
                 }
                 self.recordAssistantTranscriptChunk(gen: evt.gen, text: rawText, level: evt.level)
             }
-            if self.isChatModeActive && self.chatAwaitingDaemonTurn {
+            if self.isChatModeActive && self.chatAwaitingDaemonTurn && evt.kind != "report" {
                 self.chatTurnHadAudio = true
                 self.chatActiveThinkingUtterance = ""
                 self.chatPendingSupplementParts.removeAll()
+                self.chatSupplementRecoveryCount = 0
+                self.chatSupplementSuppressUntil = .distantPast
                 if self.chatModePhase == .thinking {
                     self.setChatModePhase(.speaking)
                 }
@@ -670,6 +754,7 @@ extension AppDelegate {
                 if done.route == "showcase" {
                     self.chatAwaitingDaemonTurn = false
                     self.chatModeTurnTimeoutTask?.cancel()
+                    self.chatPauseReasons.insert(.showcase)
                     self.setChatModePhase(.paused)
                     return
                 }

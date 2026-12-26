@@ -226,6 +226,27 @@ struct AudioPlayEvent: Codable, Equatable {
     let emotion: String?
     let kind: String?
     let interrupt: Bool
+    let gen: Int64?
+
+    init(
+        id: String = UUID().uuidString,
+        url: String,
+        cue: String? = nil,
+        text: String? = nil,
+        emotion: String? = nil,
+        kind: String? = nil,
+        interrupt: Bool = false,
+        gen: Int64? = nil
+    ) {
+        self.id = id
+        self.url = url
+        self.cue = cue
+        self.text = text
+        self.emotion = emotion
+        self.kind = kind
+        self.interrupt = interrupt
+        self.gen = gen
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -236,6 +257,7 @@ struct AudioPlayEvent: Codable, Equatable {
         self.emotion = try? c.decode(String.self, forKey: .emotion)
         self.kind = try? c.decode(String.self, forKey: .kind)
         self.interrupt = (try? c.decode(Bool.self, forKey: .interrupt)) ?? false
+        self.gen = try? c.decode(Int64.self, forKey: .gen)
     }
 }
 

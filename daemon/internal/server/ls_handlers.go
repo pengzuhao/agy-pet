@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1174,46 +1176,140 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 	}
 }
 
+const (
+	reportContentDedupTTL     = 24 * time.Hour
+	reportContentDedupMaxSize = 512
+	reportEmptyConvCooldown   = 30 * time.Second
+)
+
+func normalizeReportContentHash(raw string) string {
+	norm := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(raw)), " "))
+	if norm == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(norm))
+	return hex.EncodeToString(sum[:16])
+}
+
 func (s *Server) wasRecentlyReported(convID string) bool {
+	convID = strings.TrimSpace(convID)
 	if convID == "" {
 		return false
 	}
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
-	if t, ok := s.reported[convID]; ok && time.Since(t) < 30*time.Second {
+	if entry, ok := s.reported[convID]; ok && time.Since(entry.ReportedAt) < reportEmptyConvCooldown {
 		return true
 	}
 	return false
 }
 
-func (s *Server) markReported(convID string) (alreadyReported bool, wasDispatched bool, task dispatchedTask) {
+// markReported deduplicates task completion reports by (convID, normalizedContentHash) plus
+// per-session last reported hash with a 24h TTL and bounded >=256-entry ring cache (also
+// deduplicating content hashes when convID is empty). This guarantees repeated Stop hooks
+// reading back the same old PLANNER_RESPONSE (e.g. /swarm coordinator wakeups) never re-speak.
+func (s *Server) markReported(convID, content string) (alreadyReported bool, wasDispatched bool, task dispatchedTask, skipReason string) {
 	now := time.Now()
+	convID = strings.TrimSpace(convID)
+	contentHash := normalizeReportContentHash(content)
+
 	s.dispatchMu.Lock()
 	defer s.dispatchMu.Unlock()
-	for id, t := range s.reported {
-		if now.Sub(t) > 10*time.Minute {
+
+	if s.reported == nil {
+		s.reported = make(map[string]reportedSessionEntry)
+	}
+	if s.reportedContent == nil {
+		s.reportedContent = make(map[string]time.Time)
+	}
+	if s.reportedAnyHash == nil {
+		s.reportedAnyHash = make(map[string]time.Time)
+	}
+
+	// Prune expired entries (>24h).
+	for id, entry := range s.reported {
+		if now.Sub(entry.ReportedAt) > reportContentDedupTTL {
 			delete(s.reported, id)
 		}
 	}
-	if convID != "" {
-		if t, ok := s.reported[convID]; ok && now.Sub(t) < 30*time.Second {
-			return true, false, dispatchedTask{}
+	if len(s.reportedOrder) > 0 {
+		kept := s.reportedOrder[:0]
+		for _, k := range s.reportedOrder {
+			if t, ok := s.reportedContent[k]; ok && now.Sub(t) <= reportContentDedupTTL {
+				kept = append(kept, k)
+			} else {
+				delete(s.reportedContent, k)
+			}
 		}
-		s.reported[convID] = now
-		if dt, ok := s.dispatched[convID]; ok {
-			delete(s.dispatched, convID)
-			return false, true, dt
+		s.reportedOrder = kept
+	}
+	for h, t := range s.reportedAnyHash {
+		if now.Sub(t) > reportContentDedupTTL {
+			delete(s.reportedAnyHash, h)
 		}
 	}
-	return false, false, dispatchedTask{}
+
+	if contentHash != "" {
+		pairKey := convID + "|" + contentHash
+		if convID != "" {
+			if entry, ok := s.reported[convID]; ok && entry.LastHash == contentHash && now.Sub(entry.ReportedAt) < reportContentDedupTTL {
+				return true, false, dispatchedTask{}, "duplicate_session_content"
+			}
+		} else {
+			// When convID is empty, deduplicate against both empty-convID and any recent identical content hash.
+			if t, ok := s.reportedAnyHash[contentHash]; ok && now.Sub(t) < reportContentDedupTTL {
+				return true, false, dispatchedTask{}, "duplicate_empty_conv_content"
+			}
+		}
+		if t, ok := s.reportedContent[pairKey]; ok && now.Sub(t) < reportContentDedupTTL {
+			return true, false, dispatchedTask{}, "duplicate_content_hash"
+		}
+
+		// Record (convID, contentHash) in bounded ring cache.
+		if _, exists := s.reportedContent[pairKey]; !exists {
+			s.reportedOrder = append(s.reportedOrder, pairKey)
+		}
+		s.reportedContent[pairKey] = now
+		for len(s.reportedContent) > reportContentDedupMaxSize && len(s.reportedOrder) > 0 {
+			oldest := s.reportedOrder[0]
+			s.reportedOrder = s.reportedOrder[1:]
+			delete(s.reportedContent, oldest)
+		}
+		s.reportedAnyHash[contentHash] = now
+		if len(s.reportedAnyHash) > reportContentDedupMaxSize {
+			// Trim oldest entry from reportedAnyHash if it exceeds cap.
+			var oldestKey string
+			var oldestTime time.Time
+			for k, t := range s.reportedAnyHash {
+				if oldestKey == "" || t.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = t
+				}
+			}
+			if oldestKey != "" {
+				delete(s.reportedAnyHash, oldestKey)
+			}
+		}
+	} else if convID != "" {
+		if entry, ok := s.reported[convID]; ok && now.Sub(entry.ReportedAt) < reportEmptyConvCooldown {
+			return true, false, dispatchedTask{}, "recent_session_cooldown"
+		}
+	}
+
+	if convID != "" {
+		s.reported[convID] = reportedSessionEntry{
+			LastHash:   contentHash,
+			ReportedAt: now,
+		}
+		if dt, ok := s.dispatched[convID]; ok {
+			delete(s.dispatched, convID)
+			return false, true, dt, ""
+		}
+	}
+	return false, false, dispatchedTask{}, ""
 }
 
 func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, terminationReason, errText, fallbackSummary string) {
-	already, wasDispatched, _ := s.markReported(convID)
-	if already {
-		return
-	}
-
 	cfg := s.deps.ConfigStore.Get()
 	reportMode := cfg.TaskReportMode
 	if reportMode == "" {
@@ -1224,20 +1320,6 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 	}
 
 	isErr := errText != "" || strings.EqualFold(terminationReason, "ERROR")
-	shouldSpeak := false
-	switch reportMode {
-	case model.TaskReportAll:
-		shouldSpeak = true
-	case model.TaskReportDispatched:
-		shouldSpeak = wasDispatched
-	case model.TaskReportBubbleOnly:
-		shouldSpeak = false
-	}
-
-	maxSummaryRunes := 60
-	if shouldSpeak && cfg.TTSEnabled {
-		maxSummaryRunes = 80
-	}
 
 	readSummary := func() string {
 		if transcriptPath == "" && convID != "" {
@@ -1259,11 +1341,33 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 		rawSummary = readSummary()
 	}
 
-	p := personas.MustGet(cfg.PersonaID)
 	rawForSummary := rawSummary
 	if isErr && rawForSummary == "" && errText != "" {
 		rawForSummary = agy.PrepareTextForSummary(errText, 2000)
 	}
+
+	already, wasDispatched, _, skipReason := s.markReported(convID, rawForSummary)
+	if already {
+		log.Printf("voice task_report skipped: convID=%s skipped_reason=%s", convID, skipReason)
+		return
+	}
+
+	shouldSpeak := false
+	switch reportMode {
+	case model.TaskReportAll:
+		shouldSpeak = true
+	case model.TaskReportDispatched:
+		shouldSpeak = wasDispatched
+	case model.TaskReportBubbleOnly:
+		shouldSpeak = false
+	}
+
+	maxSummaryRunes := 60
+	if shouldSpeak && cfg.TTSEnabled {
+		maxSummaryRunes = 80
+	}
+
+	p := personas.MustGet(cfg.PersonaID)
 	fallbackSnippet := agy.CleanForSpeech(rawForSummary, maxSummaryRunes)
 	fallbackReportText := p.FormatTaskReportForUser(isErr, wasDispatched, fallbackSnippet, cfg.UserNickname)
 
@@ -1279,7 +1383,8 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 
 	// Quiet meeting mode: never trigger speaking state, TTS synthesis, or disturbing report bubbles
 	// while the user is in a meeting / external mic call.
-	if cfg.SystemMonitorEnabled && cfg.MonitorSceneEnabled && s.deps.Machine.IsInMeeting() {
+	if s.isQuietMeetingMode() {
+		log.Printf("voice task_report skipped: convID=%s wasDispatched=%v skipped_reason=in_meeting", convID, wasDispatched)
 		return
 	}
 

@@ -6,36 +6,91 @@ import (
 	"unicode/utf8"
 )
 
-const guestWakeLeadingWindowRunes = 14
-
+// universalGuestWakeTerms contains ONLY unambiguous explicit desktop-pet call-names.
+// Broad everyday nouns ("宠物", "小助手", etc.) are intentionally excluded to prevent
+// false guest-wake triggers from background speech or TV/videos.
 var universalGuestWakeTerms = []string{
 	"小宠物",
 	"桌宠",
-	"小助手",
-	"宠物",
 }
 
-// Common pet honorific / role suffixes stripped to derive short call-names dynamically
-// (e.g. "千问娘" -> "千问", "Claude 大小姐" -> "Claude" + "大小姐").
-var guestWakeDecorSuffixes = []string{
-	"大小姐",
-	"小助手",
-	"大师",
-	"学姐",
-	"猫娘",
-	"龙娘",
-	"妹妹",
-	"宝宝",
-	"助手",
-	"娘",
-	"酱",
-	"君",
-	"桑",
-	"姐",
-	"哥",
+// blockedDefaultGuestWakeTokens rejects broad generic words, bare AI model/product names,
+// and descriptive persona/voice adjectives when auto-deriving default guest-wake aliases.
+var blockedDefaultGuestWakeTokens = map[string]struct{}{
+	// Generic words / role nouns
+	"宠物":  {},
+	"小助手": {},
+	"助手":  {},
+	"伙伴":  {},
+	"大师":  {},
+	"学姐":  {},
+	"猫娘":  {},
+	"龙娘":  {},
+	"妹妹":  {},
+	"宝宝":  {},
+	"大小姐": {},
+	"少女":  {},
+	"萝莉":  {},
+	"御姐":  {},
+	"模型":  {},
+	"大模型": {},
+	"ai":  {},
+	"bot": {},
+	"llm": {},
+	// Bare AI model / product names (too common in everyday tech discussion)
+	"claude":      {},
+	"gpt":         {},
+	"chatgpt":     {},
+	"openai":      {},
+	"gemini":      {},
+	"deepseek":    {},
+	"qwen":        {},
+	"千问":          {},
+	"通义":          {},
+	"通义千问":        {},
+	"doubao":      {},
+	"豆包":          {},
+	"kimi":        {},
+	"cursor":      {},
+	"codex":       {},
+	"antigravity": {},
+	"agy":         {},
+	"copilot":     {},
+	"grok":        {},
+	"llama":       {},
+	"mistral":     {},
+	"元宝":          {},
+	"文心":          {},
+	"混元":          {},
+	// Descriptive voice/persona adjectives
+	"傲娇":  {},
+	"软萌":  {},
+	"甜美":  {},
+	"元气":  {},
+	"高冷":  {},
+	"温柔":  {},
+	"毒舌":  {},
+	"病娇":  {},
+	"呆萌":  {},
+	"腹黑":  {},
+	"天然呆": {},
+	"电波":  {},
+	"社恐":  {},
+	"中二":  {},
+	"慵懒":  {},
+	"飒爽":  {},
+	"知性":  {},
+	"可爱":  {},
+	"优雅":  {},
+	"自然":  {},
+	"贴心":  {},
+	"活泼":  {},
+	"冷静":  {},
+	"俏皮":  {},
+	"清冷":  {},
 }
 
-// Leading conversational fillers stripped before checking the leading wake window.
+// Leading conversational fillers stripped before checking sentence-start boundary match.
 // Ordered longest-first so multi-character phrases strip cleanly before single particles.
 var guestWakeLeadingFillers = []string{
 	"帮我问一下",
@@ -53,28 +108,26 @@ var guestWakeLeadingFillers = []string{
 	"hey",
 	"hi",
 	"那个",
-	"这个",
-	"哎呀",
 	"喂",
 	"嘿",
 	"嗨",
 	"哎",
 	"诶",
 	"欸",
-	"嗯",
-	"呃",
-	"啊",
-	"哦",
 }
 
-// BuildGuestWakeAliases dynamically derives clean guest-wake aliases from the active pack,
-// voice, persona, universal pet terms, and user-configured custom aliases.
-// No character pack names are hardcoded.
+// BuildGuestWakeAliases dynamically derives strict, explicit guest-wake aliases from the active
+// pack's explicit call-name, user-configured custom aliases, and unambiguous universal pet terms.
+// Voice/persona display names, broad generic words, bare AI model names, and stripped adjectives
+// are intentionally excluded to eliminate false triggers from background chatter.
 func BuildGuestWakeAliases(packName, packSelfName, voiceName, personaName string, customAliases []string) []string {
-	seen := make(map[string]struct{}, 24)
-	out := make([]string, 0, 24)
+	_ = voiceName
+	_ = personaName
 
-	add := func(raw string) {
+	seen := make(map[string]struct{}, 16)
+	out := make([]string, 0, 16)
+
+	add := func(raw string, allowBlocked bool) {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			return
@@ -83,68 +136,58 @@ func BuildGuestWakeAliases(packName, packSelfName, voiceName, personaName string
 		if utf8.RuneCountInString(norm) < 2 {
 			return
 		}
+		if !allowBlocked {
+			if _, blocked := blockedDefaultGuestWakeTokens[norm]; blocked {
+				return
+			}
+		}
 		if _, exists := seen[norm]; exists {
 			return
 		}
-		if len(out) >= 32 {
+		if len(out) >= 16 {
 			return
 		}
 		seen[norm] = struct{}{}
 		out = append(out, trimmed)
 	}
 
-	extractFromName := func(raw string) {
+	addFullPackName := func(raw string) {
 		cleaned := cleanWakeSourceName(raw)
 		if cleaned == "" {
 			return
 		}
-		add(cleaned)
+		add(cleaned, false)
 		collapsed := strings.ReplaceAll(cleaned, " ", "")
 		if collapsed != cleaned {
-			add(collapsed)
+			add(collapsed, false)
 		}
-
-		// Split on whitespace & common separators
-		parts := strings.FieldsFunc(cleaned, func(r rune) bool {
-			return unicode.IsSpace(r) || r == '-' || r == '_' || r == '/' || r == '·' || r == '|'
-		})
-		for _, part := range parts {
-			add(part)
-			addSplitScriptSegments(part, add)
-			addStrippedSuffixes(part, add)
-		}
-		addSplitScriptSegments(collapsed, add)
-		addStrippedSuffixes(collapsed, add)
 	}
 
-	// 1. Active pack names (highest priority)
-	extractFromName(packSelfName)
-	extractFromName(packName)
+	// 1. Active pack explicit call-names only (no splitting into bare model names or suffix stripping).
+	addFullPackName(packSelfName)
+	addFullPackName(packName)
 
-	// 2. User custom wake aliases
+	// 2. User-configured custom wake aliases (explicit user intent).
 	for _, entry := range customAliases {
 		for _, piece := range splitCustomWakeEntry(entry) {
 			cleaned := cleanWakeSourceName(piece)
 			if cleaned != "" {
-				add(cleaned)
+				add(cleaned, true)
 			}
 		}
 	}
 
-	// 3. Active voice & persona display names
-	extractFromName(voiceName)
-	extractFromName(personaName)
-
-	// 4. Universal pet-address terms
+	// 3. Unambiguous universal pet-address terms.
 	for _, term := range universalGuestWakeTerms {
-		add(term)
+		add(term, false)
 	}
 
 	return out
 }
 
-// MatchesGuestWake checks whether any alias appears within the leading window (first 14 runes
-// after stripping leading punctuation and conversational fillers).
+// MatchesGuestWake checks whether the utterance starts directly with one of the wake aliases
+// (after stripping leading punctuation and at most two brief greeting fillers).
+// Mid-sentence occurrences are strictly ignored to prevent background chatter false wakes.
 func MatchesGuestWake(transcript string, aliases []string) (matched bool, keyword string) {
 	if strings.TrimSpace(transcript) == "" || len(aliases) == 0 {
 		return false, ""
@@ -153,13 +196,8 @@ func MatchesGuestWake(transcript string, aliases []string) (matched bool, keywor
 	if trimmed == "" {
 		return false, ""
 	}
-	compact := normalizeWakeToken(trimmed)
-	if compact == "" {
-		return false, ""
-	}
-	leading := takeFirstRunes(compact, guestWakeLeadingWindowRunes)
 
-	// Prefer longest matching alias first for clean UX feedback (e.g. "Claude 大小姐" over "Claude").
+	// Prefer longest matching alias first for clean UX feedback (e.g. "Claude 大小姐").
 	bestAlias := ""
 	bestLen := 0
 	for _, rawAlias := range aliases {
@@ -168,7 +206,7 @@ func MatchesGuestWake(transcript string, aliases []string) (matched bool, keywor
 		if aliasLen < 2 || aliasLen <= bestLen {
 			continue
 		}
-		if matchWakeInLeading(leading, normAlias) {
+		if matchWakeAtSentenceStart(trimmed, normAlias) {
 			bestAlias = strings.TrimSpace(rawAlias)
 			bestLen = aliasLen
 		}
@@ -179,49 +217,51 @@ func MatchesGuestWake(transcript string, aliases []string) (matched bool, keywor
 	return false, ""
 }
 
-func matchWakeInLeading(leading, normAlias string) bool {
-	idx := strings.Index(leading, normAlias)
-	if idx < 0 {
+// matchWakeAtSentenceStart verifies that trimmed starts immediately with normAlias (ignoring
+// internal whitespace/separators inside multi-token aliases) and respects ASCII word boundaries
+// at the end of ASCII aliases.
+func matchWakeAtSentenceStart(trimmed, normAlias string) bool {
+	if trimmed == "" || normAlias == "" {
 		return false
 	}
-	if !isPureASCIIAlnum(normAlias) {
-		return true
-	}
-	// For pure ASCII aliases (e.g. "claude", "gpt"), ensure we don't match inside a longer ASCII word.
-	search := leading
-	for {
-		pos := strings.Index(search, normAlias)
-		if pos < 0 {
+	aliasRunes := []rune(normAlias)
+	ai := 0
+	pos := 0
+	for pos < len(trimmed) && ai < len(aliasRunes) {
+		r, sz := utf8.DecodeRuneInString(trimmed[pos:])
+		pos += sz
+		if unicode.IsSpace(r) || r == '-' || r == '_' || r == '·' {
+			// Allow spaces/separators only inside the alias (between matched characters), never skipping arbitrary words.
+			if ai == 0 {
+				continue
+			}
+			continue
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 			return false
 		}
-		beforeOK := true
-		if pos > 0 {
-			prevRune, _ := utf8.DecodeLastRuneInString(search[:pos])
-			if isASCIILetterOrDigit(prevRune) {
-				beforeOK = false
-			}
-		}
-		afterIdx := pos + len(normAlias)
-		afterOK := true
-		if afterIdx < len(search) {
-			nextRune, _ := utf8.DecodeRuneInString(search[afterIdx:])
-			if isASCIILetterOrDigit(nextRune) {
-				afterOK = false
-			}
-		}
-		if beforeOK && afterOK {
-			return true
-		}
-		if pos+1 >= len(search) {
+		if unicode.ToLower(r) != aliasRunes[ai] {
 			return false
 		}
-		search = search[pos+1:]
+		ai++
 	}
+	if ai < len(aliasRunes) {
+		return false
+	}
+	// If the alias ends with an ASCII letter/digit, ensure it does not match a prefix of a longer ASCII word.
+	lastAliasRune := aliasRunes[len(aliasRunes)-1]
+	if isASCIILetterOrDigit(lastAliasRune) && pos < len(trimmed) {
+		nextRune, _ := utf8.DecodeRuneInString(trimmed[pos:])
+		if isASCIILetterOrDigit(nextRune) {
+			return false
+		}
+	}
+	return true
 }
 
 func stripLeadingWakeFillers(s string) string {
 	cur := strings.TrimSpace(s)
-	for iter := 0; iter < 5; iter++ {
+	for iter := 0; iter < 3; iter++ {
 		cur = trimLeadingWakePunct(cur)
 		if cur == "" {
 			return ""
@@ -296,55 +336,6 @@ func normalizeWakeToken(s string) string {
 		}
 	}
 	return b.String()
-}
-
-func takeFirstRunes(s string, maxRunes int) string {
-	if maxRunes <= 0 {
-		return ""
-	}
-	count := 0
-	for i := range s {
-		if count == maxRunes {
-			return s[:i]
-		}
-		count++
-	}
-	return s
-}
-
-func addSplitScriptSegments(token string, add func(string)) {
-	var asciiBuf, cjkBuf strings.Builder
-	flush := func(buf *strings.Builder) {
-		if buf.Len() > 0 {
-			add(buf.String())
-			buf.Reset()
-		}
-	}
-	for _, r := range token {
-		if isASCIILetterOrDigit(r) {
-			flush(&cjkBuf)
-			asciiBuf.WriteRune(r)
-		} else if unicode.Is(unicode.Han, r) {
-			flush(&asciiBuf)
-			cjkBuf.WriteRune(r)
-		} else {
-			flush(&asciiBuf)
-			flush(&cjkBuf)
-		}
-	}
-	flush(&asciiBuf)
-	flush(&cjkBuf)
-}
-
-func addStrippedSuffixes(token string, add func(string)) {
-	for _, suf := range guestWakeDecorSuffixes {
-		if strings.HasSuffix(token, suf) {
-			stem := strings.TrimSpace(strings.TrimSuffix(token, suf))
-			if utf8.RuneCountInString(normalizeWakeToken(stem)) >= 2 {
-				add(stem)
-			}
-		}
-	}
 }
 
 func splitCustomWakeEntry(raw string) []string {

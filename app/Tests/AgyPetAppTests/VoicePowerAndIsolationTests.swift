@@ -160,7 +160,7 @@ final class VoicePowerAndIsolationTests: XCTestCase {
         let downgraded = await waitUntil(timeout: 2.0) { vpioTransitions.current == [true, false] }
         XCTAssertTrue(downgraded, "Expected VPIO downgrade on lowPowerWatch; got \(vpioTransitions.current)")
 
-        // Simulate low-power non-VPIO watch: 6 quiet raw-mic frames (~0.0008 RMS) + 4 soft raw-mic speech frames (~0.007 RMS)
+        // Simulate low-power non-VPIO watch: 6 quiet raw-mic frames (~0.0008 RMS)
         var phase = 0.0
         for _ in 0..<6 {
             let quiet = makeSynthetic16kMonoPCMBuffer(amplitude: 0.001, phaseOffset: &phase)
@@ -168,8 +168,16 @@ final class VoicePowerAndIsolationTests: XCTestCase {
         }
         XCTAssertEqual(engine.currentMicGuardState, .lowPowerWatch)
 
+        // Brief / low-energy noise burst (4 frames @ 0.010 amplitude) must NOT wake hardened lowPowerWatch
         for _ in 0..<4 {
-            let speech = makeSynthetic16kMonoPCMBuffer(amplitude: 0.010, phaseOffset: &phase)
+            let lowNoise = makeSynthetic16kMonoPCMBuffer(amplitude: 0.010, phaseOffset: &phase)
+            engine.processTapBufferForTesting(lowNoise, topology: .builtInSpeakerAndMic, aecEnabled: false)
+        }
+        XCTAssertEqual(engine.currentMicGuardState, .lowPowerWatch)
+
+        // Sustained clear speech (10+ frames = 200ms @ 0.025 amplitude -> ~0.0177 RMS) wakes lowPowerWatch
+        for _ in 0..<12 {
+            let speech = makeSynthetic16kMonoPCMBuffer(amplitude: 0.025, phaseOffset: &phase)
             engine.processTapBufferForTesting(speech, topology: .builtInSpeakerAndMic, aecEnabled: false)
         }
 
@@ -304,14 +312,14 @@ final class VoicePowerAndIsolationTests: XCTestCase {
         engine.runMicGuardTickForTesting(nowUptime: afterBase + 45.5)
         XCTAssertEqual(engine.currentMicGuardState, .lowPowerWatch)
 
-        // Speech during lowPowerWatch (even soft raw-mic without VPIO AGC) captures seed PCM
+        // Sustained speech during lowPowerWatch (10+ frames = 200ms @ 0.025 amplitude) wakes and captures seed PCM
         var phase = 0.0
         for _ in 0..<6 {
             let quiet = makeSynthetic16kMonoPCMBuffer(amplitude: 0.001, phaseOffset: &phase)
             engine.processTapBufferForTesting(quiet, topology: .builtInSpeakerAndMic, aecEnabled: false)
         }
-        for _ in 0..<4 {
-            let speech = makeSynthetic16kMonoPCMBuffer(amplitude: 0.010, phaseOffset: &phase)
+        for _ in 0..<12 {
+            let speech = makeSynthetic16kMonoPCMBuffer(amplitude: 0.025, phaseOffset: &phase)
             engine.processTapBufferForTesting(speech, topology: .builtInSpeakerAndMic, aecEnabled: false)
         }
 
@@ -367,7 +375,7 @@ final class VoicePowerAndIsolationTests: XCTestCase {
 
     @MainActor
     func testPostPlaybackChatResumeActionPreventsStuckSpeakingStage() {
-        // 1. Normal turn completed with audio -> resume quickly
+        // 1. Normal turn completed with audio -> resume after 0.55s (> 0.35s post-grace + speaker/BT tail)
         XCTAssertEqual(
             AppDelegate.resolvePostPlaybackChatAction(
                 isChatModeActive: true,
@@ -382,11 +390,11 @@ final class VoicePowerAndIsolationTests: XCTestCase {
                 isBubbleShowingSpeaking: true,
                 chatTurnHadAudio: true
             ),
-            .resumeListeningNow(delay: 0.32)
+            .resumeListeningNow(delay: 0.55)
         )
 
         // 2. Unawaited streaming speech (e.g. background task report or delayed reply after stop/timeout)
-        // finishes while chat stage is parked in .speaking -> MUST resume listening instead of deadlocking!
+        // finishes while chat stage is parked in .speaking -> MUST resume listening after 0.55s instead of deadlocking!
         XCTAssertEqual(
             AppDelegate.resolvePostPlaybackChatAction(
                 isChatModeActive: true,
@@ -401,7 +409,7 @@ final class VoicePowerAndIsolationTests: XCTestCase {
                 isBubbleShowingSpeaking: true,
                 chatTurnHadAudio: false
             ),
-            .resumeListeningNow(delay: 0.32)
+            .resumeListeningNow(delay: 0.55)
         )
 
         // 3. Playback finished cleanly while awaiting voice_turn_done -> arm short watchdog to self-heal

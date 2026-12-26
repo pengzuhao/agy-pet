@@ -446,3 +446,81 @@ func TestLocalProviderForwardsSpeakerGateOptionsAndResult(t *testing.T) {
 		t.Fatalf("unexpected STTResult: %+v", res)
 	}
 }
+
+func TestCloudOpenAIPromptBoundedAndHallucinationFiltered(t *testing.T) {
+	var gotPrompt string
+	var nextText string
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			_ = req.ParseMultipartForm(1 << 20)
+			gotPrompt = req.FormValue("prompt")
+			rec.WriteHeader(http.StatusOK)
+			payload, _ := json.Marshal(map[string]any{"text": nextText, "language": "zh"})
+			_, _ = rec.Write(payload)
+			return rec.Result(), nil
+		}),
+	}
+
+	cp := newCloudProvider(model.VoiceProviderOpenAICompatible, true, model.VoiceProviderEndpointConfig{
+		Enabled:  true,
+		BaseURL:  "https://api.openai.com/v1",
+		APIKey:   "sk-test-1234",
+		STTModel: "gpt-4o-mini-transcribe",
+	}, client)
+
+	longHotwords := []string{
+		"大肥鱼", "DeepSeek", "Antigravity", "AGY-Pet", "Kubernetes",
+		"K8s", "Docker", "Helm", "PostgreSQL", "Redis", "Prometheus", "Grafana",
+		"TypeScript", "SwiftUI", "Python", "Golang", "Terraform", "GitHub",
+	}
+
+	// 1. Valid speech succeeds and prompt sent to openai_compatible is strictly bounded (<=5 terms, <=60 runes).
+	nextText = "帮我看看 K8s Pod 的日志"
+	res, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: longHotwords})
+	if err != nil {
+		t.Fatalf("Transcribe valid speech failed: %v", err)
+	}
+	if res.Filtered || res.Text != nextText {
+		t.Fatalf("expected valid speech preserved, got %+v", res)
+	}
+	promptTerms := strings.Split(gotPrompt, ", ")
+	if len(promptTerms) > maxOpenAIPromptHotwords || len([]rune(gotPrompt)) > maxOpenAIPromptRunes {
+		t.Fatalf("expected bounded openai_compatible prompt (<=%d terms, <=%d runes), got %d terms / %d runes: %q",
+			maxOpenAIPromptHotwords, maxOpenAIPromptRunes, len(promptTerms), len([]rune(gotPrompt)), gotPrompt)
+	}
+
+	// 2. Empty and pure-punctuation outputs are forced to Filtered=true with empty_transcript.
+	for _, emptyOut := range []string{"", "   ", "。。。", "... , !"} {
+		nextText = emptyOut
+		r, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: longHotwords})
+		if err != nil {
+			t.Fatalf("Transcribe empty %q failed: %v", emptyOut, err)
+		}
+		if !r.OK || !r.Filtered || r.FilterReason != "empty_transcript" || r.Text != "" {
+			t.Fatalf("expected empty_transcript filtered for %q, got %+v", emptyOut, r)
+		}
+	}
+
+	// 3. Hotword-echo hallucination is filtered.
+	nextText = "大肥鱼, DeepSeek, Antigravity, AGY-Pet, Kubernetes, K8s"
+	rHW, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: longHotwords})
+	if err != nil {
+		t.Fatalf("Transcribe hotword echo failed: %v", err)
+	}
+	if !rHW.OK || !rHW.Filtered || rHW.FilterReason != "hotword_echo_hallucination" || rHW.Text != "" {
+		t.Fatalf("expected hotword_echo_hallucination filtered, got %+v", rHW)
+	}
+
+	// 4. Common silence/broadcast ASR hallucination phrases are filtered.
+	for _, phrase := range []string{"谢谢观看", "感谢收看。", "Thank you for watching!", "Subtitles by Amara.org"} {
+		nextText = phrase
+		rPh, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: longHotwords})
+		if err != nil {
+			t.Fatalf("Transcribe phrase %q failed: %v", phrase, err)
+		}
+		if !rPh.OK || !rPh.Filtered || rPh.FilterReason != "hallucination_phrase" || rPh.Text != "" {
+			t.Fatalf("expected hallucination_phrase filtered for %q, got %+v", phrase, rPh)
+		}
+	}
+}

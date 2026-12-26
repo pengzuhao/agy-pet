@@ -786,6 +786,7 @@ type ApprovalResolved struct {
 // AudioPlayEvent is broadcast via SSE to play synthesized TTS or a short cue WAV.
 type AudioPlayEvent struct {
 	ID        string  `json:"id"`
+	Gen       int64   `json:"gen,omitempty"`
 	URL       string  `json:"url"`
 	Cue       string  `json:"cue"`
 	Text      string  `json:"text"`

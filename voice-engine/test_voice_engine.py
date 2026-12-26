@@ -361,6 +361,9 @@ class TestSTTEngine(unittest.TestCase):
         self.assertEqual(out["raw_text"], "")
         self.assertEqual(out["trimmed_ms"], 3000)
         self.assertFalse(out["degraded"])
+        self.assertTrue(out["filtered"])
+        self.assertEqual(out["filterReason"], "energy_gate")
+        self.assertEqual(out["filter_reason"], "energy_gate")
         eng.ensure_loaded.assert_not_called()
 
     def test_hotword_slimming_caps_at_15_and_respects_empty_override(self) -> None:
@@ -1551,6 +1554,602 @@ class TestMemoryReleaseAndLowMemPolicy(unittest.TestCase):
         self.assertFalse(is_hotword_echo_hallucination("帮我看看 K8s 和 Docker 的 API 日志", hw))
         self.assertFalse(is_hotword_echo_hallucination("大肥鱼，今天帮我查一下 GitHub PR", hw))
         self.assertFalse(is_hotword_echo_hallucination("你好，你好。", hw))
+
+
+# ---------------------------------------------------------------------------
+# 6. Anti-Hallucination, Fail-Closed Empty Gates & Speaker-Lock Hardening Tests
+# ---------------------------------------------------------------------------
+
+
+class TestVoiceEngineFailClosedAndHardening(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        voice_data_dir = self.tmp / "voice_data"
+        voice_data_dir.mkdir(parents=True, exist_ok=True)
+        chunk = make_sine_float(330.0, 0.25, sr=16000, amp=0.3)
+        self.dummy_backend = _DummyStreamingBackend([(chunk, 16000)])
+        with mock.patch.dict(os.environ, {"AGY_PET_VOICE_DATA_DIR": str(voice_data_dir)}):
+            self.engine = _build_test_engine(self.tmp, backend=self.dummy_backend)
+        self.app = server.create_app(self.engine, auth_token="")
+
+    def tearDown(self) -> None:
+        self.engine.unload()
+        self._td.cleanup()
+
+    def test_empty_energy_and_duration_gates_fail_closed_with_filtered_true(self) -> None:
+        sr = 16000
+        eng = stt.LocalSTTEngine(Path("/nonexistent"), threading.Lock())
+        eng.ensure_loaded = mock.MagicMock(return_value="qwen3_asr")
+
+        # 1) Duration gate (<0.12s) -> filtered=True, filter_reason="duration_gate"
+        tiny = make_sine_float(300.0, 0.08, sr=sr, amp=0.2)
+        res_dur = eng.transcribe(float_to_wav_bytes(tiny, sr=sr))
+        self.assertTrue(res_dur["ok"])
+        self.assertEqual(res_dur["text"], "")
+        self.assertTrue(res_dur["filtered"])
+        self.assertEqual(res_dur["filterReason"], "duration_gate")
+        self.assertEqual(res_dur["filter_reason"], "duration_gate")
+
+        # 2) Energy gate (pure silence / sub-threshold) -> filtered=True, filter_reason="energy_gate"
+        quiet = make_sine_float(300.0, 0.8, sr=sr, amp=0.001)
+        res_energy = eng.transcribe(float_to_wav_bytes(quiet, sr=sr))
+        self.assertTrue(res_energy["filtered"])
+        self.assertEqual(res_energy["filterReason"], "energy_gate")
+        self.assertEqual(res_energy["filter_reason"], "energy_gate")
+        self.assertEqual(res_energy["text"], "")
+
+        # 3) Qwen3-ASR returning "" or control tags only -> filtered=True, filter_reason="empty_transcript"
+        class _EmptyQwenModel:
+            def generate(self, samples, **kwargs):
+                return SimpleNamespace(text="  <|zh|><|NEUTRAL|>  ", language="Chinese")
+
+        eng._model = _EmptyQwenModel()
+        eng._loaded_backend = "qwen3_asr"
+        eng._loaded_impl = "mlx"
+        speech = make_sine_float(260.0, 0.6, sr=sr, amp=0.18)
+        res_empty = eng.transcribe(float_to_wav_bytes(speech, sr=sr), backend="qwen3_asr")
+        self.assertTrue(res_empty["filtered"])
+        self.assertEqual(res_empty["filterReason"], "empty_transcript")
+        self.assertEqual(res_empty["filter_reason"], "empty_transcript")
+        self.assertEqual(res_empty["text"], "")
+
+        # 4) HTTP /stt/transcribe failsafe: even if transcribe returns text="" & filtered=False,
+        # server.py MUST force filtered=True with filterReason="empty_transcript".
+        self.engine.stt.transcribe = mock.MagicMock(
+            return_value={
+                "ok": True,
+                "text": "   ",
+                "raw_text": "",
+                "rawText": "",
+                "language": "Chinese",
+                "duration_ms": 600,
+                "trimmed_ms": 0,
+                "engine": "qwen3_asr",
+                "degraded": False,
+                "filtered": False,
+                "filterReason": "",
+                "latency_ms": 5,
+                "backend": "qwen3_asr",
+                "durationSec": 0.6,
+                "latencyMs": 5,
+                "emotion": "",
+            }
+        )
+        code, _, body = call_asgi(
+            self.app,
+            "POST",
+            "/stt/transcribe",
+            body=float_to_wav_bytes(speech, sr=sr),
+            headers={"content-type": "audio/wav"},
+        )
+        self.assertEqual(code, 200)
+        data = json.loads(body.decode("utf-8"))
+        self.assertTrue(data["filtered"])
+        self.assertEqual(data["filterReason"], "empty_transcript")
+        self.assertEqual(data["filter_reason"], "empty_transcript")
+        self.assertEqual(data["text"], "")
+
+    def test_hardened_hotword_prompt_leak_and_noise_hallucination_filters(self) -> None:
+        hw = [
+            "大肥鱼",
+            "DeepSeek",
+            "Antigravity",
+            "AGY-Pet",
+            "Kubernetes",
+            "K8s",
+            "Docker",
+            "GitHub",
+            "Claude 大小姐",
+            "PR",
+            "API",
+        ]
+        # 1-2 pure hotwords + punctuation / commas / repetition MUST be blocked
+        for sample in (
+            "DeepSeek.",
+            "Kubernetes，",
+            "Claude 大小姐。",
+            "大肥鱼, DeepSeek",
+            "K8s，Docker。",
+            "GitHub PR",
+            "DeepSeek, DeepSeek, DeepSeek",
+        ):
+            with self.subTest(hotword_echo=sample):
+                self.assertTrue(stt.is_hotword_echo_hallucination(sample, hw))
+
+        # System prompt leak fragments MUST be blocked even when hotwords=None
+        for leak in (
+            "如果音频里没有清晰人声，请直接输出空字符串",
+            "没有清晰人声",
+            "请直接输出空字符串",
+            "技术热词：Kubernetes, Docker",
+            "技术热词",
+            "请用简体中文普通话逐字忠实转写这段中文",
+        ):
+            with self.subTest(prompt_leak=leak):
+                self.assertTrue(stt.is_prompt_leak_hallucination(leak))
+                self.assertTrue(stt.is_hotword_echo_hallucination(leak, None))
+
+        # Legitimate sentences mentioning hotwords or discussing hotwords in full context must NOT be blocked
+        for valid in (
+            "帮我看看 K8s 和 Docker 的 API 日志",
+            "大肥鱼，今天帮我查一下 GitHub PR",
+            "帮我修改一下 stt.py 里的技术热词列表，顺便补几个前端框架测试",
+        ):
+            with self.subTest(valid_sentence=valid):
+                self.assertFalse(stt.is_hotword_echo_hallucination(valid, hw))
+                self.assertIsNone(stt.detect_asr_hallucination(valid, effective_duration_sec=1.5, active_rms=0.12))
+
+        # Common Chinese/English silence/noise hallucinations + punctuation + weak single-char fillers
+        for phrase in (
+            "谢谢观看",
+            "感谢观看。",
+            "感谢收看！",
+            "请不吝点赞，订阅频道",
+            "字幕",
+            "字幕组",
+            "中文字幕",
+            "订阅频道",
+            "Thank you for watching.",
+            "thanks for watching!",
+            "Subtitles by Amara.org",
+            "MBC",
+            "Amara.org",
+        ):
+            with self.subTest(hallucination=phrase):
+                self.assertEqual(stt.detect_asr_hallucination(phrase), "noise_hallucination")
+
+        self.assertEqual(stt.detect_asr_hallucination("。。。！？，"), "punctuation_only")
+        self.assertEqual(
+            stt.detect_asr_hallucination("嗯。", effective_duration_sec=0.35, active_rms=0.04),
+            "short_noise_filler",
+        )
+        self.assertEqual(
+            stt.detect_asr_hallucination("啊", effective_duration_sec=1.0, active_rms=0.008),
+            "short_noise_filler",
+        )
+        self.assertEqual(
+            stt.detect_asr_hallucination("uh", effective_duration_sec=0.30, active_rms=0.05),
+            "short_noise_filler",
+        )
+
+        # End-to-end transcribe returns filtered=True & proper filter_reason
+        sr = 16000
+        speech = make_sine_float(260.0, 0.8, sr=sr, amp=0.15)
+        wav_bytes = float_to_wav_bytes(speech, sr=sr)
+
+        output_box = ["谢谢观看。"]
+
+        class _HallucinatingASR:
+            def generate(self, samples, **kwargs):
+                return SimpleNamespace(text=output_box[0], language="Chinese")
+
+        eng = stt.LocalSTTEngine(Path("/nonexistent"), threading.Lock())
+        eng._model = _HallucinatingASR()
+        eng._loaded_backend = "qwen3_asr"
+        eng._loaded_impl = "mlx"
+        eng.ensure_loaded = mock.MagicMock(return_value="qwen3_asr")
+
+        r1 = eng.transcribe(wav_bytes, backend="qwen3_asr", hotwords=hw)
+        self.assertTrue(r1["filtered"])
+        self.assertEqual(r1["filterReason"], "noise_hallucination")
+        self.assertEqual(r1["text"], "")
+
+        output_box[0] = "没有清晰人声，直接输出空字符串"
+        r2 = eng.transcribe(wav_bytes, backend="qwen3_asr", hotwords=hw)
+        self.assertTrue(r2["filtered"])
+        self.assertEqual(r2["filterReason"], "prompt_leak_hallucination")
+
+        output_box[0] = "DeepSeek, Kubernetes"
+        r3 = eng.transcribe(wav_bytes, backend="qwen3_asr", hotwords=hw)
+        self.assertTrue(r3["filtered"])
+        self.assertEqual(r3["filterReason"], "hotword_echo_hallucination")
+
+        output_box[0] = "今天天气不错"
+        r4 = eng.transcribe(wav_bytes, backend="qwen3_asr", hotwords=hw)
+        self.assertFalse(r4["filtered"])
+        self.assertEqual(r4["filterReason"], "")
+        self.assertEqual(r4["text"], "今天天气不错")
+        eng.unload()
+
+    def test_speaker_lock_rejects_short_and_missing_embedding_when_active(self) -> None:
+        import speaker_gate
+
+        sr = 16000
+        short_clip = make_sine_float(260.0, 0.24, sr=sr, amp=0.16)  # < 0.35s
+        normal_clip = make_sine_float(260.0, 1.4, sr=sr, amp=0.16)
+        e_owner = np.zeros(192, dtype=np.float32)
+        e_owner[0] = 1.0
+
+        # Case A: Persistent owner_enrolled=True (allow_enroll=True on L2)
+        with tempfile.TemporaryDirectory() as td:
+            mgr = speaker_gate.SpeakerGateManager(Path(td), voice_data_dir=Path(td))
+            enroll_clip = make_sine_float(240.0, 4.0, sr=sr, amp=0.18)
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+            ):
+                mgr.enroll_owner(enroll_clip, min_speech_sec=3.0)
+
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+            ):
+                r_short = mgr.evaluate(
+                    short_clip, session_id="own_s1", allow_enroll=True, neural_vad=False, speaker_lock=True
+                )
+            self.assertFalse(r_short.allowed)
+            self.assertTrue(r_short.filtered)
+            self.assertEqual(r_short.filter_reason, "too_short_unverified")
+
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=None),
+            ):
+                r_no_emb = mgr.evaluate(
+                    normal_clip, session_id="own_s1", allow_enroll=True, neural_vad=False, speaker_lock=True
+                )
+            self.assertFalse(r_no_emb.allowed)
+            self.assertTrue(r_no_emb.filtered)
+            self.assertEqual(r_no_emb.filter_reason, "embedding_unavailable")
+
+        # Case B: Dynamic session lock in locked state (allow_enroll=True on L2)
+        with tempfile.TemporaryDirectory() as td:
+            mgr = speaker_gate.SpeakerGateManager(Path(td), voice_data_dir=Path(td))
+            with mgr._sessions_lock:
+                sess = mgr._get_or_create_session_locked("dyn_s1", "balanced")
+                sess.enroll_initial(e_owner, speech_sec=2.5)
+                self.assertEqual(sess.state, "locked")
+
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+            ):
+                r_dyn_short = mgr.evaluate(
+                    short_clip, session_id="dyn_s1", allow_enroll=True, neural_vad=False, speaker_lock=True
+                )
+            self.assertFalse(r_dyn_short.allowed)
+            self.assertTrue(r_dyn_short.filtered)
+            self.assertEqual(r_dyn_short.filter_reason, "too_short_unverified")
+
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=None),
+            ):
+                r_dyn_no_emb = mgr.evaluate(
+                    normal_clip, session_id="dyn_s1", allow_enroll=True, neural_vad=False, speaker_lock=True
+                )
+            self.assertFalse(r_dyn_no_emb.allowed)
+            self.assertTrue(r_dyn_no_emb.filtered)
+            self.assertEqual(r_dyn_no_emb.filter_reason, "embedding_unavailable")
+
+    def test_noise_cannot_self_lock_and_provisional_resists_tv_hijack(self) -> None:
+        import speaker_gate
+
+        sr = 16000
+        rng = np.random.default_rng(99)
+        e_noise = np.zeros(192, dtype=np.float32)
+        e_noise[0] = 1.0
+        e_other = np.zeros(192, dtype=np.float32)
+        e_other[1] = 1.0
+
+        with tempfile.TemporaryDirectory() as td:
+            mgr = speaker_gate.SpeakerGateManager(Path(td), voice_data_dir=Path(td))
+
+            # 1) Low-RMS ambient noise, pink noise, and 60Hz hum MUST NOT self-lock dynamic session!
+            low_rms_noise = make_sine_float(260.0, 2.2, sr=sr, amp=0.012)  # rms ~ 0.0085 < ENROLL_MIN_RMS
+            w = rng.normal(0.0, 1.0, int(2.2 * sr))
+            W = np.fft.rfft(w)
+            freqs = np.fft.rfftfreq(w.size, d=1.0 / sr)
+            W[1:] /= np.sqrt(freqs[1:])
+            W[0] = 0.0
+            pink_noise = np.fft.irfft(W).astype(np.float32)
+            pink_noise *= 0.06 / max(float(np.sqrt(np.mean(pink_noise * pink_noise))), 1e-6)
+            hum_60hz = make_sine_float(60.0, 2.2, sr=sr, amp=0.08)
+
+            for label, clip in (
+                ("low_rms", low_rms_noise),
+                ("pink_noise", pink_noise),
+                ("hum_60hz", hum_60hz),
+            ):
+                with self.subTest(noise_case=label):
+                    with (
+                        mock.patch.object(mgr, "speaker_available", return_value=True),
+                        mock.patch.object(mgr, "vad_available", return_value=False),
+                        mock.patch.object(mgr, "extract_embedding", return_value=e_noise),
+                    ):
+                        r = mgr.evaluate(
+                            clip, session_id=f"noise_{label}", allow_enroll=True, neural_vad=False, speaker_lock=True
+                        )
+                    self.assertEqual(r.lock_state, "probing", f"{label} must never self-lock")
+                    self.assertEqual(r.enrolled_speech_sec, 0.0)
+                    self.assertIsNone(r.speaker_score)
+
+            # 2) Provisional state: 2-3 rejections or 4+ far-field TV utterances must NOT hijack centroid!
+            self.assertGreaterEqual(speaker_gate.PROVISIONAL_AUTO_RESET_STREAK, 4)
+            with mgr._sessions_lock:
+                sess = mgr._get_or_create_session_locked("tv_guard", "balanced")
+                sess.enroll_initial(e_noise, speech_sec=1.3)
+                self.assertEqual(sess.state, "provisional")
+
+            far_tv = make_sine_float(260.0, 2.0, sr=sr, amp=0.035)  # rms ~ 0.025 < PROVISIONAL_RESET_MIN_RMS
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_other),
+            ):
+                for idx in range(5):
+                    r_tv = mgr.evaluate(
+                        far_tv, session_id="tv_guard", allow_enroll=True, neural_vad=False, speaker_lock=True
+                    )
+                    self.assertTrue(r_tv.filtered, f"far-field TV attempt #{idx + 1} must stay rejected")
+                    self.assertEqual(r_tv.lock_state, "provisional")
+
+            # Clean near-field utterance only recovers once rejected_streak reaches threshold (>=4)
+            with mgr._sessions_lock:
+                sess2 = mgr._get_or_create_session_locked("near_guard", "balanced")
+                sess2.enroll_initial(e_noise, speech_sec=1.3)
+
+            near_speech = make_sine_float(260.0, 2.0, sr=sr, amp=0.16)
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_other),
+            ):
+                for _ in range(3):
+                    r_pre = mgr.evaluate(
+                        near_speech, session_id="near_guard", allow_enroll=True, neural_vad=False, speaker_lock=True
+                    )
+                    self.assertTrue(r_pre.filtered)
+                    self.assertEqual(r_pre.lock_state, "provisional")
+                r_4th = mgr.evaluate(
+                    near_speech, session_id="near_guard", allow_enroll=True, neural_vad=False, speaker_lock=True
+                )
+                self.assertTrue(r_4th.allowed)
+                self.assertEqual(r_4th.lock_state, "locked")
+
+    def test_guest_wake_strips_hotwords_filters_hallucinations_and_requires_prefix_match(self) -> None:
+        import speaker_gate
+
+        aliases = ["大肥鱼", "Claude 大小姐", "Claude", "千问"]
+        # Sentence-start prefix match works with optional leading fillers
+        self.assertEqual(speaker_gate.matches_guest_wake("嘿，大肥鱼帮我查下天气", aliases), (True, "大肥鱼"))
+        self.assertEqual(speaker_gate.matches_guest_wake("Hey, Claude, check this PR", aliases), (True, "Claude"))
+        # Mid-sentence substring inside first 14 chars MUST NOT match!
+        self.assertEqual(speaker_gate.matches_guest_wake("我昨天用了大肥鱼的接口", aliases), (False, ""))
+        self.assertEqual(speaker_gate.matches_guest_wake("听说同事在用千问做项目", aliases), (False, ""))
+        self.assertEqual(speaker_gate.matches_guest_wake("clauded speech here", aliases), (False, ""))
+
+        # HTTP /stt/transcribe guest_wake retry MUST NOT pass tech hotwords or pack_id
+        sr = 16000
+        e_owner = np.zeros(192, dtype=np.float32)
+        e_owner[0] = 1.0
+        e_guest = np.zeros(192, dtype=np.float32)
+        e_guest[1] = 1.0
+        enroll_audio = make_sine_float(240.0, 4.0, sr=sr, amp=0.18)
+        guest_audio = make_sine_float(280.0, 1.8, sr=sr, amp=0.16)
+        guest_wav = float_to_wav_bytes(guest_audio, sr=sr)
+
+        mgr = self.engine.speaker_gate
+        with (
+            mock.patch.object(mgr, "speaker_available", return_value=True),
+            mock.patch.object(mgr, "vad_available", return_value=False),
+            mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+        ):
+            mgr.enroll_owner(enroll_audio, min_speech_sec=3.0)
+
+        captured_calls: list[dict[str, object]] = []
+        wake_text_box = ["大肥鱼, DeepSeek"]
+
+        def _spy_transcribe(
+            audio_bytes,
+            backend="auto",
+            language="zh",
+            hotwords=None,
+            pack_id="",
+            **kwargs,
+        ):
+            captured_calls.append(
+                {
+                    "hotwords": hotwords,
+                    "pack_id": pack_id,
+                    "prompt": kwargs.get("prompt"),
+                    "max_hotwords": kwargs.get("max_hotwords"),
+                }
+            )
+            txt = wake_text_box[0]
+            return {
+                "ok": True,
+                "text": txt,
+                "raw_text": txt,
+                "rawText": txt,
+                "language": "Chinese",
+                "duration_ms": 1800,
+                "trimmed_ms": 0,
+                "engine": "qwen3_asr",
+                "degraded": False,
+                "filtered": False,
+                "filterReason": "",
+                "filter_reason": "",
+                "latency_ms": 5,
+                "backend": "qwen3_asr",
+                "durationSec": 1.8,
+                "latencyMs": 5,
+                "emotion": "",
+            }
+
+        self.engine.stt.transcribe = mock.MagicMock(side_effect=_spy_transcribe)
+
+        with (
+            mock.patch.object(mgr, "speaker_available", return_value=True),
+            mock.patch.object(mgr, "vad_available", return_value=False),
+            mock.patch.object(mgr, "extract_embedding", return_value=e_guest),
+            mock.patch.object(mgr, "_check_guest_wake_replay_blocked", return_value=False),
+        ):
+            # 1) Hotword echo on guest_wake retry must NOT promote guest, and hotwords must be stripped!
+            c1, _, b1 = call_asgi(
+                self.app,
+                "POST",
+                "/stt/transcribe",
+                body=guest_wav,
+                headers={"content-type": "audio/wav"},
+                query_string=(
+                    "session_id=gw_safe&speaker_lock=true&guest_wake_enabled=true"
+                    "&guest_wake_words=%E5%A4%A7%E8%82%A5%E9%B1%BC"
+                    "&hotwords=%E5%A4%A7%E8%82%A5%E9%B1%BC,DeepSeek,Kubernetes"
+                    "&pack_id=dafeiyu&prompt=extra"
+                ),
+            )
+            self.assertEqual(c1, 200)
+            d1 = json.loads(b1.decode("utf-8"))
+            self.assertTrue(d1["filtered"])
+            self.assertEqual(d1["lockState"], "locked")
+            self.assertEqual(len(captured_calls), 1)
+            self.assertEqual(captured_calls[0]["hotwords"], [])
+            self.assertEqual(captured_calls[0]["pack_id"], "")
+            self.assertEqual(captured_calls[0]["prompt"], "")
+            self.assertEqual(captured_calls[0]["max_hotwords"], 0)
+
+            # 2) Mid-sentence mention must NOT promote guest
+            wake_text_box[0] = "我昨天用了大肥鱼的接口"
+            c2, _, b2 = call_asgi(
+                self.app,
+                "POST",
+                "/stt/transcribe",
+                body=guest_wav,
+                headers={"content-type": "audio/wav"},
+                query_string="session_id=gw_safe&speaker_lock=true&guest_wake_enabled=true&guest_wake_words=%E5%A4%A7%E8%82%A5%E9%B1%BC",
+            )
+            self.assertEqual(c2, 200)
+            self.assertTrue(json.loads(b2.decode("utf-8"))["filtered"])
+
+            # 3) Clean sentence-start wake call DOES promote guest
+            wake_text_box[0] = "嘿，大肥鱼帮我看一下天气"
+            c3, _, b3 = call_asgi(
+                self.app,
+                "POST",
+                "/stt/transcribe",
+                body=guest_wav,
+                headers={"content-type": "audio/wav"},
+                query_string="session_id=gw_safe&speaker_lock=true&guest_wake_enabled=true&guest_wake_words=%E5%A4%A7%E8%82%A5%E9%B1%BC",
+            )
+            self.assertEqual(c3, 200)
+            d3 = json.loads(b3.decode("utf-8"))
+            self.assertFalse(d3["filtered"])
+            self.assertEqual(d3["lockState"], "guest_active")
+            self.assertEqual(d3["guestWakeMatched"], "大肥鱼")
+
+    def test_near_field_asr_cropping_excludes_far_field_audio(self) -> None:
+        import speaker_gate
+
+        sr = 16000
+        # 5.0s quiet far-field TV + 0.5s gap + 1.4s loud near-field speech = 6.9s total
+        far_field = make_sine_float(220.0, 5.0, sr=sr, amp=0.02)
+        gap = np.zeros(int(0.5 * sr), dtype=np.float32)
+        near_field = make_sine_float(280.0, 1.4, sr=sr, amp=0.22)
+        full_audio = np.concatenate([far_field, gap, near_field]).astype(np.float32)
+
+        near_start = far_field.size + gap.size
+        near_end = full_audio.size
+        cropped = speaker_gate._build_padded_asr_samples(
+            full_audio, [(near_start, near_end)], pad_sec=0.20, sample_rate=sr
+        )
+        # Should be ~1.6s (1.4s near-field + 0.2s leading pad), NEVER ~6.9s!
+        self.assertGreaterEqual(cropped.size, int(1.5 * sr))
+        self.assertLess(cropped.size, int(2.2 * sr))
+
+        vad_result = speaker_gate.VADResult(
+            has_speech=True,
+            speech_samples=np.concatenate([far_field, near_field]),
+            speech_sec=6.4,
+            total_sec=6.9,
+            speech_ratio=6.4 / 6.9,
+            segments_count=2,
+            backend="ten_vad",
+            dominant_samples=near_field,
+            dominant_speech_sec=1.4,
+            asr_samples=cropped,
+            near_field_cropped=True,
+        )
+
+        seen_predecoded_lens: list[int] = []
+
+        def _capture_transcribe(*args, **kwargs):
+            pre = kwargs.get("predecoded_samples")
+            if pre is not None:
+                seen_predecoded_lens.append(int(pre.size))
+            return {
+                "ok": True,
+                "text": "近场语音",
+                "raw_text": "近场语音",
+                "rawText": "近场语音",
+                "language": "Chinese",
+                "duration_ms": 6900,
+                "trimmed_ms": 5000,
+                "engine": "qwen3_asr",
+                "degraded": False,
+                "filtered": False,
+                "filterReason": "",
+                "filter_reason": "",
+                "latency_ms": 6,
+                "backend": "qwen3_asr",
+                "durationSec": 6.9,
+                "latencyMs": 6,
+                "emotion": "",
+            }
+
+        self.engine.stt.transcribe = mock.MagicMock(side_effect=_capture_transcribe)
+        e_owner = np.zeros(192, dtype=np.float32)
+        e_owner[0] = 1.0
+
+        with (
+            mock.patch.object(self.engine.speaker_gate, "vad_available", return_value=True),
+            mock.patch.object(self.engine.speaker_gate, "speaker_available", return_value=True),
+            mock.patch.object(self.engine.speaker_gate.vad, "extract_speech", return_value=vad_result),
+            mock.patch.object(self.engine.speaker_gate, "extract_embedding", return_value=e_owner),
+        ):
+            code, _, body = call_asgi(
+                self.app,
+                "POST",
+                "/stt/transcribe",
+                body=float_to_wav_bytes(full_audio, sr=sr),
+                headers={"content-type": "audio/wav"},
+                query_string="session_id=nf_crop&neural_vad=true&speaker_lock=true",
+            )
+
+        self.assertEqual(code, 200)
+        res = json.loads(body.decode("utf-8"))
+        self.assertFalse(res["filtered"])
+        self.assertEqual(res["text"], "近场语音")
+        self.assertEqual(len(seen_predecoded_lens), 1)
+        # ASR MUST receive ONLY the ~1.6s padded near-field slice, NOT the 6.9s full buffer!
+        self.assertEqual(seen_predecoded_lens[0], cropped.size)
+        self.assertLess(seen_predecoded_lens[0], int(full_audio.size * 0.35))
 
 
 if __name__ == "__main__":

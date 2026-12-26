@@ -11,6 +11,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     private var downloadTask: Task<Void, Never>?
     private nonisolated(unsafe) var meterTimer: Timer?
     private var generation: UInt64 = 0
+    private var isStartingPlayback: Bool = false
     private(set) var isPaused: Bool = false
     /// Secondary Swift-side mute gate: when muted, incoming `audio_play` events are dropped silently.
     var isMuted: Bool = false {
@@ -34,7 +35,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     }
 
     var playbackState: AudioPlaybackState {
-        let playing = (player?.isPlaying == true) || (downloadTask != nil && currentEvent != nil && !isPaused)
+        let playing = (player?.isPlaying == true) || isStartingPlayback || (downloadTask != nil && currentEvent != nil && !isPaused)
         let activeID = currentEvent?.id
         return AudioPlaybackState(
             isPlaying: playing,
@@ -81,6 +82,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
     func pause() {
         guard currentEvent != nil, !isPaused else { return }
         isPaused = true
+        isStartingPlayback = false
         player?.pause()
         stopMetering()
         onAmplitudeUpdate?(0.0)
@@ -92,8 +94,16 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         guard currentEvent != nil, isPaused else { return }
         isPaused = false
         if let active = player {
-            if active.play() {
-                onSpeakingChanged?(true, currentEvent)
+            let activeGen = generation
+            isStartingPlayback = true
+            onSpeakingChanged?(true, currentEvent)
+            guard generation == activeGen, player === active, !isPaused, !isMuted else {
+                isStartingPlayback = false
+                return
+            }
+            let started = active.play()
+            isStartingPlayback = false
+            if started {
                 startMetering()
             } else {
                 playNext()
@@ -109,6 +119,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         downloadTask?.cancel()
         downloadTask = nil
         isPaused = false
+        isStartingPlayback = false
         stopMetering()
         if let active = player {
             active.delegate = nil
@@ -127,6 +138,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
         downloadTask = nil
         queue.removeAll()
         isPaused = false
+        isStartingPlayback = false
         stopMetering()
         if let active = player {
             active.delegate = nil
@@ -193,14 +205,24 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
                     return
                 }
 
-                if !avPlayer.play() {
+                // Notify speaking BEFORE `avPlayer.play()` so VoiceRecognizer / VoiceSessionEngine
+                // gate mic capture before the very first audio frame leaves the speaker.
+                self.isStartingPlayback = true
+                self.onSpeakingChanged?(true, nextEvent)
+                // Re-check state in case `onSpeakingChanged` yielded/barged-in (e.g. user actively speaking)
+                guard self.generation == activeGen, self.player === avPlayer, !self.isPaused, !self.isMuted else {
+                    self.isStartingPlayback = false
+                    return
+                }
+                let started = avPlayer.play()
+                self.isStartingPlayback = false
+                if !started {
                     self.player = nil
                     self.currentPlayerID = nil
                     self.stopMetering()
                     self.playNext()
                     return
                 }
-                self.onSpeakingChanged?(true, nextEvent)
                 self.startMetering()
                 self.onAudioStarted?(nextEvent)
                 self.notifyPlaybackState()

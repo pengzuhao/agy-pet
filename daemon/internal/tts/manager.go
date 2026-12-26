@@ -126,6 +126,7 @@ type SpeakerProbeResponse struct {
 	Allowed           bool    `json:"allowed"`
 	Filtered          bool    `json:"filtered"`
 	FilterReason      string  `json:"filterReason,omitempty"`
+	Reason            string  `json:"reason,omitempty"`
 	SpeakerScore      float64 `json:"speakerScore"`
 	Threshold         float64 `json:"threshold"`
 	LockState         string  `json:"lockState,omitempty"`
@@ -1440,10 +1441,11 @@ func (m *Manager) FetchVoices(ctx context.Context) ([]model.VoicePreset, error) 
 	return wrapped.Voices, nil
 }
 
-// Cancel sends a best-effort POST /cancel to voice-engine when running so any
-// queued or in-flight synthesis/transcription aborts immediately on barge-in or turn switch.
+// Cancel sends a best-effort POST /cancel (target:"tts") to voice-engine when running so any
+// queued or in-flight TTS synthesis aborts immediately on barge-in or turn switch without killing STT.
+// Use CancelTarget(ctx, "all") explicitly if both STT and TTS must be aborted.
 func (m *Manager) Cancel(ctx context.Context) {
-	m.CancelTarget(ctx, "all")
+	m.CancelTarget(ctx, "tts")
 }
 
 // CancelTarget sends POST /cancel with {"target": "all" | "tts" | "stt"} to voice-engine.

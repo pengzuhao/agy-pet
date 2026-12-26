@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -294,6 +296,99 @@ func TestCompanionBrainRoutingAndAntiLoop(t *testing.T) {
 	// Normal user CLI session must NOT be filtered!
 	if cb.IsOwnHook("user-cli-conv-99", "/home/u/.gemini/antigravity-cli/t.jsonl", "帮我修个bug") {
 		t.Fatal("user CLI session must not be falsely filtered")
+	}
+}
+
+type blockingCompanionBackend struct {
+	started chan struct{}
+	release chan struct{}
+	convID  string
+}
+
+func (b *blockingCompanionBackend) SendTurn(ctx context.Context, _ string, onDelta func(string)) (string, error) {
+	close(b.started)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if onDelta != nil {
+		onDelta("总结完成啦")
+	}
+	return b.convID, nil
+}
+func (b *blockingCompanionBackend) Close() {}
+
+func TestCompanionIsOwnHookHardening(t *testing.T) {
+	cb := NewCompanionBrainWithBackend(&mockCompanionBackend{convID: "comp-hard-1", chunks: []string{"[CHAT] ok"}})
+	defer cb.Close()
+
+	// 1) CompanionPromptMarker or TaskReportSummaryMarker in lastUserInput matches even without "antigravity-cli/" path.
+	if !cb.IsOwnHook("comp-no-cli-path", "/tmp/other/transcript.jsonl", CompanionPromptMarker+"\n你好") {
+		t.Fatal("expected CompanionPromptMarker to match regardless of transcriptPath")
+	}
+	if !cb.IsOwnHook("comp-no-cli-path", "", "") {
+		t.Fatal("expected convID recorded from marker match to stay filtered")
+	}
+	if !cb.IsOwnHook("comp-sum-1", "", TaskReportSummaryMarker+"\n总结") {
+		t.Fatal("expected TaskReportSummaryMarker to match regardless of transcriptPath")
+	}
+
+	// 2) Empty/truncated lastUserInput on Stop hook is still caught by reading transcriptPath on disk.
+	dir := t.TempDir()
+	ownTranscript := filepath.Join(dir, "own.jsonl")
+	if err := os.WriteFile(ownTranscript, []byte(`{"type":"USER_MESSAGE","content":"`+CompanionPromptMarker+`\n`+TaskReportSummaryMarker+`\n请总结"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !cb.IsOwnHook("comp-from-disk", ownTranscript, "") {
+		t.Fatal("expected IsOwnHook to detect companion marker inside transcript file when lastUserInput is empty")
+	}
+	if !cb.IsOwnHook("comp-from-disk", "", "") {
+		t.Fatal("expected convID detected from transcript file to be cached")
+	}
+
+	// Normal user transcript on disk with empty lastUserInput MUST NOT be falsely filtered.
+	userTranscript := filepath.Join(dir, "user.jsonl")
+	if err := os.WriteFile(userTranscript, []byte(`{"type":"USER_MESSAGE","content":"帮我重构 Go HTTP handler"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cb.IsOwnHook("user-disk-conv", userTranscript, "") {
+		t.Fatal("normal user transcript without companion marker must NOT be filtered")
+	}
+
+	// 3) Race guard: Stop hook from in-flight SummarizeTaskReport arrives BEFORE stdout convID,
+	//    with empty lastUserInput and non-existent/unflushed antigravity-cli transcript path.
+	blk := &blockingCompanionBackend{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		convID:  "comp-race-conv",
+	}
+	cbRace := NewCompanionBrainWithBackend(blk)
+	defer cbRace.Close()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := cbRace.SummarizeTaskReport(context.Background(), TaskReportSummaryRequest{
+			RawOutput: "全部测试已通过。",
+		})
+		doneCh <- err
+	}()
+	<-blk.started
+
+	if !cbRace.IsOwnHook("comp-race-early-id", "/Users/u/.gemini/antigravity-cli/unflushed.jsonl", "") {
+		t.Fatal("expected in-flight antigravity-cli Stop hook with empty input to be caught as own hook")
+	}
+	// Normal user CLI hook with real transcript content must still NOT be filtered even while companion turn is active.
+	if cbRace.IsOwnHook("user-concurrent-cli", userTranscript, "") {
+		t.Fatal("concurrent user transcript with non-companion content must NOT be filtered")
+	}
+	if cbRace.IsOwnHook("user-concurrent-cli-2", "/Users/u/.gemini/antigravity-cli/other.jsonl", "帮我排查线上报错") {
+		t.Fatal("concurrent user CLI hook with real user input must NOT be filtered")
+	}
+
+	close(blk.release)
+	if err := <-doneCh; err != nil {
+		t.Fatalf("SummarizeTaskReport failed: %v", err)
 	}
 }
 

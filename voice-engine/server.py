@@ -76,6 +76,8 @@ from stt import (
     LocalSTTEngine,
     STTCancelledError,
     decode_audio_to_16k_mono,
+    detect_asr_hallucination,
+    is_hotword_echo_hallucination,
 )
 from turn_detect import TurnDetector
 
@@ -3115,27 +3117,42 @@ def create_app(
                         if await request.is_disconnected():
                             engine.speaker_gate.clear_pending_guest(req_session_id)
                             return Response(status_code=499)
+                        wake_samples = (
+                            gate_res.asr_samples
+                            if gate_res.asr_samples is not None and gate_res.asr_samples.size > 0
+                            else decoded_samples
+                        )
+                        # NEVER pass general tech/pack hotwords or extra prompt on guest_wake retry,
+                        # preventing noise -> hotword echo -> self-triggered guest promotion loops.
                         wake_res = await asyncio.to_thread(
                             engine.stt.transcribe,
                             audio_bytes,
                             req_backend,
                             req_language,
-                            req_hotwords,
-                            req_pack_id,
+                            [],
+                            "",
                             sample_rate=req_sample_rate,
                             input_format=input_format,
-                            prompt=req_prompt,
+                            prompt="",
                             trim_silence=req_trim_silence,
                             cancel_gen=stt_cancel_gen,
-                            predecoded_samples=decoded_samples,
+                            predecoded_samples=wake_samples,
                             original_duration_sec=original_duration_sec,
                             skip_energy_gate=False,
+                            max_hotwords=0,
                         )
                         matched_wake = False
                         wake_kw = ""
-                        if not wake_res.get("filtered"):
+                        wake_text = str(wake_res.get("text") or "").strip()
+                        wake_clean = (
+                            not wake_res.get("filtered")
+                            and bool(wake_text)
+                            and not is_hotword_echo_hallucination(wake_text, req_hotwords)
+                            and detect_asr_hallucination(wake_text) is None
+                        )
+                        if wake_clean:
                             matched_wake, wake_kw = matches_guest_wake(
-                                str(wake_res.get("text") or ""),
+                                wake_text,
                                 req_guest_wake_words,
                             )
                         if matched_wake:
@@ -3147,6 +3164,7 @@ def create_app(
                                         **gate_res.to_stt_fields(),
                                         "filtered": False,
                                         "filterReason": "",
+                                        "filter_reason": "",
                                         "lockState": "guest_active",
                                         "lockSource": "guest_window",
                                         "rejectedStreak": 0,
@@ -3165,6 +3183,7 @@ def create_app(
                             "language": "",
                             "emotion": "",
                             **gate_res.to_stt_fields(),
+                            "filter_reason": gate_res.filter_reason,
                             "degraded": False,
                             "backend": req_backend,
                             "engine": "speaker_gate",
@@ -3179,10 +3198,11 @@ def create_app(
                     # Feed ONLY the VoxLock-extracted or sliced owner audio segments to ASR.
                     predecoded_samples = gate_res.speech_samples
                     original_duration_sec = float(gate_res.speech_samples.size) / float(GATE_SAMPLE_RATE)
+                elif gate_res.asr_samples is not None and gate_res.asr_samples.size > 0:
+                    # Feed ONLY the padded near-field dominant VAD spans to ASR so far-field
+                    # TV/colleague chatter dropped during CAM++ verification cannot leak to STT.
+                    predecoded_samples = gate_res.asr_samples
                 else:
-                    # Keep original decoded samples for ASR (with gentle 180ms-padded trim_silence_pcm
-                    # preserving soft syllables and natural intra-utterance pauses) instead of feeding
-                    # zero-gap concatenated TEN-VAD hard slices that can clip quiet syllables.
                     predecoded_samples = decoded_samples
 
             if await request.is_disconnected():
@@ -3205,17 +3225,23 @@ def create_app(
                 skip_energy_gate=False,
             )
             stt_filtered = bool(res.get("filtered"))
-            stt_filter_reason = str(res.get("filterReason") or "")
+            stt_filter_reason = str(res.get("filterReason") or res.get("filter_reason") or "")
+            final_text = str(res.get("text") or "").strip()
+            if not final_text and not stt_filtered:
+                stt_filtered = True
+                stt_filter_reason = stt_filter_reason or "empty_transcript"
             if gate_res is not None:
-                # If ASR detected a hotword-echo hallucination on the exact turn that freshly
-                # enrolled a dynamic session speaker, roll back that noisy enrollment immediately.
+                # If ASR rejected or returned empty on the exact turn that freshly enrolled
+                # a dynamic session speaker, roll back that noisy enrollment immediately.
                 if (
                     stt_filtered
-                    and stt_filter_reason == "hotword_echo_hallucination"
                     and gate_res.lock_source == "session"
                     and gate_res.speaker_score == 1.0
                 ):
-                    engine.speaker_gate.reset(req_session_id, reason="hotword_echo_rollback")
+                    engine.speaker_gate.reset(
+                        req_session_id,
+                        reason=f"stt_filtered_rollback:{stt_filter_reason or 'empty'}",
+                    )
                     st_after = engine.speaker_gate.status(session_id=req_session_id)
                     gate_fields = {
                         **gate_res.to_stt_fields(),
@@ -3229,18 +3255,24 @@ def create_app(
                 if stt_filtered:
                     res["filtered"] = True
                     res["filterReason"] = stt_filter_reason
+                    res["filter_reason"] = stt_filter_reason
                     res["text"] = ""
                     res["raw_text"] = ""
                     res["rawText"] = ""
+                else:
+                    res["filtered"] = False
+                    res["filterReason"] = ""
+                    res["filter_reason"] = ""
             else:
                 st = engine.speaker_gate.status(session_id=req_session_id)
                 dur_sec = float(res.get("durationSec") or 0.0)
-                has_sp = bool(res.get("text")) or dur_sec > 0.0
+                has_sp = bool(final_text) and not stt_filtered
                 res = {
                     **res,
                     "filtered": stt_filtered,
-                    "filterReason": stt_filter_reason,
-                    "hasSpeech": has_sp and not stt_filtered,
+                    "filterReason": stt_filter_reason if stt_filtered else "",
+                    "filter_reason": stt_filter_reason if stt_filtered else "",
+                    "hasSpeech": has_sp,
                     "speechSec": round(dur_sec, 3) if has_sp else 0.0,
                     "speechRatio": 1.0 if has_sp and dur_sec > 0.0 else 0.0,
                     "speakerScore": None,
@@ -3256,6 +3288,10 @@ def create_app(
                     "tseBackend": "",
                     "tseLatencyMs": 0,
                 }
+                if stt_filtered:
+                    res["text"] = ""
+                    res["raw_text"] = ""
+                    res["rawText"] = ""
             return JSONResponse(res)
         except STTCancelledError:
             return Response(status_code=499)
