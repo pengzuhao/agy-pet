@@ -24,6 +24,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var personas: [PersonaPreset] = PersonaPreset.defaults
     var voices: [VoicePreset] = VoicePreset.defaults
     var packs: [PackInfo] = PackInfo.defaults
+    var companionModels: [CompanionModelOption] = CompanionModelOption.defaults
+    var companionEffectiveModel: String = CompanionModelOption.defaultEffectiveModel
+    var companionAutoEffectiveModel: String = CompanionModelOption.defaultEffectiveModel
+    var companionModelsSource: String = ""
+    var hasFetchedCompanionModels: Bool = false
+    var isFetchingCompanionModels: Bool = false
+    var companionMemoryStatus: CompanionMemoryStatus?
+    var isFetchingCompanionMemory: Bool = false
     var latestQuota: QuotaData?
     var latestHealth: HealthResponse?
     var daemonConnected = false
@@ -59,6 +67,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         static let idleWindowSec: TimeInterval = 45.0
         static let idleAutoExitTotalSec: TimeInterval = 90.0
         static let idleMaxRetries: Int = 6
+    }
+
+    enum ChatEntrySource: String {
+        case hotkey
+        case petButton = "pet_button"
+        case menuBar = "menu_bar"
+        case unknown
     }
 
     enum EndpointCommitReason: String {
@@ -147,8 +162,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var chatL1ProbeTask: Task<Void, Never>?
     var chatL1LastProbeAt: Date = .distantPast
     var chatL1Blocked: Bool = false
+    var chatL1LastAllowedInTurn: Bool = false
     var chatSpeakerRelockHintShownAt: Date = .distantPast
     var chatUtteranceFollowedBargeIn: Bool = false
+
+    // Thinking-phase supplemental speech capture & utterance stitching state
+    static let maxChatSupplementSegments: Int = 4
+    var chatPendingSupplementParts: [String] = []
+    var chatActiveThinkingUtterance: String = ""
+    var chatActiveRefineToken: UInt64 = 0
+    var chatRefiningInterruptedForSupplementToken: UInt64 = 0
+    var chatDispatchToken: UInt64 = 0
+    var lastChatVoiceWarmupAt: Date = .distantPast
 
     // Persistent Owner Voiceprint & Guided VPIO Enrollment state
     var ownerVoiceprintStatus: OwnerVoiceprintStatus?

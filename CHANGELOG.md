@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Full-Duplex Voice Chat, Thinking-Phase Supplement & Multi-Turn Optimization**:
+  - Added `.thinking`-phase lightweight supplemental speech watch with `2.5s` pre-roll ring buffer (`VoiceSessionEngine.swift`, `AppDelegate+Voice.swift`), immediately aborting in-flight thinking (`reason: "thinking_supplement"` without polluting `companion_memory.json`) and stitching follow-up speech into the full question.
+  - Aligned locked-speaker playback barge-in window (`360ms`) with `CAM++` minimum voiced duration (`0.35s`), distinguished `insufficient_speech` (`120ms` retry) from `speaker_mismatch` (`650ms` cooldown), expanded playback barge-in seed replay to `0.95s`, and deduplicated WS/HTTP abort delivery.
+  - Added automatic 8-turn `persistentAGYProcess` context rotation (`daemon/internal/agy/companion.go`), async non-blocking `/cancel`, throttled per-turn warmup, and `SFSpeechRecognizer` auto-recreation after consecutive silent stalls to eliminate multi-turn lag and keep idle footprint minimal.
+  - Added `chat_enter` entry-source logging (`hotkey` / `pet_button` / `menu_bar`) and `preserveIdleClock` guards so ambient noise and blocked bystanders never extend the 45s low-power watch or 90s auto-hibernate timers.
+- **Selectable Companion Chat Model (`companionModel`)**:
+  - Added `GET /api/companion/models` with on-demand `agy models` discovery (10-minute in-memory cache + curated fallback, zero background polling) and hot subprocess model switching preserving `companion_memory.json`.
+  - Added「聊天大脑模型」dropdown + refresh controls in both macOS Settings (`settings.html` / `tab-general.js`) and the AGY MCP Plugin panel (`daemon/internal/mcp/panel.html`).
+- **Read-Through Work Context & Isolated Pet Memory（「读通、写分」）**:
+  - Added strictly read-only work knowledge vault recall (`daemon/internal/agy/knowledge_ro.go`, zero write syscalls, `<1ms` local work-intent gate, mtime/TTL cache, graceful no-op when no local vault is installed).
+  - Added lightweight mtime-cached active IDE session context summary (`daemon/internal/agy/ide_context.go`, excluding companion's own sessions).
+  - Added isolated pet long-term notebook `~/.config/agy-pet/companion_profile.json` (`0600`, max 20 concise notes) with CRUD API (`/api/companion/memory`, `/api/companion/profile/*`) and collapsible management UI in macOS Settings + quick toggles in the AGY MCP Plugin panel.
 - **macOS Native App Lifecycle & Polish**:
   - Added native generated Big Sur squircle `AppIcon.icns` in `app/bundle.sh`.
   - Added Dock icon visibility toggle (`showInDock`), Launch at Login (`SMAppService.mainApp`), single-instance lock, standard macOS App/Edit/Window main menu, and in-app Relaunch & Quit actions in Settings Center and menu bar.
@@ -17,6 +29,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added precision directional Stage FX sector overlay support with horizontal-flip alignment (`ScreenFXOverlayController`, `NativeMetalPetView`, `PetPanelController`).
 
 ### Fixed
+- **Voice Chat Reliability & Anti-Hallucination**:
+  - Fixed `Qwen3-ASR` hotword-echo hallucination on non-speech ambient audio (`voice-engine/stt.py`, `voice-engine/server.py`) with automatic dynamic speaker-lock rollback.
+  - Fixed stale `SFSpeechRecognizer` draft lag causing premature mid-sentence commits (`SmartEndpointEngine.swift`) and hardened quiet-meeting / one-way task-report playback so VPIO never lazily touches `inputNode` when mic capture is off.
+  - Fixed 3 undefined CSS variables (`--card-border`, `--text-sub`, `--green`) in `app/Sources/AgyPetApp/Resources/web/settings/styles.css` and synced new companion/speaker fields in `windows-app/Models/DaemonModels.cs`.
 - **Security Hardening (OWASP Top 10)**:
   - Fixed Windows SAPI PowerShell command injection (`voice-engine/server.py`) by passing rate/output via environment variables and text via `stdin`, and added `--backend sapi` CLI option.
   - Fixed macOS `say` argument injection (`voice-engine/server.py`) by feeding text via `-f -` on `stdin`.

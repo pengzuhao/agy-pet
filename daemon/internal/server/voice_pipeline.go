@@ -669,9 +669,13 @@ func (s *Server) beginVoiceTurn() (context.Context, uint64) {
 			s.voiceWS.DropPendingPCM()
 		}
 		if s.deps.TTS != nil {
-			cancelCtx, c := context.WithTimeout(context.Background(), 150*time.Millisecond)
-			s.deps.TTS.Cancel(cancelCtx)
-			c()
+			// Dispatch TTS /cancel asynchronously so new-turn preemption never blocks for 150ms
+			// while still signaling voice-engine promptly to release METAL_LOCK.
+			go func(ttsMgr *tts.Manager) {
+				cancelCtx, c := context.WithTimeout(context.Background(), 300*time.Millisecond)
+				ttsMgr.Cancel(cancelCtx)
+				c()
+			}(s.deps.TTS)
 		}
 	}
 	return ctx, gen
@@ -707,9 +711,13 @@ func (s *Server) cancelVoiceTurnForGen(gen uint64) (prevGen uint64, wasActive bo
 	s.voiceMu.Unlock()
 
 	if wasActive && s.deps.TTS != nil {
-		cancelCtx, c := context.WithTimeout(context.Background(), 150*time.Millisecond)
-		s.deps.TTS.Cancel(cancelCtx)
-		c()
+		// Non-blocking /cancel keeps WS/HTTP barge-in latency sub-millisecond while still
+		// preempting MLX synthesis promptly to free METAL_LOCK and GPU load.
+		go func(ttsMgr *tts.Manager) {
+			cancelCtx, c := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			ttsMgr.Cancel(cancelCtx)
+			c()
+		}(s.deps.TTS)
 	}
 	return prevGen, wasActive, false
 }

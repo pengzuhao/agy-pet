@@ -351,6 +351,61 @@ type DirectLLMPatch struct {
 	Model   *string `json:"model,omitempty"`
 }
 
+// CompanionModelOption describes one selectable chat brain model for CompanionBrain.
+type CompanionModelOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// CompanionModelsResponse is returned by GET /api/companion/models.
+type CompanionModelsResponse struct {
+	OK             bool                   `json:"ok"`
+	CurrentModel   string                 `json:"currentModel"`
+	EffectiveModel string                 `json:"effectiveModel"`
+	Source         string                 `json:"source"` // "cli" | "cache" | "fallback"
+	Models         []CompanionModelOption `json:"models"`
+}
+
+// CompanionProfileNote stores one isolated long-term user preference/habit note in the pet's notebook.
+type CompanionProfileNote struct {
+	ID        string `json:"id"`
+	Text      string `json:"text"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// CompanionRecentTurn represents one rolling user <-> pet conversation turn.
+type CompanionRecentTurn struct {
+	Time      string `json:"time"`
+	Character string `json:"character,omitempty"`
+	User      string `json:"user"`
+	Assistant string `json:"assistant"`
+}
+
+// CompanionMemoryResponse is returned by GET /api/companion/memory and profile CRUD endpoints.
+type CompanionMemoryResponse struct {
+	OK                       bool                   `json:"ok"`
+	RecentTurnsCount         int                    `json:"recentTurnsCount"`
+	RecentTurns              []CompanionRecentTurn  `json:"recentTurns"`
+	ProfileNotes             []CompanionProfileNote `json:"profileNotes"`
+	KnowledgeVaultAvailable  bool                   `json:"knowledgeVaultAvailable"`
+	KnowledgeVaultSource     string                 `json:"knowledgeVaultSource"` // "memloom_readonly" | "none"
+	KnowledgeActiveCount     int                    `json:"knowledgeActiveCount"`
+	LastKnowledgeRecallCount int                    `json:"lastKnowledgeRecallCount"`
+	LastIdeContextWorkspace  string                 `json:"lastIdeContextWorkspace"`
+}
+
+// LatestActiveSessionInfo holds lightweight metadata of the most recently active IDE session
+// for read-only context injection into CompanionBrain.
+type LatestActiveSessionInfo struct {
+	ConversationID string `json:"conversationId"`
+	Workspace      string `json:"workspace,omitempty"`
+	TranscriptPath string `json:"transcriptPath,omitempty"`
+	Status         string `json:"status,omitempty"`
+	LastTool       string `json:"lastTool,omitempty"`
+	LastUserInput  string `json:"lastUserInput,omitempty"`
+}
+
 // TaskReportMode controls how completed AGY tasks are announced.
 const (
 	TaskReportDispatched = "dispatched"  // voice TTS only for voice-dispatched tasks; concise silent bubble for normal IDE tasks
@@ -454,7 +509,11 @@ type Config struct {
 	AutoMatchPackPersona   bool                 `json:"autoMatchPackPersona"`
 	TTSEnabled             bool     `json:"ttsEnabled"`
 	STTEnabled             bool     `json:"sttEnabled"`
-	CompanionEnabled       bool     `json:"companionEnabled"`
+	CompanionEnabled              bool     `json:"companionEnabled"`
+	CompanionModel                string   `json:"companionModel"`
+	CompanionKnowledgeReadEnabled bool     `json:"companionKnowledgeReadEnabled"`
+	CompanionIdeContextEnabled    bool     `json:"companionIdeContextEnabled"`
+	CompanionProfileEnabled       bool     `json:"companionProfileEnabled"`
 	TTSIdleUnloadSec       int      `json:"ttsIdleUnloadSec"`
 	STTBackend             string   `json:"sttBackend"`
 	STTHotwords            []string `json:"sttHotwords"`
@@ -519,7 +578,11 @@ type ConfigPatch struct {
 	AutoMatchPackPersona   *bool                `json:"autoMatchPackPersona,omitempty"`
 	TTSEnabled             *bool     `json:"ttsEnabled,omitempty"`
 	STTEnabled             *bool     `json:"sttEnabled,omitempty"`
-	CompanionEnabled       *bool     `json:"companionEnabled,omitempty"`
+	CompanionEnabled              *bool     `json:"companionEnabled,omitempty"`
+	CompanionModel                *string   `json:"companionModel,omitempty"`
+	CompanionKnowledgeReadEnabled *bool     `json:"companionKnowledgeReadEnabled,omitempty"`
+	CompanionIdeContextEnabled    *bool     `json:"companionIdeContextEnabled,omitempty"`
+	CompanionProfileEnabled       *bool     `json:"companionProfileEnabled,omitempty"`
 	TTSIdleUnloadSec       *int      `json:"ttsIdleUnloadSec,omitempty"`
 	STTBackend             *string   `json:"sttBackend,omitempty"`
 	STTHotwords            *[]string `json:"sttHotwords,omitempty"`
@@ -578,7 +641,11 @@ func DefaultConfig() Config {
 		AutoMatchPackPersona:   true,
 		TTSEnabled:             true,
 		STTEnabled:             true,
-		CompanionEnabled:       true,
+		CompanionEnabled:              true,
+		CompanionModel:                "",
+		CompanionKnowledgeReadEnabled: true,
+		CompanionIdeContextEnabled:    true,
+		CompanionProfileEnabled:       true,
 		TTSIdleUnloadSec:       180,
 		STTBackend:             STTBackendQwen3ASR,
 		STTHotwords:            DefaultSTTHotwords(),

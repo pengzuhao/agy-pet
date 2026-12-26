@@ -153,7 +153,16 @@ func main() {
 
 	dispatcher := agy.NewDispatcher(*agyBin, nil)
 	companion := agy.NewCompanionBrain(*agyBin, 10*time.Minute)
-	companion.EnablePersistentMemory(filepath.Join(filepath.Dir(*configPath), "companion_memory.json"))
+	initCfg := cfgStore.Get()
+	companion.SetPreferredModel(initCfg.CompanionModel)
+	companion.EnablePersistentMemory(filepath.Join(cfgDir, "companion_memory.json"))
+	companion.EnablePersistentProfile(filepath.Join(cfgDir, "companion_profile.json"))
+	companion.EnableReadOnlyKnowledge("")
+	companion.SetMemoryOptions(
+		initCfg.CompanionKnowledgeReadEnabled,
+		initCfg.CompanionIdeContextEnabled,
+		initCfg.CompanionProfileEnabled,
+	)
 	defer companion.Close()
 
 	quotaFetcher := agy.NewQuotaFetcher(*agyBin)

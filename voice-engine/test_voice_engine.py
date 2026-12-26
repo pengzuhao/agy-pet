@@ -1526,6 +1526,32 @@ class TestMemoryReleaseAndLowMemPolicy(unittest.TestCase):
                 self.assertFalse(server.is_low_mem_mode())
                 self.assertEqual(server.resolve_tts_idle_unload_sec(180), 180)
 
+    def test_hotword_echo_hallucination_guard(self) -> None:
+        from stt import is_hotword_echo_hallucination
+
+        hw = [
+            "大肥鱼", "DeepSeek", "Antigravity", "AGY-Pet",
+            "Kubernetes", "K8s", "Docker", "GitHub",
+            "PR", "API", "CPU", "RAM", "MLX", "Qwen3", "Daemon",
+        ]
+        # Positive: exact verbatim single/repeated hotword-list regurgitation
+        self.assertTrue(
+            is_hotword_echo_hallucination(
+                "大肥鱼, DeepSeek, Antigravity, AGY-Pet, Kubernetes, K8s, Docker, GitHub, PR, API, CPU, RAM, MLX, Qwen3, Daemon",
+                hw,
+            )
+        )
+        self.assertTrue(
+            is_hotword_echo_hallucination(
+                "大肥鱼，DeepSeek，Antigravity，Kubernetes。",
+                hw,
+            )
+        )
+        # Negative: real human sentences mentioning multiple tech terms must NOT be rejected
+        self.assertFalse(is_hotword_echo_hallucination("帮我看看 K8s 和 Docker 的 API 日志", hw))
+        self.assertFalse(is_hotword_echo_hallucination("大肥鱼，今天帮我查一下 GitHub PR", hw))
+        self.assertFalse(is_hotword_echo_hallucination("你好，你好。", hw))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

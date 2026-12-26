@@ -1624,14 +1624,20 @@ final class DaemonClient: @unchecked Sendable {
         }
     }
 
+    var isVoiceWSConnected: Bool {
+        stateLock.withLock { _voiceWSConnected && _voiceWSTask != nil }
+    }
+
+    @discardableResult
     func sendVoiceWSAbort(
         gen: UInt64,
         playedMs: Int,
         spokenChars: Int = 0,
-        partialSpokenText: String = ""
-    ) {
+        partialSpokenText: String = "",
+        reason: String? = nil
+    ) -> Bool {
         let wsTask = stateLock.withLock { _voiceWSConnected ? _voiceWSTask : nil }
-        guard let wsTask = wsTask else { return }
+        guard let wsTask = wsTask else { return false }
         var body: [String: Any] = [
             "type": "abort",
             "gen": gen,
@@ -1646,8 +1652,12 @@ final class DaemonClient: @unchecked Sendable {
             body["partial_spoken_text"] = partialSpokenText
             body["partialSpokenText"] = partialSpokenText
         }
-        guard let str = JSONBridge.dictToJSONString(body) else { return }
+        if let reason = reason, !reason.isEmpty {
+            body["reason"] = reason
+        }
+        guard let str = JSONBridge.dictToJSONString(body) else { return false }
         wsTask.send(.string(str)) { _ in }
+        return true
     }
 
     func sendVoiceWSPlayedProgress(gen: UInt64, playedMs: Int) {
@@ -1678,7 +1688,8 @@ final class DaemonClient: @unchecked Sendable {
         gen: UInt64? = nil,
         playedMs: Int? = nil,
         spokenChars: Int? = nil,
-        partialSpokenText: String? = nil
+        partialSpokenText: String? = nil,
+        reason: String? = nil
     ) async {
         var body: [String: Any] = [:]
         if let gen = gen {
@@ -1695,6 +1706,9 @@ final class DaemonClient: @unchecked Sendable {
         if let partial = partialSpokenText, !partial.isEmpty {
             body["partial_spoken_text"] = partial
             body["partialSpokenText"] = partial
+        }
+        if let reason = reason, !reason.isEmpty {
+            body["reason"] = reason
         }
         _ = await postJSON(path: "api/voice/barge-in", body: body, timeout: 3)
     }
@@ -1728,6 +1742,95 @@ final class DaemonClient: @unchecked Sendable {
 
     func fetchVoiceRuntime() async -> VoiceRuntimeStatus? {
         return await getJSON(path: "api/voice/runtime", as: VoiceRuntimeStatus.self, timeout: 6)
+    }
+
+    /// Fetches available companion chat models (`GET /api/companion/models`, optional `?refresh=1`).
+    func fetchCompanionModels(refresh: Bool = false) async -> CompanionModelsResponse? {
+        guard var comps = URLComponents(
+            url: baseURL.appendingPathComponent("api/companion/models"),
+            resolvingAgainstBaseURL: false
+        ) else {
+            return nil
+        }
+        if refresh {
+            comps.queryItems = [URLQueryItem(name: "refresh", value: "1")]
+        }
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = refresh ? 12.0 : 6.0
+        do {
+            let (data, resp) = try await performDataRequest(req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONBridge.decoder.decode(CompanionModelsResponse.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Fetches isolated pet memory & read-only work knowledge vault summary (`GET /api/companion/memory`).
+    func fetchCompanionMemory() async -> CompanionMemoryStatus? {
+        return await getJSON(path: "api/companion/memory", as: CompanionMemoryStatus.self, timeout: 6.0)
+    }
+
+    /// Adds or updates a note in the isolated pet notebook (`POST /api/companion/profile/note`).
+    func addCompanionProfileNote(text: String) async -> CompanionMemoryStatus? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let data = await postJSON(
+            path: "api/companion/profile/note",
+            body: ["text": trimmed],
+            timeout: 6.0
+        ) else {
+            return nil
+        }
+        return try? JSONBridge.decoder.decode(CompanionMemoryStatus.self, from: data)
+    }
+
+    /// Deletes a note by ID from the isolated pet notebook (`DELETE /api/companion/profile/note/{id}`).
+    func deleteCompanionProfileNote(id: String) async -> CompanionMemoryStatus? {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("/"),
+              !trimmed.contains("\\"),
+              let encodedId = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return nil
+        }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/companion/profile/note/\(encodedId)"))
+        req.httpMethod = "DELETE"
+        req.timeoutInterval = 6.0
+        do {
+            let (data, resp) = try await performDataRequest(req)
+            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+                return nil
+            }
+            return try? JSONBridge.decoder.decode(CompanionMemoryStatus.self, from: data)
+        } catch {
+            return nil
+        }
+    }
+
+    /// Clears isolated pet memory (`POST /api/companion/profile/clear` with `{"scope": scope}`).
+    /// Never touches any external work knowledge vault.
+    func clearCompanionMemory(scope: String) async -> CompanionMemoryStatus? {
+        let norm = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let resolvedScope: String
+        switch norm {
+        case "recent", "all":
+            resolvedScope = norm
+        default:
+            resolvedScope = "profile"
+        }
+        guard let data = await postJSON(
+            path: "api/companion/profile/clear",
+            body: ["scope": resolvedScope],
+            timeout: 6.0
+        ) else {
+            return nil
+        }
+        return try? JSONBridge.decoder.decode(CompanionMemoryStatus.self, from: data)
     }
 
     @discardableResult

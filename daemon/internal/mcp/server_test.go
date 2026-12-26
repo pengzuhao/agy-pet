@@ -185,12 +185,20 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 		}
 	}
 
-	// Validate pet_app_update_config exposes 3-tier mode & 5 service toggle properties
+	// Validate pet_app_update_config exposes 3-tier mode, companionModel, memory toggles & 5 service toggle properties
 	updProps := byName["pet_app_update_config"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
-	for _, prop := range []string{"runtimeMode", "petWindowEnabled", "ttsEnabled", "sttEnabled", "companionEnabled", "systemMonitorEnabled"} {
+	for _, prop := range []string{
+		"runtimeMode", "petWindowEnabled", "ttsEnabled", "sttEnabled", "companionEnabled",
+		"companionModel", "companionKnowledgeReadEnabled", "companionIdeContextEnabled", "companionProfileEnabled",
+		"systemMonitorEnabled",
+	} {
 		if _, ok := updProps[prop]; !ok {
 			t.Fatalf("pet_app_update_config missing property %q", prop)
 		}
+	}
+	stateProps := byName["pet_app_state"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
+	if _, ok := stateProps["refreshModels"]; !ok {
+		t.Fatalf("pet_app_state missing refreshModels property")
 	}
 
 	// Validate pet_open_panel _meta
@@ -254,6 +262,17 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 		"ui/notifications/host-context-changed",
 		"tools/call",
 		"--color-background-primary",
+		"select-companion-model",
+		"btn-refresh-models",
+		"companionModel",
+		"refreshModels",
+		"memory-strip",
+		"companionKnowledgeReadEnabled",
+		"companionIdeContextEnabled",
+		"companionProfileEnabled",
+		"知识库只读借脑",
+		"当前 IDE 上下文",
+		"宠物小本本",
 	} {
 		if !strings.Contains(html, token) {
 			t.Fatalf("panel.html missing expected token %q", token)
@@ -1049,5 +1068,187 @@ func TestStreamableHTTPSessionCapTTLAndBatchStaleInit(t *testing.T) {
 	time.Sleep(15 * time.Millisecond)
 	if srv.hasHTTPSession(sids[3]) {
 		t.Fatalf("expected session %s expired after TTL", sids[3])
+	}
+}
+
+func TestMCPCompanionModelsHydrationRefreshAndConfigUpdate(t *testing.T) {
+	repo := createTestRepo(t)
+
+	var (
+		mu             sync.Mutex
+		cfg            = model.DefaultConfig()
+		refreshQueries []string
+	)
+	mockHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
+			_ = json.NewEncoder(w).Encode(model.HealthResponse{
+				OK:          true,
+				Version:     model.Version,
+				LSConnected: true,
+				RuntimeMode: cfg.RuntimeMode,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
+			_ = json.NewEncoder(w).Encode(model.StateSnapshot{
+				State:  model.StateIdle,
+				Config: cfg,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/packs":
+			_ = json.NewEncoder(w).Encode([]model.PackManifest{
+				{ID: "dafeiyu", Name: "大肥鱼", SelfName: "大肥鱼", Engine: "video"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/companion/models":
+			q := r.URL.Query().Get("refresh")
+			refreshQueries = append(refreshQueries, q)
+			eff := cfg.CompanionModel
+			if eff == "" {
+				eff = "gemini-helium-low"
+			}
+			src := "cache"
+			if q == "1" {
+				src = "cli"
+			}
+			_ = json.NewEncoder(w).Encode(model.CompanionModelsResponse{
+				OK:             true,
+				CurrentModel:   cfg.CompanionModel,
+				EffectiveModel: eff,
+				Source:         src,
+				Models: []model.CompanionModelOption{
+					{ID: "", Label: "自动最快（推荐 · Gemini Helium Low）", Recommended: true},
+					{ID: "gemini-helium-low", Label: "Gemini Helium (Low)"},
+					{ID: "claude-sonnet-5-5-low", Label: "Claude Sonnet 5.5 (Low)"},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/config":
+			var patch model.ConfigPatch
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			if patch.CompanionModel != nil {
+				cfg.CompanionModel = *patch.CompanionModel
+			}
+			_ = json.NewEncoder(w).Encode(cfg)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	srv, err := New(Options{
+		RepoRoot:   repo,
+		DataDir:    t.TempDir(),
+		DaemonURL:  DefaultDaemonURL,
+		HTTPClient: inMemClient(mockHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	// 1. pet_app_state hydrates companionModels without refresh=1.
+	raw1 := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_app_state","arguments":{}}}`))
+	sc1 := decodeRPC(t, raw1)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	cm1, ok := sc1["companionModels"].(map[string]any)
+	if !ok || cm1["effectiveModel"] != "gemini-helium-low" || cm1["source"] != "cache" {
+		t.Fatalf("unexpected companionModels on pet_app_state: %+v", sc1["companionModels"])
+	}
+
+	// 2. pet_app_state with refreshModels=true forwards ?refresh=1 to daemon.
+	raw2 := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pet_app_state","arguments":{"refreshModels":true}}}`))
+	sc2 := decodeRPC(t, raw2)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	cm2 := sc2["companionModels"].(map[string]any)
+	if cm2["source"] != "cli" {
+		t.Fatalf("expected source=cli on refreshModels=true, got %+v", cm2)
+	}
+
+	// 3. pet_app_update_config({ companionModel }) updates config and syncs hydrated companionModels.
+	raw3 := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pet_app_update_config","arguments":{"companionModel":"claude-sonnet-5-5-low"}}}`))
+	sc3 := decodeRPC(t, raw3)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if sc3["config"].(map[string]any)["companionModel"] != "claude-sonnet-5-5-low" {
+		t.Fatalf("expected updated companionModel in config, got %+v", sc3["config"])
+	}
+	cm3 := sc3["companionModels"].(map[string]any)
+	if cm3["currentModel"] != "claude-sonnet-5-5-low" || cm3["effectiveModel"] != "claude-sonnet-5-5-low" {
+		t.Fatalf("expected updated companionModels after config patch, got %+v", cm3)
+	}
+
+	mu.Lock()
+	gotQueries := strings.Join(refreshQueries, ",")
+	mu.Unlock()
+	if gotQueries != ",1," {
+		t.Fatalf("expected refresh queries [\"\", \"1\", \"\"], got %q", gotQueries)
+	}
+}
+
+func TestCompanionMemoryMCPIntegration(t *testing.T) {
+	repo := createTestRepo(t)
+	cfg := model.DefaultConfig()
+	mockHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
+			_ = json.NewEncoder(w).Encode(model.HealthResponse{OK: true, Version: model.Version, LSConnected: true, RuntimeMode: cfg.RuntimeMode})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
+			_ = json.NewEncoder(w).Encode(model.StateSnapshot{State: model.StateIdle, Config: cfg})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/packs":
+			_ = json.NewEncoder(w).Encode([]model.PackManifest{{ID: "dafeiyu", Name: "大肥鱼", SelfName: "大肥鱼", Engine: "video"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/companion/memory":
+			_ = json.NewEncoder(w).Encode(model.CompanionMemoryResponse{
+				OK:               true,
+				RecentTurnsCount: 4,
+				RecentTurns:      []model.CompanionRecentTurn{},
+				ProfileNotes: []model.CompanionProfileNote{
+					{ID: "pn-1", Text: "以后叫我浩哥", UpdatedAt: "2026-12-26T00:00:00Z"},
+					{ID: "pn-2", Text: "我喜欢喝冰美式", UpdatedAt: "2026-12-26T00:01:00Z"},
+				},
+				KnowledgeVaultAvailable: true,
+				KnowledgeVaultSource:    "memloom_readonly",
+				KnowledgeActiveCount:    42,
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/config":
+			var patch model.ConfigPatch
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			if patch.CompanionKnowledgeReadEnabled != nil {
+				cfg.CompanionKnowledgeReadEnabled = *patch.CompanionKnowledgeReadEnabled
+			}
+			if patch.CompanionIdeContextEnabled != nil {
+				cfg.CompanionIdeContextEnabled = *patch.CompanionIdeContextEnabled
+			}
+			if patch.CompanionProfileEnabled != nil {
+				cfg.CompanionProfileEnabled = *patch.CompanionProfileEnabled
+			}
+			_ = json.NewEncoder(w).Encode(cfg)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	srv, err := New(Options{
+		RepoRoot:   repo,
+		DataDir:    t.TempDir(),
+		DaemonURL:  DefaultDaemonURL,
+		HTTPClient: inMemClient(mockHandler),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	// 1. pet_app_state hydrates companionMemory summary from daemon.
+	rawState := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_app_state","arguments":{}}}`))
+	sc := decodeRPC(t, rawState)["result"].(map[string]any)["structuredContent"].(map[string]any)
+	mem, ok := sc["companionMemory"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected companionMemory in pet_app_state payload: %+v", sc)
+	}
+	if int(mem["profileCount"].(float64)) != 2 || int(mem["recentTurnsCount"].(float64)) != 4 || mem["knowledgeVaultAvailable"] != true || int(mem["knowledgeActiveCount"].(float64)) != 42 {
+		t.Fatalf("unexpected companionMemory summary: %+v", mem)
+	}
+
+	// 2. pet_app_update_config toggles the 3 memory booleans.
+	rawUpd := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pet_app_update_config","arguments":{"companionKnowledgeReadEnabled":false,"companionIdeContextEnabled":false,"companionProfileEnabled":false}}}`))
+	updCfg := decodeRPC(t, rawUpd)["result"].(map[string]any)["structuredContent"].(map[string]any)["config"].(map[string]any)
+	if updCfg["companionKnowledgeReadEnabled"] != false || updCfg["companionIdeContextEnabled"] != false || updCfg["companionProfileEnabled"] != false {
+		t.Fatalf("expected memory booleans updated to false, got %+v", updCfg)
 	}
 }

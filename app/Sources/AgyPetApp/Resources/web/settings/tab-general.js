@@ -243,6 +243,25 @@
   const svcStatusStt = document.getElementById('svc-status-stt');
   const svcStatusCompanion = document.getElementById('svc-status-companion');
   const svcStatusSysmon = document.getElementById('svc-status-sysmon');
+  const rowCompanionModel = document.getElementById('row-companion-model');
+  const selCompanionModel = document.getElementById('sel-companion-model');
+  const companionModelHint = document.getElementById('companion-model-hint');
+  const btnRefreshCompanionModels = document.getElementById('btn-refresh-companion-models');
+  const sectionCompanionMemory = document.getElementById('section-companion-memory');
+  const companionMemoryVaultBadge = document.getElementById('companion-memory-vault-badge');
+  const companionKnowledgeSub = document.getElementById('companion-knowledge-sub');
+  const companionIdeContextSub = document.getElementById('companion-ide-context-sub');
+  const swCompanionKnowledgeRead = document.getElementById('sw-companion-knowledge-read');
+  const swCompanionIdeContext = document.getElementById('sw-companion-ide-context');
+  const swCompanionProfile = document.getElementById('sw-companion-profile');
+  const companionMemorySummaryTitle = document.getElementById('companion-memory-summary-title');
+  const companionMemoryNoteList = document.getElementById('companion-memory-note-list');
+  const inputCompanionNote = document.getElementById('input-companion-note');
+  const btnAddCompanionNote = document.getElementById('btn-add-companion-note');
+  const companionMemoryFeedback = document.getElementById('companion-memory-feedback');
+  const btnClearCompanionProfile = document.getElementById('btn-clear-companion-profile');
+  const btnClearCompanionRecent = document.getElementById('btn-clear-companion-recent');
+  const btnRefreshCompanionMemory = document.getElementById('btn-refresh-companion-memory');
   const swShowInDock = document.getElementById('sw-show-in-dock');
   const swLaunchAtLogin = document.getElementById('sw-launch-at-login');
   const btnRelaunchApp = document.getElementById('btn-relaunch-app');
@@ -332,9 +351,266 @@
     const compChip = formatRuntimeStatusChip(compOn, h.companionStatus);
     setSvcChip(svcStatusCompanion, compChip.text, compChip.kind);
     setSvcChip(svcStatusSysmon, sysOn ? '轮询中' : '已停止', sysOn ? 'is-active' : 'is-off');
+    renderCompanionModels();
+    renderCompanionMemory();
     if (typeof renderVoiceRuntimeStatus === 'function' && state.voiceRuntime) {
       renderVoiceRuntimeStatus(state.voiceRuntime);
     }
+  }
+
+  let lastCompanionModelOptionsSig = '';
+
+  function renderCompanionModels() {
+    if (!selCompanionModel) return;
+    const currentModel = String(state.config.companionModel || '').trim();
+    const rawList = Array.isArray(state.companionModels) && state.companionModels.length > 0
+      ? state.companionModels
+      : (core.DEFAULT_COMPANION_MODELS || []);
+
+    const options = [];
+    const seen = new Set();
+    let hasAuto = false;
+    for (let i = 0; i < rawList.length; i++) {
+      const item = rawList[i];
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id != null ? item.id : '').trim();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (id === '') hasAuto = true;
+      const label = String(item.label || '').trim() || (id || '自动最快（推荐）');
+      options.push({ id, label });
+    }
+    if (!hasAuto) {
+      options.unshift({ id: '', label: '自动最快（推荐 · Gemini Helium Low）' });
+      seen.add('');
+    }
+    if (currentModel && !seen.has(currentModel)) {
+      options.push({ id: currentModel, label: `${currentModel}（当前已保存）` });
+    }
+
+    const sig = options.map((o) => `${o.id}|${o.label}`).join(';;');
+    if (sig !== lastCompanionModelOptionsSig) {
+      lastCompanionModelOptionsSig = sig;
+      selCompanionModel.innerHTML = options.map((o) => (
+        `<option value="${escapeHtml(o.id)}">${escapeHtml(o.label)}</option>`
+      )).join('');
+    }
+    selCompanionModel.value = currentModel;
+
+    const loading = !!state.companionModelsLoading;
+    if (btnRefreshCompanionModels) {
+      btnRefreshCompanionModels.disabled = loading;
+      btnRefreshCompanionModels.textContent = loading ? '刷新中…' : '刷新';
+    }
+
+    const companionOn = state.config.companionEnabled !== false;
+    if (rowCompanionModel) {
+      rowCompanionModel.classList.toggle('is-muted', !companionOn);
+    }
+
+    if (companionModelHint) {
+      const effective = currentModel
+        || String(state.companionEffectiveModel || state.companionAutoEffectiveModel || 'gemini-helium-low').trim()
+        || 'gemini-helium-low';
+      companionModelHint.classList.remove('is-error', 'is-ok');
+      if (loading) {
+        companionModelHint.textContent = '正在刷新可用模型列表…';
+      } else if (state.companionModelsError) {
+        companionModelHint.textContent = `${state.companionModelsError} · 当前生效：${effective}`;
+        companionModelHint.classList.add('is-error');
+      } else if (!companionOn) {
+        companionModelHint.textContent = `AI 伴侣引擎已关闭 · 开启后将使用：${effective}`;
+      } else if (state.companionModelsMessage) {
+        companionModelHint.textContent = `${state.companionModelsMessage} · 当前生效：${effective}`;
+        companionModelHint.classList.add('is-ok');
+      } else if (!currentModel) {
+        companionModelHint.textContent = `当前生效：${effective}（自动最快）`;
+      } else {
+        companionModelHint.textContent = `当前生效：${effective}`;
+      }
+    }
+  }
+
+  if (selCompanionModel) {
+    selCompanionModel.onchange = () => {
+      const selectedId = String(selCompanionModel.value || '').trim();
+      state.config.companionModel = selectedId;
+      state.companionModelsError = '';
+      state.companionModelsMessage = '';
+      state.companionEffectiveModel = selectedId
+        || String(state.companionAutoEffectiveModel || 'gemini-helium-low').trim()
+        || 'gemini-helium-low';
+      renderCompanionModels();
+      core.saveConfigPatch({ companionModel: selectedId });
+    };
+  }
+
+  if (btnRefreshCompanionModels) {
+    btnRefreshCompanionModels.onclick = () => {
+      core.refreshCompanionModels();
+    };
+  }
+
+  let lastCompanionNotesSig = '';
+
+  function renderCompanionMemory() {
+    const companionOn = state.config.companionEnabled !== false;
+    if (sectionCompanionMemory) {
+      sectionCompanionMemory.classList.toggle('is-muted', !companionOn);
+    }
+    if (swCompanionKnowledgeRead) {
+      swCompanionKnowledgeRead.checked = state.config.companionKnowledgeReadEnabled !== false;
+    }
+    if (swCompanionIdeContext) {
+      swCompanionIdeContext.checked = state.config.companionIdeContextEnabled !== false;
+    }
+    if (swCompanionProfile) {
+      swCompanionProfile.checked = state.config.companionProfileEnabled !== false;
+    }
+
+    const mem = state.companionMemory;
+    const loading = !!state.companionMemoryLoading;
+    const notes = (mem && Array.isArray(mem.profileNotes)) ? mem.profileNotes : [];
+    const recentCount = mem ? Math.max(0, Number(mem.recentTurnsCount) || 0) : 0;
+
+    if (companionKnowledgeSub) {
+      if (!mem) {
+        companionKnowledgeSub.textContent = '仅在工作/技术提问时只读参考（绝不写入）';
+      } else if (mem.knowledgeVaultAvailable) {
+        const count = Math.max(0, Number(mem.knowledgeActiveCount) || 0);
+        companionKnowledgeSub.textContent = `仅在工作/技术提问时只读参考 · 已发现 ${count} 条（绝不写入）`;
+      } else {
+        companionKnowledgeSub.textContent = '未检测到本地知识库（自动跳过）';
+      }
+    }
+
+    if (companionMemoryVaultBadge) {
+      companionMemoryVaultBadge.classList.remove('is-active', 'is-idle');
+      if (loading && !mem) {
+        companionMemoryVaultBadge.textContent = '检测中…';
+        companionMemoryVaultBadge.classList.add('is-idle');
+      } else if (mem && mem.knowledgeVaultAvailable) {
+        const count = Math.max(0, Number(mem.knowledgeActiveCount) || 0);
+        companionMemoryVaultBadge.textContent = `知识库只读 · ${count} 条`;
+        companionMemoryVaultBadge.classList.add('is-active');
+      } else if (mem) {
+        companionMemoryVaultBadge.textContent = '无本地知识库';
+        companionMemoryVaultBadge.classList.add('is-idle');
+      } else {
+        companionMemoryVaultBadge.textContent = '按需读取';
+        companionMemoryVaultBadge.classList.add('is-idle');
+      }
+    }
+
+    if (companionIdeContextSub) {
+      const ws = (mem && mem.lastIdeContextWorkspace) ? String(mem.lastIdeContextWorkspace).trim() : '';
+      companionIdeContextSub.textContent = ws
+        ? `聊天时顺手了解你当前 IDE 正在聊什么（最近：${ws}）`
+        : '聊天时顺手了解你当前 IDE 正在聊什么';
+    }
+
+    if (companionMemorySummaryTitle) {
+      companionMemorySummaryTitle.textContent = `查看与管理宠物小本本 (${notes.length} 条)`;
+    }
+
+    if (companionMemoryNoteList) {
+      const sig = notes.map((n) => `${n.id}|${n.text}`).join(';;');
+      if (sig !== lastCompanionNotesSig) {
+        lastCompanionNotesSig = sig;
+        if (notes.length === 0) {
+          companionMemoryNoteList.innerHTML = '<div class="companion-memory-empty">小本本还是空的，聊天时说「以后叫我…」「记住我喜欢…」会自动记下，也可在下方手动添加。</div>';
+        } else {
+          companionMemoryNoteList.innerHTML = notes.map((n) => (
+            `<div class="companion-memory-note-item">` +
+              `<span class="companion-memory-note-text">${escapeHtml(n.text)}</span>` +
+              `<button type="button" class="companion-note-del" data-note-id="${escapeHtml(n.id)}" title="删除这条记录" aria-label="删除">×</button>` +
+            `</div>`
+          )).join('');
+        }
+      }
+    }
+
+    if (btnAddCompanionNote) {
+      btnAddCompanionNote.disabled = loading;
+    }
+    if (btnClearCompanionProfile) {
+      btnClearCompanionProfile.disabled = loading || notes.length === 0;
+    }
+    if (btnClearCompanionRecent) {
+      btnClearCompanionRecent.textContent = `清空近聊记录 (${recentCount} 轮)`;
+      btnClearCompanionRecent.disabled = loading || recentCount === 0;
+    }
+    if (btnRefreshCompanionMemory) {
+      btnRefreshCompanionMemory.disabled = loading;
+      btnRefreshCompanionMemory.textContent = loading ? '刷新中…' : '刷新';
+    }
+    if (companionMemoryFeedback) {
+      companionMemoryFeedback.classList.remove('is-ok', 'is-error');
+      if (state.companionMemoryError) {
+        companionMemoryFeedback.textContent = state.companionMemoryError;
+        companionMemoryFeedback.classList.add('is-error');
+        companionMemoryFeedback.style.display = '';
+      } else if (state.companionMemoryMessage) {
+        companionMemoryFeedback.textContent = state.companionMemoryMessage;
+        companionMemoryFeedback.classList.add('is-ok');
+        companionMemoryFeedback.style.display = '';
+      } else {
+        companionMemoryFeedback.textContent = '';
+        companionMemoryFeedback.style.display = 'none';
+      }
+    }
+  }
+
+  function bindCompanionMemorySwitch(el, key) {
+    if (!el) return;
+    el.onchange = () => {
+      const checked = !!el.checked;
+      state.config[key] = checked;
+      core.saveConfigPatch({ [key]: checked });
+    };
+  }
+  bindCompanionMemorySwitch(swCompanionKnowledgeRead, 'companionKnowledgeReadEnabled');
+  bindCompanionMemorySwitch(swCompanionIdeContext, 'companionIdeContextEnabled');
+  bindCompanionMemorySwitch(swCompanionProfile, 'companionProfileEnabled');
+
+  function submitCompanionNote() {
+    if (!inputCompanionNote) return;
+    const raw = String(inputCompanionNote.value || '').trim();
+    if (!raw) return;
+    const clipped = Array.from(raw).slice(0, 80).join('');
+    inputCompanionNote.value = '';
+    core.addCompanionProfileNote(clipped);
+  }
+
+  if (btnAddCompanionNote) {
+    btnAddCompanionNote.onclick = submitCompanionNote;
+  }
+  if (inputCompanionNote) {
+    inputCompanionNote.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing) {
+        ev.preventDefault();
+        submitCompanionNote();
+      }
+    });
+  }
+  if (companionMemoryNoteList) {
+    companionMemoryNoteList.addEventListener('click', (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest('.companion-note-del') : null;
+      if (!btn) return;
+      const id = String(btn.getAttribute('data-note-id') || '').trim();
+      if (id) {
+        core.deleteCompanionProfileNote(id);
+      }
+    });
+  }
+  if (btnClearCompanionProfile) {
+    btnClearCompanionProfile.onclick = () => core.clearCompanionMemory('profile');
+  }
+  if (btnClearCompanionRecent) {
+    btnClearCompanionRecent.onclick = () => core.clearCompanionMemory('recent');
+  }
+  if (btnRefreshCompanionMemory) {
+    btnRefreshCompanionMemory.onclick = () => core.refreshCompanionMemory();
   }
 
   document.querySelectorAll('#runtime-mode-grid [data-runtime-mode]').forEach((card) => {
@@ -986,6 +1262,8 @@
     syncAppPrefsUI,
     syncSwitches,
     syncShowcaseButtons,
+    renderCompanionModels,
+    renderCompanionMemory,
     renderBrand,
     renderHotkeys,
     renderBrandAndHotkeys,

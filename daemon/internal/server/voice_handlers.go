@@ -335,15 +335,39 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		ForceTextOnly:     forceTextOnly,
 	}
 	dynamicPrompt := personas.BuildSystemPrompt(p, activePack, cfg, rtCtx)
+	var (
+		activeWorkspace     string
+		ideContextSummary   string
+		ideContextWorkspace string
+	)
+	if latestSess, ok := s.deps.Machine.LatestActiveSession(); ok {
+		activeWorkspace = latestSess.Workspace
+		if cfg.CompanionIdeContextEnabled {
+			var ownHookFn func(convID, transcriptPath, lastUserInput string) bool
+			if s.deps.Companion != nil {
+				ownHookFn = s.deps.Companion.IsOwnHook
+			}
+			ideContextSummary, ideContextWorkspace = agy.SummarizeActiveIDEContext(latestSess, ownHookFn)
+		}
+	}
+	knowledgeReadEnabled := cfg.CompanionKnowledgeReadEnabled
+	ideContextEnabled := cfg.CompanionIdeContextEnabled
+	profileEnabled := cfg.CompanionProfileEnabled
 	compCtx := agy.CompanionContext{
-		PackSelfName:      packSelfName,
-		PackBio:           packBio,
-		SystemSummary:     rtCtx.SystemSummary,
-		SessionsSummary:   rtCtx.SessionsSummary,
-		VoiceVerbosity:    cfg.VoiceVerbosity,
-		VerbosityOverride: verbosityOverride,
-		ForceTextOnly:     forceTextOnly,
-		Now:               now,
+		PackSelfName:         packSelfName,
+		PackBio:              packBio,
+		SystemSummary:        rtCtx.SystemSummary,
+		SessionsSummary:      rtCtx.SessionsSummary,
+		ActiveWorkspace:      activeWorkspace,
+		IDEContextSummary:    ideContextSummary,
+		IDEContextWorkspace:  ideContextWorkspace,
+		KnowledgeReadEnabled: &knowledgeReadEnabled,
+		IdeContextEnabled:    &ideContextEnabled,
+		ProfileEnabled:       &profileEnabled,
+		VoiceVerbosity:       cfg.VoiceVerbosity,
+		VerbosityOverride:    verbosityOverride,
+		ForceTextOnly:        forceTextOnly,
+		Now:                  now,
 	}
 
 	// Run companion brain turn asynchronously so sentences stream immediately.
@@ -872,6 +896,7 @@ type voiceBargeInRequest struct {
 	PlayedMs          int    `json:"played_ms,omitempty"`
 	SpokenChars       int    `json:"spoken_chars,omitempty"`
 	PartialSpokenText string `json:"partial_spoken_text,omitempty"`
+	Reason            string `json:"reason,omitempty"`
 }
 
 func (s *Server) recordPlayedProgress(gen uint64, playedMs, spokenChars int, partialText string) {
@@ -894,6 +919,10 @@ func (s *Server) clearPlayedProgress(gen uint64) {
 }
 
 func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialText string) bool {
+	return s.performBargeInWithReason(gen, playedMs, spokenChars, partialText, "barge_in")
+}
+
+func (s *Server) performBargeInWithReason(gen uint64, playedMs, spokenChars int, partialText string, reason string) bool {
 	snapBefore := s.deps.Machine.Snapshot()
 	prevGen, wasActive, stale := s.cancelVoiceTurnForGen(gen)
 	if stale {
@@ -901,13 +930,19 @@ func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialTe
 		return false
 	}
 
-	// Fill missing progress fields from WS played_progress if available for this turn.
+	normReason := strings.ToLower(strings.TrimSpace(reason))
+	if normReason == "" {
+		normReason = "barge_in"
+	}
+
+	// Fill missing progress fields from WS played_progress if available for this turn
+	// (skipped for `thinking_supplement` where no audio was played yet).
 	s.progressMu.Lock()
 	lp := s.lastProgress
 	s.lastProgress = playedProgressState{}
 	s.progressMu.Unlock()
 
-	if playedMs == 0 && spokenChars == 0 && strings.TrimSpace(partialText) == "" {
+	if normReason != "thinking_supplement" && playedMs == 0 && spokenChars == 0 && strings.TrimSpace(partialText) == "" {
 		if gen == 0 || lp.Gen == 0 || lp.Gen == gen {
 			playedMs = lp.PlayedMs
 			spokenChars = lp.SpokenChars
@@ -919,7 +954,14 @@ func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialTe
 
 	truncated := false
 	hasExplicitProgress := playedMs > 0 || spokenChars > 0 || strings.TrimSpace(partialText) != ""
-	if s.deps.Companion != nil && hasExplicitProgress {
+	if normReason == "thinking_supplement" && !hasExplicitProgress {
+		// User added supplemental speech while companion was still thinking (before any audio played):
+		// discard the unplayed in-flight turn cleanly so companion_memory.json is NOT polluted with
+		// a half-answered "[interrupted]" entry before the stitched full question is sent.
+		if s.deps.Companion != nil {
+			s.deps.Companion.DiscardInFlightTurn()
+		}
+	} else if s.deps.Companion != nil && hasExplicitProgress {
 		truncated = s.deps.Companion.TruncateLastAssistantTurn(spokenChars, playedMs, partialText)
 	} else if s.deps.Companion != nil && (wasActive || snapBefore.State == model.StateSpeaking || snapBefore.State == model.StateThinking) {
 		// Only mark interrupted if a voice turn was genuinely active/speaking; never truncate an already completed turn.
@@ -930,7 +972,7 @@ func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialTe
 	if stopGen == 0 {
 		stopGen = prevGen
 	}
-	droppedPCM := s.emitVoiceAudioStop("barge_in", stopGen)
+	droppedPCM := s.emitVoiceAudioStop(normReason, stopGen)
 
 	snap := s.deps.Machine.Snapshot()
 	if (snap.State == model.StateSpeaking || snap.State == model.StateThinking) &&
@@ -941,8 +983,8 @@ func (s *Server) performBargeIn(gen uint64, playedMs, spokenChars int, partialTe
 			s.deps.Machine.SetState(model.StateIdle, "", model.EmotionNeutral, 0, "", 0)
 		}
 	}
-	log.Printf("voice barge-in: gen=%d playedMs=%d spokenChars=%d wasActive=%v truncated=%v droppedPCMFrames=%d",
-		stopGen, playedMs, spokenChars, wasActive, truncated, droppedPCM)
+	log.Printf("voice barge-in: gen=%d reason=%s playedMs=%d spokenChars=%d wasActive=%v truncated=%v droppedPCMFrames=%d",
+		stopGen, normReason, playedMs, spokenChars, wasActive, truncated, droppedPCM)
 	return truncated
 }
 
@@ -951,7 +993,7 @@ func (s *Server) handleVoiceBargeIn(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = decodeJSON(r.Body, &req)
 	}
-	truncated := s.performBargeIn(req.Gen, req.PlayedMs, req.SpokenChars, req.PartialSpokenText)
+	truncated := s.performBargeInWithReason(req.Gen, req.PlayedMs, req.SpokenChars, req.PartialSpokenText, req.Reason)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":               true,
 		"memory_truncated": truncated,

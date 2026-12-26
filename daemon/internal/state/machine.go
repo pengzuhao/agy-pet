@@ -79,6 +79,7 @@ type Machine struct {
 	quota                *model.QuotaInfo
 	sessions             map[string]*model.ActiveSession
 	sessionCwds          map[string]string
+	sessionTranscripts   map[string]string
 	completedTasks       []model.CompletedTask
 	recentlyCompleted    map[string]time.Time
 
@@ -127,6 +128,7 @@ func NewMachine(cfgStore *config.Store, hub *sse.Hub, opts Options) *Machine {
 		petState:            model.StateIdle,
 		sessions:            make(map[string]*model.ActiveSession),
 		sessionCwds:         make(map[string]string),
+		sessionTranscripts:  make(map[string]string),
 		recentlyCompleted:   make(map[string]time.Time),
 		lastSystemAt:        make(map[string]time.Time),
 		systemSnoozeUntil:   make(map[string]time.Time),
@@ -484,7 +486,7 @@ func (m *Machine) snapshotLocked() model.StateSnapshot {
 }
 
 func (m *Machine) pruneOrphanCwdsLocked() {
-	if len(m.sessionCwds) == 0 {
+	if len(m.sessionCwds) == 0 && len(m.sessionTranscripts) == 0 {
 		return
 	}
 	live := make(map[string]bool, len(m.sessions)+len(m.completedTasks))
@@ -499,6 +501,11 @@ func (m *Machine) pruneOrphanCwdsLocked() {
 	for id := range m.sessionCwds {
 		if !live[id] {
 			delete(m.sessionCwds, id)
+		}
+	}
+	for id := range m.sessionTranscripts {
+		if !live[id] {
+			delete(m.sessionTranscripts, id)
 		}
 	}
 }
@@ -752,6 +759,84 @@ func (m *Machine) SessionCwd(convID string) string {
 		return strings.TrimSpace(s.Cwd)
 	}
 	return strings.TrimSpace(m.sessionCwds[convID])
+}
+
+// SetSessionTranscriptPath records the latest known transcript file path for a conversation.
+func (m *Machine) SetSessionTranscriptPath(convID, transcriptPath string) {
+	convID = strings.TrimSpace(convID)
+	transcriptPath = strings.TrimSpace(transcriptPath)
+	if convID == "" || transcriptPath == "" {
+		return
+	}
+	m.mu.Lock()
+	m.sessionTranscripts[convID] = transcriptPath
+	m.mu.Unlock()
+}
+
+// LatestActiveSession returns the most recently updated active IDE session (falling back
+// to the most recently completed non-subagent session within 30 minutes when no session is
+// currently mid-execution), carrying ConversationID, Workspace, TranscriptPath, Status,
+// LastTool, and LastUserInput.
+func (m *Machine) LatestActiveSession() (model.LatestActiveSessionInfo, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := m.now()
+	var best *model.ActiveSession
+	for id, s := range m.sessions {
+		ttl := workingSessionTTL
+		if s.Status == "approval" {
+			ttl = approvalSessionTTL
+		}
+		if !s.UpdatedAt.IsZero() && now.Sub(s.UpdatedAt) > ttl {
+			delete(m.sessions, id)
+			continue
+		}
+		if best == nil || s.UpdatedAt.After(best.UpdatedAt) {
+			best = s
+		}
+	}
+	if best != nil {
+		ws := strings.TrimSpace(best.Cwd)
+		if ws == "" {
+			ws = strings.TrimSpace(m.sessionCwds[best.ConversationID])
+		}
+		return model.LatestActiveSessionInfo{
+			ConversationID: best.ConversationID,
+			Workspace:      ws,
+			TranscriptPath: strings.TrimSpace(m.sessionTranscripts[best.ConversationID]),
+			Status:         best.Status,
+			LastTool:       best.LastTool,
+			LastUserInput:  best.LastUserInput,
+		}, true
+	}
+
+	// Fallback: if the user just finished an IDE turn (within 30m) and is now chatting with the pet,
+	// return the most recently completed root session so read-only IDE context stays continuous.
+	var recentCT *model.CompletedTask
+	for i := range m.completedTasks {
+		ct := &m.completedTasks[i]
+		if ct.IsSubagent || strings.TrimSpace(ct.ConversationID) == "" {
+			continue
+		}
+		if !ct.CompletedAt.IsZero() && now.Sub(ct.CompletedAt) > 30*time.Minute {
+			continue
+		}
+		if recentCT == nil || ct.CompletedAt.After(recentCT.CompletedAt) {
+			recentCT = ct
+		}
+	}
+	if recentCT != nil {
+		return model.LatestActiveSessionInfo{
+			ConversationID: recentCT.ConversationID,
+			Workspace:      strings.TrimSpace(m.sessionCwds[recentCT.ConversationID]),
+			TranscriptPath: strings.TrimSpace(m.sessionTranscripts[recentCT.ConversationID]),
+			Status:         recentCT.Status,
+			LastUserInput:  recentCT.Summary,
+		}, true
+	}
+
+	return model.LatestActiveSessionInfo{}, false
 }
 
 func inferAgentIdentityFromConvID(convID string) (string, string) {

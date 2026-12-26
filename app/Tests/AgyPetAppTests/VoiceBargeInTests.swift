@@ -599,4 +599,169 @@ final class VoiceBargeInTests: XCTestCase {
         XCTAssertTrue(contents.contains("event=barge_in_trigger"))
         XCTAssertTrue(contents.contains("detail=external_playback"))
     }
+
+    func testThinkingSupplementWatchTriggersWithPreRollForLockedSpeaker() {
+        let engine = VoiceSessionEngine(
+            diagLogger: VoiceSessionEngine.BargeInDiagnosticLogger(logURL: nil),
+            disableHardwareAudioGraph: true
+        )
+        defer { engine.shutdown() }
+
+        let seedBox = LockedBox<Data?>(nil)
+        let fired = expectation(description: "thinking supplement fired for locked owner")
+        engine.onThinkingSupplementDetected = { seed in
+            seedBox.withLock { $0 = seed }
+            fired.fulfill()
+        }
+        engine.isSpeakerLockValidationActive = true
+        engine.detailedBargeInValidator = { _ in .allowed }
+
+        engine.setDuplexSessionPinned(true)
+        engine.setTurnProcessing(true)
+
+        var phase = 0.0
+        // Feed 22 frames (~440ms, exceeding 380ms thinking supplement threshold)
+        for _ in 0..<22 {
+            let buf = makeSynthetic16kMonoPCMBuffer(amplitude: 0.06, phaseOffset: &phase)
+            engine.processTapBufferForTesting(buf, topology: .builtInSpeakerAndMic, aecEnabled: true)
+        }
+
+        wait(for: [fired], timeout: 2.0)
+        let capturedBytes = seedBox.withLock { $0?.count ?? 0 }
+        // At 16kHz Int16 (32,000 bytes/sec), 440ms is ~14,080 bytes
+        XCTAssertGreaterThanOrEqual(capturedBytes, 10_000, "Thinking supplement must preserve full opening pre-roll PCM16")
+    }
+
+    func testThinkingSupplementWatchIgnoresNonOwnerMismatch() {
+        let engine = VoiceSessionEngine(
+            diagLogger: VoiceSessionEngine.BargeInDiagnosticLogger(logURL: nil),
+            disableHardwareAudioGraph: true
+        )
+        defer { engine.shutdown() }
+
+        let firedCount = LockedBox<Int>(0)
+        engine.onThinkingSupplementDetected = { _ in
+            firedCount.withLock { $0 += 1 }
+        }
+        let validatorCalled = expectation(description: "validator called and rejected mismatch")
+        engine.isSpeakerLockValidationActive = true
+        engine.detailedBargeInValidator = { _ in
+            validatorCalled.fulfill()
+            return .rejectedMismatch
+        }
+
+        engine.setDuplexSessionPinned(true)
+        engine.setTurnProcessing(true)
+
+        var phase = 0.0
+        for _ in 0..<22 {
+            let buf = makeSynthetic16kMonoPCMBuffer(amplitude: 0.06, phaseOffset: &phase)
+            engine.processTapBufferForTesting(buf, topology: .builtInSpeakerAndMic, aecEnabled: true)
+        }
+
+        wait(for: [validatorCalled], timeout: 2.0)
+        let settle = expectation(description: "settled")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { settle.fulfill() }
+        wait(for: [settle], timeout: 2.0)
+        XCTAssertEqual(firedCount.withLock { $0 }, 0, "Non-owner mismatch during .thinking must NOT interrupt thinking")
+    }
+
+    func testSpeakerLockBargeInAlignsTo360msAndRetriesInsufficientSpeech() {
+        let engine = VoiceSessionEngine(
+            diagLogger: VoiceSessionEngine.BargeInDiagnosticLogger(logURL: nil),
+            disableHardwareAudioGraph: true
+        )
+        defer { engine.shutdown() }
+
+        let probeCalls = LockedBox<Int>(0)
+        let firstReject = expectation(description: "first probe returned insufficient_speech")
+        let bargeInAllowed = expectation(description: "second probe allowed barge-in")
+
+        engine.isSpeakerLockValidationActive = true
+        engine.detailedBargeInValidator = { _ in
+            let n = probeCalls.withLock {
+                $0 += 1
+                return $0
+            }
+            if n == 1 {
+                firstReject.fulfill()
+                return .rejectedInsufficientSpeech
+            }
+            return .allowed
+        }
+        engine.onBargeIn = { _, _ in
+            bargeInAllowed.fulfill()
+        }
+
+        engine.setDuplexSessionPinned(true)
+        engine.setExternalPlaybackActive(true)
+
+        // 12 frames (240ms) MUST NOT trigger probe yet while speakerLock is active (requires 18 frames = 360ms)
+        var phase = 0.0
+        for _ in 0..<12 {
+            let buf = makeSynthetic16kMonoPCMBuffer(amplitude: 0.06, phaseOffset: &phase)
+            engine.processTapBufferForTesting(buf, topology: .builtInSpeakerAndMic, aecEnabled: true)
+        }
+        XCTAssertEqual(probeCalls.withLock { $0 }, 0, "Speaker-locked barge-in should wait for 360ms before first probe")
+
+        // 8 more frames (total 20 frames = 400ms) triggers probe #1 -> insufficient_speech
+        for _ in 0..<8 {
+            let buf = makeSynthetic16kMonoPCMBuffer(amplitude: 0.06, phaseOffset: &phase)
+            engine.processTapBufferForTesting(buf, topology: .builtInSpeakerAndMic, aecEnabled: true)
+        }
+        wait(for: [firstReject], timeout: 2.0)
+
+        // Another 20 frames triggers probe #2 -> allowed
+        for _ in 0..<20 {
+            let buf = makeSynthetic16kMonoPCMBuffer(amplitude: 0.06, phaseOffset: &phase)
+            engine.processTapBufferForTesting(buf, topology: .builtInSpeakerAndMic, aecEnabled: true)
+        }
+        wait(for: [bargeInAllowed], timeout: 2.0)
+        XCTAssertEqual(probeCalls.withLock { $0 }, 2)
+    }
+
+    func testStitchSupplementalUtterancesHandlesPunctuationAndOverlap() {
+        XCTAssertEqual(
+            AppDelegate.stitchSupplementalUtterances(["帮我查一下", "生产集群的支付日志"]),
+            "帮我查一下，生产集群的支付日志"
+        )
+        XCTAssertEqual(
+            AppDelegate.stitchSupplementalUtterances(["帮我查一下，", "最近十分钟的报错", "只要 500 的"]),
+            "帮我查一下，最近十分钟的报错，只要 500 的"
+        )
+        XCTAssertEqual(
+            AppDelegate.stitchSupplementalUtterances(["帮我查一下", "帮我查一下生产集群日志"]),
+            "帮我查一下生产集群日志"
+        )
+        XCTAssertEqual(
+            AppDelegate.stitchSupplementalUtterances(["check", "status"]),
+            "check status"
+        )
+    }
+
+    func testStartInputCapturePreserveIdleClockAllows90sHibernate() async {
+        let engine = VoiceSessionEngine(
+            diagLogger: VoiceSessionEngine.BargeInDiagnosticLogger(logURL: nil),
+            disableHardwareAudioGraph: true
+        )
+        defer { engine.shutdown() }
+
+        let hibernated = expectation(description: "hibernated after 90s even after L1 silent recycle")
+        engine.onMicGuardStateChanged = { state, _ in
+            if state == .hibernated {
+                hibernated.fulfill()
+            }
+        }
+
+        _ = await engine.startInputCapture(keepAliveForDuplex: true, preserveIdleClock: false, consumer: { _ in })
+        let baseUptime = ProcessInfo.processInfo.systemUptime
+        engine.setLastUserSpeechUptimeForTesting(baseUptime - 95.0)
+
+        // Simulate L1 bystander silent recycle with preserveIdleClock: true -> MUST NOT reset idle clock!
+        _ = await engine.startInputCapture(keepAliveForDuplex: true, preserveIdleClock: true, consumer: { _ in })
+        engine.runMicGuardTickForTesting(nowUptime: baseUptime)
+
+        await fulfillment(of: [hibernated], timeout: 2.0)
+        XCTAssertEqual(engine.currentMicGuardState, .hibernated)
+    }
 }

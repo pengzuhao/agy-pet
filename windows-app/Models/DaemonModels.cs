@@ -243,6 +243,18 @@ public sealed class AppConfig
     [JsonPropertyName("companionEnabled")]
     public bool CompanionEnabled { get; set; } = true;
 
+    [JsonPropertyName("companionModel")]
+    public string CompanionModel { get; set; } = string.Empty;
+
+    [JsonPropertyName("companionKnowledgeReadEnabled")]
+    public bool CompanionKnowledgeReadEnabled { get; set; } = true;
+
+    [JsonPropertyName("companionIdeContextEnabled")]
+    public bool CompanionIdeContextEnabled { get; set; } = true;
+
+    [JsonPropertyName("companionProfileEnabled")]
+    public bool CompanionProfileEnabled { get; set; } = true;
+
     [JsonPropertyName("ttsIdleUnloadSec")]
     public int TtsIdleUnloadSec { get; set; } = 180;
 
@@ -263,6 +275,18 @@ public sealed class AppConfig
 
     [JsonPropertyName("speakerLockMode")]
     public string SpeakerLockMode { get; set; } = "balanced";
+
+    [JsonPropertyName("speakerGuestBypass")]
+    public bool SpeakerGuestBypass { get; set; }
+
+    [JsonPropertyName("speakerGuestWakeEnabled")]
+    public bool SpeakerGuestWakeEnabled { get; set; } = true;
+
+    [JsonPropertyName("speakerGuestWakeWords")]
+    public List<string>? SpeakerGuestWakeWords { get; set; }
+
+    [JsonPropertyName("speakerOverlapSepEnabled")]
+    public bool SpeakerOverlapSepEnabled { get; set; } = true;
 
     [JsonPropertyName("neuralVadEnabled")]
     public bool NeuralVadEnabled { get; set; } = true;

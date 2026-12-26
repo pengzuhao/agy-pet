@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
 	"github.com/pengzuhao/agy-pet/daemon/internal/voiceprovider"
@@ -1835,3 +1836,58 @@ func TestLocalTurnDetectAdaptiveAntiCutoff(t *testing.T) {
 		}
 	}
 }
+
+func TestVoiceBargeInThinkingSupplementDoesNotPolluteMemory(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	// Seed an active unplayed in-flight thinking turn.
+	started := make(chan struct{})
+	cb := agy.NewCompanionBrainWithBackend(&blockingTurnBackend{started: started})
+	h.srv.deps.Companion = cb
+
+	turnCtx, turnGen := h.srv.beginVoiceTurn()
+	done := make(chan struct{})
+	go func() {
+		_, _ = cb.Chat(turnCtx, "persona", "", "帮我查一下", nil, nil)
+		close(done)
+	}()
+	<-started
+
+	resp, err := h.client.Post(
+		h.baseURL+"/api/voice/barge-in",
+		"application/json",
+		strings.NewReader(fmt.Sprintf(`{"gen":%d,"played_ms":0,"reason":"thinking_supplement"}`, turnGen)),
+	)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("thinking_supplement barge-in failed: err=%v resp=%v", err, resp)
+	}
+	var out struct {
+		OK              bool `json:"ok"`
+		MemoryTruncated bool `json:"memory_truncated"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	resp.Body.Close()
+
+	<-done
+	if !out.OK {
+		t.Fatal("expected ok=true")
+	}
+	if out.MemoryTruncated {
+		t.Fatal("expected memory_truncated=false for thinking_supplement before playback")
+	}
+	if turns := cb.MemoryTurns(); len(turns) != 0 {
+		t.Fatalf("expected 0 memory turns after thinking_supplement abort, got %+v", turns)
+	}
+}
+
+type blockingTurnBackend struct {
+	started chan struct{}
+}
+
+func (b *blockingTurnBackend) SendTurn(ctx context.Context, _ string, _ func(string)) (string, error) {
+	close(b.started)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func (b *blockingTurnBackend) Close() {}

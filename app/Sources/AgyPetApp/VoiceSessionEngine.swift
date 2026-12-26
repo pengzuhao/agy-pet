@@ -41,10 +41,21 @@ final class VoiceSessionEngine: @unchecked Sendable {
         case suspendedForLock = "suspended_lock"
     }
 
+    enum BargeInValidationOutcome: Equatable, Sendable {
+        case allowed
+        case rejectedMismatch
+        case rejectedInsufficientSpeech
+    }
+
     struct BargeInTuning: Sendable, Equatable {
-        /// Minimum sustained speech duration to trigger barge-in (filters transient coughs / keystrokes
-        /// while staying responsive to short Chinese interjections like "等一下", "停", "不对").
+        /// Minimum sustained speech duration to trigger barge-in when no speaker-lock probe is active.
         var sustainedSpeechMs: Int = 240
+        /// Minimum sustained speech duration to trigger barge-in when CAM++ speaker-lock validation is active.
+        /// Aligned above speaker_gate's 0.35s minimum voiced-speech threshold so the FIRST probe carries
+        /// enough voiced speech to pass in one shot instead of hitting `insufficient_speech` + cooldown.
+        var sustainedSpeechWithSpeakerLockMs: Int = 360
+        /// Minimum sustained speech duration to trigger supplemental-speech interruption during `.thinking`.
+        var thinkingSupplementSpeechMs: Int = 380
         /// Brief dip tolerance inside a sustained utterance (e.g. syllable / plosive stop: 6 frames = 120ms).
         var maxGapFrames: Int = 6
         /// Normalized RMS threshold when wearing headphones (low threshold for natural interruption).
@@ -62,6 +73,14 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
         var requiredSpeechFrames: Int {
             max(1, sustainedSpeechMs / 20)
+        }
+
+        var requiredSpeechFramesWithSpeakerLock: Int {
+            max(requiredSpeechFrames, sustainedSpeechWithSpeakerLockMs / 20)
+        }
+
+        var requiredThinkingSupplementFrames: Int {
+            max(1, thinkingSupplementSpeechMs / 20)
         }
 
         func baseThreshold(topology: AudioTopology, aecEnabled: Bool, outputRMS: Double) -> Double {
@@ -137,7 +156,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
             topology: AudioTopology,
             aecEnabled: Bool,
             outputRMS: Double,
-            tuning: BargeInTuning
+            tuning: BargeInTuning,
+            requiredFramesOverride: Int? = nil
         ) -> BargeInFrameDecision {
             let normRMS = min(1.0, Double(max(0, linearRMS) * 8.5))
             let zcrSpeechBand = (zcr >= 0.01 && zcr <= 0.45)
@@ -174,7 +194,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 }
             }
 
-            let triggered = speechFrames >= tuning.requiredSpeechFrames
+            let reqFrames = max(1, requiredFramesOverride ?? tuning.requiredSpeechFrames)
+            let triggered = speechFrames >= reqFrames
             return BargeInFrameDecision(
                 normRMS: normRMS,
                 baseThreshold: baseThreshold,
@@ -351,6 +372,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     var onTopologyChanged: (@MainActor @Sendable (AudioTopology, Bool) -> Void)?
     var onBargeIn: (@MainActor @Sendable (_ playedMs: Int, _ turnGen: UInt64) -> Void)?
+    /// Fired when the locked speaker (or verified human speech when unlocked) begins adding
+    /// supplemental speech during `.thinking` (before TTS playback starts). Passes up to 2.2s of
+    /// pre-rolled 16kHz mono PCM16 so zero opening syllables are dropped during the transition.
+    var onThinkingSupplementDetected: (@MainActor @Sendable (_ seedPCM16: Data?) -> Void)?
     var onStreamPlaybackStateChanged: (@MainActor @Sendable (_ playing: Bool, _ gen: UInt64) -> Void)?
     var onStreamPlaybackFinished: (@MainActor @Sendable (_ gen: UInt64, _ playedMs: Int) -> Void)?
     var onPlaybackProgress: (@MainActor @Sendable (_ playedMs: Int, _ gen: UInt64) -> Void)?
@@ -368,11 +393,25 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
 
     /// Optional async barge-in validation hook (neural VAD + first-speaker lock).
-    /// When set, sustained speech during TTS playback is validated with a tight ~150ms race timeout
+    /// When set, sustained speech during TTS playback is validated with a tight race timeout
     /// before halting `playerNode` and emitting `onBargeIn`.
     var bargeInValidator: (@Sendable (_ pcm16Data: Data) async -> Bool)? {
         get { stateLock.withLock { _bargeInValidator } }
         set { stateLock.withLock { _bargeInValidator = newValue } }
+    }
+
+    /// Rich async validation hook distinguishing `speaker_mismatch` (long cooldown) from
+    /// `insufficient_speech` (short 120ms retry) for both playback barge-in and `.thinking` watch.
+    var detailedBargeInValidator: (@Sendable (_ pcm16Data: Data) async -> BargeInValidationOutcome)? {
+        get { stateLock.withLock { _detailedBargeInValidator } }
+        set { stateLock.withLock { _detailedBargeInValidator = newValue } }
+    }
+
+    /// Indicates whether CAM++ speaker-lock enforcement is currently active, so barge-in aligns
+    /// its initial trigger window (360ms) with CAM++'s 0.35s minimum voiced-speech duration.
+    var isSpeakerLockValidationActive: Bool {
+        get { stateLock.withLock { _isSpeakerLockValidationActive } }
+        set { stateLock.withLock { _isSpeakerLockValidationActive = newValue } }
     }
 
     // MARK: - Internal Audio Graph State
@@ -521,16 +560,27 @@ final class VoiceSessionEngine: @unchecked Sendable {
         stateLock.withLock { cachedActiveMeetingApp }
     }
 
-    // Speaker-gate barge-in & low-power-watch recent 16kHz PCM16 ring buffer (1.2s = 19,200 Int16 samples)
-    private static let bargeInRingCapacity: Int = 19_200
+    // Speaker-gate barge-in, thinking-watch & low-power-watch recent 16kHz PCM16 ring buffer
+    // (2.5s = 40,000 Int16 samples = ~80 KB allocated lazily and freed on engine stop).
+    private static let bargeInRingCapacity: Int = 40_000
     private let bargeInRingLock = NSLock()
     private var bargeInRingStorage: [Int16] = []
     private var bargeInRingWriteIndex: Int = 0
     private var bargeInRingCount: Int = 0
     private var pendingSeedPCM16: Data?
     private var _bargeInValidator: (@Sendable (_ pcm16Data: Data) async -> Bool)?
+    private var _detailedBargeInValidator: (@Sendable (_ pcm16Data: Data) async -> BargeInValidationOutcome)?
+    private var _isSpeakerLockValidationActive: Bool = false
     private var isBargeInValidationInFlight: Bool = false
     private var bargeInRejectCooldownUntilUptime: TimeInterval = 0
+
+    // `.thinking` supplemental-speech watch state (zero extra threads or engines)
+    private var thinkingWatchNonce: UInt64 = 0
+    private var thinkingWatchTriggeredForCurrentTurn: Bool = false
+    private var isThinkingValidationInFlight: Bool = false
+    private var thinkingRejectCooldownUntilUptime: TimeInterval = 0
+    private var thinkingWatchSpeechFrames: Int = 0
+    private var thinkingWatchGapFrames: Int = 0
 
     // Dedicated video-conference app bundle IDs for Mic Guard auto-suspend.
     // General IM apps (Feishu/Lark/DingTalk/WeChat) are intentionally excluded here so checking
@@ -764,11 +814,22 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     /// Marks whether a chat turn is actively awaiting LLM/TTS processing (`.thinking`).
     /// Prevents Mic Guard from erroneously downgrading VPIO to `lowPowerWatch` while the
-    /// assistant is still generating a reply.
+    /// assistant is still generating a reply, and arms/disarms lightweight thinking-phase
+    /// supplemental-speech detection.
     func setTurnProcessing(_ active: Bool) {
         stateLock.withLock {
+            let changed = (self.isTurnProcessingFlag != active)
             self.isTurnProcessingFlag = active
-            if !active {
+            if changed {
+                self.thinkingWatchNonce &+= 1
+                self.thinkingWatchTriggeredForCurrentTurn = false
+                self.isThinkingValidationInFlight = false
+                self.thinkingRejectCooldownUntilUptime = 0
+                if active {
+                    self.needsBargeInDSPReset = true
+                }
+            }
+            if !active && changed {
                 self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
             }
         }
@@ -792,9 +853,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
     }
 
-    /// Returns up to `maxSeconds` (capped at 1.2s) of recent 16kHz mono PCM16 audio captured during playback.
+    /// Returns up to `maxSeconds` (capped at 2.5s) of recent 16kHz mono PCM16 audio captured during playback or thinking.
     func snapshotRecentBargeInPCM16(maxSeconds: Double = 0.8) -> Data? {
-        let clampedSec = max(0.05, min(1.2, maxSeconds))
+        let clampedSec = max(0.05, min(2.5, maxSeconds))
         let requested = max(FrameVADTrimmer.frameSamples, Int((clampedSec * Double(FrameVADTrimmer.sampleRate)).rounded()))
         let samples: [Int16] = bargeInRingLock.withLock {
             let cap = Self.bargeInRingCapacity
@@ -954,8 +1015,11 @@ final class VoiceSessionEngine: @unchecked Sendable {
     /// Starts or attaches to the unified input tap on `audioEngine`.
     /// When `keepAliveForDuplex` is true (continuous chat mode), the single graph stays alive
     /// across listening -> thinking -> streaming playback so full-duplex barge-in stays armed.
+    /// Pass `preserveIdleClock: true` for silent L1-blocked recycles so ambient noise / bystanders
+    /// never extend the 45s low-power watch or 90s auto-hibernate timers.
     func startInputCapture(
         keepAliveForDuplex: Bool,
+        preserveIdleClock: Bool = false,
         consumer: @escaping @Sendable (AVAudioPCMBuffer) -> Void
     ) async -> Result<Void, Error> {
         let locked = stateLock.withLock { isScreenLocked }
@@ -975,7 +1039,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
             if keepAliveForDuplex {
                 self.isDuplexSessionPinned = true
             }
-            self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            if !preserveIdleClock {
+                self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            }
             self.micGuardState = .active
             self.lowPowerWatchSpeechFrames = 0
             return prevPinned
@@ -1871,6 +1937,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
         bargeInFrameAccum.removeAll(keepingCapacity: false)
         bargeInConverter.releaseResources()
+        clearBargeInRing(releaseStorage: true)
         stateLock.withLock {
             self.aecEnabled = false
             self.needsBargeInDSPReset = true
@@ -1903,6 +1970,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             playing: Bool,
             externalPlaying: Bool,
             duplexPinned: Bool,
+            turnProcessing: Bool,
             guardState: MicGuardState,
             topology: AudioTopology,
             aecEnabled: Bool,
@@ -1910,6 +1978,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
             gen: UInt64,
             playedMs: Int,
             alreadyTriggered: Bool,
+            thinkingAlreadyTriggered: Bool,
+            speakerLockActive: Bool,
             shouldResetDSP: Bool,
             extVAD: ExternalVADProcessor?
         ) = stateLock.withLock {
@@ -1924,6 +1994,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.isStreamPlayingFlag,
                 self.isExternalPlaybackActiveFlag,
                 self.isDuplexSessionPinned,
+                self.isTurnProcessingFlag,
                 self.micGuardState,
                 self.currentTopology,
                 self.aecEnabled,
@@ -1931,6 +2002,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 effectiveGen,
                 playedMs,
                 self.bargeInTriggeredForCurrentGen,
+                self.thinkingWatchTriggeredForCurrentTurn,
+                self._isSpeakerLockValidationActive,
                 resetDSP,
                 self._externalVAD
             )
@@ -1943,6 +2016,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
             clearBargeInRing(releaseStorage: false)
             lowPowerWatchSpeechFrames = 0
             lowPowerWatchCalibFrames = 0
+            thinkingWatchSpeechFrames = 0
+            thinkingWatchGapFrames = 0
         }
 
         // 1. Forward raw buffer to active VoiceRecognizer consumer if attached and no external legacy audio is playing
@@ -1972,14 +2047,22 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
         }
 
-        // 3. Run lightweight 16kHz frame VAD for (a) full-duplex barge-in during stream playback or
-        //    pinned continuous-chat external AudioManager playback, or (b) low-power watch wake-on-speech
-        //    after 15s idle silence. When playback is quiet/inactive, passively adapt ambient noise floor
-        //    (strictly frozen during playback).
+        // 3. Run lightweight 16kHz frame VAD for:
+        //    (a) full-duplex barge-in during stream playback or pinned external AudioManager playback,
+        //    (b) `.thinking` supplemental-speech watch (zero-drop pre-roll + instant locked-speaker abort),
+        //    (c) low-power watch wake-on-speech after 45s idle silence.
+        //    When playback is quiet/inactive, passively adapt ambient noise floor (strictly frozen during playback).
         let needBargeIn = (snapshot.playing || (snapshot.externalPlaying && snapshot.duplexPinned)) && !snapshot.alreadyTriggered
         let isExternalPlaybackOnly = !snapshot.playing && snapshot.externalPlaying
+        let needThinkingWatch = snapshot.turnProcessing
+            && snapshot.duplexPinned
+            && snapshot.consumer == nil
+            && !snapshot.playing
+            && !snapshot.externalPlaying
+            && snapshot.guardState == .active
+            && !snapshot.thinkingAlreadyTriggered
         let needLowPowerWatch = (snapshot.guardState == .lowPowerWatch) && !snapshot.playing && !snapshot.externalPlaying
-        guard needBargeIn || needLowPowerWatch else {
+        guard needBargeIn || needThinkingWatch || needLowPowerWatch else {
             if !snapshot.playing && !snapshot.externalPlaying {
                 if let ambientRMS = Self.estimatePrimaryChannelLinearRMS(buffer) {
                     bargeInEvaluator.updateAmbientNoiseFloor(linearRMS: ambientRMS, playbackActive: false)
@@ -1995,7 +2078,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
         let pcm16 = bargeInConverter.convertTo16kMonoPCM16(buffer)
         guard !pcm16.isEmpty else { return }
 
-        if needBargeIn || needLowPowerWatch {
+        if needBargeIn || needThinkingWatch || needLowPowerWatch {
             appendBargeInRingSamples(pcm16)
         }
 
@@ -2010,7 +2093,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 frame,
                 forBargeIn: needBargeIn,
                 isExternalPlaybackOnly: isExternalPlaybackOnly,
+                forThinkingWatch: needThinkingWatch,
                 forLowPowerWatch: needLowPowerWatch,
+                speakerLockActive: snapshot.speakerLockActive,
                 topology: snapshot.topology,
                 aecEnabled: snapshot.aecEnabled,
                 outputRMS: snapshot.outputRMS,
@@ -2048,13 +2133,15 @@ final class VoiceSessionEngine: @unchecked Sendable {
         return sqrt(sumSq / Float(frameCount))
     }
 
-    /// Returns true if barge-in triggered on this frame so remaining frames in the buffer are discarded.
+    /// Returns true if barge-in or thinking-supplement triggered on this frame so remaining frames in the buffer are discarded.
     @discardableResult
     private func evaluateVADFrame(
         _ frame: [Int16],
         forBargeIn: Bool,
         isExternalPlaybackOnly: Bool,
+        forThinkingWatch: Bool,
         forLowPowerWatch: Bool,
+        speakerLockActive: Bool,
         topology: AudioTopology,
         aecEnabled: Bool,
         outputRMS: Double,
@@ -2085,6 +2172,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         if forBargeIn {
+            let reqFrames = speakerLockActive
+                ? bargeInTuning.requiredSpeechFramesWithSpeakerLock
+                : bargeInTuning.requiredSpeechFrames
             let decision = bargeInEvaluator.evaluateBargeInFrame(
                 linearRMS: linearRMS,
                 zcr: zcr,
@@ -2092,7 +2182,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 topology: topology,
                 aecEnabled: aecEnabled,
                 outputRMS: outputRMS,
-                tuning: bargeInTuning
+                tuning: bargeInTuning,
+                requiredFramesOverride: reqFrames
             )
 
             // Throttled (~500ms) non-blocking diagnostic telemetry during active playback
@@ -2120,7 +2211,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
                 let validatorInfo: (
                     canTrigger: Bool,
-                    validator: (@Sendable (_ pcm16Data: Data) async -> Bool)?,
+                    detailedValidator: (@Sendable (_ pcm16Data: Data) async -> BargeInValidationOutcome)?,
+                    boolValidator: (@Sendable (_ pcm16Data: Data) async -> Bool)?,
                     token: BargeInValidationToken,
                     alreadyValidating: Bool
                 ) = stateLock.withLock {
@@ -2132,37 +2224,51 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         forExternalOnly: !streamActive && externalActive
                     )
                     guard (streamActive || externalActive), !self.bargeInTriggeredForCurrentGen else {
-                        return (false, nil, token, true)
+                        return (false, nil, nil, token, true)
                     }
-                    if let v = self._bargeInValidator {
+                    let dv = self._detailedBargeInValidator
+                    let bv = self._bargeInValidator
+                    if dv != nil || bv != nil {
                         if self.isBargeInValidationInFlight {
-                            return (true, v, token, true)
+                            return (true, dv, bv, token, true)
                         }
                         if !self.disableHardwareAudioGraph && nowUptime < self.bargeInRejectCooldownUntilUptime {
-                            return (true, v, token, true)
+                            return (true, dv, bv, token, true)
                         }
                         self.isBargeInValidationInFlight = true
-                        return (true, v, token, false)
+                        return (true, dv, bv, token, false)
                     }
-                    return (true, nil, token, false)
+                    return (true, nil, nil, token, false)
                 }
 
                 guard validatorInfo.canTrigger else { return false }
 
-                if let validator = validatorInfo.validator {
+                if validatorInfo.detailedValidator != nil || validatorInfo.boolValidator != nil {
                     guard !validatorInfo.alreadyValidating else { return false }
 
                     let expectedToken = validatorInfo.token
                     if let pcmData = snapshotRecentBargeInPCM16(maxSeconds: 1.0), !pcmData.isEmpty {
+                        let resolvedValidator: @Sendable (Data) async -> BargeInValidationOutcome
+                        if let dv = validatorInfo.detailedValidator {
+                            resolvedValidator = dv
+                        } else if let bv = validatorInfo.boolValidator {
+                            resolvedValidator = { data in
+                                (await bv(data)) ? .allowed : .rejectedMismatch
+                            }
+                        } else {
+                            resolvedValidator = { _ in .allowed }
+                        }
+                        let failOpen = !speakerLockActive
                         Task.detached(priority: .userInitiated) { [weak self] in
-                            let allowed = await Self.runBargeInValidatorWithTimeout(
+                            let outcome = await Self.runDetailedBargeInValidatorWithTimeout(
                                 pcm16Data: pcmData,
                                 timeoutNs: 550_000_000,
-                                validator: validator
+                                failOpenOnTimeout: failOpen,
+                                validator: resolvedValidator
                             )
                             guard let self = self else { return }
                             self.completeAsyncBargeInValidation(
-                                allowed: allowed,
+                                outcome: outcome,
                                 expectedToken: expectedToken,
                                 activeGen: activeGen,
                                 topology: topology,
@@ -2187,6 +2293,112 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     decision: decision
                 )
             }
+        } else if forThinkingWatch {
+            // Lightweight quiet-room speech watch while `.thinking` (zero playback echo, no extra engines).
+            let normRMS = min(1.0, Double(max(0, linearRMS) * 8.5))
+            let zcrSpeechBand = (zcr >= 0.008 && zcr <= 0.48)
+            let adaptiveFloorNorm = Double(max(0.0, bargeInEvaluator.noiseFloorLinear) * 8.5)
+            let quietThresh = max(0.055, adaptiveFloorNorm * 2.1 + 0.025)
+
+            let isVoiceFrame: Bool
+            if let prob = extSpeechProb {
+                isVoiceFrame = (prob >= 0.48) && (normRMS >= 0.035)
+            } else {
+                isVoiceFrame = (normRMS >= quietThresh) && (zcrSpeechBand || normRMS >= quietThresh * 1.8)
+            }
+
+            if isVoiceFrame {
+                thinkingWatchSpeechFrames += 1
+                thinkingWatchGapFrames = 0
+            } else {
+                bargeInEvaluator.updateAmbientNoiseFloor(linearRMS: linearRMS, playbackActive: false)
+                if thinkingWatchSpeechFrames > 0 {
+                    thinkingWatchGapFrames += 1
+                    if thinkingWatchGapFrames > bargeInTuning.maxGapFrames {
+                        thinkingWatchSpeechFrames = 0
+                        thinkingWatchGapFrames = 0
+                    }
+                }
+            }
+
+            let validatorSnap: (
+                hasValidator: Bool,
+                detailedValidator: (@Sendable (_ pcm16Data: Data) async -> BargeInValidationOutcome)?,
+                boolValidator: (@Sendable (_ pcm16Data: Data) async -> Bool)?,
+                nonce: UInt64,
+                canFire: Bool
+            ) = stateLock.withLock {
+                let dv = self._detailedBargeInValidator
+                let bv = self._bargeInValidator
+                let hasVal = (dv != nil || bv != nil)
+                let stillThinking = self.isTurnProcessingFlag
+                    && self.isDuplexSessionPinned
+                    && self.inputConsumer == nil
+                    && !self.isStreamPlayingFlag
+                    && !self.isExternalPlaybackActiveFlag
+                    && !self.thinkingWatchTriggeredForCurrentTurn
+                return (hasVal, dv, bv, self.thinkingWatchNonce, stillThinking)
+            }
+            guard validatorSnap.canFire else { return false }
+
+            let reqFrames = (validatorSnap.hasValidator || speakerLockActive)
+                ? bargeInTuning.requiredThinkingSupplementFrames
+                : bargeInTuning.requiredSpeechFrames
+            guard thinkingWatchSpeechFrames >= reqFrames else { return false }
+
+            thinkingWatchSpeechFrames = 0
+            thinkingWatchGapFrames = 0
+
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            if validatorSnap.hasValidator {
+                let claimed = stateLock.withLock { () -> Bool in
+                    guard self.isTurnProcessingFlag,
+                          self.thinkingWatchNonce == validatorSnap.nonce,
+                          !self.thinkingWatchTriggeredForCurrentTurn,
+                          !self.isThinkingValidationInFlight else {
+                        return false
+                    }
+                    if !self.disableHardwareAudioGraph && nowUptime < self.thinkingRejectCooldownUntilUptime {
+                        return false
+                    }
+                    self.isThinkingValidationInFlight = true
+                    return true
+                }
+                guard claimed else { return false }
+
+                guard let probePCM = snapshotRecentBargeInPCM16(maxSeconds: 1.2), !probePCM.isEmpty else {
+                    stateLock.withLock { self.isThinkingValidationInFlight = false }
+                    return false
+                }
+                let resolvedValidator: @Sendable (Data) async -> BargeInValidationOutcome
+                if let dv = validatorSnap.detailedValidator {
+                    resolvedValidator = dv
+                } else if let bv = validatorSnap.boolValidator {
+                    resolvedValidator = { data in
+                        (await bv(data)) ? .allowed : .rejectedMismatch
+                    }
+                } else {
+                    resolvedValidator = { _ in .allowed }
+                }
+                let failOpen = !speakerLockActive
+                let expectedNonce = validatorSnap.nonce
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    let outcome = await Self.runDetailedBargeInValidatorWithTimeout(
+                        pcm16Data: probePCM,
+                        timeoutNs: 550_000_000,
+                        failOpenOnTimeout: failOpen,
+                        validator: resolvedValidator
+                    )
+                    guard let self = self else { return }
+                    self.completeAsyncThinkingSupplementValidation(
+                        outcome: outcome,
+                        expectedNonce: expectedNonce
+                    )
+                }
+                return false
+            }
+
+            return commitThinkingSupplementTrigger(expectedNonce: validatorSnap.nonce)
         } else if forLowPowerWatch {
             let zcrSpeechBand = (zcr >= 0.006 && zcr <= 0.50)
             // When VPIO is disabled in lowPowerWatch, macOS built-in mics lose Apple's +15-25dB
@@ -2270,16 +2482,16 @@ final class VoiceSessionEngine: @unchecked Sendable {
         return false
     }
 
-    private final class BargeInSingleShotGate: @unchecked Sendable {
+    private final class BargeInOutcomeGate: @unchecked Sendable {
         private let lock = NSLock()
         private var settled = false
-        private let continuation: CheckedContinuation<Bool, Never>
+        private let continuation: CheckedContinuation<BargeInValidationOutcome, Never>
 
-        init(continuation: CheckedContinuation<Bool, Never>) {
+        init(continuation: CheckedContinuation<BargeInValidationOutcome, Never>) {
             self.continuation = continuation
         }
 
-        func finish(_ value: Bool) {
+        func finish(_ value: BargeInValidationOutcome) {
             let shouldResume = lock.withLock { () -> Bool in
                 guard !settled else { return false }
                 settled = true
@@ -2291,15 +2503,17 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
     }
 
-    /// Races the async speaker-gate barge-in validator against a strict timeout (~150ms).
-    /// On timeout, returns `true` (allow barge-in) so the user is never stuck unable to interrupt.
-    private static func runBargeInValidatorWithTimeout(
+    /// Races the async speaker-gate validator against a strict timeout.
+    /// Fail-closed when speaker lock is active so transient TTS load never lets background voices break through;
+    /// fail-open when speaker lock is inactive so the user can always interrupt cleanly.
+    private static func runDetailedBargeInValidatorWithTimeout(
         pcm16Data: Data,
         timeoutNs: UInt64,
-        validator: @escaping @Sendable (_ pcm16Data: Data) async -> Bool
-    ) async -> Bool {
-        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            let gate = BargeInSingleShotGate(continuation: cont)
+        failOpenOnTimeout: Bool,
+        validator: @escaping @Sendable (_ pcm16Data: Data) async -> BargeInValidationOutcome
+    ) async -> BargeInValidationOutcome {
+        return await withCheckedContinuation { (cont: CheckedContinuation<BargeInValidationOutcome, Never>) in
+            let gate = BargeInOutcomeGate(continuation: cont)
             let validatorTask = Task.detached(priority: .userInitiated) {
                 let result = await validator(pcm16Data)
                 gate.finish(result)
@@ -2307,13 +2521,60 @@ final class VoiceSessionEngine: @unchecked Sendable {
             Task.detached(priority: .userInitiated) {
                 try? await Task.sleep(nanoseconds: timeoutNs)
                 validatorTask.cancel()
-                gate.finish(true)
+                gate.finish(failOpenOnTimeout ? .allowed : .rejectedMismatch)
             }
         }
     }
 
+    private func completeAsyncThinkingSupplementValidation(
+        outcome: BargeInValidationOutcome,
+        expectedNonce: UInt64
+    ) {
+        if outcome != .allowed {
+            let cooldownSec: TimeInterval = (outcome == .rejectedInsufficientSpeech) ? 0.12 : 0.65
+            stateLock.withLock {
+                self.isThinkingValidationInFlight = false
+                if !self.disableHardwareAudioGraph {
+                    self.thinkingRejectCooldownUntilUptime = ProcessInfo.processInfo.systemUptime + cooldownSec
+                }
+            }
+            return
+        }
+        _ = commitThinkingSupplementTrigger(expectedNonce: expectedNonce)
+    }
+
+    @discardableResult
+    private func commitThinkingSupplementTrigger(expectedNonce: UInt64) -> Bool {
+        let shouldFire: Bool = stateLock.withLock {
+            self.isThinkingValidationInFlight = false
+            guard self.isTurnProcessingFlag,
+                  self.isDuplexSessionPinned,
+                  self.inputConsumer == nil,
+                  !self.isStreamPlayingFlag,
+                  !self.isExternalPlaybackActiveFlag,
+                  self.thinkingWatchNonce == expectedNonce,
+                  !self.thinkingWatchTriggeredForCurrentTurn else {
+                return false
+            }
+            self.thinkingWatchTriggeredForCurrentTurn = true
+            self.needsBargeInDSPReset = true
+            self.lastUserSpeechUptime = ProcessInfo.processInfo.systemUptime
+            return true
+        }
+        guard shouldFire else { return false }
+
+        // Capture up to 2.2s of pre-rolled 16kHz PCM16 so the entire supplemental utterance
+        // (including syllables spoken before and during the async speaker probe) is preserved.
+        let seed = snapshotRecentBargeInPCM16(maxSeconds: 2.2)
+        let cb = onThinkingSupplementDetected
+        Task { @MainActor in
+            cb?(seed)
+        }
+        return true
+    }
+
     private func completeAsyncBargeInValidation(
-        allowed: Bool,
+        outcome: BargeInValidationOutcome,
         expectedToken: BargeInValidationToken,
         activeGen: UInt64,
         topology: AudioTopology,
@@ -2321,11 +2582,14 @@ final class VoiceSessionEngine: @unchecked Sendable {
         outputRMS: Double,
         decision: BargeInFrameDecision
     ) {
-        if !allowed {
+        if outcome != .allowed {
+            // Only apply the full 650ms cooldown on confirmed speaker mismatch; give `insufficient_speech`
+            // a brief 120ms retry window so genuine interruptions are never penalized.
+            let cooldownSec: TimeInterval = (outcome == .rejectedInsufficientSpeech) ? 0.12 : 0.65
             let snap = stateLock.withLock { () -> (playedMs: Int, gen: UInt64) in
                 self.isBargeInValidationInFlight = false
                 if !self.disableHardwareAudioGraph {
-                    self.bargeInRejectCooldownUntilUptime = ProcessInfo.processInfo.systemUptime + 0.65
+                    self.bargeInRejectCooldownUntilUptime = ProcessInfo.processInfo.systemUptime + cooldownSec
                 }
                 let ms = self.isStreamPlayingFlag ? self.computePlayedMsLocked() : 0
                 let effectiveGen = expectedToken.forExternalOnly ? activeGen : max(self.activePlaybackGen, activeGen)
@@ -2343,7 +2607,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 speechFrames: decision.speechFrames,
                 gen: snap.gen,
                 playedMs: snap.playedMs,
-                detail: "speaker_gate_rejected"
+                detail: (outcome == .rejectedInsufficientSpeech) ? "insufficient_speech" : "speaker_gate_rejected"
             ))
             return
         }
@@ -2437,9 +2701,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         if triggerResult.shouldFire {
-            // Preserve the ~450ms of user speech that triggered barge-in so the opening words
-            // ("等一下/不对/停") are replayed into VoiceRecognizer instead of being clipped.
-            capturePendingSeedPCM16(maxSeconds: 0.45)
+            // Preserve up to ~950ms of user speech that triggered barge-in (covering the 360ms trigger
+            // + async speaker-gate probe) so opening words ("等一下/不对/停") are never clipped.
+            capturePendingSeedPCM16(maxSeconds: 0.95)
 
             diagLogger.log(BargeInDiagRecord(
                 timestampEpochSec: Date().timeIntervalSince1970,

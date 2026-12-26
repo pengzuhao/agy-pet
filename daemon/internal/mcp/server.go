@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/packs"
@@ -606,10 +607,15 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_app_state",
 			"title":       "App State Hydration",
-			"description": "App-only tool for panel.html to fetch full AGY-Pet runtime state, config, and character packs.",
+			"description": "App-only tool for panel.html to fetch full AGY-Pet runtime state, config, companion chat models, and character packs.",
 			"inputSchema": map[string]any{
-				"type":                 "object",
-				"properties":           map[string]any{},
+				"type": "object",
+				"properties": map[string]any{
+					"refreshModels": map[string]any{
+						"type":        "boolean",
+						"description": "When true, bypasses the 10-minute model cache and refreshes available companion chat models.",
+					},
+				},
 				"additionalProperties": false,
 			},
 			"_meta": appOnlyMeta,
@@ -617,7 +623,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_app_update_config",
 			"title":       "App Config Update",
-			"description": "App-only tool for panel.html to merge a partial configuration patch into AGY-Pet (including runtimeMode and the 5 resource service toggles).",
+			"description": "App-only tool for panel.html to merge a partial configuration patch into AGY-Pet (including runtimeMode, companionModel, and the 5 resource service toggles).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -630,8 +636,12 @@ func (s *Server) toolDefinitions() []map[string]any {
 					"petWindowEnabled":     map[string]any{"type": "boolean"},
 					"ttsEnabled":           map[string]any{"type": "boolean"},
 					"sttEnabled":           map[string]any{"type": "boolean"},
-					"companionEnabled":     map[string]any{"type": "boolean"},
-					"systemMonitorEnabled": map[string]any{"type": "boolean"},
+					"companionEnabled":              map[string]any{"type": "boolean"},
+					"companionModel":                map[string]any{"type": "string"},
+					"companionKnowledgeReadEnabled": map[string]any{"type": "boolean"},
+					"companionIdeContextEnabled":    map[string]any{"type": "boolean"},
+					"companionProfileEnabled":       map[string]any{"type": "boolean"},
+					"systemMonitorEnabled":          map[string]any{"type": "boolean"},
 					"packIdleMotions":      map[string]any{"type": "object"},
 					"packWorkMotions":      map[string]any{"type": "object"},
 					"packBusyMotions":      map[string]any{"type": "object"},
@@ -740,7 +750,7 @@ func (s *Server) handleToolsCall(ctx context.Context, rawParams json.RawMessage)
 	case "pet_launch_desktop":
 		return s.toolLaunchDesktop(ctx, args), nil
 	case "pet_app_state":
-		return s.toolAppState(ctx), nil
+		return s.toolAppState(ctx, args), nil
 	case "pet_app_update_config":
 		return s.toolAppUpdateConfig(ctx, args), nil
 	case "pet_app_lifecycle":
@@ -782,30 +792,39 @@ type runtimeInfo struct {
 	Version string `json:"version"`
 }
 
+type companionMemorySummary struct {
+	ProfileCount            int  `json:"profileCount"`
+	RecentTurnsCount        int  `json:"recentTurnsCount"`
+	KnowledgeVaultAvailable bool `json:"knowledgeVaultAvailable"`
+	KnowledgeActiveCount    int  `json:"knowledgeActiveCount"`
+}
+
 type panelStatePayload struct {
-	DaemonOnline              bool                  `json:"daemonOnline"`
-	DaemonURL                 string                `json:"daemonUrl"`
-	Platform                  string                `json:"platform"`
-	LSConnected               bool                  `json:"lsConnected"`
-	LSReconnectHint           string                `json:"ls_reconnect_hint,omitempty"`
-	RuntimeMode               string                `json:"runtimeMode"`
-	TTSStatus                 string                `json:"ttsStatus"`
-	STTStatus                 string                `json:"sttStatus"`
-	CompanionStatus           string                `json:"companionStatus"`
-	PetWindowEnabled          bool                  `json:"petWindowEnabled"`
-	SystemMonitorEnabled      bool                  `json:"systemMonitorEnabled"`
-	State                     model.PetState        `json:"state"`
-	ShowcaseActive            bool                  `json:"showcaseActive"`
-	RunningTasks              int                   `json:"runningTasks"`
-	PendingApprovals          int                   `json:"pendingApprovals"`
-	CompletedTasks            int                   `json:"completedTasks"`
-	ActiveSessions            []model.ActiveSession `json:"activeSessions,omitempty"`
-	Config                    model.Config          `json:"config"`
-	CurrentPack               *packSummary          `json:"currentPack,omitempty"`
-	IdleMotion                idleMotionSummary     `json:"idleMotion"`
-	Packs                     []packSummary         `json:"packs"`
-	CurrentPackPreviewDataURL string                `json:"currentPackPreviewDataUrl,omitempty"`
-	Runtime                   *runtimeInfo          `json:"runtime,omitempty"`
+	DaemonOnline              bool                           `json:"daemonOnline"`
+	DaemonURL                 string                         `json:"daemonUrl"`
+	Platform                  string                         `json:"platform"`
+	LSConnected               bool                           `json:"lsConnected"`
+	LSReconnectHint           string                         `json:"ls_reconnect_hint,omitempty"`
+	RuntimeMode               string                         `json:"runtimeMode"`
+	TTSStatus                 string                         `json:"ttsStatus"`
+	STTStatus                 string                         `json:"sttStatus"`
+	CompanionStatus           string                         `json:"companionStatus"`
+	PetWindowEnabled          bool                           `json:"petWindowEnabled"`
+	SystemMonitorEnabled      bool                           `json:"systemMonitorEnabled"`
+	State                     model.PetState                 `json:"state"`
+	ShowcaseActive            bool                           `json:"showcaseActive"`
+	RunningTasks              int                            `json:"runningTasks"`
+	PendingApprovals          int                            `json:"pendingApprovals"`
+	CompletedTasks            int                            `json:"completedTasks"`
+	ActiveSessions            []model.ActiveSession          `json:"activeSessions,omitempty"`
+	Config                    model.Config                   `json:"config"`
+	CompanionModels           *model.CompanionModelsResponse `json:"companionModels,omitempty"`
+	CompanionMemory           *companionMemorySummary        `json:"companionMemory,omitempty"`
+	CurrentPack               *packSummary                   `json:"currentPack,omitempty"`
+	IdleMotion                idleMotionSummary              `json:"idleMotion"`
+	Packs                     []packSummary                  `json:"packs"`
+	CurrentPackPreviewDataURL string                         `json:"currentPackPreviewDataUrl,omitempty"`
+	Runtime                   *runtimeInfo                   `json:"runtime,omitempty"`
 }
 
 func summarizePack(m model.PackManifest) packSummary {
@@ -841,6 +860,10 @@ func resolveIdleMotion(cfg model.Config, packID string) idleMotionSummary {
 }
 
 func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bool) panelStatePayload {
+	return s.buildPanelPayloadWithOptions(ctx, includeOfflinePreview, false, false)
+}
+
+func (s *Server) buildPanelPayloadWithOptions(ctx context.Context, includeOfflinePreview bool, includeModels bool, refreshModels bool) panelStatePayload {
 	health, online := s.fetchHealth(ctx)
 
 	var (
@@ -1000,7 +1023,65 @@ func (s *Server) buildPanelPayload(ctx context.Context, includeOfflinePreview bo
 			payload.CurrentPackPreviewDataURL = dataURL
 		}
 	}
+	if includeModels {
+		payload.CompanionModels = s.resolveCompanionModels(ctx, online, cfg.CompanionModel, refreshModels)
+		payload.CompanionMemory = s.resolveCompanionMemorySummary(ctx, online)
+	}
 	return payload
+}
+
+func (s *Server) resolveCompanionMemorySummary(ctx context.Context, online bool) *companionMemorySummary {
+	if online {
+		if resp, err := s.fetchCompanionMemory(ctx); err == nil && resp != nil && resp.OK {
+			return &companionMemorySummary{
+				ProfileCount:            len(resp.ProfileNotes),
+				RecentTurnsCount:        resp.RecentTurnsCount,
+				KnowledgeVaultAvailable: resp.KnowledgeVaultAvailable,
+				KnowledgeActiveCount:    resp.KnowledgeActiveCount,
+			}
+		}
+	}
+	cfgDir := filepath.Dir(config.DefaultPath())
+	if s.cfgStore != nil && strings.TrimSpace(s.cfgStore.Path()) != "" {
+		cfgDir = filepath.Dir(s.cfgStore.Path())
+	} else if s.dataDir != "" {
+		cfgDir = s.dataDir
+	}
+	profileCount := agy.NewProfileStore(filepath.Join(cfgDir, "companion_profile.json")).Count()
+	recentCount := 0
+	if raw, err := os.ReadFile(filepath.Join(cfgDir, "companion_memory.json")); err == nil && len(raw) > 0 {
+		var turns []model.CompanionRecentTurn
+		if json.Unmarshal(raw, &turns) == nil {
+			recentCount = len(turns)
+		}
+	}
+	vaultStatus := agy.NewReadOnlyKnowledgeStore("").Status()
+	return &companionMemorySummary{
+		ProfileCount:            profileCount,
+		RecentTurnsCount:        recentCount,
+		KnowledgeVaultAvailable: vaultStatus.Available,
+		KnowledgeActiveCount:    vaultStatus.ActiveCount,
+	}
+}
+
+func (s *Server) resolveCompanionModels(ctx context.Context, online bool, currentModel string, refresh bool) *model.CompanionModelsResponse {
+	if online {
+		if resp, err := s.fetchCompanionModels(ctx, refresh); err == nil && resp != nil && len(resp.Models) > 0 {
+			return resp
+		}
+	}
+	cur := strings.TrimSpace(currentModel)
+	eff := cur
+	if eff == "" {
+		eff = agy.DefaultCompanionModelID
+	}
+	return &model.CompanionModelsResponse{
+		OK:             true,
+		CurrentModel:   cur,
+		EffectiveModel: eff,
+		Source:         "fallback",
+		Models:         agy.DefaultFallbackCompanionModels(),
+	}
 }
 
 func (s *Server) readPackClipAlign(packID string) json.RawMessage {
@@ -1086,7 +1167,7 @@ func (s *Server) toolOpenPanel(ctx context.Context, rawArgs json.RawMessage) too
 			return errResult("打开面板并切换角色失败: "+err.Error(), nil)
 		}
 	}
-	payload := s.buildPanelPayload(ctx, false)
+	payload := s.buildPanelPayloadWithOptions(ctx, false, true, false)
 	return okResult(formatStatusSummary(payload), payload)
 }
 
@@ -1360,8 +1441,14 @@ func (s *Server) toolLaunchDesktop(ctx context.Context, rawArgs json.RawMessage)
 	return okResult(label, payload)
 }
 
-func (s *Server) toolAppState(ctx context.Context) toolResult {
-	payload := s.buildPanelPayload(ctx, true)
+func (s *Server) toolAppState(ctx context.Context, rawArgs json.RawMessage) toolResult {
+	var args struct {
+		RefreshModels bool `json:"refreshModels"`
+	}
+	if len(bytes.TrimSpace(rawArgs)) > 0 {
+		_ = json.Unmarshal(rawArgs, &args)
+	}
+	payload := s.buildPanelPayloadWithOptions(ctx, true, true, args.RefreshModels)
 	return okResult(formatStatusSummary(payload), payload)
 }
 
@@ -1384,7 +1471,7 @@ func (s *Server) toolAppUpdateConfig(ctx context.Context, rawArgs json.RawMessag
 	if err != nil {
 		return errResult("保存配置失败: "+err.Error(), nil)
 	}
-	payload := s.buildPanelPayload(ctx, true)
+	payload := s.buildPanelPayloadWithOptions(ctx, true, true, false)
 	msg := "配置已更新并实时同步到桌宠"
 	if !viaDaemon {
 		msg = "配置已写入本地 config.json（启动桌面宠后生效）"
@@ -1644,6 +1731,38 @@ func (s *Server) fetchDaemonPacks(ctx context.Context) ([]model.PackManifest, er
 		return nil, fmt.Errorf("unexpected status %d", status)
 	}
 	return list, nil
+}
+
+func (s *Server) fetchCompanionModels(ctx context.Context, refresh bool) (*model.CompanionModelsResponse, error) {
+	endpoint := "/api/companion/models"
+	if refresh {
+		endpoint += "?refresh=1"
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var resp model.CompanionModelsResponse
+	status, err := s.getJSON(reqCtx, endpoint, &resp)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK || !resp.OK {
+		return nil, fmt.Errorf("unexpected status %d", status)
+	}
+	return &resp, nil
+}
+
+func (s *Server) fetchCompanionMemory(ctx context.Context) (*model.CompanionMemoryResponse, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	var resp model.CompanionMemoryResponse
+	status, err := s.getJSON(reqCtx, "/api/companion/memory", &resp)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK || !resp.OK {
+		return nil, fmt.Errorf("unexpected status %d", status)
+	}
+	return &resp, nil
 }
 
 func (s *Server) listAvailablePacks(ctx context.Context) []model.PackManifest {

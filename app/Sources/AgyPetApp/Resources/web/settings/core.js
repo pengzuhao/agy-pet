@@ -23,6 +23,11 @@
     return (injected || state.baseUrl || initialDaemonUrl || defaultDaemonOrigin).replace(/\/+$/, '');
   }
 
+  const DEFAULT_COMPANION_MODELS = [
+    { id: '', label: '自动最快（推荐 · Gemini Helium Low）', recommended: true },
+    { id: 'gemini-helium-low', label: 'Gemini Helium (Low)', recommended: false }
+  ];
+
   const state = {
     config: {
       packId: 'dafeiyu',
@@ -42,6 +47,10 @@
       ttsEnabled: true,
       sttEnabled: true,
       companionEnabled: true,
+      companionModel: '',
+      companionKnowledgeReadEnabled: true,
+      companionIdeContextEnabled: true,
+      companionProfileEnabled: true,
       sttBackend: 'qwen3_asr',
       sttHotwords: ['Antigravity', 'AGY-Pet', '大肥鱼', 'DeepSeek', 'Grok', 'Grok 娘', 'Claude', 'Claude 大小姐', 'Gemini', 'Gemini 娘', 'GPT', 'GPT 大小姐', 'G姐', '千问娘', 'Qwen', 'Qwen3', '美女豆姐', '豆姐', '憨批豆包', '豆包', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'PR', 'API', 'CPU', 'RAM', 'MLX', 'Daemon', 'Cursor', 'Bug', 'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'],
       sttSilenceTimeoutSec: 2.8,
@@ -70,6 +79,17 @@
     personas: [],
     voices: [],
     packs: [],
+    companionModels: DEFAULT_COMPANION_MODELS.slice(),
+    companionEffectiveModel: 'gemini-helium-low',
+    companionAutoEffectiveModel: 'gemini-helium-low',
+    companionModelsSource: '',
+    companionModelsLoading: false,
+    companionModelsMessage: '',
+    companionModelsError: '',
+    companionMemory: null,
+    companionMemoryLoading: false,
+    companionMemoryMessage: '',
+    companionMemoryError: '',
     packCatalog: [],
     hotkeys: [],
     connected: false,
@@ -256,6 +276,8 @@
     if (tab === 'general') {
       if (modules.general && modules.general.syncScaleUI) modules.general.syncScaleUI();
       if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
+      if (modules.general && modules.general.renderCompanionModels) modules.general.renderCompanionModels();
+      if (modules.general && modules.general.renderCompanionMemory) modules.general.renderCompanionMemory();
       if (modules.general && modules.general.renderVoiceRuntimeStatus) modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
       if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
     } else if (tab === 'packs') {
@@ -854,11 +876,306 @@
     }
   }
 
+  let companionModelsFeedbackTimer = null;
+
+  function applyCompanionModels(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    if (Array.isArray(payload.models) && payload.models.length > 0) {
+      state.companionModels = payload.models.map((item) => {
+        const id = String((item && item.id) != null ? item.id : '').trim();
+        const label = String((item && item.label) || '').trim() || (id || '自动最快（推荐）');
+        return { id, label, recommended: !!(item && item.recommended) };
+      });
+    }
+    if (typeof payload.effectiveModel === 'string' && payload.effectiveModel.trim()) {
+      const eff = payload.effectiveModel.trim();
+      state.companionEffectiveModel = eff;
+      const curCfgModel = String((state.config && state.config.companionModel) || '').trim();
+      if (!curCfgModel) {
+        state.companionAutoEffectiveModel = eff;
+      }
+    }
+    if (typeof payload.source === 'string') {
+      state.companionModelsSource = payload.source.trim();
+    }
+    if (typeof payload.loading === 'boolean') {
+      state.companionModelsLoading = payload.loading;
+    }
+    clearTimeout(companionModelsFeedbackTimer);
+    if (typeof payload.error === 'string' && payload.error.trim()) {
+      state.companionModelsError = payload.error.trim();
+      state.companionModelsMessage = '';
+      companionModelsFeedbackTimer = setTimeout(() => {
+        state.companionModelsError = '';
+        if (modules.general && modules.general.renderCompanionModels) {
+          modules.general.renderCompanionModels();
+        }
+      }, 4500);
+    } else if (typeof payload.message === 'string' && payload.message.trim()) {
+      state.companionModelsError = '';
+      state.companionModelsMessage = payload.message.trim();
+      companionModelsFeedbackTimer = setTimeout(() => {
+        state.companionModelsMessage = '';
+        if (modules.general && modules.general.renderCompanionModels) {
+          modules.general.renderCompanionModels();
+        }
+      }, 3200);
+    } else if (!state.companionModelsLoading) {
+      state.companionModelsError = '';
+      state.companionModelsMessage = '';
+    }
+    if (modules.general && modules.general.renderCompanionModels) {
+      modules.general.renderCompanionModels();
+    }
+  }
+
+  async function refreshCompanionModels() {
+    if (state.companionModelsLoading) return;
+    state.companionModelsLoading = true;
+    state.companionModelsError = '';
+    state.companionModelsMessage = '';
+    if (modules.general && modules.general.renderCompanionModels) {
+      modules.general.renderCompanionModels();
+    }
+    if (bridge) {
+      postNative({ type: 'refreshCompanionModels' });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/companion/models?refresh=1`, { method: 'GET' });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      applyCompanionModels({
+        models: data.models,
+        effectiveModel: data.effectiveModel,
+        source: data.source,
+        loading: false,
+        message: '已刷新模型列表'
+      });
+    } catch (err) {
+      applyCompanionModels({
+        loading: false,
+        error: '刷新失败，已保留当前列表'
+      });
+    }
+  }
+
+  let companionMemoryFeedbackTimer = null;
+
+  function normalizeCompanionMemoryStatus(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const notes = Array.isArray(raw.profileNotes)
+      ? raw.profileNotes
+        .filter((item) => item && typeof item === 'object')
+        .map((item) => ({
+          id: String(item.id || '').trim(),
+          text: String(item.text || '').trim(),
+          updatedAt: String(item.updatedAt || '').trim()
+        }))
+        .filter((item) => item.text.length > 0)
+      : [];
+    const turns = Array.isArray(raw.recentTurns) ? raw.recentTurns : [];
+    const turnsCount = Number.isFinite(Number(raw.recentTurnsCount))
+      ? Math.max(0, Math.round(Number(raw.recentTurnsCount)))
+      : turns.length;
+    const avail = !!raw.knowledgeVaultAvailable;
+    const activeCount = Math.max(0, Math.round(Number(raw.knowledgeActiveCount) || 0));
+    return {
+      ok: raw.ok !== false,
+      recentTurnsCount: turnsCount,
+      recentTurns: turns,
+      profileNotes: notes,
+      knowledgeVaultAvailable: avail,
+      knowledgeVaultSource: String(raw.knowledgeVaultSource || (avail ? 'memloom_readonly' : 'none')).trim(),
+      knowledgeActiveCount: activeCount,
+      lastKnowledgeRecallCount: Math.max(0, Math.round(Number(raw.lastKnowledgeRecallCount) || 0)),
+      lastIdeContextWorkspace: String(raw.lastIdeContextWorkspace || '').trim()
+    };
+  }
+
+  function applyCompanionMemory(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const hasEnvelope = Object.prototype.hasOwnProperty.call(payload, 'status')
+      || Object.prototype.hasOwnProperty.call(payload, 'loading')
+      || Object.prototype.hasOwnProperty.call(payload, 'message')
+      || Object.prototype.hasOwnProperty.call(payload, 'error');
+    const rawStatus = hasEnvelope ? payload.status : payload;
+    if (rawStatus && typeof rawStatus === 'object') {
+      state.companionMemory = normalizeCompanionMemoryStatus(rawStatus);
+    }
+    if (typeof payload.loading === 'boolean') {
+      state.companionMemoryLoading = payload.loading;
+    }
+    clearTimeout(companionMemoryFeedbackTimer);
+    if (typeof payload.error === 'string' && payload.error.trim()) {
+      state.companionMemoryError = payload.error.trim();
+      state.companionMemoryMessage = '';
+      companionMemoryFeedbackTimer = setTimeout(() => {
+        state.companionMemoryError = '';
+        if (modules.general && modules.general.renderCompanionMemory) {
+          modules.general.renderCompanionMemory();
+        }
+      }, 4500);
+    } else if (typeof payload.message === 'string' && payload.message.trim()) {
+      state.companionMemoryError = '';
+      state.companionMemoryMessage = payload.message.trim();
+      companionMemoryFeedbackTimer = setTimeout(() => {
+        state.companionMemoryMessage = '';
+        if (modules.general && modules.general.renderCompanionMemory) {
+          modules.general.renderCompanionMemory();
+        }
+      }, 3200);
+    } else if (!state.companionMemoryLoading) {
+      state.companionMemoryError = '';
+      state.companionMemoryMessage = '';
+    }
+    if (modules.general && modules.general.renderCompanionMemory) {
+      modules.general.renderCompanionMemory();
+    }
+  }
+
+  async function refreshCompanionMemory(options) {
+    const opts = options || {};
+    const silent = !!opts.silent;
+    if (state.companionMemoryLoading) return;
+    state.companionMemoryLoading = true;
+    state.companionMemoryError = '';
+    state.companionMemoryMessage = '';
+    if (modules.general && modules.general.renderCompanionMemory) {
+      modules.general.renderCompanionMemory();
+    }
+    if (bridge) {
+      postNative({ type: 'refreshCompanionMemory' });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/companion/memory`, { method: 'GET' });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      applyCompanionMemory({
+        status: data,
+        loading: false,
+        message: silent ? '' : '已刷新小本本与知识库状态'
+      });
+    } catch (err) {
+      applyCompanionMemory({
+        loading: false,
+        error: silent ? '' : '刷新失败，请确认本地 agy-petd 正在运行'
+      });
+    }
+  }
+
+  async function addCompanionProfileNote(text) {
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return;
+    const clipped = Array.from(trimmed).slice(0, 80).join('');
+    state.companionMemoryLoading = true;
+    state.companionMemoryError = '';
+    state.companionMemoryMessage = '';
+    if (modules.general && modules.general.renderCompanionMemory) {
+      modules.general.renderCompanionMemory();
+    }
+    if (bridge) {
+      postNative({ type: 'addCompanionProfileNote', text: clipped });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/companion/profile/note`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clipped })
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      applyCompanionMemory({ status: data, loading: false, message: '已记入宠物小本本' });
+    } catch (err) {
+      applyCompanionMemory({ loading: false, error: '保存失败，请确认本地 agy-petd 正在运行' });
+    }
+  }
+
+  async function deleteCompanionProfileNote(id) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) return;
+    state.companionMemoryLoading = true;
+    state.companionMemoryError = '';
+    state.companionMemoryMessage = '';
+    if (modules.general && modules.general.renderCompanionMemory) {
+      modules.general.renderCompanionMemory();
+    }
+    if (bridge) {
+      postNative({ type: 'deleteCompanionProfileNote', id: cleanId });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/companion/profile/note/${encodeURIComponent(cleanId)}`, {
+        method: 'DELETE'
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      applyCompanionMemory({ status: data, loading: false, message: '已删除该条记录' });
+    } catch (err) {
+      applyCompanionMemory({ loading: false, error: '删除失败，请刷新后重试' });
+    }
+  }
+
+  async function clearCompanionMemory(scope) {
+    const norm = String(scope || 'profile').trim().toLowerCase();
+    const resolvedScope = (norm === 'recent' || norm === 'all') ? norm : 'profile';
+    state.companionMemoryLoading = true;
+    state.companionMemoryError = '';
+    state.companionMemoryMessage = '';
+    if (modules.general && modules.general.renderCompanionMemory) {
+      modules.general.renderCompanionMemory();
+    }
+    if (bridge) {
+      postNative({ type: 'clearCompanionMemory', scope: resolvedScope });
+      return;
+    }
+    const base = getDaemonBaseUrl();
+    try {
+      const resp = await fetch(`${base}/api/companion/profile/clear`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: resolvedScope })
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok || !data || data.ok === false) {
+        throw new Error((data && data.error) || `HTTP ${resp.status}`);
+      }
+      const msg = resolvedScope === 'recent'
+        ? '已清空近聊记录'
+        : (resolvedScope === 'all' ? '已清空小本本与近聊记录' : '已清空宠物小本本');
+      applyCompanionMemory({ status: data, loading: false, message: msg });
+    } catch (err) {
+      applyCompanionMemory({ loading: false, error: '清空失败，请确认本地 agy-petd 正在运行' });
+    }
+  }
+
   window.__agySettings = {
     bridge,
     isWindowsPlatform,
     postNative,
     getDaemonBaseUrl,
+    DEFAULT_COMPANION_MODELS,
+    applyCompanionModels,
+    refreshCompanionModels,
+    applyCompanionMemory,
+    refreshCompanionMemory,
+    addCompanionProfileNote,
+    deleteCompanionProfileNote,
+    clearCompanionMemory,
     fetchVoiceRuntime,
     startVoiceSetup,
     stopVoiceProcess,
@@ -902,6 +1219,21 @@
       if (Array.isArray(data.personas)) state.personas = data.personas;
       if (Array.isArray(data.voices)) state.voices = data.voices;
       if (Array.isArray(data.packs)) state.packs = data.packs;
+      if (Array.isArray(data.companionModels) && data.companionModels.length > 0) {
+        state.companionModels = data.companionModels;
+      }
+      if (typeof data.companionEffectiveModel === 'string' && data.companionEffectiveModel.trim()) {
+        state.companionEffectiveModel = data.companionEffectiveModel.trim();
+        if (!String((state.config && state.config.companionModel) || '').trim()) {
+          state.companionAutoEffectiveModel = state.companionEffectiveModel;
+        }
+      }
+      if (typeof data.companionModelsSource === 'string') {
+        state.companionModelsSource = data.companionModelsSource.trim();
+      }
+      if (data.companionMemory && typeof data.companionMemory === 'object') {
+        state.companionMemory = normalizeCompanionMemoryStatus(data.companionMemory);
+      }
       if (Array.isArray(data.hotkeys)) state.hotkeys = data.hotkeys;
       state.connected = !!data.connected;
       if (typeof data.showcaseActive === 'boolean') state.showcaseActive = data.showcaseActive;
@@ -981,6 +1313,12 @@
     updateOwnerVoiceprintStatus(status) {
       applyOwnerVoiceprintStatus(status);
     },
+    updateCompanionModels(payload) {
+      applyCompanionModels(payload);
+    },
+    updateCompanionMemory(payload) {
+      applyCompanionMemory(payload);
+    },
     onOwnerEnrollProgress(payload) {
       if (modules.persona && modules.persona.onOwnerEnrollProgress) modules.persona.onOwnerEnrollProgress(payload);
     },
@@ -1046,6 +1384,7 @@
       fetchVoiceRuntime();
       fetchVoiceProviders();
       fetchOwnerVoiceprintStatus();
+      refreshCompanionMemory({ silent: true });
     }
   }
   if (document.readyState === 'complete') {

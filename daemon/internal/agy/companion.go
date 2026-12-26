@@ -9,10 +9,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
 
 // CompanionPromptMarker is embedded in companion brain user messages so hooks
@@ -53,14 +54,20 @@ type CompanionReply struct {
 
 // CompanionContext carries dynamic pack identity, live system status, verbosity settings, and clock context into CompanionBrain.
 type CompanionContext struct {
-	PackSelfName      string
-	PackBio           string
-	SystemSummary     string
-	SessionsSummary   string
-	VoiceVerbosity    string // auto | concise | balanced | text_only
-	VerbosityOverride string // L0 | L1 | L2 | L3 (optional per-turn voice command override)
-	ForceTextOnly     bool
-	Now               time.Time
+	PackSelfName         string
+	PackBio              string
+	SystemSummary        string
+	SessionsSummary      string
+	ActiveWorkspace      string
+	IDEContextSummary    string
+	IDEContextWorkspace  string
+	KnowledgeReadEnabled *bool
+	IdeContextEnabled    *bool
+	ProfileEnabled       *bool
+	VoiceVerbosity       string // auto | concise | balanced | text_only
+	VerbosityOverride    string // L0 | L1 | L2 | L3 (optional per-turn voice command override)
+	ForceTextOnly        bool
+	Now                  time.Time
 }
 
 // DualTrackReply represents the parsed L0-L3 voice + optional detail card output.
@@ -242,23 +249,32 @@ const maxCompanionMemoryTurns = 16
 // background task summarization never blocks foreground voice chat, persistent multi-turn memory
 // with barge-in truncation, and tracks its own conversation IDs to prevent hook self-loops.
 type CompanionBrain struct {
-	mu               sync.Mutex
-	backend          CompanionBackend
-	summaryBackend   CompanionBackend
-	directLLM        *DirectLLMBackend
-	ownConvIDs       map[string]struct{}
-	memoryTurns      []CompanionMemoryTurn
-	memoryPath       string
-	inFlightUser     string
-	inFlightChar     string
-	inFlightTime     time.Time
-	inFlightRecorded bool
-	activeTurns      int
-	idleTimeout      time.Duration
-	idleTimer        *time.Timer
-	closed           bool
-	lsConnectedFn    func() bool
-	dispatchInfoFn   func() (lsConnected bool, preferredAgent string, resolvedTarget string)
+	mu                       sync.Mutex
+	agyBin                   string
+	preferredModel           string
+	backend                  CompanionBackend
+	summaryBackend           CompanionBackend
+	directLLM                *DirectLLMBackend
+	ownConvIDs               map[string]struct{}
+	memoryTurns              []CompanionMemoryTurn
+	memoryPath               string
+	profileStore             *ProfileStore
+	knowledgeStore           *ReadOnlyKnowledgeStore
+	knowledgeReadEnabled     bool
+	ideContextEnabled        bool
+	profileEnabled           bool
+	lastKnowledgeRecallCount int
+	lastIdeContextWorkspace  string
+	inFlightUser             string
+	inFlightChar             string
+	inFlightTime             time.Time
+	inFlightRecorded         bool
+	activeTurns              int
+	idleTimeout              time.Duration
+	idleTimer                *time.Timer
+	closed                   bool
+	lsConnectedFn            func() bool
+	dispatchInfoFn           func() (lsConnected bool, preferredAgent string, resolvedTarget string)
 }
 
 // EnablePersistentMemory loads rolling conversation history from filePath and persists future turns atomically.
@@ -282,6 +298,144 @@ func (c *CompanionBrain) EnablePersistentMemory(filePath string) {
 	c.mu.Unlock()
 }
 
+// EnablePersistentProfile initializes the isolated pet long-term notebook store (0600 atomic JSON).
+func (c *CompanionBrain) EnablePersistentProfile(filePath string) {
+	p := strings.TrimSpace(filePath)
+	if p == "" {
+		p = DefaultProfilePath()
+	}
+	store := NewProfileStore(p)
+	c.mu.Lock()
+	c.profileStore = store
+	c.mu.Unlock()
+}
+
+// EnableReadOnlyKnowledge attaches a strictly read-only work knowledge vault store (e.g. ~/.memloom/vault).
+func (c *CompanionBrain) EnableReadOnlyKnowledge(vaultDir string) {
+	store := NewReadOnlyKnowledgeStore(vaultDir)
+	c.mu.Lock()
+	c.knowledgeStore = store
+	c.mu.Unlock()
+}
+
+// SetMemoryOptions updates the runtime feature flags for read-through knowledge/IDE context and pet profile.
+func (c *CompanionBrain) SetMemoryOptions(knowledgeRead, ideContext, profile bool) {
+	c.mu.Lock()
+	c.knowledgeReadEnabled = knowledgeRead
+	c.ideContextEnabled = ideContext
+	c.profileEnabled = profile
+	c.mu.Unlock()
+}
+
+// ProfileNotes returns a copy of all notes stored in the isolated pet notebook.
+func (c *CompanionBrain) ProfileNotes() []ProfileNote {
+	c.mu.Lock()
+	ps := c.profileStore
+	c.mu.Unlock()
+	if ps == nil {
+		return []ProfileNote{}
+	}
+	return ps.List()
+}
+
+// UpsertProfileNote adds or updates a note in the isolated pet notebook (never writes to external vaults).
+func (c *CompanionBrain) UpsertProfileNote(text string) (ProfileNote, error) {
+	c.mu.Lock()
+	if c.profileStore == nil {
+		c.profileStore = NewProfileStore("")
+	}
+	ps := c.profileStore
+	c.mu.Unlock()
+	note, _, err := ps.Upsert(text)
+	return note, err
+}
+
+// DeleteProfileNote deletes a note by ID from the isolated pet notebook.
+func (c *CompanionBrain) DeleteProfileNote(id string) (bool, error) {
+	c.mu.Lock()
+	ps := c.profileStore
+	c.mu.Unlock()
+	if ps == nil {
+		return false, nil
+	}
+	return ps.Delete(id)
+}
+
+// ClearMemory clears the requested pet-only store ("profile" | "recent" | "all", default "profile").
+// Strictly NEVER touches the external read-only knowledge vault.
+func (c *CompanionBrain) ClearMemory(scope string) error {
+	norm := strings.ToLower(strings.TrimSpace(scope))
+	if norm == "" {
+		norm = "profile"
+	}
+	switch norm {
+	case "profile", "recent", "all":
+	default:
+		return fmt.Errorf("invalid clear scope %q (expected profile, recent, or all)", scope)
+	}
+
+	var ps *ProfileStore
+	c.mu.Lock()
+	ps = c.profileStore
+	if norm == "recent" || norm == "all" {
+		c.memoryTurns = make([]CompanionMemoryTurn, 0)
+		c.persistMemoryLocked()
+	}
+	c.mu.Unlock()
+
+	if (norm == "profile" || norm == "all") && ps != nil {
+		if err := ps.Clear(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MemorySnapshot returns the complete read-through / write-split companion memory status payload.
+func (c *CompanionBrain) MemorySnapshot() model.CompanionMemoryResponse {
+	c.mu.Lock()
+	turns := make([]model.CompanionRecentTurn, len(c.memoryTurns))
+	for i, t := range c.memoryTurns {
+		turns[i] = model.CompanionRecentTurn{
+			Time:      t.Time,
+			Character: t.Character,
+			User:      t.User,
+			Assistant: t.Assistant,
+		}
+	}
+	ps := c.profileStore
+	ks := c.knowledgeStore
+	lastRecall := c.lastKnowledgeRecallCount
+	lastWS := c.lastIdeContextWorkspace
+	c.mu.Unlock()
+
+	notes := []model.CompanionProfileNote{}
+	if ps != nil {
+		notes = ps.List()
+	}
+
+	vaultStatus := KnowledgeVaultStatus{
+		Available:   false,
+		Source:      "none",
+		ActiveCount: 0,
+	}
+	if ks != nil {
+		vaultStatus = ks.Status()
+	}
+
+	return model.CompanionMemoryResponse{
+		OK:                       true,
+		RecentTurnsCount:         len(turns),
+		RecentTurns:              turns,
+		ProfileNotes:             notes,
+		KnowledgeVaultAvailable:  vaultStatus.Available,
+		KnowledgeVaultSource:     vaultStatus.Source,
+		KnowledgeActiveCount:     vaultStatus.ActiveCount,
+		LastKnowledgeRecallCount: lastRecall,
+		LastIdeContextWorkspace:  lastWS,
+	}
+}
+
 func (c *CompanionBrain) formatRecentMemoryBlock(maxTurns int) string {
 	c.mu.Lock()
 	if len(c.memoryTurns) == 0 {
@@ -303,29 +457,36 @@ func (c *CompanionBrain) formatRecentMemoryBlock(maxTurns int) string {
 		if charTag == "" {
 			charTag = "你"
 		}
+		assistantBrief := truncateRunes(turn.Assistant, 160)
 		if turn.Time != "" {
-			sb.WriteString(fmt.Sprintf("- [%s] 主人：%s\n  %s：%s\n", turn.Time, turn.User, charTag, turn.Assistant))
+			sb.WriteString(fmt.Sprintf("- [%s] 主人：%s\n  %s：%s\n", turn.Time, turn.User, charTag, assistantBrief))
 		} else {
-			sb.WriteString(fmt.Sprintf("- 主人：%s\n  %s：%s\n", turn.User, charTag, turn.Assistant))
+			sb.WriteString(fmt.Sprintf("- 主人：%s\n  %s：%s\n", turn.User, charTag, assistantBrief))
 		}
 	}
 	return sb.String()
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return s
+	}
+	rs := []rune(s)
+	if len(rs) <= maxRunes {
+		return s
+	}
+	return strings.TrimSpace(string(rs[:maxRunes])) + "…"
+}
+
 func (c *CompanionBrain) persistMemoryLocked() {
 	memPath := c.memoryPath
-	if memPath == "" || len(c.memoryTurns) == 0 {
+	if memPath == "" {
 		return
 	}
 	snapshot := make([]CompanionMemoryTurn, len(c.memoryTurns))
 	copy(snapshot, c.memoryTurns)
-	if data, err := json.MarshalIndent(snapshot, "", "  "); err == nil {
-		_ = os.MkdirAll(filepath.Dir(memPath), 0o755)
-		tmp := memPath + ".tmp"
-		if err := os.WriteFile(tmp, data, 0o644); err == nil {
-			_ = os.Rename(tmp, memPath)
-		}
-	}
+	_ = writeJSONAtomic0600(memPath, snapshot)
 }
 
 func (c *CompanionBrain) recordMemoryTurn(ctx context.Context, now time.Time, character, userText, assistantText string) {
@@ -362,6 +523,19 @@ func (c *CompanionBrain) MemoryTurns() []CompanionMemoryTurn {
 	out := make([]CompanionMemoryTurn, len(c.memoryTurns))
 	copy(out, c.memoryTurns)
 	return out
+}
+
+// DiscardInFlightTurn clears an unplayed in-flight user turn (for example when the user
+// adds supplemental speech while the companion is still in `.thinking`) without writing an
+// "[interrupted]" placeholder entry into persistent memory.
+func (c *CompanionBrain) DiscardInFlightTurn() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	hadInFlight := !c.inFlightRecorded && strings.TrimSpace(c.inFlightUser) != ""
+	c.inFlightUser = ""
+	c.inFlightChar = ""
+	c.inFlightRecorded = true
+	return hadInFlight
 }
 
 // TruncateLastAssistantTurn accurately truncates the most recent assistant reply in memoryTurns
@@ -475,24 +649,89 @@ func (c *CompanionBrain) SetDispatchInfoProvider(fn func() (lsConnected bool, pr
 // NewCompanionBrain creates a CompanionBrain backed by persistent agy flash_lite CLI,
 // with a separate summaryBackend so background task summaries never block foreground voice chat.
 func NewCompanionBrain(agyBin string, idleTimeout time.Duration) *CompanionBrain {
+	if strings.TrimSpace(agyBin) == "" {
+		agyBin = "agy"
+	}
 	if idleTimeout <= 0 {
 		idleTimeout = 10 * time.Minute
 	}
 	cb := &CompanionBrain{
-		ownConvIDs:  make(map[string]struct{}),
-		idleTimeout: idleTimeout,
+		agyBin:               agyBin,
+		ownConvIDs:           make(map[string]struct{}),
+		idleTimeout:          idleTimeout,
+		knowledgeReadEnabled: true,
+		ideContextEnabled:    true,
+		profileEnabled:       true,
 	}
 	cb.backend = newPersistentAGYProcess(agyBin, cb.RegisterOwnConversation)
 	cb.summaryBackend = newPersistentAGYProcess(agyBin, cb.RegisterOwnConversation)
 	return cb
 }
 
+// AGYBin returns the configured agy CLI binary path/name (default "agy").
+func (c *CompanionBrain) AGYBin() string {
+	c.mu.Lock()
+	bin := strings.TrimSpace(c.agyBin)
+	c.mu.Unlock()
+	if bin == "" {
+		return "agy"
+	}
+	return bin
+}
+
+// SetPreferredModel updates the preferred chat brain model ID ("" = Auto fastest).
+// When backed by persistentAGYProcess and the selection changes, the running subprocess is
+// detached and killed asynchronously so the next chat turn spawns immediately on the new model
+// while keeping companion_memory.json intact.
+func (c *CompanionBrain) SetPreferredModel(modelID string) {
+	modelID = strings.TrimSpace(modelID)
+	c.mu.Lock()
+	c.preferredModel = modelID
+	backend := c.backend
+	c.mu.Unlock()
+	if setter, ok := backend.(interface{ SetPreferredModel(string) }); ok {
+		setter.SetPreferredModel(modelID)
+	}
+}
+
+// PreferredModel returns the configured preferred model ID ("" means Auto fastest).
+func (c *CompanionBrain) PreferredModel() string {
+	c.mu.Lock()
+	pref := c.preferredModel
+	backend := c.backend
+	c.mu.Unlock()
+	if getter, ok := backend.(interface{ PreferredModel() string }); ok {
+		return getter.PreferredModel()
+	}
+	return pref
+}
+
+// EffectiveModel returns the concrete model ID currently targeted for chat turns.
+func (c *CompanionBrain) EffectiveModel() string {
+	c.mu.Lock()
+	pref := c.preferredModel
+	backend := c.backend
+	c.mu.Unlock()
+	if getter, ok := backend.(interface{ EffectiveModel() string }); ok {
+		if eff := strings.TrimSpace(getter.EffectiveModel()); eff != "" {
+			return eff
+		}
+	}
+	if pref != "" {
+		return pref
+	}
+	return DefaultCompanionModelID
+}
+
 // NewCompanionBrainWithBackend creates a CompanionBrain with a custom/mock backend (for unit tests).
 func NewCompanionBrainWithBackend(backend CompanionBackend) *CompanionBrain {
 	return &CompanionBrain{
-		backend:     backend,
-		ownConvIDs:  make(map[string]struct{}),
-		idleTimeout: 10 * time.Minute,
+		backend:              backend,
+		ownConvIDs:           make(map[string]struct{}),
+		idleTimeout:          10 * time.Minute,
+		knowledgeReadEnabled: true,
+		ideContextEnabled:    true,
+		profileEnabled:       true,
 	}
 }
 
@@ -608,6 +847,60 @@ func (c *CompanionBrain) ChatWithContext(
 	c.mu.Lock()
 	lsFn := c.lsConnectedFn
 	dispatchFn := c.dispatchInfoFn
+	ps := c.profileStore
+	ks := c.knowledgeStore
+	knowledgeReadEnabled := c.knowledgeReadEnabled
+	ideContextEnabled := c.ideContextEnabled
+	profileEnabled := c.profileEnabled
+	c.mu.Unlock()
+
+	if rtCtx.KnowledgeReadEnabled != nil {
+		knowledgeReadEnabled = *rtCtx.KnowledgeReadEnabled
+	}
+	if rtCtx.IdeContextEnabled != nil {
+		ideContextEnabled = *rtCtx.IdeContextEnabled
+	}
+	if rtCtx.ProfileEnabled != nil {
+		profileEnabled = *rtCtx.ProfileEnabled
+	}
+
+	profileBlock := ""
+	if profileEnabled && ps != nil {
+		if extracted := ExtractProfileNote(userText); extracted != "" {
+			_, _, _ = ps.Upsert(extracted)
+		}
+		profileBlock = ps.FormatPromptBlock()
+	}
+
+	ideContextBlock := ""
+	if ideContextEnabled && strings.TrimSpace(rtCtx.IDEContextSummary) != "" {
+		ideContextBlock = FormatIDEContextPromptBlock(rtCtx.IDEContextSummary)
+		wsName := cleanWorkspaceBase(rtCtx.IDEContextWorkspace)
+		if wsName == "" {
+			wsName = cleanWorkspaceBase(rtCtx.ActiveWorkspace)
+		}
+		c.mu.Lock()
+		c.lastIdeContextWorkspace = wsName
+		c.mu.Unlock()
+	} else if !ideContextEnabled {
+		c.mu.Lock()
+		c.lastIdeContextWorkspace = ""
+		c.mu.Unlock()
+	}
+
+	knowledgeBlock := ""
+	recallCount := 0
+	if knowledgeReadEnabled && ks != nil && ShouldRecallWorkKnowledge(userText) {
+		wsHint := strings.TrimSpace(rtCtx.ActiveWorkspace)
+		if wsHint == "" {
+			wsHint = strings.TrimSpace(rtCtx.IDEContextWorkspace)
+		}
+		hits := ks.Recall(userText, wsHint, defaultKnowledgeTopK)
+		recallCount = len(hits)
+		knowledgeBlock = FormatKnowledgePromptBlock(hits, defaultKnowledgeMaxRunes)
+	}
+	c.mu.Lock()
+	c.lastKnowledgeRecallCount = recallCount
 	c.mu.Unlock()
 	lsConnected := true
 	preferredAgent := "auto"
@@ -651,7 +944,8 @@ func (c *CompanionBrain) ChatWithContext(
 		}
 	}
 
-	memoryBlock := c.formatRecentMemoryBlock(10)
+	memoryBlock := c.formatRecentMemoryBlock(8)
+	extraContextBlocks := profileBlock + ideContextBlock + knowledgeBlock
 
 	fullPrompt := fmt.Sprintf(
 		"%s\n[角色设定]\n%s%s\n[自身运行与权限能力（必须如实了解，严禁谎称无法查看本地代码或虚构不存在的会话）]\n"+
@@ -664,7 +958,7 @@ func (c *CompanionBrain) ChatWithContext(
 			"- 当对方问简单代码/配置问题时，你可以直接用本地只读工具查完简短口语回复；当对方派发改代码、修 Bug、跑测试、复杂分析等任务时，请第一行严格输出 `[DISPATCH] <清晰完整的任务指令>`，换行后再用人设口吻简短确认收到。\n"+
 			"- 如果对方让你演示、展示或轮播你的桌面宠物所有表情和动作（例如“演示所有表情动作”“看看你的全套表情”“来个才艺表演”），请第一行严格输出 `[SHOWCASE]`，换行后再用人设口吻简短说一句开演台词（绝对不要把它当作写代码任务用 `[DISPATCH]` 派发）。\n\n"+
 			"[当前时间与电脑实时状态]\n- 时间：%s\n- 电脑状态：%s\n\n"+
-			"[当前 AGY 任务状态]\n%s\n%s\n[对方刚才说]\n%s\n",
+			"[当前 AGY 任务状态]\n%s\n%s%s\n[对方刚才说]\n%s\n",
 		CompanionPromptMarker,
 		strings.TrimSpace(personaPrompt),
 		packIdentityBlock,
@@ -672,6 +966,7 @@ func (c *CompanionBrain) ChatWithContext(
 		timeLine,
 		sysSummary,
 		sessionsSummary,
+		extraContextBlocks,
 		memoryBlock,
 		strings.TrimSpace(userText),
 	)
@@ -1283,13 +1578,22 @@ func buildCompanionAGYArgs(modelID string) []string {
 	return args
 }
 
+// defaultMaxPersistentTurns caps how many consecutive turns reuse a single long-lived `agy`
+// CLI subprocess before rotating cleanly between turns. Because CompanionBrain injects rolling
+// persistent memory on every prompt, rotating prevents unbounded CLI context & RAM growth over
+// 20-70+ turn sessions without losing conversational continuity or running two processes at once.
+const defaultMaxPersistentTurns = 8
+
 // persistentAGYProcess manages a long-lived `agy --input-format stream-json --output-format stream-json`.
 type persistentAGYProcess struct {
-	mu       sync.Mutex
-	turnMu   sync.Mutex
-	agyBin   string
-	onConv   func(string)
-	modelIdx int
+	mu             sync.Mutex
+	turnMu         sync.Mutex
+	agyBin         string
+	onConv         func(string)
+	preferredModel string
+	modelIdx       int
+	maxTurns       int
+	turnsSent      int
 
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
@@ -1307,9 +1611,59 @@ func newPersistentAGYProcess(agyBin string, onConv func(string)) *persistentAGYP
 		agyBin = "agy"
 	}
 	return &persistentAGYProcess{
-		agyBin: agyBin,
-		onConv: onConv,
+		agyBin:   agyBin,
+		onConv:   onConv,
+		maxTurns: defaultMaxPersistentTurns,
 	}
+}
+
+func (p *persistentAGYProcess) candidateModelsLocked() []string {
+	pref := strings.TrimSpace(p.preferredModel)
+	if pref == "" {
+		return companionModelCandidates
+	}
+	out := make([]string, 0, 1+len(companionModelCandidates))
+	out = append(out, pref)
+	for _, cand := range companionModelCandidates {
+		if cand != pref {
+			out = append(out, cand)
+		}
+	}
+	return out
+}
+
+func (p *persistentAGYProcess) SetPreferredModel(modelID string) {
+	modelID = strings.TrimSpace(modelID)
+	p.mu.Lock()
+	if p.preferredModel == modelID {
+		p.mu.Unlock()
+		return
+	}
+	p.preferredModel = modelID
+	p.modelIdx = 0
+	p.mu.Unlock()
+	p.detachAndKillAsync()
+}
+
+func (p *persistentAGYProcess) PreferredModel() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.preferredModel
+}
+
+func (p *persistentAGYProcess) EffectiveModel() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	candidates := p.candidateModelsLocked()
+	if p.modelIdx >= 0 && p.modelIdx < len(candidates) {
+		if m := strings.TrimSpace(candidates[p.modelIdx]); m != "" {
+			return m
+		}
+	}
+	if p.preferredModel != "" {
+		return p.preferredModel
+	}
+	return DefaultCompanionModelID
 }
 
 func (p *persistentAGYProcess) ensureStarted() error {
@@ -1321,9 +1675,10 @@ func (p *persistentAGYProcess) ensureStarted() error {
 	if _, err := exec.LookPath(p.agyBin); err != nil {
 		return fmt.Errorf("agy binary not found: %w", err)
 	}
+	candidates := p.candidateModelsLocked()
 	modelID := ""
-	if p.modelIdx >= 0 && p.modelIdx < len(companionModelCandidates) {
-		modelID = companionModelCandidates[p.modelIdx]
+	if p.modelIdx >= 0 && p.modelIdx < len(candidates) {
+		modelID = candidates[p.modelIdx]
 	}
 	args := buildCompanionAGYArgs(modelID)
 	cmd := exec.Command(p.agyBin, args...)
@@ -1381,6 +1736,7 @@ func (p *persistentAGYProcess) ensureStarted() error {
 	p.stdin = stdin
 	p.linesCh = linesCh
 	p.stopCh = stopCh
+	p.turnsSent = 0
 	return nil
 }
 
@@ -1399,6 +1755,7 @@ func (p *persistentAGYProcess) stopLocked() {
 	p.cmd = nil
 	p.linesCh = nil
 	p.stopCh = nil
+	p.turnsSent = 0
 	p.mu.Unlock()
 	if stopCh != nil {
 		close(stopCh)
@@ -1422,6 +1779,7 @@ func (p *persistentAGYProcess) detachAndKillAsync() {
 	p.cmd = nil
 	p.linesCh = nil
 	p.stopCh = nil
+	p.turnsSent = 0
 	p.mu.Unlock()
 	if stopCh != nil {
 		close(stopCh)
@@ -1454,7 +1812,8 @@ func isInvalidModelSelectionErr(err error) bool {
 func (p *persistentAGYProcess) advanceModelCandidate() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.modelIdx+1 < len(companionModelCandidates) {
+	candidates := p.candidateModelsLocked()
+	if p.modelIdx+1 < len(candidates) {
 		p.modelIdx++
 		return true
 	}
@@ -1558,6 +1917,18 @@ func (p *persistentAGYProcess) sendTurnOnce(ctx context.Context, prompt string, 
 				return convID, evErr
 			}
 			if isDone {
+				shouldRotate := false
+				p.mu.Lock()
+				p.turnsSent++
+				if p.maxTurns > 0 && p.turnsSent >= p.maxTurns {
+					shouldRotate = true
+				}
+				p.mu.Unlock()
+				if shouldRotate {
+					// Rotate between turns so the next turn starts with a clean, low-RAM CLI context
+					// while avoiding keeping two `agy` processes alive simultaneously.
+					p.detachAndKillAsync()
+				}
 				return convID, nil
 			}
 		}

@@ -703,6 +703,7 @@ type wsClientUplinkMsg struct {
 	PlayedMs          int    `json:"played_ms,omitempty"`
 	SpokenChars       int    `json:"spoken_chars,omitempty"`
 	PartialSpokenText string `json:"partial_spoken_text,omitempty"`
+	Reason            string `json:"reason,omitempty"`
 }
 
 // handleVoiceWS upgrades GET /ws/voice using pure stdlib RFC 6455 WebSocket handshake.
@@ -814,9 +815,9 @@ func (s *Server) serveVoiceWSConn(conn net.Conn, reader *bufio.Reader) {
 			}
 			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 			case "abort":
-				log.Printf("voice ws: received abort (gen=%d playedMs=%d spokenChars=%d hasPartialText=%v)",
-					msg.Gen, msg.PlayedMs, msg.SpokenChars, strings.TrimSpace(msg.PartialSpokenText) != "")
-				s.performBargeIn(msg.Gen, msg.PlayedMs, msg.SpokenChars, msg.PartialSpokenText)
+				log.Printf("voice ws: received abort (gen=%d reason=%s playedMs=%d spokenChars=%d hasPartialText=%v)",
+					msg.Gen, strings.TrimSpace(msg.Reason), msg.PlayedMs, msg.SpokenChars, strings.TrimSpace(msg.PartialSpokenText) != "")
+				s.performBargeInWithReason(msg.Gen, msg.PlayedMs, msg.SpokenChars, msg.PartialSpokenText, msg.Reason)
 			case "played_progress":
 				s.recordPlayedProgress(msg.Gen, msg.PlayedMs, msg.SpokenChars, msg.PartialSpokenText)
 			case "keepalive":
