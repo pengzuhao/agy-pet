@@ -613,6 +613,104 @@ func TestStoreSpeakerLockAndNeuralVADDefaultsPatchAndLegacyCompat(t *testing.T) 
 	}
 }
 
+func TestCompanionModelConfigPersistenceAndValidation(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if store.Get().CompanionModel != "" {
+		t.Fatalf("expected default companionModel=\"\", got %q", store.Get().CompanionModel)
+	}
+
+	// Valid update & persistence across reload.
+	m := "  claude-sonnet-5-5-low  "
+	updated, err := store.Update(model.ConfigPatch{CompanionModel: &m})
+	if err != nil {
+		t.Fatalf("Update companionModel failed: %v", err)
+	}
+	if updated.CompanionModel != "claude-sonnet-5-5-low" {
+		t.Fatalf("expected trimmed companionModel, got %q", updated.CompanionModel)
+	}
+	reloaded, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload NewStore: %v", err)
+	}
+	if reloaded.Get().CompanionModel != "claude-sonnet-5-5-low" {
+		t.Fatalf("expected persisted companionModel, got %q", reloaded.Get().CompanionModel)
+	}
+
+	// Reject flag-injection / invalid model IDs.
+	for _, bad := range []string{"--malicious-flag", "has space", "bad\nline"} {
+		b := bad
+		if _, err := reloaded.Update(model.ConfigPatch{CompanionModel: &b}); err == nil {
+			t.Fatalf("expected error for invalid companionModel %q", bad)
+		}
+	}
+
+	// Reset back to "" (Auto fastest).
+	empty := ""
+	reset, err := reloaded.Update(model.ConfigPatch{CompanionModel: &empty})
+	if err != nil || reset.CompanionModel != "" {
+		t.Fatalf("expected reset to empty string, got %q err=%v", reset.CompanionModel, err)
+	}
+
+	// Corrupted persisted value heals to "" on load.
+	corruptPath := filepath.Join(t.TempDir(), "corrupt-model.json")
+	if err := os.WriteFile(corruptPath, []byte(`{"approvalEnabled":false,"companionModel":"--bad"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	healed, err := NewStore(corruptPath)
+	if err != nil {
+		t.Fatalf("NewStore corrupt companionModel: %v", err)
+	}
+	if healed.Get().CompanionModel != "" {
+		t.Fatalf("expected invalid persisted companionModel healed to empty, got %q", healed.Get().CompanionModel)
+	}
+}
+
+func TestStoreCompanionMemoryDefaultsAndToggle(t *testing.T) {
+	// Legacy config omitting the 3 memory flags must default all 3 to true.
+	cfgPath := filepath.Join(t.TempDir(), "legacy-config.json")
+	legacyJSON := `{"packId":"dafeiyu","approvalEnabled":false,"companionEnabled":true}`
+	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("NewStore legacy: %v", err)
+	}
+	got := store.Get()
+	if !got.CompanionKnowledgeReadEnabled || !got.CompanionIdeContextEnabled || !got.CompanionProfileEnabled {
+		t.Fatalf("expected legacy config to default all 3 memory flags to true, got knowledge=%v ide=%v profile=%v",
+			got.CompanionKnowledgeReadEnabled, got.CompanionIdeContextEnabled, got.CompanionProfileEnabled)
+	}
+
+	// Partial toggle updates only specified fields and persists across reload.
+	f := false
+	updated, err := store.Update(model.ConfigPatch{
+		CompanionKnowledgeReadEnabled: &f,
+		CompanionProfileEnabled:       &f,
+	})
+	if err != nil {
+		t.Fatalf("Update memory flags: %v", err)
+	}
+	if updated.CompanionKnowledgeReadEnabled || !updated.CompanionIdeContextEnabled || updated.CompanionProfileEnabled {
+		t.Fatalf("unexpected toggled flags: knowledge=%v ide=%v profile=%v",
+			updated.CompanionKnowledgeReadEnabled, updated.CompanionIdeContextEnabled, updated.CompanionProfileEnabled)
+	}
+
+	reloaded, err := NewStore(cfgPath)
+	if err != nil {
+		t.Fatalf("reload NewStore: %v", err)
+	}
+	rGot := reloaded.Get()
+	if rGot.CompanionKnowledgeReadEnabled || !rGot.CompanionIdeContextEnabled || rGot.CompanionProfileEnabled {
+		t.Fatalf("persisted flags mismatch after reload: knowledge=%v ide=%v profile=%v",
+			rGot.CompanionKnowledgeReadEnabled, rGot.CompanionIdeContextEnabled, rGot.CompanionProfileEnabled)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		found := false

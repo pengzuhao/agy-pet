@@ -41,6 +41,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var personas: [PersonaPreset] = PersonaPreset.defaults
     private var voices: [VoicePreset] = VoicePreset.defaults
     private var packs: [PackInfo] = PackInfo.defaults
+    private var companionModels: [CompanionModelOption] = CompanionModelOption.defaults
+    private var companionEffectiveModel: String = CompanionModelOption.defaultEffectiveModel
+    private var companionModelsSource: String = ""
+    private var latestCompanionMemoryStatus: CompanionMemoryStatus?
     private var daemonConnected: Bool = false
     private var isShowcaseActive: Bool = false
     private var health: HealthResponse?
@@ -60,6 +64,11 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onQuitAppRequested: (() -> Void)?
 
     var onConfigPatch: (([String: Any]) -> Void)?
+    var onRefreshCompanionModelsRequested: (() -> Void)?
+    var onRefreshCompanionMemoryRequested: (() -> Void)?
+    var onAddCompanionProfileNoteRequested: ((_ text: String) -> Void)?
+    var onDeleteCompanionProfileNoteRequested: ((_ id: String) -> Void)?
+    var onClearCompanionMemoryRequested: ((_ scope: String) -> Void)?
     var onResetSpeakerLockRequested: (() -> Void)?
     var onFetchOwnerVoiceprintStatusRequested: (() -> Void)?
     var onStartOwnerVoiceEnrollRequested: (() -> Void)?
@@ -133,7 +142,11 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         daemonConnected: Bool,
         health: HealthResponse?,
         hotkeyStatuses: [HotkeyRegistrationStatus] = [],
-        daemonBaseURL: String = "http://127.0.0.1:17388"
+        daemonBaseURL: String = "http://127.0.0.1:17388",
+        companionModels: [CompanionModelOption]? = nil,
+        companionEffectiveModel: String? = nil,
+        companionModelsSource: String? = nil,
+        companionMemory: CompanionMemoryStatus? = nil
     ) {
         self.config = config
         self.personas = personas
@@ -145,8 +158,87 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             self.hotkeyStatuses = hotkeyStatuses
         }
         self.daemonBaseURL = daemonBaseURL
+        if let models = companionModels, !models.isEmpty {
+            self.companionModels = models
+        }
+        if let eff = companionEffectiveModel, !eff.isEmpty {
+            self.companionEffectiveModel = eff
+        }
+        if let src = companionModelsSource {
+            self.companionModelsSource = src
+        }
+        if let memory = companionMemory {
+            self.latestCompanionMemoryStatus = memory
+        }
         if isWebLoaded && window?.isVisible == true {
             pushBootstrapState(force: false)
+        }
+    }
+
+    func updateCompanionModels(
+        models: [CompanionModelOption],
+        effectiveModel: String,
+        source: String = "",
+        loading: Bool = false,
+        message: String? = nil,
+        error: String? = nil
+    ) {
+        if !models.isEmpty {
+            self.companionModels = models
+        }
+        if !effectiveModel.isEmpty {
+            self.companionEffectiveModel = effectiveModel
+        }
+        self.companionModelsSource = source
+        guard isWebLoaded, window?.isVisible == true else { return }
+        let enc = JSONBridge.encoder
+        let modelsObj = (try? JSONSerialization.jsonObject(with: enc.encode(self.companionModels))) ?? []
+        var payload: [String: Any] = [
+            "models": modelsObj,
+            "effectiveModel": self.companionEffectiveModel,
+            "source": self.companionModelsSource,
+            "loading": loading
+        ]
+        if let message = message, !message.isEmpty {
+            payload["message"] = message
+        }
+        if let error = error, !error.isEmpty {
+            payload["error"] = error
+        }
+        if let json = JSONBridge.dictToJSONString(payload) {
+            callSettingsMethod("updateCompanionModels", jsonString: json)
+        }
+    }
+
+    func updateCompanionMemory(
+        _ status: CompanionMemoryStatus?,
+        loading: Bool = false,
+        message: String? = nil,
+        error: String? = nil
+    ) {
+        if let status = status {
+            self.latestCompanionMemoryStatus = status
+        }
+        guard isWebLoaded, window?.isVisible == true else { return }
+        let enc = JSONBridge.encoder
+        var statusObj: Any = NSNull()
+        if let current = self.latestCompanionMemoryStatus,
+           let data = try? enc.encode(current),
+           let obj = try? JSONSerialization.jsonObject(with: data) {
+            statusObj = obj
+        }
+        var payload: [String: Any] = [
+            "status": statusObj,
+            "loading": loading
+        ]
+        if let message = message, !message.isEmpty {
+            payload["message"] = message
+        }
+        if let error = error, !error.isEmpty {
+            payload["error"] = error
+        }
+        if let json = JSONBridge.dictToJSONString(payload) {
+            callSettingsMethod("updateCompanionMemory", jsonString: json)
         }
     }
 
@@ -382,12 +474,14 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         let packSig = packs.map { "\($0.id):\($0.name):\($0.motionCatalog?.count ?? 0)" }.joined(separator: ",")
         let personaSig = personas.map(\.id).joined(separator: ",")
         let voiceSig = voices.map(\.id).joined(separator: ",")
+        let modelSig = companionModels.map { "\($0.id):\($0.label)" }.joined(separator: ",")
         let hkSig = hotkeyStatuses.map { "\($0.id):\($0.registered)" }.joined(separator: ",")
         let healthSig = "\(health?.ok ?? false):\(health?.lsConnected ?? false):\(health?.ttsStatus ?? ""):\(health?.sttStatus ?? ""):\(health?.runtimeMode ?? "")"
         let ownerSig = "\(latestOwnerVoiceprintStatus?.enrolled ?? false):\(latestOwnerVoiceprintStatus?.speechSec ?? 0):\(latestOwnerVoiceprintStatus?.updatedAt ?? ""):\(latestOwnerVoiceprintStatus?.voxlockAvailable ?? false):\(latestOwnerVoiceprintStatus?.voxlockRefReady ?? false)"
+        let memorySig = "\(latestCompanionMemoryStatus?.recentTurnsCount ?? -1):\(latestCompanionMemoryStatus?.profileNotes.count ?? -1):\(latestCompanionMemoryStatus?.knowledgeVaultAvailable ?? false):\(latestCompanionMemoryStatus?.knowledgeActiveCount ?? 0):\(latestCompanionMemoryStatus?.lastIdeContextWorkspace ?? "")"
         let micSig = latestMicIsolationMode
         let cfgStr = JSONBridge.encodeToString(config) ?? ""
-        return "\(daemonConnected)|\(isShowcaseActive)|\(showInDock)|\(launchAtLogin)|\(daemonBaseURL)|\(healthSig)|\(ownerSig)|\(micSig)|\(hkSig)|\(packSig)|\(personaSig)|\(voiceSig)|\(cfgStr)"
+        return "\(daemonConnected)|\(isShowcaseActive)|\(showInDock)|\(launchAtLogin)|\(daemonBaseURL)|\(healthSig)|\(ownerSig)|\(memorySig)|\(micSig)|\(hkSig)|\(packSig)|\(personaSig)|\(voiceSig)|\(companionEffectiveModel)|\(companionModelsSource)|\(modelSig)|\(cfgStr)"
     }
 
     private func pushBootstrapState(force: Bool = true) {
@@ -404,6 +498,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         let personasObj = (try? JSONSerialization.jsonObject(with: enc.encode(personas))) ?? []
         let voicesObj = (try? JSONSerialization.jsonObject(with: enc.encode(voices))) ?? []
         let packsObj = (try? JSONSerialization.jsonObject(with: enc.encode(packs))) ?? []
+        let companionModelsObj = (try? JSONSerialization.jsonObject(with: enc.encode(companionModels))) ?? []
         var healthObj: Any = NSNull()
         if let h = health, let data = try? enc.encode(h), let obj = try? JSONSerialization.jsonObject(with: data) {
             healthObj = obj
@@ -417,6 +512,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
            let obj = try? JSONSerialization.jsonObject(with: data) {
             ownerVPObj = obj
         }
+        var companionMemoryObj: Any = NSNull()
+        if let mem = latestCompanionMemoryStatus,
+           let data = try? enc.encode(mem),
+           let obj = try? JSONSerialization.jsonObject(with: data) {
+            companionMemoryObj = obj
+        }
 
         latestMicIsolationMode = VoiceIsolationHelper.currentMicrophoneMode().rawValue
 
@@ -425,6 +526,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             "personas": personasObj,
             "voices": voicesObj,
             "packs": packsObj,
+            "companionModels": companionModelsObj,
+            "companionEffectiveModel": companionEffectiveModel,
+            "companionModelsSource": companionModelsSource,
+            "companionMemory": companionMemoryObj,
             "connected": daemonConnected,
             "showcaseActive": isShowcaseActive,
             "health": healthObj,
@@ -540,6 +645,23 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             if let patch = dict["patch"] as? [String: Any] {
                 onConfigPatch?(patch)
             }
+        case "refreshCompanionModels":
+            onRefreshCompanionModelsRequested?()
+        case "refreshCompanionMemory":
+            onRefreshCompanionMemoryRequested?()
+        case "addCompanionProfileNote":
+            let text = ((dict["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty {
+                onAddCompanionProfileNoteRequested?(text)
+            }
+        case "deleteCompanionProfileNote":
+            let id = ((dict["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty {
+                onDeleteCompanionProfileNoteRequested?(id)
+            }
+        case "clearCompanionMemory":
+            let rawScope = ((dict["scope"] as? String) ?? "profile").trimmingCharacters(in: .whitespacesAndNewlines)
+            onClearCompanionMemoryRequested?(rawScope.isEmpty ? "profile" : rawScope)
         case "resetSpeakerLock":
             onResetSpeakerLockRequested?()
         case "fetchOwnerVoiceprintStatus":

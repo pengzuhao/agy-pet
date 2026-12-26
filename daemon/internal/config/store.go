@@ -19,10 +19,19 @@ import (
 )
 
 var validPackIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+var validCompanionModelPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
 
 // IsValidPackID reports whether packID matches ^[a-zA-Z0-9_-]+$ (no path separators or traversal).
 func IsValidPackID(packID string) bool {
 	return validPackIDPattern.MatchString(packID)
+}
+
+// IsValidCompanionModelID reports whether modelID is empty (auto fastest) or a safe CLI model identifier.
+func IsValidCompanionModelID(modelID string) bool {
+	if modelID == "" {
+		return true
+	}
+	return validCompanionModelPattern.MatchString(modelID)
 }
 
 // Store manages persisted configuration with atomic writes and thread safety.
@@ -228,6 +237,15 @@ func healLoadedConfig(cfg *model.Config) bool {
 		cfg.SpeakerLockMode = normLockMode
 		changed = true
 	}
+	trimmedModel := strings.TrimSpace(cfg.CompanionModel)
+	if trimmedModel != cfg.CompanionModel {
+		cfg.CompanionModel = trimmedModel
+		changed = true
+	}
+	if !IsValidCompanionModelID(cfg.CompanionModel) {
+		cfg.CompanionModel = ""
+		changed = true
+	}
 
 	for packID := range cfg.PackIdleMotions {
 		if !IsValidPackID(strings.TrimSpace(packID)) {
@@ -425,6 +443,18 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	}
 	if p.CompanionEnabled != nil {
 		cfg.CompanionEnabled = *p.CompanionEnabled
+	}
+	if p.CompanionModel != nil {
+		cfg.CompanionModel = strings.TrimSpace(*p.CompanionModel)
+	}
+	if p.CompanionKnowledgeReadEnabled != nil {
+		cfg.CompanionKnowledgeReadEnabled = *p.CompanionKnowledgeReadEnabled
+	}
+	if p.CompanionIdeContextEnabled != nil {
+		cfg.CompanionIdeContextEnabled = *p.CompanionIdeContextEnabled
+	}
+	if p.CompanionProfileEnabled != nil {
+		cfg.CompanionProfileEnabled = *p.CompanionProfileEnabled
 	}
 	if p.TTSIdleUnloadSec != nil {
 		cfg.TTSIdleUnloadSec = *p.TTSIdleUnloadSec
@@ -645,6 +675,10 @@ func validateAndNormalize(cfg *model.Config) error {
 		return err
 	}
 	normalizeDirectLLM(&cfg.DirectLLM)
+	cfg.CompanionModel = strings.TrimSpace(cfg.CompanionModel)
+	if !IsValidCompanionModelID(cfg.CompanionModel) {
+		return fmt.Errorf("invalid companionModel %q", cfg.CompanionModel)
+	}
 	if cfg.TaskReportMode == "" {
 		cfg.TaskReportMode = model.TaskReportDispatched
 	}

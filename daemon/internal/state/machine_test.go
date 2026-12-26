@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -920,5 +921,61 @@ func TestCompletedTasksUnreadPersistenceAndReadSync(t *testing.T) {
 	m.AckCompletedTasks()
 	if snap = m.Snapshot(); len(snap.CompletedTasks) != 0 {
 		t.Fatalf("expected all completedTasks cleared after manual ack, got %+v", snap.CompletedTasks)
+	}
+}
+
+func TestLatestActiveSession(t *testing.T) {
+	var clockMu sync.Mutex
+	curTime := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curTime
+	}
+
+	cfgStore, err := config.NewStore(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := sse.NewHub()
+	defer hub.Close()
+	m := NewMachine(cfgStore, hub, Options{
+		IdleFallbackDelay: 30 * time.Millisecond,
+		SleepAfterIdle:    time.Hour,
+		NowFunc:           nowFn,
+	})
+	defer m.Close()
+
+	// Empty machine has no active session.
+	if _, ok := m.LatestActiveSession(); ok {
+		t.Fatal("expected LatestActiveSession() == false on empty machine")
+	}
+
+	// Add two active sessions at different timestamps; newest must win.
+	m.UpsertSession("conv-old", "pro", "/Users/dev/old-repo", "read_file", "read config", "working")
+	m.SetSessionTranscriptPath("conv-old", "/home/.gemini/antigravity/brain/conv-old/transcript.jsonl")
+
+	curTime = curTime.Add(5 * time.Second)
+	m.UpsertSession("conv-new", "pro", "/Users/dev/agy-pet", "edit_file", "修登录 bug", "working")
+	m.SetSessionTranscriptPath("conv-new", "/home/.gemini/antigravity/brain/conv-new/transcript.jsonl")
+
+	got, ok := m.LatestActiveSession()
+	if !ok {
+		t.Fatal("expected LatestActiveSession() == true")
+	}
+	if got.ConversationID != "conv-new" || got.Workspace != "/Users/dev/agy-pet" || got.LastTool != "edit_file" || got.LastUserInput != "修登录 bug" || got.Status != "working" {
+		t.Fatalf("unexpected LatestActiveSession: %+v", got)
+	}
+	if !strings.HasSuffix(got.TranscriptPath, "conv-new/transcript.jsonl") {
+		t.Fatalf("unexpected transcriptPath: %q", got.TranscriptPath)
+	}
+
+	// Complete sessions and verify recent root completion fallback works within 30m.
+	m.RemoveSession("conv-old")
+	m.CompleteSessionWithAgent("conv-new", "agy", "Antigravity", "/Users/dev/agy-pet", "修登录 bug", "done")
+	curTime = curTime.Add(2 * time.Minute)
+	fallback, ok := m.LatestActiveSession()
+	if !ok || fallback.ConversationID != "conv-new" || fallback.Workspace != "/Users/dev/agy-pet" {
+		t.Fatalf("expected recent completed root fallback, got ok=%v info=%+v", ok, fallback)
 	}
 }

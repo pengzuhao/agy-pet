@@ -19,7 +19,7 @@ extension AppDelegate {
         }
 
         statusBarController.onToggleChatMode = { [weak self] in
-            self?.toggleChatMode()
+            self?.toggleChatMode(source: .menuBar)
         }
 
         statusBarController.onResetSpeakerLock = { [weak self] in
@@ -257,6 +257,41 @@ extension AppDelegate {
 
         settingsController.onConfigPatch = { [weak self] patch in
             self?.applyConfigPatch(patch)
+        }
+
+        settingsController.onRefreshCompanionModelsRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                await self?.fetchAndApplyCompanionModels(forceRefresh: true)
+            }
+        }
+
+        settingsController.onRefreshCompanionMemoryRequested = { [weak self] in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                await self?.fetchAndApplyCompanionMemory(showFeedback: true)
+            }
+        }
+
+        settingsController.onAddCompanionProfileNoteRequested = { [weak self] text in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                await self?.addCompanionProfileNoteAndNotify(text: text)
+            }
+        }
+
+        settingsController.onDeleteCompanionProfileNoteRequested = { [weak self] id in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                await self?.deleteCompanionProfileNoteAndNotify(id: id)
+            }
+        }
+
+        settingsController.onClearCompanionMemoryRequested = { [weak self] scope in
+            guard let self = self else { return }
+            Task { @MainActor [weak self] in
+                await self?.clearCompanionMemoryAndNotify(scope: scope)
+            }
         }
 
         settingsController.onResetSpeakerLockRequested = { [weak self] in
@@ -735,11 +770,149 @@ extension AppDelegate {
         }
     }
 
+    var resolvedCompanionEffectiveModel: String {
+        if !config.companionModel.isEmpty {
+            return config.companionModel
+        }
+        if !companionEffectiveModel.isEmpty {
+            return companionEffectiveModel
+        }
+        if !companionAutoEffectiveModel.isEmpty {
+            return companionAutoEffectiveModel
+        }
+        return CompanionModelOption.defaultEffectiveModel
+    }
+
+    func fetchAndApplyCompanionModels(forceRefresh: Bool) async {
+        guard !isFetchingCompanionModels else { return }
+        isFetchingCompanionModels = true
+        if forceRefresh {
+            settingsController.updateCompanionModels(
+                models: companionModels,
+                effectiveModel: resolvedCompanionEffectiveModel,
+                source: companionModelsSource,
+                loading: true
+            )
+        }
+        defer { isFetchingCompanionModels = false }
+
+        guard let resp = await daemon.fetchCompanionModels(refresh: forceRefresh), resp.ok else {
+            settingsController.updateCompanionModels(
+                models: companionModels,
+                effectiveModel: resolvedCompanionEffectiveModel,
+                source: companionModelsSource,
+                loading: false,
+                error: forceRefresh ? "刷新失败，已保留当前列表" : nil
+            )
+            return
+        }
+
+        hasFetchedCompanionModels = true
+        if !resp.models.isEmpty {
+            companionModels = resp.models
+        }
+        if !resp.effectiveModel.isEmpty {
+            if resp.currentModel.isEmpty {
+                companionAutoEffectiveModel = resp.effectiveModel
+            }
+            companionEffectiveModel = config.companionModel.isEmpty ? resp.effectiveModel : config.companionModel
+        }
+        companionModelsSource = resp.source
+        settingsController.updateCompanionModels(
+            models: companionModels,
+            effectiveModel: resolvedCompanionEffectiveModel,
+            source: companionModelsSource,
+            loading: false,
+            message: forceRefresh ? "已刷新模型列表" : nil
+        )
+    }
+
+    func fetchAndApplyCompanionMemory(showFeedback: Bool) async {
+        guard !isFetchingCompanionMemory else { return }
+        isFetchingCompanionMemory = true
+        if showFeedback {
+            settingsController.updateCompanionMemory(companionMemoryStatus, loading: true)
+        }
+        defer { isFetchingCompanionMemory = false }
+
+        guard let status = await daemon.fetchCompanionMemory(), status.ok else {
+            settingsController.updateCompanionMemory(
+                companionMemoryStatus,
+                loading: false,
+                error: showFeedback ? "刷新失败，请确认本地 agy-petd 正在运行" : nil
+            )
+            return
+        }
+        companionMemoryStatus = status
+        settingsController.updateCompanionMemory(
+            status,
+            loading: false,
+            message: showFeedback ? "已刷新小本本与知识库状态" : nil
+        )
+    }
+
+    func addCompanionProfileNoteAndNotify(text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        settingsController.updateCompanionMemory(companionMemoryStatus, loading: true)
+        guard let status = await daemon.addCompanionProfileNote(text: trimmed), status.ok else {
+            settingsController.updateCompanionMemory(
+                companionMemoryStatus,
+                loading: false,
+                error: "保存失败，请确认本地 agy-petd 正在运行"
+            )
+            return
+        }
+        companionMemoryStatus = status
+        settingsController.updateCompanionMemory(status, loading: false, message: "已记入宠物小本本")
+    }
+
+    func deleteCompanionProfileNoteAndNotify(id: String) async {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        settingsController.updateCompanionMemory(companionMemoryStatus, loading: true)
+        guard let status = await daemon.deleteCompanionProfileNote(id: trimmed), status.ok else {
+            settingsController.updateCompanionMemory(
+                companionMemoryStatus,
+                loading: false,
+                error: "删除失败，请刷新后重试"
+            )
+            return
+        }
+        companionMemoryStatus = status
+        settingsController.updateCompanionMemory(status, loading: false, message: "已删除该条记录")
+    }
+
+    func clearCompanionMemoryAndNotify(scope: String) async {
+        let norm = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        settingsController.updateCompanionMemory(companionMemoryStatus, loading: true)
+        guard let status = await daemon.clearCompanionMemory(scope: norm), status.ok else {
+            settingsController.updateCompanionMemory(
+                companionMemoryStatus,
+                loading: false,
+                error: "清空失败，请确认本地 agy-petd 正在运行"
+            )
+            return
+        }
+        companionMemoryStatus = status
+        let msg: String
+        switch norm {
+        case "recent": msg = "已清空近聊记录"
+        case "all": msg = "已清空小本本与近聊记录"
+        default: msg = "已清空宠物小本本"
+        }
+        settingsController.updateCompanionMemory(status, loading: false, message: msg)
+    }
+
     func openSettingsWindow(tab: String? = nil) {
         pushSettingsData()
         settingsController.show(tab: tab)
         Task {
             await syncAllFromDaemon()
+            if !hasFetchedCompanionModels {
+                await fetchAndApplyCompanionModels(forceRefresh: false)
+            }
+            await fetchAndApplyCompanionMemory(showFeedback: false)
         }
     }
 
@@ -758,7 +931,11 @@ extension AppDelegate {
             daemonConnected: daemonConnected,
             health: latestHealth,
             hotkeyStatuses: hotkeyManager.registrationStatuses,
-            daemonBaseURL: daemon.baseURL.absoluteString
+            daemonBaseURL: daemon.baseURL.absoluteString,
+            companionModels: companionModels,
+            companionEffectiveModel: resolvedCompanionEffectiveModel,
+            companionModelsSource: companionModelsSource,
+            companionMemory: companionMemoryStatus
         )
     }
 

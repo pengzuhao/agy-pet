@@ -789,6 +789,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	if isSubagent && effectiveInput == "" {
 		effectiveInput = subagentTitle
 	}
+	if strings.TrimSpace(payload.Cwd) == "" && len(payload.WorkspacePaths) > 0 {
+		payload.Cwd = strings.TrimSpace(payload.WorkspacePaths[0])
+	}
+	if strings.TrimSpace(payload.ConversationID) != "" && strings.TrimSpace(payload.TranscriptPath) != "" {
+		s.deps.Machine.SetSessionTranscriptPath(payload.ConversationID, payload.TranscriptPath)
+	}
 
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)

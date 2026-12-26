@@ -2,6 +2,7 @@ package agy
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -392,5 +393,88 @@ func TestPersistentAGYProcessReapsOnBargeInWithFullBuffer(t *testing.T) {
 	time.Sleep(150 * time.Millisecond)
 	if proc.isRunning() {
 		t.Fatal("expected persistentAGYProcess to detach and tear down cleanly after barge-in")
+	}
+}
+
+func TestCompanionBrainDiscardInFlightTurnAvoidsMemoryPollution(t *testing.T) {
+	started := make(chan struct{})
+	backend := &funcBackend{
+		send: func(ctx context.Context, prompt string, onDelta func(string)) (string, error) {
+			close(started)
+			<-ctx.Done()
+			return "", ctx.Err()
+		},
+	}
+	cb := NewCompanionBrainWithBackend(backend)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := cb.Chat(ctx, "persona", "", "帮我查一下", nil, nil)
+		done <- err
+	}()
+
+	<-started
+	if !cb.DiscardInFlightTurn() {
+		t.Fatal("expected DiscardInFlightTurn to return true for active unplayed turn")
+	}
+	cancel()
+	<-done
+
+	if turns := cb.MemoryTurns(); len(turns) != 0 {
+		t.Fatalf("expected 0 memory turns after thinking_supplement discard (no [interrupted] pollution), got %+v", turns)
+	}
+}
+
+func TestCompanionBrainMemoryBlockTrimmingAndCap(t *testing.T) {
+	cb := NewCompanionBrainWithBackend(&funcBackend{})
+	longReply := strings.Repeat("测", 240)
+	for i := 0; i < 12; i++ {
+		cb.mu.Lock()
+		cb.inFlightRecorded = false
+		cb.mu.Unlock()
+		cb.recordMemoryTurn(context.Background(), time.Now(), "小宠", fmt.Sprintf("问题%d", i), longReply)
+	}
+	block := cb.formatRecentMemoryBlock(8)
+	if strings.Contains(block, "问题0") || strings.Contains(block, "问题3") {
+		t.Fatalf("expected memory block capped to latest 8 turns, got: %s", block)
+	}
+	if !strings.Contains(block, "问题11") {
+		t.Fatalf("expected latest turn included in memory block, got: %s", block)
+	}
+	if strings.Contains(block, strings.Repeat("测", 200)) {
+		t.Fatalf("expected long assistant reply truncated to <=160 runes, got: %s", block)
+	}
+}
+
+func TestPersistentAGYProcessRotatesAfterMaxTurns(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test is unix-only")
+	}
+	script := filepath.Join(t.TempDir(), "fake-agy-rotate.sh")
+	src := "#!/bin/sh\nwhile read line; do\n  echo '{\"event\":\"result\",\"result\":{\"response\":\"ok\"}}'\ndone\n"
+	if err := os.WriteFile(script, []byte(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	proc := newPersistentAGYProcess(script, nil)
+	proc.maxTurns = 2
+	defer proc.Close()
+
+	if _, err := proc.SendTurn(context.Background(), "turn1", nil); err != nil {
+		t.Fatalf("turn1 failed: %v", err)
+	}
+	if !proc.isRunning() {
+		t.Fatal("expected subprocess still alive after turn 1 (< maxTurns)")
+	}
+	if _, err := proc.SendTurn(context.Background(), "turn2", nil); err != nil {
+		t.Fatalf("turn2 failed: %v", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if proc.isRunning() {
+		t.Fatal("expected subprocess rotated/detached cleanly after reaching maxTurns=2")
+	}
+	// Turn 3 must seamlessly spawn a fresh subprocess.
+	if _, err := proc.SendTurn(context.Background(), "turn3", nil); err != nil {
+		t.Fatalf("turn3 after rotation failed: %v", err)
 	}
 }

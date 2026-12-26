@@ -127,6 +127,69 @@
                 </div>
                 <label class="toggle"><input type="checkbox" id="sw-svc-companion" checked /><span class="toggle-track"></span></label>
               </div>
+              <div class="switch-row companion-model-row" id="row-companion-model">
+                <div style="min-width:0; flex:1;">
+                  <div class="sw-title">聊天大脑模型</div>
+                  <div class="sw-sub" id="companion-model-hint">当前生效：gemini-helium-low（自动最快）</div>
+                </div>
+                <div class="companion-model-controls">
+                  <select id="sel-companion-model" class="select-input companion-model-select" aria-label="聊天大脑模型">
+                    <option value="">自动最快（推荐 · Gemini Helium Low）</option>
+                    <option value="gemini-helium-low">Gemini Helium (Low)</option>
+                  </select>
+                  <button type="button" class="secondary-btn companion-model-refresh-btn" id="btn-refresh-companion-models" title="刷新可用聊天模型列表">刷新</button>
+                </div>
+              </div>
+              <div class="companion-memory-subsection" id="section-companion-memory">
+                <div class="companion-memory-subhead">
+                  <span>记忆与上下文（读通、写分）</span>
+                  <span class="companion-memory-badge" id="companion-memory-vault-badge">按需读取</span>
+                </div>
+                <div class="switch-row companion-memory-row">
+                  <div style="min-width:0; flex:1;">
+                    <div class="sw-title">工作知识库只读借脑</div>
+                    <div class="sw-sub" id="companion-knowledge-sub">仅在工作/技术提问时只读参考（绝不写入）</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-companion-knowledge-read" checked /><span class="toggle-track"></span></label>
+                </div>
+                <div class="switch-row companion-memory-row">
+                  <div style="min-width:0; flex:1;">
+                    <div class="sw-title">读取当前 IDE 活跃上下文</div>
+                    <div class="sw-sub" id="companion-ide-context-sub">聊天时顺手了解你当前 IDE 正在聊什么</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-companion-ide-context" checked /><span class="toggle-track"></span></label>
+                </div>
+                <div class="switch-row companion-memory-row">
+                  <div style="min-width:0; flex:1;">
+                    <div class="sw-title">宠物专属小本本</div>
+                    <div class="sw-sub">独立保存日常偏好与称呼（与工作知识库彻底隔离）</div>
+                  </div>
+                  <label class="toggle"><input type="checkbox" id="sw-companion-profile" checked /><span class="toggle-track"></span></label>
+                </div>
+                <details class="companion-memory-details" id="details-companion-memory">
+                  <summary class="companion-memory-summary" id="summary-companion-memory">
+                    <span id="companion-memory-summary-title">查看与管理宠物小本本 (0 条)</span>
+                    <span class="companion-memory-chevron" aria-hidden="true">▸</span>
+                  </summary>
+                  <div class="companion-memory-drawer">
+                    <div class="companion-memory-note-list" id="companion-memory-note-list">
+                      <div class="companion-memory-empty">小本本还是空的，聊天时说「以后叫我…」「记住我喜欢…」会自动记下，也可在下方手动添加。</div>
+                    </div>
+                    <div class="companion-memory-add-row">
+                      <input type="text" id="input-companion-note" maxlength="80" placeholder="记一条偏好或称呼约定（最多 80 字）…" />
+                      <button type="button" class="primary-btn companion-memory-add-btn" id="btn-add-companion-note">记住</button>
+                    </div>
+                    <div class="companion-memory-feedback" id="companion-memory-feedback" style="display:none;"></div>
+                    <div class="companion-memory-footer">
+                      <div class="companion-memory-footer-left">
+                        <button type="button" class="secondary-btn companion-memory-mini-btn" id="btn-clear-companion-profile">清空小本本</button>
+                        <button type="button" class="secondary-btn companion-memory-mini-btn" id="btn-clear-companion-recent">清空近聊记录 (0 轮)</button>
+                      </div>
+                      <button type="button" class="secondary-btn companion-memory-mini-btn" id="btn-refresh-companion-memory">刷新</button>
+                    </div>
+                  </div>
+                </details>
+              </div>
               <div class="switch-row">
                 <div>
                   <div class="sw-title">电脑状态感知 <span class="svc-status-chip" id="svc-status-sysmon">运行中</span></div>

@@ -152,7 +152,7 @@ To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flag
   </tr>
 </table>
 
-### Live Motion Previews (24fps Stacked-Alpha Video)
+### Live Motion Previews (24fps Stacked-Alpha Video · 12 Public Packs)
 
 <table>
   <tr>
@@ -161,12 +161,12 @@ To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flag
       <b>大肥鱼 · 闷头干饭</b>
     </td>
     <td align="center" width="25%">
-      <img src="./docs/assets/motions/dafeiyu-busy.gif" alt="大肥鱼 · 服务器繁忙瘫" width="155" /><br/>
-      <b>大肥鱼 · 繁忙瘫</b>
-    </td>
-    <td align="center" width="25%">
       <img src="./docs/assets/motions/gemini-chan-wave.gif" alt="Gemini 娘 · 双爪招财" width="155" /><br/>
       <b>Gemini 娘 · 双爪招财</b>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/doujie-heisi-kiss.gif" alt="美女豆姐 · 飞吻 Wink" width="155" /><br/>
+      <b>美女豆姐 · 飞吻 Wink</b>
     </td>
     <td align="center" width="25%">
       <img src="./docs/assets/motions/claude-ojou-curtsy.gif" alt="Claude 大小姐 · 屈膝礼" width="155" /><br/>
@@ -183,27 +183,28 @@ To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flag
       <b>憨批豆包 · 葛优躺</b>
     </td>
     <td align="center" width="25%">
+      <img src="./docs/assets/motions/gemini-violet-twirl.gif" alt="紫罗兰 Gemini · 星纱转圈" width="155" /><br/>
+      <b>紫罗兰 Gemini · 星纱转圈</b>
+    </td>
+    <td align="center" width="25%">
       <img src="./docs/assets/motions/qwen-chan-fan.gif" alt="千问娘 · 折扇轻摇" width="155" /><br/>
       <b>千问娘 · 折扇轻摇</b>
     </td>
+  </tr>
+  <tr>
     <td align="center" width="25%">
       <img src="./docs/assets/motions/grok-chan-wing.gif" alt="Grok 娘 · 展翼坏笑" width="155" /><br/>
       <b>Grok 娘 · 展翼坏笑</b>
     </td>
-  </tr>
-</table>
-
-<table>
-  <tr>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="./docs/assets/motions/openclaw-lobster-delc.gif" alt="阿虾 · 物理删 C 盘" width="155" /><br/>
       <b>阿虾 · 物理删 C 盘</b>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="./docs/assets/motions/capy-monk-p0.gif" alt="禅豚大师 · P0 红警敲木鱼" width="155" /><br/>
       <b>禅豚大师 · P0 红警敲木鱼</b>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="./docs/assets/motions/retro-mac-bot-oom.gif" alt="小麦机 1984 · 128K OOM 喷纸带" width="155" /><br/>
       <b>小麦机 1984 · 128K OOM 喷纸带</b>
     </td>
@@ -217,7 +218,10 @@ To keep the Git repository lightweight and fast to clone, AGY-Pet ships **1 flag
 The local `voice-engine` is **100% optional**, runs inside an **isolated managed Python (`uv`) runtime with zero system Python pollution**, and **unloads automatically when idle (0 MB VRAM/RAM while sleeping)**. You can toggle between modes anytime from Settings, the menu bar, or CLI (`agy-pet mode minimal` / `agy-pet mode super`):
 
 - **🪶 Minimal Mode (`--lite`)**: Zero Python/`uv`/voice models. Keeps transparent 24fps animations, petting/poking interactions, pinned/carousel motions, multi-agent status bubbles, opt-in approvals, and 21 system awareness triggers.
-- **🚀 Super Mode (Full)**: Adds 100% local offline TTS (`Apple Silicon MLX` ➔ `Kokoro v1.1-zh` ➔ `Sherpa VITS` ➔ `macOS say`), offline STT (`Qwen3-ASR` / `SenseVoice` / `SFSpeechRecognizer`), 7-emotion modulation, 8 instant WAV cues, and continuous voice chat (`⌥⌃Space`, `⌥Space`, `⌥⇧Space`, `Esc` barge-in).
+- **🚀 Super Mode (Full)**: Adds 100% local offline TTS (`Apple Silicon MLX Qwen3-TTS` ➔ `Kokoro v1.1-zh` ➔ `macOS say`), offline STT (`Qwen3-ASR` / `SenseVoice` / `SFSpeechRecognizer`), 7-emotion modulation, 8 instant WAV cues, and **Full-Duplex Voice Chat** (`⌥⌃Space`, `⌥Space`, `⌥⇧Space`, `Esc` cancel):
+  - **Full-Duplex Barge-In & Thinking-Phase Supplement Capture**: Single-graph `AVAudioEngine` + macOS VPIO hardware AEC; interrupt mid-reply smoothly, or add follow-up words while the pet is still `.thinking` — it immediately aborts thinking, captures full pre-roll audio, and stitches your complete question together without polluting memory.
+  - **Local Owner Voiceprint & Overlap Separation**: Guided 8s VPIO enrollment (`CAM++` + `TEN-VAD`) locks onto your voice from `t=0s`, ignores background playback/bystanders, supports dynamic multi-pack guest wake words with a 30s guest window, and optionally runs local `VoxLock INT8` target-speaker separation during simultaneous speech overlap.
+  - **Selectable Chat Model & Read-Through / Write-Split Context**: Pick any live `agy models` chat brain directly in macOS Settings or the AGY MCP Plugin panel (instant hot-switch with memory intact). Casual pet preferences stay isolated in `~/.config/agy-pet/companion_profile.json`, while technical/work questions get `<5ms` zero-daemon **read-only** recall from your local knowledge vault (when present) plus active IDE session context.
 - **📦 托管 Python (`uv`) 隔离语音运行时（零系统污染）**:
   - **不碰系统 Python / 全局 PATH**：由 `agy-petd` 在应用独立数据目录内托管安装 `uv`、Python 3.12、隔离虚拟环境与离线模型（macOS：`~/Library/Application Support/AgyPet/`；Windows：`%LOCALAPPDATA%\AgyPet\data\`）。
   - **设置页一键安装 / 一键清理**：打开 **设置中心 → 通用与外观 → 本地语音运行时**，支持自动/国内镜像（`hf-mirror`）选择、实时进度条展示，以及一键彻底清理运行时与模型释放磁盘空间。
@@ -226,7 +230,7 @@ The local `voice-engine` is **100% optional**, runs inside an **isolated managed
 | Feature | Included Presets |
 | --- | --- |
 | **6 Personas** | `tsundere_cat` (傲娇吃醋猫娘) · `genki_helper` (元气软萌小伙伴) · `gentle_sister` (温柔慵懒大姐姐) · `sarcastic_buddy` (毒舌吐槽搭子) · `kuudere_senpai` (高冷反差学姐) · `silly_goof` (傻憨呆瓜) |
-| **11 Local Voices** | `neko_sweet` · `mochi_moe` · `genki_girl` · `ojou_tsun` · `lazy_oneesan` · `cool_queen` · `hanpi_doubao` · `claw_bro` · `capy_zen` · `rtx_boss` · `mac_8bit` |
+| **13 Local Voices** | `neko_sweet` · `mochi_moe` · `genki_girl` · `ojou_tsun` · `lazy_oneesan` · `cool_queen` · `hanpi_doubao` · `nailong_goof` · `shinchan_classic` · `claw_bro` · `capy_zen` · `rtx_boss` · `mac_8bit` |
 | **21 System Monitors** | CPU/RAM/Swap/Thermal spikes · Battery/Power/AirPods/External Display · Network drop/recovery · Idle/Late-night wellness · Focus/Music/Video & **Meeting anti-disturb mode** (auto-silences when mic/camera is active) |
 
 ---

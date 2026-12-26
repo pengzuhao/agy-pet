@@ -292,6 +292,167 @@
     flex-direction: column;
   }
 
+  .model-strip {
+    border-top: 1px solid var(--border-secondary);
+    padding: 7px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    background: color-mix(in srgb, var(--bg-primary) 32%, var(--bg-secondary));
+  }
+
+  .model-strip.is-muted .model-strip-label {
+    color: var(--text-tertiary);
+  }
+
+  .model-strip-label {
+    font-size: 11.5px;
+    font-weight: 580;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .model-strip-control {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+    min-width: 170px;
+    justify-content: flex-end;
+  }
+
+  .model-select {
+    flex: 1;
+    min-width: 130px;
+    max-width: 280px;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-primary);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease;
+    text-overflow: ellipsis;
+  }
+
+  .model-select:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--bg-tertiary);
+  }
+
+  .model-select:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .model-select:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .model-refresh-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    flex-shrink: 0;
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  .memory-strip {
+    border-top: 1px solid var(--border-secondary);
+    padding: 6px 10px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    background: color-mix(in srgb, var(--bg-primary) 24%, var(--bg-secondary));
+  }
+
+  .memory-strip.is-muted {
+    opacity: 0.68;
+  }
+
+  .mem-toggle {
+    appearance: none;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 550;
+    line-height: 1.2;
+    padding: 4px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-secondary);
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+  }
+
+  .mem-toggle:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--text-primary);
+    background: var(--bg-tertiary);
+  }
+
+  .mem-toggle[aria-checked="true"] {
+    border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+    background: var(--accent-soft);
+    color: var(--text-primary);
+  }
+
+  .mem-toggle:disabled {
+    opacity: 0.52;
+    cursor: not-allowed;
+  }
+
+  .mem-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .mem-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-tertiary);
+    flex-shrink: 0;
+    transition: background 120ms ease;
+  }
+
+  .mem-toggle[aria-checked="true"] .mem-dot {
+    background: var(--ok);
+  }
+
+  .mem-badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: var(--bg-secondary);
+    border: 1px solid var(--border-secondary);
+    color: var(--text-tertiary);
+  }
+
+  .mem-badge:empty {
+    display: none;
+  }
+
+  .mem-toggle[aria-checked="true"] .mem-badge {
+    color: var(--text-secondary);
+    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+  }
+
   .service-row {
     display: flex;
     align-items: center;
@@ -1025,6 +1186,31 @@
         <span>服务明细</span><span class="drawer-caret" aria-hidden="true">▾</span>
       </button>
     </div>
+    <div class="model-strip" id="model-strip">
+      <label class="model-strip-label" for="select-companion-model">🧠 聊天大脑模型</label>
+      <div class="model-strip-control">
+        <select id="select-companion-model" class="model-select" aria-label="聊天大脑模型">
+          <option value="">自动最快（推荐 · Gemini Helium Low）</option>
+        </select>
+        <button type="button" class="btn btn-sm model-refresh-btn" id="btn-refresh-models" title="刷新可用模型列表" aria-label="刷新可用模型列表">↻</button>
+      </div>
+    </div>
+    <div class="memory-strip" id="memory-strip" aria-label="记忆与上下文控制">
+      <button type="button" class="mem-toggle" data-mem-key="companionKnowledgeReadEnabled" role="switch" aria-checked="true" title="仅在工作/技术提问时只读参考本地工作知识库，绝不写入">
+        <span class="mem-dot" aria-hidden="true"></span>
+        <span>知识库只读借脑</span>
+        <span class="mem-badge" id="badge-mem-knowledge"></span>
+      </button>
+      <button type="button" class="mem-toggle" data-mem-key="companionIdeContextEnabled" role="switch" aria-checked="true" title="聊天时只读了解当前 IDE 活跃会话摘要">
+        <span class="mem-dot" aria-hidden="true"></span>
+        <span>当前 IDE 上下文</span>
+      </button>
+      <button type="button" class="mem-toggle" data-mem-key="companionProfileEnabled" role="switch" aria-checked="true" title="独立保存宠物日常偏好与约定，与工作知识库彻底隔离">
+        <span class="mem-dot" aria-hidden="true"></span>
+        <span>宠物小本本</span>
+        <span class="mem-badge" id="badge-mem-profile"></span>
+      </button>
+    </div>
     <div class="service-drawer hidden" id="service-drawer" role="region" aria-label="服务明细开关"></div>
   </section>
 
@@ -1136,6 +1322,16 @@
     super: '全能模式',
     custom: '自定义模式'
   };
+
+  const DEFAULT_COMPANION_MODELS = [
+    { id: '', label: '自动最快（推荐 · Gemini Helium Low）', recommended: true },
+    { id: 'gemini-helium-low', label: 'Gemini Helium (Low)' },
+    { id: 'gemini-helium-medium', label: 'Gemini Helium (Medium)' },
+    { id: 'gemini-4-hydrogen-low', label: 'Gemini Hydrogen (Low)' },
+    { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
+    { id: 'claude-sonnet-5-5-low', label: 'Claude Sonnet 5.5 (Low)' }
+  ];
 
   const SERVICE_DEFS = [
     {
@@ -1464,9 +1660,26 @@
       ttsEnabled: true,
       sttEnabled: true,
       companionEnabled: true,
+      companionModel: '',
+      companionKnowledgeReadEnabled: true,
+      companionIdeContextEnabled: true,
+      companionProfileEnabled: true,
       systemMonitorEnabled: true,
       packIdleMotions: {}
     },
+    companionMemory: {
+      profileCount: 0,
+      recentTurnsCount: 0,
+      knowledgeVaultAvailable: false,
+      knowledgeActiveCount: 0
+    },
+    companionModels: {
+      currentModel: '',
+      effectiveModel: 'gemini-helium-low',
+      source: 'fallback',
+      models: DEFAULT_COMPANION_MODELS.slice()
+    },
+    modelsRefreshing: false,
     packs: [],
     currentPackPreviewDataUrl: '',
     runtime: null,         // { pid, mode, uiHash, version }
@@ -1497,6 +1710,12 @@
     badgeCustomMode: document.getElementById('badge-custom-mode'),
     btnServiceDrawer: document.getElementById('btn-service-drawer'),
     serviceDrawer: document.getElementById('service-drawer'),
+    modelStrip: document.getElementById('model-strip'),
+    selectCompanionModel: document.getElementById('select-companion-model'),
+    btnRefreshModels: document.getElementById('btn-refresh-models'),
+    memoryStrip: document.getElementById('memory-strip'),
+    badgeMemKnowledge: document.getElementById('badge-mem-knowledge'),
+    badgeMemProfile: document.getElementById('badge-mem-profile'),
     btnShowPet: document.getElementById('btn-show-pet'),
     btnShowcase: document.getElementById('btn-showcase'),
     btnRestart: document.getElementById('btn-restart'),
@@ -1800,6 +2019,24 @@
         state.runtimeMode = normalizeRuntimeMode(data.config.runtimeMode);
       }
     }
+    if (data.companionModels && typeof data.companionModels === 'object' && Array.isArray(data.companionModels.models) && data.companionModels.models.length > 0) {
+      state.companionModels = {
+        currentModel: typeof data.companionModels.currentModel === 'string' ? data.companionModels.currentModel : '',
+        effectiveModel: typeof data.companionModels.effectiveModel === 'string' && data.companionModels.effectiveModel
+          ? data.companionModels.effectiveModel
+          : 'gemini-helium-low',
+        source: typeof data.companionModels.source === 'string' ? data.companionModels.source : 'fallback',
+        models: data.companionModels.models.slice()
+      };
+    }
+    if (data.companionMemory && typeof data.companionMemory === 'object') {
+      state.companionMemory = {
+        profileCount: Number(data.companionMemory.profileCount) || 0,
+        recentTurnsCount: Number(data.companionMemory.recentTurnsCount) || 0,
+        knowledgeVaultAvailable: !!data.companionMemory.knowledgeVaultAvailable,
+        knowledgeActiveCount: Number(data.companionMemory.knowledgeActiveCount) || 0
+      };
+    }
     if (typeof data.petWindowEnabled === 'boolean' && typeof state.config.petWindowEnabled !== 'boolean') {
       state.config.petWindowEnabled = data.petWindowEnabled;
     }
@@ -1838,6 +2075,74 @@
     renderAll(packChanged);
   }
 
+  function renderCompanionModelControl() {
+    const sel = els.selectCompanionModel;
+    const btn = els.btnRefreshModels;
+    if (!sel || !btn) return;
+
+    const flags = resolveServiceFlags(state.config);
+    const currentId = typeof (state.config && state.config.companionModel) === 'string'
+      ? state.config.companionModel.trim()
+      : '';
+    const cm = state.companionModels || {};
+    const list = (Array.isArray(cm.models) && cm.models.length > 0)
+      ? cm.models.slice()
+      : DEFAULT_COMPANION_MODELS.slice();
+
+    if (currentId && !list.some((m) => m && m.id === currentId)) {
+      list.push({ id: currentId, label: currentId });
+    }
+
+    const sig = list.map((m) => `${m.id}=${m.label}`).join('|');
+    if (sel.dataset.optionsSig !== sig) {
+      sel.dataset.optionsSig = sig;
+      sel.innerHTML = list.map((m) => `<option value="${esc(m.id || '')}">${esc(m.label || m.id || '')}</option>`).join('');
+    }
+    if (sel.value !== currentId) {
+      sel.value = currentId;
+    }
+
+    const effective = cm.effectiveModel || currentId || 'gemini-helium-low';
+    sel.title = flags.companionEnabled
+      ? `当前生效模型：${effective}`
+      : `AI 伴侣引擎当前已关闭（已选配置将在开启后生效：${effective}）`;
+    sel.disabled = !!state.configBusy || !!state.lifecycleBusy;
+
+    btn.disabled = !!state.modelsRefreshing || !!state.lifecycleBusy || !state.daemonOnline;
+    btn.textContent = state.modelsRefreshing ? '…' : '↻';
+    btn.title = state.daemonOnline ? '刷新可用模型列表' : '离线时暂不可刷新';
+
+    if (els.modelStrip) {
+      els.modelStrip.classList.toggle('is-muted', !flags.companionEnabled);
+    }
+  }
+
+  function renderMemoryToggles() {
+    if (!els.memoryStrip) return;
+    const flags = resolveServiceFlags(state.config);
+    const disabled = !!state.configBusy || !!state.lifecycleBusy;
+    const cfg = state.config || {};
+    const mem = state.companionMemory || {};
+
+    els.memoryStrip.classList.toggle('is-muted', !flags.companionEnabled);
+    els.memoryStrip.querySelectorAll('.mem-toggle[data-mem-key]').forEach((btn) => {
+      const key = btn.dataset.memKey;
+      const enabled = typeof cfg[key] === 'boolean' ? cfg[key] : true;
+      btn.setAttribute('aria-checked', enabled ? 'true' : 'false');
+      btn.disabled = disabled;
+    });
+
+    if (els.badgeMemKnowledge) {
+      els.badgeMemKnowledge.textContent = mem.knowledgeVaultAvailable
+        ? `${Number(mem.knowledgeActiveCount) || 0} 条`
+        : '无库';
+    }
+    if (els.badgeMemProfile) {
+      const pCount = Number(mem.profileCount) || 0;
+      els.badgeMemProfile.textContent = `${pCount} 条`;
+    }
+  }
+
   function renderResourceControls() {
     const flags = resolveServiceFlags(state.config);
     const mode = resolveRuntimeMode(state.config);
@@ -1853,6 +2158,10 @@
 
     // Subtle "自定义" pill when custom
     els.badgeCustomMode.classList.toggle('hidden', mode !== 'custom');
+
+    // Companion chat model selector row + memory toggles row
+    renderCompanionModelControl();
+    renderMemoryToggles();
 
     // Collapsible drawer toggle
     els.btnServiceDrawer.setAttribute('aria-expanded', state.drawerOpen ? 'true' : 'false');
@@ -2184,10 +2493,14 @@
     };
     try {
       if (name === 'pet_app_state') {
-        const [hRes, sRes, pRes] = await Promise.all([
+        const refreshModels = !!(args && args.refreshModels);
+        const modelsURL = `${base}/api/companion/models${refreshModels ? '?refresh=1' : ''}`;
+        const [hRes, sRes, pRes, mRes, memRes] = await Promise.all([
           fetch(`${base}/api/health`),
           fetch(`${base}/api/state`, { headers: standaloneHeaders() }),
-          fetch(`${base}/api/packs`)
+          fetch(`${base}/api/packs`),
+          fetch(modelsURL, { headers: standaloneHeaders() }).catch(() => null),
+          fetch(`${base}/api/companion/memory`, { headers: standaloneHeaders() }).catch(() => null)
         ]);
         if (sRes.status === 401 || sRes.status === 403) {
           if (hRes.ok) {
@@ -2200,6 +2513,14 @@
         const health = await hRes.json();
         const snap = await sRes.json();
         const packs = pRes.ok ? await pRes.json() : [];
+        const companionModels = (mRes && mRes.ok) ? await mRes.json().catch(() => null) : null;
+        const memData = (memRes && memRes.ok) ? await memRes.json().catch(() => null) : null;
+        const companionMemory = (memData && memData.ok) ? {
+          profileCount: Array.isArray(memData.profileNotes) ? memData.profileNotes.length : 0,
+          recentTurnsCount: Number(memData.recentTurnsCount) || 0,
+          knowledgeVaultAvailable: !!memData.knowledgeVaultAvailable,
+          knowledgeActiveCount: Number(memData.knowledgeActiveCount) || 0
+        } : null;
         if (state.banner && state.banner.id === 'auth-required') {
           state.banner = null;
         }
@@ -2214,6 +2535,8 @@
           state: snap.state,
           showcaseActive: !!snap.showcaseActive,
           config: snap.config,
+          companionModels,
+          companionMemory,
           packs,
           runtime: health.pid ? { pid: health.pid, mode: 'embedded', uiHash: '', version: health.version || '' } : state.runtime
         };
@@ -2627,6 +2950,59 @@
     const nextVal = !flags[key];
     updateConfigPatch({ [key]: nextVal }, `${svc.name}已${nextVal ? '开启' : '关闭'}`);
   });
+
+  if (els.memoryStrip) {
+    const MEM_LABELS = {
+      companionKnowledgeReadEnabled: '知识库只读借脑',
+      companionIdeContextEnabled: '当前 IDE 上下文',
+      companionProfileEnabled: '宠物小本本'
+    };
+    els.memoryStrip.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.mem-toggle[data-mem-key]');
+      if (!btn || btn.disabled) return;
+      const key = btn.dataset.memKey;
+      if (!MEM_LABELS[key]) return;
+      const curVal = typeof (state.config && state.config[key]) === 'boolean' ? state.config[key] : true;
+      const nextVal = !curVal;
+      updateConfigPatch({ [key]: nextVal }, `${MEM_LABELS[key]}已${nextVal ? '开启' : '关闭'}`);
+    });
+  }
+
+  if (els.selectCompanionModel) {
+    els.selectCompanionModel.addEventListener('change', () => {
+      const val = String(els.selectCompanionModel.value || '').trim();
+      const opt = els.selectCompanionModel.options[els.selectCompanionModel.selectedIndex];
+      const label = (opt && opt.textContent) || val || '自动最快';
+      updateConfigPatch({ companionModel: val }, `聊天大脑模型已切换为：${label}`);
+    });
+  }
+
+  if (els.btnRefreshModels) {
+    els.btnRefreshModels.addEventListener('click', async () => {
+      if (state.modelsRefreshing || state.lifecycleBusy) return;
+      state.modelsRefreshing = true;
+      renderCompanionModelControl();
+      try {
+        const res = await invokeTool('pet_app_state', { refreshModels: true });
+        if (res && res.isError) {
+          showToast('刷新模型列表失败');
+          return;
+        }
+        const count = (state.companionModels && Array.isArray(state.companionModels.models))
+          ? Math.max(0, state.companionModels.models.length - 1)
+          : 0;
+        const src = state.companionModels && state.companionModels.source;
+        showToast(src === 'fallback'
+          ? `未检测到 agy CLI，已加载内置模型列表（${count} 个）`
+          : `已刷新可用模型（共 ${count} 个）`);
+      } catch (_e) {
+        showToast('刷新模型列表失败');
+      } finally {
+        state.modelsRefreshing = false;
+        renderCompanionModelControl();
+      }
+    });
+  }
 
   els.btnShowPet.addEventListener('click', () => handleShowPet());
   els.btnOfflineLaunch.addEventListener('click', () => handleShowPet());

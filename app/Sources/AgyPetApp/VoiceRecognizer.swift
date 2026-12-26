@@ -1177,11 +1177,13 @@ private final class VoiceAudioController: @unchecked Sendable {
 
 @MainActor
 final class VoiceRecognizer {
-    private let recognizer: SFSpeechRecognizer?
+    private let localeIdentifier: String
+    private var recognizer: SFSpeechRecognizer?
     private let audioController = VoiceAudioController()
     private let tapBridge = VoiceTapBridge()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var consecutiveSilentStallCount: Int = 0
 
     /// Optional shared single-graph `VoiceSessionEngine`. When attached, `VoiceRecognizer`
     /// consumes input buffers from the unified full-duplex audio graph instead of creating
@@ -1226,7 +1228,24 @@ final class VoiceRecognizer {
     var onSessionEnded: ((Bool) -> Void)?
 
     init(localeIdentifier: String = "zh-CN") {
+        self.localeIdentifier = localeIdentifier
         self.recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
+    }
+
+    /// Tracks consecutive silent-stall / `vad_no_partial` turns and recreates the macOS
+    /// `SFSpeechRecognizer` instance after 2 consecutive stalls to cure multi-turn degradation.
+    func noteUtterancePartialHealth(hadPartial: Bool) {
+        if hadPartial {
+            consecutiveSilentStallCount = 0
+            return
+        }
+        consecutiveSilentStallCount += 1
+        if consecutiveSilentStallCount >= 2 {
+            consecutiveSilentStallCount = 0
+            preferOnDevice = true
+            recognizer = SFSpeechRecognizer(locale: Locale(identifier: localeIdentifier))
+            VoiceDiagnostics.log("sfspeech_recreate", fields: "locale=\(localeIdentifier) reason=consecutive_stalls")
+        }
     }
 
     func requestPermissions() async -> Bool {
@@ -1325,7 +1344,11 @@ final class VoiceRecognizer {
     }
 
     /// Starts listening, using the shared `VoiceSessionEngine` full-duplex audio graph when attached.
-    func startListening(keepDuplexEngineRunning: Bool = false, seedPCM16: Data? = nil) async -> Bool {
+    func startListening(
+        keepDuplexEngineRunning: Bool = false,
+        seedPCM16: Data? = nil,
+        preserveIdleClock: Bool = false
+    ) async -> Bool {
         if isListening || isStarting { return isListening }
 
         guard let recognizer = recognizer, recognizer.isAvailable else {
@@ -1370,7 +1393,7 @@ final class VoiceRecognizer {
                 self.onVADTelemetry?(telemetry)
 
                 // Non-error silent-stall guard: if macOS on-device SFSpeechRecognizer produces no partial
-                // transcript after >= 2.2s of active speech, replay buffered audio to online recognition.
+                // transcript after >= 1.5s of active speech, replay buffered audio to online recognition.
                 if telemetry.hasDetectedSpeech {
                     if self.speechActiveSinceUptime == nil {
                         self.speechActiveSinceUptime = ProcessInfo.processInfo.systemUptime
@@ -1380,7 +1403,7 @@ final class VoiceRecognizer {
                        !self.didRetryOnlineInSession,
                        telemetry.speechDurationMs >= 200,
                        let since = self.speechActiveSinceUptime,
-                       ProcessInfo.processInfo.systemUptime - since >= 2.2 {
+                       ProcessInfo.processInfo.systemUptime - since >= 1.5 {
                         self.preferOnDevice = false
                         self.didRetryOnlineInSession = true
                         VoiceDiagnostics.log(
@@ -1403,6 +1426,7 @@ final class VoiceRecognizer {
             usingSharedEngine = true
             startResult = await shared.startInputCapture(
                 keepAliveForDuplex: keepDuplexEngineRunning,
+                preserveIdleClock: preserveIdleClock,
                 consumer: bufferHandler
             )
         } else {

@@ -924,6 +924,17 @@ extension AppDelegate {
         if !didStartAnimatedSwitch && (forceAll || packIdChanged) {
             syncActivePackIdentity()
         }
+        if forceAll || prevConfig.companionModel != newConfig.companionModel {
+            companionEffectiveModel = newConfig.companionModel.isEmpty
+                ? companionAutoEffectiveModel
+                : newConfig.companionModel
+            settingsController.updateCompanionModels(
+                models: companionModels,
+                effectiveModel: companionEffectiveModel,
+                source: companionModelsSource,
+                loading: isFetchingCompanionModels
+            )
+        }
         statusBarController.currentConfig = newConfig
         settingsController.updateConfig(newConfig)
     }
@@ -1014,6 +1025,21 @@ extension AppDelegate {
         if let tts = patchTTS { next.ttsEnabled = tts }
         if let stt = patchSTT { next.sttEnabled = stt }
         if let comp = patchCompanion { next.companionEnabled = comp }
+        if let rawCompanionModel = patch["companionModel"] as? String {
+            let normalizedModel = AppConfig.normalizeCompanionModel(rawCompanionModel)
+            next.companionModel = normalizedModel
+            effectivePatch["companionModel"] = normalizedModel
+            companionEffectiveModel = normalizedModel.isEmpty ? companionAutoEffectiveModel : normalizedModel
+        }
+        if let knowledgeRead = patch["companionKnowledgeReadEnabled"] as? Bool {
+            next.companionKnowledgeReadEnabled = knowledgeRead
+        }
+        if let ideContext = patch["companionIdeContextEnabled"] as? Bool {
+            next.companionIdeContextEnabled = ideContext
+        }
+        if let profileEnabled = patch["companionProfileEnabled"] as? Bool {
+            next.companionProfileEnabled = profileEnabled
+        }
         if let sysMon = patchSysMon { next.systemMonitorEnabled = sysMon }
         if hasIndividualServiceToggle || patchRuntimeMode == "custom" {
             next.runtimeMode = AppConfig.deriveRuntimeMode(

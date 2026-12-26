@@ -275,7 +275,7 @@ func requiresAuth(method, path string) (required bool, allowQueryParam bool) {
 	switch path {
 	case "/ws/voice", "/api/events":
 		return true, true
-	case "/api/config", "/api/voice/providers", "/api/voice/speaker/status", "/api/triage", "/api/state":
+	case "/api/config", "/api/voice/providers", "/api/voice/speaker/status", "/api/triage", "/api/state", "/api/companion/memory":
 		return true, false
 	}
 	if strings.HasPrefix(path, "/api/") {

@@ -1548,12 +1548,15 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                     if is_cancelled and is_cancelled():
                         raise SynthesisCancelledError("cancelled mid-generation")
                     audio_chunk = np.asarray(result.audio, dtype=np.float32)
+                    sr = int(getattr(result, "sample_rate", OUTPUT_SAMPLE_RATE))
+                    del result
                     if audio_chunk.ndim > 1:
                         audio_chunk = audio_chunk.mean(axis=-1)
                     if audio_chunk.size == 0:
                         continue
-                    sr = int(getattr(result, "sample_rate", OUTPUT_SAMPLE_RATE))
                     last_sr = sr
+                    if is_cancelled and is_cancelled():
+                        raise SynthesisCancelledError("cancelled before chunk dsp")
                     audio_chunk = apply_voice_character_dsp(audio_chunk, sr, voice_cfg, dsp_state=dsp_state)
                     if stretcher is not None:
                         audio_chunk = stretcher.process(audio_chunk, sample_rate=sr)
@@ -1562,6 +1565,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                     if is_cancelled and is_cancelled():
                         raise SynthesisCancelledError("cancelled before chunk yield")
                     yield audio_chunk, sr
+                    del audio_chunk
                     if is_cancelled and is_cancelled():
                         raise SynthesisCancelledError("cancelled after chunk yield")
 
@@ -3127,10 +3131,13 @@ def create_app(
                             original_duration_sec=original_duration_sec,
                             skip_energy_gate=False,
                         )
-                        matched_wake, wake_kw = matches_guest_wake(
-                            str(wake_res.get("text") or ""),
-                            req_guest_wake_words,
-                        )
+                        matched_wake = False
+                        wake_kw = ""
+                        if not wake_res.get("filtered"):
+                            matched_wake, wake_kw = matches_guest_wake(
+                                str(wake_res.get("text") or ""),
+                                req_guest_wake_words,
+                            )
                         if matched_wake:
                             promo = engine.speaker_gate.promote_pending_guest(req_session_id)
                             if promo.get("promoted"):
@@ -3197,17 +3204,43 @@ def create_app(
                 original_duration_sec=original_duration_sec,
                 skip_energy_gate=False,
             )
+            stt_filtered = bool(res.get("filtered"))
+            stt_filter_reason = str(res.get("filterReason") or "")
             if gate_res is not None:
-                res = {**res, **gate_res.to_stt_fields()}
+                # If ASR detected a hotword-echo hallucination on the exact turn that freshly
+                # enrolled a dynamic session speaker, roll back that noisy enrollment immediately.
+                if (
+                    stt_filtered
+                    and stt_filter_reason == "hotword_echo_hallucination"
+                    and gate_res.lock_source == "session"
+                    and gate_res.speaker_score == 1.0
+                ):
+                    engine.speaker_gate.reset(req_session_id, reason="hotword_echo_rollback")
+                    st_after = engine.speaker_gate.status(session_id=req_session_id)
+                    gate_fields = {
+                        **gate_res.to_stt_fields(),
+                        "lockState": st_after["lockState"],
+                        "enrolledSpeechSec": st_after["enrolledSpeechSec"],
+                        "lockSource": st_after["lockSource"],
+                    }
+                else:
+                    gate_fields = gate_res.to_stt_fields()
+                res = {**res, **gate_fields}
+                if stt_filtered:
+                    res["filtered"] = True
+                    res["filterReason"] = stt_filter_reason
+                    res["text"] = ""
+                    res["raw_text"] = ""
+                    res["rawText"] = ""
             else:
                 st = engine.speaker_gate.status(session_id=req_session_id)
                 dur_sec = float(res.get("durationSec") or 0.0)
                 has_sp = bool(res.get("text")) or dur_sec > 0.0
                 res = {
                     **res,
-                    "filtered": False,
-                    "filterReason": "",
-                    "hasSpeech": has_sp,
+                    "filtered": stt_filtered,
+                    "filterReason": stt_filter_reason,
+                    "hasSpeech": has_sp and not stt_filtered,
                     "speechSec": round(dur_sec, 3) if has_sp else 0.0,
                     "speechRatio": 1.0 if has_sp and dur_sec > 0.0 else 0.0,
                     "speakerScore": None,

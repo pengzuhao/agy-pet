@@ -154,6 +154,13 @@ func New(deps Dependencies) *Server {
 		s.lastLSConn.Store(deps.Dispatcher.LSConnected())
 	}
 	if deps.Companion != nil && deps.ConfigStore != nil {
+		initCfg := deps.ConfigStore.Get()
+		deps.Companion.SetPreferredModel(initCfg.CompanionModel)
+		deps.Companion.SetMemoryOptions(
+			initCfg.CompanionKnowledgeReadEnabled,
+			initCfg.CompanionIdeContextEnabled,
+			initCfg.CompanionProfileEnabled,
+		)
 		deps.Companion.SetDirectLLMBackend(agy.NewDirectLLMBackend(func() model.DirectLLMConfig {
 			return deps.ConfigStore.Get().DirectLLM
 		}, nil))
@@ -287,6 +294,11 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("POST /api/config", s.handlePostConfig)
 	s.mux.HandleFunc("PATCH /api/config", s.handlePostConfig)
+	s.mux.HandleFunc("GET /api/companion/models", s.handleCompanionModels)
+	s.mux.HandleFunc("GET /api/companion/memory", s.handleGetCompanionMemory)
+	s.mux.HandleFunc("POST /api/companion/profile/note", s.handleAddCompanionProfileNote)
+	s.mux.HandleFunc("DELETE /api/companion/profile/note/{id}", s.handleDeleteCompanionProfileNote)
+	s.mux.HandleFunc("POST /api/companion/profile/clear", s.handleClearCompanionMemory)
 	s.mux.HandleFunc("GET /api/personas", s.handlePersonas)
 	s.mux.HandleFunc("GET /api/personas/template", s.handlePersonaTemplate)
 	s.mux.HandleFunc("POST /api/personas/import", s.handleImportPersona)
@@ -459,6 +471,12 @@ func (s *Server) ExecuteLifecycle(_ context.Context, action, reason string) (map
 			go s.deps.TTS.Shutdown(s.closeCtx)
 		}
 		if s.deps.Companion != nil {
+			s.deps.Companion.SetPreferredModel(cfg.CompanionModel)
+			s.deps.Companion.SetMemoryOptions(
+				cfg.CompanionKnowledgeReadEnabled,
+				cfg.CompanionIdeContextEnabled,
+				cfg.CompanionProfileEnabled,
+			)
 			go s.deps.Companion.Close()
 		}
 		safeCfg := sanitizeConfigForClient(cfg)
@@ -560,6 +578,14 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 		s.deps.PackLoader.InvalidateCache()
 		packCount = len(s.deps.PackLoader.List())
 	}
+	if s.deps.Companion != nil {
+		s.deps.Companion.SetPreferredModel(cfg.CompanionModel)
+		s.deps.Companion.SetMemoryOptions(
+			cfg.CompanionKnowledgeReadEnabled,
+			cfg.CompanionIdeContextEnabled,
+			cfg.CompanionProfileEnabled,
+		)
+	}
 	if s.deps.Machine != nil {
 		s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(cfg))
 	}
@@ -631,6 +657,18 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 		s.cancelVoiceTurn()
 		s.broadcastAudioStop("muted")
 	}
+	if s.deps.Companion != nil && prev.CompanionModel != updated.CompanionModel {
+		s.deps.Companion.SetPreferredModel(updated.CompanionModel)
+	}
+	if s.deps.Companion != nil && (prev.CompanionKnowledgeReadEnabled != updated.CompanionKnowledgeReadEnabled ||
+		prev.CompanionIdeContextEnabled != updated.CompanionIdeContextEnabled ||
+		prev.CompanionProfileEnabled != updated.CompanionProfileEnabled) {
+		s.deps.Companion.SetMemoryOptions(
+			updated.CompanionKnowledgeReadEnabled,
+			updated.CompanionIdeContextEnabled,
+			updated.CompanionProfileEnabled,
+		)
+	}
 	if !updated.CompanionEnabled {
 		if prev.CompanionEnabled {
 			s.cancelVoiceTurn()
@@ -644,6 +682,40 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 		s.deps.Machine.ShowBubble(p.PickLineForUser("switch", updated.UserNickname), p.DefaultEmotion, 5000, "status")
 	}
 	writeJSON(w, http.StatusOK, safeUpdated)
+}
+
+func (s *Server) handleCompanionModels(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("refresh"))
+	forceRefresh := q == "1" || strings.EqualFold(q, "true")
+
+	agyBin := "agy"
+	if s.deps.Companion != nil && strings.TrimSpace(s.deps.Companion.AGYBin()) != "" {
+		agyBin = s.deps.Companion.AGYBin()
+	}
+
+	models, source := agy.ListAvailableModels(r.Context(), agyBin, forceRefresh)
+
+	currentModel := ""
+	if s.deps.ConfigStore != nil {
+		currentModel = strings.TrimSpace(s.deps.ConfigStore.Get().CompanionModel)
+	}
+	effectiveModel := currentModel
+	if s.deps.Companion != nil {
+		if eff := strings.TrimSpace(s.deps.Companion.EffectiveModel()); eff != "" {
+			effectiveModel = eff
+		}
+	}
+	if effectiveModel == "" {
+		effectiveModel = agy.DefaultCompanionModelID
+	}
+
+	writeJSON(w, http.StatusOK, model.CompanionModelsResponse{
+		OK:             true,
+		CurrentModel:   currentModel,
+		EffectiveModel: effectiveModel,
+		Source:         source,
+		Models:         models,
+	})
 }
 
 func (s *Server) handlePersonas(w http.ResponseWriter, r *http.Request) {

@@ -556,6 +556,54 @@ def trim_silence_pcm(
     return trimmed, trimmed_ms, True
 
 
+_HOTWORD_SPLIT_RE = re.compile(r"[，,、;；。！？!?\s]+")
+
+
+def is_hotword_echo_hallucination(text: str, hotwords: list[str] | None) -> bool:
+    """Detect Qwen3-ASR prompt-echo hallucinations where weak/noisy audio causes the model
+    to regurgitate the injected hotwords list verbatim (e.g. '大肥鱼, DeepSeek, Antigravity, ...').
+
+    Conservative by design: normal sentences mentioning several tech terms (e.g.
+    '帮我看看 K8s 和 Docker 的 API 日志') have substantial non-hotword tokens and are NEVER flagged.
+    """
+    raw = (text or "").strip()
+    if not raw or not hotwords:
+        return False
+
+    hw_norm = {w.strip().lower() for w in hotwords if isinstance(w, str) and w.strip()}
+    if len(hw_norm) < 3:
+        return False
+
+    tokens = [t.strip().lower() for t in _HOTWORD_SPLIT_RE.split(raw) if t.strip()]
+    if len(tokens) < 3:
+        return False
+
+    matched_tokens = 0
+    matched_distinct: set[str] = set()
+    matched_chars = 0
+    total_chars = 0
+    for tok in tokens:
+        total_chars += len(tok)
+        if tok in hw_norm:
+            matched_tokens += 1
+            matched_distinct.add(tok)
+            matched_chars += len(tok)
+
+    if len(matched_distinct) < 3:
+        return False
+
+    token_ratio = matched_tokens / float(len(tokens))
+    char_ratio = matched_chars / float(max(1, total_chars))
+    non_hw_chars = total_chars - matched_chars
+
+    # Pure / near-pure hotword list regurgitation (single or repeated)
+    if len(matched_distinct) >= 4 and token_ratio >= 0.78 and char_ratio >= 0.78:
+        return True
+    if len(matched_distinct) >= 3 and non_hw_chars <= 3 and token_ratio >= 0.75:
+        return True
+    return False
+
+
 def _clean_transcript(text: str, pack_id: str = "") -> str:
     cleaned = _CONTROL_TAG_RE.sub("", text or "")
     cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
@@ -1018,9 +1066,9 @@ class LocalSTTEngine:
             lang_arg = resolve_qwen3_language(language)
 
             # Constrain Qwen3-ASR to verbatim code-switching transcription so English
-            # technical terms (API, PR, K8s, Docker, Antigravity) stay intact.
+            # technical terms (API, PR, K8s, Docker, Antigravity) stay intact, and never echo hotwords.
             system_prompt = (
-                "请用简体中文普通话逐字忠实转写这段中文或中英混说口语，保留英文技术术语原样，不要转成粤语或繁体，也不要翻译或改写。"
+                "请用简体中文普通话逐字忠实转写这段中文或中英混说口语，保留英文技术术语原样，不要转成粤语或繁体，也不要翻译或改写。如果音频里没有清晰人声，请直接输出空字符串，绝对不要复述热词表。"
             )
             extra_prompt = (prompt or "").strip()
             if extra_prompt:
@@ -1100,6 +1148,34 @@ class LocalSTTEngine:
 
         raw_text = " ".join(raw_parts).strip()
         text = _clean_transcript(raw_text, pack_id=pack_id)
+
+        if is_hotword_echo_hallucination(text, effective_hotwords):
+            latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            logger.warning(
+                "STT rejected hotword-echo hallucination (%.2fs audio, %d chars) via %s: %r",
+                duration_sec,
+                len(text),
+                active_backend,
+                text[:120],
+            )
+            return {
+                "ok": True,
+                "text": "",
+                "raw_text": "",
+                "rawText": "",
+                "language": detected_lang,
+                "duration_ms": duration_ms,
+                "trimmed_ms": trimmed_ms,
+                "engine": active_backend,
+                "degraded": False,
+                "filtered": True,
+                "filterReason": "hotword_echo_hallucination",
+                "latency_ms": latency_ms,
+                "backend": active_backend,
+                "durationSec": round(duration_sec, 3),
+                "latencyMs": latency_ms,
+                "emotion": "",
+            }
 
         latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
         logger.info(

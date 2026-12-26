@@ -74,7 +74,7 @@ extension AppDelegate {
         }
 
         petController.onToggleChatModeRequested = { [weak self] in
-            self?.toggleChatMode()
+            self?.toggleChatMode(source: .petButton)
         }
 
         petController.onQuickQuotaRequested = { [weak self] in
@@ -417,6 +417,8 @@ extension AppDelegate {
             }
             if self.isChatModeActive && self.chatAwaitingDaemonTurn && !audio.url.isEmpty {
                 self.chatTurnHadAudio = true
+                self.chatActiveThinkingUtterance = ""
+                self.chatPendingSupplementParts.removeAll()
                 if self.chatModePhase == .thinking {
                     self.setChatModePhase(.speaking)
                 }
@@ -557,6 +559,8 @@ extension AppDelegate {
             }
             if self.isChatModeActive && self.chatAwaitingDaemonTurn {
                 self.chatTurnHadAudio = true
+                self.chatActiveThinkingUtterance = ""
+                self.chatPendingSupplementParts.removeAll()
                 if self.chatModePhase == .thinking {
                     self.setChatModePhase(.speaking)
                 }

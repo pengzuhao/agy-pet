@@ -434,6 +434,10 @@ struct AppConfig: Codable, Equatable {
     var ttsEnabled: Bool
     var sttEnabled: Bool
     var companionEnabled: Bool
+    var companionModel: String
+    var companionKnowledgeReadEnabled: Bool
+    var companionIdeContextEnabled: Bool
+    var companionProfileEnabled: Bool
     var ttsIdleUnloadSec: Int
     var sttBackend: String
     var sttHotwords: [String]
@@ -615,6 +619,10 @@ struct AppConfig: Codable, Equatable {
         case "strict": return "strict"
         default: return "balanced"
         }
+    }
+
+    static func normalizeCompanionModel(_ raw: String?) -> String {
+        return (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static let defaultSTTHotwords: [String] = [
@@ -859,6 +867,10 @@ struct AppConfig: Codable, Equatable {
         ttsEnabled: true,
         sttEnabled: true,
         companionEnabled: true,
+        companionModel: "",
+        companionKnowledgeReadEnabled: true,
+        companionIdeContextEnabled: true,
+        companionProfileEnabled: true,
         ttsIdleUnloadSec: 180,
         sttBackend: STTBackendMode.qwen3ASR.rawValue,
         sttHotwords: AppConfig.defaultSTTHotwords,
@@ -934,6 +946,10 @@ struct AppConfig: Codable, Equatable {
         ttsEnabled: Bool,
         sttEnabled: Bool = true,
         companionEnabled: Bool = true,
+        companionModel: String = "",
+        companionKnowledgeReadEnabled: Bool = true,
+        companionIdeContextEnabled: Bool = true,
+        companionProfileEnabled: Bool = true,
         ttsIdleUnloadSec: Int,
         sttBackend: String = STTBackendMode.qwen3ASR.rawValue,
         sttHotwords: [String] = AppConfig.defaultSTTHotwords,
@@ -994,6 +1010,10 @@ struct AppConfig: Codable, Equatable {
         self.ttsEnabled = ttsEnabled
         self.sttEnabled = sttEnabled
         self.companionEnabled = companionEnabled
+        self.companionModel = Self.normalizeCompanionModel(companionModel)
+        self.companionKnowledgeReadEnabled = companionKnowledgeReadEnabled
+        self.companionIdeContextEnabled = companionIdeContextEnabled
+        self.companionProfileEnabled = companionProfileEnabled
         self.ttsIdleUnloadSec = ttsIdleUnloadSec
         self.sttBackend = Self.normalizeSTTBackend(sttBackend)
         self.sttHotwords = sttHotwords
@@ -1086,6 +1106,11 @@ struct AppConfig: Codable, Equatable {
             self.companionEnabled = decodedCompanion ?? (self.runtimeMode == "super" ? resolvedTTS : d.companionEnabled)
             self.systemMonitorEnabled = decodedSysMon ?? d.systemMonitorEnabled
         }
+        let decodedCompanionModel = (try? c.decodeIfPresent(String.self, forKey: .companionModel)) ?? d.companionModel
+        self.companionModel = Self.normalizeCompanionModel(decodedCompanionModel)
+        self.companionKnowledgeReadEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .companionKnowledgeReadEnabled)) ?? d.companionKnowledgeReadEnabled
+        self.companionIdeContextEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .companionIdeContextEnabled)) ?? d.companionIdeContextEnabled
+        self.companionProfileEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .companionProfileEnabled)) ?? d.companionProfileEnabled
         self.ttsIdleUnloadSec = (try? c.decode(Int.self, forKey: .ttsIdleUnloadSec)) ?? d.ttsIdleUnloadSec
         self.sttBackend = Self.normalizeSTTBackend((try? c.decode(String.self, forKey: .sttBackend)) ?? d.sttBackend)
         self.sttHotwords = (try? c.decode([String].self, forKey: .sttHotwords)) ?? d.sttHotwords
@@ -1193,6 +1218,211 @@ struct MoodPresetOption {
     }
 }
 
+
+struct CompanionModelOption: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let label: String
+    let recommended: Bool
+
+    static let defaultEffectiveModel = "gemini-helium-low"
+
+    static let defaults: [CompanionModelOption] = [
+        CompanionModelOption(
+            id: "",
+            label: "自动最快（推荐 · Gemini Helium Low）",
+            recommended: true
+        ),
+        CompanionModelOption(
+            id: "gemini-helium-low",
+            label: "Gemini Helium (Low)",
+            recommended: false
+        )
+    ]
+
+    enum CodingKeys: String, CodingKey {
+        case id, label, recommended
+    }
+
+    init(id: String, label: String, recommended: Bool = false) {
+        self.id = id
+        self.label = label
+        self.recommended = recommended
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedId = ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = decodedId
+        let decodedLabel = ((try? c.decodeIfPresent(String.self, forKey: .label)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.label = decodedLabel.isEmpty ? (decodedId.isEmpty ? "自动最快（推荐）" : decodedId) : decodedLabel
+        self.recommended = (try? c.decodeIfPresent(Bool.self, forKey: .recommended)) ?? false
+    }
+}
+
+struct CompanionModelsResponse: Codable, Equatable, Sendable {
+    let ok: Bool
+    let currentModel: String
+    let effectiveModel: String
+    let source: String
+    let models: [CompanionModelOption]
+
+    enum CodingKeys: String, CodingKey {
+        case ok, currentModel, effectiveModel, source, models
+    }
+
+    init(
+        ok: Bool = true,
+        currentModel: String = "",
+        effectiveModel: String = CompanionModelOption.defaultEffectiveModel,
+        source: String = "",
+        models: [CompanionModelOption] = CompanionModelOption.defaults
+    ) {
+        self.ok = ok
+        self.currentModel = AppConfig.normalizeCompanionModel(currentModel)
+        let normEffective = AppConfig.normalizeCompanionModel(effectiveModel)
+        self.effectiveModel = normEffective.isEmpty ? CompanionModelOption.defaultEffectiveModel : normEffective
+        self.source = source
+        self.models = models
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? true
+        self.currentModel = AppConfig.normalizeCompanionModel(
+            try? c.decodeIfPresent(String.self, forKey: .currentModel)
+        )
+        let decodedEffective = AppConfig.normalizeCompanionModel(
+            try? c.decodeIfPresent(String.self, forKey: .effectiveModel)
+        )
+        self.effectiveModel = decodedEffective.isEmpty ? CompanionModelOption.defaultEffectiveModel : decodedEffective
+        self.source = ((try? c.decodeIfPresent(String.self, forKey: .source)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.models = (try? c.decodeIfPresent([CompanionModelOption].self, forKey: .models)) ?? []
+    }
+}
+
+struct CompanionProfileNote: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let text: String
+    let updatedAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, text, updatedAt
+    }
+
+    init(id: String, text: String, updatedAt: String = "") {
+        self.id = id
+        self.text = text
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.text = ((try? c.decodeIfPresent(String.self, forKey: .text)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.updatedAt = ((try? c.decodeIfPresent(String.self, forKey: .updatedAt)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct CompanionRecentTurn: Codable, Equatable, Sendable {
+    let time: String
+    let character: String?
+    let user: String
+    let assistant: String
+
+    enum CodingKeys: String, CodingKey {
+        case time, character, user, assistant
+    }
+
+    init(time: String = "", character: String? = nil, user: String = "", assistant: String = "") {
+        self.time = time
+        self.character = character
+        self.user = user
+        self.assistant = assistant
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.time = ((try? c.decodeIfPresent(String.self, forKey: .time)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawChar = (try? c.decodeIfPresent(String.self, forKey: .character))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.character = (rawChar?.isEmpty == false) ? rawChar : nil
+        self.user = (try? c.decodeIfPresent(String.self, forKey: .user)) ?? ""
+        self.assistant = (try? c.decodeIfPresent(String.self, forKey: .assistant)) ?? ""
+    }
+}
+
+struct CompanionMemoryStatus: Codable, Equatable, Sendable {
+    let ok: Bool
+    let recentTurnsCount: Int
+    let recentTurns: [CompanionRecentTurn]
+    let profileNotes: [CompanionProfileNote]
+    let knowledgeVaultAvailable: Bool
+    let knowledgeVaultSource: String
+    let knowledgeActiveCount: Int
+    let lastKnowledgeRecallCount: Int
+    let lastIdeContextWorkspace: String
+
+    enum CodingKeys: String, CodingKey {
+        case ok
+        case recentTurnsCount
+        case recentTurns
+        case profileNotes
+        case knowledgeVaultAvailable
+        case knowledgeVaultSource
+        case knowledgeActiveCount
+        case lastKnowledgeRecallCount
+        case lastIdeContextWorkspace
+    }
+
+    init(
+        ok: Bool = true,
+        recentTurnsCount: Int = 0,
+        recentTurns: [CompanionRecentTurn] = [],
+        profileNotes: [CompanionProfileNote] = [],
+        knowledgeVaultAvailable: Bool = false,
+        knowledgeVaultSource: String = "none",
+        knowledgeActiveCount: Int = 0,
+        lastKnowledgeRecallCount: Int = 0,
+        lastIdeContextWorkspace: String = ""
+    ) {
+        self.ok = ok
+        self.recentTurnsCount = max(0, recentTurnsCount)
+        self.recentTurns = recentTurns
+        self.profileNotes = profileNotes
+        self.knowledgeVaultAvailable = knowledgeVaultAvailable
+        self.knowledgeVaultSource = knowledgeVaultSource
+        self.knowledgeActiveCount = max(0, knowledgeActiveCount)
+        self.lastKnowledgeRecallCount = max(0, lastKnowledgeRecallCount)
+        self.lastIdeContextWorkspace = lastIdeContextWorkspace
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? true
+        let decodedTurns = (try? c.decodeIfPresent([CompanionRecentTurn].self, forKey: .recentTurns)) ?? []
+        self.recentTurns = decodedTurns
+        let decodedCount = try? c.decodeIfPresent(Int.self, forKey: .recentTurnsCount)
+        self.recentTurnsCount = max(0, decodedCount ?? decodedTurns.count)
+        self.profileNotes = (try? c.decodeIfPresent([CompanionProfileNote].self, forKey: .profileNotes)) ?? []
+        self.knowledgeVaultAvailable = (try? c.decodeIfPresent(Bool.self, forKey: .knowledgeVaultAvailable)) ?? false
+        let rawSource = ((try? c.decodeIfPresent(String.self, forKey: .knowledgeVaultSource)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.knowledgeVaultSource = rawSource.isEmpty
+            ? (self.knowledgeVaultAvailable ? "memloom_readonly" : "none")
+            : rawSource
+        self.knowledgeActiveCount = max(0, (try? c.decodeIfPresent(Int.self, forKey: .knowledgeActiveCount)) ?? 0)
+        self.lastKnowledgeRecallCount = max(0, (try? c.decodeIfPresent(Int.self, forKey: .lastKnowledgeRecallCount)) ?? 0)
+        self.lastIdeContextWorkspace = ((try? c.decodeIfPresent(String.self, forKey: .lastIdeContextWorkspace)) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
 
 // MARK: - JSON Helpers
 
