@@ -213,7 +213,10 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				if bps <= 0 {
 					bps = 2
 				}
-				dur := time.Duration(float64(sentencePCMBytes)/float64(sr*ch*bps)*float64(time.Second)) + 150*time.Millisecond
+				audioDur := time.Duration(float64(sentencePCMBytes) / float64(sr*ch*bps) * float64(time.Second))
+				dur := audioDur + 150*time.Millisecond
+				log.Printf("voice tts_stream: gen=%d kind=%s voice=%s emotion=%s bytes=%d durMs=%d sr=%d degraded=%v text=%q spoken=%q",
+					gen, bubbleKind, voiceID, emotion, sentencePCMBytes, audioDur.Milliseconds(), sr, meta.Degraded, sentence, spoken)
 				if sentenceStartAt.IsZero() {
 					recordHold(dur)
 				} else {
@@ -222,6 +225,10 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				emittedAudio = true
 				first = false
 				continue
+			}
+			if streamErr != nil {
+				log.Printf("voice tts_stream_err: gen=%d kind=%s voice=%s text=%q spoken=%q err=%v",
+					gen, bubbleKind, voiceID, sentence, spoken, streamErr)
 			}
 			if ctx.Err() != nil || s.voiceGen.Load() != gen {
 				emitTurnStreamEnd(true)
@@ -233,6 +240,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 					recordHold(wavDur + 200*time.Millisecond)
 				}
 				s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+				log.Printf("voice tts_cached_fallback: gen=%d kind=%s voice=%s emotion=%s id=%s durMs=%d text=%q", gen, bubbleKind, voiceID, emotion, id, wavDur.Milliseconds(), sentence)
 				s.broadcastAudioPlay(model.AudioPlayEvent{
 					ID:        id,
 					URL:       "/audio/" + id + ".wav",
@@ -308,6 +316,7 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				}
 				// Tag bubble as speech_sync so audio-capable clients synchronize text display with actual audio playback.
 				s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+				log.Printf("voice tts_cached: gen=%d kind=%s voice=%s emotion=%s id=%s durMs=%d text=%q", gen, bubbleKind, voiceID, emotion, sr.id, sr.wavDur.Milliseconds(), sentence)
 				s.broadcastAudioPlay(model.AudioPlayEvent{
 					ID:        sr.id,
 					URL:       "/audio/" + sr.id + ".wav",
@@ -413,6 +422,7 @@ func (s *Server) speakSingle(ctx context.Context, gen uint64, text, voiceID stri
 		if ctx.Err() != nil || s.voiceGen.Load() != gen {
 			return false
 		}
+		log.Printf("voice tts_single: gen=%d voice=%s emotion=%s id=%s text=%q", gen, voiceID, emotion, id, text)
 		s.broadcastAudioPlay(model.AudioPlayEvent{
 			ID:        id,
 			URL:       "/audio/" + id + ".wav",
@@ -539,6 +549,7 @@ func (s *Server) runVoiceShowcase(ctx context.Context, gen uint64, cfg model.Con
 		id, wavDur, ok := s.synthesizeCached(ttsCtx, intro, cfg.VoiceID, emotion, voiceSpeed(cfg.VoiceID))
 		cancel()
 		if ok && ctx.Err() == nil && s.voiceGen.Load() == gen {
+			log.Printf("voice tts_showcase: gen=%d voice=%s emotion=%s id=%s text=%q", gen, cfg.VoiceID, emotion, id, intro)
 			s.broadcastAudioPlay(model.AudioPlayEvent{
 				ID:        id,
 				URL:       "/audio/" + id + ".wav",
@@ -728,6 +739,7 @@ func (s *Server) speakTaskReport(
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
 	reportText := fallbackReportText
+	summarizedOK := false
 
 	if cfg.CompanionEnabled && s.deps.Companion != nil && strings.TrimSpace(rawForSummary) != "" {
 		packSelfName := ""
@@ -754,6 +766,7 @@ func (s *Server) speakTaskReport(
 		}
 		if err == nil && strings.TrimSpace(summarized) != "" {
 			reportText = summarized
+			summarizedOK = true
 		} else if err != nil {
 			log.Printf("task report summarization failed (falling back): %v", err)
 		}
@@ -762,6 +775,13 @@ func (s *Server) speakTaskReport(
 	if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
 		return
 	}
+
+	rawPreview := strings.TrimSpace(rawForSummary)
+	if runes := []rune(rawPreview); len(runes) > 100 {
+		rawPreview = string(runes[:100]) + "..."
+	}
+	log.Printf("voice task_report: gen=%d agent=%s wasDispatched=%v isErr=%v summarized=%v pack=%s voice=%s text=%q rawPreview=%q",
+		turnGen, agentName, wasDispatched, isErr, summarizedOK, cfg.PackID, cfg.VoiceID, reportText, rawPreview)
 
 	ttsCtx, cancel := context.WithTimeout(turnCtx, 45*time.Second)
 	defer cancel()
