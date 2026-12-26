@@ -3569,40 +3569,6 @@
     color: var(--warn);
   }
 
-  .mic-iso-btn {
-    padding: 4px 10px;
-    font-size: 11.5px;
-  }
-
-  .mic-iso-btn.is-active {
-    background: var(--warn-soft);
-    border-color: rgba(255, 149, 0, 0.45);
-    color: var(--warn);
-  }
-
-  .mic-iso-guide {
-    flex-basis: 100%;
-    padding: 8px 10px;
-    border-radius: 8px;
-    font-size: 11.5px;
-    line-height: 1.5;
-    background: var(--warn-soft);
-    border: 1px solid rgba(255, 149, 0, 0.34);
-    color: var(--text);
-  }
-
-  .mic-iso-guide.is-ok {
-    background: var(--success-soft);
-    border-color: rgba(52, 199, 89, 0.36);
-    color: var(--success);
-  }
-
-  .mic-iso-guide.is-err {
-    background: var(--danger-soft);
-    border-color: rgba(215, 0, 21, 0.30);
-    color: var(--danger);
-  }
-
   .guest-wake-words-input {
     min-width: 190px;
     max-width: 240px;

@@ -864,12 +864,6 @@
     } catch (e) {}
   }
 
-  function openMicModePicker() {
-    if (bridge) {
-      postNative({ type: 'openMicModePicker' });
-    }
-  }
-
   function refreshMicIsolationMode() {
     if (bridge) {
       postNative({ type: 'refreshMicIsolationMode' });
@@ -1188,7 +1182,6 @@
     cancelOwnerVoiceEnroll,
     deleteOwnerVoiceprint,
     applyOwnerVoiceprintStatus,
-    openMicModePicker,
     refreshMicIsolationMode,
     saveConfigPatch,
     fetchVoiceProviders,
@@ -1326,16 +1319,6 @@
       state.micIsolationMode = String(mode || 'unknown');
       if (modules.persona && modules.persona.renderMicIsolationStatus) {
         modules.persona.renderMicIsolationStatus(state.micIsolationMode);
-      }
-    },
-    onMicIsolationFeedback(message) {
-      if (modules.persona && modules.persona.onMicIsolationFeedback) {
-        modules.persona.onMicIsolationFeedback(String(message || ''));
-      }
-    },
-    onMicIsolationPickerState(payload) {
-      if (modules.persona && modules.persona.onMicIsolationPickerState) {
-        modules.persona.onMicIsolationPickerState(payload || {});
       }
     },
     onImport3DProgress(payload) {

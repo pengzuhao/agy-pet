@@ -312,11 +312,6 @@ extension AppDelegate {
             self?.startOwnerVoiceEnrollment()
         }
 
-        settingsController.isVoiceCaptureActive = { [weak self] in
-            guard let self = self else { return false }
-            return self.voiceEngine.isCapturing || self.voiceRecognizer.isListening || self.isOwnerVoiceEnrolling
-        }
-
         settingsController.onFinishOwnerVoiceEnrollRequested = { [weak self] in
             self?.finishOwnerVoiceEnrollmentEarly()
         }

@@ -75,7 +75,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onFinishOwnerVoiceEnrollRequested: (() -> Void)?
     var onCancelOwnerVoiceEnrollRequested: (() -> Void)?
     var onDeleteOwnerVoiceprintRequested: (() -> Void)?
-    var isVoiceCaptureActive: (() -> Bool)?
     var onLiveScalePreview: ((Double) -> Void)?
     var onLiveBubbleScalePreview: ((Double) -> Void)?
     var onAuditionRequested: ((String, String, String) -> Void)?
@@ -675,27 +674,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             onCancelOwnerVoiceEnrollRequested?()
         case "deleteOwnerVoiceprint":
             onDeleteOwnerVoiceprintRequested?()
-        case "openMicModePicker":
-            if VoiceIsolationHelper.isPickerSessionActive {
-                VoiceIsolationHelper.stopPickerSession(notifyIdle: true)
-                return
-            }
-            let capturing = isVoiceCaptureActive?() ?? false
-            VoiceIsolationHelper.openSystemMicrophoneModePicker(
-                hasExternalCapture: capturing,
-                onModeChanged: { [weak self] mode in
-                    self?.latestMicIsolationMode = mode.rawValue
-                    if self?.isWebLoaded == true, self?.window?.isVisible == true {
-                        self?.callSettingsMethod("updateMicIsolationMode", value: mode.rawValue)
-                    }
-                },
-                onStateChanged: { [weak self] payload in
-                    if let self = self, self.isWebLoaded, self.window?.isVisible == true,
-                       let json = JSONBridge.dictToJSONString(payload) {
-                        self.callSettingsMethod("onMicIsolationPickerState", jsonString: json)
-                    }
-                }
-            )
         case "refreshMicIsolationMode":
             refreshMicIsolationMode()
         case "audition":
@@ -1054,7 +1032,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             callSettingsNoArg("onWindowHidden")
         }
         onCancelOwnerVoiceEnrollRequested?()
-        VoiceIsolationHelper.stopPickerSession()
         onStopMotionPreviewRequested?(false)
         latestPreviewReqId = ""
         idleTeardownTimer?.invalidate()
