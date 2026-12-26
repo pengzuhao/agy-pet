@@ -75,6 +75,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     var onFinishOwnerVoiceEnrollRequested: (() -> Void)?
     var onCancelOwnerVoiceEnrollRequested: (() -> Void)?
     var onDeleteOwnerVoiceprintRequested: (() -> Void)?
+    var isVoiceCaptureActive: (() -> Bool)?
     var onLiveScalePreview: ((Double) -> Void)?
     var onLiveBubbleScalePreview: ((Double) -> Void)?
     var onAuditionRequested: ((String, String, String) -> Void)?
@@ -675,13 +676,21 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         case "deleteOwnerVoiceprint":
             onDeleteOwnerVoiceprintRequested?()
         case "openMicModePicker":
-            VoiceIsolationHelper.openSystemMicrophoneModePicker()
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 800_000_000)
-                self?.refreshMicIsolationMode()
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                self?.refreshMicIsolationMode()
-            }
+            let capturing = isVoiceCaptureActive?() ?? false
+            VoiceIsolationHelper.openSystemMicrophoneModePicker(
+                hasExternalCapture: capturing,
+                onModeChanged: { [weak self] mode in
+                    self?.latestMicIsolationMode = mode.rawValue
+                    if self?.isWebLoaded == true, self?.window?.isVisible == true {
+                        self?.callSettingsMethod("updateMicIsolationMode", value: mode.rawValue)
+                    }
+                },
+                onFeedback: { [weak self] message in
+                    if self?.isWebLoaded == true, self?.window?.isVisible == true {
+                        self?.callSettingsMethod("onMicIsolationFeedback", value: message)
+                    }
+                }
+            )
         case "refreshMicIsolationMode":
             refreshMicIsolationMode()
         case "audition":
@@ -1040,6 +1049,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             callSettingsNoArg("onWindowHidden")
         }
         onCancelOwnerVoiceEnrollRequested?()
+        VoiceIsolationHelper.stopPickerSession()
         onStopMotionPreviewRequested?(false)
         latestPreviewReqId = ""
         idleTeardownTimer?.invalidate()

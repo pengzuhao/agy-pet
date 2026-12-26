@@ -612,6 +612,24 @@ final class OwnerVoiceprintTests: XCTestCase {
         XCTAssertEqual(VoiceIsolationHelper.mapRawMicrophoneMode(2), .voiceIsolation)
         XCTAssertEqual(VoiceIsolationHelper.mapRawMicrophoneMode(99), .unknown)
 
+        // Effective mode preserves saved per-app Voice Isolation preference even while mic is idle
+        XCTAssertEqual(
+            VoiceIsolationHelper.resolveEffectiveMode(active: .standard, preferred: .voiceIsolation),
+            .voiceIsolation
+        )
+        XCTAssertEqual(
+            VoiceIsolationHelper.resolveEffectiveMode(active: .voiceIsolation, preferred: .standard),
+            .voiceIsolation
+        )
+        XCTAssertEqual(
+            VoiceIsolationHelper.resolveEffectiveMode(active: .standard, preferred: .standard),
+            .standard
+        )
+        XCTAssertEqual(
+            VoiceIsolationHelper.resolveEffectiveMode(active: .wideSpectrum, preferred: .standard),
+            .wideSpectrum
+        )
+
         // Reading currentMicrophoneMode must never start mic capture or crash under headless XCTest
         let detected = VoiceIsolationHelper.currentMicrophoneMode()
         XCTAssertTrue(

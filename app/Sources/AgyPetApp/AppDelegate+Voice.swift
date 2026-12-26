@@ -1116,6 +1116,7 @@ extension AppDelegate {
             bubbleController.showToast("🤖 AI 伴侣引擎已关闭，请在运行模式或设置中心开启后再语音对话", duration: 3.4, forceShow: true)
             return
         }
+        VoiceIsolationHelper.stopPickerSession()
         if isDictationRecording {
             cancelDictationCapture()
         }
@@ -1976,6 +1977,7 @@ extension AppDelegate {
             statusBarController.isPetHidden = false
             syncPanelVisibility()
         }
+        VoiceIsolationHelper.stopPickerSession()
         stopLocalShowcase()
         if activeVoiceMode != nil {
             cancelVoiceCapture()
@@ -2166,6 +2168,7 @@ extension AppDelegate {
         }
 
         // Cleanly halt any active voice chat, PTT, dictation, or TTS playback before capturing
+        VoiceIsolationHelper.stopPickerSession()
         if isChatModeActive {
             exitChatMode(reason: nil)
         }

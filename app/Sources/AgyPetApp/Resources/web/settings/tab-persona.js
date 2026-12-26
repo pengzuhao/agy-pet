@@ -935,7 +935,7 @@
   function syncGuestWakeHint() {
     if (!guestWakeDynamicHint) return;
     const packLabel = resolveActivePackDisplayName();
-    guestWakeDynamicHint.textContent = `喊「${packLabel}」或「小宠物 / 桌宠 / 小助手」可解锁旁人提问，30秒内可连续追问`;
+    guestWakeDynamicHint.textContent = `喊「${packLabel}」或「小宠物 / 桌宠」可解锁旁人提问，30秒内可连续追问`;
   }
 
   function syncSwitches() {
@@ -1653,6 +1653,9 @@
     renderVoiceProviders,
     renderOwnerVoiceprintStatus,
     renderMicIsolationStatus,
+    onMicIsolationFeedback(message) {
+      if (message) flashVoiceToast(message);
+    },
     onOwnerEnrollProgress,
     onAuditionDone({ ok, message }) {
       if (auditionBtn) auditionBtn.disabled = false;

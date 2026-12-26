@@ -1328,6 +1328,11 @@
         modules.persona.renderMicIsolationStatus(state.micIsolationMode);
       }
     },
+    onMicIsolationFeedback(message) {
+      if (modules.persona && modules.persona.onMicIsolationFeedback) {
+        modules.persona.onMicIsolationFeedback(String(message || ''));
+      }
+    },
     onImport3DProgress(payload) {
       if (modules.packs && modules.packs.onImport3DProgress) modules.packs.onImport3DProgress(payload);
     },
