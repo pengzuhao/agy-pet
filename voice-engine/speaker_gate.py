@@ -37,7 +37,9 @@ SILERO_VAD_FILENAME = "silero_vad.onnx"
 CAMPPLUS_FILENAME = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 
 # Enrollment & verification parameters
-ENROLL_MIN_SPEECH_SEC = 0.55
+# Require >= 1.10s of clean voiced speech before initial enrollment so 2-3 char greetings
+# ("你好"/"豆包", ~0.3-0.75s) never create a noisy, high-variance centroid that locks out turn #2.
+ENROLL_MIN_SPEECH_SEC = 1.10
 ENROLL_MIN_SPEECH_RATIO = 0.22
 LOCK_MIN_ENROLLED_SEC = 1.8
 VERIFY_MIN_SPEECH_SEC = 0.35
@@ -46,6 +48,14 @@ REFINE_LOCKED_MIN_SCORE = 0.72
 REFINE_PROVISIONAL_MIN_SCORE = 0.32
 PROVISIONAL_THRESHOLD_RELAX = 0.05
 PROVISIONAL_THRESHOLD_FLOOR = 0.26
+PROVISIONAL_AUTO_RESET_STREAK = 2
+
+# Near-field dominant-segment filtering for CAM++ under moderately noisy environments:
+# When multiple VAD segments exist and the strongest near-field segment is clear speech,
+# drop much quieter far-field background chatter segments before computing speaker embeddings.
+NEAR_FIELD_MIN_PEAK_RMS = 0.035
+NEAR_FIELD_RELATIVE_RMS_RATIO = 0.30
+NEAR_FIELD_MIN_KEPT_SEC = 0.55
 
 # Broadband unstructured white-noise spectral flatness guard (speech is ~0.003-0.02; white noise ~0.55)
 BROADBAND_NOISE_SFM_THRESHOLD = 0.35
@@ -109,6 +119,24 @@ def _median_spectral_flatness(samples: np.ndarray, frame_len: int = 400) -> floa
     return float(np.median(geo / arith))
 
 
+def _select_near_field_segments(segments: list[np.ndarray], sample_rate: int = GATE_SAMPLE_RATE) -> list[np.ndarray]:
+    """Keep near-field dominant speech segments for CAM++ when far-field chatter is mixed in."""
+    if len(segments) <= 1:
+        return segments
+    seg_rms = [float(np.sqrt(np.mean(seg * seg))) if seg.size > 0 else 0.0 for seg in segments]
+    peak_rms = max(seg_rms, default=0.0)
+    if peak_rms < NEAR_FIELD_MIN_PEAK_RMS:
+        return segments
+    cutoff = peak_rms * NEAR_FIELD_RELATIVE_RMS_RATIO
+    dominant = [seg for seg, r in zip(segments, seg_rms) if r >= cutoff]
+    if not dominant:
+        return segments
+    kept_sec = sum(seg.size for seg in dominant) / float(sample_rate)
+    if kept_sec < NEAR_FIELD_MIN_KEPT_SEC:
+        return segments
+    return dominant
+
+
 @dataclass
 class VADResult:
     has_speech: bool
@@ -118,6 +146,8 @@ class VADResult:
     speech_ratio: float
     segments_count: int
     backend: str
+    dominant_samples: np.ndarray | None = None
+    dominant_speech_sec: float = 0.0
 
 
 @dataclass
@@ -449,14 +479,35 @@ class NeuralVADFilter:
         speech_sec = float(speech_samples.size) / float(GATE_SAMPLE_RATE)
         speech_ratio = min(1.0, speech_sec / total_sec) if total_sec > 0.0 else 0.0
         has_speech = speech_sec >= 0.08
+        if not has_speech:
+            return VADResult(
+                has_speech=False,
+                speech_samples=np.zeros(0, dtype=np.float32),
+                speech_sec=0.0,
+                total_sec=total_sec,
+                speech_ratio=0.0,
+                segments_count=0,
+                backend=backend,
+                dominant_samples=np.zeros(0, dtype=np.float32),
+                dominant_speech_sec=0.0,
+            )
+        dominant_segs = _select_near_field_segments(valid_segments, GATE_SAMPLE_RATE)
+        dominant_samples = (
+            speech_samples
+            if len(dominant_segs) == len(valid_segments)
+            else np.concatenate(dominant_segs).astype(np.float32)
+        )
+        dominant_speech_sec = float(dominant_samples.size) / float(GATE_SAMPLE_RATE)
         return VADResult(
-            has_speech=has_speech,
-            speech_samples=speech_samples if has_speech else np.zeros(0, dtype=np.float32),
-            speech_sec=speech_sec if has_speech else 0.0,
+            has_speech=True,
+            speech_samples=speech_samples,
+            speech_sec=speech_sec,
             total_sec=total_sec,
-            speech_ratio=speech_ratio if has_speech else 0.0,
-            segments_count=len(valid_segments) if has_speech else 0,
+            speech_ratio=speech_ratio,
+            segments_count=len(valid_segments),
             backend=backend,
+            dominant_samples=dominant_samples,
+            dominant_speech_sec=dominant_speech_sec,
         )
 
 
@@ -724,6 +775,8 @@ class SpeakerGateManager:
 
         # Stage 1: Neural VAD
         vad_applied = False
+        speaker_eval_samples = x
+        speaker_eval_sec = total_sec
         if neural_vad and vad_avail:
             vad_res = self.vad.extract_speech(x)
             vad_applied = vad_res.backend != "none"
@@ -732,6 +785,12 @@ class SpeakerGateManager:
             speech_sec = vad_res.speech_sec
             speech_ratio = vad_res.speech_ratio
             segments_count = vad_res.segments_count
+            if vad_res.dominant_samples is not None and vad_res.dominant_samples.size > 0:
+                speaker_eval_samples = vad_res.dominant_samples
+                speaker_eval_sec = vad_res.dominant_speech_sec
+            else:
+                speaker_eval_samples = speech_samples
+                speaker_eval_sec = speech_sec
 
             with self._idle_lock:
                 self._touch_idle_timer_locked()
@@ -784,6 +843,8 @@ class SpeakerGateManager:
                 speech_ratio = 1.0 if total_sec > 0.0 else 0.0
                 has_speech = total_sec > 0.0
                 segments_count = 1 if has_speech else 0
+            speaker_eval_samples = speech_samples
+            speaker_eval_sec = speech_sec
 
         # Stage 2: First-speaker session lock (CAM++)
         if not speaker_lock or not spk_avail or not has_speech:
@@ -821,15 +882,15 @@ class SpeakerGateManager:
 
         need_embedding = False
         if cur_state in ("unlocked", "probing") or not cur_has_centroid:
-            if allow_enroll and speech_sec >= ENROLL_MIN_SPEECH_SEC and speech_ratio >= ENROLL_MIN_SPEECH_RATIO:
+            if allow_enroll and speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC and speech_ratio >= ENROLL_MIN_SPEECH_RATIO:
                 need_embedding = True
         else:
-            if speech_sec >= VERIFY_MIN_SPEECH_SEC:
+            if speaker_eval_sec >= VERIFY_MIN_SPEECH_SEC:
                 need_embedding = True
 
         emb: np.ndarray | None = None
         if need_embedding:
-            emb = self.extract_embedding(speech_samples)
+            emb = self.extract_embedding(speaker_eval_samples)
             with self._idle_lock:
                 self._touch_idle_timer_locked()
 
@@ -844,11 +905,11 @@ class SpeakerGateManager:
 
             if sess.state in ("unlocked", "probing") or sess.centroid is None:
                 if allow_enroll:
-                    if speech_sec >= ENROLL_MIN_SPEECH_SEC and speech_ratio >= ENROLL_MIN_SPEECH_RATIO:
+                    if speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC and speech_ratio >= ENROLL_MIN_SPEECH_RATIO:
                         if emb is not None:
-                            sess.enroll_initial(emb, speech_sec)
+                            sess.enroll_initial(emb, speaker_eval_sec)
                             speaker_score = 1.0
-                            threshold = threshold_for_duration(norm_mode, speech_sec)
+                            threshold = threshold_for_duration(norm_mode, speaker_eval_sec)
                         else:
                             sess.state = "probing"
                     else:
@@ -859,7 +920,7 @@ class SpeakerGateManager:
                 filter_reason = ""
             else:
                 # State is provisional or locked
-                if speech_sec < VERIFY_MIN_SPEECH_SEC:
+                if speaker_eval_sec < VERIFY_MIN_SPEECH_SEC:
                     # Crisp short vocal utterance ("好/停") passes through without updating centroid
                     allowed = True
                     filtered = False
@@ -870,7 +931,7 @@ class SpeakerGateManager:
                     filtered = False
                     filter_reason = ""
                 else:
-                    base_threshold = threshold_for_duration(norm_mode, speech_sec)
+                    base_threshold = threshold_for_duration(norm_mode, speaker_eval_sec)
                     if sess.state == "provisional":
                         threshold = max(PROVISIONAL_THRESHOLD_FLOOR, base_threshold - PROVISIONAL_THRESHOLD_RELAX)
                     else:
@@ -879,13 +940,36 @@ class SpeakerGateManager:
                     if speaker_score < threshold:
                         sess.rejected_streak += 1
                         sess.updated_at = time.monotonic()
-                        allowed = False
-                        filtered = True
-                        filter_reason = "speaker_mismatch"
+                        # Anti-self-lockout guard: if a noisy single-utterance `provisional` centroid
+                        # rejects two consecutive substantive utterances on L2 (`allow_enroll=True`),
+                        # re-enroll on the clean substantive utterance instead of locking out the owner.
+                        if (
+                            sess.state == "provisional"
+                            and allow_enroll
+                            and sess.rejected_streak >= PROVISIONAL_AUTO_RESET_STREAK
+                            and speaker_eval_sec >= ENROLL_MIN_SPEECH_SEC
+                        ):
+                            logger.info(
+                                "Provisional centroid rejected %d times (score=%.3f < %.3f); re-enrolling session=%s (%.2fs)",
+                                sess.rejected_streak,
+                                speaker_score,
+                                threshold,
+                                sid,
+                                speaker_eval_sec,
+                            )
+                            sess.enroll_initial(emb, speaker_eval_sec)
+                            speaker_score = 1.0
+                            allowed = True
+                            filtered = False
+                            filter_reason = ""
+                        else:
+                            allowed = False
+                            filtered = True
+                            filter_reason = "speaker_mismatch"
                     else:
                         sess.rejected_streak = 0
                         sess.updated_at = time.monotonic()
-                        sess.maybe_refine(emb, speech_sec, speaker_score, allow_enroll=allow_enroll)
+                        sess.maybe_refine(emb, speaker_eval_sec, speaker_score, allow_enroll=allow_enroll)
                         allowed = True
                         filtered = False
                         filter_reason = ""
