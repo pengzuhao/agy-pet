@@ -1427,6 +1427,21 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
 
             # Lock RNG seed per voice to stabilize voiceprint across sentences
             mx.random.seed(voice_seed)
+            synth_mode = (
+                "voice_design"
+                if is_voice_design
+                else ("base_icl" if (is_base_clone and has_ref_file and ref_path is not None) else "base_no_ref")
+            )
+            logger.info(
+                "MLX TTS start: voice=%s mode=%s lang=%s temp=%.2f max_tokens=%d ref=%s text=%r",
+                voice_cfg.get("id", "unknown"),
+                synth_mode,
+                sampling["language"],
+                float(sampling["temperature"]),
+                int(max_tokens),
+                ref_path.name if ref_path is not None else "",
+                text[:120],
+            )
             gen: Any = None
             try:
                 if is_voice_design:

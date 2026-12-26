@@ -394,6 +394,12 @@ extension AppDelegate {
             if self.isQuietMeetingActive && !inExplicitVoiceReply {
                 return
             }
+            if let text = audio.text, !text.isEmpty {
+                VoiceDiagnostics.log(
+                    "audio_play",
+                    fields: "id=\(audio.id) kind=\(audio.kind ?? "") cue=\(audio.cue ?? "") url=\(audio.url) text=\(text)"
+                )
+            }
             // Secondary Swift-side mute gate: never enqueue or play audio when TTS is disabled.
             if !self.config.ttsEnabled {
                 if let text = audio.text, !text.isEmpty, audio.url.isEmpty {
@@ -525,6 +531,10 @@ extension AppDelegate {
             }
 
             if let rawText = evt.text?.trimmingCharacters(in: .whitespacesAndNewlines), !rawText.isEmpty {
+                VoiceDiagnostics.log(
+                    "tts_play",
+                    fields: "gen=\(evt.gen) kind=\(evt.kind ?? "") voice=\(self.config.voiceId) sr=\(evt.sampleRate) text=\(rawText)"
+                )
                 if self.activeStreamingSpeechText.isEmpty {
                     self.activeStreamingSpeechText = rawText
                 } else if !self.activeStreamingSpeechText.contains(rawText) {
