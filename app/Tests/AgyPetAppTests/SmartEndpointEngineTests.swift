@@ -428,4 +428,40 @@ final class SmartEndpointEngineTests: XCTestCase {
         XCTAssertTrue(decision.shouldCommit)
         XCTAssertEqual(decision.completeness, .completeCrisp)
     }
+
+    // MARK: - 13. Lagging SFSpeech Draft & Multi-Clause Storytelling Must Not Cut Off Early
+
+    func testLaggingSFSpeechDraftDoesNotShortCircuitCommitAt880ms() {
+        let engine = SmartEndpointEngine()
+        engine.beginUtterance(at: baseTime)
+
+        // Speaker starts talking; SFSpeech emits an early clause ending in '！' then stalls/lags
+        engine.ingestVAD(isSpeech: true, at: baseTime)
+        engine.ingestPartialTranscript("但是我这几天掉牙有点离谱啊！", at: baseTime.addingTimeInterval(3.0))
+        // Speaker keeps talking for 7 more seconds while SFSpeech draft lags behind
+        engine.ingestVAD(isSpeech: false, at: baseTime.addingTimeInterval(5.0))
+        engine.ingestVAD(isSpeech: true, at: baseTime.addingTimeInterval(5.6))
+        engine.ingestVAD(isSpeech: false, at: baseTime.addingTimeInterval(10.0))
+
+        // At +0.88s silence after speech stopped (when sinceText is already 7.88s > maxSafetyCap!),
+        // must NOT commit prematurely!
+        let at880ms = engine.evaluate(now: baseTime.addingTimeInterval(10.88))
+        XCTAssertFalse(at880ms.shouldCommit, "Lagging SFSpeech draft must not short-circuit commit at 0.88s")
+        XCTAssertEqual(at880ms.completeness, .completeNormal, "Stale lagging draft must not use crisp 0.68s tier")
+        XCTAssertGreaterThanOrEqual(at880ms.requiredAudioQuietSec, 1.65)
+
+        // Once speaker stays genuinely silent past the patient audio threshold, commit succeeds
+        let afterFullQuiet = engine.evaluate(now: baseTime.addingTimeInterval(13.8))
+        XCTAssertTrue(afterFullQuiet.shouldCommit)
+    }
+
+    func testDanglingDemonstrativeAndShortActionPhrasesHoldForContinuation() {
+        for phrase in ["查一下这。", "看一下那", "帮我查一下", "问一下"] {
+            XCTAssertEqual(
+                SmartEndpointEngine.classifyCompleteness(phrase),
+                .holdingForContinuation,
+                "Expected holdingForContinuation for dangling phrase '\(phrase)'"
+            )
+        }
+    }
 }

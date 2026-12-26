@@ -343,23 +343,19 @@ extension AppDelegate {
         }
 
         // Speaker-gate barge-in validator: active during continuous chat when neural VAD or speaker lock is enabled.
-        // Once the primary speaker is locked, enforce CAM++ speaker verification on BOTH headphones and
-        // built-in speaker topologies so audio from another computer/bystander cannot interrupt assistant output.
-        // On open-speaker topologies, use "relaxed" mode during barge-in to absorb slight VPIO double-talk
-        // distortion while still blocking non-owner voices (~0.05-0.25 cosine similarity).
+        // Once locked (persistent owner or locked session), enforce CAM++ using the user's configured
+        // speakerLockMode (no downgrade to relaxed 0.24 which lets 0.25-0.38 background voices break through),
+        // fail-closed on timeout/error while locked so busy TTS synthesis never drops the guard,
+        // and log every probe decision to voice.log for full observability.
         voiceEngine.bargeInValidator = { [weak self] pcm16Data in
             guard let self = self else { return true }
-            let topology = self.voiceEngine.topology
             let ctx: (active: Bool, sessionId: String, mode: String, neuralVad: Bool, speakerLock: Bool, client: DaemonClient) = await MainActor.run {
-                let speakerTopology = (topology == .builtInSpeakerAndMic || topology == .heterogeneous)
                 let effectiveSpeakerLock = Self.shouldRunSpeakerLockInBargeIn(
                     speakerLockEnabled: self.config.speakerLockEnabled,
                     speakerGuestBypass: self.config.speakerGuestBypass,
                     chatSpeakerLockState: self.chatSpeakerLockState
                 )
-                let effectiveMode = (speakerTopology && effectiveSpeakerLock)
-                    ? "relaxed"
-                    : self.config.speakerLockMode
+                let effectiveMode = self.config.speakerLockMode
                 let effectiveNeuralVad = self.config.neuralVadEnabled
                 let active = self.isChatModeActive
                     && self.daemonConnected
@@ -383,9 +379,34 @@ extension AppDelegate {
                 allowEnroll: false,
                 neuralVad: ctx.neuralVad,
                 speakerLock: ctx.speakerLock,
-                timeout: 0.28
+                timeout: 0.45
             )
-            return resp?.allowed ?? true
+            // Fail-closed when speaker lock is active so transient TTS load/timeouts never let
+            // background voices interrupt the pet; fail-open only when speaker lock is inactive.
+            let allowed: Bool
+            if let r = resp {
+                allowed = r.allowed
+                VoiceDiagnostics.log(
+                    "barge_in_probe",
+                    fields: String(
+                        format: "allowed=%@ reason=%@ score=%.3f thresh=%.3f speechSec=%.2f mode=%@ lock=%@",
+                        r.allowed ? "true" : "false",
+                        r.filterReason ?? "",
+                        r.speakerScore ?? -1.0,
+                        r.threshold ?? -1.0,
+                        r.speechSec,
+                        ctx.mode,
+                        ctx.speakerLock ? "true" : "false"
+                    )
+                )
+            } else {
+                allowed = !ctx.speakerLock
+                VoiceDiagnostics.log(
+                    "barge_in_probe",
+                    fields: "allowed=\(allowed ? "true" : "false") reason=probe_timeout mode=\(ctx.mode) lock=\(ctx.speakerLock ? "true" : "false")"
+                )
+            }
+            return allowed
         }
 
         voiceEngine.onStreamPlaybackStateChanged = { [weak self] _, _ in
@@ -3119,7 +3140,7 @@ extension AppDelegate {
         }
         let keywords = [
             "退出聊天", "结束聊天", "关闭聊天", "停止聊天", "退出对话", "结束对话", "关闭对话", "停止对话",
-            "不聊了", "先不聊了", "别聊了"
+            "不聊了", "先不聊了", "别聊了", "不用聊了", "退下", "拜拜", "再见", "先这样", "没事了", "去休息", "下去吧"
         ]
         return keywords.contains { lower.contains($0) }
     }

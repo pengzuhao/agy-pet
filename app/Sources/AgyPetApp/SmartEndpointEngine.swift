@@ -294,7 +294,25 @@ final class SmartEndpointEngine {
         let sinceAudio = isSpeechActive
             ? 0.0
             : max(0, overrideAudioQuietSec ?? now.timeIntervalSince(effectiveAudioAnchor))
-        let completeness = Self.classifyCompleteness(transcript)
+        let rawCompleteness = Self.classifyCompleteness(transcript)
+        let draftLaggingBehindSpeech = (lastSpeechAudioAt != .distantPast && lastTranscriptChangeAt != .distantPast)
+            && (lastSpeechAudioAt.timeIntervalSince(lastTranscriptChangeAt) >= 0.40)
+        let unitCount = Self.countSpeechUnits(transcript)
+        // Only allow ultra-fast 0.68s `.completeCrisp` for short, single/two-burst utterances whose
+        // live transcript is NOT lagging behind VAD speech. Multi-clause storytelling, deliberative
+        // speakers (intra-pause >= 0.45s or >= 3 bursts), or lagging SFSpeech drafts are demoted to
+        // `.completeNormal` so mid-sentence breaths after "呀/啊/！" never cut off the speaker!
+        let completeness: TurnCompleteness
+        if rawCompleteness == .completeCrisp && (
+            draftLaggingBehindSpeech
+            || unitCount > 12
+            || maxObservedIntraPauseSec >= 0.45
+            || speechBurstCount >= 3
+        ) {
+            completeness = .completeNormal
+        } else {
+            completeness = rawCompleteness
+        }
 
         // Hard Guard 1: User is actively speaking right now -> NEVER commit or query turn-detect!
         if isSpeechActive {
@@ -402,11 +420,22 @@ final class SmartEndpointEngine {
             usedSemanticAdjust = true
         }
 
+        // When SFSpeechRecognizer's draft text froze/lagged behind newer VAD speech (`draftLaggingBehindSpeech`),
+        // `sinceText` grows artificially large while the user is still speaking (e.g. 16s storytelling where
+        // SFSpeech stopped updating at char 23). NEVER let stale `sinceText >= maxSafetyCap` short-circuit
+        // `sinceAudio` down to 0.85s — wait patiently for full audio quietness (+ cushion) so the speaker can
+        // finish their thought (e.g. after pausing on "但是…")!
+        if draftLaggingBehindSpeech {
+            let minLagAudioQuiet = max(1.65 * userScale * cadence + intraPauseCushion * 0.80, requiredAudioQuiet)
+            requiredAudioQuiet = min(max(maxSafetyCap, 3.60), minLagAudioQuiet)
+        }
+
         let standardAgreement = (sinceAudio >= requiredAudioQuiet && sinceText >= requiredTextQuiet)
+        let safetyAudioFloor = max(1.35, requiredAudioQuiet * 0.85)
         let shouldCommit =
             standardAgreement
-            || (sinceText >= maxSafetyCap && sinceAudio >= 0.85)
-            || (sinceText >= maxSafetyCap + 1.35)
+            || (!draftLaggingBehindSpeech && sinceText >= maxSafetyCap && sinceAudio >= safetyAudioFloor)
+            || (!draftLaggingBehindSpeech && sinceText >= maxSafetyCap + 1.35 && sinceAudio >= 1.05)
 
         let shouldShowWaitMore = !shouldCommit && (sinceAudio >= waitMoreTriggerAudioSec && sinceText >= waitMoreTriggerAudioSec * 0.85)
         let shouldQueryTurnDetect: Bool
@@ -628,10 +657,11 @@ final class SmartEndpointEngine {
         // Multi-char hesitation / conjunction / dangling starters
         "换句话说", "也就是说", "那个什么", "比如说", "就是说", "如果说", "要不然", "怎么说呢", "问题在于",
         "帮我查一下", "帮我看一下", "我想问一下", "让我想想", "我想一下", "我想想",
+        "查一下", "看一下", "问一下", "说一下", "讲一下", "找一下", "试一下", "看下", "查下",
         "帮我把", "给我把", "请你把", "请把", "先把", "再把", "要把", "想把", "请帮我",
         "帮我查", "帮我看", "帮我找", "帮我写", "帮我改", "帮我看看",
         "能不能把", "可不可以把", "能不能", "可不可以", "是不是", "有没有", "要不要",
-        "主要是", "大概是", "好像是", "应该是", "意思是",
+        "主要是", "大概是", "好像是", "应该是", "意思是", "但是呢", "然后就是", "那个就是",
         "但是", "不过", "可是", "然而", "只是", "因为", "由于", "所以", "然后", "于是",
         "而且", "并且", "同时", "如果", "要是", "假如", "倘若", "虽然", "尽管",
         "哪怕", "即使", "只要", "除非", "既然", "不管", "无论",
@@ -643,7 +673,7 @@ final class SmartEndpointEngine {
         "我记得", "我看到", "我发现", "我需要", "我把", "你把", "给我", "让你", "请问",
         "正在", "已经", "打算", "准备", "需要", "应该", "必须", "想要", "希望", "刚才", "刚刚",
         "啊这", "嗯", "呃", "额", "唔",
-        "把", "被", "给", "让", "向", "往", "从", "跟", "和", "与", "的", "地", "得"
+        "这", "那", "把", "被", "给", "让", "向", "往", "从", "跟", "和", "与", "的", "地", "得"
     ]
 
     private static let zhCompleteCrispSuffixes: [String] = [

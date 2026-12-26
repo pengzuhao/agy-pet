@@ -530,6 +530,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var pendingSeedPCM16: Data?
     private var _bargeInValidator: (@Sendable (_ pcm16Data: Data) async -> Bool)?
     private var isBargeInValidationInFlight: Bool = false
+    private var bargeInRejectCooldownUntilUptime: TimeInterval = 0
 
     // Dedicated video-conference app bundle IDs for Mic Guard auto-suspend.
     // General IM apps (Feishu/Lark/DingTalk/WeChat) are intentionally excluded here so checking
@@ -1405,15 +1406,16 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
             self.playerNode.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 guard let self = self else { return }
-                let completionState: (finished: Bool, gen: UInt64, playedMs: Int, shouldDowngradeWatch: Bool) = self.stateLock.withLock {
+                let completionState: (finished: Bool, gen: UInt64, playedMs: Int, shouldDowngradeWatch: Bool, shouldStopIdleEngine: Bool) = self.stateLock.withLock {
                     guard self.playbackSessionNonce == nonce else {
-                        return (false, activeGen, 0, false)
+                        return (false, activeGen, 0, false, false)
                     }
                     self.completedSamplesInTurn += Int64(frameCount)
                     self.scheduledBuffersCount = max(0, self.scheduledBuffersCount - 1)
                     let done = self.isStreamDraining && self.scheduledBuffersCount == 0
                     let ms = self.computePlayedMsLocked()
                     var downgradeWatch = false
+                    var stopIdleEngine = false
                     if done {
                         self.isStreamPlayingFlag = false
                         self.isStreamDraining = false
@@ -1426,13 +1428,29 @@ final class VoiceSessionEngine: @unchecked Sendable {
                             && !self.isExternalPlaybackActiveFlag
                             && self.isDuplexSessionPinned
                             && !self.isScreenLocked
+                        stopIdleEngine = !self.isDuplexSessionPinned
+                            && self.inputConsumer == nil
+                            && !self.isExternalPlaybackActiveFlag
                     }
-                    return (done, activeGen, ms, downgradeWatch)
+                    return (done, activeGen, ms, downgradeWatch, stopIdleEngine)
                 }
 
                 if completionState.shouldDowngradeWatch {
                     self.audioQueue.async { [weak self] in
                         self?.reconcileVPIOForLowPowerWatchOnAudioQueue()
+                    }
+                } else if completionState.shouldStopIdleEngine {
+                    self.audioQueue.async { [weak self] in
+                        guard let self = self else { return }
+                        let stillIdle = self.stateLock.withLock {
+                            !self.isDuplexSessionPinned
+                                && self.inputConsumer == nil
+                                && !self.isStreamPlayingFlag
+                                && !self.isExternalPlaybackActiveFlag
+                        }
+                        if stillIdle && self.engine.isRunning {
+                            self.stopEngineOnAudioQueue()
+                        }
                     }
                 }
 
@@ -1455,16 +1473,17 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 topology: AudioTopology,
                 aec: Bool,
                 outputRMS: Double,
-                shouldDowngradeWatch: Bool
+                shouldDowngradeWatch: Bool,
+                shouldStopIdleEngine: Bool
             ) = self.stateLock.withLock {
                 if gen > 0 && gen <= self.abortedPlaybackGen {
-                    return (false, 0, "end_aborted_gen", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false)
+                    return (false, 0, "end_aborted_gen", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false)
                 }
                 guard self.isStreamPlayingFlag else {
-                    return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false)
+                    return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false)
                 }
                 guard gen == 0 || self.activePlaybackGen == 0 || self.activePlaybackGen == gen else {
-                    return (false, 0, "end_gen_mismatch", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false)
+                    return (false, 0, "end_gen_mismatch", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false)
                 }
                 self.isStreamDraining = true
                 if self.scheduledBuffersCount == 0 {
@@ -1480,9 +1499,12 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         && !self.isExternalPlaybackActiveFlag
                         && self.isDuplexSessionPinned
                         && !self.isScreenLocked
-                    return (true, ms, nil, self.currentTopology, self.aecEnabled, 0.0, downgradeWatch)
+                    let stopIdleEngine = !self.isDuplexSessionPinned
+                        && self.inputConsumer == nil
+                        && !self.isExternalPlaybackActiveFlag
+                    return (true, ms, nil, self.currentTopology, self.aecEnabled, 0.0, downgradeWatch, stopIdleEngine)
                 }
-                return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false)
+                return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false)
             }
             if let reason = finishResult.staleReason {
                 self.diagLogger.log(BargeInDiagRecord(
@@ -1503,6 +1525,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
             if finishResult.shouldDowngradeWatch {
                 self.reconcileVPIOForLowPowerWatchOnAudioQueue()
+            } else if finishResult.shouldStopIdleEngine && self.engine.isRunning {
+                self.stopEngineOnAudioQueue()
             }
             if finishResult.done {
                 self.emitPlaybackEnded(gen: gen, playedMs: finishResult.playedMs)
@@ -2114,6 +2138,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         if self.isBargeInValidationInFlight {
                             return (true, v, token, true)
                         }
+                        if !self.disableHardwareAudioGraph && nowUptime < self.bargeInRejectCooldownUntilUptime {
+                            return (true, v, token, true)
+                        }
                         self.isBargeInValidationInFlight = true
                         return (true, v, token, false)
                     }
@@ -2126,11 +2153,11 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     guard !validatorInfo.alreadyValidating else { return false }
 
                     let expectedToken = validatorInfo.token
-                    if let pcmData = snapshotRecentBargeInPCM16(maxSeconds: 0.8), !pcmData.isEmpty {
+                    if let pcmData = snapshotRecentBargeInPCM16(maxSeconds: 1.0), !pcmData.isEmpty {
                         Task.detached(priority: .userInitiated) { [weak self] in
                             let allowed = await Self.runBargeInValidatorWithTimeout(
                                 pcm16Data: pcmData,
-                                timeoutNs: 300_000_000,
+                                timeoutNs: 550_000_000,
                                 validator: validator
                             )
                             guard let self = self else { return }
@@ -2297,6 +2324,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
         if !allowed {
             let snap = stateLock.withLock { () -> (playedMs: Int, gen: UInt64) in
                 self.isBargeInValidationInFlight = false
+                if !self.disableHardwareAudioGraph {
+                    self.bargeInRejectCooldownUntilUptime = ProcessInfo.processInfo.systemUptime + 0.65
+                }
                 let ms = self.isStreamPlayingFlag ? self.computePlayedMsLocked() : 0
                 let effectiveGen = expectedToken.forExternalOnly ? activeGen : max(self.activePlaybackGen, activeGen)
                 return (ms, effectiveGen)
