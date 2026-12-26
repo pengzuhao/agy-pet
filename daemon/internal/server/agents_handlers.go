@@ -192,7 +192,8 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			nextState = model.StateError
 			em = model.EmotionWorried
 		}
-		shouldSpeak := cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled && rawSummary != ""
+		quietMeeting := cfg.SystemMonitorEnabled && cfg.MonitorSceneEnabled && s.deps.Machine.IsInMeeting()
+		shouldSpeak := !quietMeeting && cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled && rawSummary != ""
 		if shouldSpeak {
 			finalState := nextState
 			finalFallback := 5 * time.Second
@@ -365,7 +366,8 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 				em = model.EmotionWorried
 				st = model.StateError
 			}
-			if curCfg.TTSEnabled && curCfg.TaskReportMode != model.TaskReportOff && curCfg.TaskReportMode != model.TaskReportBubbleOnly {
+			quietMeeting := curCfg.SystemMonitorEnabled && curCfg.MonitorSceneEnabled && s.deps.Machine.IsInMeeting()
+			if !quietMeeting && curCfg.TTSEnabled && curCfg.TaskReportMode != model.TaskReportOff && curCfg.TaskReportMode != model.TaskReportBubbleOnly {
 				s.deps.Machine.SetState(st, "", em, 0, "status", 5*time.Second)
 				s.speakTaskReport(res.AgentName, isErr, true, agy.PrepareTextForSummary(rawSummary, 2000), prompt, line, em, st, 5*time.Second)
 			} else if curCfg.TaskReportMode != model.TaskReportOff {

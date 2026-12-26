@@ -1726,6 +1726,12 @@ class SpeakerGateManager:
                     self._touch_idle_timer_locked()
 
             if speaker_eval_sec < VERIFY_MIN_SPEECH_SEC or emb is None or emb.shape != owner.embedding.shape:
+                if not allow_enroll and speaker_eval_sec < VERIFY_MIN_SPEECH_SEC:
+                    # On L1 / barge-in probe, never let an unverified <0.35s burst bypass CAM++
+                    # and interrupt active TTS playback.
+                    allowed = False
+                    filtered = True
+                    filter_reason = "insufficient_speech"
                 with self._sessions_lock:
                     sess = self._get_or_create_session_locked(sid, norm_mode)
                     sess.state = "locked"
@@ -2034,10 +2040,17 @@ class SpeakerGateManager:
             else:
                 # State is provisional or locked
                 if speaker_eval_sec < VERIFY_MIN_SPEECH_SEC:
-                    # Crisp short vocal utterance ("好/停") passes through without updating centroid
-                    allowed = True
-                    filtered = False
-                    filter_reason = ""
+                    if not allow_enroll:
+                        # On L1 / barge-in probe, require >= VERIFY_MIN_SPEECH_SEC so brief
+                        # background bursts/coughs cannot bypass CAM++ and interrupt TTS.
+                        allowed = False
+                        filtered = True
+                        filter_reason = "insufficient_speech"
+                    else:
+                        # Crisp short vocal utterance ("好/停") passes through on L2 without updating centroid
+                        allowed = True
+                        filtered = False
+                        filter_reason = ""
                 elif emb is None:
                     # Graceful bypass if extractor failed unexpectedly
                     allowed = True
