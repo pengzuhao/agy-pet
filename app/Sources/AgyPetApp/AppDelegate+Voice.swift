@@ -313,6 +313,66 @@ extension AppDelegate {
         return false
     }
 
+    struct ChatL1MismatchUpdate: Equatable {
+        let nextStreak: Int
+        let shouldBlock: Bool
+    }
+
+    nonisolated static let chatL1RequiredConsecutiveMismatches: Int = 2
+
+    /// Resolves mid-utterance L1 speaker probe mismatch streak transitions.
+    /// Requires `requiredConsecutive` (default 2) consecutive explicit `speaker_mismatch` probes
+    /// before engaging `chatL1Blocked`, resets cleanly on `allowed`, and never blocks on
+    /// transient `non_speech` or `insufficient_speech` probes.
+    nonisolated static func resolveChatL1MismatchUpdate(
+        currentStreak: Int,
+        isMismatch: Bool,
+        isAllowed: Bool,
+        requiredConsecutive: Int = chatL1RequiredConsecutiveMismatches
+    ) -> ChatL1MismatchUpdate {
+        let threshold = max(1, requiredConsecutive)
+        if isAllowed {
+            return ChatL1MismatchUpdate(nextStreak: 0, shouldBlock: false)
+        }
+        if isMismatch {
+            let next = max(0, currentStreak) + 1
+            return ChatL1MismatchUpdate(nextStreak: next, shouldBlock: next >= threshold)
+        }
+        return ChatL1MismatchUpdate(nextStreak: max(0, currentStreak), shouldBlock: false)
+    }
+
+    /// Determines whether an unsolicited background text-less cue (`gen == nil || gen == 0`,
+    /// trimmed `text` empty, `kind != "speech"`) must yield so it never preempts continuous
+    /// chat listening/thinking or PTT/dictation with an empty `.speaking` flash.
+    nonisolated static func shouldYieldBackgroundCue(
+        gen: Int64?,
+        text: String?,
+        cue: String?,
+        kind: String?,
+        isChatModeActive: Bool,
+        chatModePhase: ChatModePhase,
+        chatAwaitingDaemonTurn: Bool,
+        hasActiveVoiceMode: Bool,
+        isDictationRecording: Bool
+    ) -> Bool {
+        guard (gen ?? 0) == 0 else { return false }
+        let trimmedText = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedText.isEmpty else { return false }
+        let normalizedKind = (kind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalizedKind != "speech" else { return false }
+        let trimmedCue = (cue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCue.isEmpty || !chatAwaitingDaemonTurn else { return false }
+
+        if hasActiveVoiceMode || isDictationRecording {
+            return true
+        }
+        guard isChatModeActive, chatModePhase != .off else { return false }
+        if chatModePhase == .listening || chatModePhase == .thinking || !chatAwaitingDaemonTurn {
+            return true
+        }
+        return !trimmedCue.isEmpty
+    }
+
     func syncVoiceEngineSpeakerLockFlag() {
         let active = isChatModeActive && Self.shouldRunSpeakerLockInBargeIn(
             speakerLockEnabled: config.speakerLockEnabled,
@@ -2024,6 +2084,7 @@ extension AppDelegate {
         chatL1ProbeTask = nil
         chatL1LastProbeAt = .distantPast
         chatL1Blocked = false
+        chatL1MismatchStreak = 0
         chatL1LastAllowedInTurn = false
         chatSpeakerRelockHintShownAt = .distantPast
         bubbleController.updateSpeakerRelockBanner(text: nil)
@@ -2066,6 +2127,7 @@ extension AppDelegate {
                 chatL1ProbeTask?.cancel()
                 chatL1ProbeTask = nil
                 chatL1Blocked = false
+                chatL1MismatchStreak = 0
                 bubbleController.updateSpeakerRelockBanner(text: nil)
             }
         }
@@ -2088,6 +2150,7 @@ extension AppDelegate {
         )
         chatSpeakerRejectedStreak = 0
         chatL1Blocked = false
+        chatL1MismatchStreak = 0
         chatL1LastProbeAt = .distantPast
         chatSpeakerRelockHintShownAt = .distantPast
         bubbleController.updateSpeakerRelockBanner(text: nil)
@@ -2444,6 +2507,7 @@ extension AppDelegate {
         let token = chatModeSessionToken
         let sid = chatSpeakerSessionID
         let mode = config.speakerLockMode
+        let neuralVad = config.neuralVadEnabled
 
         chatL1ProbeTask = Task { @MainActor [weak self] in
             guard let self = self else { return }
@@ -2455,7 +2519,7 @@ extension AppDelegate {
                 sessionId: sid,
                 mode: mode,
                 allowEnroll: false,
-                neuralVad: false,
+                neuralVad: neuralVad,
                 speakerLock: true,
                 timeout: 0.45
             ) else {
@@ -2477,22 +2541,47 @@ extension AppDelegate {
                 guestBypass: self.config.speakerGuestBypass,
                 chatSpeakerLockState: resp.lockState
             )
-            // Only engage L1 block on explicit `speaker_mismatch` (verified bystander);
-            // NEVER block partial transcription on transient `non_speech` probes.
-            if resp.filtered && resp.filterReason == "speaker_mismatch" {
-                self.chatL1Blocked = true
-                self.chatL1LastAllowedInTurn = false
-                VoiceDiagnostics.log(
-                    "l1_speaker_block",
-                    fields: String(
-                        format: "reason=%@ score=%.3f lockState=%@ speechMs=%d",
-                        resp.filterReason ?? "",
-                        resp.speakerScore ?? -1.0,
-                        resp.lockState,
-                        self.chatVADSpeechDurationMs
+            // Only engage L1 block after consecutive explicit `speaker_mismatch` probes (verified bystander);
+            // NEVER block partial transcription on transient `non_speech` or `insufficient_speech` probes.
+            let isMismatch = resp.filtered && resp.filterReason == "speaker_mismatch"
+            let isAllowed = resp.allowed
+            let update = Self.resolveChatL1MismatchUpdate(
+                currentStreak: self.chatL1MismatchStreak,
+                isMismatch: isMismatch,
+                isAllowed: isAllowed
+            )
+            self.chatL1MismatchStreak = update.nextStreak
+
+            if isMismatch {
+                if update.shouldBlock {
+                    self.chatL1Blocked = true
+                    self.chatL1LastAllowedInTurn = false
+                    VoiceDiagnostics.log(
+                        "l1_speaker_block",
+                        fields: String(
+                            format: "reason=%@ score=%.3f lockState=%@ speechMs=%d streak=%d",
+                            resp.filterReason ?? "",
+                            resp.speakerScore ?? -1.0,
+                            resp.lockState,
+                            self.chatVADSpeechDurationMs,
+                            update.nextStreak
+                        )
                     )
-                )
-            } else if resp.allowed {
+                } else {
+                    VoiceDiagnostics.log(
+                        "l1_speaker_mismatch_pending",
+                        fields: String(
+                            format: "reason=%@ score=%.3f lockState=%@ speechMs=%d streak=%d/%d",
+                            resp.filterReason ?? "",
+                            resp.speakerScore ?? -1.0,
+                            resp.lockState,
+                            self.chatVADSpeechDurationMs,
+                            update.nextStreak,
+                            Self.chatL1RequiredConsecutiveMismatches
+                        )
+                    )
+                }
+            } else if isAllowed {
                 let wasBlocked = self.chatL1Blocked
                 self.chatL1Blocked = false
                 self.chatL1LastAllowedInTurn = true
@@ -2542,6 +2631,7 @@ extension AppDelegate {
         chatL1ProbeTask?.cancel()
         chatL1ProbeTask = nil
         chatL1Blocked = false
+        chatL1MismatchStreak = 0
         chatL1LastAllowedInTurn = false
         chatL1LastProbeAt = .distantPast
         chatPendingSupplementParts.removeAll()
@@ -2670,6 +2760,7 @@ extension AppDelegate {
         chatL1ProbeTask?.cancel()
         chatL1ProbeTask = nil
         chatL1Blocked = false
+        chatL1MismatchStreak = 0
         chatL1LastAllowedInTurn = isSupplement
         chatL1LastProbeAt = .distantPast
         chatUtteranceFollowedBargeIn = afterBargeIn
@@ -3048,6 +3139,7 @@ extension AppDelegate {
         chatL1ProbeTask?.cancel()
         chatL1ProbeTask = nil
         chatL1Blocked = false
+        chatL1MismatchStreak = 0
         chatL1LastAllowedInTurn = false
         chatL1LastProbeAt = .distantPast
 
@@ -3156,6 +3248,7 @@ extension AppDelegate {
         chatL1ProbeTask?.cancel()
         chatL1ProbeTask = nil
         chatL1Blocked = false
+        chatL1MismatchStreak = 0
         chatL1LastAllowedInTurn = false
         systemMonitor.isSelfRecordingVoice = false
         chatActiveRefineToken &+= 1

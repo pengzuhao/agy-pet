@@ -174,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var chatL1ProbeTask: Task<Void, Never>?
     var chatL1LastProbeAt: Date = .distantPast
     var chatL1Blocked: Bool = false
+    var chatL1MismatchStreak: Int = 0
     var chatL1LastAllowedInTurn: Bool = false
     var chatSpeakerRelockHintShownAt: Date = .distantPast
     var chatUtteranceFollowedBargeIn: Bool = false

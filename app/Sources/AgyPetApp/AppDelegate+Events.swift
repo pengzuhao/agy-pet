@@ -447,16 +447,39 @@ extension AppDelegate {
                 )
                 return
             }
+            if Self.shouldYieldBackgroundCue(
+                gen: audio.gen,
+                text: audio.text,
+                cue: audio.cue,
+                kind: audio.kind,
+                isChatModeActive: self.isChatModeActive,
+                chatModePhase: self.chatModePhase,
+                chatAwaitingDaemonTurn: self.chatAwaitingDaemonTurn,
+                hasActiveVoiceMode: self.activeVoiceMode != nil,
+                isDictationRecording: self.isDictationRecording
+            ) {
+                VoiceDiagnostics.log(
+                    "audio_play_dropped",
+                    fields: "reason=background_cue_yielded id=\(audio.id) cue=\(audio.cue ?? "") phase=\(self.chatModePhase.rawValue)"
+                )
+                return
+            }
             if let g = audio.gen, g > 0 {
                 let genU64 = UInt64(g)
                 if genU64 > self.activeVoiceTurnGen {
                     self.activeVoiceTurnGen = genU64
                 }
             }
-            if let text = audio.text, !text.isEmpty {
+            let trimmedText = (audio.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedText.isEmpty, let text = audio.text {
                 VoiceDiagnostics.log(
                     "audio_play",
                     fields: "id=\(audio.id) gen=\(audio.gen ?? 0) kind=\(audio.kind ?? "") cue=\(audio.cue ?? "") url=\(audio.url) text=\(text)"
+                )
+            } else if let cue = audio.cue, !cue.isEmpty {
+                VoiceDiagnostics.log(
+                    "audio_play",
+                    fields: "id=\(audio.id) gen=\(audio.gen ?? 0) kind=\(audio.kind ?? "") cue=\(cue) url=\(audio.url)"
                 )
             }
             // Secondary Swift-side mute gate: never enqueue or play audio when TTS is disabled.

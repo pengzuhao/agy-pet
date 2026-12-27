@@ -640,4 +640,218 @@ final class VoiceGuardHardeningTests: XCTestCase {
             isDictationRecording: false
         ))
     }
+
+    // MARK: - 12. L1 Speaker Mismatch Streak Gating & Background Cue Yielding
+
+    func testChatL1MismatchUpdateRequiresTwoConsecutiveMismatchesAndResetsOnAllowed() {
+        // 1st speaker_mismatch -> increments streak to 1, must NOT block yet
+        let first = AppDelegate.resolveChatL1MismatchUpdate(
+            currentStreak: 0,
+            isMismatch: true,
+            isAllowed: false,
+            requiredConsecutive: 2
+        )
+        XCTAssertEqual(first.nextStreak, 1)
+        XCTAssertFalse(first.shouldBlock)
+
+        // 2nd consecutive speaker_mismatch -> increments streak to 2, engages block
+        let second = AppDelegate.resolveChatL1MismatchUpdate(
+            currentStreak: first.nextStreak,
+            isMismatch: true,
+            isAllowed: false,
+            requiredConsecutive: 2
+        )
+        XCTAssertEqual(second.nextStreak, 2)
+        XCTAssertTrue(second.shouldBlock)
+
+        // Subsequent allowed probe -> resets streak to 0 and unblocks
+        let recovered = AppDelegate.resolveChatL1MismatchUpdate(
+            currentStreak: second.nextStreak,
+            isMismatch: false,
+            isAllowed: true,
+            requiredConsecutive: 2
+        )
+        XCTAssertEqual(recovered.nextStreak, 0)
+        XCTAssertFalse(recovered.shouldBlock)
+
+        // Allowed probe after 1 transient mismatch -> resets streak back to 0
+        let resetAfterSingle = AppDelegate.resolveChatL1MismatchUpdate(
+            currentStreak: 1,
+            isMismatch: false,
+            isAllowed: true,
+            requiredConsecutive: 2
+        )
+        XCTAssertEqual(resetAfterSingle.nextStreak, 0)
+        XCTAssertFalse(resetAfterSingle.shouldBlock)
+
+        // Transient non_speech / insufficient_speech (neither mismatch nor allowed) -> NEVER blocks
+        let neutralFromZero = AppDelegate.resolveChatL1MismatchUpdate(
+            currentStreak: 0,
+            isMismatch: false,
+            isAllowed: false,
+            requiredConsecutive: 2
+        )
+        XCTAssertEqual(neutralFromZero.nextStreak, 0)
+        XCTAssertFalse(neutralFromZero.shouldBlock)
+
+        let neutralFromOne = AppDelegate.resolveChatL1MismatchUpdate(
+            currentStreak: 1,
+            isMismatch: false,
+            isAllowed: false,
+            requiredConsecutive: 2
+        )
+        XCTAssertEqual(neutralFromOne.nextStreak, 1)
+        XCTAssertFalse(neutralFromOne.shouldBlock)
+
+        let neutralFromTwo = AppDelegate.resolveChatL1MismatchUpdate(
+            currentStreak: 2,
+            isMismatch: false,
+            isAllowed: false,
+            requiredConsecutive: 2
+        )
+        XCTAssertEqual(neutralFromTwo.nextStreak, 2)
+        XCTAssertFalse(neutralFromTwo.shouldBlock)
+    }
+
+    func testBackgroundCueYieldsDuringChatPTTAndDictation() {
+        // Unsolicited gen=0 / nil text-less cue during chat .listening -> yield!
+        XCTAssertTrue(AppDelegate.shouldYieldBackgroundCue(
+            gen: 0,
+            text: "",
+            cue: "alert",
+            kind: nil,
+            isChatModeActive: true,
+            chatModePhase: .listening,
+            chatAwaitingDaemonTurn: false,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+        XCTAssertTrue(AppDelegate.shouldYieldBackgroundCue(
+            gen: nil,
+            text: "   ",
+            cue: "error",
+            kind: "",
+            isChatModeActive: true,
+            chatModePhase: .listening,
+            chatAwaitingDaemonTurn: false,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+
+        // Unsolicited text-less cue during chat .thinking (even when awaiting daemon turn) -> yield!
+        XCTAssertTrue(AppDelegate.shouldYieldBackgroundCue(
+            gen: 0,
+            text: nil,
+            cue: "alert",
+            kind: nil,
+            isChatModeActive: true,
+            chatModePhase: .thinking,
+            chatAwaitingDaemonTurn: true,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+
+        // Text-less empty-cue audio when not awaiting a turn during chat .listening -> yield!
+        XCTAssertTrue(AppDelegate.shouldYieldBackgroundCue(
+            gen: 0,
+            text: "",
+            cue: "",
+            kind: nil,
+            isChatModeActive: true,
+            chatModePhase: .listening,
+            chatAwaitingDaemonTurn: false,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+
+        // Unsolicited text-less cue during PTT or Dictation -> yield!
+        XCTAssertTrue(AppDelegate.shouldYieldBackgroundCue(
+            gen: 0,
+            text: "",
+            cue: "pet",
+            kind: nil,
+            isChatModeActive: false,
+            chatModePhase: .off,
+            chatAwaitingDaemonTurn: false,
+            hasActiveVoiceMode: true,
+            isDictationRecording: false
+        ))
+        XCTAssertTrue(AppDelegate.shouldYieldBackgroundCue(
+            gen: nil,
+            text: "",
+            cue: "happy",
+            kind: nil,
+            isChatModeActive: false,
+            chatModePhase: .off,
+            chatAwaitingDaemonTurn: false,
+            hasActiveVoiceMode: false,
+            isDictationRecording: true
+        ))
+
+        // Negative cases: MUST NOT yield!
+        // 1. Idle desktop (chat off, no PTT, no dictation) -> allow cue to play
+        XCTAssertFalse(AppDelegate.shouldYieldBackgroundCue(
+            gen: 0,
+            text: "",
+            cue: "alert",
+            kind: nil,
+            isChatModeActive: false,
+            chatModePhase: .off,
+            chatAwaitingDaemonTurn: false,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+
+        // 2. Explicit voice turn audio (gen > 0) -> never treated as unsolicited background cue
+        XCTAssertFalse(AppDelegate.shouldYieldBackgroundCue(
+            gen: 7,
+            text: "",
+            cue: "happy",
+            kind: nil,
+            isChatModeActive: true,
+            chatModePhase: .thinking,
+            chatAwaitingDaemonTurn: true,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+
+        // 3. Spoken audio with non-empty text -> allow
+        XCTAssertFalse(AppDelegate.shouldYieldBackgroundCue(
+            gen: 0,
+            text: "任务已完成",
+            cue: "happy",
+            kind: nil,
+            isChatModeActive: true,
+            chatModePhase: .listening,
+            chatAwaitingDaemonTurn: false,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+
+        // 4. Explicit kind == "speech" -> never dropped by cue guard
+        XCTAssertFalse(AppDelegate.shouldYieldBackgroundCue(
+            gen: 0,
+            text: "",
+            cue: "",
+            kind: "speech",
+            isChatModeActive: true,
+            chatModePhase: .listening,
+            chatAwaitingDaemonTurn: false,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+
+        // 5. Empty cue + empty text while actively awaiting a daemon turn -> allow legacy gen=0 turn audio
+        XCTAssertFalse(AppDelegate.shouldYieldBackgroundCue(
+            gen: 0,
+            text: "",
+            cue: "",
+            kind: nil,
+            isChatModeActive: true,
+            chatModePhase: .thinking,
+            chatAwaitingDaemonTurn: true,
+            hasActiveVoiceMode: false,
+            isDictationRecording: false
+        ))
+    }
 }
