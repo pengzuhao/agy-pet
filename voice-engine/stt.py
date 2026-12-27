@@ -799,10 +799,50 @@ def is_prompt_leak_hallucination(text: str) -> bool:
     return False
 
 
-def is_hotword_echo_hallucination(text: str, hotwords: list[str] | None) -> bool:
+def _allow_short_hotword_utterance(
+    *,
+    effective_duration_sec: float | None,
+    active_rms: float | None,
+    snr_ratio: float | None,
+    speaker_verified: bool,
+) -> bool:
+    """Return True when speaker/audio context proves clear speech strong enough
+    to allow 1-2 non-repeated pure hotwords (e.g. calling the pet by name or
+    speaking a short tech term like 'Docker' / 'GitHub PR').
+    """
+    if effective_duration_sec is None or active_rms is None:
+        return False
+    if speaker_verified:
+        return effective_duration_sec >= 0.30 and active_rms >= 0.015
+    return (
+        effective_duration_sec >= 0.45
+        and active_rms >= 0.025
+        and (snr_ratio is None or snr_ratio >= 2.0)
+    )
+
+
+def is_hotword_echo_hallucination(
+    text: str,
+    hotwords: list[str] | None,
+    *,
+    effective_duration_sec: float | None = None,
+    active_rms: float | None = None,
+    snr_ratio: float | None = None,
+    speaker_verified: bool = False,
+) -> bool:
     """Detect ASR prompt/hotword-echo hallucinations where weak/noisy audio causes the model
-    to regurgitate system prompt fragments or injected hotwords (including 1-2 pure hotwords
-    with punctuation/commas, repeated hotwords, or >=3 hotword list echoes).
+    to regurgitate system prompt fragments or injected hotwords.
+
+    Unconditionally rejects:
+      - system prompt leakage (`is_prompt_leak_hallucination`),
+      - >=3 distinct hotword list regurgitation or >=3 pure hotword clauses/tokens,
+      - repeated single-hotword loops (e.g. 'DeepSeek, DeepSeek' or 'DeepSeek, DeepSeek, DeepSeek').
+
+    For 1-2 non-repeated pure hotwords (e.g. 'Gemini 娘', '大肥鱼', 'Claude 大小姐。',
+    'Docker', 'GitHub PR'), allows pass-through when speaker/audio context proves real
+    speech (owner voiceprint verified by CAM++ with real speech energy/duration, or clearly
+    strong high-SNR speech when unverified), while keeping strict rejection for weak/low-RMS/
+    low-SNR/very-short audio or calls without audio metrics (such as guest_wake retry).
 
     Conservative by design: normal sentences mentioning several tech terms (e.g.
     '帮我看看 K8s 和 Docker 的 API 日志') have substantial non-hotword tokens and are NEVER flagged.
@@ -831,16 +871,35 @@ def is_hotword_echo_hallucination(text: str, hotwords: list[str] | None) -> bool
     if not hw_norm:
         return False
 
-    # 1) Check 1-2 pure hotwords separated by punctuation/commas (preserving multi-word hotwords
-    # like 'Claude 大小姐' or 'Grok 娘').
+    allow_short = _allow_short_hotword_utterance(
+        effective_duration_sec=effective_duration_sec,
+        active_rms=active_rms,
+        snr_ratio=snr_ratio,
+        speaker_verified=speaker_verified,
+    )
+
+    def _matches_hw(segment: str) -> bool:
+        if segment in hw_norm:
+            return True
+        comp = _compact_alnum(segment)
+        return bool(comp) and comp in hw_compact
+
+    def _hw_key(segment: str) -> str:
+        return _compact_alnum(segment) or segment
+
+    # 1) Clause-level check (preserving multi-word hotwords like 'Claude 大小姐' or 'Gemini 娘').
     clauses = [
         _MULTI_SPACE_RE.sub(" ", c.strip().lower())
         for c in _HOTWORD_CLAUSE_SPLIT_RE.split(raw)
         if c.strip()
     ]
-    if 1 <= len(clauses) <= 2:
-        if all((c in hw_norm) or (_compact_alnum(c) in hw_compact) for c in clauses):
+    if clauses and all(_matches_hw(c) for c in clauses):
+        distinct_clauses = {_hw_key(c) for c in clauses}
+        # Unconditionally reject >=3 hotword clauses or repeated same-hotword loops.
+        if len(clauses) >= 3 or len(distinct_clauses) < len(clauses):
             return True
+        # 1-2 distinct non-repeated hotwords: allow only when audio/speaker context proves real speech.
+        return not allow_short
 
     # 2) Token-level check (handles space-separated 1-2 pure hotwords, repeated hotwords,
     # and >=3 hotword list regurgitation).
@@ -854,14 +913,18 @@ def is_hotword_echo_hallucination(text: str, hotwords: list[str] | None) -> bool
     total_chars = 0
     for tok in tokens:
         total_chars += len(tok)
-        if tok in hw_norm or _compact_alnum(tok) in hw_compact:
+        if _matches_hw(tok):
             matched_tokens += 1
-            matched_distinct.add(tok)
+            matched_distinct.add(_hw_key(tok))
             matched_chars += len(tok)
 
-    # Pure 1-2 hotword echo or pure repeated hotwords (100% of tokens are hotwords)
+    # Pure hotword tokens (100% of tokens match hotwords)
     if matched_tokens == len(tokens) and matched_tokens >= 1:
-        return True
+        # Unconditionally reject >=3 pure hotword tokens or repeated same-hotword loops.
+        if matched_tokens >= 3 or len(matched_distinct) < matched_tokens:
+            return True
+        # 1-2 distinct non-repeated hotwords (e.g. 'GitHub PR')
+        return not allow_short
 
     if len(hw_norm) < 3 or len(tokens) < 3 or len(matched_distinct) < 3:
         return False
@@ -1298,6 +1361,7 @@ class LocalSTTEngine:
         original_duration_sec: float | None = None,
         skip_energy_gate: bool = False,
         max_hotwords: int | None = None,
+        speaker_verified: bool = False,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
 
@@ -1533,7 +1597,14 @@ class LocalSTTEngine:
         hallucination_reason: str | None = None
         if is_prompt_leak_hallucination(text):
             hallucination_reason = "prompt_leak_hallucination"
-        elif is_hotword_echo_hallucination(text, effective_hotwords):
+        elif is_hotword_echo_hallucination(
+            text,
+            effective_hotwords,
+            effective_duration_sec=effective_duration_sec,
+            active_rms=active_rms,
+            snr_ratio=snr_ratio,
+            speaker_verified=speaker_verified,
+        ):
             hallucination_reason = "hotword_echo_hallucination"
         else:
             hallucination_reason = detect_asr_hallucination(

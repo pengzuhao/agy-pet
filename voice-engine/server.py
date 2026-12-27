@@ -3140,6 +3140,7 @@ def create_app(
                             original_duration_sec=original_duration_sec,
                             skip_energy_gate=False,
                             max_hotwords=0,
+                            speaker_verified=False,
                         )
                         matched_wake = False
                         wake_kw = ""
@@ -3223,6 +3224,11 @@ def create_app(
                 predecoded_samples=predecoded_samples,
                 original_duration_sec=original_duration_sec,
                 skip_energy_gate=False,
+                speaker_verified=bool(
+                    gate_res is not None
+                    and not gate_res.filtered
+                    and gate_res.speaker_score is not None
+                ),
             )
             stt_filtered = bool(res.get("filtered"))
             stt_filter_reason = str(res.get("filterReason") or res.get("filter_reason") or "")

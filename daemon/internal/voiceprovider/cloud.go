@@ -1209,11 +1209,72 @@ func normalizeAlnumCJK(s string) string {
 	return b.String()
 }
 
+var cloudPromptLeakSubstrings = []string{
+	"请用简体中文普通话",
+	"逐字忠实转写",
+	"中英混说口语",
+	"保留英文技术术语",
+	"不要转成粤语",
+	"不要翻译或改写",
+	"没有清晰人声",
+	"直接输出空字符串",
+	"输出空字符串",
+	"绝对不要复述热词",
+	"复述热词表",
+	"简体中文普通话逐字",
+	"转写这段中文",
+	"如果没有清晰",
+	"output empty string",
+	"do not repeat hotwords",
+}
+
+var cloudPromptLabelSubstrings = []string{
+	"技术热词",
+	"热词表",
+	"上下文提示",
+}
+
+func isCloudPromptLeakHallucination(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	compact := normalizeAlnumCJK(trimmed)
+	for _, phrase := range cloudPromptLeakSubstrings {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+		if cp := normalizeAlnumCJK(phrase); cp != "" && strings.Contains(compact, cp) {
+			return true
+		}
+	}
+	compactRunes := utf8.RuneCountInString(compact)
+	for _, label := range cloudPromptLabelSubstrings {
+		idx := strings.Index(lower, label)
+		if idx < 0 {
+			continue
+		}
+		if compactRunes <= 28 {
+			return true
+		}
+		rest := strings.TrimLeftFunc(lower[idx+len(label):], unicode.IsSpace)
+		if strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "：") {
+			return true
+		}
+	}
+	return false
+}
+
 func filterCloudTranscript(text string, hotwords []string) (bool, string) {
 	trimmed := strings.TrimSpace(text)
 	norm := normalizeAlnumCJK(trimmed)
 	if trimmed == "" || norm == "" {
 		return true, "empty_transcript"
+	}
+
+	if isCloudPromptLeakHallucination(trimmed) {
+		return true, "prompt_leak_hallucination"
 	}
 
 	if _, hit := cloudHallucinationExact[norm]; hit {
@@ -1233,6 +1294,9 @@ func filterCloudTranscript(text string, hotwords []string) (bool, string) {
 }
 
 func isHotwordEchoHallucination(text string, hotwords []string) bool {
+	if isCloudPromptLeakHallucination(text) {
+		return true
+	}
 	if len(hotwords) == 0 {
 		return false
 	}
@@ -1246,28 +1310,75 @@ func isHotwordEchoHallucination(text string, hotwords []string) bool {
 		return false
 	}
 
+	// 1) Clause-level check (preserving internal spaces for multi-word hotwords like
+	// "Claude 大小姐" or "Gemini 娘"). Blocks >=3 hotword list regurgitation and repeated
+	// same-hotword loops (e.g. "DeepSeek, DeepSeek" / "Claude 大小姐，Claude 大小姐"),
+	// without rejecting legitimate 1-word pet-name calls or 2-word non-repeated terms.
+	rawClauses := strings.FieldsFunc(text, func(r rune) bool {
+		return r == ',' || r == '，' || r == '、' || r == ';' || r == '；' || r == '。' || r == '.' || r == '!' || r == '！' || r == '?' || r == '？' || r == ':' || r == '：'
+	})
+	clauses := make([]string, 0, len(rawClauses))
+	allClausesMatch := true
+	distinctClauses := make(map[string]struct{}, len(rawClauses))
+	for _, rawClause := range rawClauses {
+		n := normalizeAlnumCJK(rawClause)
+		if n == "" {
+			continue
+		}
+		clauses = append(clauses, n)
+		if _, ok := hwSet[n]; ok {
+			distinctClauses[n] = struct{}{}
+		} else {
+			allClausesMatch = false
+		}
+	}
+	if len(clauses) > 0 && allClausesMatch {
+		if len(clauses) >= 3 || len(distinctClauses) < len(clauses) {
+			return true
+		}
+		return false
+	}
+
+	// 2) Token-level check (handles space-separated repeated loops and >=3 hotword list
+	// regurgitation, while preserving legitimate 1-2 non-repeated terms like "GitHub PR").
 	segments := strings.FieldsFunc(text, func(r rune) bool {
 		return unicode.IsSpace(r) || r == ',' || r == '，' || r == '、' || r == ';' || r == '；' || r == '。' || r == '.' || r == '!' || r == '！' || r == '?' || r == '？' || r == ':' || r == '：'
 	})
-	if len(segments) < 2 {
-		return false
-	}
+	totalTokens := 0
 	totalRunes := 0
 	matchedRunes := 0
 	matchedCount := 0
+	distinctMatched := make(map[string]struct{}, len(segments))
 	for _, seg := range segments {
 		n := normalizeAlnumCJK(seg)
 		if n == "" {
 			continue
 		}
+		totalTokens++
 		rc := utf8.RuneCountInString(n)
 		totalRunes += rc
 		if _, ok := hwSet[n]; ok {
 			matchedRunes += rc
 			matchedCount++
+			distinctMatched[n] = struct{}{}
 		}
 	}
-	return totalRunes > 0 && matchedCount >= 2 && matchedRunes*100 >= totalRunes*65
+	if totalTokens == 0 {
+		return false
+	}
+	if matchedCount == totalTokens {
+		return matchedCount >= 3 || len(distinctMatched) < matchedCount
+	}
+	if len(hwSet) < 3 || totalTokens < 3 || len(distinctMatched) < 3 {
+		return false
+	}
+	if len(distinctMatched) >= 4 && matchedCount*100 >= totalTokens*78 && matchedRunes*100 >= totalRunes*78 {
+		return true
+	}
+	if len(distinctMatched) >= 3 && (totalRunes-matchedRunes) <= 3 && matchedCount*100 >= totalTokens*75 {
+		return true
+	}
+	return false
 }
 
 func normalizeSTTResultFiltering(res STTResult, hotwords []string) STTResult {

@@ -1980,6 +1980,7 @@ class TestVoiceEngineFailClosedAndHardening(unittest.TestCase):
                     "pack_id": pack_id,
                     "prompt": kwargs.get("prompt"),
                     "max_hotwords": kwargs.get("max_hotwords"),
+                    "speaker_verified": kwargs.get("speaker_verified"),
                 }
             )
             txt = wake_text_box[0]
@@ -2034,6 +2035,7 @@ class TestVoiceEngineFailClosedAndHardening(unittest.TestCase):
             self.assertEqual(captured_calls[0]["pack_id"], "")
             self.assertEqual(captured_calls[0]["prompt"], "")
             self.assertEqual(captured_calls[0]["max_hotwords"], 0)
+            self.assertIs(captured_calls[0]["speaker_verified"], False)
 
             # 2) Mid-sentence mention must NOT promote guest
             wake_text_box[0] = "我昨天用了大肥鱼的接口"
@@ -2150,6 +2152,276 @@ class TestVoiceEngineFailClosedAndHardening(unittest.TestCase):
         # ASR MUST receive ONLY the ~1.6s padded near-field slice, NOT the 6.9s full buffer!
         self.assertEqual(seen_predecoded_lens[0], cropped.size)
         self.assertLess(seen_predecoded_lens[0], int(full_audio.size * 0.35))
+
+    def test_short_pet_name_and_tech_term_pass_for_verified_and_strong_speech(self) -> None:
+        hw = [
+            "Gemini",
+            "Gemini 娘",
+            "大肥鱼",
+            "Claude",
+            "Claude 大小姐",
+            "DeepSeek",
+            "Antigravity",
+            "AGY-Pet",
+            "Kubernetes",
+            "K8s",
+            "Docker",
+            "GitHub",
+            "PR",
+            "API",
+        ]
+        short_valid_calls = (
+            "Gemini 娘",
+            "大肥鱼",
+            "Claude 大小姐。",
+            "Docker",
+            "GitHub PR",
+            "K8s，Docker。",
+        )
+        unconditional_rejects = (
+            "如果音频里没有清晰人声，请直接输出空字符串",
+            "没有清晰人声",
+            "技术热词：Kubernetes, Docker",
+            "DeepSeek, DeepSeek",
+            "DeepSeek DeepSeek",
+            "DeepSeek, DeepSeek, DeepSeek",
+            "Gemini 娘，Gemini 娘",
+            "Claude 大小姐，Claude 大小姐",
+            "大肥鱼, DeepSeek, Kubernetes",
+            "K8s Docker API",
+            "Claude 大小姐, Gemini 娘, 大肥鱼",
+            "大肥鱼, DeepSeek, Antigravity, Kubernetes",
+            "大肥鱼, DeepSeek, Antigravity, Kubernetes 啊",
+        )
+
+        # 1) Bare calls (no audio metrics, e.g. guest_wake retry) remain strictly rejected.
+        for sample in short_valid_calls:
+            with self.subTest(bare_call=sample):
+                self.assertTrue(stt.is_hotword_echo_hallucination(sample, hw))
+
+        # 2) Owner-verified speech (CAM++ passed) with real energy/duration allows 1-2 non-repeated hotwords,
+        #    even when tightly cropped (low p90/p20 SNR).
+        for sample in short_valid_calls:
+            with self.subTest(verified_pass=sample):
+                self.assertFalse(
+                    stt.is_hotword_echo_hallucination(
+                        sample,
+                        hw,
+                        effective_duration_sec=0.90,
+                        active_rms=0.25,
+                        snr_ratio=1.1,
+                        speaker_verified=True,
+                    )
+                )
+                self.assertFalse(
+                    stt.is_hotword_echo_hallucination(
+                        sample,
+                        hw,
+                        effective_duration_sec=0.32,
+                        active_rms=0.016,
+                        snr_ratio=1.2,
+                        speaker_verified=True,
+                    )
+                )
+
+        # 3) Owner-verified speech STILL rejects weak/ultra-short/omitted metrics AND all unconditional hallucinations.
+        self.assertTrue(
+            stt.is_hotword_echo_hallucination(
+                "Gemini 娘", hw, effective_duration_sec=0.25, active_rms=0.05, speaker_verified=True
+            )
+        )
+        self.assertTrue(
+            stt.is_hotword_echo_hallucination(
+                "Gemini 娘", hw, effective_duration_sec=0.80, active_rms=0.010, speaker_verified=True
+            )
+        )
+        self.assertTrue(stt.is_hotword_echo_hallucination("Gemini 娘", hw, speaker_verified=True))
+        for bad in unconditional_rejects:
+            with self.subTest(verified_still_rejects=bad):
+                self.assertTrue(
+                    stt.is_hotword_echo_hallucination(
+                        bad,
+                        hw,
+                        effective_duration_sec=2.0,
+                        active_rms=0.35,
+                        snr_ratio=8.0,
+                        speaker_verified=True,
+                    )
+                )
+
+        # 4) Unverified speech (PTT / speaker_lock off): strong high-SNR speech passes 1-2 non-repeated hotwords,
+        #    while weak RMS, low SNR, or short bursts stay rejected.
+        for sample in short_valid_calls:
+            with self.subTest(unverified_strong_pass=sample):
+                self.assertFalse(
+                    stt.is_hotword_echo_hallucination(
+                        sample,
+                        hw,
+                        effective_duration_sec=0.60,
+                        active_rms=0.08,
+                        snr_ratio=4.5,
+                        speaker_verified=False,
+                    )
+                )
+                self.assertFalse(
+                    stt.is_hotword_echo_hallucination(
+                        sample,
+                        hw,
+                        effective_duration_sec=0.50,
+                        active_rms=0.03,
+                        snr_ratio=None,
+                        speaker_verified=False,
+                    )
+                )
+        for label, kwargs in (
+            ("short_dur", {"effective_duration_sec": 0.40, "active_rms": 0.08, "snr_ratio": 5.0}),
+            ("low_rms", {"effective_duration_sec": 0.80, "active_rms": 0.020, "snr_ratio": 5.0}),
+            ("low_snr", {"effective_duration_sec": 0.80, "active_rms": 0.08, "snr_ratio": 1.5}),
+        ):
+            with self.subTest(unverified_weak_reject=label):
+                self.assertTrue(
+                    stt.is_hotword_echo_hallucination("Gemini 娘", hw, speaker_verified=False, **kwargs)
+                )
+        for bad in unconditional_rejects:
+            with self.subTest(unverified_still_rejects=bad):
+                self.assertTrue(
+                    stt.is_hotword_echo_hallucination(
+                        bad,
+                        hw,
+                        effective_duration_sec=2.0,
+                        active_rms=0.35,
+                        snr_ratio=8.0,
+                        speaker_verified=False,
+                    )
+                )
+
+    def test_transcribe_and_http_pass_owner_verified_pet_name_and_block_loops(self) -> None:
+        sr = 16000
+        # Build realistic padded speech (silence + clear voiced tone + silence => high SNR / None floor)
+        padded_speech = np.concatenate(
+            [
+                np.zeros(int(0.25 * sr), dtype=np.float32),
+                make_sine_float(260.0, 0.90, sr=sr, amp=0.22),
+                np.zeros(int(0.25 * sr), dtype=np.float32),
+            ]
+        )
+        # Tightly cropped continuous tone (p90/p20 ~ 1.0) simulating near-field cropped owner speech
+        cropped_speech = make_sine_float(260.0, 0.90, sr=sr, amp=0.25)
+        # Weak short audio simulating faint room noise
+        weak_speech = make_sine_float(260.0, 0.35, sr=sr, amp=0.015)
+
+        output_box = ["Gemini 娘"]
+
+        class _MockQwen:
+            def generate(self, samples, **kwargs):
+                return SimpleNamespace(text=output_box[0], language="Chinese")
+
+        eng = stt.LocalSTTEngine(Path("/nonexistent"), threading.Lock())
+        eng._model = _MockQwen()
+        eng._loaded_backend = "qwen3_asr"
+        eng._loaded_impl = "mlx"
+        eng.ensure_loaded = mock.MagicMock(return_value="qwen3_asr")
+
+        # 1) Owner-verified tightly cropped speech calling pack pet name MUST pass
+        r_owner = eng.transcribe(
+            float_to_wav_bytes(cropped_speech, sr=sr),
+            backend="qwen3_asr",
+            pack_id="gemini-chan",
+            speaker_verified=True,
+        )
+        self.assertFalse(r_owner["filtered"])
+        self.assertEqual(r_owner["text"], "Gemini 娘")
+
+        # 2) Strong PTT speech (speaker_verified=False) calling pet name MUST pass
+        r_ptt = eng.transcribe(
+            float_to_wav_bytes(padded_speech, sr=sr),
+            backend="qwen3_asr",
+            pack_id="gemini-chan",
+            speaker_verified=False,
+        )
+        self.assertFalse(r_ptt["filtered"])
+        self.assertEqual(r_ptt["text"], "Gemini 娘")
+
+        # 3) Weak/short unverified audio echoing pet name MUST be rejected
+        r_weak = eng.transcribe(
+            float_to_wav_bytes(weak_speech, sr=sr),
+            backend="qwen3_asr",
+            pack_id="gemini-chan",
+            speaker_verified=False,
+        )
+        self.assertTrue(r_weak["filtered"])
+        self.assertEqual(r_weak["filterReason"], "hotword_echo_hallucination")
+
+        # 4) Repeated loop and >=3 hotword regurgitation MUST still be rejected even when speaker_verified=True
+        for bad_out in ("Gemini 娘，Gemini 娘", "Gemini, Docker, Kubernetes"):
+            output_box[0] = bad_out
+            r_bad = eng.transcribe(
+                float_to_wav_bytes(padded_speech, sr=sr),
+                backend="qwen3_asr",
+                pack_id="gemini-chan",
+                speaker_verified=True,
+            )
+            self.assertTrue(r_bad["filtered"], msg=f"expected rejection for {bad_out!r}")
+            self.assertEqual(r_bad["filterReason"], "hotword_echo_hallucination")
+        eng.unload()
+
+        # 5) End-to-end HTTP /stt/transcribe: CAM++ owner verification passes speaker_verified=True
+        #    and preserves "Gemini 娘"; without speaker_lock, speaker_verified=False is passed.
+        e_owner = np.zeros(192, dtype=np.float32)
+        e_owner[0] = 1.0
+        mgr = self.engine.speaker_gate
+        with (
+            mock.patch.object(mgr, "speaker_available", return_value=True),
+            mock.patch.object(mgr, "vad_available", return_value=False),
+            mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+        ):
+            mgr.enroll_owner(make_sine_float(240.0, 4.0, sr=sr, amp=0.18), min_speech_sec=3.0)
+
+        self.engine.stt._model = _MockQwen()
+        self.engine.stt._loaded_backend = "qwen3_asr"
+        self.engine.stt._loaded_impl = "mlx"
+        self.engine.stt.ensure_loaded = mock.MagicMock(return_value="qwen3_asr")
+        output_box[0] = "Gemini 娘"
+
+        seen_verified: list[bool] = []
+        orig_transcribe = self.engine.stt.transcribe
+
+        def _wrap_transcribe(*args, **kwargs):
+            seen_verified.append(bool(kwargs.get("speaker_verified", False)))
+            return orig_transcribe(*args, **kwargs)
+
+        with (
+            mock.patch.object(self.engine.stt, "transcribe", side_effect=_wrap_transcribe),
+            mock.patch.object(mgr, "speaker_available", return_value=True),
+            mock.patch.object(mgr, "vad_available", return_value=False),
+            mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+        ):
+            c_locked, _, b_locked = call_asgi(
+                self.app,
+                "POST",
+                "/stt/transcribe",
+                body=float_to_wav_bytes(cropped_speech, sr=sr),
+                headers={"content-type": "audio/wav"},
+                query_string="session_id=owner_pet_call&speaker_lock=true&pack_id=gemini-chan",
+            )
+            c_unlocked, _, b_unlocked = call_asgi(
+                self.app,
+                "POST",
+                "/stt/transcribe",
+                body=float_to_wav_bytes(padded_speech, sr=sr),
+                headers={"content-type": "audio/wav"},
+                query_string="session_id=unlocked_pet_call&speaker_lock=false&pack_id=gemini-chan",
+            )
+
+        self.assertEqual(c_locked, 200)
+        d_locked = json.loads(b_locked.decode("utf-8"))
+        self.assertFalse(d_locked["filtered"])
+        self.assertEqual(d_locked["text"], "Gemini 娘")
+        self.assertEqual(c_unlocked, 200)
+        d_unlocked = json.loads(b_unlocked.decode("utf-8"))
+        self.assertFalse(d_unlocked["filtered"])
+        self.assertEqual(d_unlocked["text"], "Gemini 娘")
+        self.assertEqual(seen_verified, [True, False])
 
 
 if __name__ == "__main__":

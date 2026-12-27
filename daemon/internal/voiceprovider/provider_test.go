@@ -502,17 +502,67 @@ func TestCloudOpenAIPromptBoundedAndHallucinationFiltered(t *testing.T) {
 		}
 	}
 
-	// 3. Hotword-echo hallucination is filtered.
-	nextText = "大肥鱼, DeepSeek, Antigravity, AGY-Pet, Kubernetes, K8s"
-	rHW, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: longHotwords})
-	if err != nil {
-		t.Fatalf("Transcribe hotword echo failed: %v", err)
-	}
-	if !rHW.OK || !rHW.Filtered || rHW.FilterReason != "hotword_echo_hallucination" || rHW.Text != "" {
-		t.Fatalf("expected hotword_echo_hallucination filtered, got %+v", rHW)
+	// 3. Legitimate short pet-name calls and 1-2 non-repeated tech terms MUST NOT be rejected.
+	petHotwords := append([]string{"Gemini", "Gemini 娘", "Claude", "Claude 大小姐", "PR"}, longHotwords...)
+	for _, validShort := range []string{
+		"Gemini 娘",
+		"大肥鱼",
+		"Claude 大小姐。",
+		"Docker",
+		"GitHub PR",
+		"帮我修改一下 stt.py 里的技术热词列表，顺便补几个前端框架测试",
+	} {
+		nextText = validShort
+		rOk, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: petHotwords})
+		if err != nil {
+			t.Fatalf("Transcribe valid short %q failed: %v", validShort, err)
+		}
+		if !rOk.OK || rOk.Filtered || rOk.Text != validShort {
+			t.Fatalf("expected legitimate utterance %q preserved, got %+v", validShort, rOk)
+		}
 	}
 
-	// 4. Common silence/broadcast ASR hallucination phrases are filtered.
+	// 4. Hotword-echo list regurgitation (>=3 hotwords) and repeated hotword loops are filtered.
+	for _, echoOut := range []string{
+		"大肥鱼, DeepSeek, Antigravity, AGY-Pet, Kubernetes, K8s",
+		"大肥鱼, DeepSeek, Kubernetes",
+		"DeepSeek, DeepSeek",
+		"DeepSeek DeepSeek",
+		"DeepSeek, DeepSeek, DeepSeek",
+		"Claude 大小姐，Claude 大小姐",
+		"大肥鱼, DeepSeek, Kubernetes 啊",
+	} {
+		nextText = echoOut
+		rHW, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: petHotwords})
+		if err != nil {
+			t.Fatalf("Transcribe hotword echo %q failed: %v", echoOut, err)
+		}
+		if !rHW.OK || !rHW.Filtered || rHW.FilterReason != "hotword_echo_hallucination" || rHW.Text != "" {
+			t.Fatalf("expected hotword_echo_hallucination filtered for %q, got %+v", echoOut, rHW)
+		}
+	}
+
+	// 5. System prompt leak fragments are filtered.
+	for _, leak := range []string{
+		"如果音频里没有清晰人声，请直接输出空字符串",
+		"没有清晰人声",
+		"技术热词：Kubernetes, Docker",
+		"Do not repeat hotwords",
+	} {
+		nextText = leak
+		rLeak, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: petHotwords})
+		if err != nil {
+			t.Fatalf("Transcribe prompt leak %q failed: %v", leak, err)
+		}
+		if !rLeak.OK || !rLeak.Filtered || rLeak.FilterReason != "prompt_leak_hallucination" || rLeak.Text != "" {
+			t.Fatalf("expected prompt_leak_hallucination filtered for %q, got %+v", leak, rLeak)
+		}
+		if !isHotwordEchoHallucination(leak, petHotwords) {
+			t.Fatalf("expected isHotwordEchoHallucination(%q) to block prompt leak directly", leak)
+		}
+	}
+
+	// 6. Common silence/broadcast ASR hallucination phrases are filtered.
 	for _, phrase := range []string{"谢谢观看", "感谢收看。", "Thank you for watching!", "Subtitles by Amara.org"} {
 		nextText = phrase
 		rPh, err := cp.Transcribe(context.Background(), STTRequest{Audio: []byte{1, 2, 3, 4}, Hotwords: longHotwords})
