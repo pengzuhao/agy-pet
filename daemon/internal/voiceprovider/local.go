@@ -88,9 +88,11 @@ func (l *LocalProvider) Transcribe(ctx context.Context, req STTRequest) (STTResu
 		LockSource:        res.LockSource,
 		GuestWakeMatched:  res.GuestWakeMatched,
 		OverlapSliced:     res.OverlapSliced,
-		TSEApplied:        res.TSEApplied,
-		TSEBackend:        res.TSEBackend,
-		TSELatencyMs:      res.TSELatencyMs,
+		TSEApplied:           res.TSEApplied,
+		TSEBackend:           res.TSEBackend,
+		TSELatencyMs:         res.TSELatencyMs,
+		MultiSpeakerDetected: res.MultiSpeakerDetected,
+		DistinctSpeakers:     res.DistinctSpeakers,
 	}, nil
 }
 

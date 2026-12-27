@@ -1674,12 +1674,24 @@ final class DaemonClient: @unchecked Sendable {
     }
 
     @discardableResult
-    func sendVoiceInput(text: String, mode: String, target: String = "app_sidebar") async -> VoiceInputResponse? {
-        let body: [String: Any] = [
+    func sendVoiceInput(
+        text: String,
+        mode: String,
+        target: String = "app_sidebar",
+        source: String? = nil,
+        multiSpeaker: Bool? = nil
+    ) async -> VoiceInputResponse? {
+        var body: [String: Any] = [
             "text": text,
             "mode": mode,
             "target": target
         ]
+        if let source = source, !source.isEmpty {
+            body["source"] = source
+        }
+        if let multiSpeaker = multiSpeaker, multiSpeaker {
+            body["multiSpeaker"] = true
+        }
         guard let data = await postJSON(path: "api/voice/input", body: body, timeout: 20) else { return nil }
         return try? JSONBridge.decoder.decode(VoiceInputResponse.self, from: data)
     }

@@ -43,6 +43,7 @@ type TaskReportSummaryRequest struct {
 type CompanionReply struct {
 	IsDispatch     bool
 	IsShowcase     bool
+	IsIgnored      bool
 	DispatchPrompt string
 	SpokenText     string
 	Level          string // L0 | L1 | L2 | L3
@@ -67,6 +68,9 @@ type CompanionContext struct {
 	VoiceVerbosity       string // auto | concise | balanced | text_only
 	VerbosityOverride    string // L0 | L1 | L2 | L3 (optional per-turn voice command override)
 	ForceTextOnly        bool
+	IsContinuousChat     bool
+	GuestBypassActive    bool
+	MultiSpeakerHint     bool
 	Now                  time.Time
 }
 
@@ -527,6 +531,16 @@ func (c *CompanionBrain) MemoryTurns() []CompanionMemoryTurn {
 	return out
 }
 
+// LastMemoryTurn returns the most recent recorded conversation turn, if any.
+func (c *CompanionBrain) LastMemoryTurn() (CompanionMemoryTurn, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.memoryTurns) == 0 {
+		return CompanionMemoryTurn{}, false
+	}
+	return c.memoryTurns[len(c.memoryTurns)-1], true
+}
+
 // DiscardInFlightTurn clears an unplayed in-flight user turn (for example when the user
 // adds supplemental speech while the companion is still in `.thinking`) without writing an
 // "[interrupted]" placeholder entry into persistent memory.
@@ -952,9 +966,15 @@ func (c *CompanionBrain) ChatWithContext(
 	}
 
 	profileBlock := ""
+	pendingProfileNote := ""
 	if profileEnabled && ps != nil {
 		if extracted := ExtractProfileNote(userText); extracted != "" {
-			_, _, _ = ps.Upsert(extracted)
+			if rtCtx.IsContinuousChat {
+				// Defer notebook persistence until we confirm the utterance is not [IGNORE] bystander chatter.
+				pendingProfileNote = extracted
+			} else {
+				_, _, _ = ps.Upsert(extracted)
+			}
 		}
 		profileBlock = ps.FormatPromptBlock()
 	}
@@ -1034,6 +1054,35 @@ func (c *CompanionBrain) ChatWithContext(
 	memoryBlock := c.formatRecentMemoryBlock(8)
 	extraContextBlocks := profileBlock + ideContextBlock + knowledgeBlock
 
+	continuousChatGuardBlock := ""
+	if rtCtx.IsContinuousChat {
+		selfLabel := strings.TrimSpace(rtCtx.PackSelfName)
+		if selfLabel == "" {
+			selfLabel = "桌面伙伴"
+		}
+		roomHint := "房间里可能有多人在聊天"
+		if rtCtx.MultiSpeakerHint {
+			roomHint = "声纹检测显示这段语音内包含多位不同说话人，极可能是旁人在互相聊天"
+		} else if rtCtx.GuestBypassActive {
+			roomHint = "当前处于访客免锁开放麦状态，房间里可能有多人在互相聊天"
+		}
+		continuousChatGuardBlock = fmt.Sprintf(
+			"\n[连续聊天模式 · 旁人闲聊过滤（极重要）]\n"+
+				"- %s。请务必先结合[最近对话记忆]判断[对方刚才说]是不是在对你（%s）说话。\n"+
+				"- 以下情况明显**不是**跟你说话，请第一行**仅输出** `[IGNORE]`（不要输出任何其他字、解释或标点）：\n"+
+				"  1. 房间里别人在互相聊天、互相问答、聊家常/交代事务，或明显在喊别人的名字（非你的名字，如家人/朋友/同事称呼）；\n"+
+				"  2. 在打电话、打视频、发/回微信语音消息，或与电话/视频另一头的人说话告别；\n"+
+				"  3. 用第三人称向旁人介绍或提起你（例如“哪有%s啊？就是我老爸电脑上面的”），并非在直接与你对话；\n"+
+				"  4. 与[最近对话记忆]毫无关联的碎片化背景闲聊、电视/视频/直播声音。\n"+
+				"- 以下情况**是**在跟你说话，请正常自然回复（绝不要输出 `[IGNORE]`）：\n"+
+				"  1. 直接呼唤你的名字（%s）向你提问、聊天或下达指令；\n"+
+				"  2. 虽未喊你名字，但语义明显承接[最近对话记忆]里你上一轮的话（例如接着你刚聊的话题追问，或在你被打断后说“没事，你说/继续”）；\n"+
+				"  3. 明显向桌面伙伴/AI 助手提问、倾诉或派发电脑/代码任务。\n"+
+				"- 混合语音处理：若同一段话前半段是旁人杂谈、后半段明确转向对你说话，请自动忽略旁人杂谈，只自然回应后半段对你说的内容。\n",
+			roomHint, selfLabel, selfLabel, selfLabel,
+		)
+	}
+
 	fullPrompt := fmt.Sprintf(
 		"%s\n[角色设定]\n%s%s\n[自身运行与权限能力（必须如实了解，严禁谎称无法查看本地代码或虚构不存在的会话）]\n"+
 			"- 你是深度集成在 Google Antigravity 里的原生桌面伴侣，拥有完整的本地代码只读查看权限，也能通过 `[DISPATCH]` 派发完整权限任务。\n"+
@@ -1043,13 +1092,14 @@ func (c *CompanionBrain) ChatWithContext(
 			"- 本地只读资源监控：下方 [当前时间与电脑实时状态] 中已经由守护进程直接采集并注入了本宠物自身各进程（AgyPetApp / agy-petd / voice-engine）及整机 CPU、内存、Swap、磁盘、高占用进程的实时只读数据；对方询问你占了多少内存/CPU 或电脑状态时，请直接引用这些实时数字自然回答，严禁谎称“被沙箱拦住看不到”，也不要为了查资源而派发任务。\n"+
 			"- 推理大脑：Antigravity 集成的 Gemini 模型（轻聊秒回走 Gemini Helium，复杂派发任务由集成 Pro 模型在新会话中执行并完成后主动语音汇报），自带多轮持久化聊天记忆。\n"+
 			"- 当对方问简单代码/配置问题时，你可以直接用本地只读工具查完简短口语回复；当对方派发改代码、修 Bug、跑测试、复杂分析等任务时，请第一行严格输出 `[DISPATCH] <清晰完整的任务指令>`，换行后再用人设口吻简短确认收到。\n"+
-			"- 如果对方让你演示、展示或轮播你的桌面宠物所有表情和动作（例如“演示所有表情动作”“看看你的全套表情”“来个才艺表演”），请第一行严格输出 `[SHOWCASE]`，换行后再用人设口吻简短说一句开演台词（绝对不要把它当作写代码任务用 `[DISPATCH]` 派发）。\n\n"+
+			"- 如果对方让你演示、展示或轮播你的桌面宠物所有表情和动作（例如“演示所有表情动作”“看看你的全套表情”“来个才艺表演”），请第一行严格输出 `[SHOWCASE]`，换行后再用人设口吻简短说一句开演台词（绝对不要把它当作写代码任务用 `[DISPATCH]` 派发）。%s\n\n"+
 			"[当前时间与电脑实时状态]\n- 时间：%s\n- 电脑状态：%s\n\n"+
 			"[当前 AGY 任务状态]\n%s\n%s%s\n[对方刚才说]\n%s\n",
 		CompanionPromptMarker,
 		strings.TrimSpace(personaPrompt),
 		packIdentityBlock,
 		dispatchChannelDesc,
+		continuousChatGuardBlock,
 		timeLine,
 		sysSummary,
 		sessionsSummary,
@@ -1063,6 +1113,7 @@ func (c *CompanionBrain) ChatWithContext(
 		routeDecided   bool
 		isDispatch     bool
 		isShowcase     bool
+		isIgnored      bool
 		dispatchPrompt string
 		rawBody        strings.Builder
 		voiceStreamBuf strings.Builder
@@ -1157,7 +1208,7 @@ func (c *CompanionBrain) ChatWithContext(
 	}
 
 	emitBody := func(s string) {
-		if s == "" {
+		if s == "" || isIgnored {
 			return
 		}
 		rawBody.WriteString(s)
@@ -1181,25 +1232,35 @@ func (c *CompanionBrain) ChatWithContext(
 			}
 			return
 		}
+		upperTrimmed := strings.ToUpper(trimmed)
 
-		// Wait until we can decide whether it starts with [DISPATCH], [SHOWCASE], or [CHAT]
-		if strings.HasPrefix(trimmed, "[") && !strings.Contains(trimmed, "\n") && !final {
-			if strings.HasPrefix(trimmed, "[DISPATCH]") {
+		// Wait until we can decide whether it starts with [DISPATCH], [SHOWCASE], [IGNORE], or [CHAT]
+		if strings.HasPrefix(upperTrimmed, "[") && !strings.Contains(trimmed, "\n") && !final {
+			if strings.HasPrefix(upperTrimmed, "[DISPATCH]") {
 				// Wait for newline to get full dispatch prompt line.
 				return
 			}
-			if len(trimmed) < len("[SHOWCASE]") &&
-				(strings.HasPrefix("[DISPATCH]", trimmed) ||
-					strings.HasPrefix("[SHOWCASE]", trimmed) ||
-					strings.HasPrefix("[CHAT]", trimmed)) {
+			if len(upperTrimmed) < len("[SHOWCASE]") &&
+				(strings.HasPrefix("[DISPATCH]", upperTrimmed) ||
+					strings.HasPrefix("[SHOWCASE]", upperTrimmed) ||
+					strings.HasPrefix("[IGNORE]", upperTrimmed) ||
+					strings.HasPrefix("[CHAT]", upperTrimmed)) {
 				return
 			}
 		}
 
 		routeDecided = true
-		if strings.HasPrefix(trimmed, "[DISPATCH]") {
+		if rtCtx.IsContinuousChat && strings.HasPrefix(upperTrimmed, "[IGNORE]") {
+			isIgnored = true
+			if onRouteDecided != nil {
+				onRouteDecided("ignored", "")
+			}
+			return
+		}
+
+		if strings.HasPrefix(upperTrimmed, "[DISPATCH]") {
 			isDispatch = true
-			rest := strings.TrimPrefix(trimmed, "[DISPATCH]")
+			rest := trimmed[len("[DISPATCH]"):]
 			rest = strings.TrimLeft(rest, "`*")
 			firstLine, after, hasNL := strings.Cut(rest, "\n")
 			dispatchPrompt = strings.TrimSpace(strings.Trim(firstLine, "`*"))
@@ -1215,9 +1276,9 @@ func (c *CompanionBrain) ChatWithContext(
 			return
 		}
 
-		if strings.HasPrefix(trimmed, "[SHOWCASE]") {
+		if strings.HasPrefix(upperTrimmed, "[SHOWCASE]") {
 			isShowcase = true
-			rest := strings.TrimLeft(strings.TrimPrefix(trimmed, "[SHOWCASE]"), " \t\r\n")
+			rest := strings.TrimLeft(trimmed[len("[SHOWCASE]"):], " \t\r\n")
 			if onRouteDecided != nil {
 				onRouteDecided("showcase", "")
 			}
@@ -1225,8 +1286,8 @@ func (c *CompanionBrain) ChatWithContext(
 			return
 		}
 
-		if strings.HasPrefix(trimmed, "[CHAT]") {
-			rest := strings.TrimLeft(strings.TrimPrefix(trimmed, "[CHAT]"), " \t\r\n")
+		if strings.HasPrefix(upperTrimmed, "[CHAT]") {
+			rest := strings.TrimLeft(trimmed[len("[CHAT]"):], " \t\r\n")
 			if onRouteDecided != nil {
 				onRouteDecided("chat", "")
 			}
@@ -1268,9 +1329,22 @@ func (c *CompanionBrain) ChatWithContext(
 		parsed.Level = "L3"
 	}
 
+	if isIgnored {
+		if err != nil {
+			return CompanionReply{IsIgnored: true}, err
+		}
+		if ctx.Err() != nil {
+			return CompanionReply{IsIgnored: true}, ctx.Err()
+		}
+		// Never pollute rolling memory or profile notebook with ignored bystander chatter.
+		c.DiscardInFlightTurn()
+		return CompanionReply{IsIgnored: true}, nil
+	}
+
 	reply := CompanionReply{
 		IsDispatch:     isDispatch,
 		IsShowcase:     isShowcase,
+		IsIgnored:      false,
 		DispatchPrompt: dispatchPrompt,
 		SpokenText:     spokenFinal,
 		Level:          parsed.Level,
@@ -1284,6 +1358,9 @@ func (c *CompanionBrain) ChatWithContext(
 	}
 	if ctx.Err() != nil {
 		return reply, ctx.Err()
+	}
+	if pendingProfileNote != "" && profileEnabled && ps != nil {
+		_, _, _ = ps.Upsert(pendingProfileNote)
 	}
 	c.recordMemoryTurn(ctx, now, rtCtx.PackSelfName, userText, spokenFinal)
 	return reply, nil

@@ -1466,5 +1466,68 @@ class TestSpeakerGateRealModels(unittest.TestCase):
         self.assertFalse(st_after["voxlockRefReady"])
 
 
+class MultiSpeakerDetectionUnitTests(unittest.TestCase):
+    def test_detect_multi_speaker_distinguishes_single_vs_two_speakers(self) -> None:
+        mgr = SpeakerGateManager(models_dir=Path(tempfile.mkdtemp(prefix="agypet-ms-")))
+        # 3.0s speech buffer: first half freq A, second half freq B
+        sr = 16000
+        t = np.linspace(0, 1.5, int(1.5 * sr), endpoint=False, dtype=np.float32)
+        seg_a = (0.15 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+        seg_b = (0.15 * np.sin(2.0 * np.pi * 520.0 * t)).astype(np.float32)
+        single = np.concatenate([seg_a, seg_a])
+        two_speakers = np.concatenate([seg_a, seg_b])
+
+        vec_a = np.zeros(192, dtype=np.float32)
+        vec_a[0] = 1.0
+        vec_b = np.zeros(192, dtype=np.float32)
+        vec_b[1] = 1.0
+
+        def fake_embed(win: np.ndarray) -> np.ndarray:
+            # Distinguish seg_a (220Hz) vs seg_b (520Hz) via FFT peak bin
+            spec = np.abs(np.fft.rfft(win))
+            freqs = np.fft.rfftfreq(win.size, d=1.0 / sr)
+            peak_hz = float(freqs[int(np.argmax(spec))])
+            return vec_a if peak_hz < 350.0 else vec_b
+
+        with (
+            mock.patch.object(mgr, "speaker_available", return_value=True),
+            mock.patch.object(mgr, "extract_embedding", side_effect=fake_embed),
+        ):
+            multi_single, count_single = mgr._detect_multi_speaker(single)
+            self.assertFalse(multi_single)
+            self.assertEqual(count_single, 1)
+
+            multi_two, count_two = mgr._detect_multi_speaker(two_speakers)
+            self.assertTrue(multi_two)
+            self.assertGreaterEqual(count_two, 2)
+
+            # Evaluate under guest_bypass with source="chat" surfaces multiSpeakerDetected=True
+            res_chat = mgr.evaluate(
+                two_speakers,
+                session_id="chat-ms-1",
+                neural_vad=False,
+                speaker_lock=True,
+                guest_bypass=True,
+                source="chat",
+            )
+            self.assertFalse(res_chat.filtered)
+            self.assertTrue(res_chat.multi_speaker_detected)
+            self.assertGreaterEqual(res_chat.distinct_speakers, 2)
+            fields = res_chat.to_stt_fields()
+            self.assertTrue(fields["multiSpeakerDetected"])
+            self.assertGreaterEqual(fields["distinctSpeakers"], 2)
+
+            # Non-chat source (ptt) skips multi-speaker detection
+            res_ptt = mgr.evaluate(
+                two_speakers,
+                session_id="ptt-ms-1",
+                neural_vad=False,
+                speaker_lock=False,
+                guest_bypass=True,
+                source="ptt",
+            )
+            self.assertFalse(res_ptt.multi_speaker_detected)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

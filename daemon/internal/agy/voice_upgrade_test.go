@@ -53,6 +53,50 @@ func TestNaturalSentenceSplitterNoFourCharChopAndCap(t *testing.T) {
 	}
 }
 
+func TestSplitSpeechClausesReportPacking(t *testing.T) {
+	// 1. Typical multi-sentence report (<= 90 runes) stays a single coherent clause.
+	shortReport := "主人，后台任务已经全部跑完啦！一共修复了三个配置超时问题，还补齐了完整的回归测试。现在所有检查项都变绿了，你可以直接合入代码哦。"
+	if rc := len([]rune(shortReport)); rc > 90 || rc < 50 {
+		t.Fatalf("test fixture unexpected rune count: %d", rc)
+	}
+	gotShort := SplitSpeechClauses(shortReport, 90)
+	if len(gotShort) != 1 || gotShort[0] != shortReport {
+		t.Fatalf("expected single clause for <=90 rune report, got %d clauses: %#v", len(gotShort), gotShort)
+	}
+
+	// 2. Longer multi-sentence report (> 90 runes) splits cleanly on strong sentence boundaries
+	//    and packs adjacent sentences up to maxRunes instead of fragmenting every sentence.
+	s1 := "主人，这次后台全量重构和回归验证都已经顺利完成了！"
+	s2 := "我先排查并修复了播报切分过细导致的停顿和断流问题，接着把整段音频缓冲和下一段预合成链路也补齐了。"
+	s3 := "刚才跑完了全部四十二个自动化单元测试，目前零报错零警告，你可以随时验收啦。"
+	longReport := s1 + s2 + s3
+	if rc := len([]rune(longReport)); rc <= 90 {
+		t.Fatalf("expected longReport > 90 runes, got %d", rc)
+	}
+	gotLong := SplitSpeechClauses(longReport, 90)
+	if len(gotLong) != 2 {
+		t.Fatalf("expected 2 packed clauses for >90 rune report, got %d: %#v", len(gotLong), gotLong)
+	}
+	if gotLong[0] != s1+s2 || gotLong[1] != s3 {
+		t.Fatalf("unexpected strong-boundary packing:\n  got[0]=%q\n  got[1]=%q", gotLong[0], gotLong[1])
+	}
+
+	// 3. Long single sentence (> 90 runes) without strong punctuation splits at commas and packs cleanly.
+	commaReport := "第一阶段先把历史日志里的所有超时和重试请求全部归类整理好，第二阶段针对语音流式播报通道补齐了完整的整段缓冲与大分片队列保护，第三阶段仔细验证了并发打断与流式失败时的缓存降级回退逻辑，第四阶段也确认了全部自动化测试稳定通过。"
+	if rc := len([]rune(commaReport)); rc <= 90 {
+		t.Fatalf("expected commaReport > 90 runes, got %d", rc)
+	}
+	gotComma := SplitSpeechClauses(commaReport, 90)
+	if len(gotComma) != 2 {
+		t.Fatalf("expected 2 clauses for long comma-separated report, got %d: %#v", len(gotComma), gotComma)
+	}
+	for i, c := range gotComma {
+		if rc := len([]rune(c)); rc > 90 {
+			t.Fatalf("clause %d exceeded maxRunes=90 (%d runes): %q", i, rc, c)
+		}
+	}
+}
+
 func TestDetectVerbosityCommand(t *testing.T) {
 	cases := []struct {
 		in       string

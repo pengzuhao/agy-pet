@@ -18,6 +18,13 @@ private final class ThreadSafeStreamGen: @unchecked Sendable {
 
 @MainActor
 extension AppDelegate {
+    nonisolated static func streamPrebufferMs(forKind kind: String?) -> Int {
+        if kind == "report" {
+            return 800
+        }
+        return 240
+    }
+
     func wirePetAndBubbleCallbacks() {
         // Pet -> Bubble & DetailCard anchor & interactions
         petController.onFrameChanged = { [weak self] frame in
@@ -675,11 +682,13 @@ extension AppDelegate {
                 self.chatPausedForExternalAudio = true
                 self.setChatModePhase(.speaking)
             }
+            let prebufferMs = Self.streamPrebufferMs(forKind: evt.kind)
             self.voiceEngine.beginStreamPlayback(
                 gen: evt.gen,
                 sampleRate: evt.sampleRate,
                 channels: evt.channels,
-                interrupt: evt.interrupt
+                interrupt: evt.interrupt,
+                prebufferMs: prebufferMs
             )
         }
 
@@ -773,6 +782,20 @@ extension AppDelegate {
                 self.chatDaemonTurnDone = true
                 if done.hasAudio {
                     self.chatTurnHadAudio = true
+                }
+                if done.route == "ignored" {
+                    self.chatAwaitingDaemonTurn = false
+                    self.chatModeTurnTimeoutTask?.cancel()
+                    self.chatModeTurnTimeoutTask = nil
+                    let ignoredText = self.chatActiveThinkingUtterance
+                    self.chatActiveThinkingUtterance = ""
+                    if !ignoredText.isEmpty {
+                        self.removeLatestUserTranscriptIfMatches(ignoredText)
+                    }
+                    self.petController.setState(self.lastDaemonState)
+                    VoiceDiagnostics.log("bystander_filtered", fields: "stage=sse_done gen=\(done.gen)")
+                    self.scheduleChatModeResumeListening(delay: 0.22)
+                    return
                 }
                 if done.route == "showcase" {
                     self.chatAwaitingDaemonTurn = false

@@ -1049,6 +1049,60 @@ class TestFastAPIEndpoints(unittest.TestCase):
         else:
             self.assertEqual(code_c, 499)
 
+    def test_synthesize_stream_logs_completion_and_cancel_telemetry(self) -> None:
+        # 1) Normal stream completion logs backend, voice, ttfb_ms, total_ms, audio_sec, rtf, chunks, cancelled=False
+        with self.assertLogs("agy-pet.voice-engine", level="INFO") as cm:
+            code, _, body = call_asgi(
+                self.app,
+                "POST",
+                "/synthesize/stream",
+                body=json.dumps({"text": "你好主人", "voiceId": "neko_sweet"}).encode("utf-8"),
+                headers={"content-type": "application/json"},
+                query_string="format=pcm",
+            )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(body), 24000)
+        telemetry_logs = [m for m in cm.output if "TTS stream done:" in m]
+        self.assertEqual(len(telemetry_logs), 1, f"expected 1 telemetry log, got: {cm.output}")
+        line = telemetry_logs[0]
+        for token in (
+            "backend=dummy",
+            "voice=neko_sweet",
+            "ttfb_ms=",
+            "total_ms=",
+            "audio_sec=0.50",
+            "rtf=",
+            "chunks=2",
+            "cancelled=False",
+        ):
+            self.assertIn(token, line)
+
+        # 2) Pre-first-chunk cancel logs cancelled=True, chunks=0, audio_sec=0.00
+        slow_chunk = make_sine_float(330.0, 0.2, sr=24000, amp=0.3)
+        self.engine.active_backend = _DummyStreamingBackend([(slow_chunk, 24000)], delay_sec=0.15)
+
+        def _cancel_early() -> None:
+            time.sleep(0.03)
+            self.engine.bump_cancel()
+
+        th = threading.Thread(target=_cancel_early, daemon=True)
+        th.start()
+        with self.assertLogs("agy-pet.voice-engine", level="INFO") as cm_cancel:
+            code_c, _, _ = call_asgi(
+                self.app,
+                "POST",
+                "/synthesize/stream",
+                body=json.dumps({"text": "提前取消测试", "voiceId": "neko_sweet"}).encode("utf-8"),
+                headers={"content-type": "application/json"},
+                query_string="format=pcm",
+            )
+        th.join(timeout=2.0)
+        self.assertEqual(code_c, 499)
+        cancel_logs = [m for m in cm_cancel.output if "TTS stream done:" in m]
+        self.assertEqual(len(cancel_logs), 1, f"expected 1 cancel telemetry log, got: {cm_cancel.output}")
+        for token in ("backend=dummy", "voice=neko_sweet", "audio_sec=0.00", "chunks=0", "cancelled=True"):
+            self.assertIn(token, cancel_logs[0])
+
     def test_vad_turn_detect_endpoint_json_binary_and_negative(self) -> None:
         sr = 16000
         audio = np.concatenate(
@@ -1528,6 +1582,156 @@ class TestMemoryReleaseAndLowMemPolicy(unittest.TestCase):
             ):
                 self.assertFalse(server.is_low_mem_mode())
                 self.assertEqual(server.resolve_tts_idle_unload_sec(180), 180)
+
+    def test_low_mem_tts_idle_unload_env_override(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGY_PET_LOW_MEM_TTS_IDLE_UNLOAD_SEC", None)
+            self.assertEqual(server.resolve_tts_idle_unload_sec(180, low_mem=True), 90)
+
+        with mock.patch.dict(os.environ, {"AGY_PET_LOW_MEM_TTS_IDLE_UNLOAD_SEC": "120"}):
+            self.assertEqual(server.resolve_tts_idle_unload_sec(180, low_mem=True), 120)
+            self.assertEqual(server.resolve_tts_idle_unload_sec(45, low_mem=True), 45)
+            self.assertEqual(server.resolve_tts_idle_unload_sec(180, low_mem=False), 180)
+
+        with mock.patch.dict(os.environ, {"AGY_PET_LOW_MEM_TTS_IDLE_UNLOAD_SEC": "5"}):
+            self.assertEqual(server.resolve_tts_idle_unload_sec(180, low_mem=True), 15)
+
+        with mock.patch.dict(os.environ, {"AGY_PET_LOW_MEM_TTS_IDLE_UNLOAD_SEC": "invalid"}):
+            self.assertEqual(server.resolve_tts_idle_unload_sec(180, low_mem=True), 90)
+
+    def test_mlx_tts_cache_limit_resolution_and_configure(self) -> None:
+        # STT keeps its 64MB default untouched; TTS uses 256MB in low-mem and 512MB otherwise.
+        self.assertEqual(stt.DEFAULT_MLX_CACHE_LIMIT_MB, 64)
+        self.assertEqual(server.LOW_MEM_MLX_TTS_CACHE_LIMIT_MB, 256)
+        self.assertEqual(server.DEFAULT_MLX_TTS_CACHE_LIMIT_MB, 512)
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGY_PET_MLX_CACHE_LIMIT_MB", None)
+            os.environ.pop("AGY_PET_MLX_TTS_CACHE_LIMIT_MB", None)
+            self.assertEqual(server.resolve_mlx_tts_cache_limit_mb(low_mem=True), 256)
+            self.assertEqual(server.resolve_mlx_tts_cache_limit_mb(low_mem=False), 512)
+
+        with mock.patch.dict(os.environ, {"AGY_PET_MLX_CACHE_LIMIT_MB": "128"}, clear=False):
+            os.environ.pop("AGY_PET_MLX_TTS_CACHE_LIMIT_MB", None)
+            self.assertEqual(server.resolve_mlx_tts_cache_limit_mb(low_mem=True), 128)
+            self.assertEqual(server.resolve_mlx_tts_cache_limit_mb(low_mem=False), 128)
+
+        with mock.patch.dict(
+            os.environ,
+            {"AGY_PET_MLX_CACHE_LIMIT_MB": "128", "AGY_PET_MLX_TTS_CACHE_LIMIT_MB": "384"},
+            clear=False,
+        ):
+            self.assertEqual(server.resolve_mlx_tts_cache_limit_mb(low_mem=True), 384)
+
+        with mock.patch.dict(os.environ, {"AGY_PET_MLX_CACHE_LIMIT_MB": "not-a-num"}, clear=False):
+            os.environ.pop("AGY_PET_MLX_TTS_CACHE_LIMIT_MB", None)
+            self.assertEqual(server.resolve_mlx_tts_cache_limit_mb(low_mem=True), 256)
+            self.assertEqual(server.resolve_mlx_tts_cache_limit_mb(low_mem=False), 512)
+
+        applied_limits: list[int] = []
+        fake_mx = SimpleNamespace(set_cache_limit=lambda b: applied_limits.append(int(b)))
+        with (
+            mock.patch.dict(sys.modules, {"mlx.core": fake_mx}),
+            mock.patch.dict(os.environ, {"AGY_PET_MLX_CACHE_LIMIT_MB": "320"}, clear=False),
+        ):
+            os.environ.pop("AGY_PET_MLX_TTS_CACHE_LIMIT_MB", None)
+            applied_mb = server._configure_mlx_limits()
+        self.assertEqual(applied_mb, 320)
+        self.assertEqual(applied_limits, [320 * 1024 * 1024])
+
+    def test_mlx_conditional_cache_clear_in_synthesize_stream_and_unconditional_on_unload(self) -> None:
+        cache_bytes_box = [128 * 1024 * 1024]
+        clear_calls: list[str] = []
+        sync_calls: list[str] = []
+        limit_calls: list[int] = []
+
+        def _orig_clear_cache() -> None:
+            clear_calls.append("clear")
+
+        fake_mx = SimpleNamespace(
+            random=SimpleNamespace(seed=lambda s: None),
+            set_cache_limit=lambda b: limit_calls.append(int(b)),
+            synchronize=lambda: sync_calls.append("sync"),
+            clear_cache=_orig_clear_cache,
+            get_active_memory=lambda: 2600 * 1024 * 1024,
+            get_cache_memory=lambda: cache_bytes_box[0],
+            get_peak_memory=lambda: 4100 * 1024 * 1024,
+        )
+
+        # Direct helper checks: skips when <= limit, clears when > limit
+        with mock.patch.dict(sys.modules, {"mlx.core": fake_mx}):
+            cache_bytes_box[0] = 200 * 1024 * 1024
+            self.assertFalse(server._maybe_clear_mlx_cache(limit_mb=256))
+            cache_bytes_box[0] = 256 * 1024 * 1024
+            self.assertFalse(server._maybe_clear_mlx_cache(limit_mb=256))
+            self.assertEqual(len(clear_calls), 0)
+
+            cache_bytes_box[0] = 257 * 1024 * 1024
+            self.assertTrue(server._maybe_clear_mlx_cache(limit_mb=256))
+            self.assertEqual(len(clear_calls), 1)
+
+        clear_calls.clear()
+        sync_calls.clear()
+        limit_calls.clear()
+
+        # End-to-end synthesize_stream with a fake model mimicking mlx_audio's internal mx.clear_cache()
+        sr = 24000
+        chunk_audio = make_sine_float(220.0, 0.25, sr=sr, amp=0.3)
+
+        class _FakeICLModel:
+            config = SimpleNamespace(tts_model_type="base")
+
+            def generate(self, **kwargs):
+                yield SimpleNamespace(audio=chunk_audio, sample_rate=sr)
+                # Mirror mlx_audio qwen3_tts._generate_icl calling mx.clear_cache() at end
+                sys.modules["mlx.core"].clear_cache()
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            refs_dir = tmp / "refs"
+            refs_dir.mkdir(parents=True)
+            ref_wav = refs_dir / "demo.wav"
+            ref_wav.write_bytes(float_to_wav_bytes(make_sine_float(220.0, 0.2, sr=sr), sr=sr))
+
+            metal_lock = threading.Lock()
+            backend = server.MlxQwenVoiceDesignBackend(tmp / "models", metal_lock=metal_lock)
+            backend._model = _FakeICLModel()
+            backend._model_id = str(tmp / "models" / "qwen3-tts-base")
+            backend.loaded = True
+            backend._load_ref_audio_mx = mock.MagicMock(return_value=chunk_audio)
+
+            voice_cfg = {"id": "demo", "seed": 1024, "refAudio": "refs/demo.wav", "refText": "hello"}
+            emo_cfg = {"gainDb": 0.0}
+
+            fake_mlx_pkg = SimpleNamespace(core=fake_mx)
+            with (
+                mock.patch.dict(sys.modules, {"mlx": fake_mlx_pkg, "mlx.core": fake_mx}),
+                mock.patch.dict(os.environ, {"AGY_PET_LOW_MEM": "1"}, clear=False),
+                mock.patch.object(server, "_resolve_voice_data_dir", return_value=tmp),
+            ):
+                os.environ.pop("AGY_PET_MLX_CACHE_LIMIT_MB", None)
+                os.environ.pop("AGY_PET_MLX_TTS_CACHE_LIMIT_MB", None)
+
+                # Case 1: cache (128MB) <= TTS limit (256MB) -> skip clear (0 clears) & restore mx.clear_cache
+                cache_bytes_box[0] = 128 * 1024 * 1024
+                chunks1 = list(backend.synthesize_stream("第一句测试", voice_cfg, emo_cfg, speed=1.0))
+                self.assertEqual(len(chunks1), 1)
+                self.assertEqual(len(clear_calls), 0)
+                self.assertEqual(limit_calls[-1], 256 * 1024 * 1024)
+                self.assertIs(fake_mx.clear_cache, _orig_clear_cache)
+
+                # Case 2: cache (320MB) > TTS limit (256MB) -> single clear (no double-clear)
+                cache_bytes_box[0] = 320 * 1024 * 1024
+                chunks2 = list(backend.synthesize_stream("第二句测试", voice_cfg, emo_cfg, speed=1.0))
+                self.assertEqual(len(chunks2), 1)
+                self.assertEqual(len(clear_calls), 1)
+                self.assertIs(fake_mx.clear_cache, _orig_clear_cache)
+
+                # Case 3: unload() ALWAYS synchronizes & clears even when cache (32MB) <= limit (256MB)
+                cache_bytes_box[0] = 32 * 1024 * 1024
+                backend.unload()
+                self.assertEqual(sync_calls, ["sync"])
+                self.assertEqual(len(clear_calls), 2)
 
     def test_hotword_echo_hallucination_guard(self) -> None:
         from stt import is_hotword_echo_hallucination

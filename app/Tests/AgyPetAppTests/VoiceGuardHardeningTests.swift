@@ -854,4 +854,57 @@ final class VoiceGuardHardeningTests: XCTestCase {
             isDictationRecording: false
         ))
     }
+
+    func testGuestBypassThinkingSupplementGuardAndIgnoredRouteDecoding() throws {
+        // Under guest_bypass, suppress runaway thinking-supplement concatenation on long utterances or repeated parts.
+        XCTAssertTrue(AppDelegate.shouldSuppressGuestBypassThinkingSupplement(
+            guestBypass: true,
+            activeUtteranceCharCount: 45,
+            pendingPartsCount: 0
+        ))
+        XCTAssertTrue(AppDelegate.shouldSuppressGuestBypassThinkingSupplement(
+            guestBypass: true,
+            activeUtteranceCharCount: 12,
+            pendingPartsCount: 1
+        ))
+        // Short single utterance under guest_bypass still allows one quick supplement.
+        XCTAssertFalse(AppDelegate.shouldSuppressGuestBypassThinkingSupplement(
+            guestBypass: true,
+            activeUtteranceCharCount: 15,
+            pendingPartsCount: 0
+        ))
+        // When guest_bypass is OFF (speaker-locked owner), normal supplement rules apply.
+        XCTAssertFalse(AppDelegate.shouldSuppressGuestBypassThinkingSupplement(
+            guestBypass: false,
+            activeUtteranceCharCount: 80,
+            pendingPartsCount: 2
+        ))
+
+        // VoiceInputResponse decodes route="ignored" and filterReason cleanly.
+        let ignoredJSON = #"{"ok":true,"route":"ignored","filterReason":"bystander_phone_call"}"#
+        let decoded = try JSONDecoder().decode(VoiceInputResponse.self, from: Data(ignoredJSON.utf8))
+        XCTAssertTrue(decoded.ok)
+        XCTAssertEqual(decoded.route, "ignored")
+        XCTAssertEqual(decoded.filterReason, "bystander_phone_call")
+
+        // VoiceTranscribeResponse decodes multiSpeakerDetected + distinctSpeakers and propagates to STTRefinementOutcome.
+        let sttJSON = #"{"ok":true,"text":"测试内容","engine":"qwen3_asr","filtered":false,"multiSpeakerDetected":true,"distinctSpeakers":2}"#
+        let sttResp = try JSONDecoder().decode(VoiceTranscribeResponse.self, from: Data(sttJSON.utf8))
+        XCTAssertEqual(sttResp.multiSpeakerDetected, true)
+        XCTAssertEqual(sttResp.distinctSpeakers, 2)
+
+        let outcome = AppDelegate.resolveSTTRefinementOutcome(
+            source: "chat",
+            sttBackend: "qwen3_asr",
+            packId: "dafeiyu",
+            daemonConnected: true,
+            appleDraft: "",
+            hasValidWAV: true,
+            durationSec: 3.2,
+            timeoutSec: 8.0,
+            response: sttResp
+        )
+        XCTAssertFalse(outcome.filtered)
+        XCTAssertTrue(outcome.multiSpeakerDetected)
+    }
 }

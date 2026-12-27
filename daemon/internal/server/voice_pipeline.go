@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -36,7 +37,7 @@ func (s *Server) enqueueSentence(ctx context.Context, gen uint64, ch chan<- stri
 }
 
 func (s *Server) consumeSpeechQueue(ctx context.Context, gen uint64, sentences <-chan string, voiceID string, emotion model.Emotion, showcaseFlag *atomic.Bool) {
-	s.consumeSpeechQueueWithFinalState(ctx, gen, sentences, voiceID, emotion, showcaseFlag, "", 0, "chat")
+	s.consumeSpeechQueueWithControl(ctx, gen, sentences, voiceID, emotion, showcaseFlag, nil, "", 0, "chat")
 }
 
 func (s *Server) consumeSpeechQueueWithFinalState(
@@ -46,6 +47,21 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 	voiceID string,
 	emotion model.Emotion,
 	showcaseFlag *atomic.Bool,
+	finalState model.PetState,
+	finalFallback time.Duration,
+	bubbleKind string,
+) {
+	s.consumeSpeechQueueWithControl(ctx, gen, sentences, voiceID, emotion, showcaseFlag, nil, finalState, finalFallback, bubbleKind)
+}
+
+func (s *Server) consumeSpeechQueueWithControl(
+	ctx context.Context,
+	gen uint64,
+	sentences <-chan string,
+	voiceID string,
+	emotion model.Emotion,
+	showcaseFlag *atomic.Bool,
+	ignoredFlag *atomic.Bool,
 	finalState model.PetState,
 	finalFallback time.Duration,
 	bubbleKind string,
@@ -100,169 +116,422 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 			}
 		}()
 
-		for {
-			if ctx.Err() != nil || s.voiceGen.Load() != gen {
-				emitTurnStreamEnd(true)
-				return
+		if bubbleKind == "report" {
+			type reportClauseSynth struct {
+				sentence   string
+				spoken     string
+				ttsEnabled bool
+				pcm        []byte
+				meta       voiceprovider.PCMStreamMeta
+				sampleRate int
+				channels   int
+				bits       int
+				streamErr  error
 			}
-			var (
-				sentence string
-				ok       bool
-			)
-			select {
-			case <-ctx.Done():
-				emitTurnStreamEnd(true)
-				return
-			case sentence, ok = <-sentences:
-				if !ok {
-					goto wsStreamDone
+
+			prefetchCtx, prefetchCancel := context.WithCancel(ctx)
+			defer prefetchCancel()
+
+			// Buffer each report clause's PCM completely before emitting stream_tts_start so
+			// clients never experience mid-clause underruns under slow MLX RTF, while prefetching
+			// clause N+1 in the background as clause N is delivered and played.
+			prefetchCh := make(chan chan reportClauseSynth, 4)
+			go func() {
+				defer close(prefetchCh)
+				for {
+					if prefetchCtx.Err() != nil || s.voiceGen.Load() != gen {
+						return
+					}
+					var (
+						sentence string
+						ok       bool
+					)
+					select {
+					case <-prefetchCtx.Done():
+						return
+					case sentence, ok = <-sentences:
+						if !ok {
+							return
+						}
+					}
+					if prefetchCtx.Err() != nil || s.voiceGen.Load() != gen {
+						return
+					}
+					resCh := make(chan reportClauseSynth, 1)
+					select {
+					case prefetchCh <- resCh:
+					case <-prefetchCtx.Done():
+						return
+					}
+
+					cfgSnap := s.deps.ConfigStore.Get()
+					if !cfgSnap.TTSEnabled {
+						resCh <- reportClauseSynth{sentence: sentence, ttsEnabled: false}
+						continue
+					}
+					spoken := voice.NormalizeForSpeech(sentence)
+					if spoken == "" {
+						spoken = sentence
+					}
+					streamSampleRate := 24000
+					streamChannels := 1
+					streamBits := 16
+					var pcmBuf bytes.Buffer
+					meta, streamErr := s.deps.VoiceProviders.StreamSynthesizePCMWithMeta(prefetchCtx, voiceprovider.TTSRequest{
+						Text:    spoken,
+						VoiceID: voiceID,
+						Emotion: string(emotion),
+						Speed:   speed,
+					}, func(m voiceprovider.PCMStreamMeta) {
+						if m.SampleRate > 0 {
+							streamSampleRate = m.SampleRate
+						}
+						if m.Channels > 0 {
+							streamChannels = m.Channels
+						}
+						if m.Bits > 0 {
+							streamBits = m.Bits
+						}
+					}, func(chunk []byte) error {
+						if prefetchCtx.Err() != nil || s.voiceGen.Load() != gen {
+							return context.Canceled
+						}
+						if len(chunk) == 0 {
+							return nil
+						}
+						_, _ = pcmBuf.Write(chunk)
+						return nil
+					})
+					resCh <- reportClauseSynth{
+						sentence:   sentence,
+						spoken:     spoken,
+						ttsEnabled: true,
+						pcm:        pcmBuf.Bytes(),
+						meta:       meta,
+						sampleRate: streamSampleRate,
+						channels:   streamChannels,
+						bits:       streamBits,
+						streamErr:  streamErr,
+					}
 				}
-			}
-			if ctx.Err() != nil || s.voiceGen.Load() != gen {
-				emitTurnStreamEnd(true)
-				return
-			}
-			cfg := s.deps.ConfigStore.Get()
-			if !cfg.TTSEnabled {
-				s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
-				continue
-			}
-			spoken := voice.NormalizeForSpeech(sentence)
-			if spoken == "" {
-				spoken = sentence
-			}
-			sentStart := false
-			var sentenceStartAt time.Time
-			sentencePCMBytes := 0
-			streamSampleRate := 24000
-			streamChannels := 1
-			streamBits := 16
-			emitStart := func() {
-				if sentStart {
+			}()
+
+			for {
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					emitTurnStreamEnd(true)
 					return
 				}
-				sentStart = true
-				sentenceStartAt = time.Now()
-				turnStreamStarted = true
-				s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
-				s.voiceWS.BroadcastJSON(map[string]any{
-					"type":        "stream_tts_start",
-					"id":          nextVoiceEventID("tts"),
-					"gen":         gen,
-					"sample_rate": streamSampleRate,
-					"channels":    streamChannels,
-					"bits":        streamBits,
-					"text":        sentence,
-					"emotion":     emotion,
-					"voice_id":    voiceID,
-					"kind":        bubbleKind,
-					"interrupt":   first,
-				})
-			}
-			meta, streamErr := s.deps.VoiceProviders.StreamSynthesizePCMWithMeta(ctx, voiceprovider.TTSRequest{
-				Text:    spoken,
-				VoiceID: voiceID,
-				Emotion: string(emotion),
-				Speed:   speed,
-			}, func(m voiceprovider.PCMStreamMeta) {
-				if m.SampleRate > 0 {
-					streamSampleRate = m.SampleRate
+				var (
+					resCh chan reportClauseSynth
+					ok    bool
+				)
+				select {
+				case <-ctx.Done():
+					emitTurnStreamEnd(true)
+					return
+				case resCh, ok = <-prefetchCh:
+					if !ok {
+						goto wsStreamDone
+					}
 				}
-				if m.Channels > 0 {
-					streamChannels = m.Channels
+				var res reportClauseSynth
+				select {
+				case <-ctx.Done():
+					emitTurnStreamEnd(true)
+					return
+				case res = <-resCh:
 				}
-				if m.Bits > 0 {
-					streamBits = m.Bits
-				}
-			}, func(chunk []byte) error {
 				if ctx.Err() != nil || s.voiceGen.Load() != gen {
-					return context.Canceled
+					emitTurnStreamEnd(true)
+					return
 				}
-				if len(chunk) == 0 {
-					return nil
+				sentence := res.sentence
+				if !res.ttsEnabled || !s.deps.ConfigStore.Get().TTSEnabled {
+					s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
+					continue
 				}
-				emitStart()
-				if ctx.Err() != nil || s.voiceGen.Load() != gen {
-					return context.Canceled
-				}
-				sentencePCMBytes += len(chunk)
-				turnPCMBytes += len(chunk)
-				s.voiceWS.BroadcastPCM(chunk)
-				return nil
-			})
-			if ctx.Err() != nil || s.voiceGen.Load() != gen {
-				emitTurnStreamEnd(true)
-				return
-			}
-			if streamErr == nil && sentStart {
-				if meta.Degraded && !degradedEmitted {
-					degradedEmitted = true
-					s.emitVoiceDegraded("tts_cloud_fallback", "cloud", model.VoiceProviderLocal, gen)
-				}
-				sr := meta.SampleRate
-				if sr <= 0 {
-					sr = streamSampleRate
-				}
-				ch := meta.Channels
-				if ch <= 0 {
-					ch = streamChannels
-				}
-				bps := meta.Bits / 8
-				if bps <= 0 {
-					bps = streamBits / 8
-				}
-				if bps <= 0 {
-					bps = 2
-				}
-				audioDur := time.Duration(float64(sentencePCMBytes) / float64(sr*ch*bps) * float64(time.Second))
-				dur := audioDur + 150*time.Millisecond
-				log.Printf("voice tts_stream: gen=%d kind=%s voice=%s emotion=%s bytes=%d durMs=%d sr=%d degraded=%v text=%q spoken=%q",
-					gen, bubbleKind, voiceID, emotion, sentencePCMBytes, audioDur.Milliseconds(), sr, meta.Degraded, sentence, spoken)
-				if sentenceStartAt.IsZero() {
-					recordHold(dur)
-				} else {
+				if res.streamErr == nil && len(res.pcm) > 0 {
+					if res.meta.Degraded && !degradedEmitted {
+						degradedEmitted = true
+						s.emitVoiceDegraded("tts_cloud_fallback", "cloud", model.VoiceProviderLocal, gen)
+					}
+					sr := res.meta.SampleRate
+					if sr <= 0 {
+						sr = res.sampleRate
+					}
+					if sr <= 0 {
+						sr = 24000
+					}
+					ch := res.meta.Channels
+					if ch <= 0 {
+						ch = res.channels
+					}
+					if ch <= 0 {
+						ch = 1
+					}
+					bits := res.meta.Bits
+					if bits <= 0 {
+						bits = res.bits
+					}
+					if bits <= 0 {
+						bits = 16
+					}
+					bps := bits / 8
+					if bps <= 0 {
+						bps = 2
+					}
+					chunkBytes := reportWSPCMChunkBytes
+					if frameAlign := ch * bps; frameAlign > 1 {
+						chunkBytes -= chunkBytes % frameAlign
+						if chunkBytes <= 0 {
+							chunkBytes = frameAlign
+						}
+					}
+
+					sentenceStartAt := time.Now()
+					turnStreamStarted = true
+					s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+					s.voiceWS.BroadcastJSON(map[string]any{
+						"type":        "stream_tts_start",
+						"id":          nextVoiceEventID("tts"),
+						"gen":         gen,
+						"sample_rate": sr,
+						"channels":    ch,
+						"bits":        bits,
+						"text":        sentence,
+						"emotion":     emotion,
+						"voice_id":    voiceID,
+						"kind":        bubbleKind,
+						"interrupt":   first,
+					})
+
+					sentFrames := 0
+					for off := 0; off < len(res.pcm); off += chunkBytes {
+						if ctx.Err() != nil || s.voiceGen.Load() != gen {
+							emitTurnStreamEnd(true)
+							return
+						}
+						end := off + chunkBytes
+						if end > len(res.pcm) {
+							end = len(res.pcm)
+						}
+						s.voiceWS.BroadcastPCM(res.pcm[off:end])
+						turnPCMBytes += end - off
+						sentFrames++
+					}
+					sentencePCMBytes := len(res.pcm)
+					audioDur := time.Duration(float64(sentencePCMBytes) / float64(sr*ch*bps) * float64(time.Second))
+					dur := audioDur + 150*time.Millisecond
+					log.Printf("voice tts_stream: gen=%d kind=%s voice=%s emotion=%s bytes=%d durMs=%d sr=%d buffered=true frames=%d degraded=%v text=%q spoken=%q",
+						gen, bubbleKind, voiceID, emotion, sentencePCMBytes, audioDur.Milliseconds(), sr, sentFrames, res.meta.Degraded, sentence, res.spoken)
 					recordHoldFrom(sentenceStartAt, dur)
+					emittedAudio = true
+					first = false
+					continue
 				}
-				emittedAudio = true
-				first = false
-				continue
-			}
-			if streamErr != nil {
-				log.Printf("voice tts_stream_err: gen=%d kind=%s voice=%s text=%q spoken=%q err=%v",
-					gen, bubbleKind, voiceID, sentence, spoken, streamErr)
-			}
-			if ctx.Err() != nil || s.voiceGen.Load() != gen {
-				emitTurnStreamEnd(true)
-				return
-			}
-			// Streaming failed before audio output: fall back seamlessly to cached WAV SSE delivery.
-			if id, wavDur, ok := s.synthesizeCached(ctx, sentence, voiceID, emotion, speed); ok {
-				if wavDur > 0 {
-					recordHold(wavDur + 200*time.Millisecond)
+				if res.streamErr != nil {
+					log.Printf("voice tts_stream_err: gen=%d kind=%s voice=%s text=%q spoken=%q err=%v",
+						gen, bubbleKind, voiceID, sentence, res.spoken, res.streamErr)
 				}
-				s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
-				log.Printf("voice tts_cached_fallback: gen=%d kind=%s voice=%s emotion=%s id=%s durMs=%d text=%q", gen, bubbleKind, voiceID, emotion, id, wavDur.Milliseconds(), sentence)
-				s.broadcastAudioPlay(model.AudioPlayEvent{
-					ID:        id,
-					Gen:       int64(gen),
-					URL:       "/audio/" + id + ".wav",
-					Text:      sentence,
-					Emotion:   emotion,
-					Kind:      bubbleKind,
-					Interrupt: first,
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					emitTurnStreamEnd(true)
+					return
+				}
+				// Streaming failed before audio output: fall back seamlessly to cached WAV SSE delivery.
+				if id, wavDur, ok := s.synthesizeCached(ctx, sentence, voiceID, emotion, speed); ok {
+					if wavDur > 0 {
+						recordHold(wavDur + 200*time.Millisecond)
+					}
+					s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+					log.Printf("voice tts_cached_fallback: gen=%d kind=%s voice=%s emotion=%s id=%s durMs=%d text=%q", gen, bubbleKind, voiceID, emotion, id, wavDur.Milliseconds(), sentence)
+					s.broadcastAudioPlay(model.AudioPlayEvent{
+						ID:        id,
+						Gen:       int64(gen),
+						URL:       "/audio/" + id + ".wav",
+						Text:      sentence,
+						Emotion:   emotion,
+						Kind:      bubbleKind,
+						Interrupt: first,
+					})
+					emittedAudio = true
+					first = false
+					continue
+				}
+				s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
+				if first {
+					if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
+						recordHold(cueDur + 150*time.Millisecond)
+					}
+					s.emitCueForVoiceWithGen(model.CuePet, voiceID, "", emotion, true, int64(gen))
+					emittedAudio = true
+					first = false
+				}
+			}
+		} else {
+			for {
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					emitTurnStreamEnd(true)
+					return
+				}
+				var (
+					sentence string
+					ok       bool
+				)
+				select {
+				case <-ctx.Done():
+					emitTurnStreamEnd(true)
+					return
+				case sentence, ok = <-sentences:
+					if !ok {
+						goto wsStreamDone
+					}
+				}
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					emitTurnStreamEnd(true)
+					return
+				}
+				cfg := s.deps.ConfigStore.Get()
+				if !cfg.TTSEnabled {
+					s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
+					continue
+				}
+				spoken := voice.NormalizeForSpeech(sentence)
+				if spoken == "" {
+					spoken = sentence
+				}
+				sentStart := false
+				var sentenceStartAt time.Time
+				sentencePCMBytes := 0
+				streamSampleRate := 24000
+				streamChannels := 1
+				streamBits := 16
+				emitStart := func() {
+					if sentStart {
+						return
+					}
+					sentStart = true
+					sentenceStartAt = time.Now()
+					turnStreamStarted = true
+					s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+					s.voiceWS.BroadcastJSON(map[string]any{
+						"type":        "stream_tts_start",
+						"id":          nextVoiceEventID("tts"),
+						"gen":         gen,
+						"sample_rate": streamSampleRate,
+						"channels":    streamChannels,
+						"bits":        streamBits,
+						"text":        sentence,
+						"emotion":     emotion,
+						"voice_id":    voiceID,
+						"kind":        bubbleKind,
+						"interrupt":   first,
+					})
+				}
+				meta, streamErr := s.deps.VoiceProviders.StreamSynthesizePCMWithMeta(ctx, voiceprovider.TTSRequest{
+					Text:    spoken,
+					VoiceID: voiceID,
+					Emotion: string(emotion),
+					Speed:   speed,
+				}, func(m voiceprovider.PCMStreamMeta) {
+					if m.SampleRate > 0 {
+						streamSampleRate = m.SampleRate
+					}
+					if m.Channels > 0 {
+						streamChannels = m.Channels
+					}
+					if m.Bits > 0 {
+						streamBits = m.Bits
+					}
+				}, func(chunk []byte) error {
+					if ctx.Err() != nil || s.voiceGen.Load() != gen {
+						return context.Canceled
+					}
+					if len(chunk) == 0 {
+						return nil
+					}
+					emitStart()
+					if ctx.Err() != nil || s.voiceGen.Load() != gen {
+						return context.Canceled
+					}
+					sentencePCMBytes += len(chunk)
+					turnPCMBytes += len(chunk)
+					s.voiceWS.BroadcastPCM(chunk)
+					return nil
 				})
-				emittedAudio = true
-				first = false
-				continue
-			}
-			s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
-			if first {
-				if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
-					recordHold(cueDur + 150*time.Millisecond)
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					emitTurnStreamEnd(true)
+					return
 				}
-				s.emitCueForVoiceWithGen(model.CuePet, voiceID, "", emotion, true, int64(gen))
-				emittedAudio = true
-				first = false
+				if streamErr == nil && sentStart {
+					if meta.Degraded && !degradedEmitted {
+						degradedEmitted = true
+						s.emitVoiceDegraded("tts_cloud_fallback", "cloud", model.VoiceProviderLocal, gen)
+					}
+					sr := meta.SampleRate
+					if sr <= 0 {
+						sr = streamSampleRate
+					}
+					ch := meta.Channels
+					if ch <= 0 {
+						ch = streamChannels
+					}
+					bps := meta.Bits / 8
+					if bps <= 0 {
+						bps = streamBits / 8
+					}
+					if bps <= 0 {
+						bps = 2
+					}
+					audioDur := time.Duration(float64(sentencePCMBytes) / float64(sr*ch*bps) * float64(time.Second))
+					dur := audioDur + 150*time.Millisecond
+					log.Printf("voice tts_stream: gen=%d kind=%s voice=%s emotion=%s bytes=%d durMs=%d sr=%d degraded=%v text=%q spoken=%q",
+						gen, bubbleKind, voiceID, emotion, sentencePCMBytes, audioDur.Milliseconds(), sr, meta.Degraded, sentence, spoken)
+					if sentenceStartAt.IsZero() {
+						recordHold(dur)
+					} else {
+						recordHoldFrom(sentenceStartAt, dur)
+					}
+					emittedAudio = true
+					first = false
+					continue
+				}
+				if streamErr != nil {
+					log.Printf("voice tts_stream_err: gen=%d kind=%s voice=%s text=%q spoken=%q err=%v",
+						gen, bubbleKind, voiceID, sentence, spoken, streamErr)
+				}
+				if ctx.Err() != nil || s.voiceGen.Load() != gen {
+					emitTurnStreamEnd(true)
+					return
+				}
+				// Streaming failed before audio output: fall back seamlessly to cached WAV SSE delivery.
+				if id, wavDur, ok := s.synthesizeCached(ctx, sentence, voiceID, emotion, speed); ok {
+					if wavDur > 0 {
+						recordHold(wavDur + 200*time.Millisecond)
+					}
+					s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+					log.Printf("voice tts_cached_fallback: gen=%d kind=%s voice=%s emotion=%s id=%s durMs=%d text=%q", gen, bubbleKind, voiceID, emotion, id, wavDur.Milliseconds(), sentence)
+					s.broadcastAudioPlay(model.AudioPlayEvent{
+						ID:        id,
+						Gen:       int64(gen),
+						URL:       "/audio/" + id + ".wav",
+						Text:      sentence,
+						Emotion:   emotion,
+						Kind:      bubbleKind,
+						Interrupt: first,
+					})
+					emittedAudio = true
+					first = false
+					continue
+				}
+				s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
+				if first {
+					if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
+						recordHold(cueDur + 150*time.Millisecond)
+					}
+					s.emitCueForVoiceWithGen(model.CuePet, voiceID, "", emotion, true, int64(gen))
+					emittedAudio = true
+					first = false
+				}
 			}
 		}
 	wsStreamDone:
@@ -344,6 +613,23 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 				first = false
 			}
 		}
+	}
+
+	if ignoredFlag != nil && ignoredFlag.Load() {
+		if ctx.Err() == nil && s.voiceGen.Load() == gen {
+			snap := s.deps.Machine.Snapshot()
+			if (snap.State == model.StateThinking || snap.State == model.StateSpeaking) &&
+				snap.PendingApprovals == 0 && snap.Approval == nil {
+				if len(snap.ActiveSessions) > 0 {
+					s.deps.Machine.SetState(model.StateWorking, "", model.EmotionNeutral, 0, "", 0)
+				} else {
+					s.deps.Machine.SetState(model.StateIdle, "", model.EmotionNeutral, 0, "", 0)
+				}
+			}
+			s.finishVoiceTurn(gen)
+			s.emitVoiceTurnDoneEvent(gen, false, "ignored")
+		}
+		return
 	}
 
 	if showcaseFlag != nil && showcaseFlag.Load() {
@@ -660,6 +946,11 @@ func voiceSpeed(voiceID string) float64 {
 const (
 	defaultTaskReportQuietCooldown = 3 * time.Second
 	ttsCancelSyncTimeout           = 150 * time.Millisecond
+	reportMaxClauseRunes           = 90
+	reportTTSTimeout               = 60 * time.Second
+	// 32 KiB per WS binary frame (even-aligned for PCM16 mono/stereo): even a 30s
+	// 24kHz mono PCM16 report (1.44 MB) uses only 44 frames, safely under wsClientSendQueue (256).
+	reportWSPCMChunkBytes = 32768
 )
 
 func (s *Server) isQuietMeetingMode() bool {
@@ -865,14 +1156,14 @@ func (s *Server) speakTaskReport(
 	log.Printf("voice task_report: gen=%d agent=%s wasDispatched=%v isErr=%v summarized=%v pack=%s voice=%s text=%q rawPreview=%q",
 		turnGen, agentName, wasDispatched, isErr, summarizedOK, cfg.PackID, cfg.VoiceID, reportText, rawPreview)
 
-	ttsCtx, cancel := context.WithTimeout(turnCtx, 45*time.Second)
+	ttsCtx, cancel := context.WithTimeout(turnCtx, reportTTSTimeout)
 	defer cancel()
 
 	if snap := s.deps.Machine.Snapshot(); snap.State != model.StateApproval && snap.PendingApprovals == 0 && snap.Approval == nil {
 		s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
 	}
 
-	clauses := agy.SplitSpeechClauses(reportText, 40)
+	clauses := agy.SplitSpeechClauses(reportText, reportMaxClauseRunes)
 	if len(clauses) == 0 {
 		clauses = []string{reportText}
 	}

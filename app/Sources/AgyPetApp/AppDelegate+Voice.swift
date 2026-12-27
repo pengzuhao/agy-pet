@@ -224,6 +224,17 @@ extension AppDelegate {
         return noiseFillers.contains(lower)
     }
 
+    /// Bounds thinking-supplement concatenation under `speakerGuestBypass` so continuous
+    /// multi-person room chatter cannot endlessly abort and stitch 40-60s transcripts together.
+    nonisolated static func shouldSuppressGuestBypassThinkingSupplement(
+        guestBypass: Bool,
+        activeUtteranceCharCount: Int,
+        pendingPartsCount: Int
+    ) -> Bool {
+        guard guestBypass else { return false }
+        return activeUtteranceCharCount >= 45 || pendingPartsCount >= 1
+    }
+
     /// Bounds recovery re-dispatch of pending thinking-supplement segments when the supplement
     /// is rejected by speaker-gate/VAD or transcribes empty, preventing infinite noise loops.
     nonisolated static func shouldRecoverPendingSupplementAfterFilter(
@@ -1010,6 +1021,19 @@ extension AppDelegate {
             return
         }
 
+        // Prevent runaway room-chatter concatenation during `.thinking` when guest_bypass is open
+        if Self.shouldSuppressGuestBypassThinkingSupplement(
+            guestBypass: config.speakerGuestBypass,
+            activeUtteranceCharCount: chatActiveThinkingUtterance.count,
+            pendingPartsCount: chatPendingSupplementParts.count
+        ) {
+            VoiceDiagnostics.log(
+                "thinking_supplement_suppressed",
+                fields: "reason=guest_bypass_cap activeChars=\(chatActiveThinkingUtterance.count) parts=\(chatPendingSupplementParts.count)"
+            )
+            return
+        }
+
         // Preserve any already-dispatched utterance in the supplement queue (capped to prevent runaway loops)
         let dispatchedText = chatActiveThinkingUtterance.trimmingCharacters(in: .whitespacesAndNewlines)
         if !dispatchedText.isEmpty && chatPendingSupplementParts.count < Self.maxChatSupplementSegments {
@@ -1279,6 +1303,7 @@ extension AppDelegate {
         let tseApplied: Bool
         let tseBackend: String?
         let tseLatencyMs: Int?
+        var multiSpeakerDetected: Bool = false
     }
 
     /// Pure decision engine for STT refinement results.
@@ -1450,7 +1475,8 @@ extension AppDelegate {
                     overlapSliced: resp.overlapSliced ?? false,
                     tseApplied: resp.tseApplied ?? false,
                     tseBackend: resp.tseBackend,
-                    tseLatencyMs: resp.tseLatencyMs
+                    tseLatencyMs: resp.tseLatencyMs,
+                    multiSpeakerDetected: resp.multiSpeakerDetected ?? false
                 )
             }
 
@@ -1706,7 +1732,7 @@ extension AppDelegate {
             // Fix: Only route into continuous chat turn if chat mode was actively engaged (not `.paused`)
             // AND the user did NOT explicitly invoke `.dispatch` (`⌥⇧Space`).
             if self.isChatModeActive && !wasPausedBefore && effectiveMode == .auto {
-                self.dispatchChatUtterance(transcript, mode: effectiveMode)
+                self.dispatchChatUtterance(transcript, mode: effectiveMode, source: wasClick ? "click" : "ptt")
                 return
             }
 
@@ -1724,7 +1750,8 @@ extension AppDelegate {
             let response = await self.daemon.sendVoiceInput(
                 text: transcript,
                 mode: effectiveMode.rawValue,
-                target: "app_sidebar"
+                target: "app_sidebar",
+                source: wasClick ? "click" : "ptt"
             )
             if let gen = response?.gen, gen > self.activeVoiceTurnGen {
                 self.activeVoiceTurnGen = gen
@@ -3290,7 +3317,7 @@ extension AppDelegate {
             let tseLatStr = outcome.tseLatencyMs.map(String.init) ?? "0"
             VoiceDiagnostics.log(
                 "refine_result",
-                fields: "mode=chat engine=\(outcome.engine) refineMs=\(refineMs) degraded=\(outcome.degraded) filtered=\(outcome.filtered) filterReason=\(outcome.filterReason ?? "") score=\(scoreStr) lockState=\(outcome.lockState ?? "") overlapSliced=\(outcome.overlapSliced) tseApplied=\(outcome.tseApplied) tseBackend=\(outcome.tseBackend ?? "") tseLatencyMs=\(tseLatStr) guestWakeMatched=\(outcome.guestWakeMatched ?? "") wavSec=\(String(format: "%.2f", wavDur)) draftLen=\(appleDraft.count) finalLen=\(outcome.text.count)"
+                fields: "mode=chat engine=\(outcome.engine) refineMs=\(refineMs) degraded=\(outcome.degraded) filtered=\(outcome.filtered) filterReason=\(outcome.filterReason ?? "") score=\(scoreStr) lockState=\(outcome.lockState ?? "") overlapSliced=\(outcome.overlapSliced) tseApplied=\(outcome.tseApplied) tseBackend=\(outcome.tseBackend ?? "") tseLatencyMs=\(tseLatStr) guestWakeMatched=\(outcome.guestWakeMatched ?? "") multiSpeaker=\(outcome.multiSpeakerDetected) wavSec=\(String(format: "%.2f", wavDur)) draftLen=\(appleDraft.count) finalLen=\(outcome.text.count)"
             )
             self.syncVoiceEngineSpeakerLockFlag()
             let transcript = outcome.text
@@ -3323,6 +3350,8 @@ extension AppDelegate {
                             text: "声纹未匹配已忽略 · 若为您本人请点此重锁说话人"
                         )
                     }
+                } else if let reason = outcome.filterReason, reason.hasPrefix("bystander_") {
+                    VoiceDiagnostics.log("bystander_filtered", fields: "stage=stt reason=\(reason) multiSpeaker=\(outcome.multiSpeakerDetected)")
                 }
                 // Recover a valid first-half question AT MOST ONCE with a supplement cooldown so
                 // repeated noise/speaker-gate rejections can never enter an infinite re-dispatch loop.
@@ -3391,11 +3420,11 @@ extension AppDelegate {
             self.chatSupplementSuppressUntil = .distantPast
 
             self.recordUserTranscript(text: finalUtterance, degraded: outcome.degraded, engine: outcome.engine, replaceLatestUser: hadPendingParts)
-            self.dispatchChatUtterance(finalUtterance, mode: .auto, degraded: outcome.degraded)
+            self.dispatchChatUtterance(finalUtterance, mode: .auto, degraded: outcome.degraded, multiSpeaker: outcome.multiSpeakerDetected)
         }
     }
 
-    private func dispatchChatUtterance(_ transcript: String, mode: VoiceHotkeyMode, degraded: Bool = false) {
+    private func dispatchChatUtterance(_ transcript: String, mode: VoiceHotkeyMode, degraded: Bool = false, multiSpeaker: Bool = false, source: String = "chat") {
         // Final safety net: never send empty, punctuation-only, or meaningless noise fillers to the LLM.
         if Self.shouldDropChatUtterance(transcript) {
             VoiceDiagnostics.log("chat_dispatch_dropped", fields: "reason=noise_or_empty len=\(transcript.count)")
@@ -3461,7 +3490,9 @@ extension AppDelegate {
             let response = await self.daemon.sendVoiceInput(
                 text: transcript,
                 mode: mode.rawValue,
-                target: "app_sidebar"
+                target: "app_sidebar",
+                source: source,
+                multiSpeaker: multiSpeaker
             )
             // Race guard: if a thinking supplement interrupted this dispatch while HTTP was in flight,
             // immediately abort the newly allocated gen on daemon and do not overwrite listening state.
@@ -3493,6 +3524,21 @@ extension AppDelegate {
                     kind: "status"
                 ))
                 self.scheduleChatModeResumeListening(delay: 2.2)
+                return
+            }
+
+            if response?.route == "ignored" {
+                self.chatAwaitingDaemonTurn = false
+                self.chatActiveThinkingUtterance = ""
+                self.chatModeTurnTimeoutTask?.cancel()
+                self.chatModeTurnTimeoutTask = nil
+                self.removeLatestUserTranscriptIfMatches(transcript)
+                self.petController.setState(self.lastDaemonState)
+                VoiceDiagnostics.log(
+                    "bystander_filtered",
+                    fields: "stage=llm reason=\(response?.filterReason ?? "companion_ignore") len=\(transcript.count)"
+                )
+                self.scheduleChatModeResumeListening(delay: 0.22)
                 return
             }
 
@@ -3595,6 +3641,18 @@ extension AppDelegate {
             return
         }
         appendTranscriptEntry(entry)
+    }
+
+    func removeLatestUserTranscriptIfMatches(_ text: String) {
+        let target = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty,
+              let last = voiceTranscriptHistory.last,
+              last.role == "user",
+              last.text.trimmingCharacters(in: .whitespacesAndNewlines) == target else {
+            return
+        }
+        voiceTranscriptHistory.removeLast()
+        onVoiceTranscriptUpdated?(voiceTranscriptHistory)
     }
 
     func recordAssistantTranscriptChunk(gen: UInt64, text: String, level: String?) {

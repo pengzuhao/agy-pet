@@ -69,9 +69,11 @@ type TranscribeResponse struct {
 	LockSource        string  `json:"lockSource,omitempty"`
 	GuestWakeMatched  string  `json:"guestWakeMatched,omitempty"`
 	OverlapSliced     bool    `json:"overlapSliced,omitempty"`
-	TSEApplied        bool    `json:"tseApplied,omitempty"`
-	TSEBackend        string  `json:"tseBackend,omitempty"`
-	TSELatencyMs      int     `json:"tseLatencyMs,omitempty"`
+	TSEApplied           bool    `json:"tseApplied,omitempty"`
+	TSEBackend           string  `json:"tseBackend,omitempty"`
+	TSELatencyMs         int     `json:"tseLatencyMs,omitempty"`
+	MultiSpeakerDetected bool    `json:"multiSpeakerDetected,omitempty"`
+	DistinctSpeakers     int     `json:"distinctSpeakers,omitempty"`
 }
 
 // TranscribeOptions configures a POST /stt/transcribe request to voice-engine.
@@ -780,9 +782,11 @@ func (m *Manager) TranscribeWithOptions(
 		LockSource        string  `json:"lockSource"`
 		GuestWakeMatched  string  `json:"guestWakeMatched"`
 		OverlapSliced     bool    `json:"overlapSliced"`
-		TSEApplied        bool    `json:"tseApplied"`
-		TSEBackend        string  `json:"tseBackend"`
-		TSELatencyMs      int     `json:"tseLatencyMs"`
+		TSEApplied           bool    `json:"tseApplied"`
+		TSEBackend           string  `json:"tseBackend"`
+		TSELatencyMs         int     `json:"tseLatencyMs"`
+		MultiSpeakerDetected bool    `json:"multiSpeakerDetected"`
+		DistinctSpeakers     int     `json:"distinctSpeakers"`
 	}
 	if err := json.Unmarshal(respBytes, &raw); err != nil {
 		return TranscribeResponse{}, err
@@ -819,9 +823,11 @@ func (m *Manager) TranscribeWithOptions(
 		LockSource:        raw.LockSource,
 		GuestWakeMatched:  raw.GuestWakeMatched,
 		OverlapSliced:     raw.OverlapSliced,
-		TSEApplied:        raw.TSEApplied,
-		TSEBackend:        raw.TSEBackend,
-		TSELatencyMs:      raw.TSELatencyMs,
+		TSEApplied:           raw.TSEApplied,
+		TSEBackend:           raw.TSEBackend,
+		TSELatencyMs:         raw.TSELatencyMs,
+		MultiSpeakerDetected: raw.MultiSpeakerDetected,
+		DistinctSpeakers:     raw.DistinctSpeakers,
 	}
 	if raw.OK != nil {
 		out.OK = *raw.OK

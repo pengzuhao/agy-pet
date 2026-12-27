@@ -64,9 +64,11 @@ type STTResult struct {
 	LockSource        string  `json:"lockSource,omitempty"`
 	GuestWakeMatched  string  `json:"guestWakeMatched,omitempty"`
 	OverlapSliced     bool    `json:"overlapSliced,omitempty"`
-	TSEApplied        bool    `json:"tseApplied,omitempty"`
-	TSEBackend        string  `json:"tseBackend,omitempty"`
-	TSELatencyMs      int     `json:"tseLatencyMs,omitempty"`
+	TSEApplied           bool    `json:"tseApplied,omitempty"`
+	TSEBackend           string  `json:"tseBackend,omitempty"`
+	TSELatencyMs         int     `json:"tseLatencyMs,omitempty"`
+	MultiSpeakerDetected bool    `json:"multiSpeakerDetected,omitempty"`
+	DistinctSpeakers     int     `json:"distinctSpeakers,omitempty"`
 }
 
 // TTSRequest describes a text-to-speech synthesis request.

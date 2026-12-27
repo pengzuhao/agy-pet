@@ -510,16 +510,18 @@ struct VoiceInputResponse: Codable {
     let route: String?
     let conversationId: String?
     let gen: UInt64?
+    let filterReason: String?
 
     enum CodingKeys: String, CodingKey {
-        case ok, route, conversationId, gen
+        case ok, route, conversationId, gen, filterReason, filter_reason
     }
 
-    init(ok: Bool, route: String? = nil, conversationId: String? = nil, gen: UInt64? = nil) {
+    init(ok: Bool, route: String? = nil, conversationId: String? = nil, gen: UInt64? = nil, filterReason: String? = nil) {
         self.ok = ok
         self.route = route
         self.conversationId = conversationId
         self.gen = gen
+        self.filterReason = filterReason
     }
 
     init(from decoder: Decoder) throws {
@@ -528,6 +530,18 @@ struct VoiceInputResponse: Codable {
         self.route = try? c.decode(String.self, forKey: .route)
         self.conversationId = try? c.decode(String.self, forKey: .conversationId)
         self.gen = try? c.decode(UInt64.self, forKey: .gen)
+        let rawReason = (try? c.decode(String.self, forKey: .filterReason))
+            ?? (try? c.decode(String.self, forKey: .filter_reason))
+        self.filterReason = (rawReason?.isEmpty == false) ? rawReason : nil
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ok, forKey: .ok)
+        try c.encodeIfPresent(route, forKey: .route)
+        try c.encodeIfPresent(conversationId, forKey: .conversationId)
+        try c.encodeIfPresent(gen, forKey: .gen)
+        try c.encodeIfPresent(filterReason, forKey: .filterReason)
     }
 }
 
@@ -561,6 +575,8 @@ struct VoiceTranscribeResponse: Codable {
     let tseApplied: Bool?
     let tseBackend: String?
     let tseLatencyMs: Int?
+    let multiSpeakerDetected: Bool?
+    let distinctSpeakers: Int?
 
     enum CodingKeys: String, CodingKey {
         case ok, text, rawText, raw_text, backend, engine
@@ -584,6 +600,8 @@ struct VoiceTranscribeResponse: Codable {
         case tseApplied, tse_applied
         case tseBackend, tse_backend
         case tseLatencyMs, tse_latency_ms
+        case multiSpeakerDetected, multi_speaker_detected
+        case distinctSpeakers, distinct_speakers
     }
 
     init(
@@ -615,7 +633,9 @@ struct VoiceTranscribeResponse: Codable {
         overlapSliced: Bool? = nil,
         tseApplied: Bool? = nil,
         tseBackend: String? = nil,
-        tseLatencyMs: Int? = nil
+        tseLatencyMs: Int? = nil,
+        multiSpeakerDetected: Bool? = nil,
+        distinctSpeakers: Int? = nil
     ) {
         self.ok = ok
         self.text = text
@@ -646,6 +666,8 @@ struct VoiceTranscribeResponse: Codable {
         self.tseApplied = tseApplied
         self.tseBackend = tseBackend
         self.tseLatencyMs = tseLatencyMs
+        self.multiSpeakerDetected = multiSpeakerDetected
+        self.distinctSpeakers = distinctSpeakers
     }
 
     init(from decoder: Decoder) throws {
@@ -712,6 +734,10 @@ struct VoiceTranscribeResponse: Codable {
         self.tseBackend = (rawTseBackend?.isEmpty == false) ? rawTseBackend : nil
         self.tseLatencyMs = (try? c.decode(Int.self, forKey: .tseLatencyMs))
             ?? (try? c.decode(Int.self, forKey: .tse_latency_ms))
+        self.multiSpeakerDetected = (try? c.decode(Bool.self, forKey: .multiSpeakerDetected))
+            ?? (try? c.decode(Bool.self, forKey: .multi_speaker_detected))
+        self.distinctSpeakers = (try? c.decode(Int.self, forKey: .distinctSpeakers))
+            ?? (try? c.decode(Int.self, forKey: .distinct_speakers))
     }
 
     func encode(to encoder: Encoder) throws {

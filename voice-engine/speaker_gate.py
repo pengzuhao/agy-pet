@@ -104,6 +104,13 @@ OVERLAP_SLICE_BORDERLINE_MARGIN = 0.08
 OVERLAP_SLICE_MIN_KEPT_SEC = 0.75
 OVERLAP_SLICE_PAD_SEC = 0.08
 
+# Multi-speaker room chatter detection (used in chat mode under guest_bypass / unlocked)
+MULTI_SPEAKER_MIN_SPEECH_SEC = 2.4
+MULTI_SPEAKER_WINDOW_SEC = 1.2
+MULTI_SPEAKER_MAX_WINDOWS = 4
+MULTI_SPEAKER_MIN_WINDOW_RMS = 0.015
+MULTI_SPEAKER_SIM_THRESHOLD = 0.28
+
 # Enrollment & verification parameters
 # Require >= 1.10s of clean voiced speech before initial enrollment so 2-3 char greetings
 # ("你好"/"豆包", ~0.3-0.75s) never create a noisy, high-variance centroid that locks out turn #2.
@@ -632,6 +639,8 @@ class VADResult:
     dominant_speech_sec: float = 0.0
     asr_samples: np.ndarray | None = None
     near_field_cropped: bool = False
+    multi_speaker_detected: bool = False
+    distinct_speakers: int = 1
 
 
 @dataclass
@@ -747,6 +756,8 @@ class SpeakerGateResult:
     tse_latency_ms: int = 0
     asr_samples: np.ndarray | None = None
     near_field_cropped: bool = False
+    multi_speaker_detected: bool = False
+    distinct_speakers: int = 1
 
     def to_probe_dict(self) -> dict[str, Any]:
         return {
@@ -789,6 +800,8 @@ class SpeakerGateResult:
             "tseApplied": self.tse_applied,
             "tseBackend": self.tse_backend,
             "tseLatencyMs": self.tse_latency_ms,
+            "multiSpeakerDetected": self.multi_speaker_detected,
+            "distinctSpeakers": self.distinct_speakers,
         }
 
 
@@ -1680,6 +1693,64 @@ class SpeakerGateManager:
             "reset": True,
         }
 
+    def _detect_multi_speaker(self, speech_samples: np.ndarray) -> tuple[bool, int]:
+        """Detect whether a chat clip contains >=2 distinct speakers via CPU CAM++ window embeddings."""
+        x = np.asarray(speech_samples, dtype=np.float32).reshape(-1)
+        win_len = int(round(MULTI_SPEAKER_WINDOW_SEC * GATE_SAMPLE_RATE))
+        min_len = int(round(MULTI_SPEAKER_MIN_SPEECH_SEC * GATE_SAMPLE_RATE))
+        if x.size < min_len or win_len <= 0 or not self.speaker_available():
+            return False, 1
+
+        max_possible = max(2, x.size // win_len)
+        n_windows = min(MULTI_SPEAKER_MAX_WINDOWS, max_possible)
+        if n_windows < 2:
+            return False, 1
+
+        max_start = x.size - win_len
+        starts = [
+            int(round(i * max_start / float(n_windows - 1)))
+            for i in range(n_windows)
+        ]
+
+        embeddings: list[np.ndarray] = []
+        for st in starts:
+            seg = x[st : st + win_len]
+            if seg.size < win_len:
+                continue
+            rms = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+            if rms < MULTI_SPEAKER_MIN_WINDOW_RMS:
+                continue
+            emb = self.extract_embedding(seg)
+            if emb is not None:
+                embeddings.append(emb)
+
+        if len(embeddings) < 2:
+            return False, 1
+
+        min_sim = 1.0
+        for i in range(len(embeddings)):
+            for j in range(i + 1, len(embeddings)):
+                sim = float(np.dot(embeddings[i], embeddings[j]))
+                if sim < min_sim:
+                    min_sim = sim
+
+        if min_sim >= MULTI_SPEAKER_SIM_THRESHOLD:
+            return False, 1
+
+        clusters: list[np.ndarray] = []
+        for emb in embeddings:
+            matched = False
+            for idx, center in enumerate(clusters):
+                if float(np.dot(emb, center)) >= MULTI_SPEAKER_SIM_THRESHOLD:
+                    merged = _l2_normalize(center + emb)
+                    if merged is not None:
+                        clusters[idx] = merged
+                    matched = True
+                    break
+            if not matched:
+                clusters.append(emb)
+        return True, max(2, len(clusters))
+
     def evaluate(
         self,
         samples_16k_f32: np.ndarray,
@@ -1694,7 +1765,7 @@ class SpeakerGateManager:
         allow_tse: bool = False,
         source: str = "",
     ) -> SpeakerGateResult:
-        del source  # Reserved for diagnostics/policy extensions
+        norm_source = (source or "").strip().lower()
         t0 = time.perf_counter()
 
         sid = self._normalize_session_id(session_id)
@@ -1812,6 +1883,15 @@ class SpeakerGateManager:
 
         # Stage 2a: Guest bypass — Neural VAD ran above, now bypass speaker identity verification
         if guest_bypass:
+            multi_spk = False
+            distinct_spk = 1
+            if (
+                norm_source == "chat"
+                and has_speech
+                and speech_sec >= MULTI_SPEAKER_MIN_SPEECH_SEC
+                and spk_avail
+            ):
+                multi_spk, distinct_spk = self._detect_multi_speaker(speech_samples)
             _, enrolled_sec, rejected_streak, _ = _snapshot_session()
             latency_ms = int(round((time.perf_counter() - t0) * 1000.0))
             return SpeakerGateResult(
@@ -1841,6 +1921,8 @@ class SpeakerGateManager:
                 lock_source="guest",
                 asr_samples=asr_samples,
                 near_field_cropped=near_field_cropped,
+                multi_speaker_detected=multi_spk,
+                distinct_speakers=distinct_spk,
             )
 
         # Stage 2b: Speaker lock disabled or CAM++ unavailable or empty speech
@@ -1876,6 +1958,15 @@ class SpeakerGateManager:
                     owner_speech_sec=owner_speech_sec,
                     lock_source=lock_source,
                 )
+            multi_spk = False
+            distinct_spk = 1
+            if (
+                norm_source == "chat"
+                and has_speech
+                and speech_sec >= MULTI_SPEAKER_MIN_SPEECH_SEC
+                and spk_avail
+            ):
+                multi_spk, distinct_spk = self._detect_multi_speaker(speech_samples)
             return SpeakerGateResult(
                 available=available,
                 vad_available=vad_avail,
@@ -1903,6 +1994,8 @@ class SpeakerGateManager:
                 lock_source=lock_source,
                 asr_samples=asr_samples,
                 near_field_cropped=near_field_cropped,
+                multi_speaker_detected=multi_spk,
+                distinct_speakers=distinct_spk,
             )
 
         # Stage 2c: Persistent Owner Voiceprint verification (locked from t=0s, read-only centroid)

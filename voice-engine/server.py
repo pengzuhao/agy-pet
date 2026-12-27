@@ -84,6 +84,8 @@ from turn_detect import TurnDetector
 DEFAULT_TTS_IDLE_UNLOAD_SEC = 180
 LOW_MEM_THRESHOLD_MB = 16384.0
 LOW_MEM_TTS_IDLE_UNLOAD_SEC = 90
+DEFAULT_MLX_TTS_CACHE_LIMIT_MB = 512
+LOW_MEM_MLX_TTS_CACHE_LIMIT_MB = 256
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_VOICES_FILE = BASE_DIR / "voices.json"
@@ -276,6 +278,16 @@ def is_low_mem_mode() -> bool:
     return total_mb > 0.0 and total_mb <= LOW_MEM_THRESHOLD_MB
 
 
+def _resolve_low_mem_tts_idle_unload_sec() -> int:
+    raw = os.environ.get("AGY_PET_LOW_MEM_TTS_IDLE_UNLOAD_SEC", "").strip()
+    if raw:
+        try:
+            return max(15, int(raw))
+        except ValueError:
+            pass
+    return LOW_MEM_TTS_IDLE_UNLOAD_SEC
+
+
 def resolve_tts_idle_unload_sec(
     requested_sec: int | None = None,
     *,
@@ -285,8 +297,27 @@ def resolve_tts_idle_unload_sec(
     base = DEFAULT_TTS_IDLE_UNLOAD_SEC if requested_sec is None else max(15, int(requested_sec))
     use_low_mem = is_low_mem_mode() if low_mem is None else bool(low_mem)
     if use_low_mem:
-        return min(base, LOW_MEM_TTS_IDLE_UNLOAD_SEC)
+        return min(base, _resolve_low_mem_tts_idle_unload_sec())
     return base
+
+
+def resolve_mlx_tts_cache_limit_mb(*, low_mem: bool | None = None) -> int:
+    """Resolve MLX Metal buffer cache cap (MB) for TTS inference.
+
+    Uses a higher ceiling than STT's 64MB default so Qwen3-TTS can reuse
+    intermediate Metal buffers within and across consecutive clauses instead of
+    thrashing allocations, while still bounding unified memory usage.
+    Overridable via AGY_PET_MLX_TTS_CACHE_LIMIT_MB or AGY_PET_MLX_CACHE_LIMIT_MB.
+    """
+    for env_key in ("AGY_PET_MLX_TTS_CACHE_LIMIT_MB", "AGY_PET_MLX_CACHE_LIMIT_MB"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            try:
+                return max(0, int(raw))
+            except ValueError:
+                pass
+    use_low_mem = is_low_mem_mode() if low_mem is None else bool(low_mem)
+    return LOW_MEM_MLX_TTS_CACHE_LIMIT_MB if use_low_mem else DEFAULT_MLX_TTS_CACHE_LIMIT_MB
 
 
 def _synchronize_mlx() -> None:
@@ -301,20 +332,23 @@ def _synchronize_mlx() -> None:
         pass
 
 
-def _configure_mlx_limits() -> None:
+def _configure_mlx_limits(limit_mb: int | None = None) -> int:
     """Cap MLX Metal buffer cache so freed intermediates don't inflate unified memory."""
+    effective_limit_mb = (
+        resolve_mlx_tts_cache_limit_mb() if limit_mb is None else max(0, int(limit_mb))
+    )
     mx = sys.modules.get("mlx.core")
     if mx is None:
-        return
+        return effective_limit_mb
     try:
-        limit_mb = int(os.environ.get("AGY_PET_MLX_CACHE_LIMIT_MB", str(DEFAULT_MLX_CACHE_LIMIT_MB)))
-        limit_bytes = max(0, limit_mb) * 1024 * 1024
+        limit_bytes = effective_limit_mb * 1024 * 1024
         if hasattr(mx, "set_cache_limit"):
             mx.set_cache_limit(limit_bytes)
         elif hasattr(mx, "metal") and hasattr(mx.metal, "set_cache_limit"):
             mx.metal.set_cache_limit(limit_bytes)
     except Exception:
         pass
+    return effective_limit_mb
 
 
 def _clear_mlx_cache() -> None:
@@ -329,6 +363,18 @@ def _clear_mlx_cache() -> None:
             mx.metal.clear_cache()
     except Exception:
         pass
+
+
+def _maybe_clear_mlx_cache(limit_mb: int | None = None) -> bool:
+    """Clear MLX Metal cache only when current cache exceeds the configured TTS limit."""
+    effective_limit_mb = (
+        resolve_mlx_tts_cache_limit_mb() if limit_mb is None else max(0, int(limit_mb))
+    )
+    _, _, cache_mb = _get_metal_memory_mb(mlx_active=True)
+    if cache_mb > float(effective_limit_mb):
+        _clear_mlx_cache()
+        return True
+    return False
 
 
 def _get_metal_memory_mb(mlx_active: bool = False) -> tuple[float, float, float]:
@@ -1254,6 +1300,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
             before_cache,
             after_cache,
         )
+        _configure_mlx_limits()
         self._model = load_model(model_ref)
         self._model_id = model_ref
         self._fallback_switched_to_vd = switched_to_vd
@@ -1271,7 +1318,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
     def load(self) -> None:
         from mlx_audio.tts.utils import load_model
 
-        _configure_mlx_limits()
+        cache_limit_mb = _configure_mlx_limits()
         model_ref = self._resolve_model_path()
         if not model_ref:
             raise RuntimeError(
@@ -1284,12 +1331,13 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         active_mb, peak_mb, cache_mb = _get_metal_memory_mb(mlx_active=True)
         logger.info(
-            "Loaded MLX-Audio backend from %s in %.0fms (metal active=%.1fMB, cache=%.1fMB, peak=%.1fMB)",
+            "Loaded MLX-Audio backend from %s in %.0fms (metal active=%.1fMB, cache=%.1fMB, peak=%.1fMB, cacheLimit=%dMB)",
             model_ref,
             elapsed_ms,
             active_mb,
             cache_mb,
             peak_mb,
+            cache_limit_mb,
         )
 
     def unload(self) -> None:
@@ -1427,6 +1475,23 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                     except Exception as exc:
                         logger.warning("Failed to restore Base model (continuing on current model): %s", exc)
 
+            # Reference WAV has not been recorded/built yet for this voice: swap to VoiceDesign
+            # BEFORE deferring mx.clear_cache so _swap_model_locked performs a full cache flush.
+            if is_base_clone and not has_ref_file:
+                logger.warning(
+                    "Reference audio '%s' missing for voice '%s'; falling back smoothly from Base ICL",
+                    ref_rel or "<unset>",
+                    voice_cfg.get("id", "unknown"),
+                )
+                vd_path = self._resolve_voice_design_model_path()
+                if vd_path:
+                    self._swap_model_locked(vd_path, switched_to_vd=True)
+                    is_voice_design = self._is_voice_design_model()
+                    is_base_clone = (not is_voice_design) and self._is_base_clone_model()
+
+            # Re-apply TTS MLX cache limit in case STT reloaded and lowered it to 64MB.
+            tts_cache_limit_mb = _configure_mlx_limits()
+
             # Lock RNG seed per voice to stabilize voiceprint across sentences
             mx.random.seed(voice_seed)
             synth_mode = (
@@ -1445,6 +1510,17 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                 text[:120],
             )
             gen: Any = None
+            # Defer mlx_audio's internal unconditional mx.clear_cache() at end-of-generation
+            # while holding self._lock (METAL_LOCK) so consecutive clauses reuse Metal buffers;
+            # finally: restores mx.clear_cache and conditionally clears if cache > tts_cache_limit_mb.
+            orig_clear_cache = getattr(mx, "clear_cache", None)
+            patched_clear_cache = False
+            if callable(orig_clear_cache):
+                try:
+                    mx.clear_cache = lambda: None  # type: ignore[assignment]
+                    patched_clear_cache = True
+                except (AttributeError, TypeError):
+                    patched_clear_cache = False
             try:
                 if is_voice_design:
                     gen = self._model.generate_voice_design(
@@ -1478,41 +1554,19 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                     # Base ICL voice-cloning rejects `instruct`/`voice`; speaker identity is locked via ref_audio+ref_text.
                     gen = self._model.generate(**kwargs)
                 elif is_base_clone:
-                    # Reference WAV has not been recorded/built yet for this voice.
-                    # Prefer local VoiceDesign weights when present; otherwise degrade smoothly
-                    # to unconditioned Base generation (omitting ref_audio/ref_text/instruct) so we never 500.
-                    logger.warning(
-                        "Reference audio '%s' missing for voice '%s'; falling back smoothly from Base ICL",
-                        ref_rel or "<unset>",
-                        voice_cfg.get("id", "unknown"),
+                    # Degrade smoothly to unconditioned Base generation (omitting ref_audio/ref_text/instruct)
+                    # when VoiceDesign weights are not installed locally.
+                    gen = self._model.generate(
+                        text=text,
+                        lang_code=sampling["language"],
+                        temperature=sampling["temperature"],
+                        top_p=sampling["top_p"],
+                        top_k=sampling["top_k"],
+                        repetition_penalty=sampling["repetition_penalty"],
+                        max_tokens=max_tokens,
+                        stream=True,
+                        streaming_interval=MLX_STREAMING_INTERVAL_SEC,
                     )
-                    vd_path = self._resolve_voice_design_model_path()
-                    if vd_path:
-                        self._swap_model_locked(vd_path, switched_to_vd=True)
-                        gen = self._model.generate_voice_design(
-                            text=text,
-                            instruct=instruct,
-                            language=sampling["language"],
-                            temperature=sampling["temperature"],
-                            top_p=sampling["top_p"],
-                            top_k=sampling["top_k"],
-                            repetition_penalty=sampling["repetition_penalty"],
-                            max_tokens=max_tokens,
-                            stream=True,
-                            streaming_interval=MLX_STREAMING_INTERVAL_SEC,
-                        )
-                    else:
-                        gen = self._model.generate(
-                            text=text,
-                            lang_code=sampling["language"],
-                            temperature=sampling["temperature"],
-                            top_p=sampling["top_p"],
-                            top_k=sampling["top_k"],
-                            repetition_penalty=sampling["repetition_penalty"],
-                            max_tokens=max_tokens,
-                            stream=True,
-                            streaming_interval=MLX_STREAMING_INTERVAL_SEC,
-                        )
                 else:
                     kwargs = {
                         "text": text,
@@ -1583,7 +1637,12 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                         gen.close()
                     except Exception:
                         pass
-                _clear_mlx_cache()
+                if patched_clear_cache:
+                    try:
+                        mx.clear_cache = orig_clear_cache  # type: ignore[assignment]
+                    except (AttributeError, TypeError):
+                        pass
+                _maybe_clear_mlx_cache(limit_mb=tts_cache_limit_mb)
 
     def synthesize(
         self,
@@ -3685,12 +3744,44 @@ def create_app(
             _release_use()
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+        def _log_stream_telemetry(
+            *,
+            ttfb_ms_val: int,
+            pcm_bytes_total: int,
+            chunk_count: int,
+            cancelled_flag: bool,
+            sr_val: int,
+        ) -> None:
+            total_sec = max(0.0, time.perf_counter() - t0)
+            total_ms = int(round(total_sec * 1000.0))
+            bytes_per_sec = float(sr_val * 2) if sr_val > 0 else 0.0
+            audio_sec = (pcm_bytes_total / bytes_per_sec) if bytes_per_sec > 0.0 else 0.0
+            rtf = (total_sec / audio_sec) if audio_sec > 0.0 else 0.0
+            logger.info(
+                "TTS stream done: backend=%s voice=%s ttfb_ms=%d total_ms=%d audio_sec=%.2f rtf=%.2f chunks=%d cancelled=%s",
+                backend_name,
+                resolved_voice,
+                ttfb_ms_val,
+                total_ms,
+                audio_sec,
+                rtf,
+                chunk_count,
+                cancelled_flag,
+            )
+
         # Wait for the first playable chunk so TTFB is real and pre-first-byte errors return proper status codes
         first_chunk_bytes: bytes | None = None
         sample_rate = OUTPUT_SAMPLE_RATE
         while True:
             if await request.is_disconnected():
                 local_cancel.set()
+                _log_stream_telemetry(
+                    ttfb_ms_val=0,
+                    pcm_bytes_total=0,
+                    chunk_count=0,
+                    cancelled_flag=True,
+                    sr_val=sample_rate,
+                )
                 return Response(status_code=499)
             try:
                 kind, payload = await asyncio.wait_for(queue.get(), timeout=0.1)
@@ -3700,6 +3791,13 @@ def create_app(
                 first_chunk_bytes, sample_rate = payload
                 break
             if kind == "cancelled":
+                _log_stream_telemetry(
+                    ttfb_ms_val=0,
+                    pcm_bytes_total=0,
+                    chunk_count=0,
+                    cancelled_flag=True,
+                    sr_val=sample_rate,
+                )
                 return Response(status_code=499)
             if kind == "error":
                 logger.exception("Streaming synthesis failed: %s", payload)
@@ -3710,19 +3808,31 @@ def create_app(
         ttfb_ms = int(round((time.perf_counter() - t0) * 1000.0))
 
         async def _body_iterator():
+            stream_chunks = 0
+            stream_pcm_bytes = 0
+            stream_cancelled = False
+            stream_completed = False
+            stream_errored = False
             try:
                 if await request.is_disconnected() or is_cancelled():
+                    stream_cancelled = True
                     local_cancel.set()
                     return
                 if stream_fmt == "wav":
                     header = _build_streaming_wav_header(sample_rate=sample_rate)
+                    if first_chunk_bytes:
+                        stream_chunks += 1
+                        stream_pcm_bytes += len(first_chunk_bytes)
                     yield header + (first_chunk_bytes or b"")
                 else:
                     if first_chunk_bytes:
+                        stream_chunks += 1
+                        stream_pcm_bytes += len(first_chunk_bytes)
                         yield first_chunk_bytes
 
                 while True:
                     if await request.is_disconnected() or is_cancelled():
+                        stream_cancelled = True
                         local_cancel.set()
                         break
                     try:
@@ -3731,17 +3841,34 @@ def create_app(
                         continue
                     if kind == "chunk":
                         if is_cancelled():
+                            stream_cancelled = True
                             local_cancel.set()
                             break
                         pcm_bytes, _ = payload
+                        stream_chunks += 1
+                        stream_pcm_bytes += len(pcm_bytes)
                         yield pcm_bytes
-                    elif kind in ("done", "cancelled"):
+                    elif kind == "done":
+                        stream_completed = True
+                        break
+                    elif kind == "cancelled":
+                        stream_cancelled = True
                         break
                     elif kind == "error":
+                        stream_errored = True
                         logger.error("Streaming synthesis error mid-stream: %s", payload)
                         break
             finally:
+                if not stream_completed and not stream_errored:
+                    stream_cancelled = True
                 local_cancel.set()
+                _log_stream_telemetry(
+                    ttfb_ms_val=ttfb_ms,
+                    pcm_bytes_total=stream_pcm_bytes,
+                    chunk_count=stream_chunks,
+                    cancelled_flag=stream_cancelled,
+                    sr_val=sample_rate,
+                )
 
         media_type = (
             "audio/wav"

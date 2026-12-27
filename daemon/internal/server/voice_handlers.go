@@ -178,9 +178,11 @@ func (s *Server) handleAudioAsset(w http.ResponseWriter, r *http.Request) {
 }
 
 type voiceInputRequest struct {
-	Text   string `json:"text"`
-	Mode   string `json:"mode"`   // auto | dispatch
-	Target string `json:"target"` // app_sidebar | cli
+	Text         string `json:"text"`
+	Mode         string `json:"mode"`                   // auto | dispatch
+	Target       string `json:"target"`                 // app_sidebar | cli
+	Source       string `json:"source,omitempty"`       // chat | ptt | click | text
+	MultiSpeaker bool   `json:"multiSpeaker,omitempty"` // true when acoustic gate saw >=2 speakers
 }
 
 type voiceInputResponse struct {
@@ -188,6 +190,52 @@ type voiceInputResponse struct {
 	Route          string `json:"route"`
 	Gen            uint64 `json:"gen,omitempty"`
 	ConversationID string `json:"conversationId,omitempty"`
+	FilterReason   string `json:"filterReason,omitempty"`
+}
+
+func (s *Server) buildAddresseeContext(cfg model.Config, guestBypass bool, multiSpeaker bool, distinctSpeakers int) voice.AddresseeContext {
+	var packDisplayName, packSelfName, voiceDisplayName, personaDisplayName string
+	if s.deps.PackLoader != nil {
+		if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok {
+			packDisplayName = pk.Name
+			packSelfName = pk.SelfName
+		}
+	}
+	if preset, ok := voices.Get(voices.ResolveVoiceID(cfg.VoiceID)); ok {
+		voiceDisplayName = preset.Name
+	}
+	if p := personas.MustGet(cfg.PersonaID); p.Name != "" {
+		personaDisplayName = p.Name
+	}
+	aliases := voice.BuildGuestWakeAliases(
+		packDisplayName,
+		packSelfName,
+		voiceDisplayName,
+		personaDisplayName,
+		cfg.SpeakerGuestWakeWords,
+	)
+	var lastAssistant string
+	var lastInterrupted bool
+	var lastRecent bool
+	if s.deps.Companion != nil {
+		if lastTurn, ok := s.deps.Companion.LastMemoryTurn(); ok {
+			lastAssistant = strings.TrimSpace(lastTurn.Assistant)
+			lastInterrupted = strings.HasSuffix(lastAssistant, "[interrupted]")
+			lastRecent = lastAssistant != ""
+		}
+	}
+	return voice.AddresseeContext{
+		PackSelfName:         packSelfName,
+		PackName:             packDisplayName,
+		WakeAliases:          aliases,
+		UserNickname:         cfg.UserNickname,
+		GuestBypass:          guestBypass,
+		MultiSpeakerDetected: multiSpeaker,
+		DistinctSpeakers:     distinctSpeakers,
+		LastAssistantText:    lastAssistant,
+		LastTurnInterrupted:  lastInterrupted,
+		LastTurnRecent:       lastRecent,
+	}
 }
 
 func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
@@ -209,6 +257,8 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	if target == "" {
 		target = "app_sidebar"
 	}
+	source := strings.ToLower(strings.TrimSpace(req.Source))
+	isContinuousChat := source == "chat"
 
 	// Cancel any in-flight voice output or active showcase before starting a new turn.
 	cfg := s.deps.ConfigStore.Get()
@@ -217,6 +267,29 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "companion engine is disabled")
 		return
 	}
+
+	// Layer-1 zero-latency bystander chatter filter for continuous open-mic chat mode:
+	// drops obvious multi-person room chatter / phone calls / third-person pet mentions
+	// BEFORE touching CompanionBrain, StateThinking, TTS, or companion_memory.json.
+	if mode == "auto" && isContinuousChat {
+		dec := voice.EvaluateChatAddressee(text, s.buildAddresseeContext(cfg, cfg.SpeakerGuestBypass, req.MultiSpeaker, 0))
+		if dec.Action == voice.AddresseeIgnore {
+			log.Printf("voice input (source=chat): bystander_filtered before LLM (reason=%s multiSpeaker=%v userChars=%d)",
+				dec.Reason, req.MultiSpeaker, len([]rune(text)))
+			writeJSON(w, http.StatusOK, voiceInputResponse{
+				OK:           true,
+				Route:        "ignored",
+				FilterReason: dec.Reason,
+			})
+			return
+		}
+		if dec.Trimmed && strings.TrimSpace(dec.CleanedText) != "" {
+			log.Printf("voice input (source=chat): trimmed mixed utterance to pet-addressed clause (reason=%s origChars=%d cleanedChars=%d)",
+				dec.Reason, len([]rune(text)), len([]rune(dec.CleanedText)))
+			text = dec.CleanedText
+		}
+	}
+
 	turnCtx, turnGen := s.beginVoiceTurn()
 	_, stoppedShowcase := s.deps.Machine.StopShowcase()
 	p := personas.MustGet(cfg.PersonaID)
@@ -312,9 +385,10 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	splitter := agy.NewNaturalSentenceSplitter(10, maxSpokenRunes)
 	emotion := p.EmotionForState(model.StateSpeaking)
 	var showcaseRequested atomic.Bool
+	var ignoredRequested atomic.Bool
 
 	// Start ordered sentence TTS consumer goroutine.
-	go s.consumeSpeechQueue(turnCtx, turnGen, sentCh, cfg.VoiceID, emotion, &showcaseRequested)
+	go s.consumeSpeechQueueWithControl(turnCtx, turnGen, sentCh, cfg.VoiceID, emotion, &showcaseRequested, &ignoredRequested, "", 0, "chat")
 
 	// Build 4-layer dynamic persona prompt + runtime context (Pack identity + live SystemSnapshot + clock).
 	var activePack *model.PackManifest
@@ -369,6 +443,9 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		VoiceVerbosity:       cfg.VoiceVerbosity,
 		VerbosityOverride:    verbosityOverride,
 		ForceTextOnly:        forceTextOnly,
+		IsContinuousChat:     isContinuousChat,
+		GuestBypassActive:    cfg.SpeakerGuestBypass,
+		MultiSpeakerHint:     req.MultiSpeaker,
 		Now:                  now,
 	}
 
@@ -403,6 +480,9 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 				case "showcase":
 					showcaseRequested.Store(true)
 					reportRoute("showcase", "")
+				case "ignored":
+					ignoredRequested.Store(true)
+					reportRoute("ignored", "")
 				default:
 					reportRoute("chat", "")
 				}
@@ -453,6 +533,13 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if turnCtx.Err() == nil && s.voiceGen.Load() == turnGen {
+			if reply.IsIgnored || ignoredRequested.Load() {
+				ignoredRequested.Store(true)
+				log.Printf("voice input (mode=auto source=%s): ignored bystander chatter by companion brain (userChars=%d)",
+					source, len([]rune(text)))
+				reportRoute("ignored", "")
+				return
+			}
 			if !forceTextOnly {
 				if rem := splitter.Flush(); rem != "" {
 					s.enqueueSentence(turnCtx, turnGen, sentCh, rem, emotion)
@@ -860,9 +947,11 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 			LockSource:        res.LockSource,
 			GuestWakeMatched:  res.GuestWakeMatched,
 			OverlapSliced:     res.OverlapSliced,
-			TSEApplied:        res.TSEApplied,
-			TSEBackend:        res.TSEBackend,
-			TSELatencyMs:      res.TSELatencyMs,
+			TSEApplied:           res.TSEApplied,
+			TSEBackend:           res.TSEBackend,
+			TSELatencyMs:         res.TSELatencyMs,
+			MultiSpeakerDetected: res.MultiSpeakerDetected,
+			DistinctSpeakers:     res.DistinctSpeakers,
 		}
 	}
 	if err != nil {
@@ -900,6 +989,28 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, out)
 		return
+	}
+	// Layer-1 continuous chat addressee filter: block obvious room/bystander chatter
+	// before it reaches the UI thinking state or Companion LLM.
+	if strings.EqualFold(source, "chat") {
+		dec := voice.EvaluateChatAddressee(corrected, s.buildAddresseeContext(cfg, guestBypass, out.MultiSpeakerDetected, out.DistinctSpeakers))
+		if dec.Action == voice.AddresseeIgnore {
+			log.Printf("voice transcribe (source=chat): bystander_filtered (reason=%s multiSpeaker=%v distinct=%d chars=%d)",
+				dec.Reason, out.MultiSpeakerDetected, out.DistinctSpeakers, len([]rune(corrected)))
+			out.OK = true
+			out.Text = ""
+			out.RawText = ""
+			out.Filtered = true
+			out.Degraded = false
+			out.FilterReason = dec.Reason
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		if dec.Trimmed && strings.TrimSpace(dec.CleanedText) != "" {
+			log.Printf("voice transcribe (source=chat): trimmed mixed utterance (reason=%s origChars=%d cleanedChars=%d)",
+				dec.Reason, len([]rune(corrected)), len([]rune(dec.CleanedText)))
+			corrected = dec.CleanedText
+		}
 	}
 	out.RawText = rawText
 	out.Text = corrected

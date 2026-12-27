@@ -596,6 +596,12 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private var playbackSessionNonce: UInt64 = 0
     private var isStreamPlayingFlag: Bool = false
     private var isStreamDraining: Bool = false
+    private var isStreamPrebufferingFlag: Bool = false
+    private var prebufferTargetSamples: Int64 = 0
+    private var hasStartedStreamPlayerFlag: Bool = false
+    private var prebufferSafetyWorkItem: DispatchWorkItem?
+    private var _prebufferSafetyTimeoutOverrideForTesting: TimeInterval?
+    private var pendingTestBuffers: [(nonce: UInt64, activeGen: UInt64, frameCount: Int)] = []
     private var scheduledBuffersCount: Int = 0
     private var completedSamplesInTurn: Int64 = 0
     private var totalScheduledSamplesInTurn: Int64 = 0
@@ -700,6 +706,55 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     var isPlayingStream: Bool {
         stateLock.withLock { isStreamPlayingFlag }
+    }
+
+    var isStreamPrebuffering: Bool {
+        stateLock.withLock { isStreamPrebufferingFlag }
+    }
+
+    /// True once `playerNode.play()` has actually been started for the active streaming turn
+    /// (mirrored deterministically in `disableHardwareAudioGraph` test mode).
+    var isStreamPlayerStartedForTesting: Bool {
+        stateLock.withLock { hasStartedStreamPlayerFlag }
+    }
+
+    var scheduledStreamBuffersCountForTesting: Int {
+        stateLock.withLock { scheduledBuffersCount }
+    }
+
+    var totalScheduledStreamSamplesForTesting: Int64 {
+        stateLock.withLock { totalScheduledSamplesInTurn }
+    }
+
+    var prebufferTargetSamplesForTesting: Int64 {
+        stateLock.withLock { prebufferTargetSamples }
+    }
+
+    var prebufferSafetyTimeoutOverrideForTesting: TimeInterval? {
+        get { stateLock.withLock { _prebufferSafetyTimeoutOverrideForTesting } }
+        set { stateLock.withLock { _prebufferSafetyTimeoutOverrideForTesting = newValue } }
+    }
+
+    static func prebufferSafetyTimeoutSeconds(forPrebufferMs prebufferMs: Int) -> TimeInterval {
+        max(0.6, Double(max(0, prebufferMs)) / 1000.0 + 0.4)
+    }
+
+    /// Drains pending work on `audioQueue` synchronously (for deterministic unit tests).
+    func flushAudioQueueForTesting() {
+        audioQueue.sync {}
+    }
+
+    /// Simulates `.dataPlayedBack` completion for all queued buffers in `disableHardwareAudioGraph` test mode.
+    func completeAllScheduledBuffersForTesting() {
+        let items: [(nonce: UInt64, activeGen: UInt64, frameCount: Int)] = audioQueue.sync {
+            guard self.disableHardwareAudioGraph else { return [] }
+            let queued = self.pendingTestBuffers
+            self.pendingTestBuffers.removeAll(keepingCapacity: false)
+            return queued
+        }
+        for item in items {
+            handleScheduledBufferCompleted(nonce: item.nonce, activeGen: item.activeGen, frameCount: item.frameCount)
+        }
     }
 
     var isExternalPlaybackActive: Bool {
@@ -819,7 +874,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private func effectiveOutputRMSLocked() -> Double {
         let nowUptime = ProcessInfo.processInfo.systemUptime
         let streamRMS: Double
-        if isStreamPlayingFlag {
+        if isStreamPlayingFlag && !isStreamPrebufferingFlag {
             let tracked = outputRMSTracker.currentRMS(sampleRate: currentStreamSampleRate, nowUptime: nowUptime)
             currentOutputRMS = tracked
             streamRMS = tracked
@@ -835,7 +890,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     /// Snapshot of currently playing stream output RMS (for deterministic unit tests).
     var currentStreamOutputRMSForTesting: Double {
         stateLock.withLock {
-            guard isStreamPlayingFlag else { return 0.0 }
+            guard isStreamPlayingFlag && !isStreamPrebufferingFlag else { return 0.0 }
             let tracked = outputRMSTracker.currentRMS(sampleRate: currentStreamSampleRate)
             currentOutputRMS = tracked
             return tracked
@@ -1086,6 +1141,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
             isDuplexSessionPinned = false
             isStreamPlayingFlag = false
             isStreamDraining = false
+            isStreamPrebufferingFlag = false
+            prebufferTargetSamples = 0
+            hasStartedStreamPlayerFlag = false
+            streamPlaybackStartedAtUptime = 0
             isExternalPlaybackActiveFlag = false
             externalOutputRMS = 0.0
             hasExternalOutputRMS = false
@@ -1099,6 +1158,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
 
         audioQueue.sync {
+            self.cancelPrebufferSafetyTimerOnAudioQueue()
+            self.pendingTestBuffers.removeAll(keepingCapacity: false)
             if !self.disableHardwareAudioGraph {
                 if self.isTapInstalled {
                     self.engine.inputNode.removeTap(onBus: 0)
@@ -1268,18 +1329,30 @@ final class VoiceSessionEngine: @unchecked Sendable {
     /// When `interrupt == false` and the same turn `gen` is already actively playing with
     /// matching format, preserves queued PCM buffers and cumulative `playedMs` counters so
     /// sentence 2..N append smoothly without truncating sentence 1!
-    func beginStreamPlayback(gen: UInt64, sampleRate: Int = 24000, channels: Int = 1, interrupt: Bool = true) {
+    /// When `prebufferMs > 0` on a fresh start, defers `playerNode.play()` until queued PCM
+    /// reaches `prebufferMs`, `finishStreamPlayback` arrives, or a nonce-guarded safety timer fires.
+    func beginStreamPlayback(
+        gen: UInt64,
+        sampleRate: Int = 24000,
+        channels: Int = 1,
+        interrupt: Bool = true,
+        prebufferMs: Int = 0
+    ) {
         guard !isMuted else { return }
         let safeRate = Double(max(8000, min(48000, sampleRate)))
         let safeChannels = max(1, min(2, channels))
+        let safePrebufferMs = max(0, min(5000, prebufferMs))
+        let targetSamples: Int64 = safePrebufferMs > 0
+            ? Int64(safeRate * Double(safePrebufferMs) / 1000.0)
+            : 0
 
         audioQueue.async { [weak self] in
             guard let self = self else { return }
 
             enum BeginDecision {
                 case rejectStale(StaticString)
-                case continueSeamlessly
-                case startFresh(formatChanged: Bool)
+                case continueSeamlessly(isPrebuffering: Bool, hasStartedPlayer: Bool)
+                case startFresh(formatChanged: Bool, sessionNonce: UInt64, shouldPrebuffer: Bool)
             }
 
             let decisionInfo: (
@@ -1312,10 +1385,14 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     || (self.currentStreamChannels != safeChannels)
                 if !interrupt && !fmtChanged && self.isStreamPlayingFlag && (gen == 0 || gen == self.activePlaybackGen) {
                     // Seamless multi-sentence continuation within the same turn: keep playerNode running & preserve counters!
+                    // Never re-enter prebuffering once playback has started.
                     self.isStreamDraining = false
                     self.streamTailCarryByte = nil
                     return (
-                        .continueSeamlessly,
+                        .continueSeamlessly(
+                            isPrebuffering: self.isStreamPrebufferingFlag,
+                            hasStartedPlayer: self.hasStartedStreamPlayerFlag
+                        ),
                         self.currentTopology,
                         self.aecEnabled,
                         self.currentOutputRMS,
@@ -1327,8 +1404,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.currentStreamChannels = safeChannels
                 self.activePlaybackGen = gen
                 self.playbackSessionNonce &+= 1
+                let nonce = self.playbackSessionNonce
+                let shouldPrebuffer = targetSamples > 0
                 self.isStreamPlayingFlag = true
                 self.isStreamDraining = false
+                self.isStreamPrebufferingFlag = shouldPrebuffer
+                self.prebufferTargetSamples = targetSamples
+                self.hasStartedStreamPlayerFlag = false
                 self.scheduledBuffersCount = 0
                 self.completedSamplesInTurn = 0
                 self.totalScheduledSamplesInTurn = 0
@@ -1337,13 +1419,13 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.currentOutputRMS = 0.0
                 self.outputRMSTracker.reset()
                 self.streamTailCarryByte = nil
-                self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
+                self.streamPlaybackStartedAtUptime = 0
                 self.lastProgressEmitUptime = 0
                 self.bargeInTriggeredForCurrentGen = false
                 self.isBargeInValidationInFlight = false
                 self.needsBargeInDSPReset = true
                 return (
-                    .startFresh(formatChanged: fmtChanged),
+                    .startFresh(formatChanged: fmtChanged, sessionNonce: nonce, shouldPrebuffer: shouldPrebuffer),
                     self.currentTopology,
                     self.aecEnabled,
                     0.0,
@@ -1352,6 +1434,8 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
 
             let formatChanged: Bool
+            let sessionNonce: UInt64
+            let shouldPrebuffer: Bool
             switch decisionInfo.decision {
             case .rejectStale(let reason):
                 self.diagLogger.log(BargeInDiagRecord(
@@ -1369,17 +1453,24 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     detail: reason
                 ))
                 return
-            case .continueSeamlessly:
-                if !self.playerNode.isPlaying && self.engine.isRunning {
-                    self.playerNode.play()
+            case .continueSeamlessly(let isPrebuffering, let hasStartedPlayer):
+                if !isPrebuffering && hasStartedPlayer {
+                    if !self.disableHardwareAudioGraph && !self.playerNode.isPlaying && self.engine.isRunning {
+                        self.playerNode.play()
+                    }
+                    self.refreshPlaybackTimelineAnchorOnAudioQueue()
                 }
-                self.refreshPlaybackTimelineAnchorOnAudioQueue()
                 return
-            case .startFresh(let fmtChanged):
+            case .startFresh(let fmtChanged, let nonce, let prebuf):
                 formatChanged = fmtChanged
+                sessionNonce = nonce
+                shouldPrebuffer = prebuf
             }
 
-            if self.playerNode.isPlaying {
+            self.cancelPrebufferSafetyTimerOnAudioQueue()
+            self.pendingTestBuffers.removeAll(keepingCapacity: false)
+
+            if !self.disableHardwareAudioGraph && self.playerNode.isPlaying {
                 self.playerNode.stop()
             }
 
@@ -1401,9 +1492,15 @@ final class VoiceSessionEngine: @unchecked Sendable {
             let needTap = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil }
             let startRes = self.ensureGraphRunningOnAudioQueue(needInputTap: needTap)
             if case .failure = startRes {
+                self.cancelPrebufferSafetyTimerOnAudioQueue()
                 self.stateLock.withLock {
+                    guard self.playbackSessionNonce == sessionNonce else { return }
                     self.isStreamPlayingFlag = false
                     self.isStreamDraining = false
+                    self.isStreamPrebufferingFlag = false
+                    self.prebufferTargetSamples = 0
+                    self.hasStartedStreamPlayerFlag = false
+                    self.streamPlaybackStartedAtUptime = 0
                     self.scheduledBuffersCount = 0
                     self.cachedRenderedSamplesAnchor = 0
                     self.cachedRenderedAnchorUptime = 0
@@ -1411,14 +1508,102 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 return
             }
 
-            if !self.disableHardwareAudioGraph && !self.playerNode.isPlaying {
-                self.playerNode.play()
+            if shouldPrebuffer {
+                let armTimer: (shouldArm: Bool, timeoutOverride: TimeInterval?) = self.stateLock.withLock {
+                    let active = (self.playbackSessionNonce == sessionNonce)
+                        && self.isStreamPlayingFlag
+                        && self.isStreamPrebufferingFlag
+                    return (active, self._prebufferSafetyTimeoutOverrideForTesting)
+                }
+                if armTimer.shouldArm {
+                    let delaySec = armTimer.timeoutOverride ?? Self.prebufferSafetyTimeoutSeconds(forPrebufferMs: safePrebufferMs)
+                    self.schedulePrebufferSafetyTimerOnAudioQueue(nonce: sessionNonce, delaySec: delaySec)
+                }
+            } else {
+                let stillActive = self.stateLock.withLock { () -> Bool in
+                    guard self.playbackSessionNonce == sessionNonce, self.isStreamPlayingFlag else {
+                        return false
+                    }
+                    self.isStreamPrebufferingFlag = false
+                    self.hasStartedStreamPlayerFlag = true
+                    self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
+                    self.cachedRenderedSamplesAnchor = 0
+                    self.cachedRenderedAnchorUptime = 0
+                    return true
+                }
+                if stillActive {
+                    if !self.disableHardwareAudioGraph && !self.playerNode.isPlaying {
+                        self.playerNode.play()
+                    }
+                    self.refreshPlaybackTimelineAnchorOnAudioQueue()
+                }
             }
-            self.refreshPlaybackTimelineAnchorOnAudioQueue()
 
             let cb = self.onStreamPlaybackStateChanged
             Task { @MainActor in
                 cb?(true, gen)
+            }
+        }
+    }
+
+    private func schedulePrebufferSafetyTimerOnAudioQueue(nonce: UInt64, delaySec: TimeInterval) {
+        cancelPrebufferSafetyTimerOnAudioQueue()
+        let work = DispatchWorkItem { [weak self] in
+            self?.handlePrebufferSafetyTimeoutOnAudioQueue(nonce: nonce)
+        }
+        prebufferSafetyWorkItem = work
+        audioQueue.asyncAfter(deadline: .now() + max(0.01, delaySec), execute: work)
+    }
+
+    private func cancelPrebufferSafetyTimerOnAudioQueue() {
+        prebufferSafetyWorkItem?.cancel()
+        prebufferSafetyWorkItem = nil
+    }
+
+    private func handlePrebufferSafetyTimeoutOnAudioQueue(nonce: UInt64) {
+        let action: (
+            wasCurrentNonce: Bool,
+            shouldStartPlayer: Bool,
+            ampRMS: Double,
+            gen: UInt64,
+            bufferedMs: Int
+        ) = stateLock.withLock {
+            guard self.playbackSessionNonce == nonce,
+                  self.isStreamPlayingFlag,
+                  self.isStreamPrebufferingFlag else {
+                return (false, false, 0.0, 0, 0)
+            }
+            self.isStreamPrebufferingFlag = false
+            self.prebufferTargetSamples = 0
+            let rate = max(1.0, self.currentStreamSampleRate)
+            let bufferedMs = Int((Double(self.totalScheduledSamplesInTurn) / rate * 1000.0).rounded())
+            if self.scheduledBuffersCount > 0 {
+                self.hasStartedStreamPlayerFlag = true
+                self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
+                self.cachedRenderedSamplesAnchor = 0
+                self.cachedRenderedAnchorUptime = 0
+                let activeRMS = self.outputRMSTracker.currentRMS(sampleRate: self.currentStreamSampleRate)
+                self.currentOutputRMS = activeRMS
+                return (true, true, activeRMS, self.activePlaybackGen, bufferedMs)
+            }
+            // No buffer scheduled yet: release prebuffer gate so the very next PCM chunk plays immediately,
+            // while keeping hasStartedStreamPlayerFlag == false and streamPlaybackStartedAtUptime == 0.
+            return (true, false, 0.0, self.activePlaybackGen, 0)
+        }
+        guard action.wasCurrentNonce else { return }
+        prebufferSafetyWorkItem = nil
+        VoiceDiagnostics.log(
+            "stream_prebuffer_release",
+            fields: "gen=\(action.gen) reason=safety_timeout bufferedMs=\(action.bufferedMs) started=\(action.shouldStartPlayer)"
+        )
+        if action.shouldStartPlayer {
+            if !disableHardwareAudioGraph && engine.isRunning && !playerNode.isPlaying {
+                playerNode.play()
+            }
+            refreshPlaybackTimelineAnchorOnAudioQueue()
+            if action.ampRMS > 0 {
+                let ampCB = onAmplitudeUpdate
+                Task { @MainActor in ampCB?(action.ampRMS) }
             }
         }
     }
@@ -1560,13 +1745,70 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
 
             let chunkRMS = min(1.0, Double(sqrt(sumSq / Float(frameCount)) * 4.2))
-            let playingRMS: Double = self.stateLock.withLock {
+            let enqueueAction: (
+                accepted: Bool,
+                playingRMS: Double,
+                stillPrebuffering: Bool,
+                releasedPrebuffer: Bool,
+                bufferedMs: Int
+            ) = self.stateLock.withLock {
+                guard self.playbackSessionNonce == nonce, self.isStreamPlayingFlag else {
+                    return (false, 0.0, false, false, 0)
+                }
                 self.scheduledBuffersCount += 1
                 self.totalScheduledSamplesInTurn += Int64(frameCount)
                 self.outputRMSTracker.enqueue(rms: chunkRMS, frames: Int64(frameCount))
+
+                if self.isStreamPrebufferingFlag {
+                    if self.totalScheduledSamplesInTurn >= self.prebufferTargetSamples {
+                        self.isStreamPrebufferingFlag = false
+                        self.prebufferTargetSamples = 0
+                        self.hasStartedStreamPlayerFlag = true
+                        self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
+                        self.cachedRenderedSamplesAnchor = 0
+                        self.cachedRenderedAnchorUptime = 0
+                        let activeRMS = self.outputRMSTracker.currentRMS(sampleRate: self.currentStreamSampleRate)
+                        self.currentOutputRMS = activeRMS
+                        let rate = max(1.0, self.currentStreamSampleRate)
+                        let bufferedMs = Int((Double(self.totalScheduledSamplesInTurn) / rate * 1000.0).rounded())
+                        return (true, activeRMS, false, true, bufferedMs)
+                    }
+                    self.currentOutputRMS = 0.0
+                    return (true, 0.0, true, false, 0)
+                }
+
                 let activeRMS = self.outputRMSTracker.currentRMS(sampleRate: self.currentStreamSampleRate)
                 self.currentOutputRMS = activeRMS
-                return activeRMS
+                if !self.hasStartedStreamPlayerFlag {
+                    self.hasStartedStreamPlayerFlag = true
+                    self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
+                    self.cachedRenderedSamplesAnchor = 0
+                    self.cachedRenderedAnchorUptime = 0
+                }
+                return (true, activeRMS, false, false, 0)
+            }
+            guard enqueueAction.accepted else { return }
+
+            // Schedule PCM onto playerNode BEFORE starting play() so all prebuffered chunks
+            // are queued seamlessly when playback releases.
+            if self.disableHardwareAudioGraph {
+                self.pendingTestBuffers.append((nonce: nonce, activeGen: activeGen, frameCount: frameCount))
+            } else {
+                self.playerNode.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                    self?.handleScheduledBufferCompleted(nonce: nonce, activeGen: activeGen, frameCount: frameCount)
+                }
+            }
+
+            if enqueueAction.stillPrebuffering {
+                return
+            }
+
+            if enqueueAction.releasedPrebuffer {
+                self.cancelPrebufferSafetyTimerOnAudioQueue()
+                VoiceDiagnostics.log(
+                    "stream_prebuffer_release",
+                    fields: "gen=\(activeGen) reason=threshold bufferedMs=\(enqueueAction.bufferedMs)"
+                )
             }
 
             if !self.disableHardwareAudioGraph && !self.playerNode.isPlaying {
@@ -1584,73 +1826,75 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
             if shouldEmitAmp {
                 let ampCB = self.onAmplitudeUpdate
+                let playingRMS = enqueueAction.playingRMS
                 Task { @MainActor in ampCB?(playingRMS) }
             }
+        }
+    }
 
-            guard !self.disableHardwareAudioGraph else { return }
+    private func handleScheduledBufferCompleted(nonce: UInt64, activeGen: UInt64, frameCount: Int) {
+        let completionState: (finished: Bool, gen: UInt64, playedMs: Int, shouldDowngradeWatch: Bool, shouldStopIdleEngine: Bool) = self.stateLock.withLock {
+            guard self.playbackSessionNonce == nonce else {
+                return (false, activeGen, 0, false, false)
+            }
+            self.completedSamplesInTurn += Int64(frameCount)
+            self.scheduledBuffersCount = max(0, self.scheduledBuffersCount - 1)
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            self.outputRMSTracker.dequeueCompleted(nowUptime: nowUptime)
+            let done = self.isStreamDraining && self.scheduledBuffersCount == 0
+            let ms = self.computePlayedMsLocked()
+            var downgradeWatch = false
+            var stopIdleEngine = false
+            if done {
+                self.isStreamPlayingFlag = false
+                self.isStreamDraining = false
+                self.isStreamPrebufferingFlag = false
+                self.prebufferTargetSamples = 0
+                self.hasStartedStreamPlayerFlag = false
+                self.streamPlaybackStartedAtUptime = 0
+                self.currentOutputRMS = 0.0
+                self.outputRMSTracker.reset()
+                self.cachedRenderedSamplesAnchor = 0
+                self.cachedRenderedAnchorUptime = 0
+                self.needsBargeInDSPReset = true
+                self.lastPlaybackEndUptime = nowUptime
+                downgradeWatch = (self.micGuardState == .lowPowerWatch)
+                    && !self.isExternalPlaybackActiveFlag
+                    && self.isDuplexSessionPinned
+                    && !self.isScreenLocked
+                stopIdleEngine = !self.isDuplexSessionPinned
+                    && self.inputConsumer == nil
+                    && !self.isExternalPlaybackActiveFlag
+            } else {
+                self.currentOutputRMS = self.outputRMSTracker.currentRMS(
+                    sampleRate: self.currentStreamSampleRate,
+                    nowUptime: nowUptime
+                )
+            }
+            return (done, activeGen, ms, downgradeWatch, stopIdleEngine)
+        }
 
-            self.playerNode.scheduleBuffer(pcmBuf, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        if completionState.shouldDowngradeWatch {
+            self.audioQueue.async { [weak self] in
+                self?.reconcileVPIOForLowPowerWatchOnAudioQueue()
+            }
+        } else if completionState.shouldStopIdleEngine {
+            self.audioQueue.async { [weak self] in
                 guard let self = self else { return }
-                let completionState: (finished: Bool, gen: UInt64, playedMs: Int, shouldDowngradeWatch: Bool, shouldStopIdleEngine: Bool) = self.stateLock.withLock {
-                    guard self.playbackSessionNonce == nonce else {
-                        return (false, activeGen, 0, false, false)
-                    }
-                    self.completedSamplesInTurn += Int64(frameCount)
-                    self.scheduledBuffersCount = max(0, self.scheduledBuffersCount - 1)
-                    let nowUptime = ProcessInfo.processInfo.systemUptime
-                    self.outputRMSTracker.dequeueCompleted(nowUptime: nowUptime)
-                    let done = self.isStreamDraining && self.scheduledBuffersCount == 0
-                    let ms = self.computePlayedMsLocked()
-                    var downgradeWatch = false
-                    var stopIdleEngine = false
-                    if done {
-                        self.isStreamPlayingFlag = false
-                        self.isStreamDraining = false
-                        self.currentOutputRMS = 0.0
-                        self.outputRMSTracker.reset()
-                        self.cachedRenderedSamplesAnchor = 0
-                        self.cachedRenderedAnchorUptime = 0
-                        self.needsBargeInDSPReset = true
-                        self.lastPlaybackEndUptime = nowUptime
-                        downgradeWatch = (self.micGuardState == .lowPowerWatch)
-                            && !self.isExternalPlaybackActiveFlag
-                            && self.isDuplexSessionPinned
-                            && !self.isScreenLocked
-                        stopIdleEngine = !self.isDuplexSessionPinned
-                            && self.inputConsumer == nil
-                            && !self.isExternalPlaybackActiveFlag
-                    } else {
-                        self.currentOutputRMS = self.outputRMSTracker.currentRMS(
-                            sampleRate: self.currentStreamSampleRate,
-                            nowUptime: nowUptime
-                        )
-                    }
-                    return (done, activeGen, ms, downgradeWatch, stopIdleEngine)
+                let stillIdle = self.stateLock.withLock {
+                    !self.isDuplexSessionPinned
+                        && self.inputConsumer == nil
+                        && !self.isStreamPlayingFlag
+                        && !self.isExternalPlaybackActiveFlag
                 }
-
-                if completionState.shouldDowngradeWatch {
-                    self.audioQueue.async { [weak self] in
-                        self?.reconcileVPIOForLowPowerWatchOnAudioQueue()
-                    }
-                } else if completionState.shouldStopIdleEngine {
-                    self.audioQueue.async { [weak self] in
-                        guard let self = self else { return }
-                        let stillIdle = self.stateLock.withLock {
-                            !self.isDuplexSessionPinned
-                                && self.inputConsumer == nil
-                                && !self.isStreamPlayingFlag
-                                && !self.isExternalPlaybackActiveFlag
-                        }
-                        if stillIdle && self.engine.isRunning {
-                            self.stopEngineOnAudioQueue()
-                        }
-                    }
-                }
-
-                if completionState.finished {
-                    self.emitPlaybackEnded(gen: completionState.gen, playedMs: completionState.playedMs)
+                if stillIdle && self.engine.isRunning {
+                    self.stopEngineOnAudioQueue()
                 }
             }
+        }
+
+        if completionState.finished {
+            self.emitPlaybackEnded(gen: completionState.gen, playedMs: completionState.playedMs)
         }
     }
 
@@ -1667,22 +1911,29 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 aec: Bool,
                 outputRMS: Double,
                 shouldDowngradeWatch: Bool,
-                shouldStopIdleEngine: Bool
+                shouldStopIdleEngine: Bool,
+                shouldReleasePrebufferAndPlay: Bool,
+                releasedBufferedMs: Int,
+                releasedAmpRMS: Double
             ) = self.stateLock.withLock {
                 if gen > 0 && gen <= self.abortedPlaybackGen {
-                    return (false, 0, "end_aborted_gen", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false)
+                    return (false, 0, "end_aborted_gen", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false, false, 0, 0.0)
                 }
                 guard self.isStreamPlayingFlag else {
-                    return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false)
+                    return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false, false, 0, 0.0)
                 }
                 guard gen == 0 || self.activePlaybackGen == 0 || self.activePlaybackGen == gen else {
-                    return (false, 0, "end_gen_mismatch", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false)
+                    return (false, 0, "end_gen_mismatch", self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false, false, 0, 0.0)
                 }
                 self.isStreamDraining = true
                 if self.scheduledBuffersCount == 0 {
                     let ms = self.computePlayedMsLocked()
                     self.isStreamPlayingFlag = false
                     self.isStreamDraining = false
+                    self.isStreamPrebufferingFlag = false
+                    self.prebufferTargetSamples = 0
+                    self.hasStartedStreamPlayerFlag = false
+                    self.streamPlaybackStartedAtUptime = 0
                     self.currentOutputRMS = 0.0
                     self.outputRMSTracker.reset()
                     self.cachedRenderedSamplesAnchor = 0
@@ -1696,9 +1947,23 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     let stopIdleEngine = !self.isDuplexSessionPinned
                         && self.inputConsumer == nil
                         && !self.isExternalPlaybackActiveFlag
-                    return (true, ms, nil, self.currentTopology, self.aecEnabled, 0.0, downgradeWatch, stopIdleEngine)
+                    return (true, ms, nil, self.currentTopology, self.aecEnabled, 0.0, downgradeWatch, stopIdleEngine, false, 0, 0.0)
                 }
-                return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false)
+                if self.isStreamPrebufferingFlag || !self.hasStartedStreamPlayerFlag {
+                    // CRITICAL: short utterance (< prebufferMs) MUST start playing immediately before draining!
+                    self.isStreamPrebufferingFlag = false
+                    self.prebufferTargetSamples = 0
+                    self.hasStartedStreamPlayerFlag = true
+                    self.streamPlaybackStartedAtUptime = ProcessInfo.processInfo.systemUptime
+                    self.cachedRenderedSamplesAnchor = 0
+                    self.cachedRenderedAnchorUptime = 0
+                    let activeRMS = self.outputRMSTracker.currentRMS(sampleRate: self.currentStreamSampleRate)
+                    self.currentOutputRMS = activeRMS
+                    let rate = max(1.0, self.currentStreamSampleRate)
+                    let bufferedMs = Int((Double(self.totalScheduledSamplesInTurn) / rate * 1000.0).rounded())
+                    return (false, 0, nil, self.currentTopology, self.aecEnabled, activeRMS, false, false, true, bufferedMs, activeRMS)
+                }
+                return (false, 0, nil, self.currentTopology, self.aecEnabled, self.currentOutputRMS, false, false, false, 0, 0.0)
             }
             if let reason = finishResult.staleReason {
                 self.diagLogger.log(BargeInDiagRecord(
@@ -1716,6 +1981,26 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     detail: reason
                 ))
                 return
+            }
+            if finishResult.shouldReleasePrebufferAndPlay {
+                self.cancelPrebufferSafetyTimerOnAudioQueue()
+                VoiceDiagnostics.log(
+                    "stream_prebuffer_release",
+                    fields: "gen=\(gen) reason=finish bufferedMs=\(finishResult.releasedBufferedMs)"
+                )
+                if !self.disableHardwareAudioGraph && self.engine.isRunning && !self.playerNode.isPlaying {
+                    self.playerNode.play()
+                }
+                self.refreshPlaybackTimelineAnchorOnAudioQueue()
+                if finishResult.releasedAmpRMS > 0 {
+                    let ampCB = self.onAmplitudeUpdate
+                    let rms = finishResult.releasedAmpRMS
+                    Task { @MainActor in ampCB?(rms) }
+                }
+                return
+            }
+            if finishResult.done {
+                self.cancelPrebufferSafetyTimerOnAudioQueue()
             }
             if finishResult.shouldDowngradeWatch {
                 self.reconcileVPIOForLowPowerWatchOnAudioQueue()
@@ -1764,6 +2049,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
             let nonce = self.playbackSessionNonce
             self.isStreamPlayingFlag = false
             self.isStreamDraining = false
+            self.isStreamPrebufferingFlag = false
+            self.prebufferTargetSamples = 0
+            self.hasStartedStreamPlayerFlag = false
+            self.streamPlaybackStartedAtUptime = 0
             self.scheduledBuffersCount = 0
             self.currentOutputRMS = 0.0
             self.outputRMSTracker.reset()
@@ -1802,8 +2091,12 @@ final class VoiceSessionEngine: @unchecked Sendable {
         audioQueue.async { [weak self] in
             guard let self = self else { return }
             let stillStopped = self.stateLock.withLock { self.playbackSessionNonce == stopNonce }
-            if stillStopped && self.playerNode.isPlaying {
-                self.playerNode.stop()
+            if stillStopped {
+                self.cancelPrebufferSafetyTimerOnAudioQueue()
+                self.pendingTestBuffers.removeAll(keepingCapacity: false)
+                if !self.disableHardwareAudioGraph && self.playerNode.isPlaying {
+                    self.playerNode.stop()
+                }
             }
             let keepAlive = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil || self.isStreamPlayingFlag }
             if !keepAlive && self.engine.isRunning {
@@ -2032,6 +2325,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
 
     private func stopEngineOnAudioQueue() {
+        cancelPrebufferSafetyTimerOnAudioQueue()
         if disableHardwareAudioGraph {
             bargeInFrameAccum.removeAll(keepingCapacity: false)
             bargeInConverter.releaseResources()
@@ -2813,6 +3107,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 let nonce = self.playbackSessionNonce
                 self.isStreamPlayingFlag = false
                 self.isStreamDraining = false
+                self.isStreamPrebufferingFlag = false
+                self.prebufferTargetSamples = 0
+                self.hasStartedStreamPlayerFlag = false
+                self.streamPlaybackStartedAtUptime = 0
                 self.scheduledBuffersCount = 0
                 self.currentOutputRMS = 0.0
                 self.outputRMSTracker.reset()
@@ -2872,8 +3170,12 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 audioQueue.async { [weak self] in
                     guard let self = self else { return }
                     let stillCurrent = self.stateLock.withLock { self.playbackSessionNonce == stopNonce }
-                    if stillCurrent && self.playerNode.isPlaying {
-                        self.playerNode.stop()
+                    if stillCurrent {
+                        self.cancelPrebufferSafetyTimerOnAudioQueue()
+                        self.pendingTestBuffers.removeAll(keepingCapacity: false)
+                        if !self.disableHardwareAudioGraph && self.playerNode.isPlaying {
+                            self.playerNode.stop()
+                        }
                     }
                 }
             }
@@ -2900,7 +3202,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
     /// Samples `AVAudioPlayerNode` render timeline exclusively on `audioQueue` and caches
     /// the anchor under `stateLock` so realtime/UI callers never touch `playerNode` concurrently.
     private func refreshPlaybackTimelineAnchorOnAudioQueue() {
-        guard engine.isRunning, isPlayerAttached, playerNode.isPlaying,
+        guard !disableHardwareAudioGraph, engine.isRunning, isPlayerAttached, playerNode.isPlaying,
               let nodeTime = playerNode.lastRenderTime,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
               playerTime.sampleRate > 0,
@@ -2909,7 +3211,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
         let now = ProcessInfo.processInfo.systemUptime
         stateLock.withLock {
-            guard self.isStreamPlayingFlag, self.currentStreamSampleRate > 0 else { return }
+            guard self.isStreamPlayingFlag,
+                  !self.isStreamPrebufferingFlag,
+                  self.hasStartedStreamPlayerFlag,
+                  self.currentStreamSampleRate > 0 else { return }
             let renderedInStreamRate = Int64((Double(playerTime.sampleTime) / playerTime.sampleRate) * self.currentStreamSampleRate)
             self.cachedRenderedSamplesAnchor = max(self.cachedRenderedSamplesAnchor, renderedInStreamRate)
             self.cachedRenderedAnchorUptime = now
@@ -2918,9 +3223,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
 
     private func computePlayedMsLocked() -> Int {
         guard currentStreamSampleRate > 0 else { return 0 }
+        guard !isStreamPrebufferingFlag else { return 0 }
         var playedSamples = completedSamplesInTurn
 
-        if isStreamPlayingFlag {
+        if isStreamPlayingFlag && hasStartedStreamPlayerFlag {
             let now = ProcessInfo.processInfo.systemUptime
             if cachedRenderedAnchorUptime > 0 {
                 let deltaSec = max(0.0, now - cachedRenderedAnchorUptime)
@@ -3260,6 +3566,10 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     self.playbackSessionNonce &+= 1
                     self.isStreamPlayingFlag = false
                     self.isStreamDraining = false
+                    self.isStreamPrebufferingFlag = false
+                    self.prebufferTargetSamples = 0
+                    self.hasStartedStreamPlayerFlag = false
+                    self.streamPlaybackStartedAtUptime = 0
                     self.scheduledBuffersCount = 0
                     self.currentOutputRMS = 0.0
                     self.outputRMSTracker.reset()
@@ -3272,6 +3582,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     }
                     return (needTap, wasPlaying, gen, playedMs)
                 }
+
+                self.cancelPrebufferSafetyTimerOnAudioQueue()
+                self.pendingTestBuffers.removeAll(keepingCapacity: false)
 
                 if self.isTapInstalled {
                     self.engine.inputNode.removeTap(onBus: 0)

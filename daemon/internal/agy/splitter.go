@@ -183,8 +183,10 @@ func isCommaBreak(r rune) bool {
 }
 
 // SplitSpeechClauses splits a complete text into natural, TTS-friendly clauses.
-// It prefers splitting at strong sentence boundaries (。！？；!?; \n), and only splits
-// at softer pauses (，,) or hard limits when a clause exceeds maxRunes.
+// When the whole text fits within maxRunes, it is returned as a single coherent clause.
+// Longer texts split preferentially at strong sentence boundaries (。！？；!?; \n),
+// packing adjacent sentences up to maxRunes, and only breaking at softer pauses (，,、：:)
+// or hard limits when a single sentence exceeds maxRunes.
 func SplitSpeechClauses(text string, maxRunes int) []string {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -192,6 +194,9 @@ func SplitSpeechClauses(text string, maxRunes int) []string {
 	}
 	if maxRunes <= 0 {
 		maxRunes = 36
+	}
+	if utf8.RuneCountInString(trimmed) <= maxRunes {
+		return []string{trimmed}
 	}
 
 	var rawSentences []string
@@ -219,10 +224,10 @@ func SplitSpeechClauses(text string, maxRunes int) []string {
 	}
 	flushBuf()
 
-	var out []string
+	var pieces []string
 	for _, sent := range rawSentences {
 		if utf8.RuneCountInString(sent) <= maxRunes {
-			out = append(out, sent)
+			pieces = append(pieces, sent)
 			continue
 		}
 		// Split long sentence at commas/pauses or hard rune limit.
@@ -238,21 +243,62 @@ func SplitSpeechClauses(text string, maxRunes int) []string {
 			isSoft := r == '，' || r == ',' || r == '、' || r == '：' || r == ':'
 			if (isSoft && curRunes >= softMin) || curRunes >= maxRunes {
 				if part := strings.TrimSpace(cur.String()); part != "" {
-					out = append(out, part)
+					pieces = append(pieces, part)
 				}
 				cur.Reset()
 				curRunes = 0
 			}
 		}
 		if part := strings.TrimSpace(cur.String()); part != "" {
-			out = append(out, part)
+			pieces = append(pieces, part)
+		}
+	}
+
+	// Greedily pack adjacent pieces up to maxRunes so multi-sentence texts do not
+	// fragment into tiny utterances while still splitting cleanly on strong/soft boundaries.
+	var out []string
+	for _, piece := range pieces {
+		if len(out) == 0 {
+			out = append(out, piece)
+			continue
+		}
+		joined := joinSpeechClauseParts(out[len(out)-1], piece)
+		if utf8.RuneCountInString(joined) <= maxRunes {
+			out[len(out)-1] = joined
+		} else {
+			out = append(out, piece)
 		}
 	}
 
 	// Merge tiny trailing fragment (<= 5 runes) into the previous clause for smoother prosody.
 	if len(out) >= 2 && utf8.RuneCountInString(out[len(out)-1]) <= 5 {
-		out[len(out)-2] = out[len(out)-2] + out[len(out)-1]
+		out[len(out)-2] = joinSpeechClauseParts(out[len(out)-2], out[len(out)-1])
 		out = out[:len(out)-1]
 	}
 	return out
+}
+
+func joinSpeechClauseParts(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	lastA, _ := utf8.DecodeLastRuneInString(a)
+	firstB, _ := utf8.DecodeRuneInString(b)
+	switch lastA {
+	case '。', '！', '？', '；', '，', '、', '：', '～':
+		return a + b
+	case '.', '!', '?', ';', ',', ':', '~':
+		if firstB < utf8.RuneSelf {
+			return a + " " + b
+		}
+		return a + b
+	default:
+		if lastA < utf8.RuneSelf || firstB < utf8.RuneSelf {
+			return a + " " + b
+		}
+		return a + "\n" + b
+	}
 }
