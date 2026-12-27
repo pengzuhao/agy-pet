@@ -2,6 +2,71 @@ import Foundation
 import AppKit
 import WebKit
 
+enum SpaceOverlayVisibilityPolicy {
+    static var requiredCollectionBehavior: NSWindow.CollectionBehavior {
+        [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+    }
+
+    static let reassertDelaysSec: [TimeInterval] = [0.0, 0.18]
+    static let settleDelaySec: TimeInterval = 0.18
+
+    nonisolated static func shouldReassertOverlayOnActiveSpaceChange(
+        isVisible: Bool,
+        isSuppressed: Bool
+    ) -> Bool {
+        isVisible && !isSuppressed
+    }
+
+    nonisolated static func ensureAllSpacesCollectionBehavior(
+        _ current: NSWindow.CollectionBehavior
+    ) -> NSWindow.CollectionBehavior {
+        current.union(requiredCollectionBehavior)
+    }
+}
+
+@MainActor
+final class SpaceReassertScheduler {
+    private var seq: UInt64 = 0
+    private nonisolated(unsafe) var pendingTask: Task<Void, Never>?
+    private(set) var executedCount: Int = 0
+
+    var hasPendingSettle: Bool { pendingTask != nil }
+
+    deinit {
+        pendingTask?.cancel()
+    }
+
+    func cancel() {
+        seq &+= 1
+        pendingTask?.cancel()
+        pendingTask = nil
+    }
+
+    func trigger(
+        shouldReassert: @escaping @MainActor () -> Bool,
+        perform: @escaping @MainActor () -> Void,
+        scheduleSettlePass: Bool = true,
+        settleDelaySec: TimeInterval = SpaceOverlayVisibilityPolicy.settleDelaySec
+    ) {
+        cancel()
+        guard shouldReassert() else { return }
+        executedCount += 1
+        perform()
+
+        guard scheduleSettlePass else { return }
+        let currentSeq = seq
+        let delayNs = UInt64(max(0.0, settleDelaySec) * 1_000_000_000)
+        pendingTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, let self = self, self.seq == currentSeq else { return }
+            self.pendingTask = nil
+            guard shouldReassert() else { return }
+            self.executedCount += 1
+            perform()
+        }
+    }
+}
+
 enum DockedEdge: String {
     case none
     case left
@@ -149,7 +214,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private nonisolated(unsafe) var localMouseMonitor: Any?
     private nonisolated(unsafe) var screenParamsObserver: NSObjectProtocol?
     private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var activeSpaceObserver: NSObjectProtocol?
     private nonisolated(unsafe) var workspaceSleepObservers: [NSObjectProtocol] = []
+    let spaceReassertScheduler = SpaceReassertScheduler()
+    var hasPendingSpaceReassert: Bool { spaceReassertScheduler.hasPendingSettle }
     private var lastPointerPushAt: TimeInterval = 0
     private var lastPointerNX: CGFloat = 0
     private var lastPointerNY: CGFloat = 0
@@ -260,6 +328,16 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             }
         }
         workspaceSleepObservers = [sleepObs, wakeObs, resignObs, activeObs]
+
+        activeSpaceObserver = wsCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reassertVisibilityForActiveSpace()
+            }
+        }
     }
 
     deinit {
@@ -270,6 +348,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             NotificationCenter.default.removeObserver(obs)
         }
         let wsCenter = NSWorkspace.shared.notificationCenter
+        if let obs = activeSpaceObserver {
+            wsCenter.removeObserver(obs)
+        }
         for obs in workspaceSleepObservers {
             wsCenter.removeObserver(obs)
         }
@@ -289,6 +370,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     func stopMouseTracking() {
+        spaceReassertScheduler.cancel()
         cancelStageFXAndTrajectory(restoreOrigin: false)
         stageFXController.shutdown()
         stopAllPhysicsAndTimers()
@@ -310,6 +392,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             occlusionObserver = nil
         }
         let wsCenter = NSWorkspace.shared.notificationCenter
+        if let obs = activeSpaceObserver {
+            wsCenter.removeObserver(obs)
+            activeSpaceObserver = nil
+        }
         for obs in workspaceSleepObservers {
             wsCenter.removeObserver(obs)
         }
@@ -1255,6 +1341,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         lastAppliedVisibility = visible
         if visible {
             isWindowOccluded = false
+            let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+            if panel.collectionBehavior != requiredBehavior {
+                panel.collectionBehavior = requiredBehavior
+            }
             panel.orderFrontRegardless()
             onFrameChanged?(panel.frame)
             if isUsingMetal {
@@ -1262,9 +1352,51 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             }
             syncEffectiveRenderPaused(force: force)
         } else {
+            spaceReassertScheduler.cancel()
             isWindowOccluded = false
             syncEffectiveRenderPaused(force: force)
             panel.orderOut(nil)
+        }
+    }
+
+    func reassertVisibilityForActiveSpace(
+        scheduleSettlePass: Bool = true,
+        settleDelaySec: TimeInterval = SpaceOverlayVisibilityPolicy.settleDelaySec
+    ) {
+        spaceReassertScheduler.trigger(
+            shouldReassert: { [weak self] in
+                guard let self = self else { return false }
+                return SpaceOverlayVisibilityPolicy.shouldReassertOverlayOnActiveSpaceChange(
+                    isVisible: self.isVisible,
+                    isSuppressed: false
+                )
+            },
+            perform: { [weak self] in
+                self?.performActiveSpaceVisibilityReassert()
+            },
+            scheduleSettlePass: scheduleSettlePass,
+            settleDelaySec: settleDelaySec
+        )
+    }
+
+    private func performActiveSpaceVisibilityReassert() {
+        guard SpaceOverlayVisibilityPolicy.shouldReassertOverlayOnActiveSpaceChange(
+            isVisible: isVisible,
+            isSuppressed: false
+        ) else { return }
+
+        let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+        if panel.collectionBehavior != requiredBehavior {
+            panel.collectionBehavior = requiredBehavior
+        }
+        panel.orderFrontRegardless()
+        if isWindowOccluded && !isScreenAsleepOrLocked {
+            isWindowOccluded = false
+            syncEffectiveRenderPaused()
+        }
+        onFrameChanged?(panel.frame)
+        if isUsingMetal {
+            metalView.refreshChatHaloIfNeeded()
         }
     }
 

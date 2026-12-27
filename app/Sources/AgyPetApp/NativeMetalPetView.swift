@@ -632,6 +632,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 scheduleAutonomousThought(isInitial: false)
             }
             syncAmbientFxTimer()
+            updateChatHalo()
             if manifest != nil && !isSwitchingPack && !isShowcase {
                 taskEventActive = false
                 previewActive = false
@@ -640,6 +641,21 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
             syncSleepEnergyThrottle()
         }
+    }
+
+    var hasActiveChatHaloAnimation: Bool {
+        chatHaloLayer.animation(forKey: "breath") != nil && chatHaloLayer.opacity > 0
+    }
+
+    func refreshChatHaloIfNeeded() {
+        guard !isRenderPausedByVisibility else { return }
+        if fxLevel == "off" || chatModePhase == .off {
+            if chatHaloLayer.opacity != 0 || chatHaloLayer.animation(forKey: "breath") != nil {
+                updateChatHalo()
+            }
+            return
+        }
+        updateChatHalo()
     }
 
     // MARK: - Sleeping Energy Throttling (2fps MTKView + Zero Hardware Decode)
@@ -2540,6 +2556,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         pulse.duration = 1.1
         pulse.autoreverses = true
         pulse.repeatCount = .infinity
+        pulse.isRemovedOnCompletion = false
         chatHaloLayer.add(pulse, forKey: "breath")
     }
 

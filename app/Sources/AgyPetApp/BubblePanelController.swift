@@ -133,6 +133,10 @@ final class BubblePanelController: NSObject {
     nonisolated(unsafe) var approvalCountdownTimer: Timer?
     nonisolated(unsafe) private var globalClickMonitor: Any?
     nonisolated(unsafe) private var localClickMonitor: Any?
+    nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
+    let spaceReassertScheduler = SpaceReassertScheduler()
+    private var visibilityAnimSeq: UInt64 = 0
+    var hasPendingSpaceReassert: Bool { spaceReassertScheduler.hasPendingSettle }
 
     var bubbleStack: [StackedBubbleItem] = []
     var renderedBubbleIDs: Set<String> = []
@@ -280,9 +284,22 @@ final class BubblePanelController: NSObject {
         panel.contentView = rootView
         panel.alphaValue = 0.0
         panel.orderOut(nil)
+
+        activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reassertVisibilityForActiveSpace()
+            }
+        }
     }
 
     deinit {
+        if let obs = activeSpaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
         dismissTimer?.invalidate()
         quotaHoverHideTimer?.invalidate()
         quotaCountdownTimer?.invalidate()
@@ -304,15 +321,56 @@ final class BubblePanelController: NSObject {
     func setSuppressed(_ suppressed: Bool) {
         isSuppressed = suppressed
         if suppressed {
+            spaceReassertScheduler.cancel()
             if isShowingQuota || isShowingSystem {
                 hidePanel()
             } else {
                 panel.orderOut(nil)
             }
         } else if isVisible {
+            let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+            if panel.collectionBehavior != requiredBehavior {
+                panel.collectionBehavior = requiredBehavior
+            }
             reposition()
+            panel.alphaValue = 1.0
             panel.orderFrontRegardless()
         }
+    }
+
+    func reassertVisibilityForActiveSpace(
+        scheduleSettlePass: Bool = true,
+        settleDelaySec: TimeInterval = SpaceOverlayVisibilityPolicy.settleDelaySec
+    ) {
+        spaceReassertScheduler.trigger(
+            shouldReassert: { [weak self] in
+                guard let self = self else { return false }
+                return SpaceOverlayVisibilityPolicy.shouldReassertOverlayOnActiveSpaceChange(
+                    isVisible: self.isVisible,
+                    isSuppressed: self.isSuppressed
+                )
+            },
+            perform: { [weak self] in
+                self?.performActiveSpaceVisibilityReassert()
+            },
+            scheduleSettlePass: scheduleSettlePass,
+            settleDelaySec: settleDelaySec
+        )
+    }
+
+    private func performActiveSpaceVisibilityReassert() {
+        guard SpaceOverlayVisibilityPolicy.shouldReassertOverlayOnActiveSpaceChange(
+            isVisible: isVisible,
+            isSuppressed: isSuppressed
+        ) else { return }
+
+        let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+        if panel.collectionBehavior != requiredBehavior {
+            panel.collectionBehavior = requiredBehavior
+        }
+        reposition()
+        panel.alphaValue = 1.0
+        panel.orderFrontRegardless()
     }
 
     func setEdgeDockedSpeechMuted(_ muted: Bool) {
@@ -541,6 +599,9 @@ final class BubblePanelController: NSObject {
     }
 
     func hidePanel() {
+        spaceReassertScheduler.cancel()
+        visibilityAnimSeq &+= 1
+        let seq = visibilityAnimSeq
         dismissTimer?.invalidate()
         dismissTimer = nil
         stopModeTimers()
@@ -550,6 +611,11 @@ final class BubblePanelController: NSObject {
         activeContent = .none
         renderedBubbleIDs.removeAll()
         guard isVisible else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.0
+                panel.animator().alphaValue = 0.0
+            }
+            panel.alphaValue = 0.0
             panel.orderOut(nil)
             return
         }
@@ -559,20 +625,43 @@ final class BubblePanelController: NSObject {
             panel.animator().alphaValue = 0.0
         } completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self = self, !self.isVisible else { return }
+                guard let self = self,
+                      !self.isVisible,
+                      self.visibilityAnimSeq == seq else { return }
+                self.panel.alphaValue = 0.0
                 self.panel.orderOut(nil)
             }
         }
     }
 
     func presentPanel() {
+        visibilityAnimSeq &+= 1
+        let seq = visibilityAnimSeq
         isVisible = true
         guard !isSuppressed else { return }
+        let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+        if panel.collectionBehavior != requiredBehavior {
+            panel.collectionBehavior = requiredBehavior
+        }
         reposition()
+        // Cancel any in-flight hidePanel() fade-out animation before fading back in.
+        let currentAlpha = panel.alphaValue
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.0
+            panel.animator().alphaValue = currentAlpha
+        }
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.18
             panel.animator().alphaValue = 1.0
+        } completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self,
+                      self.isVisible,
+                      !self.isSuppressed,
+                      self.visibilityAnimSeq == seq else { return }
+                self.panel.alphaValue = 1.0
+            }
         }
     }
 

@@ -58,6 +58,10 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
 
     nonisolated(unsafe) private var autoFadeTimer: Timer?
     nonisolated(unsafe) private var copyFlashTimer: Timer?
+    nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
+    let spaceReassertScheduler = SpaceReassertScheduler()
+    private var visibilityAnimSeq: UInt64 = 0
+    var hasPendingSpaceReassert: Bool { spaceReassertScheduler.hasPendingSettle }
 
     override init() {
         let initialRect = NSRect(x: 0, y: 0, width: 472, height: 390)
@@ -70,9 +74,22 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
 
         buildViewHierarchy()
         wireActions()
+
+        activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reassertVisibilityForActiveSpace()
+            }
+        }
     }
 
     deinit {
+        if let obs = activeSpaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
         autoFadeTimer?.invalidate()
         copyFlashTimer?.invalidate()
     }
@@ -85,10 +102,15 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         guard isSuppressed != suppressed else { return }
         isSuppressed = suppressed
         if suppressed {
+            spaceReassertScheduler.cancel()
             autoFadeTimer?.invalidate()
             autoFadeTimer = nil
             panel.orderOut(nil)
         } else if isVisible {
+            let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+            if panel.collectionBehavior != requiredBehavior {
+                panel.collectionBehavior = requiredBehavior
+            }
             if !hasUserDragged {
                 positionNearPet()
             }
@@ -96,6 +118,43 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             panel.orderFrontRegardless()
             scheduleAutoFadeIfNeeded()
         }
+    }
+
+    func reassertVisibilityForActiveSpace(
+        scheduleSettlePass: Bool = true,
+        settleDelaySec: TimeInterval = SpaceOverlayVisibilityPolicy.settleDelaySec
+    ) {
+        spaceReassertScheduler.trigger(
+            shouldReassert: { [weak self] in
+                guard let self = self else { return false }
+                return SpaceOverlayVisibilityPolicy.shouldReassertOverlayOnActiveSpaceChange(
+                    isVisible: self.isVisible,
+                    isSuppressed: self.isSuppressed
+                )
+            },
+            perform: { [weak self] in
+                self?.performActiveSpaceVisibilityReassert()
+            },
+            scheduleSettlePass: scheduleSettlePass,
+            settleDelaySec: settleDelaySec
+        )
+    }
+
+    private func performActiveSpaceVisibilityReassert() {
+        guard SpaceOverlayVisibilityPolicy.shouldReassertOverlayOnActiveSpaceChange(
+            isVisible: isVisible,
+            isSuppressed: isSuppressed
+        ) else { return }
+
+        let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+        if panel.collectionBehavior != requiredBehavior {
+            panel.collectionBehavior = requiredBehavior
+        }
+        if !hasUserDragged {
+            positionNearPet()
+        }
+        panel.alphaValue = 1.0
+        panel.orderFrontRegardless()
     }
 
     func repositionIfVisible() {
@@ -145,6 +204,13 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             positionNearPet()
         }
 
+        visibilityAnimSeq &+= 1
+        let seq = visibilityAnimSeq
+        let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+        if panel.collectionBehavior != requiredBehavior {
+            panel.collectionBehavior = requiredBehavior
+        }
+
         if isSuppressed {
             isVisible = true
             panel.orderOut(nil)
@@ -153,15 +219,31 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
 
         if !isVisible {
             isVisible = true
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.0
+                panel.animator().alphaValue = 0.0
+            }
             panel.alphaValue = 0.0
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.24
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().alphaValue = 1.0
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self = self,
+                          self.isVisible,
+                          !self.isSuppressed,
+                          self.visibilityAnimSeq == seq else { return }
+                    self.panel.alphaValue = 1.0
+                }
             }
             onVisibilityChanged?(true)
         } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.0
+                panel.animator().alphaValue = 1.0
+            }
             panel.alphaValue = 1.0
             panel.orderFrontRegardless()
         }
@@ -169,6 +251,9 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
     }
 
     func hide() {
+        spaceReassertScheduler.cancel()
+        visibilityAnimSeq &+= 1
+        let seq = visibilityAnimSeq
         autoFadeTimer?.invalidate()
         autoFadeTimer = nil
         panel.allowsKeyWindow = false
@@ -176,6 +261,7 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             setFollowUpExpanded(false)
         }
         guard isVisible else {
+            panel.alphaValue = 0.0
             panel.orderOut(nil)
             return
         }
@@ -186,7 +272,10 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             panel.animator().alphaValue = 0.0
         } completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self = self, !self.isVisible else { return }
+                guard let self = self,
+                      !self.isVisible,
+                      self.visibilityAnimSeq == seq else { return }
+                self.panel.alphaValue = 0.0
                 self.panel.orderOut(nil)
             }
         }
