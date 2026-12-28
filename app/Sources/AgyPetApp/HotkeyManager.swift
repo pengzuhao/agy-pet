@@ -11,7 +11,7 @@ enum VoiceHotkeyMode: String, Sendable {
 /// Global voice hotkey manager using Carbon RegisterEventHotKey + NSEvent monitors for Dictation:
 /// - ⌥Space      -> mode = "auto" (push-to-talk: companion brain decides Q&A / status / dispatch)
 /// - ⌥⇧Space     -> mode = "dispatch" (push-to-talk: force dispatch task to Antigravity sidebar)
-/// - ⌥⌃Space     -> reserved Realtime Voice entry ("实时语音（待接入实时模型）")
+/// - ⌥⌃Space     -> Realtime Voice entry (ONLY registered when a realtime voice provider is configured)
 /// - Right-Option (hold) -> short-input Dictation (hold-to-talk, release to polish & inject at cursor)
 /// - Right-Option (double-tap within 300ms) -> lock long-dictation mode (tap Right-Option again to finish)
 /// - Esc (while recording) -> zero-residue cancel
@@ -29,6 +29,8 @@ final class HotkeyManager {
 
     private var activeMode: VoiceHotkeyMode?
     private var activeModePressedAt: TimeInterval = 0
+    private var isRegistered: Bool = false
+    private(set) var realtimeVoiceConfigured: Bool = false
     private(set) var registrationStatuses: [HotkeyRegistrationStatus] = []
 
     // Dictation gesture state (Right-Option hold / 300ms double-tap lock / Esc cancel)
@@ -97,8 +99,20 @@ final class HotkeyManager {
         ignoreNextRightOptionUp = false
     }
 
-    func register() {
+    func setRealtimeVoiceConfigured(_ configured: Bool) {
+        guard realtimeVoiceConfigured != configured else { return }
+        realtimeVoiceConfigured = configured
+        if isRegistered {
+            register()
+        }
+    }
+
+    func register(realtimeVoiceConfigured: Bool? = nil) {
+        if let realtimeVoiceConfigured = realtimeVoiceConfigured {
+            self.realtimeVoiceConfigured = realtimeVoiceConfigured
+        }
         unregister()
+        isRegistered = true
         registrationStatuses = []
 
         var eventTypes = [
@@ -126,9 +140,18 @@ final class HotkeyManager {
             let errMsg = "系统事件监听器安装失败（错误码 \(status)）"
             registrationStatuses = [
                 HotkeyRegistrationStatus(id: "voice_auto", shortcut: "⌥ Space", label: "按住语音问答（自动判断）", registered: false, statusCode: status, message: errMsg),
-                HotkeyRegistrationStatus(id: "voice_dispatch", shortcut: "⌥ ⇧ Space", label: "按住直发侧边栏任务", registered: false, statusCode: status, message: errMsg),
-                HotkeyRegistrationStatus(id: "realtime_voice", shortcut: "⌥ ⌃ Space", label: "实时语音（待接入实时模型）", registered: false, statusCode: status, message: errMsg)
+                HotkeyRegistrationStatus(id: "voice_dispatch", shortcut: "⌥ ⇧ Space", label: "按住直发侧边栏任务", registered: false, statusCode: status, message: errMsg)
             ]
+            if self.realtimeVoiceConfigured {
+                registrationStatuses.append(HotkeyRegistrationStatus(
+                    id: "realtime_voice",
+                    shortcut: "⌥ ⌃ Space",
+                    label: "实时语音",
+                    registered: false,
+                    statusCode: status,
+                    message: errMsg
+                ))
+            }
         } else {
             // 1) Option + Space -> auto
             registerSingle(
@@ -148,15 +171,17 @@ final class HotkeyManager {
                 shortcut: "⌥ ⇧ Space",
                 label: "按住直发侧边栏任务"
             )
-            // 3) Option + Control + Space -> reserved realtime voice entry
-            registerSingle(
-                keyCode: UInt32(kVK_Space),
-                modifiers: UInt32(optionKey | controlKey),
-                id: Self.idRealtimeVoiceEntry,
-                metaId: "realtime_voice",
-                shortcut: "⌥ ⌃ Space",
-                label: "实时语音（待接入实时模型）"
-            )
+            // 3) Option + Control + Space -> realtime voice entry (only registered when configured)
+            if self.realtimeVoiceConfigured {
+                registerSingle(
+                    keyCode: UInt32(kVK_Space),
+                    modifiers: UInt32(optionKey | controlKey),
+                    id: Self.idRealtimeVoiceEntry,
+                    metaId: "realtime_voice",
+                    shortcut: "⌥ ⌃ Space",
+                    label: "实时语音"
+                )
+            }
         }
 
         installDictationMonitors()
@@ -297,6 +322,7 @@ final class HotkeyManager {
     }
 
     func unregister() {
+        isRegistered = false
         for ref in hotKeyRefs {
             UnregisterEventHotKey(ref)
         }

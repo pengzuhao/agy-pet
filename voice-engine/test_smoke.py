@@ -6,7 +6,7 @@ Verifies:
   2. Generic root cues + default `neko_sweet` cues acoustic QA
   3. Server /health (including rssMb, metalActiveMb, metalPeakMb, realtimeProvider)
   4. GET /voices (voice catalog, voiceAliases, emotions, cues)
-  5. POST /synthesize & POST /synthesize/stream (WAV + raw PCM)
+  5. POST /synthesize (WAV)
   6. POST /cancel & POST /shutdown
   7. Bearer auth & Origin / loopback Host protection
 """
@@ -14,11 +14,9 @@ Verifies:
 from __future__ import annotations
 
 import argparse
-import http.client
 import io
 import json
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -94,35 +92,6 @@ def http_post_wav(url: str, payload: dict[str, Any], timeout: float = 45.0) -> t
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.status, resp.read(), {k.lower(): v for k, v in resp.headers.items()}
-
-
-def http_post_stream(port: int, path: str, payload: dict[str, Any], timeout: float = 45.0) -> dict[str, Any]:
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
-    t0 = time.perf_counter()
-    try:
-        conn.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"})
-        resp = conn.getresponse()
-        headers = {k.lower(): v for k, v in resp.getheaders()}
-        first_byte_ms: float | None = None
-        chunks: list[bytes] = []
-        while True:
-            piece = resp.read(4096)
-            if not piece:
-                break
-            if first_byte_ms is None:
-                first_byte_ms = (time.perf_counter() - t0) * 1000.0
-            chunks.append(piece)
-        total_ms = (time.perf_counter() - t0) * 1000.0
-        return {
-            "status": resp.status,
-            "headers": headers,
-            "data": b"".join(chunks),
-            "ttfb_ms": first_byte_ms if first_byte_ms is not None else total_ms,
-            "total_ms": total_ms,
-            "read_chunks": len(chunks),
-        }
-    finally:
-        conn.close()
 
 
 def inspect_wav(wav_bytes: bytes) -> dict[str, float]:
@@ -250,10 +219,6 @@ def run_server_smoke(backend: str, full_matrix: bool = True) -> dict[str, Any]:
             assert headers.get("x-tts-voice-id") == expected_resolved
             info = inspect_wav(wav_bytes)
             assert info["rms"] > 0.015 and info["peak"] <= 1.0
-
-        stream_wav = http_post_stream(port, "/synthesize/stream", {"text": "记得提交 git 分支并打开 PR。", "voiceId": "neko_sweet", "emotion": "neutral", "speed": 1.0})
-        assert stream_wav["status"] == 200 and len(stream_wav["data"]) > 44
-        assert stream_wav["data"][:4] == b"RIFF" and struct.unpack("<I", stream_wav["data"][4:8])[0] == 0xFFFFFFFF
 
         code, shut_body = http_json("POST", f"{base_url}/shutdown")
         assert code == 200 and shut_body.get("ok") is True

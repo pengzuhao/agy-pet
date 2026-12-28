@@ -26,7 +26,7 @@ func TestAllContractedPersonasVoiceBindingsAndNoHardcodedGeminiChan(t *testing.T
 
 	events := []string{
 		"idle", "session_start", "thinking", "working", "speaking",
-		"showcase_start", "showcase_done", "approval", "happy", "error",
+		"showcase_start", "showcase_done", "happy", "error",
 		"sleeping", "pet", "poke", "poke_burst", "double_click",
 		"dispatch", "report_success", "report_error", "switch",
 	}
@@ -58,9 +58,6 @@ func TestAllContractedPersonasVoiceBindingsAndNoHardcodedGeminiChan(t *testing.T
 			if line := p.PickLine(ev); line == "" {
 				t.Errorf("persona %q returned empty line for event %q", id, ev)
 			}
-		}
-		if len(p.JealousLines) < 4 {
-			t.Errorf("persona %q JealousLines has only %d lines (want >= 4)", id, len(p.JealousLines))
 		}
 		if rep := p.FormatTaskReport(false, true, "单测全绿"); !strings.Contains(rep, "单测全绿") {
 			t.Errorf("persona %q FormatTaskReport success missing summary: %q", id, rep)

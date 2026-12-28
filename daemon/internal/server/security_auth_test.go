@@ -525,11 +525,6 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true,"pid":999,"rssMb":128,"metalActiveMb":64}`))
 		case "/synthesize":
 			_, _ = w.Write([]byte("RIFF-WAV"))
-		case "/synthesize/stream":
-			w.Header().Set("X-Audio-Sample-Rate", "24000")
-			w.Header().Set("X-Audio-Channels", "1")
-			w.Header().Set("X-Audio-Bits", "16")
-			_, _ = w.Write([]byte{0x01, 0x02, 0x03, 0x04})
 		case "/stt/warmup", "/stt/keepalive", "/cancel", "/shutdown":
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		case "/stt/transcribe":
@@ -553,9 +548,6 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 	if _, err := mgr.Synthesize(ctx, tts.SynthesizeRequest{Text: "hi", VoiceID: "mochi_moe"}); err != nil {
 		t.Fatalf("Synthesize: %v", err)
 	}
-	if _, err := mgr.StreamSynthesizePCM(ctx, tts.SynthesizeRequest{Text: "hi", VoiceID: "mochi_moe"}, func([]byte) error { return nil }); err != nil {
-		t.Fatalf("StreamSynthesizePCM: %v", err)
-	}
 	if err := mgr.WarmupSTT(ctx, "qwen3_asr"); err != nil {
 		t.Fatalf("WarmupSTT: %v", err)
 	}
@@ -573,7 +565,7 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 	mgr.StopProcess(ctx)
 
 	wantAuth := "Bearer " + wantToken
-	for _, p := range []string{"/health", "/synthesize", "/synthesize/stream", "/stt/warmup", "/stt/keepalive", "/stt/transcribe", "/voices", "/cancel", "/shutdown"} {
+	for _, p := range []string{"/health", "/synthesize", "/stt/warmup", "/stt/keepalive", "/stt/transcribe", "/voices", "/cancel", "/shutdown"} {
 		mu.Lock()
 		got := seenPaths[p]
 		mu.Unlock()

@@ -411,9 +411,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSMicrophoneUsageDescription</key>
-  <string>AGY-Pet 需要访问麦克风以支持按住快捷键与桌面伴侣语音对话和派发任务。</string>
+  <string>AGY Pet 需要访问麦克风以支持按住快捷键与桌面伴侣语音对话和派发任务。</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>AGY-Pet 使用 macOS 离线语音识别将你的中文语音实时转换为对话与指令。</string>
+  <string>AGY Pet 使用 macOS 离线语音识别将你的中文语音实时转换为对话与指令。</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

@@ -1376,7 +1376,7 @@ final class VoiceRecognizer {
             return false
         }
         guard granted else {
-            onError?("请在「系统设置 → 隐私与安全性」开启 AGY-Pet 的麦克风与语音识别权限哦~")
+            onError?("请在「系统设置 → 隐私与安全性」开启 AGY Pet 的麦克风与语音识别权限哦~")
             return false
         }
 

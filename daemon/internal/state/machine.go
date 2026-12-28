@@ -17,7 +17,7 @@ import (
 
 // Options configures durations for timed state transitions (overridable in tests).
 type Options struct {
-	IdleFallbackDelay    time.Duration // default 6s for transient states (happy/jealous/error)
+	IdleFallbackDelay    time.Duration // default 6s for transient states (happy/error)
 	SleepAfterIdle       time.Duration // default 10m of inactivity -> sleeping
 	ShowcaseStepInterval time.Duration // default 2400ms per showcase expression/motion
 	NowFunc              func() time.Time

@@ -402,64 +402,6 @@ func (c *CloudProvider) Synthesize(ctx context.Context, req TTSRequest) (TTSResu
 	}, nil
 }
 
-// StreamSynthesizePCM streams PCM16 audio from cloud TTS (using native PCM format when supported
-// or unwrapping WAV chunks cleanly to 16-bit PCM).
-func (c *CloudProvider) StreamSynthesizePCM(ctx context.Context, req TTSRequest, onChunk func([]byte) error) (PCMStreamMeta, error) {
-	return c.StreamSynthesizePCMWithMeta(ctx, req, nil, onChunk)
-}
-
-// StreamSynthesizePCMWithMeta invokes onMeta with actual audio format metadata before emitting PCM chunks.
-func (c *CloudProvider) StreamSynthesizePCMWithMeta(ctx context.Context, req TTSRequest, onMeta func(PCMStreamMeta), onChunk func([]byte) error) (PCMStreamMeta, error) {
-	if err := c.validateReady(); err != nil {
-		return PCMStreamMeta{}, err
-	}
-	if c.id == model.VoiceProviderDeepgram {
-		return PCMStreamMeta{}, fmt.Errorf("%w: deepgram tts not supported", ErrUnsupportedCap)
-	}
-	res, err := c.Synthesize(ctx, req)
-	if err != nil {
-		return PCMStreamMeta{}, err
-	}
-	pcm, sr, ch, bits := extractPCMFromWAVOrRaw(res.WAV)
-	if sr <= 0 {
-		sr = 24000
-	}
-	if ch <= 0 {
-		ch = 1
-	}
-	if bits <= 0 {
-		bits = 16
-	}
-	meta := PCMStreamMeta{
-		SampleRate: sr,
-		Channels:   ch,
-		Bits:       bits,
-		Provider:   c.id,
-	}
-	if len(pcm) == 0 {
-		return meta, fmt.Errorf("%s tts: empty pcm payload", c.id)
-	}
-	if onMeta != nil {
-		onMeta(meta)
-	}
-	const chunkSize = 4096
-	for off := 0; off < len(pcm); off += chunkSize {
-		if ctx.Err() != nil {
-			return meta, ctx.Err()
-		}
-		end := off + chunkSize
-		if end > len(pcm) {
-			end = len(pcm)
-		}
-		if onChunk != nil {
-			if err := onChunk(pcm[off:end]); err != nil {
-				return meta, err
-			}
-		}
-	}
-	return meta, nil
-}
-
 // TestConnectivity checks provider configuration and performs a lightweight authenticated probe.
 // Never silently passes when disabled, unconfigured, or failing authentication.
 func (c *CloudProvider) TestConnectivity(ctx context.Context, capability string) TestResult {
@@ -1084,35 +1026,6 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
-}
-
-func extractPCMFromWAVOrRaw(data []byte) (pcm []byte, sampleRate, channels, bits int) {
-	sampleRate, channels, bits = 24000, 1, 16
-	if len(data) < 44 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
-		return data, sampleRate, channels, bits
-	}
-	pos := 12
-	for pos+8 <= len(data) {
-		id := string(data[pos : pos+4])
-		size := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
-		start := pos + 8
-		if start+size > len(data) {
-			size = len(data) - start
-		}
-		if id == "fmt " && size >= 16 {
-			channels = int(binary.LittleEndian.Uint16(data[start+2 : start+4]))
-			sampleRate = int(binary.LittleEndian.Uint32(data[start+4 : start+8]))
-			bits = int(binary.LittleEndian.Uint16(data[start+14 : start+16]))
-		} else if id == "data" {
-			return data[start : start+size], sampleRate, channels, bits
-		}
-		step := size
-		if step%2 == 1 {
-			step++
-		}
-		pos = start + step
-	}
-	return data[44:], sampleRate, channels, bits
 }
 
 const (

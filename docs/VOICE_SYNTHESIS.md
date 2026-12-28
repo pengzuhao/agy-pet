@@ -1,16 +1,16 @@
-# AGY-Pet 音频合成与自定义音色指南
+# AGY Pet 音频合成与自定义音色指南
 
-本文说明 AGY-Pet 的**纯本地离线语音合成（TTS）与语音识别（ASR）架构**、7 套内置音色的工作方式、参考音频录制标准，以及如何一键导入你自己的自定义音色。
+本文说明 AGY Pet 的**纯本地离线语音合成（TTS）与语音识别（ASR）架构**、内置音色预设的工作方式、参考音频录制标准，以及如何一键导入你自己的自定义音色。
 
 ---
 
 ## 1. 本地离线语音引擎架构
 
-AGY-Pet 语音引擎（`voice-engine/server.py`，默认监听 `127.0.0.1:17389`）采用**按需懒加载 + 空闲自动卸载**机制，完全离线、零云端费用：
+AGY Pet 语音引擎（`voice-engine/server.py`，默认监听 `127.0.0.1:17389`）采用**按需懒加载 + 空闲自动卸载**机制，完全离线、零云端费用：
 
 | 层级 | 引擎 | 用途 | 适用环境 |
 |---|---|---|---|
-| **L1 磁盘音效缓存** | `voice-engine/cues/` + `audio.Cache` | 高频互动/系统事件短句零延迟秒播 | 全平台（`<5ms`） |
+| **L1 磁盘音效缓存** | `voice-engine/cues/` + `audio.Cache` | 高频互动短句零延迟秒播 | macOS（`<5ms`） |
 | **主 TTS（推荐）** | **Qwen3-TTS-Base (MLX 8-bit)** | 基于 4–10 秒参考音频（`ref_audio` + `ref_text`）的零样本单说话人声音克隆，声纹高度一致 | Apple Silicon (M1–M4) |
 | **轻量 CPU 兜底** | **Kokoro-82M (int8 ONNX)** | 极低内存占用的本地中文/双语合成 | 无 MLX / 低内存场景 |
 | **零下载兜底** | **macOS `say`** | 系统自带离线发音，免模型下载即可发声 | 任意 macOS |
@@ -20,9 +20,9 @@ AGY-Pet 语音引擎（`voice-engine/server.py`，默认监听 `127.0.0.1:17389`
 
 ---
 
-## 2. 7 套内置音色一览
+## 2. 内置音色预设一览
 
-内置音色定义在 [daemon/internal/voices/voices.go](../daemon/internal/voices/voices.go) 与 [voice-engine/voices.json](../voice-engine/voices.json)，对应锁定参考音位于 `voice-engine/refs/*.wav`：
+内置音色定义在 [daemon/internal/voices/voices.go](../daemon/internal/voices/voices.go) 与 [voice-engine/voices.json](../voice-engine/voices.json)。仓库默认自带旗舰参考音 `voice-engine/refs/neko_sweet.wav`（其余音色可通过 Kokoro / MLX、外部 `agy-pet-studio` 素材库或自定义 `.wav` 参考音频使用）：
 
 | 音色 ID | 名称 | 气质 | 默认语速 | 适用角色 / 风格 |
 |---|---|---|---|---|
@@ -49,12 +49,6 @@ Qwen3-TTS-Base 通过 **ICL（In-Context Learning）声音克隆** 锁定你的�
 
 ```bash
 ffmpeg -i raw_clip.mp3 -ac 1 -ar 24000 -sample_fmt s16 -ss 00:00:02 -t 7 my_voice_ref.wav
-```
-
-也可以直接用仓库内置脚本在麦克风录制参考音：
-
-```bash
-./scripts/record-voice-ref.sh my_voice
 ```
 
 ---

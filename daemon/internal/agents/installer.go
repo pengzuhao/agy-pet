@@ -79,7 +79,7 @@ func entryMentionsAgyPet(v any) bool {
 	return strings.Contains(s, "agy-petd") || strings.Contains(s, "hook-bridge.sh") || strings.Contains(s, "agy-pet")
 }
 
-// Install configures hooks, MCP servers, and/or skills for the requested agent on macOS or Windows.
+// Install configures hooks, MCP servers, and/or skills for the requested agent on macOS.
 func Install(agentID, daemonBin, repoRoot, homeOverride string) (InstallResult, error) {
 	canon := NormalizeAgentID(agentID)
 	home := homeDirOrFallback(homeOverride)
@@ -109,7 +109,7 @@ func Install(agentID, daemonBin, repoRoot, homeOverride string) (InstallResult, 
 	}
 }
 
-// Uninstall cleanly removes AGY-Pet hooks, MCP server entries, and skills for an agent without touching user entries.
+// Uninstall cleanly removes AGY Pet hooks, MCP server entries, and skills for an agent without touching user entries.
 func Uninstall(agentID, homeOverride string) (InstallResult, error) {
 	canon := NormalizeAgentID(agentID)
 	home := homeDirOrFallback(homeOverride)
@@ -262,13 +262,13 @@ func writeAGYConnectSkill(path, daemonBin string) error {
 	content := fmt.Sprintf(`---
 name: pet-connect
 description: >-
-  Connect the running local AGY-Pet desktop companion to the active Antigravity
+  Connect the running local AGY Pet desktop companion to the active Antigravity
   Desktop App sidebar (ConversationService LS). Use when the user invokes
   /pet-connect or says the pet is not connected to Antigravity / cannot create
   IDE conversations.
 ---
 
-# Connect AGY-Pet to Antigravity Sidebar
+# Connect AGY Pet to Antigravity Sidebar
 
 Antigravity only exposes `+"`ANTIGRAVITY_LS_ADDRESS`"+` and `+"`ANTIGRAVITY_CSRF_TOKEN`"+`
 to shell commands executed by the Antigravity AI agent (not to normal shells or
@@ -428,7 +428,7 @@ func uninstallCodex(home string) (InstallResult, error) {
 	}
 	next := stripCodexNotifyBlock(stripManagedTOMLBlock(string(raw)))
 	if next == string(raw) {
-		return InstallResult{AgentID: AgentCodex, OK: true, Message: "Codex 配置中无 AGY-Pet 条目"}, nil
+		return InstallResult{AgentID: AgentCodex, OK: true, Message: "Codex 配置中无 AGY Pet 条目"}, nil
 	}
 	tmp := cfgPath + ".agypet.tmp"
 	if err := os.WriteFile(tmp, []byte(next), 0o644); err != nil {
@@ -437,7 +437,7 @@ func uninstallCodex(home string) (InstallResult, error) {
 	if err := os.Rename(tmp, cfgPath); err != nil {
 		return InstallResult{}, err
 	}
-	return InstallResult{AgentID: AgentCodex, OK: true, ModifiedFiles: []string{cfgPath}, Message: "已移除 Codex config.toml 中的 AGY-Pet 配置"}, nil
+	return InstallResult{AgentID: AgentCodex, OK: true, ModifiedFiles: []string{cfgPath}, Message: "已移除 Codex config.toml 中的 AGY Pet 配置"}, nil
 }
 
 func hasTopLevelTOMLKey(content, key string) bool {
@@ -575,7 +575,7 @@ func installWorkBuddy(home, daemonBin string) (InstallResult, error) {
 		AgentID:       AgentWorkBuddy,
 		OK:            true,
 		ModifiedFiles: []string{mcpPath, skillPath},
-		Message:       "已配置 WorkBuddy MCP (~/.workbuddy/mcp.json) 与 AGY-Pet 联动技能",
+		Message:       "已配置 WorkBuddy MCP (~/.workbuddy/mcp.json) 与 AGY Pet 联动技能",
 	}, nil
 }
 
@@ -604,7 +604,7 @@ func installDSH(home, daemonBin string) (InstallResult, error) {
 		AgentID:       AgentDSH,
 		OK:            true,
 		ModifiedFiles: []string{skillPath},
-		Message:       "已安装 DSH AGY-Pet 联动技能 (~/.dsh/skills/agy-pet/SKILL.md)",
+		Message:       "已安装 DSH AGY Pet 联动技能 (~/.dsh/skills/agy-pet/SKILL.md)",
 	}, nil
 }
 
@@ -615,7 +615,7 @@ func uninstallDSH(home string) (InstallResult, error) {
 		_ = os.RemoveAll(skillDir)
 		modified = append(modified, skillDir)
 	}
-	return InstallResult{AgentID: AgentDSH, OK: true, ModifiedFiles: modified, Message: "已移除 DSH AGY-Pet 联动技能"}, nil
+	return InstallResult{AgentID: AgentDSH, OK: true, ModifiedFiles: modified, Message: "已移除 DSH AGY Pet 联动技能"}, nil
 }
 
 // --- Shared JSON MCP / Skill Helpers ---
@@ -718,12 +718,12 @@ func writeUniversalAgentSkill(path, displayName, agentID, daemonBin string) erro
 	}
 	content := fmt.Sprintf(`---
 name: agy-pet
-description: Connect %s to the local AGY-Pet desktop companion (macOS & Windows) via MCP tools or local hook CLI / HTTP webhook.
+description: Connect %s to the local AGY Pet desktop companion via MCP tools or local hook CLI / HTTP webhook.
 ---
 
-# AGY-Pet Companion Bridge for %s
+# AGY Pet Companion Bridge for %s
 
-AGY-Pet runs locally at `+"`http://127.0.0.1:17388`"+` (100%% offline, cross-platform macOS & Windows).
+AGY Pet runs locally at `+"`http://127.0.0.1:17388`"+` (100%% offline, macOS native).
 
 ## Available Interactions
 1. **MCP Tools** (if MCP server `+"`agy-pet`"+` is connected):

@@ -147,51 +147,6 @@ func (r *ProviderRegistry) Synthesize(ctx context.Context, req TTSRequest) (TTSR
 	return fallbackRes, nil
 }
 
-// StreamSynthesizePCM streams raw PCM chunks from the active TTS provider with local fallback.
-func (r *ProviderRegistry) StreamSynthesizePCM(ctx context.Context, req TTSRequest, onChunk func([]byte) error) (PCMStreamMeta, error) {
-	return r.StreamSynthesizePCMWithMeta(ctx, req, nil, onChunk)
-}
-
-// StreamSynthesizePCMWithMeta streams raw PCM chunks and invokes onMeta with actual audio format
-// metadata immediately before the first audio chunk (falling back to local cleanly when cloud fails).
-func (r *ProviderRegistry) StreamSynthesizePCMWithMeta(ctx context.Context, req TTSRequest, onMeta func(PCMStreamMeta), onChunk func([]byte) error) (PCMStreamMeta, error) {
-	vp := r.currentProvidersConfig()
-	if !vp.CloudEnabled || vp.TTSProvider == "" || vp.TTSProvider == model.VoiceProviderLocal {
-		return r.local.StreamSynthesizePCMWithMeta(ctx, req, onMeta, onChunk)
-	}
-	ep, ok := r.resolveCloudEndpoint(vp, vp.TTSProvider)
-	if !ok {
-		if vp.FallbackToLocal {
-			meta, err := r.local.StreamSynthesizePCMWithMeta(ctx, req, onMeta, onChunk)
-			meta.Degraded = true
-			return meta, err
-		}
-		return PCMStreamMeta{}, fmt.Errorf("%w: %s", ErrUnsupportedProvider, vp.TTSProvider)
-	}
-	cloud := newCloudProviderWithValidator(vp.TTSProvider, vp.CloudEnabled, ep, r.httpClient, r.urlValidator)
-	emitted := false
-	meta, err := cloud.StreamSynthesizePCMWithMeta(ctx, req, onMeta, func(chunk []byte) error {
-		emitted = true
-		if onChunk != nil {
-			return onChunk(chunk)
-		}
-		return nil
-	})
-	if err == nil {
-		return meta, nil
-	}
-	log.Printf("cloud stream tts provider %s failed (emitted=%v fallbackToLocal=%v): %v", vp.TTSProvider, emitted, vp.FallbackToLocal, err)
-	if emitted || !vp.FallbackToLocal {
-		return meta, err
-	}
-	fbMeta, fbErr := r.local.StreamSynthesizePCMWithMeta(ctx, req, onMeta, onChunk)
-	if fbErr != nil {
-		return PCMStreamMeta{}, fmt.Errorf("cloud stream tts (%s) failed: %v; local fallback failed: %w", vp.TTSProvider, err, fbErr)
-	}
-	fbMeta.Degraded = true
-	return fbMeta, nil
-}
-
 // ListStatuses returns sanitized status for local + all cloud providers (never exposes raw API keys).
 func (r *ProviderRegistry) ListStatuses() ProvidersOverview {
 	vp := r.currentProvidersConfig()

@@ -593,7 +593,7 @@ struct AppConfig: Codable, Equatable {
     }
 
     static let defaultSTTHotwords: [String] = [
-        "Antigravity", "AGY-Pet", "大肥鱼", "DeepSeek",
+        "Antigravity", "AGY Pet", "大肥鱼", "DeepSeek",
         "Grok", "Grok 娘", "Claude", "Claude 大小姐",
         "Gemini", "Gemini 娘", "GPT", "GPT 大小姐", "G姐",
         "千问娘", "Qwen", "Qwen3", "美女豆姐", "豆姐", "憨批豆包", "豆包",
@@ -685,7 +685,7 @@ struct AppConfig: Codable, Equatable {
     private static let sttRegexCorrections: [(regex: NSRegularExpression, template: String)] = {
         let specs: [(String, String)] = [
             // Brand & bilingual core
-            (#"(?i)(?<![A-Za-z0-9_])agy[\s-]*pet(?![A-Za-z0-9_])"#, "AGY-Pet"),
+            (#"(?i)(?<![A-Za-z0-9_])agy[\s-]*pet(?![A-Za-z0-9_])"#, "AGY Pet"),
             (#"(?i)(?<![A-Za-z0-9_])anti\s*gravity(?![A-Za-z0-9_])"#, "Antigravity"),
             (#"(?i)(?<![A-Za-z0-9_])deep\s*(?:seek|sick)(?![A-Za-z0-9_])"#, "DeepSeek"),
             // grok-chan

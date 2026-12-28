@@ -38,14 +38,12 @@ type CustomPersonaInput struct {
 	Description     string                           `json:"description,omitempty"`
 	DefaultVoiceID  string                           `json:"defaultVoiceId,omitempty"`
 	DefaultEmotion  model.Emotion                    `json:"defaultEmotion,omitempty"`
-	JealousyLevel   int                              `json:"jealousyLevel,omitempty"`
 	DefaultUserAddr string                           `json:"defaultUserAddr,omitempty"`
 	CoreTraits      string                           `json:"coreTraits,omitempty"`
 	SystemPrompt    string                           `json:"systemPrompt"`
 	SampleLine      string                           `json:"sampleLine,omitempty"`
 	StateEmotions   map[model.PetState]model.Emotion `json:"stateEmotions,omitempty"`
 	Lines           map[string][]string              `json:"lines,omitempty"`
-	JealousLines    []string                         `json:"jealousLines,omitempty"`
 }
 
 var (
@@ -165,13 +163,6 @@ func buildPersonaFromInput(in CustomPersonaInput, forcedID string) (Persona, err
 	}
 	defEmotion := validEmotionOrDefault(in.DefaultEmotion)
 
-	jealousy := in.JealousyLevel
-	if jealousy < 1 {
-		jealousy = 3
-	} else if jealousy > 5 {
-		jealousy = 5
-	}
-
 	userAddr := strings.TrimSpace(in.DefaultUserAddr)
 	if userAddr == "" {
 		userAddr = "你"
@@ -206,7 +197,6 @@ func buildPersonaFromInput(in CustomPersonaInput, forcedID string) (Persona, err
 		"double_click":   {"我在呢{{,user}}！有啥需求直接吩咐~"},
 		"happy":          {"搞定啦{{,user}}！干得漂亮~"},
 		"error":          {"哎呀这边出了点小状况，我们一起看看报错吧{{,user}}。"},
-		"approval":       {"{{user,}}有个高危操作等你点一下确认哦~"},
 		"report_success": {"任务完成啦：%s"},
 		"report_error":   {"这边报错了：%s"},
 	}
@@ -222,33 +212,18 @@ func buildPersonaFromInput(in CustomPersonaInput, forcedID string) (Persona, err
 		}
 	}
 
-	jealousLines := make([]string, 0, len(in.JealousLines))
-	for _, s := range in.JealousLines {
-		if t := strings.TrimSpace(s); t != "" {
-			jealousLines = append(jealousLines, t)
-		}
-	}
-	if len(jealousLines) == 0 {
-		jealousLines = []string{
-			"喂喂{{,user}}，怎么跑去用 %s 了？快切回来陪我嘛！",
-			"哼，%s 哪有我懂你，赶紧回来啦{{,user}}~",
-		}
-	}
-
 	return Persona{
 		ID:              forcedID,
 		Name:            name,
 		Description:     desc,
 		DefaultVoiceID:  voiceID,
 		DefaultEmotion:  defEmotion,
-		JealousyLevel:   jealousy,
 		SampleLine:      sample,
 		DefaultUserAddr: userAddr,
 		CoreTraits:      traits,
 		SystemPrompt:    prompt,
 		StateEmotions:   stateEmotions,
 		Lines:           lines,
-		JealousLines:    jealousLines,
 		IsCustom:        true,
 	}, nil
 }
@@ -281,14 +256,12 @@ func ImportCustom(rawJSON []byte) (PublicInfo, error) {
 		Description:     p.Description,
 		DefaultVoiceID:  p.DefaultVoiceID,
 		DefaultEmotion:  p.DefaultEmotion,
-		JealousyLevel:   p.JealousyLevel,
 		DefaultUserAddr: p.DefaultUserAddr,
 		CoreTraits:      p.CoreTraits,
 		SystemPrompt:    p.SystemPrompt,
 		SampleLine:      p.SampleLine,
 		StateEmotions:   p.StateEmotions,
 		Lines:           p.Lines,
-		JealousLines:    p.JealousLines,
 	}
 	encoded, err := json.MarshalIndent(toPersist, "", "  ")
 	if err != nil {
@@ -358,7 +331,6 @@ func TemplateJSON() []byte {
 		Description:     "情绪极度稳定、爱喝冰美式、遇到线上告警先劝你深呼吸再稳准狠排障",
 		DefaultVoiceID:  "lazy_oneesan",
 		DefaultEmotion:  model.EmotionNeutral,
-		JealousyLevel:   2,
 		DefaultUserAddr: "搭子",
 		CoreTraits:      "松弛感、情绪稳定、冷幽默、不焦虑",
 		SystemPrompt:    "你是一位极具松弛感的程序员摸鱼搭子，说话简短口语化，喜欢带一点冷幽默。遇到报错先稳住对方心态，再用 1-2 句直指要害，绝不说教。",
@@ -369,11 +341,6 @@ func TemplateJSON() []byte {
 			"double_click": {"在的在的{{,user}}，随时听候调遣，顺便记得伸个懒腰。"},
 			"happy":        {"丝滑收工{{,user}}！这波可以安心摸五分钟鱼了~"},
 			"error":        {"稳住{{,user}}，报错只是电脑在求关注，咱看看栈顶那一行。"},
-			"approval":     {"{{user,}}有个敏感操作等你批一下，确认没问题再放行哦。"},
-		},
-		JealousLines: []string{
-			"哟{{,user}}，跑去用 %s 啦？行吧，记得给我带杯拿铁回来~",
-			"好家伙，背着我偷偷开 %s，我先假装没看见五秒钟。",
 		},
 	}
 	data, _ := json.MarshalIndent(tpl, "", "  ")

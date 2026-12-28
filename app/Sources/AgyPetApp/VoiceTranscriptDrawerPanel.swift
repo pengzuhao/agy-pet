@@ -618,7 +618,7 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
         t.alignment = .center
         t.translatesAutoresizingMaskIntoConstraints = false
 
-        let sub = NSTextField(wrappingLabelWithString: "按 ⌥⌃Space 开启免唤醒全双工聊天，或按 ⌥Space 说话，对话与打断截断记录会自动同步到这里。")
+        let sub = NSTextField(wrappingLabelWithString: "按住 ⌥Space 语音问答或 ⌥⇧Space 语音派活，对话记录与 L3 详情卡会自动同步到这里。")
         sub.font = NSFont.systemFont(ofSize: 11.5)
         sub.textColor = .secondaryLabelColor
         sub.alignment = .center

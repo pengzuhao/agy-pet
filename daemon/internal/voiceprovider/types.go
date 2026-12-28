@@ -60,15 +60,6 @@ type TTSResult struct {
 	Degraded bool
 }
 
-// PCMStreamMeta describes streaming raw PCM audio format metadata.
-type PCMStreamMeta struct {
-	SampleRate int    `json:"sample_rate"`
-	Channels   int    `json:"channels"`
-	Bits       int    `json:"bits"`
-	Provider   string `json:"provider"`
-	Degraded   bool   `json:"degraded,omitempty"`
-}
-
 // STTProvider abstracts speech-to-text engines (local or cloud).
 type STTProvider interface {
 	ID() string
@@ -79,7 +70,6 @@ type STTProvider interface {
 type TTSProvider interface {
 	ID() string
 	Synthesize(ctx context.Context, req TTSRequest) (TTSResult, error)
-	StreamSynthesizePCM(ctx context.Context, req TTSRequest, onChunk func([]byte) error) (PCMStreamMeta, error)
 }
 
 // RealtimeVoiceProvider reserves the clean extension hook for future native realtime voice models

@@ -374,6 +374,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var isInsideDraw: Bool = false
     private var framesSinceTextureCacheFlush: Int = 0
     private var isVoiceChatAvailable: Bool = true
+    private var isRealtimeVoiceConfigured: Bool = false
     private var isQuotaButtonHighlighted: Bool = false
     private var sleepTargetClip: String = ""
     private var fxActiveUntil: CFTimeInterval = 0
@@ -919,7 +920,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         hoverDock.isHidden = true
         addSubview(hoverDock)
 
-        configureDockBtn(dockChatBtn, title: "💬", tip: "实时语音（待接入实时模型）(⌥⌃Space)", action: #selector(handleDockChat))
+        configureDockBtn(dockChatBtn, title: "💬", tip: "实时语音 (⌥⌃Space)", action: #selector(handleDockChat))
+        dockChatBtn.isHidden = !(isVoiceChatAvailable && isRealtimeVoiceConfigured)
         configureDockBtn(dockMicBtn, title: "🎤", tip: "按住说话 (⌥Space / ⇧派活)", action: nil)
         dockMicBtn.onPress = { [weak self] mode in self?.onVoicePress?(mode) }
         dockMicBtn.onRelease = { [weak self] mode in self?.onVoiceRelease?(mode) }
@@ -1548,7 +1550,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         pendingTaskEvent = nil
 
         if !exitLabel.isEmpty { flashChip(exitLabel) }
-        let exitClip = resolveBestClip(exitCandidates, fallbackState: "jealous", preferNonIdle: true)
+        let exitClip = resolveBestClip(exitCandidates, fallbackState: "error", preferNonIdle: true)
         if !exitClip.isEmpty {
             playClip(exitClip, loop: false, immediate: false, forceReplay: true, onFinished: nil)
         }
@@ -1798,8 +1800,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     func setVoiceChatAvailable(_ available: Bool) {
         guard isVoiceChatAvailable != available else { return }
         isVoiceChatAvailable = available
-        dockChatBtn.isHidden = !available
-        dockMicBtn.isHidden = !available
+        dockChatBtn.isHidden = !(isVoiceChatAvailable && isRealtimeVoiceConfigured)
+        dockMicBtn.isHidden = !isVoiceChatAvailable
+        layoutOverlays()
+    }
+
+    func setRealtimeVoiceConfigured(_ configured: Bool) {
+        guard isRealtimeVoiceConfigured != configured else { return }
+        isRealtimeVoiceConfigured = configured
+        dockChatBtn.isHidden = !(isVoiceChatAvailable && isRealtimeVoiceConfigured)
         layoutOverlays()
     }
 
@@ -2491,7 +2500,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
         // Hairline expanding ripple ring
         let ring = CAShapeLayer()
-        let ringColor: NSColor = (kind == "poke" || kind == "jealous")
+        let ringColor: NSColor = (kind == "poke")
             ? NSColor(calibratedRed: 0.98, green: 0.44, blue: 0.52, alpha: 0.75)
             : palette[0]
         ring.fillColor = NSColor.clear.cgColor
@@ -2517,7 +2526,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.62) { ring.removeFromSuperlayer() }
 
         // Soft outer-halo bokeh orbs (4-5 subtle drifting orbs)
-        let count = (kind == "poke" || kind == "jealous") ? 3 : 5
+        let count = (kind == "poke") ? 3 : 5
         for i in 0..<count {
             let side: CGFloat = (i % 2 == 0) ? -1 : 1
             let sx = origin.x + side * CGFloat.random(in: 14...32)
@@ -2820,7 +2829,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         var list = pick(anims[phase])
         if !list.isEmpty { return list }
         if phase == "busy" { list = pick(anims["working"]) }
-        else if phase == "subtask_done" { list = pick(anims["approval"]); if list.isEmpty { list = pick(anims["happy"]) } }
+        else if phase == "subtask_done" { list = pick(anims["happy"]) }
         else if phase == "all_done" { list = pick(anims["happy"]) }
         if !list.isEmpty { return list }
         let fb = resolveBestClip([], fallbackState: phase == "busy" ? "working" : phase, preferNonIdle: true)

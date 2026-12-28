@@ -233,6 +233,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastCompletedTasks: [CompletedTaskInfo] = []
     private var lastSpeechActive: Bool = false
     private var lastVoiceChatAvailable: Bool = true
+    private var lastRealtimeVoiceConfigured: Bool = false
     private var lastQuotaActive: Bool = false
 
     private let posXKey = "agypet.pet.originX"
@@ -588,6 +589,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.setTasksState(active: lastActiveTasks, completed: lastCompletedTasks)
         metalView.setEdgeDocked(dockedEdge != .none, edge: dockedEdge, peekingHidden: isPeekingHidden)
         metalView.setVoiceChatAvailable(lastVoiceChatAvailable)
+        metalView.setRealtimeVoiceConfigured(lastRealtimeVoiceConfigured)
         metalView.setSpeechActive(lastSpeechActive)
         metalView.setQuotaButtonActive(lastQuotaActive)
         metalView.setState(currentState)
@@ -1261,7 +1263,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             targetX = min(maxX, frame.origin.x + dodgeDist)
         }
 
-        triggerBurstEffect("jealous")
+        triggerBurstEffect("poke")
         startWalkLoop(targetX: targetX, speed: 185.0, willPeekEdge: .none)
     }
 
@@ -1650,6 +1652,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         lastVoiceChatAvailable = available
         if isUsingMetal {
             metalView.setVoiceChatAvailable(available)
+        }
+    }
+
+    func setRealtimeVoiceConfigured(_ configured: Bool) {
+        lastRealtimeVoiceConfigured = configured
+        if isUsingMetal {
+            metalView.setRealtimeVoiceConfigured(configured)
         }
     }
 

@@ -39,7 +39,7 @@ final class BubblePanelController: NSObject {
         switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "thought":
             return .casualThought
-        case "chat", "speech", "speech_sync", "interact", "jealous", "voice_echo", "showcase":
+        case "chat", "speech", "speech_sync", "interact", "voice_echo", "showcase":
             return .casualChat
         case "report":
             return .taskReport
@@ -713,7 +713,6 @@ enum BubblePalette {
 
     static let speakingBorder = CompanionStudioTheme.primaryTintBorder
     static let pausedBorder = CompanionStudioTheme.amberTintBorder
-    static let approvalBorder = CompanionStudioTheme.amberTintBorder
     static let reportSuccessBorder = CompanionStudioTheme.emeraldTintBorder
     static let reportErrorBorder = CompanionStudioTheme.coralTintBorder
 
@@ -744,16 +743,6 @@ enum BubblePalette {
         dark: NSColor.controlAccentColor.withAlphaComponent(0.38)
     )
 
-    static let cuteJealousTop = CompanionStudioTheme.adaptive(
-        light: NSColor(srgbRed: 1.000, green: 0.972, blue: 0.972, alpha: 0.97),
-        dark: NSColor(srgbRed: 0.210, green: 0.145, blue: 0.155, alpha: 0.95)
-    )
-    static let cuteJealousBottom = CompanionStudioTheme.adaptive(
-        light: NSColor(srgbRed: 0.992, green: 0.942, blue: 0.946, alpha: 0.96),
-        dark: NSColor(srgbRed: 0.180, green: 0.125, blue: 0.135, alpha: 0.94)
-    )
-    static let cuteJealousBorder = CompanionStudioTheme.coralTintBorder
-
     static let cuteVoiceEchoTop = CompanionStudioTheme.adaptive(
         light: NSColor(srgbRed: 0.965, green: 0.984, blue: 1.000, alpha: 0.97),
         dark: NSColor(srgbRed: 0.135, green: 0.165, blue: 0.205, alpha: 0.95)
@@ -767,10 +756,6 @@ enum BubblePalette {
     static let cuteSpeakingBorder = CompanionStudioTheme.primary.withAlphaComponent(0.75)
     static let cutePausedBorder = CompanionStudioTheme.amber.withAlphaComponent(0.82)
     static let cuteTextMain = NSColor.labelColor
-    static let cuteTextJealous = CompanionStudioTheme.adaptive(
-        light: NSColor(srgbRed: 0.560, green: 0.120, blue: 0.180, alpha: 1.00),
-        dark: NSColor(srgbRed: 1.000, green: 0.780, blue: 0.800, alpha: 1.00)
-    )
     static let cuteTextEcho = CompanionStudioTheme.adaptive(
         light: NSColor(srgbRed: 0.100, green: 0.250, blue: 0.450, alpha: 1.00),
         dark: NSColor(srgbRed: 0.780, green: 0.900, blue: 1.000, alpha: 1.00)
@@ -787,7 +772,6 @@ enum BubblePalette {
     static let toastText = NSColor.labelColor
     static let textSub = NSColor.secondaryLabelColor
     static let textMuted = NSColor.tertiaryLabelColor
-    static let approvalSummary = NSColor.labelColor
 
     static let accentLav = CompanionStudioTheme.primary
     static let accentPink = CompanionStudioTheme.primary
@@ -1340,7 +1324,6 @@ final class CuteBubbleCardView: NSView {
     enum Variant {
         case thought
         case chat
-        case jealous
         case voiceEcho
     }
 
@@ -1385,10 +1368,6 @@ final class CuteBubbleCardView: NSView {
             topCol = BubblePalette.cuteChatTop
             botCol = BubblePalette.cuteChatBottom
             baseBorder = BubblePalette.cuteChatBorder
-        case .jealous:
-            topCol = BubblePalette.cuteJealousTop
-            botCol = BubblePalette.cuteJealousBottom
-            baseBorder = BubblePalette.cuteJealousBorder
         case .voiceEcho:
             topCol = BubblePalette.cuteVoiceEchoTop
             botCol = BubblePalette.cuteVoiceEchoBottom
@@ -1461,10 +1440,6 @@ final class CuteBubbleCardView: NSView {
             topCol = BubblePalette.cuteChatTop
             botCol = BubblePalette.cuteChatBottom
             baseBorder = BubblePalette.cuteChatBorder
-        case .jealous:
-            topCol = BubblePalette.cuteJealousTop
-            botCol = BubblePalette.cuteJealousBottom
-            baseBorder = BubblePalette.cuteJealousBorder
         case .voiceEcho:
             topCol = BubblePalette.cuteVoiceEchoTop
             botCol = BubblePalette.cuteVoiceEchoBottom
@@ -1626,7 +1601,6 @@ final class GlassCardView: NSView {
         case older
         case speakingActive
         case speakingPaused
-        case approval
         case toast
         case reportSuccess
         case reportError
@@ -1720,7 +1694,6 @@ final class GlassCardView: NSView {
         switch style {
         case .speakingActive: return BubblePalette.speakingBorder
         case .speakingPaused: return BubblePalette.pausedBorder
-        case .approval: return BubblePalette.approvalBorder
         case .reportSuccess: return BubblePalette.reportSuccessBorder
         case .reportError: return BubblePalette.reportErrorBorder
         case .normal, .older, .toast: return BubblePalette.glassBorder
@@ -1812,67 +1785,6 @@ final class WrappingLabel: NSTextField {
         guard let cell = self.cell else { return super.intrinsicContentSize }
         let measured = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: fixedMaxWidth, height: .greatestFiniteMagnitude))
         return NSSize(width: min(fixedMaxWidth, ceil(measured.width) + 2), height: ceil(measured.height) + 2)
-    }
-}
-
-// MARK: - Dynamic Approval Queue Counter Badge ("Needs You (1/N)")
-
-final class ApprovalQueueBadgeView: NSView {
-    private let label: NSTextField
-
-    init(text: String, scale s: CGFloat) {
-        self.label = NSTextField(labelWithString: text)
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.borderWidth = 1.0
-        translatesAutoresizingMaskIntoConstraints = false
-
-        label.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5 * s, weight: .semibold)
-        label.textColor = CompanionStudioTheme.amber
-        label.drawsBackground = false
-        label.isBezeled = false
-        label.isBordered = false
-        label.isEditable = false
-        label.isSelectable = false
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(label)
-
-        let padH = max(6.0, (7.0 * s).rounded())
-        let padV = max(2.0, (3.0 * s).rounded())
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: padH),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -padH),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: padV),
-            label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -padV)
-        ])
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        refreshColors()
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshColors()
-    }
-
-    private func refreshColors() {
-        layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.amberTintFill, for: self)
-        layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.amberTintBorder, for: self)
-    }
-
-    func setText(_ text: String) {
-        label.stringValue = text
-        invalidateIntrinsicContentSize()
-    }
-
-    override func layout() {
-        super.layout()
-        layer?.cornerRadius = bounds.height / 2.0
     }
 }
 

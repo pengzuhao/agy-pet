@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AGY-Pet One-Click Installer for macOS
+# AGY Pet One-Click Installer for macOS
 #
 # Default behavior: downloads the latest prebuilt standalone AgyPet.app.zip
 # (which bundles agy-petd + default flagship pack gemini-chan) from GitHub Releases first,
@@ -31,13 +31,13 @@ INSTALL_DIR=""
 
 usage() {
   cat <<'EOF'
-AGY-Pet 一键安装脚本 (macOS)
+AGY Pet 一键安装脚本 (macOS)
 
 用法:
   # 默认安装（优先下载预编译独立版 AgyPet.app，无 Release 时自动回退源码编译）
   curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash
 
-  # 极简非聊天版（免装 Python/uv/语音模型，仅保留展示、互动、多 Agent 联动与系统感知）
+  # 极简非聊天版（免装 Python/uv/语音模型，仅保留展示、互动、任务播报与多 Agent 联动）
   curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh | bash -s -- --lite
 
   # 强制从源码编译安装
@@ -154,7 +154,7 @@ read_auth_token() {
 
 # 1. OS & Architecture Check
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  fail "AGY-Pet 仅支持 macOS 13+（当前系统: $(uname -s)）。"
+  fail "AGY Pet 仅支持 macOS 13+（当前系统: $(uname -s)）。"
 fi
 
 ARCH="$(uname -m)"
@@ -459,7 +459,7 @@ try_prebuilt_install() {
   fi
 
   if [[ "${START_AFTER}" -eq 1 ]]; then
-    info "启动 AGY-Pet 桌面伴侣（独立版，运行模式: ${TARGET_RUNTIME_MODE}）..."
+    info "启动 AGY Pet 桌面伴侣（独立版，运行模式: ${TARGET_RUNTIME_MODE}）..."
     open "${installed_app}"
     if [[ "${TARGET_RUNTIME_MODE}" == "minimal" ]]; then
       local mode_switched=0
@@ -495,7 +495,7 @@ try_prebuilt_install() {
   fi
 
   echo ""
-  info "🎉 AGY-Pet 预编译独立版安装完成！"
+  info "🎉 AGY Pet 预编译独立版安装完成！"
   echo "  安装版本 : ${INSTALL_EDITION}（运行模式: ${TARGET_RUNTIME_MODE}）"
   echo "  应用位置 : ${installed_app}"
   echo "  快捷命令 : ${BIN_DIR}/agy-pet {start|stop|restart|status|mode|hooks|update|uninstall}"
@@ -567,13 +567,13 @@ if [[ -d "${REPO_ROOT}/.git" && -f "${REPO_ROOT}/daemon/go.mod" ]]; then
 else
   mkdir -p "$(dirname "${REPO_ROOT}")"
   if [[ "${INSTALL_EDITION}" == "lite" ]]; then
-    info "正在以非聊天极简模式稀疏克隆 AGY-Pet 到 ${REPO_ROOT}（跳过 voice-engine、模型与声音素材）..."
+    info "正在以非聊天极简模式稀疏克隆 AGY Pet 到 ${REPO_ROOT}（跳过 voice-engine、模型与声音素材）..."
     git clone --depth 1 --filter=blob:none --no-checkout "${REPO_URL}" "${REPO_ROOT}"
     git -C "${REPO_ROOT}" sparse-checkout init --no-cone
     git -C "${REPO_ROOT}" sparse-checkout set '/*' '!/voice-engine/'
     git -C "${REPO_ROOT}" checkout
   else
-    info "正在克隆 AGY-Pet 全量仓库到 ${REPO_ROOT}..."
+    info "正在克隆 AGY Pet 全量仓库到 ${REPO_ROOT}..."
     git clone --depth 1 "${REPO_URL}" "${REPO_ROOT}"
   fi
 fi
@@ -708,15 +708,15 @@ if [[ "${INSTALL_HOOKS}" -eq 1 ]]; then
   fi
 fi
 
-# 9. Launch AGY-Pet
+# 9. Launch AGY Pet
 if [[ "${START_AFTER}" -eq 1 ]]; then
-  info "启动 AGY-Pet 桌面伴侣（运行模式: ${TARGET_RUNTIME_MODE}）..."
+  info "启动 AGY Pet 桌面伴侣（运行模式: ${TARGET_RUNTIME_MODE}）..."
   "${REPO_ROOT}/scripts/stop.sh" >/dev/null 2>&1 || true
   "${REPO_ROOT}/scripts/start.sh" --mode "${TARGET_RUNTIME_MODE}"
 fi
 
 echo ""
-info "🎉 AGY-Pet 源码编译安装完成！"
+info "🎉 AGY Pet 源码编译安装完成！"
 echo "  安装版本 : ${INSTALL_EDITION}（默认运行模式: ${TARGET_RUNTIME_MODE}）"
 echo "  安装目录 : ${REPO_ROOT}"
 echo "  快捷命令 : ${CLI_PATH} {start|stop|restart|status|mode|hooks|update|uninstall}"

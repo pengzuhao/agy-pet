@@ -146,7 +146,7 @@
   async function runAgentMutation(agentId, action, btnEl) {
     if (!agentId) return;
     if (btnEl) btnEl.disabled = true;
-    setAgentStatus(action === 'install' ? `正在一键配置 ${agentId}（自动备份原配置）…` : `正在安全移除 ${agentId} 的 AGY-Pet 接入项…`);
+    setAgentStatus(action === 'install' ? `正在一键配置 ${agentId}（自动备份原配置）…` : `正在安全移除 ${agentId} 的 AGY Pet 接入项…`);
     if (bridge) {
       postNative({ type: 'agentMutation', agentId, action });
       return;

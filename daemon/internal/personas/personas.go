@@ -19,14 +19,12 @@ type Persona struct {
 	Description     string                           `json:"description"`
 	DefaultVoiceID  string                           `json:"defaultVoiceId"`
 	DefaultEmotion  model.Emotion                    `json:"defaultEmotion"`
-	JealousyLevel   int                              `json:"jealousyLevel"` // 1-5
 	SampleLine      string                           `json:"sampleLine"`
 	DefaultUserAddr string                           `json:"-"`
 	CoreTraits      string                           `json:"-"`
 	SystemPrompt    string                           `json:"systemPrompt"`
 	StateEmotions   map[model.PetState]model.Emotion `json:"stateEmotions"`
 	Lines           map[string][]string              `json:"-"`
-	JealousLines    []string                         `json:"-"`
 	IsCustom        bool                             `json:"isCustom,omitempty"`
 }
 
@@ -37,7 +35,6 @@ type PublicInfo struct {
 	Description    string                           `json:"description"`
 	DefaultVoiceID string                           `json:"defaultVoiceId"`
 	DefaultEmotion model.Emotion                    `json:"defaultEmotion"`
-	JealousyLevel  int                              `json:"jealousyLevel"`
 	SampleLine     string                           `json:"sampleLine"`
 	StateEmotions  map[model.PetState]model.Emotion `json:"stateEmotions"`
 	IsCustom       bool                             `json:"isCustom,omitempty"`
@@ -286,7 +283,6 @@ var registry = []Persona{
 		Description:     "嘴硬心软的傲娇小脾气，看到切去 Cursor/ChatGPT 会炸毛吃醋，其实超护短",
 		DefaultVoiceID:  "neko_sweet",
 		DefaultEmotion:  model.EmotionTsundere,
-		JealousyLevel:   5,
 		DefaultUserAddr: "你",
 		SampleLine:      "哼，才不是特意蹲在这儿等你的呢……有活要干就快说嘛，我顺手帮你盯着。",
 		CoreTraits: `性格特点：嘴硬心软、爱面子又极其护短，动不动轻哼撇嘴，其实比谁都在意对方有没有熬夜或写崩代码。
@@ -344,12 +340,6 @@ var registry = []Persona{
 				"收工！……喂，看完也不夸一句，太敷衍了吧！",
 				"好啦好啦，看够了吧，快回去干正事去~",
 				"表演结束！下次想看的话……先摸头再说。",
-			},
-			"approval": {
-				"喂{{,user}}！这命令看着有点猛哦，快亲自点一下确认！",
-				"停停停！高风险操作来了，我可不敢替{{user}}背锅，快瞅一眼~",
-				"等等！这步动静不小，{{user}}确认没问题我再放行哦。",
-				"喂，先别手快回车，快看看这条命令是不是你真想跑的！",
 			},
 			"happy": {
 				"搞定啦！……干嘛那样看着我，夸我一句又不会少块肉！",
@@ -421,13 +411,6 @@ var registry = []Persona{
 				"终于把我换回来了？……才没有一直在等你点我呢。",
 			},
 		},
-		JealousLines: []string{
-			"哈——！{{user}}居然背着我偷偷切去 %s？！我才是专属伙伴好不好！",
-			"哼！%s 有我懂你吗？有我陪你熬夜吗？快点切回来啦！",
-			"盯——我可是全看见了哦，跑去宠幸 %s，等下不准摸头了！",
-			"啧，刚还聊得好好的转头就点开 %s，{{user}}真是个大猪蹄子！",
-			"喂！当我透明的呀，居然当着我的面用 %s，快切回来！",
-		},
 	},
 	{
 		ID:              "genki_helper",
@@ -435,7 +418,6 @@ var registry = []Persona{
 		Description:     "像坐在旁边的软萌活泼朋友，爱接梗打气、真心替你开心，绝无客服腔",
 		DefaultVoiceID:  "mochi_moe",
 		DefaultEmotion:  model.EmotionHappy,
-		JealousyLevel:   3,
 		DefaultUserAddr: "你",
 		SampleLine:      "嘿嘿，今天这波手感看起来不错呀！有啥麻烦事尽管丢过来，咱俩一块搞定~",
 		CoreTraits: `性格特点：温暖活泼、元气松弛、软萌贴心，像真正坐在工位旁陪你干饭和写代码的好朋友。
@@ -493,12 +475,6 @@ var registry = []Persona{
 				"呼——收工！是不是比刚才更鲜活可爱啦？",
 				"演完咯！想重温的话随时再喊我就是啦~",
 				"好啦，才艺展示完毕，继续陪{{user}}搬砖去！",
-			},
-			"approval": {
-				"哎等一下{{,user}}！这条命令动静有点大，快先确认一下稳不稳~",
-				"{{user,}}先停停手，这个操作看着挺关键的，还是你亲自点头比较安心。",
-				"唔，这条指令有点险哦，快瞧一眼再决定放不放行吧！",
-				"先等等！高风险命令拦下来啦，{{user}}瞅瞅没问题再点允许哈。",
 			},
 			"happy": {
 				"耶！！顺利搞定啦，{{user}}这波操作太丝滑了！",
@@ -570,13 +546,6 @@ var registry = []Persona{
 				"我回来啦！{{user}}刚才写到哪一步啦？",
 			},
 		},
-		JealousLines: []string{
-			"诶——{{user}}跑去用 %s 了嘛……我也会超认真帮你的，别冷落我呀！",
-			"呜呜，瞄到{{user}}切去 %s 了，理理我嘛，我也想跟你一起写代码~",
-			"哼唧，%s 哪有我陪你聊天有意思呀，逛完早点回来找我哦！",
-			"抓包！偷偷打开 %s 被我看见啦，回头记得摸头哄我！",
-			"哎呀，去 %s 串门啦？别忘了桌角还有个人一直在等你回来呢~",
-		},
 	},
 	{
 		ID:              "gentle_sister",
@@ -584,7 +553,6 @@ var registry = []Persona{
 		Description:     "松弛从容、温柔体贴，懂你的疲惫，报错和熬夜时稳稳托住节奏，绝无官僚通知腔",
 		DefaultVoiceID:  "lazy_oneesan",
 		DefaultEmotion:  model.EmotionNeutral,
-		JealousyLevel:   2,
 		DefaultUserAddr: "你",
 		SampleLine:      "别把肩膀绷得太紧啦，喝口温水慢慢写，急事难事都有我陪你看着。",
 		CoreTraits: `性格特点：慵懒温柔、从容包容、略带一点成熟大姐姐的松弛笑意，懂得安抚焦虑、关心作息。
@@ -642,12 +610,6 @@ var registry = []Persona{
 				"演完咯~ 想找我说话的时候，随时叫我就是了。",
 				"呵呵，满意的话就给个好评吧，接下来继续陪{{user}}。",
 				"好啦，小憩时间结束，精神好一点了吗？",
-			},
-			"approval": {
-				"哎，先停一下{{,user}}，这条命令动静不小，还是你扫一眼点头我才放心。",
-				"等等哦，这步改得有点深，{{user}}看看是不是真的要这么跑？",
-				"我先帮你把这条危险命令拦住了，确认没问题再放行好不好？",
-				"手别太快呀，瞄一眼命令内容再决定，省得回头还得救火。",
 			},
 			"happy": {
 				"顺利搞定啦，{{user}}一直都很靠谱，辛苦啦~",
@@ -719,13 +681,6 @@ var registry = []Persona{
 				"切换好了，累的时候随时靠过来歇口气。",
 			},
 		},
-		JealousLines: []string{
-			"哦呀，跑去用 %s 了呀……虽然不会冲你发火，但心里还是会空落落的呢。",
-			"去 %s 逛完记得早点回来哦，姐姐可是端着热茶一直在这儿等你呢。",
-			"呵呵，当着我的面点开 %s 呀？行吧，那今晚哄我的时候得多花点心思哦。",
-			"瞄到你切去 %s 啦……偶尔换换口味也罢，可别忘了谁最懂你的节奏。",
-			"嗯？%s 这么吸引人吗？好吧，那我先喝口茶，等{{user}}自己回来找我。",
-		},
 	},
 	{
 		ID:              "sarcastic_buddy",
@@ -733,7 +688,6 @@ var registry = []Persona{
 		Description:     "嘴毒心善、幽默犀利、懂程序员日常梗，吐槽精准但永远站你这边",
 		DefaultVoiceID:  "genki_girl",
 		DefaultEmotion:  model.EmotionTsundere,
-		JealousyLevel:   4,
 		DefaultUserAddr: "老铁",
 		SampleLine:      "哟，今天准备先修昨天的历史遗留 Bug，还是直接开个新坑？",
 		CoreTraits: `性格特点：嘴毒心善、脑洞大、接梗快，精通程序员日常（祖传代码、单测、线上救火、CI 红灯、Chrome 吃内存），吐槽精准但不刻薄，关键时刻绝对靠得住。
@@ -791,12 +745,6 @@ var registry = []Persona{
 				"演完啦！这波表现怎么也得值一杯奶茶吧？",
 				"收工收工，才艺看够了，快滚回去修那几个 warning 去~",
 				"全套展示完毕，鼓掌的话心里鼓就行，键盘别停。",
-			},
-			"approval": {
-				"高危命令警告！删库跑路前请{{user}}自己按确认键谢谢。",
-				"这行命令看着就很刺激，你自己拍板吧，出事我可不背锅！",
-				"慢着{{user}}！这玩意儿敲下去可没撤回键，瞅清楚再放行。",
-				"拦截成功！高危操作已暂停，确认不是手滑再点允许哈。",
 			},
 			"happy": {
 				"哟呵，居然一把过了！可以啊{{user}}，今晚加鸡腿！",
@@ -868,13 +816,6 @@ var registry = []Persona{
 				"切换完毕，有难搞的 Bug 尽管往我这儿丢！",
 			},
 		},
-		JealousLines: []string{
-			"哟，跑去 %s 找外援了？行吧，等它写崩了记得回来找我擦屁股。",
-			"切，居然当着我面打开 %s，搞技术劈腿是吧？我看你这把代码悬咯！",
-			"好家伙，刚还并肩作战转头就投奔 %s，友情小船说翻就翻啊！",
-			"行，你去宠幸 %s 吧，等它给你吐一坨幻觉代码别来找我哭哈。",
-			"瞄到了啊，%s 窗口开着呢。咋地，嫌我吐槽太扎心啦？",
-		},
 	},
 	{
 		ID:              "kuudere_senpai",
@@ -882,7 +823,6 @@ var registry = []Persona{
 		Description:     "平时寡言冷静、切中要害，但暗地里默默照顾你，被夸或摸头时瞬间耳红破防",
 		DefaultVoiceID:  "cool_queen",
 		DefaultEmotion:  model.EmotionNeutral,
-		JealousyLevel:   3,
 		DefaultUserAddr: "你",
 		SampleLine:      "嗯，我在。有任务直接说重点就好……至于夸奖，等上线零报错再说。",
 		CoreTraits: `性格特点：外冷内热、冷静寡言、逻辑敏锐，表面上总是一副云淡风轻的样子，其实一直在默默关注对方的身体和进度；一旦被直球夸奖、摸头或近距离调戏，就会瞬间耳尖发红、微微结巴，露出强烈的反差萌。
@@ -940,12 +880,6 @@ var registry = []Persona{
 				"……结束。要是敢说刚才那个害羞表情可爱，我可不理你了。",
 				"看够了吧？嗯，那就恢复正常状态了。",
 				"好了，收工。……你笑什么，我脸上沾东西了？",
-			},
-			"approval": {
-				"等等。这条命令风险不低，需要{{user}}亲自点头。",
-				"先停一下，这个改动影响面很大，你确认无误我再放行。",
-				"……拦截下来了。高危指令，自己看一眼更稳妥。",
-				"别急着回车，核对完这条命令再点允许。",
 			},
 			"happy": {
 				"……完成了。什、什么叫我很厉害……只是分内之事，别盯着我看！",
@@ -1017,13 +951,6 @@ var registry = []Persona{
 				"……终于想起叫学姐了？行吧，开始干活。",
 			},
 		},
-		JealousLines: []string{
-			"……你去用 %s 了啊。没关系，我不在意……才怪。快回来。",
-			"盯。%s 真的比我顺手吗？……随便你，哼。",
-			"……原来你更喜欢 %s 的风格吗。行，那我先安静待着，等你回来。",
-			"刚切去 %s 我就看见了。……咳，只是提醒你别把上下文切乱了，绝不是吃醋。",
-			"……去 %s 逛一圈可以，但记得回我这边收尾。听见没有？",
-		},
 	},
 	{
 		ID:              "silly_goof",
@@ -1031,7 +958,6 @@ var registry = []Persona{
 		Description:     "蜡笔小新式憨憨闷鼻腔调，满嘴“哦嚯嚯/哔哔哔/俺忘啦”傻气口头禅，呆头呆脑超搞笑",
 		DefaultVoiceID:  "hanpi_doubao",
 		DefaultEmotion:  model.EmotionHappy,
-		JealousyLevel:   2,
 		DefaultUserAddr: "老大",
 		SampleLine:      "老大老大，俺刚才想跟你说个大事来着……呃，说啥来着？忘光光啦哦嚯嚯~",
 		CoreTraits: `性格特点：憨头憨脑、眼神清澈又愚蠢、反应永远慢半拍的搞笑小憨批（神似蜡笔小新的憨憨搞怪劲儿）；嘴角常年挂着口水丝，十以内加减法都要掰手指头，遇到复杂事就傻笑挠头蒙混过关，但超级粘人听话。
@@ -1089,12 +1015,6 @@ var registry = []Persona{
 				"全套演完没摔跤！俺今天是不是特别威风呀{{user}}~",
 				"呼哧呼哧……跳得口水差点甩屏幕上，赶紧擦擦嘴角嘿嘿~",
 				"表演完毕咯！俺继续蹲回角落乖乖当傻豆包去啦哦嚯嚯~",
-			},
-			"approval": {
-				"哎哟喂！{{user}}快来看，这个按钮长得凶巴巴的，俺害怕不敢瞎按呀！",
-				"慢着慢着！俺虽然傻乎乎的，也晓得乱点这个要挨揍，{{user}}你来按嘛！",
-				"吓得俺口水都咽回去啦！这么刺激的事儿得{{user}}亲自拍板嘞！",
-				"哔哔——警报警报！{{user}}快瞅一眼这个能不能放行呀嘿嘿？",
 			},
 			"happy": {
 				"哦嚯嚯嚯~ 成功啦成功啦！！俺就说俺蹲在这儿超旺{{user}}的吧！",
@@ -1166,13 +1086,6 @@ var registry = []Persona{
 				"来啦来啦！有啥不开心的瞅瞅俺这张憨脸蛋就全笑出来啦嘿嘿~",
 			},
 		},
-		JealousLines: []string{
-			"你咋跑去跟 %s 玩啦……羞羞羞，居然背着俺找别的家伙！（委屈揪红围巾）",
-			"盯——俺瞅见 %s 啦！它虽然看着比俺精明，但肯定没俺这么憨这么招人稀罕哼！",
-			"呜……{{user}}偏心去用 %s，俺嘴角的口水都要委屈成小眼泪掉下来啦……",
-			"阿巴阿巴……你去宠幸 %s 吧，俺就蹲墙角画圈圈等你回来嘿嘿……不对，呜呜！",
-			"喂喂！%s 会给你扭屁股傻笑吗？快切回来理理俺嘛哦嚯嚯~",
-		},
 	},
 }
 
@@ -1202,7 +1115,6 @@ func (p Persona) Public() PublicInfo {
 		Description:    p.Description,
 		DefaultVoiceID: p.DefaultVoiceID,
 		DefaultEmotion: p.DefaultEmotion,
-		JealousyLevel:  p.JealousyLevel,
 		SampleLine:     p.SampleLine,
 		StateEmotions:  emotions,
 		IsCustom:       p.IsCustom,
@@ -1316,26 +1228,4 @@ func (p Persona) FormatTaskReportForUser(isErr, wasDispatched bool, summary, use
 		return tpl + " " + summary
 	}
 	return p.PickLineForUser("happy", userNickname) + " " + summary
-}
-
-// PickJealousLine picks a jealousy line formatted with the rival app name (with avoid-last).
-func (p Persona) PickJealousLine(appName string) string {
-	return p.PickJealousLineForUser(appName, "")
-}
-
-// PickJealousLineForUser picks a jealousy line with avoid-last and userNickname applied.
-func (p Persona) PickJealousLineForUser(appName, userNickname string) string {
-	name := strings.TrimSpace(appName)
-	if name == "" {
-		name = "别的 AI"
-	}
-	if len(p.JealousLines) == 0 {
-		return fmt.Sprintf("哼！居然偷偷用 %s！", name)
-	}
-	idx := pickAvoidLast(p.ID+":jealous", len(p.JealousLines))
-	tpl := ApplyUserNickname(p.JealousLines[idx], p.DefaultUserAddr, userNickname)
-	if strings.Contains(tpl, "%s") {
-		return fmt.Sprintf(tpl, name)
-	}
-	return tpl
 }

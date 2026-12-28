@@ -4,11 +4,11 @@
     "name": "pengzuhao",
     "url": "https://github.com/pengzuhao"
   },
-  "description": "AGY-Pet local-first cross-platform AI desktop companion plugin marketplace",
+  "description": "AGY Pet local-first macOS AI desktop companion plugin marketplace",
   "plugins": [
     {
       "name": "agy-pet",
-      "description": "Local-first AI desktop companion with 12+ animated character packs, lifecycle hooks, approval cards, and MCP pet controls.",
+      "description": "Local-first macOS AI desktop companion with animated character packs, lifecycle hooks, voice task reports, and MCP pet controls.",
       "version": "2.1.0",
       "source": "./"
     }

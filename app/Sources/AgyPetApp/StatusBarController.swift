@@ -15,14 +15,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var isEdgeDocked: Bool = false
     var isShowInDockEnabled: Bool = true
     var isLaunchAtLoginEnabled: Bool = false
-    var isShowcaseActive: Bool = false
     var isTranscriptDrawerVisible: Bool = false
     var voiceTranscriptTurnCount: Int = 0
     var isSpeechActive: Bool = false
     var isSpeechPaused: Bool = false
     var runningTaskCount: Int = 0
-    var personas: [PersonaPreset] = PersonaPreset.defaults
-    var voices: [VoicePreset] = VoicePreset.defaults
     var packs: [PackInfo] = PackInfo.defaults
 
     var onStartVoice: ((VoiceHotkeyMode) -> Void)?
@@ -30,27 +27,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onStopSpeech: (() -> Void)?
     var onTogglePauseSpeech: (() -> Void)?
     var onSkipSpeech: (() -> Void)?
-    var onToggleTTS: (() -> Void)?
     var onSelectRuntimeMode: ((String) -> Void)?
-    var onSelectTaskReportMode: ((String) -> Void)?
-    var onSelectSTTBackend: ((String) -> Void)?
     var onSelectVoiceVerbosity: ((String) -> Void)?
     var onToggleTranscriptDrawer: (() -> Void)?
     var onShowQuota: (() -> Void)?
-    var onToggleShowcase: (() -> Void)?
-    var onUpdatePackIdleMotion: ((String, PackIdleMotionConfig) -> Void)?
     var onOpenMotionPickerInSettings: (() -> Void)?
-    var onSelectScale: ((Double) -> Void)?
-    var onSelectMood: ((String) -> Void)?
-    var onSelectBubblePosition: ((String) -> Void)?
-    var onSelectFxLevel: ((String) -> Void)?
-    var onSelectMotionSpeed: ((String) -> Void)?
     var onSelectPack: ((String) -> Void)?
-    var onSelectPersona: ((String) -> Void)?
-    var onSelectVoice: ((String) -> Void)?
-    var onToggleSceneBackground: (() -> Void)?
-    var onTogglePatrol: (() -> Void)?
-    var onNextDailyScene: (() -> Void)?
     var onToggleAntiScreenshare: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     var onTogglePetVisible: (() -> Void)?
@@ -65,13 +47,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         super.init()
 
         if let button = statusItem.button {
-            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "AGY-Pet") {
+            if let img = NSImage(systemSymbolName: "sparkles", accessibilityDescription: "AGY Pet") {
                 img.isTemplate = true
                 button.image = img
             } else {
                 button.title = "✦"
             }
-            button.toolTip = "AGY-Pet · 桌面伴侣"
+            button.toolTip = "AGY Pet · 桌面伴侣"
         }
 
         menu.delegate = self
@@ -176,7 +158,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         // 1. Live Status Header
         let activePack = packs.first(where: { $0.id == currentConfig.packId })
-        let packLabel = activePack?.selfName ?? activePack?.name ?? "AGY-Pet"
+        let packLabel = activePack?.selfName ?? activePack?.name ?? "AGY Pet"
         let headerTitle: String
         if !daemonConnected {
             headerTitle = "\(packLabel) · 离线"
@@ -211,52 +193,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        // 3. Simplex Voice Actions & Reserved Realtime Entry
+        // 3. Voice Submenu (Consolidated)
         if currentConfig.isVoiceChatAvailable {
-            menu.addItem(makeItem(
-                title: "按住语音问答",
-                symbol: "mic",
-                action: #selector(handleVoiceAuto),
-                keyEquivalent: " ",
-                modifiers: [.option],
-                toolTip: "按住 ⌥Space 语音问答，或按住 ⌥⇧Space 直发侧边栏任务"
-            ))
-
-            menu.addItem(makeItem(
-                title: "语音直发任务",
-                symbol: "paperplane",
-                action: #selector(handleVoiceDispatch),
-                keyEquivalent: " ",
-                modifiers: [.option, .shift],
-                toolTip: "按住 ⌥⇧Space 直接派发任务至侧边栏"
-            ))
-
-            let rtProvider = currentConfig.resolvedRealtimeProvider
-            let rtTitle = rtProvider.isConfigured
-                ? "实时语音（\(rtProvider.displayLabel)）"
-                : "实时语音（待接入实时模型）"
-            menu.addItem(makeItem(
-                title: rtTitle,
-                symbol: "waveform.and.mic",
-                action: #selector(handleRealtimeVoiceEntry),
-                keyEquivalent: " ",
-                modifiers: [.control, .option],
-                toolTip: "预留原生实时语音模型入口（Gemini Live / Realtime API）"
-            ))
-
-            menu.addItem(buildVoiceVerbositySubmenu())
-
-            let drawerTitle = voiceTranscriptTurnCount > 0
-                ? "语音对话回顾抽屉（\(voiceTranscriptTurnCount)）"
-                : "语音对话回顾抽屉"
-            menu.addItem(makeItem(
-                title: drawerTitle,
-                symbol: "clock.arrow.circlepath",
-                action: #selector(handleToggleTranscriptDrawer),
-                state: isTranscriptDrawerVisible ? .on : .off,
-                toolTip: "查看本次会话语音问答记录与 L3 详情卡"
-            ))
-
+            menu.addItem(buildVoiceSubmenu())
             menu.addItem(.separator())
         } else if voiceTranscriptTurnCount > 0 || isTranscriptDrawerVisible {
             menu.addItem(makeItem(
@@ -334,13 +273,13 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         // 7. Lifecycle
         menu.addItem(makeItem(
-            title: "重启 AGY-Pet",
+            title: "重启 AGY Pet",
             symbol: "arrow.triangle.2.circlepath",
             action: #selector(handleRelaunchApp)
         ))
 
         menu.addItem(makeItem(
-            title: "退出 AGY-Pet",
+            title: "退出 AGY Pet",
             action: #selector(handleQuit),
             keyEquivalent: "q",
             modifiers: [.command]
@@ -348,6 +287,59 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     }
 
     // MARK: - Submenu Builders
+
+    private func buildVoiceSubmenu() -> NSMenuItem {
+        let parent = makeItem(title: "语音", symbol: "mic")
+        let sub = NSMenu()
+        sub.autoenablesItems = false
+
+        sub.addItem(makeItem(
+            title: "按住语音问答",
+            symbol: "mic",
+            action: #selector(handleVoiceAuto),
+            keyEquivalent: " ",
+            modifiers: [.option],
+            toolTip: "按住 ⌥Space 语音问答，或按住 ⌥⇧Space 直发侧边栏任务"
+        ))
+
+        sub.addItem(makeItem(
+            title: "语音直发任务",
+            symbol: "paperplane",
+            action: #selector(handleVoiceDispatch),
+            keyEquivalent: " ",
+            modifiers: [.option, .shift],
+            toolTip: "按住 ⌥⇧Space 直接派发任务至侧边栏"
+        ))
+
+        let rtProvider = currentConfig.resolvedRealtimeProvider
+        if rtProvider.isConfigured {
+            sub.addItem(makeItem(
+                title: "实时语音（\(rtProvider.displayLabel)）",
+                symbol: "waveform.and.mic",
+                action: #selector(handleRealtimeVoiceEntry),
+                keyEquivalent: " ",
+                modifiers: [.control, .option],
+                toolTip: "使用已配置的原生实时语音模型（\(rtProvider.displayLabel)）"
+            ))
+        }
+
+        sub.addItem(.separator())
+        sub.addItem(buildVoiceVerbositySubmenu())
+
+        let drawerTitle = voiceTranscriptTurnCount > 0
+            ? "语音对话回顾抽屉（\(voiceTranscriptTurnCount)）"
+            : "语音对话回顾抽屉"
+        sub.addItem(makeItem(
+            title: drawerTitle,
+            symbol: "clock.arrow.circlepath",
+            action: #selector(handleToggleTranscriptDrawer),
+            state: isTranscriptDrawerVisible ? .on : .off,
+            toolTip: "查看本次会话语音问答记录与 L3 详情卡"
+        ))
+
+        parent.submenu = sub
+        return parent
+    }
 
     private func buildVoiceVerbositySubmenu() -> NSMenuItem {
         let current = VoiceVerbosity.normalize(currentConfig.voiceVerbosity)
@@ -480,10 +472,8 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     @objc private func handleStopSpeech() { onStopSpeech?() }
     @objc private func handleTogglePauseSpeech() { onTogglePauseSpeech?() }
     @objc private func handleSkipSpeech() { onSkipSpeech?() }
-    @objc private func handleToggleTTS() { onToggleTTS?() }
     @objc private func handleToggleTranscriptDrawer() { onToggleTranscriptDrawer?() }
     @objc private func handleShowQuota() { onShowQuota?() }
-    @objc private func handleToggleShowcase() { onToggleShowcase?() }
     @objc private func handleOpenMotionPickerInSettings() { onOpenMotionPickerInSettings?() }
     @objc private func handleToggleAntiScreenshare() { onToggleAntiScreenshare?() }
     @objc private func handleOpenSettings() { onOpenSettings?() }

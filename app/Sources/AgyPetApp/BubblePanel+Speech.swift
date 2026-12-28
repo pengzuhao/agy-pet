@@ -125,22 +125,17 @@ extension BubblePanelController {
 
     private func cuteVariant(for item: StackedBubbleItem) -> CuteBubbleCardView.Variant {
         let lowerKind = item.kind.lowercased()
-        let lowerEmotion = item.emotion.lowercased()
         if lowerKind == "thought" {
             return .thought
         }
         if lowerKind == "voice_echo" {
             return .voiceEcho
         }
-        if lowerEmotion == "tsundere" {
-            return .jealous
-        }
         return .chat
     }
 
     private func cuteTextColor(for variant: CuteBubbleCardView.Variant) -> NSColor {
         switch variant {
-        case .jealous: return BubblePalette.cuteTextJealous
         case .voiceEcho: return BubblePalette.cuteTextEcho
         case .thought, .chat: return BubblePalette.cuteTextMain
         }

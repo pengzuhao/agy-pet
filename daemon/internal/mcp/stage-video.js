@@ -872,7 +872,7 @@ void main() {
   }
 
   /**
-   * High-level video pet choreography controller shared across web pet stages (e.g. Windows WPF WebView2).
+   * High-level video pet choreography controller shared across web pet stages.
    * Handles clip alignment manifest hydration, playback speeds, shuffle-bag idle rotation,
    * work/busy phase looping, smooth end-of-cycle state transitions, flipX, and sleeping energy throttling.
    */
@@ -981,7 +981,7 @@ void main() {
         if (this._customPhaseClips('packWorkMotions').length > 0) return 'working';
         return 'thinking';
       }
-      if (st === 'approval' || st === 'error') return st;
+      if (st === 'error') return st;
       return '';
     }
 

@@ -452,9 +452,7 @@ func buildImportedV3Manifest(packID, name, selfName, archetype, modelRelPath str
 			"working":  {"/packs/_animations/bvh/sit_idle3.bvh", "/packs/_animations/bvh/action_gaming.bvh"},
 			"speaking": {"/packs/_animations/vrma/greeting2.vrma", "/packs/_animations/bvh/caring.bvh"},
 			"happy":    {"/packs/_animations/vrma/clapping.vrma", "/packs/_animations/vrma/greeting.vrma"},
-			"jealous":  {"/packs/_animations/vrma/angry.vrma"},
 			"error":    {"/packs/_animations/vrma/sad.vrma"},
-			"approval": {"/packs/_animations/vrma/surprised.vrma"},
 			"sleeping": {"/packs/_animations/vrma/sleepy.vrma"},
 			"walk":     {"/packs/_animations/bvh/action_walk.bvh"},
 		}
@@ -482,9 +480,7 @@ func buildImportedV3Manifest(packID, name, selfName, archetype, modelRelPath str
 			"working":  {"/packs/_animations/bvh/action_gaming.bvh"},
 			"speaking": {"/packs/_animations/vrma/greeting2.vrma", "/packs/_animations/vrma/relax.vrma"},
 			"happy":    {"/packs/_animations/vrma/jump.vrma", "/packs/_animations/bvh/dance_rumba.bvh"},
-			"jealous":  {"/packs/_animations/bvh/annoyance.bvh", "/packs/_animations/vrma/angry.vrma"},
 			"error":    {"/packs/_animations/vrma/sad.vrma"},
-			"approval": {"/packs/_animations/vrma/surprised.vrma"},
 			"sleeping": {"/packs/_animations/vrma/sleepy.vrma"},
 			"walk":     {"/packs/_animations/bvh/action_walk.bvh", "/packs/_animations/bvh/action_jog.bvh"},
 		}
@@ -513,9 +509,7 @@ func buildImportedV3Manifest(packID, name, selfName, archetype, modelRelPath str
 			"working":  {"/packs/_animations/bvh/action_gaming.bvh", "/packs/_animations/bvh/sit_idle3.bvh"},
 			"speaking": {"/packs/_animations/bvh/caring.bvh", "/packs/_animations/vrma/greeting2.vrma"},
 			"happy":    {"/packs/_animations/vrma/peace_sign.vrma", "/packs/_animations/vrma/spin.vrma"},
-			"jealous":  {"/packs/_animations/vrma/angry.vrma"},
 			"error":    {"/packs/_animations/vrma/sad.vrma"},
-			"approval": {"/packs/_animations/vrma/surprised.vrma"},
 			"sleeping": {"/packs/_animations/vrma/sleepy.vrma"},
 			"walk":     {"/packs/_animations/bvh/action_walk.bvh"},
 		}

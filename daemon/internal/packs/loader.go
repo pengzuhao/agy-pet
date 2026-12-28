@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -47,13 +46,8 @@ func PackAliases(packID string) []string {
 	return []string{id}
 }
 
-// DefaultUserPacksDir returns ~/.config/agy-pet/packs on macOS/Linux or %APPDATA%\agy-pet\packs on Windows.
+// DefaultUserPacksDir returns ~/.config/agy-pet/packs.
 func DefaultUserPacksDir() string {
-	if runtime.GOOS == "windows" {
-		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
-			return filepath.Join(appData, "agy-pet", "packs")
-		}
-	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return filepath.Join(".", "packs")

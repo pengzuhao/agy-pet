@@ -40,4 +40,27 @@ func TestImportAndDeleteCustomPersona(t *testing.T) {
 	if Valid(p.ID) {
 		t.Fatalf("expected deleted custom persona gone")
 	}
+
+	// Backward compatibility: legacy persona JSON with removed jealousyLevel/jealousLines/approval fields must still import cleanly.
+	legacyJSON := []byte(`{
+		"id": "legacy_custom_test",
+		"name": "旧版自定义性格",
+		"systemPrompt": "自然简短口语回复。",
+		"jealousyLevel": 4,
+		"jealousLines": ["哼，跑去用 %s 了？"],
+		"lines": {
+			"pet": ["摸头很开心~"],
+			"approval": ["高危操作请确认"]
+		}
+	}`)
+	legacy, err := ImportCustom(legacyJSON)
+	if err != nil {
+		t.Fatalf("ImportCustom legacy JSON failed: %v", err)
+	}
+	if !Valid(legacy.ID) {
+		t.Fatalf("expected legacy custom persona registered")
+	}
+	if err := DeleteCustom(legacy.ID); err != nil {
+		t.Fatalf("DeleteCustom legacy failed: %v", err)
+	}
 }

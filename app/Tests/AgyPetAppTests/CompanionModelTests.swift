@@ -134,4 +134,65 @@ final class CompanionModelTests: XCTestCase {
         XCTAssertEqual(resp.provider, "none")
         XCTAssertEqual(resp.message, "尚未接入实时语音模型，当前请使用按键问答或语音派活")
     }
+
+    // MARK: - 5. Menu Consolidation, Realtime UI Gating & Edge-Dock Report Muting
+
+    @MainActor
+    func testStatusBarVoiceSubmenuHidesUnconfiguredRealtimeAndUsesUnifiedBranding() {
+        let controller = StatusBarController()
+        controller.currentConfig = .default
+
+        let menu = controller.buildContextMenu()
+        let topTitles = menu.items.map(\.title)
+        XCTAssertTrue(topTitles.contains("语音"))
+        XCTAssertFalse(topTitles.contains("按住语音问答"))
+        XCTAssertFalse(topTitles.contains("语音直发任务"))
+        XCTAssertTrue(topTitles.contains("重启 AGY Pet"))
+        XCTAssertTrue(topTitles.contains("退出 AGY Pet"))
+        XCTAssertFalse(topTitles.contains(where: { $0.contains("AGY-Pet") }))
+
+        let voiceSubmenu = menu.items.first(where: { $0.title == "语音" })?.submenu
+        XCTAssertNotNil(voiceSubmenu)
+        let voiceTitles = voiceSubmenu?.items.map(\.title) ?? []
+        XCTAssertTrue(voiceTitles.contains("按住语音问答"))
+        XCTAssertTrue(voiceTitles.contains("语音直发任务"))
+        XCTAssertFalse(voiceTitles.contains(where: { $0.contains("实时语音") }))
+
+        var configured = AppConfig.default
+        configured.realtimeVoiceProvider = "gemini_live"
+        controller.currentConfig = configured
+        let configuredMenu = controller.buildContextMenu()
+        let configuredVoiceTitles = configuredMenu.items.first(where: { $0.title == "语音" })?.submenu?.items.map(\.title) ?? []
+        XCTAssertTrue(configuredVoiceTitles.contains("实时语音（Gemini Live API）"))
+    }
+
+    @MainActor
+    func testHotkeyManagerSkipsRealtimeShortcutWhenUnconfigured() {
+        let manager = HotkeyManager()
+        defer { manager.unregister() }
+
+        manager.register(realtimeVoiceConfigured: false)
+        XCTAssertFalse(manager.realtimeVoiceConfigured)
+        XCTAssertFalse(manager.registrationStatuses.contains(where: { $0.id == "realtime_voice" }))
+        XCTAssertTrue(manager.registrationStatuses.contains(where: { $0.id == "voice_auto" }))
+        XCTAssertTrue(manager.registrationStatuses.contains(where: { $0.id == "voice_dispatch" }))
+
+        manager.setRealtimeVoiceConfigured(true)
+        XCTAssertTrue(manager.realtimeVoiceConfigured)
+        XCTAssertTrue(manager.registrationStatuses.contains(where: { $0.id == "realtime_voice" }))
+    }
+
+    @MainActor
+    func testEdgeDockKeepsReportSpeechBubbleMuted() {
+        let bubble = BubblePanelController()
+        bubble.setEdgeDockedSpeechMuted(true)
+        bubble.pushBubble(BubblePayload(
+            text: "构建与测试全部通过",
+            emotion: "happy",
+            ttlMs: 4000,
+            kind: "report"
+        ))
+        XCTAssertFalse(bubble.isVisible)
+        XCTAssertTrue(bubble.bubbleStack.isEmpty)
+    }
 }

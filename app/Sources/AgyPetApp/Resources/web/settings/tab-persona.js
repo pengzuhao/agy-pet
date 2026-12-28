@@ -489,6 +489,9 @@
   const voiceLocalBadge = document.getElementById('voice-local-badge');
   const voiceLocalSttChip = document.getElementById('voice-local-stt-chip');
   const voiceLocalTtsChip = document.getElementById('voice-local-tts-chip');
+  const realtimeVoiceHeading = document.getElementById('realtime-voice-heading');
+  const realtimeVoiceCard = document.getElementById('realtime-voice-card');
+  const voiceHkRealtimeCard = document.getElementById('voice-hk-realtime-card');
   const realtimeProviderBadge = document.getElementById('realtime-provider-badge');
   const btnTriggerRealtimeVoice = document.getElementById('btn-trigger-realtime-voice');
 
@@ -500,7 +503,7 @@
   const btnSttHotwordsReset = document.getElementById('btn-stt-hotwords-reset');
 
   const DEFAULT_SSOT_HOTWORDS = [
-    'Antigravity', 'AGY-Pet', 'DeepSeek', 'Claude', 'Gemini', 'Gemini 大小姐',
+    'Antigravity', 'AGY Pet', 'DeepSeek', 'Claude', 'Gemini', 'Gemini 大小姐',
     'GPT', 'Qwen', 'Qwen3', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'API', 'MCP',
     'Swift', 'Go', 'Python', 'MLX', 'Daemon', 'Cursor',
     'PR', 'CPU', 'RAM', 'SSE', 'Pod', 'Bug', 'Commit', 'Deploy'
@@ -634,7 +637,7 @@
     const rt = state.voiceRuntime || {};
     const h = state.health || {};
     const vp = state.voiceProviders || null;
-    const engineBrand = core.isWindowsPlatform ? 'ONNX' : 'MLX';
+    const engineBrand = 'MLX';
     const procStatus = String(rt.processStatus || h.ttsStatus || '').toLowerCase();
     const running = procStatus === 'ready' || procStatus === 'running';
     const cloudActive = !!(vp && vp.cloud_enabled && (
@@ -667,9 +670,13 @@
         ? 'TTS · Qwen3-TTS（单向音频播报）'
         : 'TTS · 已静音（本地模型保留）';
     }
+    const rp = String(state.config.realtimeVoiceProvider || 'none').trim().toLowerCase();
+    const isRealtimeConfigured = !!rp && rp !== 'none';
+    if (realtimeVoiceHeading) realtimeVoiceHeading.style.display = isRealtimeConfigured ? '' : 'none';
+    if (realtimeVoiceCard) realtimeVoiceCard.style.display = isRealtimeConfigured ? '' : 'none';
+    if (voiceHkRealtimeCard) voiceHkRealtimeCard.style.display = isRealtimeConfigured ? '' : 'none';
     if (realtimeProviderBadge) {
-      const rp = String(state.config.realtimeVoiceProvider || 'none').trim().toLowerCase();
-      realtimeProviderBadge.textContent = (!rp || rp === 'none') ? '未接入 · none' : `已配置 · ${rp}`;
+      realtimeProviderBadge.textContent = isRealtimeConfigured ? `已配置 · ${rp}` : '未接入 · none';
     }
   }
 

@@ -1,6 +1,5 @@
 (function() {
   const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPet;
-  const isWindowsPlatform = window.__AGY_PET_PLATFORM__ === 'windows';
   const defaultDaemonOrigin = (window.location && window.location.protocol === 'agypet:')
     ? 'agypet://app'
     : ((window.location && window.location.hostname === 'agypet.local')
@@ -51,7 +50,7 @@
       realtimeVoiceProvider: 'none',
       sttBackend: 'qwen3_asr',
       sttHotwords: [
-        'Antigravity', 'AGY-Pet', 'DeepSeek', 'Claude', 'Gemini', 'Gemini 大小姐',
+        'Antigravity', 'AGY Pet', 'DeepSeek', 'Claude', 'Gemini', 'Gemini 大小姐',
         'GPT', 'Qwen', 'Qwen3', 'Kubernetes', 'K8s', 'Docker', 'GitHub',
         'PR', 'API', 'CPU', 'RAM', 'MLX', 'Daemon', 'Cursor', 'Bug',
         'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'
@@ -414,7 +413,7 @@
       progress: 0,
       message: '',
       error: '',
-      platformBackend: isWindowsPlatform ? 'onnx' : 'mlx',
+      platformBackend: 'mlx',
       dataDir: '',
       venvPath: '',
       modelsDir: '',
@@ -458,7 +457,7 @@
         state: 'error',
         progress: 0,
         error: err && err.message ? err.message : '无法连接本地 agy-petd',
-        platformBackend: isWindowsPlatform ? 'onnx' : 'mlx'
+        platformBackend: 'mlx'
       });
     }
   }
@@ -765,7 +764,6 @@
 
   window.__agySettings = {
     bridge,
-    isWindowsPlatform,
     postNative,
     getDaemonBaseUrl,
     DEFAULT_COMPANION_MODELS,

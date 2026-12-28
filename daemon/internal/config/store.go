@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 
@@ -41,13 +40,8 @@ type Store struct {
 	cfg  model.Config
 }
 
-// DefaultPath returns %APPDATA%\agy-pet\config.json on Windows or ~/.config/agy-pet/config.json on macOS/Linux.
+// DefaultPath returns ~/.config/agy-pet/config.json.
 func DefaultPath() string {
-	if runtime.GOOS == "windows" {
-		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
-			return filepath.Join(appData, "agy-pet", "config.json")
-		}
-	}
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return "config.json"
@@ -508,7 +502,6 @@ func sanitizeLoadedConfig(cfg *model.Config) bool {
 		cfg.PackID == "doujie" ||
 		cfg.PackID == "vrm-hero" ||
 		cfg.PackID == "deepseek-vrm" ||
-		cfg.PackID == "deepseek-live2d" ||
 		strings.HasPrefix(cfg.PackID, "ai-") {
 		cfg.PackID = "gemini-chan"
 		changed = true
@@ -1146,14 +1139,6 @@ func writeAtomic(path string, cfg model.Config) error {
 		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {
-		if runtime.GOOS == "windows" {
-			_ = os.Remove(path)
-			if err2 := os.Rename(tmpName, path); err2 != nil {
-				_ = os.Remove(tmpName)
-				return err2
-			}
-			return nil
-		}
 		_ = os.Remove(tmpName)
 		return err
 	}

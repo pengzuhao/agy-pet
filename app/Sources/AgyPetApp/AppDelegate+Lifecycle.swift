@@ -55,7 +55,7 @@ extension AppDelegate {
             petController.show()
         }
 
-        hotkeyManager.register()
+        hotkeyManager.register(realtimeVoiceConfigured: config.resolvedRealtimeProvider.isConfigured)
 
         Task {
             await bootstrapDaemonConnection()
@@ -97,7 +97,7 @@ extension AppDelegate {
 
     /// Acquires or releases macOS App Nap prevention dynamically so idle timers/GPU can be
     /// coalesced by macOS when no voice capture or audio playback is active.
-    func updateAppNapPrevention(active: Bool, reason: String = "AGY-Pet active voice or audio session") {
+    func updateAppNapPrevention(active: Bool, reason: String = "AGY Pet active voice or audio session") {
         if active {
             guard appNapActivityToken == nil else { return }
             appNapActivityToken = ProcessInfo.processInfo.beginActivity(
@@ -156,7 +156,7 @@ extension AppDelegate {
         menu.addItem(hideDock)
 
         let relaunch = NSMenuItem(
-            title: "重启 AGY-Pet",
+            title: "重启 AGY Pet",
             action: #selector(handleDockRelaunch),
             keyEquivalent: ""
         )
@@ -288,7 +288,7 @@ extension AppDelegate {
 
         // App Menu
         let appMenuItem = NSMenuItem()
-        let appMenu = NSMenu(title: "AGY-Pet")
+        let appMenu = NSMenu(title: "AGY Pet")
         let settingsItem = NSMenuItem(title: "设置…", action: #selector(handleMenuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(settingsItem)
@@ -297,14 +297,14 @@ extension AppDelegate {
         dockItem.target = self
         appMenu.addItem(dockItem)
 
-        let relaunchItem = NSMenuItem(title: "重启 AGY-Pet", action: #selector(handleMenuRelaunch), keyEquivalent: "")
+        let relaunchItem = NSMenuItem(title: "重启 AGY Pet", action: #selector(handleMenuRelaunch), keyEquivalent: "")
         relaunchItem.target = self
         appMenu.addItem(relaunchItem)
 
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "隐藏 AGY-Pet", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: "隐藏 AGY Pet", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出 AGY-Pet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "退出 AGY Pet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         mainMenu.addItem(appMenuItem)
 
@@ -340,7 +340,7 @@ extension AppDelegate {
             return
         }
         guard FileManager.default.fileExists(atPath: bundleURL.path) else {
-            bubbleController.showToast("应用路径已移动，请从新位置重新打开 AGY-Pet", duration: 3.5)
+            bubbleController.showToast("应用路径已移动，请从新位置重新打开 AGY Pet", duration: 3.5)
             return
         }
         isRelaunching = true
@@ -354,7 +354,7 @@ extension AppDelegate {
             Task { @MainActor in
                 if let error {
                     let alert = NSAlert()
-                    alert.messageText = "重启 AGY-Pet 失败"
+                    alert.messageText = "重启 AGY Pet 失败"
                     alert.informativeText = "无法拉起新实例（\(error.localizedDescription)），请手动重新打开应用。"
                     alert.alertStyle = .warning
                     alert.runModal()
@@ -529,8 +529,6 @@ extension AppDelegate {
         self.personas = fetchedPersonas
         self.voices = fetchedVoices
         self.packs = fetchedPacks.isEmpty ? PackInfo.defaults : fetchedPacks
-        self.statusBarController.personas = fetchedPersonas
-        self.statusBarController.voices = fetchedVoices
         self.statusBarController.packs = self.packs
 
         if let snapshot = state {
@@ -593,23 +591,23 @@ extension AppDelegate {
     private static func switchExitCandidates(for packId: String) -> [String] {
         switch packId {
         case "claude-ojou":
-            return ["ban_threat", "stomp_angry", "jealous"]
+            return ["ban_threat", "stomp_angry"]
         case "gpt-dragon":
-            return ["tail_lash_jealous", "arms_crossed_deny", "stomp_angry", "jealous"]
+            return ["tail_lash_jealous", "arms_crossed_deny", "stomp_angry"]
         case "doujie-heisi":
-            return ["arms_crossed", "stomp_angry", "jealous"]
+            return ["arms_crossed", "stomp_angry"]
         case "doubao-hanpi":
-            return ["butt_wiggle", "stomp_angry", "jealous"]
+            return ["butt_wiggle", "stomp_angry"]
         case "dafeiyu":
-            return ["server_busy_slump", "stomp_angry", "jealous"]
+            return ["server_busy_slump", "stomp_angry"]
         case "qwen-chan":
-            return ["stomp_angry", "shy_peek_fan", "jealous"]
+            return ["stomp_angry", "shy_peek_fan"]
         case "gemini-violet":
-            return ["stomp_angry", "shy_fidget", "jealous"]
+            return ["stomp_angry", "shy_fidget"]
         case "grok-chan":
-            return ["sarcastic_roast", "stomp_angry", "jealous"]
+            return ["sarcastic_roast", "stomp_angry"]
         default:
-            return ["stomp_angry", "jealous"]
+            return ["stomp_angry"]
         }
     }
 
@@ -724,9 +722,9 @@ extension AppDelegate {
         if let exitLines = oldPack?.switchExitLines, let exitLine = exitLines.randomElement(), !exitLine.isEmpty {
             bubbleController.showBubble(BubblePayload(
                 text: exitLine,
-                emotion: "jealous",
+                emotion: "tsundere",
                 ttlMs: 2600,
-                kind: "jealous"
+                kind: "interact"
             ), replaceStack: true)
         }
 
@@ -838,6 +836,14 @@ extension AppDelegate {
         }
         if forceAll || prevConfig.isVoiceChatAvailable != newConfig.isVoiceChatAvailable {
             petController.setVoiceChatAvailable(newConfig.isVoiceChatAvailable)
+        }
+        let realtimeConfigured = newConfig.resolvedRealtimeProvider.isConfigured
+        if forceAll || prevConfig.resolvedRealtimeProvider.isConfigured != realtimeConfigured {
+            petController.setRealtimeVoiceConfigured(realtimeConfigured)
+            hotkeyManager.setRealtimeVoiceConfigured(realtimeConfigured)
+            if !forceAll {
+                pushSettingsData()
+            }
         }
         if !newConfig.ttsEnabled && audioManager.playbackState.isActive {
             audioManager.bargeIn()

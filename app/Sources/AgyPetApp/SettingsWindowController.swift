@@ -320,7 +320,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             backing: .buffered,
             defer: false
         )
-        win.title = "AGY-Pet · 设置"
+        win.title = "AGY Pet · 设置"
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.isMovableByWindowBackground = false
@@ -363,7 +363,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         topSidebarDragBar.autoresizingMask = [.maxXMargin, .minYMargin]
         container.addSubview(topSidebarDragBar)
 
-        // Native drag zone over the top-left AGY-Pet brand header (strictly above the first nav button).
+        // Native drag zone over the top-left AGY Pet brand header (strictly above the first nav button).
         let brandDragZone = SettingsTitlebarDragView(frame: NSRect(
             x: 0,
             y: rect.height - 90,
@@ -821,7 +821,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private func presentPersonaOpenPanel() {
         let panel = NSOpenPanel()
         panel.title = "选择自定义性格配置文件（.json）"
-        panel.message = "导入符合 AGY-Pet 性格格式的 .json 文件（可先在设置页下载标准模板修改）"
+        panel.message = "导入符合 AGY Pet 性格格式的 .json 文件（可先在设置页下载标准模板修改）"
         panel.prompt = "导入并切换性格"
         panel.canChooseFiles = true
         panel.canChooseDirectories = false

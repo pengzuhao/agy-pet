@@ -804,7 +804,7 @@ func (s *Server) handleDeletePersona(w http.ResponseWriter, r *http.Request) {
 }
 
 type interactRequest struct {
-	Action  string `json:"action"` // pet | poke | double_click | jealous
+	Action  string `json:"action"` // pet | poke | double_click
 	AppName string `json:"appName"`
 	Count   int    `json:"count"`
 }

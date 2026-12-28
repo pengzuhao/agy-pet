@@ -30,11 +30,6 @@ func newLocalMockTTS(t *testing.T) *tts.Manager {
 		case "/synthesize":
 			w.Header().Set("Content-Type", "audio/wav")
 			_, _ = w.Write([]byte("RIFF-LOCAL-WAV"))
-		case "/synthesize/stream":
-			w.Header().Set("X-Audio-Sample-Rate", "24000")
-			w.Header().Set("X-Audio-Channels", "1")
-			w.Header().Set("X-Audio-Bits", "16")
-			_, _ = w.Write([]byte{1, 2, 3, 4})
 		default:
 			http.NotFound(w, r)
 		}

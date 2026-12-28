@@ -9,9 +9,7 @@ from __future__ import annotations
 import io
 import math
 import re
-import struct
 import wave
-from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -72,35 +70,6 @@ def _encode_wav_bytes(samples: np.ndarray, sample_rate: int) -> bytes:
         wf.setframerate(sample_rate)
         wf.writeframes(_float_to_pcm16_bytes(samples))
     return buf.getvalue()
-
-
-def _build_streaming_wav_header(sample_rate: int, channels: int = 1, bits_per_sample: int = 16) -> bytes:
-    byte_rate = sample_rate * channels * (bits_per_sample // 8)
-    block_align = channels * (bits_per_sample // 8)
-    return struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF", 0xFFFFFFFF, b"WAVE", b"fmt ", 16, 1,
-        channels, sample_rate, byte_rate, block_align, bits_per_sample, b"data", 0xFFFFFFFF,
-    )
-
-
-def _resample_mono_float(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
-    """Resample mono float32 waveform to dst_sr using bounded polyphase filtering."""
-    x = np.asarray(samples, dtype=np.float32)
-    if x.size == 0 or src_sr <= 0 or dst_sr <= 0 or src_sr == dst_sr:
-        return x
-    g = math.gcd(int(src_sr), int(dst_sr))
-    up, down = int(dst_sr) // g, int(src_sr) // g
-    if max(up, down) > 512:
-        frac = Fraction(int(dst_sr), int(src_sr)).limit_denominator(256)
-        up, down = frac.numerator, frac.denominator
-    if 0 < up <= 512 and 0 < down <= 512:
-        from scipy.signal import resample_poly
-
-        return resample_poly(x, up, down).astype(np.float32)
-    out_len = max(1, int(round(x.size * float(dst_sr) / float(src_sr))))
-    idx = np.linspace(0.0, x.size - 1.0, num=out_len, dtype=np.float64)
-    return np.interp(idx, np.arange(x.size, dtype=np.float64), x).astype(np.float32)
 
 
 def _time_stretch_wsola(samples: np.ndarray, speed: float, sample_rate: int = OUTPUT_SAMPLE_RATE) -> np.ndarray:
@@ -207,33 +176,6 @@ class _StreamingTimeStretcher:
             self._carry = None
             return rem
         return np.zeros(0, dtype=np.float32)
-
-
-def _soft_limit_chunk(
-    samples: np.ndarray,
-    sample_rate: int,
-    gain_db: float = 0.0,
-    apply_fade_in: bool = False,
-) -> np.ndarray:
-    x = np.asarray(samples, dtype=np.float32)
-    if x.ndim > 1:
-        x = x.mean(axis=-1)
-    x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
-    if x.size == 0:
-        return x
-    if abs(gain_db) > 0.05:
-        x = x * float(10.0 ** (gain_db / 20.0))
-    knee, headroom = 0.85, 0.10
-    over = np.abs(x) > knee
-    if np.any(over):
-        x = x.copy()
-        x[over] = np.sign(x[over]) * (knee + headroom * np.tanh((np.abs(x[over]) - knee) / headroom))
-    if apply_fade_in:
-        fade_in = min(int(sample_rate * 0.005), x.size // 4)
-        if fade_in > 1:
-            x = x.copy()
-            x[:fade_in] *= 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_in, dtype=np.float32)))
-    return np.clip(x, -1.0, 1.0).astype(np.float32)
 
 
 def _compress_long_pauses(

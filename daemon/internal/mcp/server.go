@@ -490,7 +490,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_status",
 			"title":       "Get AGY Pet Status",
-			"description": "Get AGY-Pet daemon running status, current character pack, idle/carousel motion mode, Antigravity LS connection status, and available character packs.",
+			"description": "Get AGY Pet daemon running status, current character pack, idle/carousel motion mode, Antigravity LS connection status, and available character packs.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},
@@ -500,7 +500,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_switch_pack",
 			"title":       "Switch Pet Character",
-			"description": "Switch the active AGY-Pet character pack (e.g., gemini-chan, dafeiyu, claude-ojou, gpt-dragon, qwen-chan, grok-chan).",
+			"description": "Switch the active AGY Pet character pack (e.g., gemini-chan, dafeiyu, claude-ojou, gpt-dragon, qwen-chan, grok-chan).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -608,7 +608,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_app_state",
 			"title":       "App State Hydration",
-			"description": "App-only tool for panel.html to fetch full AGY-Pet runtime state, config, companion chat models, and character packs.",
+			"description": "App-only tool for panel.html to fetch full AGY Pet runtime state, config, companion chat models, and character packs.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -624,7 +624,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_app_update_config",
 			"title":       "App Config Update",
-			"description": "App-only tool for panel.html to merge a partial configuration patch into AGY-Pet (including runtimeMode, companionModel, and the 4 resource service toggles).",
+			"description": "App-only tool for panel.html to merge a partial configuration patch into AGY Pet (including runtimeMode, companionModel, and the 4 resource service toggles).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -663,7 +663,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_app_lifecycle",
 			"title":       "AGY Pet Lifecycle Control",
-			"description": "App-only tool for panel.html to restart AGY-Pet, completely stop AGY-Pet, or show/unhide the desktop pet window.",
+			"description": "App-only tool for panel.html to restart AGY Pet, completely stop AGY Pet, or show/unhide the desktop pet window.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1090,7 +1090,7 @@ func formatStatusSummary(p panelStatePayload) string {
 		packIDs = append(packIDs, pk.ID)
 	}
 	return fmt.Sprintf(
-		"AGY-Pet 状态: Daemon %s | LS %s | 状态: %s | 当前角色: %s | 待机动作: %s | 可用角色 (%d): %s",
+		"AGY Pet 状态: Daemon %s | LS %s | 状态: %s | 当前角色: %s | 待机动作: %s | 可用角色 (%d): %s",
 		status, lsStatus, p.State, packName, motionDesc, len(packIDs), strings.Join(packIDs, ", "),
 	)
 }
@@ -1336,7 +1336,7 @@ func (s *Server) toolLaunchDesktop(ctx context.Context, rawArgs json.RawMessage)
 	if s.goos != "darwin" {
 		payload := s.buildPanelPayload(ctx, false)
 		return okResult(
-			fmt.Sprintf("原生透明悬浮桌宠目前仅支持 macOS（当前平台: %s）。你可以继续在 Antigravity 侧边栏 / 全局 MCP App 面板中使用 AGY-Pet 管理角色与配置。", s.goos),
+			fmt.Sprintf("原生透明悬浮桌宠目前仅支持 macOS（当前平台: %s）。你可以继续在 Antigravity 侧边栏 / 全局 MCP App 面板中使用 AGY Pet 管理角色与配置。", s.goos),
 			payload,
 		)
 	}
@@ -1394,7 +1394,7 @@ func (s *Server) toolAppState(ctx context.Context, rawArgs json.RawMessage) tool
 
 // mcpAllowedConfigFields is the explicit allowlist of benign pet UI/appearance/motion/panel
 // configuration fields that may be modified over the unauthenticated Streamable HTTP /mcp
-// endpoint via pet_app_update_config. All security, approval, credential, voice-provider,
+// endpoint via pet_app_update_config. All security, credential, voice-provider,
 // direct-LLM, speaker-lock, and agent-dispatch-target fields are strictly denied.
 var mcpAllowedConfigFields = map[string]bool{
 	"packid":                true,
@@ -1489,7 +1489,7 @@ func (s *Server) toolAppUpdateConfig(ctx context.Context, rawArgs json.RawMessag
 		return errResult("配置参数解析失败: "+err.Error(), nil)
 	}
 	if hasDeniedMCPConfigFields(patch) {
-		return errResult("出于安全边界限制，MCP 不允许修改安全审批、凭据或云端服务商配置字段", nil)
+		return errResult("出于安全边界限制，MCP 不允许修改安全、凭据或云端服务商配置字段", nil)
 	}
 	_, viaDaemon, err := s.updateConfig(ctx, patch)
 	if err != nil {
@@ -1561,11 +1561,11 @@ func (s *Server) toolAppLifecycle(ctx context.Context, rawArgs json.RawMessage) 
 		switch action {
 		case "restart":
 			if restarting, _ := res["restarting"].(bool); restarting {
-				return "正在重启 AGY-Pet 后台服务…"
+				return "正在重启 AGY Pet 后台服务…"
 			}
-			return "已完成 AGY-Pet 配置与角色包热重载"
+			return "已完成 AGY Pet 配置与角色包热重载"
 		case "stop":
-			return "已发送彻底关闭指令，AGY-Pet 正在退出"
+			return "已发送彻底关闭指令，AGY Pet 正在退出"
 		case "show_pet":
 			return "已唤出桌面悬浮桌宠"
 		default:
@@ -1674,7 +1674,7 @@ func (s *Server) toolAppLifecycle(ctx context.Context, rawArgs json.RawMessage) 
 			"daemonOnline": false,
 			"pid":          pid,
 		})
-		return okResult("AGY-Pet 后台服务已停止", out)
+		return okResult("AGY Pet 后台服务已停止", out)
 
 	default: // show_pet
 		return errResult("本地桌面守护进程未运行，无法唤出桌面桌宠", enrich(map[string]any{

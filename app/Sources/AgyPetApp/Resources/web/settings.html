@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>AGY-Pet · 设置</title>
+<title>AGY Pet · 设置</title>
   <link rel="stylesheet" href="./settings/ui-tokens.css" />
   <link rel="stylesheet" href="./settings/styles.css" />
 </head>
@@ -14,7 +14,7 @@
       <div class="brand">
         <div class="brand-orb" id="brand-orb">✦</div>
         <div style="min-width:0;">
-          <div class="brand-title">AGY-Pet</div>
+          <div class="brand-title">AGY Pet</div>
           <div class="brand-sub" id="brand-sub">Gemini 大小姐</div>
         </div>
       </div>
@@ -353,7 +353,7 @@
               <div class="switch-row">
                 <div>
                   <div class="sw-title">开机自动启动</div>
-                  <div class="sw-sub">登录 macOS 时自动启动 AGY-Pet（需将 AgyPet.app 放入「应用程序」文件夹）</div>
+                  <div class="sw-sub">登录 macOS 时自动启动 AGY Pet（需将 AgyPet.app 放入「应用程序」文件夹）</div>
                 </div>
                 <label class="toggle"><input type="checkbox" id="sw-launch-at-login" /><span class="toggle-track"></span></label>
               </div>
@@ -363,8 +363,8 @@
                   <div class="sw-sub">直接从应用内重启或完全退出（同步关闭内置后台与语音服务）</div>
                 </div>
                 <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                  <button type="button" class="secondary-btn" id="btn-relaunch-app">重启 AGY-Pet</button>
-                  <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-quit-app">退出 AGY-Pet</button>
+                  <button type="button" class="secondary-btn" id="btn-relaunch-app">重启 AGY Pet</button>
+                  <button type="button" class="secondary-btn voice-rt-danger-btn" id="btn-quit-app">退出 AGY Pet</button>
                 </div>
               </div>
             </div>
@@ -728,29 +728,29 @@
                 </div>
                 <div class="voice-hk-desc">按住口述需求直接派发至当前已连接的侧边栏 AI Agent 执行</div>
               </div>
-              <div class="voice-hk-card">
+              <div class="voice-hk-card" id="voice-hk-realtime-card" style="display:none;">
                 <div class="voice-hk-top">
-                  <span class="voice-hk-name">实时语音（预留入口）</span>
+                  <span class="voice-hk-name">实时语音</span>
                   <div class="voice-hk-caps"><kbd>⌥ ⌃ Space</kbd></div>
                 </div>
-                <div class="voice-hk-desc">为未来原生实时语音模型预留的轻量入口，当前保持零后台常驻</div>
+                <div class="voice-hk-desc">使用已配置的原生实时语音模型一键开启语音对话</div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- 3.3 Reserved Future Realtime Voice Provider Hook -->
-        <div class="group-heading">
-          <span>实时语音模型接入位（预留）</span>
+        <!-- 3.3 Reserved Future Realtime Voice Provider Hook (Hidden unless configured) -->
+        <div class="group-heading" id="realtime-voice-heading" style="display:none;">
+          <span>实时语音模型</span>
           <span class="value-pill" id="realtime-provider-badge">未接入 · none</span>
         </div>
-        <div class="panel voice-studio-card realtime-hook-card" id="realtime-voice-card">
+        <div class="panel voice-studio-card realtime-hook-card" id="realtime-voice-card" style="display:none;">
           <div class="realtime-hook-meta">
-            <div class="sw-title">原生实时语音模型扩展槽（Gemini Live / OpenAI Realtime）</div>
-            <div class="sw-sub" id="realtime-provider-desc">当前未配置实时语音模型，已移除高耗电自研双工链路；待接入原生实时模型后即可通过 <code>⌥ ⌃ Space</code> 或悬浮条一键开启。</div>
+            <div class="sw-title">原生实时语音模型（Gemini Live / OpenAI Realtime）</div>
+            <div class="sw-sub" id="realtime-provider-desc">已配置实时语音模型，可通过 <code>⌥ ⌃ Space</code> 或悬浮条开启对话。</div>
           </div>
           <div class="realtime-hook-actions">
-            <button type="button" class="secondary-btn" id="btn-trigger-realtime-voice">体验预留入口 (⌥⌃Space)</button>
+            <button type="button" class="secondary-btn" id="btn-trigger-realtime-voice">开启实时语音 (⌥⌃Space)</button>
           </div>
         </div>
 
@@ -996,9 +996,9 @@
         <details class="native-disclosure">
           <summary>
             <span>通用接入 · CLI 钩子与 HTTP Webhook</span>
-            <span class="value-pill" id="agent-platform-pill" style="margin-right:8px;">Cross-Platform</span>
+            <span class="value-pill" id="agent-platform-pill" style="margin-right:8px;">macOS</span>
           </summary>
-          <div class="agent-snippet" id="agent-generic-snippet"># 1. 通用 CLI 钩子（macOS / Windows 通用）
+          <div class="agent-snippet" id="agent-generic-snippet"># 1. 通用 CLI 钩子
 agy-petd hook --agent generic --event Stop
 
 # 2. HTTP Webhook 事件推送（status: working / thinking / done / error）

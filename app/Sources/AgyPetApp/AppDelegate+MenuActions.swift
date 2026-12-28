@@ -25,11 +25,6 @@ extension AppDelegate {
             self?.audioManager.skipCurrent()
         }
 
-        statusBarController.onToggleTTS = { [weak self] in
-            guard let self = self else { return }
-            self.applyConfigPatch(["ttsEnabled": !self.config.ttsEnabled])
-        }
-
         statusBarController.onSelectRuntimeMode = { [weak self] mode in
             guard let self = self else { return }
             let norm = AppConfig.normalizeRuntimeMode(mode)
@@ -55,14 +50,6 @@ extension AppDelegate {
             }
         }
 
-        statusBarController.onSelectTaskReportMode = { [weak self] mode in
-            self?.applyConfigPatch(["taskReportMode": mode])
-        }
-
-        statusBarController.onSelectSTTBackend = { [weak self] backend in
-            self?.applyConfigPatch(["sttBackend": backend])
-        }
-
         statusBarController.onSelectVoiceVerbosity = { [weak self] verbosity in
             guard let self = self else { return }
             let normalized = VoiceVerbosity.normalize(verbosity)
@@ -78,65 +65,12 @@ extension AppDelegate {
             self?.triggerShowQuota()
         }
 
-        statusBarController.onToggleShowcase = { [weak self] in
-            self?.toggleShowcase()
-        }
-
-        statusBarController.onUpdatePackIdleMotion = { [weak self] packId, idleCfg in
-            guard let self = self else { return }
-            self.applyConfigPatch([
-                "packIdleMotions": [packId: idleCfg.toDict()]
-            ])
-        }
-
         statusBarController.onOpenMotionPickerInSettings = { [weak self] in
             self?.openSettingsWindow(tab: "packs")
         }
 
-        statusBarController.onSelectScale = { [weak self] scale in
-            self?.applyConfigPatch(["scale": ScalePreset.clamp(scale)])
-        }
-
-        statusBarController.onSelectMood = { [weak self] moodId in
-            self?.applyConfigPatch(["manualMood": moodId])
-        }
-
-        statusBarController.onSelectBubblePosition = { [weak self] pos in
-            self?.applyConfigPatch(["bubblePosition": AppConfig.normalizeBubblePosition(pos)])
-        }
-
-        statusBarController.onSelectFxLevel = { [weak self] level in
-            self?.applyConfigPatch(["fxLevel": AppConfig.normalizeFxLevel(level)])
-        }
-
-        statusBarController.onSelectMotionSpeed = { [weak self] speed in
-            self?.applyConfigPatch(["motionSpeed": AppConfig.normalizeMotionSpeed(speed)])
-        }
-
         statusBarController.onSelectPack = { [weak self] packId in
             self?.applyConfigPatch(["packId": packId])
-        }
-
-        statusBarController.onToggleSceneBackground = { [weak self] in
-            guard let self = self else { return }
-            self.applyConfigPatch(["sceneBackground": !self.config.sceneBackground])
-        }
-
-        statusBarController.onTogglePatrol = { [weak self] in
-            guard let self = self else { return }
-            self.applyConfigPatch(["patrolEnabled": !self.config.patrolEnabled])
-        }
-
-        statusBarController.onNextDailyScene = { [weak self] in
-            self?.petController.cycleNextDailyScene()
-        }
-
-        statusBarController.onSelectPersona = { [weak self] personaId in
-            self?.applyConfigPatch(["personaId": personaId])
-        }
-
-        statusBarController.onSelectVoice = { [weak self] voiceId in
-            self?.applyConfigPatch(["voiceId": voiceId])
         }
 
         statusBarController.onToggleAntiScreenshare = { [weak self] in
@@ -867,7 +801,6 @@ extension AppDelegate {
     func syncShowcaseUI() {
         let active = isShowcaseActive
         petController.setShowcaseActive(active)
-        statusBarController.isShowcaseActive = active
         settingsController.updateShowcaseActive(active)
     }
 }

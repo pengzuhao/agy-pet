@@ -219,7 +219,7 @@ func TestShutdownConcurrentWithReaperNoRace(t *testing.T) {
 	}
 }
 
-func TestBinarySTTStreamPCMKeepaliveAndTurnDetect(t *testing.T) {
+func TestBinarySTTKeepaliveAndCancel(t *testing.T) {
 	var gotContentType string
 	var gotRawBody []byte
 	var gotQuery string
@@ -241,19 +241,6 @@ func TestBinarySTTStreamPCMKeepaliveAndTurnDetect(t *testing.T) {
 			keepaliveHits.Add(1)
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"ok":true}`))
-		case "/synthesize/stream":
-			if r.URL.Query().Get("format") != "pcm" {
-				http.Error(w, "expected format=pcm", http.StatusBadRequest)
-				return
-			}
-			w.Header().Set("X-Audio-Sample-Rate", "24000")
-			w.Header().Set("X-Audio-Channels", "1")
-			w.Header().Set("X-Audio-Bits", "16")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06})
-		case "/vad/turn_detect":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"complete":true,"probability":0.91,"recommended_wait_ms":0,"engine":"heuristic"}`))
 		case "/cancel":
 			var req struct {
 				Target string `json:"target"`
@@ -302,32 +289,14 @@ func TestBinarySTTStreamPCMKeepaliveAndTurnDetect(t *testing.T) {
 		t.Fatalf("KeepaliveSTT failed: err=%v hits=%d", err, keepaliveHits.Load())
 	}
 
-	// 3. StreamSynthesizePCM
-	var pcmBuf bytes.Buffer
-	meta, err := mgr.StreamSynthesizePCM(context.Background(), SynthesizeRequest{
-		Text:    "测试流式语音",
-		VoiceID: "neko_sweet",
-		Emotion: "happy",
-		Speed:   1.1,
-	}, func(chunk []byte) error {
-		pcmBuf.Write(chunk)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("StreamSynthesizePCM failed: %v", err)
-	}
-	if meta.SampleRate != 24000 || meta.Channels != 1 || meta.Bits != 16 || pcmBuf.Len() != 6 {
-		t.Fatalf("unexpected PCM stream meta=%+v len=%d", meta, pcmBuf.Len())
-	}
-
-	// 4. CancelTarget
+	// 3. CancelTarget
 	mgr.CancelTarget(context.Background(), "tts")
 	if cancelTarget != "tts" {
 		t.Fatalf("expected cancel target tts, got %q", cancelTarget)
 	}
 }
 
-func TestEnsureRunningDetectsStale401AndStreamMeta(t *testing.T) {
+func TestEnsureRunningDetectsStale401(t *testing.T) {
 	// 1. Stale voice-engine returning 401 on /health or /auth/check must NOT mark StatusReady.
 	staleHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -360,61 +329,6 @@ func TestEnsureRunningDetectsStale401AndStreamMeta(t *testing.T) {
 	}
 	if staleMgr.Status() != StatusSleeping {
 		t.Fatalf("expected sleeping on stale 401 mismatch, got %s", staleMgr.Status())
-	}
-
-	// 2. StreamSynthesizePCMWithMeta emits actual format headers BEFORE first chunk.
-	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/health":
-			_, _ = w.Write([]byte(`{"ok":true,"authRequired":true}`))
-		case "/auth/check":
-			if r.Header.Get("Authorization") != "Bearer good-token" {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			_, _ = w.Write([]byte(`{"ok":true}`))
-		case "/synthesize/stream":
-			w.Header().Set("X-Audio-Sample-Rate", "16000")
-			w.Header().Set("X-Audio-Channels", "2")
-			w.Header().Set("X-Audio-Bits", "16")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte{0x11, 0x22, 0x33, 0x44})
-		default:
-			http.NotFound(w, r)
-		}
-	})
-	okClient := &http.Client{
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			rec := httptest.NewRecorder()
-			okHandler.ServeHTTP(rec, req)
-			return rec.Result(), nil
-		}),
-	}
-	mgr := NewManager(Options{
-		BaseURL:      "http://good-worker.local",
-		HTTPClient:   okClient,
-		DisableSpawn: true,
-		AuthToken:    "good-token",
-	})
-	defer mgr.Close()
-
-	var order []string
-	var seenMeta PCMStreamMeta
-	_, err := mgr.StreamSynthesizePCMWithMeta(context.Background(), SynthesizeRequest{Text: "hi"}, func(m PCMStreamMeta) {
-		order = append(order, "meta")
-		seenMeta = m
-	}, func(chunk []byte) error {
-		order = append(order, "chunk")
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("StreamSynthesizePCMWithMeta failed: %v", err)
-	}
-	if len(order) < 2 || order[0] != "meta" || order[1] != "chunk" {
-		t.Fatalf("expected onMeta before onChunk, got order=%v", order)
-	}
-	if seenMeta.SampleRate != 16000 || seenMeta.Channels != 2 || seenMeta.Bits != 16 {
-		t.Fatalf("unexpected streamed meta: %+v", seenMeta)
 	}
 }
 

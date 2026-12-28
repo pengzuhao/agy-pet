@@ -70,13 +70,6 @@ type TranscribeOptions struct {
 	Source      string
 }
 
-// PCMStreamMeta describes the raw PCM format returned by POST /synthesize/stream?format=pcm.
-type PCMStreamMeta struct {
-	SampleRate int `json:"sample_rate"`
-	Channels   int `json:"channels"`
-	Bits       int `json:"bits"`
-}
-
 // Options configures the on-demand TTS manager.
 type Options struct {
 	BaseURL      string // default http://127.0.0.1:17389
@@ -107,7 +100,6 @@ type Manager struct {
 	cfgStore     *config.Store
 	runtime      *RuntimeManager
 	httpClient   *http.Client
-	streamClient *http.Client
 	startTimeout time.Duration
 	disableSpawn bool
 	authToken    string
@@ -137,16 +129,8 @@ func NewManager(opts Options) *Manager {
 		baseURL = "http://127.0.0.1:17389"
 	}
 	client := opts.HTTPClient
-	var streamClient *http.Client
 	if client == nil {
 		client = &http.Client{Timeout: 45 * time.Second}
-		streamClient = &http.Client{
-			Transport: &http.Transport{
-				ResponseHeaderTimeout: 30 * time.Second,
-			},
-		}
-	} else {
-		streamClient = client
 	}
 	startTimeout := opts.StartTimeout
 	if startTimeout <= 0 {
@@ -169,7 +153,6 @@ func NewManager(opts Options) *Manager {
 		cfgStore:     opts.CfgStore,
 		runtime:      rt,
 		httpClient:   client,
-		streamClient: streamClient,
 		startTimeout: startTimeout,
 		disableSpawn: opts.DisableSpawn,
 		authToken:    authToken,
@@ -650,139 +633,6 @@ func (m *Manager) TranscribeWithOptions(
 		out.DurationSec = float64(out.DurationMs) / 1000.0
 	}
 	return out, nil
-}
-
-// StreamSynthesizePCM streams raw 24kHz mono 16-bit LE PCM chunks from voice-engine
-// POST /synthesize/stream?format=pcm directly to onChunk as soon as each chunk arrives.
-func (m *Manager) StreamSynthesizePCM(
-	ctx context.Context,
-	req SynthesizeRequest,
-	onChunk func(chunk []byte) error,
-) (PCMStreamMeta, error) {
-	return m.StreamSynthesizePCMWithMeta(ctx, req, nil, onChunk)
-}
-
-// StreamSynthesizePCMWithMeta streams raw PCM chunks and invokes onMeta once with the
-// response's actual audio format headers immediately before the first audio chunk.
-func (m *Manager) StreamSynthesizePCMWithMeta(
-	ctx context.Context,
-	req SynthesizeRequest,
-	onMeta func(meta PCMStreamMeta),
-	onChunk func(chunk []byte) error,
-) (PCMStreamMeta, error) {
-	if m.cfgStore != nil && !m.cfgStore.Get().TTSEnabled {
-		return PCMStreamMeta{}, fmt.Errorf("%w: tts disabled", ErrUnavailable)
-	}
-	if req.Speed <= 0 {
-		req.Speed = 1.0
-	}
-	m.beginUse()
-	defer m.endUse(usageTTS)
-	if err := m.ensureRunning(ctx); err != nil {
-		return PCMStreamMeta{}, err
-	}
-
-	body, err := json.Marshal(req)
-	if err != nil {
-		return PCMStreamMeta{}, err
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"/synthesize/stream?format=pcm", bytes.NewReader(body))
-	if err != nil {
-		return PCMStreamMeta{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	m.applyAuth(httpReq)
-
-	client := m.streamClient
-	if client == nil {
-		client = m.httpClient
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		m.markSleepingIfUnhealthy()
-		return PCMStreamMeta{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnauthorized {
-			m.markSleeping()
-		}
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return PCMStreamMeta{}, fmt.Errorf("%w: stream status %d: %s", ErrUnavailable, resp.StatusCode, strings.TrimSpace(string(errBody)))
-	}
-
-	meta := PCMStreamMeta{
-		SampleRate: parseHeaderInt(resp.Header.Get("X-Audio-Sample-Rate"), 24000),
-		Channels:   parseHeaderInt(resp.Header.Get("X-Audio-Channels"), 1),
-		Bits:       parseHeaderInt(resp.Header.Get("X-Audio-Bits"), 16),
-	}
-
-	buf := make([]byte, 4096)
-	var carry byte
-	hasCarry := false
-	metaSent := false
-	bytesPerSample := meta.Bits / 8
-	if bytesPerSample < 1 {
-		bytesPerSample = 2
-	}
-	totalBytes := 0
-	for {
-		if ctx.Err() != nil {
-			return meta, ctx.Err()
-		}
-		n, rErr := resp.Body.Read(buf)
-		if n > 0 {
-			var chunk []byte
-			if hasCarry {
-				chunk = make([]byte, 1+n)
-				chunk[0] = carry
-				copy(chunk[1:], buf[:n])
-				hasCarry = false
-			} else {
-				chunk = make([]byte, n)
-				copy(chunk, buf[:n])
-			}
-			// Preserve 16-bit PCM frame alignment across chunk boundaries.
-			if bytesPerSample == 2 && len(chunk)%2 == 1 {
-				carry = chunk[len(chunk)-1]
-				hasCarry = true
-				chunk = chunk[:len(chunk)-1]
-			}
-			if len(chunk) > 0 {
-				if !metaSent {
-					metaSent = true
-					if onMeta != nil {
-						onMeta(meta)
-					}
-				}
-				totalBytes += len(chunk)
-				if onChunk != nil {
-					if cbErr := onChunk(chunk); cbErr != nil {
-						return meta, cbErr
-					}
-				}
-			}
-		}
-		if rErr == io.EOF {
-			break
-		}
-		if rErr != nil {
-			return meta, rErr
-		}
-	}
-	if totalBytes == 0 {
-		return meta, fmt.Errorf("%w: empty pcm stream", ErrUnavailable)
-	}
-	return meta, nil
-}
-
-func parseHeaderInt(val string, fallback int) int {
-	n, err := strconv.Atoi(strings.TrimSpace(val))
-	if err != nil || n <= 0 {
-		return fallback
-	}
-	return n
 }
 
 // Synthesize ensures voice-engine is running (spawning on demand if available) and synthesizes WAV bytes.

@@ -26,7 +26,7 @@ type AgentSpec struct {
 	Vendor       string   `json:"vendor"`
 	Emoji        string   `json:"emoji"`
 	Description  string   `json:"description"`
-	Capabilities []string `json:"capabilities"` // hooks | mcp | dispatch | approval | skill | webhook
+	Capabilities []string `json:"capabilities"` // hooks | mcp | dispatch | skill | webhook
 	HookConfig   string   `json:"hookConfig,omitempty"`
 	MCPConfig    string   `json:"mcpConfig,omitempty"`
 	CLIHint      string   `json:"cliHint,omitempty"`
@@ -53,7 +53,7 @@ var catalog = []AgentSpec{
 		Vendor:       "Google",
 		Emoji:        "✦",
 		Description:  "原生侧边栏 LS 直连 + Hooks + MCP + 额度查询",
-		Capabilities: []string{"hooks", "mcp", "dispatch", "approval"},
+		Capabilities: []string{"hooks", "mcp", "dispatch"},
 		HookConfig:   "~/.gemini/config/hooks.json",
 		MCPConfig:    "~/.gemini/config/mcp_config.json",
 		CLIHint:      "agy",
@@ -63,8 +63,8 @@ var catalog = []AgentSpec{
 		Name:         "Claude Code",
 		Vendor:       "Anthropic",
 		Emoji:        "📖",
-		Description:  "支持 ~/.claude/settings.json 生命周期 Hook、审批弹窗、MCP 与 claude -p 语音派活",
-		Capabilities: []string{"hooks", "mcp", "dispatch", "approval"},
+		Description:  "支持 ~/.claude/settings.json 生命周期 Hook、MCP 与 claude -p 语音派活",
+		Capabilities: []string{"hooks", "mcp", "dispatch"},
 		HookConfig:   "~/.claude/settings.json",
 		MCPConfig:    "~/.claude.json",
 		CLIHint:      "claude",
@@ -85,8 +85,8 @@ var catalog = []AgentSpec{
 		Name:         "Cursor",
 		Vendor:       "Anysphere",
 		Emoji:        "⚡",
-		Description:  "支持 ~/.cursor/hooks.json 生命周期钩子、高危命令审批、MCP 与 agent CLI 派活",
-		Capabilities: []string{"hooks", "mcp", "dispatch", "approval"},
+		Description:  "支持 ~/.cursor/hooks.json 生命周期钩子、MCP 与 agent CLI 派活",
+		Capabilities: []string{"hooks", "mcp", "dispatch"},
 		HookConfig:   "~/.cursor/hooks.json",
 		MCPConfig:    "~/.cursor/mcp.json",
 		CLIHint:      "cursor",
@@ -212,7 +212,7 @@ func lookPathAny(names ...string) string {
 	return ""
 }
 
-// DetectAll inspects the local machine (macOS / Windows / Linux) for every supported agent.
+// DetectAll inspects the local machine for every supported agent.
 func DetectAll(homeOverride string, lsConnected bool, activeByAgent map[string]int) []AgentStatus {
 	home := homeDirOrFallback(homeOverride)
 	out := make([]AgentStatus, 0, len(catalog))

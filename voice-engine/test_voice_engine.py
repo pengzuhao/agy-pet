@@ -7,8 +7,8 @@ Covers:
      language locking, pause splitting, fail-closed hallucination guards, cancellation
   3. TTS: Base ICL WSOLA speed stretching, custom voice fallback alignment, macOS say timeouts
   4. FastAPI HTTP endpoints: /health (with realtimeProvider), /auth/check, /voices,
-     /synthesize, /synthesize/stream, /tts/unload, /stt/*, /cancel, /shutdown, Bearer auth,
-     and 404 for removed /speaker/* and /vad/turn_detect routes
+     /synthesize, /tts/unload, /stt/*, /cancel, /shutdown, Bearer auth,
+     and 404 for removed /synthesize/stream, /speaker/* and /vad/turn_detect routes
   5. Concurrency locks & memory policy: METAL_LOCK serialization, _tts_in_flight / _in_flight
      409 busy guards, _load_lock deduplication, gc -> sync -> clear_cache ordering,
      ref audio LRU cache, and low-memory idle/cache caps
@@ -597,6 +597,7 @@ class TestFastAPIEndpoints(unittest.TestCase):
             ("GET", "/speaker/owner/status"),
             ("POST", "/speaker/owner/enroll"),
             ("POST", "/vad/turn_detect"),
+            ("POST", "/synthesize/stream"),
         ):
             code, _, _ = call_asgi(self.app, method, path)
             self.assertEqual(code, 404, f"{method} {path} should be removed (404)")
@@ -724,65 +725,6 @@ class TestFastAPIEndpoints(unittest.TestCase):
         self.assertTrue(d_empty["filtered"])
         self.assertEqual(d_empty["filterReason"], "empty_transcript")
         self.assertFalse(d_empty["hasSpeech"])
-
-    def test_synthesize_stream_pcm_resampling_telemetry_cancel_and_gen_close(self) -> None:
-        with self.assertLogs("agy-pet.voice-engine", level="INFO") as cm:
-            code, hdrs, body = call_asgi(
-                self.app, "POST", "/synthesize/stream",
-                body=json.dumps({"text": "你好主人", "voiceId": "neko_sweet"}).encode(),
-                headers={"content-type": "application/json"}, query_string="format=pcm",
-            )
-        self.assertEqual(code, 200)
-        self.assertEqual(hdrs.get("x-audio-sample-rate"), "24000")
-        self.assertEqual(hdrs.get("x-audio-channels"), "1")
-        self.assertEqual(hdrs.get("x-audio-bits"), "16")
-        self.assertEqual(len(body), 24000)
-        pcm_samples = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768.0
-        self.assertLess(abs(float(pcm_samples[-1])), 0.01)
-        self.assertTrue(any("TTS stream done:" in m and "cancelled=False" in m for m in cm.output))
-
-        # Mid-stream generator close on error
-        gen_closed = threading.Event()
-
-        class _ClosingBackend(server.BaseTTSBackend):
-            name = "dummy"
-
-            def __init__(self) -> None:
-                super().__init__(BASE_DIR / "models")
-                self.loaded = True
-
-            def is_available(self) -> bool:
-                return True
-
-            def load(self) -> None:
-                self.loaded = True
-
-            def synthesize(self, *args, **kwargs):
-                return np.zeros(2400, dtype=np.float32), 24000
-
-            def synthesize_stream(self, text, voice_cfg, emotion_cfg, speed, is_cancelled=None):
-                def _gen():
-                    try:
-                        yield make_sine_float(240.0, 0.25, sr=24000, amp=0.2), 24000
-                        raise RuntimeError("boom mid-stream")
-                    finally:
-                        gen_closed.set()
-                return _gen()
-
-        self.engine.active_backend = _ClosingBackend()
-        call_asgi(self.app, "POST", "/synthesize/stream", body=json.dumps({"text": "测试关闭", "voiceId": "neko_sweet"}).encode(), headers={"content-type": "application/json"}, query_string="format=pcm")
-        self.assertTrue(gen_closed.wait(timeout=2.0))
-
-        # Pre-first-chunk cancel -> 499 + telemetry
-        slow_chunk = make_sine_float(330.0, 0.2, sr=24000, amp=0.3)
-        self.engine.active_backend = _DummyStreamingBackend([(slow_chunk, 24000)], delay_sec=0.15)
-        th = threading.Thread(target=lambda: (time.sleep(0.03), self.engine.bump_cancel()), daemon=True)
-        th.start()
-        with self.assertLogs("agy-pet.voice-engine", level="INFO") as cm_c:
-            code_c, _, _ = call_asgi(self.app, "POST", "/synthesize/stream", body=json.dumps({"text": "取消测试", "voiceId": "neko_sweet"}).encode(), headers={"content-type": "application/json"}, query_string="format=pcm")
-        th.join(timeout=2.0)
-        self.assertEqual(code_c, 499)
-        self.assertTrue(any("TTS stream done:" in m and "cancelled=True" in m for m in cm_c.output))
 
     def test_tts_and_stt_unload_endpoints_and_health_fields(self) -> None:
         with mock.patch.object(server, "_get_metal_memory_mb", return_value=(123.4, 987.6, 32.1)), mock.patch.object(server, "get_total_unified_mb", return_value=16384.0):
@@ -993,10 +935,8 @@ class TestConcurrencyAndMemoryPolicy(unittest.TestCase):
     def test_coprime_sample_rate_guard_and_wav_sr_validation(self) -> None:
         sig = make_sine_float(300.0, 0.25, sr=44101, amp=0.2)
         t0 = time.perf_counter()
-        out_srv = server._resample_mono_float(sig, 44101, 24000)
         out_stt, _ = stt._decode_audio_to_16k_mono(float_to_wav_bytes(sig, sr=44101))
         self.assertLess(time.perf_counter() - t0, 2.0)
-        self.assertGreater(out_srv.size, 5000)
         self.assertGreater(out_stt.size, 3500)
         with self.assertRaises(ValueError):
             stt._decode_audio_to_16k_mono(float_to_wav_bytes(np.zeros(100, dtype=np.float32), sr=250000))

@@ -243,8 +243,6 @@
   const swLaunchAtLogin = document.getElementById('sw-launch-at-login');
   const btnRelaunchApp = document.getElementById('btn-relaunch-app');
   const btnQuitApp = document.getElementById('btn-quit-app');
-  const headingAppLifecycle = document.getElementById('heading-app-lifecycle');
-  const panelAppLifecycle = document.getElementById('panel-app-lifecycle');
 
   function syncDaemonStatus() {
     const dot = document.getElementById('daemon-dot');
@@ -266,11 +264,6 @@
   }
 
   function syncAppPrefsUI() {
-    if (core.isWindowsPlatform) {
-      if (headingAppLifecycle) headingAppLifecycle.style.display = 'none';
-      if (panelAppLifecycle) panelAppLifecycle.style.display = 'none';
-      return;
-    }
     const prefs = state.appPrefs || {};
     if (swShowInDock) swShowInDock.checked = prefs.showInDock !== false;
     if (swLaunchAtLogin) swLaunchAtLogin.checked = !!prefs.launchAtLogin;
@@ -606,7 +599,7 @@
   function renderVoiceRuntimeStatus(rawStatus) {
     if (!voiceRtBadge) return;
     const status = rawStatus || state.voiceRuntime;
-    const defaultBackend = core.isWindowsPlatform ? 'onnx' : 'mlx';
+    const defaultBackend = 'mlx';
 
     if (!status) {
       voiceRtBadge.textContent = '检测中…';
@@ -621,7 +614,7 @@
     const usingDevVenv = !!status.usingDevVenv;
     const pct = Math.max(0, Math.min(100, Math.round(Number(status.progress) || 0)));
     const backendKey = String(status.platformBackend || defaultBackend).toLowerCase();
-    const backendLabel = backendKey === 'mlx' ? 'Apple MLX' : 'ONNX';
+    const backendLabel = backendKey === 'mlx' ? 'Apple MLX' : backendKey.toUpperCase();
     const diskMB = Math.max(0, Math.round(Number(status.diskUsageMB) || 0));
     const modelsMB = Math.max(0, Math.round(Number(status.modelsDiskUsageMB) || 0));
     const procState = resolveVoiceProcessState(status);
@@ -926,8 +919,7 @@
       : [
           { shortcut: '⌥ Space', label: '按住语音问答（自动判断）', registered: true, message: '已生效' },
           { shortcut: '⌥ ⇧ Space', label: '按住语音派活（直发侧边栏）', registered: true, message: '已生效' },
-          { shortcut: '右 ⌥', label: '按住听写胶囊（双击锁定）', registered: true, message: '已生效' },
-          { shortcut: '⌥ ⌃ Space', label: '实时语音（待接入实时模型）', registered: true, message: '已生效' }
+          { shortcut: '右 ⌥', label: '按住听写胶囊（双击锁定）', registered: true, message: '已生效' }
         ];
     const hkHtml = hks.map((hk) => {
       const ok = !!hk.registered;

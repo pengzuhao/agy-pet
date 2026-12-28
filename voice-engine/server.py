@@ -6,7 +6,6 @@ HTTP contract:
   - GET  /auth/check         -> Bearer token verification probe
   - GET  /voices             -> voice catalog, voiceAliases, emotions, cues
   - POST /synthesize         -> complete mono 16-bit PCM WAV (cancellable)
-  - POST /synthesize/stream  -> chunked streaming WAV or raw PCM16 for low-TTFB playback
   - POST /tts/unload         -> explicit TTS weight unload (409 busy if in-flight)
   - GET  /stt/health         -> STT status + RSS/Metal memory (MB)
   - POST /stt/warmup         -> pre-load local ASR model
@@ -27,7 +26,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-import concurrent.futures
 import gc
 import hmac
 import importlib.util
@@ -56,13 +54,12 @@ import numpy as np
 import soundfile as sf
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from audio_dsp import (
     MLX_REPETITION_PENALTY, MLX_TEMPERATURE, MLX_TOP_K, MLX_TOP_P, OUTPUT_SAMPLE_RATE,
-    _StreamingTimeStretcher, _build_streaming_wav_header, _encode_wav_bytes,
-    _float_to_pcm16_bytes, _polish_waveform, _resample_mono_float, _soft_limit_chunk,
+    _StreamingTimeStretcher, _encode_wav_bytes, _polish_waveform,
     _time_stretch_wsola, apply_voice_character_dsp, build_voice_design_instruct,
     resolve_mlx_sampling, sanitize_tts_text,
 )
@@ -821,7 +818,6 @@ class SynthesizeRequest(BaseModel):
     voiceId: str = Field(default="neko_sweet")
     emotion: str = Field(default="neutral")
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
-    streamFormat: str = Field(default="wav", pattern="^(wav|pcm)$")
 
 
 class VoiceEngine:
@@ -1454,236 +1450,6 @@ def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None, auth_t
                 "X-TTS-Latency-Ms": str(int(round((time.perf_counter() - t0) * 1000.0))),
                 "X-TTS-TTFB-Ms": str(ttfb_ms), "X-TTS-Voice-Id": resolved_voice,
                 "X-TTS-Emotion": resolved_emotion, "Cache-Control": "no-store",
-            },
-        )
-
-    @app.post("/synthesize/stream")
-    async def synthesize_stream(
-        req: SynthesizeRequest,
-        request: Request,
-        format: str | None = Query(default=None, pattern="^(wav|pcm)$"),
-    ) -> Response:
-        t0, req_gen = time.perf_counter(), engine.cancel_generation()
-        if await request.is_disconnected():
-            return Response(status_code=499)
-        stream_fmt = format or req.streamFormat or "wav"
-        engine.begin_tts_use()
-        released_use = False
-
-        def _release_use() -> None:
-            nonlocal released_use
-            if not released_use:
-                released_use = True
-                engine.end_tts_use()
-
-        try:
-            backend, cleaned, resolved_voice, voice_cfg, resolved_emotion, emotion_cfg, clamped_speed = await asyncio.to_thread(
-                engine.prepare_request, req.text, req.voiceId, req.emotion, req.speed
-            )
-        except ValueError as exc:
-            _release_use()
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
-            _release_use()
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-        backend_name, gain_db = backend.name, float(emotion_cfg.get("gainDb", 0.0))
-        local_cancel = threading.Event()
-        is_cancelled = lambda: local_cancel.is_set() or engine.cancel_generation() != req_gen  # noqa: E731
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=256)
-
-        async def _put_item(item: tuple[str, Any], force: bool = False) -> bool:
-            if force:
-                if queue.full():
-                    try:
-                        queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                try:
-                    queue.put_nowait(item)
-                    return True
-                except asyncio.QueueFull:
-                    return False
-            try:
-                await asyncio.wait_for(queue.put(item), timeout=0.1)
-                return True
-            except asyncio.TimeoutError:
-                return False
-
-        def _safe_enqueue(item: tuple[str, Any], terminal: bool = False, max_stall_sec: float = 3.0) -> bool:
-            deadline = time.monotonic() + max_stall_sec
-            while not loop.is_closed():
-                if not terminal and is_cancelled():
-                    return False
-                try:
-                    fut = asyncio.run_coroutine_threadsafe(_put_item(item, force=False), loop)
-                    if fut.result(timeout=0.5):
-                        return True
-                except concurrent.futures.TimeoutError:
-                    fut.cancel()
-                    if not terminal and (is_cancelled() or time.monotonic() >= deadline):
-                        return False
-                    continue
-                except Exception:
-                    return False
-                if terminal:
-                    try:
-                        return bool(asyncio.run_coroutine_threadsafe(_put_item(item, force=True), loop).result(timeout=0.5))
-                    except Exception:
-                        return False
-                if time.monotonic() >= deadline:
-                    return False
-            return False
-
-        def _producer() -> None:
-            stream_gen: Any = None
-            tail_carry: np.ndarray | None = None
-            tail_sr = OUTPUT_SAMPLE_RATE
-            try:
-                stream_gen = backend.synthesize_stream(cleaned, voice_cfg, emotion_cfg, clamped_speed, is_cancelled=is_cancelled)
-                for idx, (chunk, chunk_sr) in enumerate(stream_gen):
-                    if is_cancelled():
-                        raise SynthesisCancelledError("cancelled before chunk emission")
-                    out_sr, out_chunk = (OUTPUT_SAMPLE_RATE, _resample_mono_float(chunk, chunk_sr, OUTPUT_SAMPLE_RATE)) if (stream_fmt == "pcm" and chunk_sr != OUTPUT_SAMPLE_RATE) else (chunk_sr, chunk)
-                    conditioned = _soft_limit_chunk(out_chunk, out_sr, gain_db=gain_db, apply_fade_in=(idx == 0))
-                    if is_cancelled():
-                        raise SynthesisCancelledError("cancelled before pcm enqueue")
-                    if conditioned.size == 0:
-                        continue
-                    if tail_carry is not None and tail_carry.size > 0:
-                        if tail_sr == out_sr:
-                            conditioned, tail_carry = np.concatenate([tail_carry, conditioned]), None
-                        else:
-                            flush_bytes, tail_carry = _float_to_pcm16_bytes(tail_carry), None
-                            if flush_bytes and not _safe_enqueue(("chunk", (flush_bytes, tail_sr))):
-                                raise SynthesisCancelledError("cancelled while enqueueing pcm chunk")
-                    fade_hold = min(int(out_sr * 0.012), conditioned.size // 4)
-                    if fade_hold > 1 and conditioned.size > fade_hold * 2:
-                        emit_part, tail_carry, tail_sr = conditioned[:-fade_hold], conditioned[-fade_hold:].copy(), out_sr
-                    else:
-                        emit_part, tail_carry, tail_sr = np.zeros(0, dtype=np.float32), conditioned.copy(), out_sr
-                    if emit_part.size > 0:
-                        pcm_bytes = _float_to_pcm16_bytes(emit_part)
-                        if pcm_bytes and not _safe_enqueue(("chunk", (pcm_bytes, out_sr))):
-                            raise SynthesisCancelledError("cancelled while enqueueing pcm chunk")
-                if tail_carry is not None and tail_carry.size > 0 and not is_cancelled():
-                    out = tail_carry.copy()
-                    fade_out = min(int(tail_sr * 0.012), out.size)
-                    if fade_out > 1:
-                        out[-fade_out:] *= 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out, dtype=np.float32)))
-                    pcm_bytes = _float_to_pcm16_bytes(out)
-                    if pcm_bytes and not _safe_enqueue(("chunk", (pcm_bytes, tail_sr))):
-                        raise SynthesisCancelledError("cancelled while enqueueing final pcm chunk")
-                _safe_enqueue(("done", None), terminal=True)
-            except SynthesisCancelledError as exc:
-                _safe_enqueue(("cancelled", exc), terminal=True)
-            except Exception as exc:
-                _safe_enqueue(("error", exc), terminal=True)
-            finally:
-                if stream_gen is not None and hasattr(stream_gen, "close"):
-                    try:
-                        stream_gen.close()
-                    except Exception:
-                        pass
-                _release_use()
-
-        try:
-            threading.Thread(target=_producer, name="tts-stream-worker", daemon=True).start()
-        except Exception as exc:
-            _release_use()
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-        def _log_telemetry(ttfb_ms_val: int, pcm_bytes_total: int, chunk_count: int, cancelled_flag: bool, sr_val: int) -> None:
-            total_sec = max(0.0, time.perf_counter() - t0)
-            audio_sec = (pcm_bytes_total / float(sr_val * 2)) if sr_val > 0 else 0.0
-            logger.info(
-                "TTS stream done: backend=%s voice=%s ttfb_ms=%d total_ms=%d audio_sec=%.2f rtf=%.2f chunks=%d cancelled=%s",
-                backend_name, resolved_voice, ttfb_ms_val, int(round(total_sec * 1000.0)), audio_sec, (total_sec / audio_sec) if audio_sec > 0.0 else 0.0, chunk_count, cancelled_flag,
-            )
-
-        first_chunk_bytes: bytes | None = None
-        sample_rate = OUTPUT_SAMPLE_RATE
-        while True:
-            if await request.is_disconnected():
-                local_cancel.set()
-                _log_telemetry(0, 0, 0, True, sample_rate)
-                return Response(status_code=499)
-            try:
-                kind, payload = await asyncio.wait_for(queue.get(), timeout=0.1)
-            except asyncio.TimeoutError:
-                continue
-            if kind == "chunk":
-                first_chunk_bytes, sample_rate = payload
-                break
-            if kind == "cancelled":
-                _log_telemetry(0, 0, 0, True, sample_rate)
-                return Response(status_code=499)
-            if kind == "error":
-                logger.exception("Streaming synthesis failed: %s", payload)
-                raise HTTPException(status_code=500, detail=str(payload))
-            if kind == "done":
-                raise HTTPException(status_code=500, detail="TTS backend produced empty audio")
-
-        ttfb_ms = int(round((time.perf_counter() - t0) * 1000.0))
-
-        async def _body_iterator():
-            stream_chunks, stream_pcm_bytes = 0, 0
-            stream_cancelled = stream_completed = stream_errored = False
-            try:
-                if await request.is_disconnected() or is_cancelled():
-                    stream_cancelled = True
-                    local_cancel.set()
-                    return
-                if stream_fmt == "wav":
-                    if first_chunk_bytes:
-                        stream_chunks, stream_pcm_bytes = 1, len(first_chunk_bytes)
-                    yield _build_streaming_wav_header(sample_rate=sample_rate) + (first_chunk_bytes or b"")
-                elif first_chunk_bytes:
-                    stream_chunks, stream_pcm_bytes = 1, len(first_chunk_bytes)
-                    yield first_chunk_bytes
-                while True:
-                    if await request.is_disconnected() or is_cancelled():
-                        stream_cancelled = True
-                        local_cancel.set()
-                        break
-                    try:
-                        kind, payload = await asyncio.wait_for(queue.get(), timeout=0.1)
-                    except asyncio.TimeoutError:
-                        continue
-                    if kind == "chunk":
-                        if is_cancelled():
-                            stream_cancelled = True
-                            local_cancel.set()
-                            break
-                        pcm_bytes, _ = payload
-                        stream_chunks += 1
-                        stream_pcm_bytes += len(pcm_bytes)
-                        yield pcm_bytes
-                    elif kind == "done":
-                        stream_completed = True
-                        break
-                    elif kind == "cancelled":
-                        stream_cancelled = True
-                        break
-                    elif kind == "error":
-                        stream_errored = True
-                        logger.error("Streaming synthesis error mid-stream: %s", payload)
-                        break
-            finally:
-                if not stream_completed and not stream_errored:
-                    stream_cancelled = True
-                local_cancel.set()
-                _log_telemetry(ttfb_ms, stream_pcm_bytes, stream_chunks, stream_cancelled, sample_rate)
-
-        media_type = "audio/wav" if stream_fmt == "wav" else f"audio/pcm;rate={sample_rate};channels=1;encoding=signed-integer;bits=16"
-        return StreamingResponse(
-            _body_iterator(), media_type=media_type,
-            headers={
-                "X-TTS-Backend": backend_name, "X-TTS-TTFB-Ms": str(ttfb_ms), "X-TTS-Voice-Id": resolved_voice,
-                "X-TTS-Emotion": resolved_emotion, "X-TTS-Sample-Rate": str(sample_rate), "X-TTS-Channels": "1",
-                "X-TTS-Bits-Per-Sample": "16", "X-TTS-Stream-Format": stream_fmt, "X-Audio-Sample-Rate": str(sample_rate),
-                "X-Audio-Channels": "1", "X-Audio-Bits": "16", "Cache-Control": "no-store",
             },
         )
 

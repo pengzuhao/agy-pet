@@ -197,7 +197,7 @@
   <section class="card">
     <div class="row" style="margin-bottom: 8px;">
       <div class="section-title" style="margin:0;">语音问答 / 派活 &amp; 运行模式</div>
-      <span id="realtime-pill" class="pill">实时语音：待接入</span>
+      <span id="realtime-pill" class="pill" style="display:none;"></span>
     </div>
     <div class="btn-group" id="runtime-mode-group" style="margin-bottom: 10px;">
       <button data-rt="super">全能模式</button>
@@ -429,7 +429,14 @@
     $('chk-companion').checked = !!cfg.companionEnabled;
 
     const rtProv = p.realtimeVoiceProvider || cfg.realtimeVoiceProvider || 'none';
-    $('realtime-pill').textContent = rtProv === 'none' ? '实时语音：待接入' : ('实时语音：' + rtProv);
+    const rtPill = $('realtime-pill');
+    if (rtProv && rtProv !== 'none') {
+      rtPill.textContent = '实时语音：' + rtProv;
+      rtPill.style.display = '';
+    } else {
+      rtPill.textContent = '';
+      rtPill.style.display = 'none';
+    }
 
     const sel = $('select-companion-model');
     const cm = p.companionModels;
