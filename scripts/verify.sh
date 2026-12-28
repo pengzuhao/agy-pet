@@ -260,6 +260,10 @@ read_auth_token() {
 }
 
 run_live_smoke() {
+  if [[ -z "${AGY_PET_ASSETS_DIR:-}" && -d "${REPO_ROOT}/../agy-pet-studio" ]]; then
+    export AGY_PET_ASSETS_DIR="$(cd "${REPO_ROOT}/../agy-pet-studio" && pwd)"
+  fi
+
   echo "[verify:live] Building Go daemon..."
   (cd "${REPO_ROOT}/daemon" && go build -o bin/agy-petd ./cmd/agy-petd)
 

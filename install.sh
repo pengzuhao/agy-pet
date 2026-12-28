@@ -2,7 +2,7 @@
 # AGY-Pet One-Click Installer for macOS
 #
 # Default behavior: downloads the latest prebuilt standalone AgyPet.app.zip
-# (which bundles agy-petd + default flagship pack) from GitHub Releases first,
+# (which bundles agy-petd + default flagship pack gemini-chan) from GitHub Releases first,
 # and falls back cleanly to a source build if no Release is published yet or
 # when --from-source is passed.
 #
@@ -596,6 +596,11 @@ else
 fi
 
 # 6. Build Go Daemon & Native macOS App
+if [[ -z "${AGY_PET_ASSETS_DIR:-}" && -d "${REPO_ROOT}/../agy-pet-studio" ]]; then
+  export AGY_PET_ASSETS_DIR="$(cd "${REPO_ROOT}/../agy-pet-studio" && pwd)"
+  info "检测到本地资源仓库: ${AGY_PET_ASSETS_DIR}"
+fi
+
 info "编译 Go 守护进程 (daemon/bin/agy-petd)..."
 (cd "${REPO_ROOT}/daemon" && go build -o bin/agy-petd ./cmd/agy-petd)
 

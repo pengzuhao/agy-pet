@@ -72,32 +72,49 @@ cp "$DAEMON_BIN" "$CONTENTS_DIR/Helpers/agy-petd"
 chmod +x "$CONTENTS_DIR/Helpers/agy-petd"
 echo "==> Embedded agy-petd into Contents/Helpers/agy-petd"
 
-# Embed built-in default pack (dafeiyu) and pack catalog into Contents/Resources/packs/
+# Resolve optional external studio assets repo (AGY_PET_ASSETS_DIR or sibling ../agy-pet-studio)
+ASSETS_DIR="${AGY_PET_ASSETS_DIR:-}"
+if [[ -z "$ASSETS_DIR" && -d "$REPO_ROOT/../agy-pet-studio" ]]; then
+  ASSETS_DIR="$(cd "$REPO_ROOT/../agy-pet-studio" && pwd)"
+fi
+
+# Embed built-in default pack (gemini-chan) and pack catalog into Contents/Resources/packs/
 # so AgyPet.app works 100% standalone when dragged to /Applications with zero repo clone.
+DEFAULT_PACK_ID="${AGY_PET_DEFAULT_PACK:-gemini-chan}"
 PACKS_SRC_DIR="$REPO_ROOT/packs"
 PACKS_DST_DIR="$RESOURCES_DIR/packs"
 mkdir -p "$PACKS_DST_DIR"
 
-if [[ -d "$PACKS_SRC_DIR/dafeiyu" ]]; then
+DEFAULT_PACK_SRC=""
+if [[ -d "$PACKS_SRC_DIR/$DEFAULT_PACK_ID" ]]; then
+  DEFAULT_PACK_SRC="$PACKS_SRC_DIR/$DEFAULT_PACK_ID"
+elif [[ -n "$ASSETS_DIR" && -d "$ASSETS_DIR/packs/$DEFAULT_PACK_ID" ]]; then
+  DEFAULT_PACK_SRC="$ASSETS_DIR/packs/$DEFAULT_PACK_ID"
+fi
+
+if [[ -n "$DEFAULT_PACK_SRC" ]]; then
   if command -v rsync >/dev/null 2>&1; then
     rsync -a \
       --exclude='.DS_Store' \
       --exclude='._*' \
       --exclude='video_raw/' \
       --exclude='_originals/' \
-      "$PACKS_SRC_DIR/dafeiyu/" "$PACKS_DST_DIR/dafeiyu/"
+      "$DEFAULT_PACK_SRC/" "$PACKS_DST_DIR/$DEFAULT_PACK_ID/"
   else
-    cp -R "$PACKS_SRC_DIR/dafeiyu" "$PACKS_DST_DIR/dafeiyu"
-    find "$PACKS_DST_DIR/dafeiyu" -name '.DS_Store' -delete
+    cp -R "$DEFAULT_PACK_SRC" "$PACKS_DST_DIR/$DEFAULT_PACK_ID"
+    find "$PACKS_DST_DIR/$DEFAULT_PACK_ID" -name '.DS_Store' -delete
   fi
-  echo "==> Embedded built-in pack 'dafeiyu' into Contents/Resources/packs/dafeiyu"
+  echo "==> Embedded built-in pack '$DEFAULT_PACK_ID' into Contents/Resources/packs/$DEFAULT_PACK_ID"
 else
-  echo "Warning: built-in pack not found at $PACKS_SRC_DIR/dafeiyu" >&2
+  echo "Warning: built-in pack '$DEFAULT_PACK_ID' not found in $PACKS_SRC_DIR (or AGY_PET_ASSETS_DIR)" >&2
 fi
 
 if [[ -f "$PACKS_SRC_DIR/catalog.json" ]]; then
   cp "$PACKS_SRC_DIR/catalog.json" "$PACKS_DST_DIR/catalog.json"
   echo "==> Embedded packs/catalog.json into Contents/Resources/packs/catalog.json"
+elif [[ -n "$ASSETS_DIR" && -f "$ASSETS_DIR/packs/catalog.json" ]]; then
+  cp "$ASSETS_DIR/packs/catalog.json" "$PACKS_DST_DIR/catalog.json"
+  echo "==> Embedded studio packs/catalog.json into Contents/Resources/packs/catalog.json"
 fi
 
 # Embed lightweight voice-engine source + public refs/ and cues/ into Contents/Resources/voice-engine/
