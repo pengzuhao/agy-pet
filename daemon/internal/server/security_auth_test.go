@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,15 +94,10 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		// Sensitive GETs
 		{http.MethodGet, "/api/config", ""},
 		{http.MethodGet, "/api/state", ""},
-		{http.MethodGet, "/api/triage", ""},
 		{http.MethodGet, "/api/voice/providers", ""},
-		{http.MethodGet, "/api/voice/speaker/status", ""},
-		{http.MethodGet, "/api/voice/speaker/owner/status", ""},
 		{http.MethodGet, "/api/voice/runtime", ""},
 		{http.MethodGet, "/api/companion/models", ""},
-		{http.MethodGet, "/api/system/resources", ""},
 		{http.MethodGet, "/api/agents", ""},
-		{http.MethodGet, "/ws/voice", ""},
 		{http.MethodGet, "/api/events", ""},
 
 		// Mutating lifecycle / config / resources
@@ -121,28 +114,21 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		{http.MethodPost, "/api/packs/import-pack", `{}`},
 		{http.MethodDelete, "/api/packs/custom-none", ""},
 
-		// Mutating voice / interaction / system / approval / quota / motion
+		// Mutating voice / interaction / quota / motion
 		{http.MethodPost, "/api/voice/setup", `{}`},
 		{http.MethodPost, "/api/voice/stop", `{}`},
 		{http.MethodPost, "/api/voice/uninstall", `{}`},
 		{http.MethodPost, "/api/voice/input", `{"text":"hi","mode":"dispatch"}`},
 		{http.MethodPost, "/api/voice/transcribe", `{}`},
 		{http.MethodPost, "/api/voice/dictation", `{}`},
-		{http.MethodPost, "/api/voice/turn-detect", `{}`},
-		{http.MethodPost, "/api/voice/speaker/reset", `{}`},
-		{http.MethodPost, "/api/voice/speaker/probe", `{}`},
+		{http.MethodPost, "/api/voice/realtime/session", `{}`},
 		{http.MethodPost, "/api/voice/providers/test", `{}`},
 		{http.MethodPost, "/api/voice/warmup", `{}`},
-		{http.MethodPost, "/api/voice/barge-in", `{}`},
 		{http.MethodPost, "/api/voice/audition", `{}`},
 		{http.MethodPost, "/api/voice/speak", `{}`},
 		{http.MethodPost, "/api/interact", `{"action":"pet"}`},
-		{http.MethodPost, "/api/system/event", `{}`},
-		{http.MethodPost, "/api/system/snapshot", `{}`},
-		{http.MethodPost, "/api/system/snooze", `{}`},
 		{http.MethodPost, "/api/showcase/start", `{}`},
 		{http.MethodPost, "/api/showcase/stop", `{}`},
-		{http.MethodPost, "/api/approval/apr-1", `{"decision":"allow"}`},
 		{http.MethodPost, "/api/quota/refresh", `{}`},
 		{http.MethodPost, "/api/tasks/ack", `{}`},
 		{http.MethodPost, "/api/motion/play", `{}`},
@@ -177,12 +163,11 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		}
 	}
 
-	// 2. ?token= query param MUST NOT work on REST routes like GET/POST /api/config, /api/state, /api/triage.
+	// 2. ?token= query param MUST NOT work on REST routes like GET/POST /api/config, /api/state.
 	for _, tc := range [][2]string{
 		{http.MethodGet, "/api/config"},
 		{http.MethodPost, "/api/config"},
 		{http.MethodGet, "/api/state"},
-		{http.MethodGet, "/api/triage"},
 	} {
 		req, _ := http.NewRequest(tc[0], h.baseURL+tc[1]+"?token="+h.srv.AuthToken(), strings.NewReader(`{}`))
 		resp, err := unauthClient.Do(req)
@@ -197,13 +182,9 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		for _, p := range []string{
 			"/api/config",
 			"/api/state",
-			"/api/triage",
 			"/api/voice/providers",
-			"/api/voice/speaker/status",
-			"/api/voice/speaker/owner/status",
 			"/api/voice/runtime",
 			"/api/companion/models",
-			"/api/system/resources",
 			"/api/agents",
 		} {
 			resp, err := cli.Get(h.baseURL + p)
@@ -317,7 +298,7 @@ func TestSecurityDNSRebindingHostValidation(t *testing.T) {
 		"169.254.169.254:17388",
 	}
 	for _, host := range badHosts {
-		for _, path := range []string{"/api/health", "/api/state", "/api/triage", "/packs/dafeiyu/pack.json", "/mcp"} {
+		for _, path := range []string{"/api/health", "/api/state", "/packs/dafeiyu/pack.json", "/mcp"} {
 			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:17388"+path, nil)
 			req.Host = host
 			req.Header.Set("Authorization", "Bearer "+h.srv.AuthToken())
@@ -398,53 +379,6 @@ func TestSecurityNoAPIKeyLeakageOverRESTAndSSE(t *testing.T) {
 	}
 }
 
-func TestSecurityVoiceWebSocketTokenAndOriginEnforcement(t *testing.T) {
-	h := newTestHarness(t, nil)
-	ts := httptest.NewServer(h.handler)
-	defer ts.Close()
-	addr := strings.TrimPrefix(ts.URL, "http://")
-
-	dialWS := func(path, origin, authHeader string) string {
-		t.Helper()
-		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-		if err != nil {
-			t.Fatalf("dial ws: %v", err)
-		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
-		var b strings.Builder
-		fmt.Fprintf(&b, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n", path, addr)
-		if origin != "" {
-			fmt.Fprintf(&b, "Origin: %s\r\n", origin)
-		}
-		if authHeader != "" {
-			fmt.Fprintf(&b, "Authorization: %s\r\n", authHeader)
-		}
-		b.WriteString("\r\n")
-		if _, err := conn.Write([]byte(b.String())); err != nil {
-			t.Fatalf("write ws req: %v", err)
-		}
-		line, err := bufio.NewReader(conn).ReadString('\n')
-		if err != nil {
-			t.Fatalf("read ws status: %v", err)
-		}
-		return line
-	}
-
-	// Origin: null -> 403 even with valid token
-	if got := dialWS("/ws/voice", "null", "Bearer "+h.srv.AuthToken()); !strings.Contains(got, "403") {
-		t.Fatalf("expected 403 for Origin: null on /ws/voice, got %q", got)
-	}
-	// Missing token -> 401
-	if got := dialWS("/ws/voice", "", ""); !strings.Contains(got, "401") {
-		t.Fatalf("expected 401 for unauthenticated /ws/voice, got %q", got)
-	}
-	// Valid query token with trusted agypet://app origin -> 101 Switching Protocols
-	if got := dialWS("/ws/voice?token="+h.srv.AuthToken(), "agypet://app", ""); !strings.Contains(got, "101") {
-		t.Fatalf("expected 101 for ?token= with agypet://app origin, got %q", got)
-	}
-}
-
 func TestSecurityMCPEndpointRejectsAllBrowserOriginsAndEnforcesSessions(t *testing.T) {
 	h := newTestHarness(t, nil)
 	mcpSrv, err := mcp.New(mcp.Options{
@@ -465,7 +399,6 @@ func TestSecurityMCPEndpointRejectsAllBrowserOriginsAndEnforcesSessions(t *testi
 		ConfigStore: h.srv.deps.ConfigStore,
 		Hub:         h.hub,
 		Machine:     h.machine,
-		Approvals:   h.srv.deps.Approvals,
 		AudioCache:  h.srv.deps.AudioCache,
 		PackLoader:  h.srv.deps.PackLoader,
 		TTS:         h.ttsMgr,
@@ -601,14 +534,6 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		case "/stt/transcribe":
 			_, _ = w.Write([]byte(`{"ok":true,"text":"hello","backend":"qwen3_asr"}`))
-		case "/vad/turn_detect":
-			_, _ = w.Write([]byte(`{"complete":true,"probability":0.95,"recommended_wait_ms":0,"engine":"mock"}`))
-		case "/speaker/status":
-			_, _ = w.Write([]byte(`{"ok":true,"available":true,"lockState":"unlocked"}`))
-		case "/speaker/reset":
-			_, _ = w.Write([]byte(`{"ok":true,"lockState":"unlocked","reset":true}`))
-		case "/speaker/probe":
-			_, _ = w.Write([]byte(`{"ok":true,"available":true,"hasSpeech":true,"allowed":true,"filtered":false}`))
 		case "/voices":
 			_, _ = w.Write([]byte(`{"voices":[{"id":"mochi_moe","name":"Mochi"}]}`))
 		default:
@@ -640,18 +565,6 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 	if _, err := mgr.Transcribe(ctx, []byte("RIFF0000WAVE"), "qwen3_asr", "auto", nil, ""); err != nil {
 		t.Fatalf("Transcribe: %v", err)
 	}
-	if _, err := mgr.TurnDetect(ctx, nil, 16000, "hello"); err != nil {
-		t.Fatalf("TurnDetect: %v", err)
-	}
-	if _, err := mgr.SpeakerStatus(ctx, "s1"); err != nil {
-		t.Fatalf("SpeakerStatus: %v", err)
-	}
-	if _, err := mgr.SpeakerProbe(ctx, []byte{1, 2, 3, 4}, "audio/pcm", 16000, "s1", "balanced", false, true, true); err != nil {
-		t.Fatalf("SpeakerProbe: %v", err)
-	}
-	if _, err := mgr.SpeakerReset(ctx, "s1", "test"); err != nil {
-		t.Fatalf("SpeakerReset: %v", err)
-	}
 	if _, err := mgr.FetchVoices(ctx); err != nil {
 		t.Fatalf("FetchVoices: %v", err)
 	}
@@ -660,7 +573,7 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 	mgr.StopProcess(ctx)
 
 	wantAuth := "Bearer " + wantToken
-	for _, p := range []string{"/health", "/synthesize", "/synthesize/stream", "/stt/warmup", "/stt/keepalive", "/stt/transcribe", "/vad/turn_detect", "/speaker/status", "/speaker/probe", "/speaker/reset", "/voices", "/cancel", "/shutdown"} {
+	for _, p := range []string{"/health", "/synthesize", "/synthesize/stream", "/stt/warmup", "/stt/keepalive", "/stt/transcribe", "/voices", "/cancel", "/shutdown"} {
 		mu.Lock()
 		got := seenPaths[p]
 		mu.Unlock()
@@ -735,7 +648,6 @@ func TestHandleHookNilDispatcherAndCompanionNoPanic(t *testing.T) {
 		ConfigStore: h.srv.deps.ConfigStore,
 		Hub:         h.hub,
 		Machine:     h.machine,
-		Approvals:   h.srv.deps.Approvals,
 		AudioCache:  h.srv.deps.AudioCache,
 		PackLoader:  h.srv.deps.PackLoader,
 		TTS:         nil,

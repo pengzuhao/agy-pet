@@ -366,7 +366,7 @@ func (l *Loader) List() []model.PackManifest {
 func normalizeEngine(engine, modelRel string) string {
 	e := strings.ToLower(strings.TrimSpace(engine))
 	switch e {
-	case "video", "vrm", "live2d", "sprite":
+	case "video", "vrm", "sprite":
 		return e
 	case "glb", "fbx", "3d":
 		return "vrm"
@@ -375,8 +375,6 @@ func normalizeEngine(engine, modelRel string) string {
 	switch {
 	case strings.HasSuffix(lowerModel, ".vrm"), strings.HasSuffix(lowerModel, ".glb"), strings.HasSuffix(lowerModel, ".fbx"):
 		return "vrm"
-	case strings.HasSuffix(lowerModel, ".model3.json"), strings.HasSuffix(lowerModel, ".model.json"):
-		return "live2d"
 	default:
 		return "sprite"
 	}
@@ -648,7 +646,7 @@ func fillPackDefaults(m *model.PackManifest) {
 	}
 }
 
-// ValidatePackAssets verifies that a pack's primary model (for vrm/live2d) and any declared
+// ValidatePackAssets verifies that a pack's primary model (for vrm) and any declared
 // sprite frame/blink/state assets exist safely inside the pack directory without path traversal.
 func (l *Loader) ValidatePackAssets(packID string, m model.PackManifest) error {
 	return l.validatePackAssetsWithResolver(func(rel string) (string, error) {
@@ -673,7 +671,7 @@ func (l *Loader) validatePackAssetsWithResolver(resolve func(rel string) (string
 				return fmt.Errorf("video %q (%q): %w", clipID, rel, err)
 			}
 		}
-	} else if engine == "vrm" || engine == "live2d" {
+	} else if engine == "vrm" {
 		modelRel := strings.TrimSpace(m.Model)
 		if modelRel == "" {
 			modelRel = strings.TrimSpace(m.ModelURL)
@@ -681,11 +679,9 @@ func (l *Loader) validatePackAssetsWithResolver(resolve func(rel string) (string
 		if modelRel == "" {
 			return fmt.Errorf("engine %q requires a non-empty model path", engine)
 		}
-		if engine == "vrm" {
-			lowerModel := strings.ToLower(modelRel)
-			if !strings.HasSuffix(lowerModel, ".vrm") && !strings.HasSuffix(lowerModel, ".glb") && !strings.HasSuffix(lowerModel, ".fbx") {
-				return fmt.Errorf("model %q: unsupported 3D extension (expected .vrm, .glb, or .fbx)", modelRel)
-			}
+		lowerModel := strings.ToLower(modelRel)
+		if !strings.HasSuffix(lowerModel, ".vrm") && !strings.HasSuffix(lowerModel, ".glb") && !strings.HasSuffix(lowerModel, ".fbx") {
+			return fmt.Errorf("model %q: unsupported 3D extension (expected .vrm, .glb, or .fbx)", modelRel)
 		}
 		if _, err := resolve(modelRel); err != nil {
 			return fmt.Errorf("model %q: %w", modelRel, err)
@@ -740,9 +736,9 @@ func (l *Loader) validatePackAssetsWithResolver(resolve func(rel string) (string
 	return nil
 }
 
-// ResolveValidPackID returns current (or its canonical alias, e.g. doujie <-> doujie-heisi)
+// ResolveValidPackID returns current (or its canonical alias)
 // if a matching valid pack exists on disk, otherwise falls back in priority order:
-// "dafeiyu" -> "doujie" -> "doujie-heisi" -> "claude-ojou" -> "gpt-dragon" -> "doubao-hanpi" -> "gemini-chan" -> "gemini-violet" -> "qwen-chan" -> "grok-chan" -> "openclaw-lobster" -> "capy-monk" -> "retro-mac-bot" -> first available.
+// "gemini-chan" -> "dafeiyu" -> ... -> first available.
 func (l *Loader) ResolveValidPackID(current string) string {
 	avail := l.List()
 	if len(avail) == 0 {
@@ -758,7 +754,7 @@ func (l *Loader) ResolveValidPackID(current string) string {
 	if alias, ok := CanonicalPackAlias(current); ok && present[alias] {
 		return alias
 	}
-	for _, preferred := range []string{"dafeiyu", "doujie", "doujie-heisi", "claude-ojou", "gpt-dragon", "doubao-hanpi", "gemini-chan", "gemini-violet", "qwen-chan", "grok-chan", "openclaw-lobster", "capy-monk", "retro-mac-bot"} {
+	for _, preferred := range []string{"gemini-chan", "dafeiyu", "doujie", "doujie-heisi", "claude-ojou", "gpt-dragon", "doubao-hanpi", "gemini-violet", "qwen-chan", "grok-chan", "openclaw-lobster", "capy-monk", "retro-mac-bot"} {
 		if present[preferred] {
 			return preferred
 		}

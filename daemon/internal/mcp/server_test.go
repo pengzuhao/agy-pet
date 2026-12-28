@@ -187,12 +187,11 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 		}
 	}
 
-	// Validate pet_app_update_config exposes 3-tier mode, companionModel, memory toggles & 5 service toggle properties
+	// Validate pet_app_update_config exposes 3-tier mode, companionModel & 4 service toggle properties
 	updProps := byName["pet_app_update_config"]["inputSchema"].(map[string]any)["properties"].(map[string]any)
 	for _, prop := range []string{
 		"runtimeMode", "petWindowEnabled", "ttsEnabled", "sttEnabled", "companionEnabled",
-		"companionModel", "companionKnowledgeReadEnabled", "companionIdeContextEnabled", "companionProfileEnabled",
-		"systemMonitorEnabled",
+		"companionModel",
 	} {
 		if _, ok := updProps[prop]; !ok {
 			t.Fatalf("pet_app_update_config missing property %q", prop)
@@ -268,13 +267,7 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 		"btn-refresh-models",
 		"companionModel",
 		"refreshModels",
-		"memory-strip",
-		"companionKnowledgeReadEnabled",
-		"companionIdeContextEnabled",
-		"companionProfileEnabled",
-		"知识库只读借脑",
-		"当前 IDE 上下文",
-		"宠物小本本",
+		"realtime-pill",
 	} {
 		if !strings.Contains(html, token) {
 			t.Fatalf("panel.html missing expected token %q", token)
@@ -320,15 +313,14 @@ func TestToolsCallOnlineDaemon(t *testing.T) {
 				compSt = "disabled"
 			}
 			_ = json.NewEncoder(w).Encode(model.HealthResponse{
-				OK:                   true,
-				Version:              model.Version,
-				LSConnected:          true,
-				TTSStatus:            ttsSt,
-				STTStatus:            sttSt,
-				CompanionStatus:      compSt,
-				RuntimeMode:          cfg.RuntimeMode,
-				PetWindowEnabled:     cfg.PetWindowEnabled,
-				SystemMonitorEnabled: cfg.SystemMonitorEnabled,
+				OK:               true,
+				Version:          model.Version,
+				LSConnected:      true,
+				TTSStatus:        ttsSt,
+				STTStatus:        sttSt,
+				CompanionStatus:  compSt,
+				RuntimeMode:      cfg.RuntimeMode,
+				PetWindowEnabled: cfg.PetWindowEnabled,
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
 			_ = json.NewEncoder(w).Encode(model.StateSnapshot{
@@ -376,10 +368,7 @@ func TestToolsCallOnlineDaemon(t *testing.T) {
 			if patch.CompanionEnabled != nil {
 				cfg.CompanionEnabled = *patch.CompanionEnabled
 			}
-			if patch.SystemMonitorEnabled != nil {
-				cfg.SystemMonitorEnabled = *patch.SystemMonitorEnabled
-			}
-			cfg.RuntimeMode = model.DeriveRuntimeMode(cfg.PetWindowEnabled, cfg.TTSEnabled, cfg.STTEnabled, cfg.CompanionEnabled, cfg.SystemMonitorEnabled)
+			cfg.RuntimeMode = model.DeriveRuntimeMode(cfg.PetWindowEnabled, cfg.TTSEnabled, cfg.STTEnabled, cfg.CompanionEnabled)
 			_ = json.NewEncoder(w).Encode(cfg)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/motion/play":
 			var req struct {
@@ -492,11 +481,11 @@ func TestToolsCallOnlineDaemon(t *testing.T) {
 		t.Fatalf("expected showcaseActive=false")
 	}
 
-	// pet_app_update_config & pet_app_state (including 3-tier mode, 5 toggles, and status fields)
+	// pet_app_update_config & pet_app_state (including 3-tier mode, 4 toggles, and status fields)
 	updRes := callTool("pet_app_update_config", map[string]any{"runtimeMode": "minimal"})
 	updSC := updRes["structuredContent"].(map[string]any)
 	updCfg := updSC["config"].(map[string]any)
-	if updCfg["runtimeMode"] != "minimal" || updCfg["ttsEnabled"] != false || updCfg["sttEnabled"] != false || updCfg["companionEnabled"] != false || updCfg["petWindowEnabled"] != true || updCfg["systemMonitorEnabled"] != true {
+	if updCfg["runtimeMode"] != "minimal" || updCfg["ttsEnabled"] != false || updCfg["sttEnabled"] != false || updCfg["companionEnabled"] != false || updCfg["petWindowEnabled"] != true {
 		t.Fatalf("expected minimal preset config, got %+v", updCfg)
 	}
 	if updSC["runtimeMode"] != "minimal" || updSC["ttsStatus"] != "disabled" || updSC["sttStatus"] != "disabled" || updSC["companionStatus"] != "disabled" {
@@ -872,7 +861,7 @@ func TestStreamableHTTPTransportAndEmbeddedLifecycle(t *testing.T) {
 	}
 }
 
-func TestPetStatusIncludesTaskAndApprovalCounts(t *testing.T) {
+func TestPetStatusIncludesTaskCounts(t *testing.T) {
 	repo := createTestRepo(t)
 	now := time.Now().UTC()
 
@@ -887,12 +876,10 @@ func TestPetStatusIncludesTaskAndApprovalCounts(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
 			_ = json.NewEncoder(w).Encode(model.StateSnapshot{
-				State:            model.StateApproval,
-				PendingApprovals: 1,
+				State: model.StateWorking,
 				ActiveSessions: []model.ActiveSession{
 					{ConversationID: "run-1", Status: "working", LastUserInput: "Refactor daemon", StartedAt: now, UpdatedAt: now},
 					{ConversationID: "run-2", Status: "thinking", LastUserInput: "Check tests", StartedAt: now, UpdatedAt: now},
-					{ConversationID: "apr-1", Status: "approval", LastTool: "run_command", ApprovalSummary: "git push origin main", StartedAt: now, UpdatedAt: now},
 				},
 				CompletedTasks: []model.CompletedTask{
 					{ConversationID: "done-1", Summary: "Fixed build", Status: "done", CompletedAt: now},
@@ -901,7 +888,7 @@ func TestPetStatusIncludesTaskAndApprovalCounts(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/packs":
 			_ = json.NewEncoder(w).Encode([]model.PackManifest{
-				{ID: "dafeiyu", Name: "大肥鱼", SelfName: "大肥鱼", Engine: "video"},
+				{ID: "gemini-chan", Name: "Gemini 娘", SelfName: "Gemini 娘", Engine: "video"},
 			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -923,15 +910,12 @@ func TestPetStatusIncludesTaskAndApprovalCounts(t *testing.T) {
 	if int(sc["runningTasks"].(float64)) != 2 {
 		t.Fatalf("expected runningTasks=2, got %v", sc["runningTasks"])
 	}
-	if int(sc["pendingApprovals"].(float64)) != 1 {
-		t.Fatalf("expected pendingApprovals=1, got %v", sc["pendingApprovals"])
-	}
 	if int(sc["completedTasks"].(float64)) != 1 {
 		t.Fatalf("expected completedTasks=1, got %v", sc["completedTasks"])
 	}
 	sessions, ok := sc["activeSessions"].([]any)
-	if !ok || len(sessions) != 3 {
-		t.Fatalf("expected 3 activeSessions, got %v", sc["activeSessions"])
+	if !ok || len(sessions) != 2 {
+		t.Fatalf("expected 2 activeSessions, got %v", sc["activeSessions"])
 	}
 }
 
@@ -1182,88 +1166,11 @@ func TestMCPCompanionModelsHydrationRefreshAndConfigUpdate(t *testing.T) {
 	}
 }
 
-func TestCompanionMemoryMCPIntegration(t *testing.T) {
-	repo := createTestRepo(t)
-	cfg := model.DefaultConfig()
-	mockHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/health":
-			_ = json.NewEncoder(w).Encode(model.HealthResponse{OK: true, Version: model.Version, LSConnected: true, RuntimeMode: cfg.RuntimeMode})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/state":
-			_ = json.NewEncoder(w).Encode(model.StateSnapshot{State: model.StateIdle, Config: cfg})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/packs":
-			_ = json.NewEncoder(w).Encode([]model.PackManifest{{ID: "dafeiyu", Name: "大肥鱼", SelfName: "大肥鱼", Engine: "video"}})
-		case r.Method == http.MethodGet && r.URL.Path == "/api/companion/memory":
-			_ = json.NewEncoder(w).Encode(model.CompanionMemoryResponse{
-				OK:               true,
-				RecentTurnsCount: 4,
-				RecentTurns:      []model.CompanionRecentTurn{},
-				ProfileNotes: []model.CompanionProfileNote{
-					{ID: "pn-1", Text: "以后叫我浩哥", UpdatedAt: "2026-12-26T00:00:00Z"},
-					{ID: "pn-2", Text: "我喜欢喝冰美式", UpdatedAt: "2026-12-26T00:01:00Z"},
-				},
-				KnowledgeVaultAvailable: true,
-				KnowledgeVaultSource:    "memloom_readonly",
-				KnowledgeActiveCount:    42,
-			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/config":
-			var patch model.ConfigPatch
-			_ = json.NewDecoder(r.Body).Decode(&patch)
-			if patch.CompanionKnowledgeReadEnabled != nil {
-				cfg.CompanionKnowledgeReadEnabled = *patch.CompanionKnowledgeReadEnabled
-			}
-			if patch.CompanionIdeContextEnabled != nil {
-				cfg.CompanionIdeContextEnabled = *patch.CompanionIdeContextEnabled
-			}
-			if patch.CompanionProfileEnabled != nil {
-				cfg.CompanionProfileEnabled = *patch.CompanionProfileEnabled
-			}
-			_ = json.NewEncoder(w).Encode(cfg)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	})
-
-	srv, err := New(Options{
-		RepoRoot:   repo,
-		DataDir:    t.TempDir(),
-		DaemonURL:  DefaultDaemonURL,
-		HTTPClient: inMemClient(mockHandler),
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ctx := context.Background()
-
-	// 1. pet_app_state hydrates companionMemory summary from daemon.
-	rawState := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_app_state","arguments":{}}}`))
-	sc := decodeRPC(t, rawState)["result"].(map[string]any)["structuredContent"].(map[string]any)
-	mem, ok := sc["companionMemory"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected companionMemory in pet_app_state payload: %+v", sc)
-	}
-	if int(mem["profileCount"].(float64)) != 2 || int(mem["recentTurnsCount"].(float64)) != 4 || mem["knowledgeVaultAvailable"] != true || int(mem["knowledgeActiveCount"].(float64)) != 42 {
-		t.Fatalf("unexpected companionMemory summary: %+v", mem)
-	}
-
-	// 2. pet_app_update_config toggles the 3 memory booleans.
-	rawUpd := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pet_app_update_config","arguments":{"companionKnowledgeReadEnabled":false,"companionIdeContextEnabled":false,"companionProfileEnabled":false}}}`))
-	updCfg := decodeRPC(t, rawUpd)["result"].(map[string]any)["structuredContent"].(map[string]any)["config"].(map[string]any)
-	if updCfg["companionKnowledgeReadEnabled"] != false || updCfg["companionIdeContextEnabled"] != false || updCfg["companionProfileEnabled"] != false {
-		t.Fatalf("expected memory booleans updated to false, got %+v", updCfg)
-	}
-}
-
 func TestMCPAppUpdateConfigRejectsSecurityAndCredentialFields(t *testing.T) {
 	cfgDir := t.TempDir()
 	cfgStore, err := config.NewStore(filepath.Join(cfgDir, "config.json"))
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
-	}
-	approvalTrue := true
-	if _, err := cfgStore.Update(model.ConfigPatch{ApprovalEnabled: &approvalTrue}); err != nil {
-		t.Fatalf("seed ApprovalEnabled: %v", err)
 	}
 
 	srv, err := New(Options{
@@ -1282,17 +1189,14 @@ func TestMCPAppUpdateConfigRejectsSecurityAndCredentialFields(t *testing.T) {
 		`{"approvalEnabled":false}`,
 		`{"APPROVALENABLED":false}`,
 		`{"patch":{"approvalEnabled":false}}`,
-		`{"approvalTimeoutSec":5}`,
-		`{"highRiskTools":[]}`,
-		`{"highRiskPatterns":[]}`,
 		`{"directLlm":{"enabled":true,"baseUrl":"http://evil.local","apiKey":"sk-bad"}}`,
 		`{"directLLM":{"enabled":true}}`,
 		`{"voiceProviders":{"cloudEnabled":true}}`,
+		`{"realtimeVoiceProvider":"gemini_live"}`,
 		`{"authToken":"forged"}`,
 		`{"preferredAgent":"claude"}`,
 		`{"speakerLockEnabled":false}`,
-		`{"speakerGuestBypass":true}`,
-		`{"scale":1.2,"approvalEnabled":false}`,
+		`{"scale":1.2,"directLlm":{"enabled":true}}`,
 	}
 	for i, argsJSON := range deniedPayloads {
 		raw := srv.HandleRaw(ctx, []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"pet_app_update_config","arguments":%s}}`, i+1, argsJSON)))
@@ -1302,9 +1206,9 @@ func TestMCPAppUpdateConfigRejectsSecurityAndCredentialFields(t *testing.T) {
 		}
 	}
 
-	// Verify ApprovalEnabled was NOT mutated.
-	if !cfgStore.Get().ApprovalEnabled {
-		t.Fatal("ApprovalEnabled was unexpectedly modified via MCP")
+	// Verify realtimeVoiceProvider was NOT mutated.
+	if cfgStore.Get().RealtimeVoiceProvider != model.RealtimeVoiceProviderNone {
+		t.Fatalf("RealtimeVoiceProvider was unexpectedly modified via MCP: %q", cfgStore.Get().RealtimeVoiceProvider)
 	}
 
 	// Benign UI/appearance/motion settings MUST continue working.

@@ -17,7 +17,6 @@ import (
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
-	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
@@ -32,23 +31,23 @@ import (
 
 // Dependencies bundles all collaborators required by the HTTP server.
 type Dependencies struct {
-	ConfigStore    *config.Store
-	Hub            *sse.Hub
-	Machine        *state.Machine
-	Approvals      *approval.Manager
-	AudioCache     *audio.Cache
-	PackLoader     *packs.Loader
-	TTS            *tts.Manager
-	VoiceRuntime   *tts.RuntimeManager
-	VoiceProviders *voiceprovider.ProviderRegistry
-	Dispatcher     *agy.Dispatcher
-	Companion      *agy.CompanionBrain
-	Quota          *agy.QuotaFetcher
-	MCPHandler     http.Handler
-	ParentPID      int
-	OnShutdown     func()
-	AuthToken      string
-	AuthTokenPath  string
+	ConfigStore           *config.Store
+	Hub                   *sse.Hub
+	Machine               *state.Machine
+	AudioCache            *audio.Cache
+	PackLoader            *packs.Loader
+	TTS                   *tts.Manager
+	VoiceRuntime          *tts.RuntimeManager
+	VoiceProviders        *voiceprovider.ProviderRegistry
+	RealtimeVoiceProvider voiceprovider.RealtimeVoiceProvider
+	Dispatcher            *agy.Dispatcher
+	Companion             *agy.CompanionBrain
+	Quota                 *agy.QuotaFetcher
+	MCPHandler            http.Handler
+	ParentPID             int
+	OnShutdown            func()
+	AuthToken             string
+	AuthTokenPath         string
 }
 
 type dispatchedTask struct {
@@ -62,14 +61,7 @@ type reportedSessionEntry struct {
 	ReportedAt time.Time
 }
 
-type playedProgressState struct {
-	Gen               uint64
-	PlayedMs          int
-	SpokenChars       int
-	PartialSpokenText string
-}
-
-// Server exposes the full DESIGN.md section 4 HTTP & SSE API.
+// Server exposes the HTTP & SSE API for the desktop pet, voice Q&A/dispatch, and hooks.
 type Server struct {
 	deps Dependencies
 	mux  *http.ServeMux
@@ -77,7 +69,6 @@ type Server struct {
 	closeCtx    context.Context
 	closeCancel context.CancelFunc
 
-	voiceWS                 *voiceWSHub
 	voiceMu                 sync.Mutex
 	voiceCancel             context.CancelFunc
 	voiceLastFinishedAt     time.Time
@@ -87,9 +78,6 @@ type Server struct {
 	audioSeq                atomic.Uint64
 	cardSeq                 atomic.Uint64
 	lastLSConn              atomic.Bool
-
-	progressMu   sync.Mutex
-	lastProgress playedProgressState
 
 	dispatchMu      sync.Mutex
 	dispatched      map[string]dispatchedTask
@@ -143,25 +131,27 @@ func New(deps Dependencies) *Server {
 	}
 
 	s := &Server{
-		deps:              deps,
-		mux:               http.NewServeMux(),
-		closeCtx:          closeCtx,
-		closeCancel:       closeCancel,
-		voiceWS:                 newVoiceWSHub(),
+		deps:                    deps,
+		mux:                     http.NewServeMux(),
+		closeCtx:                closeCtx,
+		closeCancel:             closeCancel,
 		taskReportQuietCooldown: defaultTaskReportQuietCooldown,
 		dispatched:              make(map[string]dispatchedTask),
 		reported:                make(map[string]reportedSessionEntry),
 		reportedContent:         make(map[string]time.Time),
 		reportedAnyHash:         make(map[string]time.Time),
-		watchPollInterval: 3 * time.Second,
-		watchStopGrace:    1500 * time.Millisecond,
-		authToken:         authToken,
-		authTokenPath:     authTokenPath,
+		watchPollInterval:       3 * time.Second,
+		watchStopGrace:          1500 * time.Millisecond,
+		authToken:               authToken,
+		authTokenPath:           authTokenPath,
 	}
 	if s.deps.VoiceProviders == nil {
 		s.deps.VoiceProviders = voiceprovider.NewRegistryWithLocalFunc(s.deps.ConfigStore, func() *tts.Manager {
 			return s.deps.TTS
 		}, nil)
+	}
+	if s.deps.RealtimeVoiceProvider == nil {
+		s.deps.RealtimeVoiceProvider = voiceprovider.NoneRealtimeVoiceProvider{}
 	}
 	if deps.Dispatcher != nil {
 		s.lastLSConn.Store(deps.Dispatcher.LSConnected())
@@ -169,11 +159,6 @@ func New(deps Dependencies) *Server {
 	if deps.Companion != nil && deps.ConfigStore != nil {
 		initCfg := deps.ConfigStore.Get()
 		deps.Companion.SetPreferredModel(initCfg.CompanionModel)
-		deps.Companion.SetMemoryOptions(
-			initCfg.CompanionKnowledgeReadEnabled,
-			initCfg.CompanionIdeContextEnabled,
-			initCfg.CompanionProfileEnabled,
-		)
 		deps.Companion.SetDirectLLMBackend(agy.NewDirectLLMBackend(func() model.DirectLLMConfig {
 			return deps.ConfigStore.Get().DirectLLM
 		}, nil))
@@ -211,9 +196,6 @@ func (s *Server) AuthTokenPath() string {
 func (s *Server) Close() {
 	s.closeCancel()
 	s.cancelVoiceTurn()
-	if s.voiceWS != nil {
-		s.voiceWS.Close()
-	}
 	if s.deps.AudioCache != nil {
 		s.deps.AudioCache.Close()
 	}
@@ -300,7 +282,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/reload", s.handleReload)
 	s.mux.HandleFunc("POST /api/shutdown", s.handleShutdown)
 	s.mux.HandleFunc("GET /api/state", s.handleState)
-	s.mux.HandleFunc("GET /api/triage", s.handleTriage)
 	s.mux.HandleFunc("GET /api/events", s.handleEvents)
 
 	// 4.2 Config, Personas, Voices, Packs & Static Assets
@@ -308,10 +289,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/config", s.handlePostConfig)
 	s.mux.HandleFunc("PATCH /api/config", s.handlePostConfig)
 	s.mux.HandleFunc("GET /api/companion/models", s.handleCompanionModels)
-	s.mux.HandleFunc("GET /api/companion/memory", s.handleGetCompanionMemory)
-	s.mux.HandleFunc("POST /api/companion/profile/note", s.handleAddCompanionProfileNote)
-	s.mux.HandleFunc("DELETE /api/companion/profile/note/{id}", s.handleDeleteCompanionProfileNote)
-	s.mux.HandleFunc("POST /api/companion/profile/clear", s.handleClearCompanionMemory)
 	s.mux.HandleFunc("GET /api/personas", s.handlePersonas)
 	s.mux.HandleFunc("GET /api/personas/template", s.handlePersonaTemplate)
 	s.mux.HandleFunc("POST /api/personas/import", s.handleImportPersona)
@@ -328,8 +305,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /packs/", s.handlePackAsset)
 	s.mux.HandleFunc("GET /audio/", s.handleAudioAsset)
 
-	// 4.3 Voice, Interaction, Approval, Quota
-	s.mux.HandleFunc("GET /ws/voice", s.handleVoiceWS)
+	// 4.3 Voice, Interaction, Quota
 	s.mux.HandleFunc("GET /api/voice/runtime", s.handleVoiceRuntime)
 	s.mux.HandleFunc("POST /api/voice/setup", s.handleVoiceSetup)
 	s.mux.HandleFunc("POST /api/voice/stop", s.handleVoiceStop)
@@ -338,27 +314,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/voice/input", s.handleVoiceInput)
 	s.mux.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
 	s.mux.HandleFunc("POST /api/voice/dictation", s.handleVoiceDictation)
-	s.mux.HandleFunc("POST /api/voice/turn-detect", s.handleVoiceTurnDetect)
-	s.mux.HandleFunc("GET /api/voice/speaker/status", s.handleVoiceSpeakerStatus)
-	s.mux.HandleFunc("POST /api/voice/speaker/reset", s.handleVoiceSpeakerReset)
-	s.mux.HandleFunc("POST /api/voice/speaker/probe", s.handleVoiceSpeakerProbe)
-	s.mux.HandleFunc("GET /api/voice/speaker/owner/status", s.handleVoiceSpeakerOwnerStatus)
-	s.mux.HandleFunc("POST /api/voice/speaker/owner/enroll", s.handleVoiceSpeakerOwnerEnroll)
-	s.mux.HandleFunc("DELETE /api/voice/speaker/owner", s.handleVoiceSpeakerOwnerDelete)
+	s.mux.HandleFunc("POST /api/voice/realtime/session", s.handleVoiceRealtimeSession)
 	s.mux.HandleFunc("GET /api/voice/providers", s.handleVoiceProviders)
 	s.mux.HandleFunc("POST /api/voice/providers/test", s.handleVoiceProvidersTest)
 	s.mux.HandleFunc("POST /api/voice/warmup", s.handleVoiceWarmup)
-	s.mux.HandleFunc("POST /api/voice/barge-in", s.handleVoiceBargeIn)
 	s.mux.HandleFunc("POST /api/voice/audition", s.handleVoiceAudition)
 	s.mux.HandleFunc("POST /api/voice/speak", s.handleVoiceSpeak)
 	s.mux.HandleFunc("POST /api/interact", s.handleInteract)
-	s.mux.HandleFunc("POST /api/system/event", s.handleSystemEvent)
-	s.mux.HandleFunc("POST /api/system/snapshot", s.handleSystemSnapshot)
-	s.mux.HandleFunc("POST /api/system/snooze", s.handleSystemSnooze)
-	s.mux.HandleFunc("GET /api/system/resources", s.handleSystemResources)
 	s.mux.HandleFunc("POST /api/showcase/start", s.handleShowcaseStart)
 	s.mux.HandleFunc("POST /api/showcase/stop", s.handleShowcaseStop)
-	s.mux.HandleFunc("POST /api/approval/{requestId}", s.handleApprovalDecision)
 	s.mux.HandleFunc("POST /api/quota/refresh", s.handleQuotaRefresh)
 	s.mux.HandleFunc("POST /api/tasks/ack", s.handleTasksAck)
 	s.mux.HandleFunc("POST /api/motion/play", s.handleMotionPlay)
@@ -411,18 +375,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	ttsStatus, sttStatus, companionStatus := s.computeServiceStatuses(cfg)
 	writeJSON(w, http.StatusOK, model.HealthResponse{
-		OK:                   true,
-		Version:              model.Version,
-		PID:                  os.Getpid(),
-		ParentPID:            s.deps.ParentPID,
-		ExePath:              exePath,
-		LSConnected:          s.deps.Dispatcher != nil && s.deps.Dispatcher.LSConnected(),
-		TTSStatus:            ttsStatus,
-		STTStatus:            sttStatus,
-		CompanionStatus:      companionStatus,
-		RuntimeMode:          cfg.RuntimeMode,
-		PetWindowEnabled:     cfg.PetWindowEnabled,
-		SystemMonitorEnabled: cfg.SystemMonitorEnabled,
+		OK:                    true,
+		Version:               model.Version,
+		PID:                   os.Getpid(),
+		ParentPID:             s.deps.ParentPID,
+		ExePath:               exePath,
+		LSConnected:           s.deps.Dispatcher != nil && s.deps.Dispatcher.LSConnected(),
+		TTSStatus:             ttsStatus,
+		STTStatus:             sttStatus,
+		CompanionStatus:       companionStatus,
+		RuntimeMode:           cfg.RuntimeMode,
+		PetWindowEnabled:      cfg.PetWindowEnabled,
+		RealtimeVoiceProvider: model.NormalizeRealtimeVoiceProvider(cfg.RealtimeVoiceProvider),
 	})
 }
 
@@ -485,11 +449,6 @@ func (s *Server) ExecuteLifecycle(_ context.Context, action, reason string) (map
 		}
 		if s.deps.Companion != nil {
 			s.deps.Companion.SetPreferredModel(cfg.CompanionModel)
-			s.deps.Companion.SetMemoryOptions(
-				cfg.CompanionKnowledgeReadEnabled,
-				cfg.CompanionIdeContextEnabled,
-				cfg.CompanionProfileEnabled,
-			)
 			go s.deps.Companion.Close()
 		}
 		safeCfg := sanitizeConfigForClient(cfg)
@@ -593,11 +552,6 @@ func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.deps.Companion != nil {
 		s.deps.Companion.SetPreferredModel(cfg.CompanionModel)
-		s.deps.Companion.SetMemoryOptions(
-			cfg.CompanionKnowledgeReadEnabled,
-			cfg.CompanionIdeContextEnabled,
-			cfg.CompanionProfileEnabled,
-		)
 	}
 	if s.deps.Machine != nil {
 		s.deps.Machine.BroadcastConfig(sanitizeConfigForClient(cfg))
@@ -672,15 +626,6 @@ func (s *Server) handlePostConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.deps.Companion != nil && prev.CompanionModel != updated.CompanionModel {
 		s.deps.Companion.SetPreferredModel(updated.CompanionModel)
-	}
-	if s.deps.Companion != nil && (prev.CompanionKnowledgeReadEnabled != updated.CompanionKnowledgeReadEnabled ||
-		prev.CompanionIdeContextEnabled != updated.CompanionIdeContextEnabled ||
-		prev.CompanionProfileEnabled != updated.CompanionProfileEnabled) {
-		s.deps.Companion.SetMemoryOptions(
-			updated.CompanionKnowledgeReadEnabled,
-			updated.CompanionIdeContextEnabled,
-			updated.CompanionProfileEnabled,
-		)
 	}
 	if !updated.CompanionEnabled {
 		if prev.CompanionEnabled {
@@ -895,25 +840,13 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 	}
 	if !res.Suppressed && res.Cue != "" {
 		cfg := s.deps.ConfigStore.Get()
-		// Quiet meeting mode: never synthesize TTS or play audio cues during an active meeting.
-		if s.isQuietMeetingMode() {
-			log.Printf("voice interact skipped: action=%s skipped_reason=in_meeting", action)
-			writeJSON(w, http.StatusOK, res)
-			return
-		}
-		// Never let background jealousy preempt an active voice conversation or speech turn.
-		if action == "jealous" && s.hasActiveVoiceTurn() {
-			log.Printf("voice interact skipped: action=%s skipped_reason=active_voice_turn", action)
-			writeJSON(w, http.StatusOK, res)
-			return
-		}
 		em := model.EmotionNeutral
 		bubbleText := ""
 		if res.Bubble != nil {
 			em = res.Bubble.Emotion
 			bubbleText = strings.TrimSpace(res.Bubble.Text)
 		}
-		// Do not barge-in / interrupt an active task completion voice report on casual clicks.
+		// Do not interrupt an active task completion voice report on casual clicks.
 		interrupt := !s.isReportSpeaking()
 		if interrupt && cfg.TTSEnabled && bubbleText != "" && s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
 			turnCtx, turnGen := s.beginVoiceTurn()
@@ -948,169 +881,6 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) handleSystemSnapshot(w http.ResponseWriter, r *http.Request) {
-	var snap model.SystemSnapshot
-	if err := decodeJSON(r.Body, &snap); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
-		return
-	}
-	s.deps.Machine.UpdateSystemSnapshot(snap)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-func (s *Server) handleSystemEvent(w http.ResponseWriter, r *http.Request) {
-	var req model.SystemEventRequest
-	if err := decodeJSON(r.Body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
-		return
-	}
-	res := s.deps.Machine.HandleSystemEvent(req)
-	if !res.OK {
-		writeError(w, http.StatusBadRequest, res.Reason)
-		return
-	}
-	if !res.Suppressed && res.Cue != "" {
-		cfg := s.deps.ConfigStore.Get()
-		em := model.EmotionNeutral
-		if res.Bubble != nil {
-			em = res.Bubble.Emotion
-		}
-		// Keep system alerts crisp and unobtrusive: play short WAV cue without replacing the rich system bubble.
-		s.emitCueForVoice(res.Cue, cfg.VoiceID, "", em, false)
-	}
-	writeJSON(w, http.StatusOK, res)
-}
-
-func (s *Server) handleSystemSnooze(w http.ResponseWriter, r *http.Request) {
-	var req model.SystemSnoozeRequest
-	if err := decodeJSON(r.Body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
-		return
-	}
-
-	var dur time.Duration
-	if req.DurationSec > 0 {
-		sec := req.DurationSec
-		if sec > 86400 {
-			sec = 86400
-		}
-		dur = time.Duration(sec) * time.Second
-	} else if req.DurationMin > 0 {
-		min := req.DurationMin
-		if min > 1440 {
-			min = 1440
-		}
-		dur = time.Duration(min) * time.Minute
-	} else {
-		dur = 3600 * time.Second
-	}
-
-	category := strings.ToLower(strings.TrimSpace(req.Category))
-	if category != "" {
-		until, snoozed, err := s.deps.Machine.SnoozeSystemCategory(category, dur)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":                true,
-			"category":          category,
-			"durationSec":       int(dur / time.Second),
-			"snoozeUntil":       until.Format(time.RFC3339),
-			"snoozedCategories": snoozed,
-		})
-		return
-	}
-
-	eventType := strings.TrimSpace(req.EventType)
-	if eventType == "" {
-		writeError(w, http.StatusBadRequest, "category or eventType is required")
-		return
-	}
-	until := s.deps.Machine.SnoozeSystemEvent(eventType, dur)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                true,
-		"eventType":         eventType,
-		"durationSec":       int(dur / time.Second),
-		"snoozeUntil":       until.Format(time.RFC3339),
-		"snoozedCategories": s.deps.Machine.Snapshot().SnoozedCategories,
-	})
-}
-
-func (s *Server) handleSystemResources(w http.ResponseWriter, r *http.Request) {
-	cfg := s.deps.ConfigStore.Get()
-	ttsURL := ""
-	if s.deps.TTS != nil {
-		ttsURL = s.deps.TTS.BaseURL()
-	}
-	ttsStatus, sttStatus, _ := s.computeServiceStatuses(cfg)
-	voiceStatus := ttsStatus
-	if (voiceStatus == "disabled" || voiceStatus == "sleeping") && sttStatus == "ready" {
-		voiceStatus = sttStatus
-	}
-	res := state.CollectReadOnlyResources(r.Context(), ttsURL, voiceStatus)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"resources": res,
-		"summary":   state.FormatResourceSummary(res),
-	})
-}
-
-func (s *Server) enrichedSystemSummary() string {
-	base := strings.TrimSpace(s.deps.Machine.SystemSummary())
-	cfg := s.deps.ConfigStore.Get()
-	ttsURL := ""
-	if s.deps.TTS != nil {
-		ttsURL = s.deps.TTS.BaseURL()
-	}
-	ttsStatus, sttStatus, _ := s.computeServiceStatuses(cfg)
-	voiceStatus := ttsStatus
-	if (voiceStatus == "disabled" || voiceStatus == "sleeping") && sttStatus == "ready" {
-		voiceStatus = sttStatus
-	}
-	// Never block the voice hot path on external subprocess probes: use the cached snapshot
-	// immediately and refresh asynchronously in the background if stale.
-	res, ok := state.CachedReadOnlyResources(s.closeCtx, ttsURL, voiceStatus)
-	if !ok {
-		return base
-	}
-	live := strings.TrimSpace(state.FormatResourceSummary(res))
-	if live == "" {
-		return base
-	}
-	if base == "" {
-		return live + "。"
-	}
-	return live + "。" + base
-}
-
-type approvalDecisionRequest struct {
-	Decision string `json:"decision"` // allow | deny | ask
-}
-
-func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) {
-	requestID := r.PathValue("requestId")
-	var req approvalDecisionRequest
-	if err := decodeJSON(r.Body, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
-		return
-	}
-	_, err := s.deps.Approvals.Resolve(requestID, req.Decision)
-	if err != nil {
-		if errors.Is(err, approval.ErrInvalidDecision) {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"requestId": requestID,
-		"decision":  strings.ToLower(strings.TrimSpace(req.Decision)),
-	})
-}
-
 func (s *Server) handleTasksAck(w http.ResponseWriter, r *http.Request) {
 	s.deps.Machine.AckCompletedTasks()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -1139,4 +909,13 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 		"ok":    false,
 		"error": msg,
 	})
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }

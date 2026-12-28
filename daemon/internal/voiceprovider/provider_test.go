@@ -419,30 +419,24 @@ func TestLocalProviderForwardsSpeakerGateOptionsAndResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := NewRegistry(store, mgr, nil)
-	allowEnroll := true
 	res, err := reg.Transcribe(context.Background(), STTRequest{
-		Audio:       []byte("RIFF\x00\x00\x00\x00WAVE"),
-		Backend:     "qwen3_asr",
-		SessionID:   "vp-sess-1",
-		Source:      "chat",
-		NeuralVAD:   true,
-		SpeakerLock: true,
-		LockMode:    "relaxed",
-		AllowEnroll: &allowEnroll,
+		Audio:     []byte("RIFF\x00\x00\x00\x00WAVE"),
+		Backend:   "qwen3_asr",
+		SessionID: "vp-sess-1",
+		Source:    "ptt",
 	})
 	if err != nil {
 		t.Fatalf("Transcribe failed: %v", err)
 	}
-	for _, needle := range []string{"session_id=vp-sess-1", "source=chat", "neural_vad=true", "speaker_lock=true", "lock_mode=relaxed", "allow_enroll=true"} {
+	for _, needle := range []string{"session_id=vp-sess-1", "source=ptt"} {
 		if !strings.Contains(gotQuery, needle) {
 			t.Fatalf("missing %q in local query %q", needle, gotQuery)
 		}
 	}
-	if gotHeaders.Get("X-STT-Session-Id") != "vp-sess-1" || gotHeaders.Get("X-STT-Source") != "chat" {
+	if gotHeaders.Get("X-STT-Session-Id") != "vp-sess-1" || gotHeaders.Get("X-STT-Source") != "ptt" {
 		t.Fatalf("unexpected X-STT headers: %+v", gotHeaders)
 	}
-	if !res.Filtered || res.FilterReason != "non_speech" || res.HasSpeech == nil || *res.HasSpeech ||
-		res.SpeechSec != 0.05 || res.SpeechRatio != 0.03 || res.LockState != "probing" || res.RejectedStreak != 1 {
+	if !res.Filtered || res.FilterReason != "non_speech" {
 		t.Fatalf("unexpected STTResult: %+v", res)
 	}
 }

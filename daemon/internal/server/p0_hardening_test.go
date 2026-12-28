@@ -47,109 +47,34 @@ func buildValidPCMWav(duration time.Duration) []byte {
 	return buf.Bytes()
 }
 
-func TestMultiAgentPreToolUseApprovalUnifiedRiskAndAgentIdentity(t *testing.T) {
+func TestMultiAgentPreToolUseHookAlwaysAllowsAndTracksAgent(t *testing.T) {
 	h := newTestHarness(t, nil)
-	enabled := true
-	timeout := 5
-	if _, err := h.srv.deps.ConfigStore.Update(model.ConfigPatch{
-		ApprovalEnabled:    &enabled,
-		ApprovalTimeoutSec: &timeout,
-	}); err != nil {
-		t.Fatalf("failed to enable approvals: %v", err)
-	}
 
-	// 1. Safe subdirectory deletion "rm -rf /tmp/build" MUST NOT trigger approval.
-	safeBody := `{"session_id":"c1","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/build"}}`
-	resp, err := h.client.Post(h.baseURL+"/api/agents/claude/hook/PreToolUse", "application/json", strings.NewReader(safeBody))
+	// 1. Claude Code PreToolUse returns allow immediately and tracks agent identity.
+	body := `{"session_id":"c1","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/build"}}`
+	resp, err := h.client.Post(h.baseURL+"/api/agents/claude/hook/PreToolUse", "application/json", strings.NewReader(body))
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("safe PreToolUse failed: err=%v resp=%v", err, resp)
+		t.Fatalf("PreToolUse failed: err=%v resp=%v", err, resp)
 	}
-	var safeOut map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&safeOut); err != nil {
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	hso, _ := safeOut["hookSpecificOutput"].(map[string]any)
+	hso, _ := out["hookSpecificOutput"].(map[string]any)
 	if hso["permissionDecision"] != "allow" {
-		t.Fatalf("expected rm -rf /tmp/build to be allowed without approval, got %+v", safeOut)
-	}
-	if cur := h.srv.deps.Approvals.Current(); cur != nil {
-		t.Fatalf("expected no pending approval for safe rm -rf /tmp/build, got %+v", cur)
+		t.Fatalf("expected allow response, got %+v", out)
 	}
 
-	// 2. Root deletion "rm -rf /" MUST suspend for approval AND Approvals.Current() MUST retain AgentID/AgentName.
-	riskyDone := make(chan map[string]any, 1)
-	go func() {
-		riskyBody := `{"session_id":"c2","tool_name":"Bash","tool_input":{"command":"rm -rf /"}}`
-		r, err := h.client.Post(h.baseURL+"/api/agents/claude/hook/PreToolUse", "application/json", strings.NewReader(riskyBody))
-		if err != nil {
-			riskyDone <- map[string]any{"err": err.Error()}
-			return
-		}
-		defer r.Body.Close()
-		var out map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&out)
-		riskyDone <- out
-	}()
-
-	var pending *model.ApprovalRequest
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if cur := h.srv.deps.Approvals.Current(); cur != nil {
-			pending = cur
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// 2. Cursor beforeShellExecution returns allow immediately.
+	cursorBody := `{"conversation_id":"cur-1","command":"ls -la","tool_input":{"command":"ls -la"}}`
+	r2, err := h.client.Post(h.baseURL+"/api/agents/cursor/hook/beforeShellExecution", "application/json", strings.NewReader(cursorBody))
+	if err != nil || r2.StatusCode != http.StatusOK {
+		t.Fatalf("Cursor beforeShellExecution failed: err=%v resp=%v", err, r2)
 	}
-	if pending == nil {
-		t.Fatal("expected rm -rf / from Claude Code to create a pending approval")
-	}
-	if pending.AgentID != "claude" || pending.AgentName != "Claude Code" {
-		t.Fatalf("Approvals.Current() dropped agent metadata: got AgentID=%q AgentName=%q", pending.AgentID, pending.AgentName)
-	}
-	if _, err := h.srv.deps.Approvals.Resolve(pending.RequestID, "deny"); err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-	out := <-riskyDone
-	hso2, _ := out["hookSpecificOutput"].(map[string]any)
-	if hso2["permissionDecision"] != "deny" {
-		t.Fatalf("expected deny response after resolving approval, got %+v", out)
-	}
-
-	// 3. BypassSandbox: true MUST trigger approval even for benign command and retain Cursor AgentID/AgentName.
-	bypassDone := make(chan map[string]any, 1)
-	go func() {
-		bypassBody := `{"conversation_id":"cur-1","command":"ls -la","tool_input":{"command":"ls -la","BypassSandbox":true}}`
-		r, err := h.client.Post(h.baseURL+"/api/agents/cursor/hook/beforeShellExecution", "application/json", strings.NewReader(bypassBody))
-		if err != nil {
-			bypassDone <- map[string]any{"err": err.Error()}
-			return
-		}
-		defer r.Body.Close()
-		var out map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&out)
-		bypassDone <- out
-	}()
-
-	pending = nil
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if cur := h.srv.deps.Approvals.Current(); cur != nil {
-			pending = cur
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if pending == nil {
-		t.Fatal("expected BypassSandbox: true from Cursor to create a pending approval")
-	}
-	if pending.AgentID != "cursor" || pending.AgentName != "Cursor" {
-		t.Fatalf("Approvals.Current() dropped Cursor agent metadata: got AgentID=%q AgentName=%q", pending.AgentID, pending.AgentName)
-	}
-	if _, err := h.srv.deps.Approvals.Resolve(pending.RequestID, "allow"); err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-	cursorOut := <-bypassDone
+	var cursorOut map[string]any
+	_ = json.NewDecoder(r2.Body).Decode(&cursorOut)
+	r2.Body.Close()
 	if cursorOut["permission"] != "allow" {
 		t.Fatalf("expected Cursor allow response, got %+v", cursorOut)
 	}

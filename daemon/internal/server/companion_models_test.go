@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
-	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
@@ -72,7 +71,6 @@ exit 1
 		ConfigStore: cfgStore,
 		Hub:         hub,
 		Machine:     machine,
-		Approvals:   approval.NewManager(),
 		AudioCache:  audio.NewCache(4, tmpDir),
 		PackLoader:  packs.NewLoader(tmpDir),
 		TTS:         tts.NewManager(tts.Options{BaseURL: "http://127.0.0.1:1", CfgStore: cfgStore}),

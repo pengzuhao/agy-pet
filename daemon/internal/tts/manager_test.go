@@ -320,23 +320,14 @@ func TestBinarySTTStreamPCMKeepaliveAndTurnDetect(t *testing.T) {
 		t.Fatalf("unexpected PCM stream meta=%+v len=%d", meta, pcmBuf.Len())
 	}
 
-	// 4. TurnDetect
-	td, err := mgr.TurnDetect(context.Background(), []byte{0, 1, 2, 3}, 16000, "你好呀")
-	if err != nil {
-		t.Fatalf("TurnDetect failed: %v", err)
-	}
-	if !td.Complete || td.Probability < 0.9 || td.Engine != "heuristic" {
-		t.Fatalf("unexpected TurnDetectResponse: %+v", td)
-	}
-
-	// 5. CancelTarget
+	// 4. CancelTarget
 	mgr.CancelTarget(context.Background(), "tts")
 	if cancelTarget != "tts" {
 		t.Fatalf("expected cancel target tts, got %q", cancelTarget)
 	}
 }
 
-func TestEnsureRunningDetectsStale401AndForwardsSilenceMsAndStreamMeta(t *testing.T) {
+func TestEnsureRunningDetectsStale401AndStreamMeta(t *testing.T) {
 	// 1. Stale voice-engine returning 401 on /health or /auth/check must NOT mark StatusReady.
 	staleHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -371,9 +362,7 @@ func TestEnsureRunningDetectsStale401AndForwardsSilenceMsAndStreamMeta(t *testin
 		t.Fatalf("expected sleeping on stale 401 mismatch, got %s", staleMgr.Status())
 	}
 
-	// 2. StreamSynthesizePCMWithMeta emits actual format headers BEFORE first chunk AND TurnDetect forwards silence_ms.
-	var gotBinarySilence string
-	var gotJSONSilence int
+	// 2. StreamSynthesizePCMWithMeta emits actual format headers BEFORE first chunk.
 	okHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/health":
@@ -390,17 +379,6 @@ func TestEnsureRunningDetectsStale401AndForwardsSilenceMsAndStreamMeta(t *testin
 			w.Header().Set("X-Audio-Bits", "16")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte{0x11, 0x22, 0x33, 0x44})
-		case "/vad/turn_detect":
-			if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
-				var body struct {
-					SilenceMs int `json:"silence_ms"`
-				}
-				_ = json.NewDecoder(r.Body).Decode(&body)
-				gotJSONSilence = body.SilenceMs
-			} else {
-				gotBinarySilence = r.URL.Query().Get("silence_ms")
-			}
-			_, _ = w.Write([]byte(`{"complete":true,"probability":0.9,"recommended_wait_ms":0,"engine":"heuristic"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -438,29 +416,12 @@ func TestEnsureRunningDetectsStale401AndForwardsSilenceMsAndStreamMeta(t *testin
 	if seenMeta.SampleRate != 16000 || seenMeta.Channels != 2 || seenMeta.Bits != 16 {
 		t.Fatalf("unexpected streamed meta: %+v", seenMeta)
 	}
-
-	if _, err := mgr.TurnDetect(context.Background(), []byte{1, 2, 3, 4}, 16000, "你好", 1250); err != nil {
-		t.Fatalf("binary TurnDetect failed: %v", err)
-	}
-	if gotBinarySilence != "1250" {
-		t.Fatalf("expected binary silence_ms=1250, got %q", gotBinarySilence)
-	}
-	if _, err := mgr.TurnDetect(context.Background(), nil, 16000, "你好", 980); err != nil {
-		t.Fatalf("json TurnDetect failed: %v", err)
-	}
-	if gotJSONSilence != 980 {
-		t.Fatalf("expected json silence_ms=980, got %d", gotJSONSilence)
-	}
 }
 
-func TestTranscribeWithOptionsAndSpeakerGateClientMethods(t *testing.T) {
-	const token = "speaker-test-token"
+func TestTranscribeWithOptionsForwardsSessionAndSource(t *testing.T) {
+	const token = "stt-test-token"
 	var gotTranscribeQuery string
 	var gotTranscribeHeaders http.Header
-	var gotProbeQuery string
-	var gotProbeCT string
-	var gotResetBody map[string]string
-	var gotStatusSession string
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/health" && r.Header.Get("Authorization") != "Bearer "+token {
@@ -473,30 +434,7 @@ func TestTranscribeWithOptionsAndSpeakerGateClientMethods(t *testing.T) {
 		case "/stt/transcribe":
 			gotTranscribeQuery = r.URL.RawQuery
 			gotTranscribeHeaders = r.Header.Clone()
-			_, _ = w.Write([]byte(`{
-				"ok":true,"text":"","rawText":"","filtered":true,"filterReason":"speaker_mismatch",
-				"hasSpeech":true,"speechSec":1.4,"speechRatio":0.72,"speakerScore":0.21,"threshold":0.45,
-				"lockState":"locked","enrolledSpeechSec":3.2,"rejectedStreak":2,"degraded":false,
-				"backend":"qwen3_asr","engine":"speaker_gate","durationSec":1.9,"latencyMs":38
-			}`))
-		case "/speaker/status":
-			gotStatusSession = r.URL.Query().Get("session_id")
-			_, _ = w.Write([]byte(`{
-				"ok":true,"available":true,"vadAvailable":true,"speakerAvailable":true,
-				"vadBackend":"ten_vad","speakerBackend":"campplus","modelLoaded":true,
-				"sessionId":"sess-42","lockState":"locked","enrolledSpeechSec":3.5,"rejectedStreak":1,"mode":"strict"
-			}`))
-		case "/speaker/reset":
-			_ = json.NewDecoder(r.Body).Decode(&gotResetBody)
-			_, _ = w.Write([]byte(`{"ok":true,"sessionId":"sess-42","lockState":"unlocked","reset":true}`))
-		case "/speaker/probe":
-			gotProbeQuery = r.URL.RawQuery
-			gotProbeCT = r.Header.Get("Content-Type")
-			_, _ = w.Write([]byte(`{
-				"ok":true,"available":true,"hasSpeech":true,"speechSec":0.8,"speechRatio":0.66,
-				"allowed":false,"filtered":true,"filterReason":"speaker_mismatch","speakerScore":0.18,
-				"threshold":0.34,"lockState":"locked","enrolledSpeechSec":3.5,"rejectedStreak":2,"latencyMs":24
-			}`))
+			_, _ = w.Write([]byte(`{"ok":true,"text":"hello world","rawText":"hello world","backend":"qwen3_asr","engine":"qwen3_asr","durationSec":1.9,"latencyMs":38}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -510,86 +448,35 @@ func TestTranscribeWithOptionsAndSpeakerGateClientMethods(t *testing.T) {
 	}
 
 	mgr := NewManager(Options{
-		BaseURL:      "http://mock-speaker.local",
+		BaseURL:      "http://mock-stt.local",
 		HTTPClient:   client,
 		DisableSpawn: true,
 		AuthToken:    token,
 	})
 	defer mgr.Close()
 
-	// While sleeping, speaker endpoints must return ErrUnavailable without spawning.
-	if _, err := mgr.SpeakerStatus(context.Background(), "sess-42"); err != ErrUnavailable {
-		t.Fatalf("expected ErrUnavailable for SpeakerStatus while sleeping, got %v", err)
-	}
-	if _, err := mgr.SpeakerReset(context.Background(), "sess-42", "manual"); err != ErrUnavailable {
-		t.Fatalf("expected ErrUnavailable for SpeakerReset while sleeping, got %v", err)
-	}
-	if _, err := mgr.SpeakerProbe(context.Background(), []byte{1, 2, 3, 4}, "audio/pcm", 16000, "sess-42", "balanced", false, true, true); err != ErrUnavailable {
-		t.Fatalf("expected ErrUnavailable for SpeakerProbe while sleeping, got %v", err)
-	}
-
-	// TranscribeWithOptions transitions manager to ready and forwards all speaker-gate params & headers.
-	allowEnroll := false
 	wav := append([]byte("RIFF\x24\x00\x00\x00WAVEfmt "), []byte{1, 2, 3, 4}...)
 	tr, err := mgr.TranscribeWithOptions(context.Background(), wav, TranscribeOptions{
-		Backend:     "qwen3_asr",
-		Language:    "auto",
-		PackID:      "dafeiyu",
-		SampleRate:  16000,
-		SessionID:   "sess-42",
-		Source:      "chat",
-		NeuralVAD:   true,
-		SpeakerLock: true,
-		LockMode:    "strict",
-		AllowEnroll: &allowEnroll,
+		Backend:    "qwen3_asr",
+		Language:   "auto",
+		PackID:     "gemini-chan",
+		SampleRate: 16000,
+		SessionID:  "sess-42",
+		Source:     "ptt",
 	})
 	if err != nil {
 		t.Fatalf("TranscribeWithOptions failed: %v", err)
 	}
-	for _, needle := range []string{"session_id=sess-42", "source=chat", "neural_vad=true", "speaker_lock=true", "lock_mode=strict", "allow_enroll=false"} {
+	for _, needle := range []string{"session_id=sess-42", "source=ptt", "pack_id=gemini-chan"} {
 		if !strings.Contains(gotTranscribeQuery, needle) {
 			t.Fatalf("missing %q in transcribe query %q", needle, gotTranscribeQuery)
 		}
 	}
-	if gotTranscribeHeaders.Get("X-STT-Session-Id") != "sess-42" ||
-		gotTranscribeHeaders.Get("X-STT-Source") != "chat" ||
-		gotTranscribeHeaders.Get("X-STT-Neural-Vad") != "true" ||
-		gotTranscribeHeaders.Get("X-STT-Speaker-Lock") != "true" ||
-		gotTranscribeHeaders.Get("X-STT-Lock-Mode") != "strict" ||
-		gotTranscribeHeaders.Get("X-STT-Allow-Enroll") != "false" {
+	if gotTranscribeHeaders.Get("X-STT-Session-Id") != "sess-42" || gotTranscribeHeaders.Get("X-STT-Source") != "ptt" {
 		t.Fatalf("unexpected X-STT-* headers: %+v", gotTranscribeHeaders)
 	}
-	if !tr.Filtered || tr.FilterReason != "speaker_mismatch" || tr.HasSpeech == nil || !*tr.HasSpeech ||
-		tr.SpeakerScore != 0.21 || tr.Threshold != 0.45 || tr.LockState != "locked" || tr.RejectedStreak != 2 || tr.EnrolledSpeechSec != 3.2 {
-		t.Fatalf("unexpected filtered TranscribeResponse: %+v", tr)
-	}
-
-	// Now ready: SpeakerStatus, SpeakerProbe, SpeakerReset succeed.
-	st, err := mgr.SpeakerStatus(context.Background(), "sess-42")
-	if err != nil {
-		t.Fatalf("SpeakerStatus failed: %v", err)
-	}
-	if gotStatusSession != "sess-42" || !st.Available || !st.VADAvailable || !st.SpeakerAvailable || st.LockState != "locked" || st.Mode != "strict" {
-		t.Fatalf("unexpected SpeakerStatusResponse: %+v (session=%q)", st, gotStatusSession)
-	}
-
-	pr, err := mgr.SpeakerProbe(context.Background(), []byte{0, 1, 2, 3}, "audio/pcm", 16000, "sess-42", "strict", false, true, true)
-	if err != nil {
-		t.Fatalf("SpeakerProbe failed: %v", err)
-	}
-	if gotProbeCT != "audio/pcm" || !strings.Contains(gotProbeQuery, "session_id=sess-42") || !strings.Contains(gotProbeQuery, "allow_enroll=false") || !strings.Contains(gotProbeQuery, "mode=strict") {
-		t.Fatalf("unexpected probe request: ct=%q query=%q", gotProbeCT, gotProbeQuery)
-	}
-	if !pr.OK || !pr.Available || pr.Allowed || !pr.Filtered || pr.FilterReason != "speaker_mismatch" || pr.RejectedStreak != 2 {
-		t.Fatalf("unexpected SpeakerProbeResponse: %+v", pr)
-	}
-
-	rs, err := mgr.SpeakerReset(context.Background(), "sess-42", "manual")
-	if err != nil {
-		t.Fatalf("SpeakerReset failed: %v", err)
-	}
-	if gotResetBody["session_id"] != "sess-42" || gotResetBody["reason"] != "manual" || !rs.OK || !rs.Reset || rs.LockState != "unlocked" {
-		t.Fatalf("unexpected SpeakerReset result: %+v body=%+v", rs, gotResetBody)
+	if !tr.OK || tr.Text != "hello world" {
+		t.Fatalf("unexpected TranscribeResponse: %+v", tr)
 	}
 }
 

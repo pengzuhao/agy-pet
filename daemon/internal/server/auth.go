@@ -279,18 +279,13 @@ func requiresAuth(method, path string) (required bool, allowQueryParam bool) {
 		}
 	}
 	switch path {
-	case "/ws/voice", "/api/events":
+	case "/api/events":
 		return true, true
 	case "/api/config",
 		"/api/voice/providers",
-		"/api/voice/speaker/status",
-		"/api/voice/speaker/owner/status",
 		"/api/voice/runtime",
-		"/api/triage",
 		"/api/state",
-		"/api/companion/memory",
 		"/api/companion/models",
-		"/api/system/resources",
 		"/api/agents":
 		return true, false
 	}

@@ -297,9 +297,7 @@ var registry = []Persona{
 			model.StateThinking: model.EmotionNeutral,
 			model.StateWorking:  model.EmotionTsundere,
 			model.StateSpeaking: model.EmotionHappy,
-			model.StateApproval: model.EmotionWorried,
 			model.StateHappy:    model.EmotionShy,
-			model.StateJealous:  model.EmotionJealous,
 			model.StateError:    model.EmotionWorried,
 			model.StateSleeping: model.EmotionSleepy,
 		},
@@ -448,9 +446,7 @@ var registry = []Persona{
 			model.StateThinking: model.EmotionNeutral,
 			model.StateWorking:  model.EmotionHappy,
 			model.StateSpeaking: model.EmotionHappy,
-			model.StateApproval: model.EmotionWorried,
 			model.StateHappy:    model.EmotionHappy,
-			model.StateJealous:  model.EmotionJealous,
 			model.StateError:    model.EmotionWorried,
 			model.StateSleeping: model.EmotionSleepy,
 		},
@@ -599,9 +595,7 @@ var registry = []Persona{
 			model.StateThinking: model.EmotionNeutral,
 			model.StateWorking:  model.EmotionNeutral,
 			model.StateSpeaking: model.EmotionHappy,
-			model.StateApproval: model.EmotionWorried,
 			model.StateHappy:    model.EmotionHappy,
-			model.StateJealous:  model.EmotionShy,
 			model.StateError:    model.EmotionWorried,
 			model.StateSleeping: model.EmotionSleepy,
 		},
@@ -750,9 +744,7 @@ var registry = []Persona{
 			model.StateThinking: model.EmotionNeutral,
 			model.StateWorking:  model.EmotionTsundere,
 			model.StateSpeaking: model.EmotionTsundere,
-			model.StateApproval: model.EmotionWorried,
 			model.StateHappy:    model.EmotionHappy,
-			model.StateJealous:  model.EmotionJealous,
 			model.StateError:    model.EmotionWorried,
 			model.StateSleeping: model.EmotionSleepy,
 		},
@@ -901,9 +893,7 @@ var registry = []Persona{
 			model.StateThinking: model.EmotionNeutral,
 			model.StateWorking:  model.EmotionNeutral,
 			model.StateSpeaking: model.EmotionNeutral,
-			model.StateApproval: model.EmotionWorried,
 			model.StateHappy:    model.EmotionShy,
-			model.StateJealous:  model.EmotionJealous,
 			model.StateError:    model.EmotionWorried,
 			model.StateSleeping: model.EmotionSleepy,
 		},
@@ -1052,9 +1042,7 @@ var registry = []Persona{
 			model.StateThinking: model.EmotionWorried,
 			model.StateWorking:  model.EmotionNeutral,
 			model.StateSpeaking: model.EmotionHappy,
-			model.StateApproval: model.EmotionWorried,
 			model.StateHappy:    model.EmotionHappy,
-			model.StateJealous:  model.EmotionJealous,
 			model.StateError:    model.EmotionWorried,
 			model.StateSleeping: model.EmotionSleepy,
 		},
@@ -1290,9 +1278,6 @@ func (p Persona) PickLineForUser(event, userNickname string) string {
 
 // ShowcaseLineForUser returns a persona-flavored showcase line substituting userNickname.
 func (p Persona) ShowcaseLineForUser(st model.PetState, userNickname string) string {
-	if st == model.StateJealous {
-		return p.PickJealousLineForUser("别的 AI", userNickname)
-	}
 	if st == model.StateSpeaking {
 		if pool := p.Lines["speaking"]; len(pool) > 0 {
 			return p.PickLineForUser("speaking", userNickname)

@@ -190,9 +190,7 @@ func buildPersonaFromInput(in CustomPersonaInput, forcedID string) (Persona, err
 		model.StateThinking: model.EmotionNeutral,
 		model.StateWorking:  model.EmotionNeutral,
 		model.StateSpeaking: defEmotion,
-		model.StateApproval: model.EmotionWorried,
 		model.StateHappy:    model.EmotionHappy,
-		model.StateJealous:  model.EmotionJealous,
 		model.StateError:    model.EmotionWorried,
 		model.StateSleeping: model.EmotionSleepy,
 	}

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
-	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
@@ -103,7 +102,6 @@ func TestVoiceRuntimeHTTPContracts(t *testing.T) {
 		ConfigStore:  cfgStore,
 		Hub:          hub,
 		Machine:      machine,
-		Approvals:    approval.NewManager(),
 		AudioCache:   audio.NewCache(16, repoRoot),
 		PackLoader:   packs.NewLoader(repoRoot),
 		TTS:          ttsMgr,
@@ -395,7 +393,6 @@ func TestVoiceUnloadHTTPContracts(t *testing.T) {
 		ConfigStore: cfgStore,
 		Hub:         hub,
 		Machine:     machine,
-		Approvals:   approval.NewManager(),
 		AudioCache:  audio.NewCache(16, repoRoot),
 		PackLoader:  packs.NewLoader(repoRoot),
 		TTS:         ttsMgr,

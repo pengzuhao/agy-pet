@@ -2,7 +2,6 @@ package agy
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -187,104 +186,6 @@ func TestDualTrackReplyParsingAndStreamingIsolation(t *testing.T) {
 	}
 }
 
-func TestTruncateLastAssistantTurnOnBargeIn(t *testing.T) {
-	memFile := t.TempDir() + "/memory.json"
-	cb := NewCompanionBrainWithBackend(&mockCompanionBackend{
-		convID: "conv-barge",
-		chunks: []string{"今天天气特别好，适合写代码顺便喝一杯冰美式再跑一遍所有单测。"},
-	})
-	cb.EnablePersistentMemory(memFile)
-	defer cb.Close()
-
-	if _, err := cb.Chat(context.Background(), "persona", "", "今天适合干嘛", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	// 1. Truncate by explicit spokenChars
-	if !cb.TruncateLastAssistantTurn(10, 0, "") {
-		t.Fatal("expected TruncateLastAssistantTurn to return true")
-	}
-	turns := cb.MemoryTurns()
-	if len(turns) != 1 || turns[0].Assistant != "今天天气特别好，适合 [interrupted]" {
-		t.Fatalf("unexpected truncated memory by spokenChars: %+v", turns)
-	}
-
-	// 2. Truncate by partialText (highest precedence)
-	if !cb.TruncateLastAssistantTurn(5, 1000, "今天天气特别好") {
-		t.Fatal("expected partialText truncation to succeed")
-	}
-	turns = cb.MemoryTurns()
-	if turns[0].Assistant != "今天天气特别好 [interrupted]" {
-		t.Fatalf("unexpected truncated memory by partialText: %+v", turns)
-	}
-
-	// 3. Reload from disk confirms persistence
-	cb2 := NewCompanionBrainWithBackend(&mockCompanionBackend{})
-	cb2.EnablePersistentMemory(memFile)
-	defer cb2.Close()
-	reloaded := cb2.MemoryTurns()
-	if len(reloaded) != 1 || reloaded[0].Assistant != "今天天气特别好 [interrupted]" {
-		t.Fatalf("expected persisted interrupted turn, got %+v", reloaded)
-	}
-}
-
-type blockingBackend struct {
-	started chan struct{}
-	release chan struct{}
-	reply   string
-}
-
-func (b *blockingBackend) SendTurn(ctx context.Context, _ string, onDelta func(string)) (string, error) {
-	if b.started != nil {
-		close(b.started)
-	}
-	select {
-	case <-b.release:
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	onDelta(b.reply)
-	return "blk-conv", nil
-}
-func (b *blockingBackend) Close() {}
-
-func TestSummaryBackendDoesNotBlockForegroundChat(t *testing.T) {
-	chatB := &mockCompanionBackend{convID: "chat-1", chunks: []string{"秒回前台聊天！"}}
-	sumB := &blockingBackend{
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-		reply:   "后台任务摘要完成",
-	}
-	cb := NewCompanionBrainWithBackend(chatB)
-	cb.SetSummaryBackend(sumB)
-	defer cb.Close()
-
-	sumDone := make(chan error, 1)
-	go func() {
-		_, err := cb.SummarizeTaskReport(context.Background(), TaskReportSummaryRequest{
-			RawOutput: "测试输出内容",
-		})
-		sumDone <- err
-	}()
-
-	<-sumB.started
-
-	// Foreground chat must finish immediately even while background SummarizeTaskReport is blocked!
-	start := time.Now()
-	reply, err := cb.Chat(context.Background(), "persona", "", "在吗", nil, nil)
-	if err != nil {
-		t.Fatalf("foreground chat failed: %v", err)
-	}
-	if time.Since(start) > 250*time.Millisecond || reply.SpokenText != "秒回前台聊天！" {
-		t.Fatalf("foreground chat blocked or wrong reply: dur=%v reply=%+v", time.Since(start), reply)
-	}
-
-	close(sumB.release)
-	if err := <-sumDone; err != nil {
-		t.Fatalf("background summary failed: %v", err)
-	}
-}
-
 func TestDirectLLMBackendDisabledByDefaultAndStreamCancel(t *testing.T) {
 	var hits atomic.Int32
 	client := handlerClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -375,43 +276,7 @@ func TestDirectLLMURLValidationAndClientTimeout(t *testing.T) {
 	}
 }
 
-func TestCompanionRecordMemoryTurnNoDuplicateOnBargeInRace(t *testing.T) {
-	var bargeTriggered atomic.Bool
-	var cb *CompanionBrain
-	cb = NewCompanionBrainWithBackend(&funcBackend{
-		send: func(ctx context.Context, _ string, onDelta func(string)) (string, error) {
-			onDelta("这是完整的回复内容")
-			// Simulate barge-in racing right before ChatWithContext calls recordMemoryTurn!
-			if !bargeTriggered.Swap(true) {
-				cb.TruncateLastAssistantTurn(4, 500, "这是完整")
-			}
-			return "conv-race", nil
-		},
-	})
-	defer cb.Close()
-
-	if _, err := cb.Chat(context.Background(), "persona", "", "测试竞态", nil, nil); err != nil {
-		t.Fatalf("Chat returned unexpected err: %v", err)
-	}
-	turns := cb.MemoryTurns()
-	if len(turns) != 1 {
-		t.Fatalf("expected exactly 1 memory turn (no duplicate on barge-in race), got %d: %+v", len(turns), turns)
-	}
-	if !strings.Contains(turns[0].Assistant, "[interrupted]") {
-		t.Fatalf("expected interrupted turn preserved, got %+v", turns[0])
-	}
-}
-
-type funcBackend struct {
-	send func(ctx context.Context, prompt string, onDelta func(string)) (string, error)
-}
-
-func (f *funcBackend) SendTurn(ctx context.Context, prompt string, onDelta func(string)) (string, error) {
-	return f.send(ctx, prompt, onDelta)
-}
-func (f *funcBackend) Close() {}
-
-func TestPersistentAGYProcessReapsOnBargeInWithFullBuffer(t *testing.T) {
+func TestPersistentAGYProcessReapsOnCancelWithFullBuffer(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script test is unix-only")
 	}
@@ -436,58 +301,7 @@ func TestPersistentAGYProcessReapsOnBargeInWithFullBuffer(t *testing.T) {
 	// Verify stopCh unblocked reader goroutine cleanly and process was detached (no hang/zombie).
 	time.Sleep(150 * time.Millisecond)
 	if proc.isRunning() {
-		t.Fatal("expected persistentAGYProcess to detach and tear down cleanly after barge-in")
-	}
-}
-
-func TestCompanionBrainDiscardInFlightTurnAvoidsMemoryPollution(t *testing.T) {
-	started := make(chan struct{})
-	backend := &funcBackend{
-		send: func(ctx context.Context, prompt string, onDelta func(string)) (string, error) {
-			close(started)
-			<-ctx.Done()
-			return "", ctx.Err()
-		},
-	}
-	cb := NewCompanionBrainWithBackend(backend)
-	ctx, cancel := context.WithCancel(context.Background())
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := cb.Chat(ctx, "persona", "", "帮我查一下", nil, nil)
-		done <- err
-	}()
-
-	<-started
-	if !cb.DiscardInFlightTurn() {
-		t.Fatal("expected DiscardInFlightTurn to return true for active unplayed turn")
-	}
-	cancel()
-	<-done
-
-	if turns := cb.MemoryTurns(); len(turns) != 0 {
-		t.Fatalf("expected 0 memory turns after thinking_supplement discard (no [interrupted] pollution), got %+v", turns)
-	}
-}
-
-func TestCompanionBrainMemoryBlockTrimmingAndCap(t *testing.T) {
-	cb := NewCompanionBrainWithBackend(&funcBackend{})
-	longReply := strings.Repeat("测", 240)
-	for i := 0; i < 12; i++ {
-		cb.mu.Lock()
-		cb.inFlightRecorded = false
-		cb.mu.Unlock()
-		cb.recordMemoryTurn(context.Background(), time.Now(), "小宠", fmt.Sprintf("问题%d", i), longReply)
-	}
-	block := cb.formatRecentMemoryBlock(8)
-	if strings.Contains(block, "问题0") || strings.Contains(block, "问题3") {
-		t.Fatalf("expected memory block capped to latest 8 turns, got: %s", block)
-	}
-	if !strings.Contains(block, "问题11") {
-		t.Fatalf("expected latest turn included in memory block, got: %s", block)
-	}
-	if strings.Contains(block, strings.Repeat("测", 200)) {
-		t.Fatalf("expected long assistant reply truncated to <=160 runes, got: %s", block)
+		t.Fatal("expected persistentAGYProcess to detach and tear down cleanly after cancel")
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
-	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 	"github.com/pengzuhao/agy-pet/daemon/internal/state"
@@ -38,7 +36,6 @@ type reconcileTracker struct {
 	inspectConvFn       func(string) (agy.LocalConvState, bool)
 	inspectTranscriptFn func(string) agy.TranscriptTailState
 	inspectAnnotationFn func(string) agy.AnnotationState
-	notifiedApprovals   map[string]string
 	wakeCh              chan struct{}
 	lastActivityAt      time.Time
 	fastInterval        time.Duration
@@ -57,11 +54,10 @@ func (s *Server) getReconcileTracker() *reconcileTracker {
 	tr, ok := reconcileTrackers[s]
 	if !ok {
 		tr = &reconcileTracker{
-			notifiedApprovals: make(map[string]string),
-			wakeCh:            make(chan struct{}, 1),
-			fastInterval:      defaultReconcileFastInterval,
-			maxIdleInterval:   defaultReconcileMaxIdleInterval,
-			activityWindow:    defaultReconcileActivityWindow,
+			wakeCh:          make(chan struct{}, 1),
+			fastInterval:    defaultReconcileFastInterval,
+			maxIdleInterval: defaultReconcileMaxIdleInterval,
+			activityWindow:  defaultReconcileActivityWindow,
 		}
 		reconcileTrackers[s] = tr
 	}
@@ -129,18 +125,15 @@ func computeAdaptiveReconcileInterval(
 }
 
 func (s *Server) hasActiveReconcileWork() bool {
-	if s.deps.Approvals != nil && s.deps.Approvals.PendingCount() > 0 {
-		return true
-	}
 	if s.deps.Machine == nil {
 		return false
 	}
 	snap := s.deps.Machine.Snapshot()
-	if len(snap.ActiveSessions) > 0 || snap.PendingApprovals > 0 || snap.Approval != nil {
+	if len(snap.ActiveSessions) > 0 {
 		return true
 	}
 	switch snap.State {
-	case model.StateThinking, model.StateWorking, model.StateApproval:
+	case model.StateThinking, model.StateWorking:
 		return true
 	}
 	return false
@@ -402,11 +395,7 @@ func (s *Server) reconcileSessionsOnce() {
 	tr.reconcileRunMu.Lock()
 	defer tr.reconcileRunMu.Unlock()
 
-	if s.deps.Approvals != nil {
-		s.deps.Machine.SetPendingApprovals(s.deps.Approvals.List())
-	}
 	lsMap := map[string]state.LSConvState{}
-	now := time.Now()
 
 	// Always read Antigravity's local SQLite conversation DB on every tick regardless of LSConnected().
 	localConvs, localOK := s.inspectLocalConversations()
@@ -446,9 +435,6 @@ func (s *Server) reconcileSessionsOnce() {
 				if mapped := mapLocalStatusToRunState(loc.Status); mapped != "" {
 					st.RunState = mapped
 				}
-			}
-			if loc.WaitingForApproval {
-				st.PendingApproval = true
 			}
 			lsMap[id] = st
 		}
@@ -492,71 +478,8 @@ func (s *Server) reconcileSessionsOnce() {
 		}
 	}
 
-	// Enrich approvals and apply transcript heuristics / passive-wait filtering (including subagents).
+	// Apply transcript heuristics / passive-wait filtering (including subagents).
 	for id, st := range lsMap {
-		if st.PendingApproval {
-			tail := s.inspectTranscript(id)
-			if tail.Found {
-				st.TranscriptTerminal = tail.IsTerminal
-				st.TranscriptCanceled = tail.IsCanceled
-				if tail.ToolName != "" {
-					st.ApprovalTool = tail.ToolName
-				}
-				if tail.ToolSummary != "" {
-					st.ApprovalSummary = tail.ToolSummary
-				}
-			}
-			if strings.TrimSpace(st.ApprovalSummary) == "" {
-				st.ApprovalSummary = "等待 IDE 确认"
-			}
-			if st.IsSubagent && !strings.HasPrefix(st.ApprovalSummary, "子任务等待审批") {
-				st.ApprovalSummary = "子任务等待审批: " + st.ApprovalSummary
-			}
-			lsMap[id] = st
-			continue
-		}
-
-		inLocalDB := false
-		if localOK {
-			_, inLocalDB = localConvs[id]
-		}
-
-		if !localOK || !inLocalDB {
-			// Fallback mode (e.g., Windows without sqlite3, or conversation not in local DB):
-			// keep existing LS + transcript heuristics intact.
-			tail := s.inspectTranscript(id)
-			if tail.Found {
-				st.TranscriptTerminal = tail.IsTerminal
-				st.TranscriptCanceled = tail.IsCanceled
-				if tail.IsPassiveWait {
-					st.RunState = "RUN_STATE_IDLE"
-					st.TranscriptCanceled = true
-				} else {
-					tailAge := now.Sub(tail.ModTime)
-					if st.RunState == "RUN_STATE_IDLE" && tail.HasPendingToolCall && tailAge >= 1500*time.Millisecond && tailAge <= 12*time.Hour {
-						st.PendingApproval = true
-						st.ApprovalTool = tail.ToolName
-						st.ApprovalSummary = tail.ToolSummary
-					} else if st.RunState == "RUN_STATE_RUNNING" && tail.HasPendingToolCall && tail.ExplicitApprovalTool && tailAge >= 2*time.Second {
-						st.PendingApproval = true
-						st.ApprovalTool = tail.ToolName
-						st.ApprovalSummary = tail.ToolSummary
-					}
-				}
-			}
-			if st.PendingApproval && st.IsSubagent && !strings.HasPrefix(st.ApprovalSummary, "子任务等待审批") {
-				if strings.TrimSpace(st.ApprovalSummary) == "" {
-					st.ApprovalSummary = "等待 IDE 确认"
-				}
-				st.ApprovalSummary = "子任务等待审批: " + st.ApprovalSummary
-			}
-			lsMap[id] = st
-			continue
-		}
-
-		// Local DB is authoritative for WaitingForApproval; still inspect transcripts for
-		// running or currently tracked sessions to detect passive swarm_wait, cancellations,
-		// or explicit ask_question tools.
 		if st.RunState == "RUN_STATE_RUNNING" || activeIDs[id] {
 			tail := s.inspectTranscript(id)
 			if tail.Found {
@@ -565,16 +488,6 @@ func (s *Server) reconcileSessionsOnce() {
 				if tail.IsPassiveWait {
 					st.RunState = "RUN_STATE_IDLE"
 					st.TranscriptCanceled = true
-				} else if st.RunState == "RUN_STATE_RUNNING" && tail.HasPendingToolCall && tail.ExplicitApprovalTool && now.Sub(tail.ModTime) >= 2*time.Second {
-					st.PendingApproval = true
-					st.ApprovalTool = tail.ToolName
-					st.ApprovalSummary = tail.ToolSummary
-					if strings.TrimSpace(st.ApprovalSummary) == "" {
-						st.ApprovalSummary = "等待 IDE 确认"
-					}
-					if st.IsSubagent && !strings.HasPrefix(st.ApprovalSummary, "子任务等待审批") {
-						st.ApprovalSummary = "子任务等待审批: " + st.ApprovalSummary
-					}
 				}
 			}
 			lsMap[id] = st
@@ -599,7 +512,7 @@ func (s *Server) reconcileSessionsOnce() {
 			continue
 		}
 		st, ok := lsMap[id]
-		if !ok || st.IsSubagent || st.PendingApproval || st.RunState != "RUN_STATE_IDLE" {
+		if !ok || st.IsSubagent || st.RunState != "RUN_STATE_IDLE" {
 			continue
 		}
 		ann := s.inspectAnnotation(id)
@@ -617,7 +530,7 @@ func (s *Server) reconcileSessionsOnce() {
 	if s.deps.Companion != nil {
 		ownConv = make(map[string]bool)
 		for id, st := range lsMap {
-			if st.PendingApproval || st.RunState == "RUN_STATE_RUNNING" {
+			if st.RunState == "RUN_STATE_RUNNING" {
 				if s.deps.Companion.IsOwnHook(id, "", "") {
 					ownConv[id] = true
 				}
@@ -635,19 +548,11 @@ func (s *Server) reconcileSessionsOnce() {
 		}
 		if localOK {
 			if loc, ok := localConvs[convID]; ok {
-				if loc.WaitingForApproval {
-					orphanTerminal[convID] = false
-					continue
-				}
 				if loc.Status == "CASCADE_RUN_STATUS_IDLE" {
 					orphanTerminal[convID] = true
 					continue
 				}
 			} else if loc, ok := s.inspectLocalConversation(convID); ok {
-				if loc.WaitingForApproval {
-					orphanTerminal[convID] = false
-					continue
-				}
 				if loc.Status == "CASCADE_RUN_STATUS_IDLE" {
 					orphanTerminal[convID] = true
 					continue
@@ -672,83 +577,7 @@ func (s *Server) reconcileSessionsOnce() {
 	isOrphanTerminal := func(convID string) bool {
 		return orphanTerminal[convID]
 	}
-	res := s.deps.Machine.ReconcileSessionsDetailed(lsMap, isOwn, isOrphanTerminal)
-	s.notifyNewIDEApprovals(res.NewApprovals)
-}
-
-func (s *Server) notifyNewIDEApprovals(newApprovals []model.ActiveSession) {
-	if s.deps.Machine == nil {
-		return
-	}
-	snap := s.deps.Machine.Snapshot()
-	activeApprovalIDs := make(map[string]bool)
-	for _, sess := range snap.ActiveSessions {
-		if sess.Status == "approval" {
-			activeApprovalIDs[sess.ConversationID] = true
-		}
-	}
-
-	tr := s.getReconcileTracker()
-	tr.mu.Lock()
-	for id := range tr.notifiedApprovals {
-		if !activeApprovalIDs[id] {
-			delete(tr.notifiedApprovals, id)
-		}
-	}
-
-	hookPendingConvs := make(map[string]bool)
-	if s.deps.Approvals != nil {
-		for _, req := range s.deps.Approvals.List() {
-			if cid := strings.TrimSpace(req.ConversationID); cid != "" {
-				hookPendingConvs[cid] = true
-			}
-		}
-	}
-
-	var toNotify []model.ActiveSession
-	for _, sess := range newApprovals {
-		if hookPendingConvs[strings.TrimSpace(sess.ConversationID)] {
-			continue
-		}
-		sig := sess.LastTool + "|" + sess.ApprovalSummary
-		if tr.notifiedApprovals[sess.ConversationID] == sig {
-			continue
-		}
-		tr.notifiedApprovals[sess.ConversationID] = sig
-		toNotify = append(toNotify, sess)
-	}
-	tr.mu.Unlock()
-
-	if len(toNotify) == 0 {
-		return
-	}
-
-	first := toNotify[0]
-	summary := strings.TrimSpace(first.ApprovalSummary)
-	if summary == "" {
-		summary = "等待 IDE 确认"
-	}
-	var bubbleText string
-	switch {
-	case strings.HasPrefix(summary, "子任务等待审批"):
-		bubbleText = summary
-	case strings.HasPrefix(summary, "等待"):
-		bubbleText = "有操作" + summary
-	default:
-		bubbleText = "需要 IDE 确认：" + summary
-	}
-	if len(toNotify) > 1 {
-		bubbleText = fmt.Sprintf("%s（共 %d 项待确认）", bubbleText, len(toNotify))
-	}
-
-	if snap.Approval == nil && s.deps.ConfigStore != nil {
-		cfg := s.deps.ConfigStore.Get()
-		p := personas.MustGet(cfg.PersonaID)
-		s.deps.Machine.ShowBubble(bubbleText, p.EmotionForState(model.StateApproval), 8000, "approval")
-	}
-	if s.deps.ConfigStore != nil && s.deps.AudioCache != nil {
-		s.emitCue(model.CueAlert, "", model.EmotionWorried, false)
-	}
+	_ = s.deps.Machine.ReconcileSessionsDetailed(lsMap, isOwn, isOrphanTerminal)
 }
 
 func (s *Server) handleQuotaRefresh(w http.ResponseWriter, r *http.Request) {
@@ -838,9 +667,6 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(payload.Cwd) == "" && len(payload.WorkspacePaths) > 0 {
 		payload.Cwd = strings.TrimSpace(payload.WorkspacePaths[0])
 	}
-	if strings.TrimSpace(payload.ConversationID) != "" && strings.TrimSpace(payload.TranscriptPath) != "" {
-		s.deps.Machine.SetSessionTranscriptPath(payload.ConversationID, payload.TranscriptPath)
-	}
 
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
@@ -876,101 +702,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		// Passive swarm park tool is not active work; remove if previously tracked and allow immediately.
 		if strings.EqualFold(strings.TrimSpace(toolName), "swarm_wait") {
 			s.deps.Machine.RemoveSession(payload.ConversationID)
-			if snap := s.deps.Machine.Snapshot(); len(snap.ActiveSessions) == 0 && snap.PendingApprovals == 0 {
+			if snap := s.deps.Machine.Snapshot(); len(snap.ActiveSessions) == 0 {
 				s.deps.Machine.SetStateFromHook(model.StateIdle, "", p.EmotionForState(model.StateIdle), 0, "status", 0)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 			return
 		}
 		s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
-
-		if !cfg.ApprovalEnabled {
-			if needsIDEApproval, reason, _ := approval.NeedsUserApproval(payload.ToolCall, cfg); needsIDEApproval {
-				s.deps.Machine.SetSessionApprovalWithAgent(payload.ConversationID, agents.AgentAGY, agyName, toolName, reason)
-				s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
-			} else {
-				s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
-			return
-		}
-
-		highRisk, summary, cmdStr := approval.IsHighRisk(payload.ToolCall, cfg)
-		if !highRisk {
-			if needsIDEApproval, reason, _ := approval.NeedsUserApproval(payload.ToolCall, cfg); needsIDEApproval {
-				s.deps.Machine.SetSessionApprovalWithAgent(payload.ConversationID, agents.AgentAGY, agyName, toolName, reason)
-				s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
-			} else {
-				s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
-			return
-		}
-
-		// High-risk tool call: suspend and ask the user via floating approval bubble.
-		timeoutSec := cfg.ApprovalTimeoutSec
-		if timeoutSec <= 0 {
-			timeoutSec = 30
-		}
-		req := s.deps.Approvals.CreateWithAgent(agents.AgentAGY, agyName, toolName, summary, cmdStr, payload.ConversationID, timeoutSec)
-		s.deps.Machine.SetSessionApprovalWithAgent(payload.ConversationID, agents.AgentAGY, agyName, toolName, summary)
-		s.deps.Machine.SetPendingApprovals(s.deps.Approvals.List())
-		s.deps.Machine.SetApproval(&req, p.PickLineForUser("approval", cfg.UserNickname))
-		s.broadcastEvent("approval_request", req)
-		s.emitCue(model.CueAlert, "", model.EmotionWorried, true)
-
-		decision, timedOut := s.deps.Approvals.Wait(r.Context(), req.RequestID, time.Duration(timeoutSec)*time.Second)
-
-		s.broadcastEvent("approval_resolved", model.ApprovalResolved{
-			RequestID: req.RequestID,
-			Decision:  decision,
-		})
-
-		// Update the resolved session BEFORE updating approval/FSM state so snapshots never show stale approval status,
-		// and use SetStateFromHook so StateApproval is never overwritten while another hook/IDE approval remains pending.
-		switch decision {
-		case "allow":
-			s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
-			remainingReqs := s.deps.Approvals.List()
-			s.deps.Machine.SetPendingApprovals(remainingReqs)
-			nextApr := s.deps.Approvals.Current()
-			s.deps.Machine.SetApproval(nextApr, "")
-			if nextApr == nil {
-				s.deps.Machine.SetStateFromHook(model.StateWorking, p.PickLineForUser("working", cfg.UserNickname), p.EmotionForState(model.StateWorking), 4000, "status", 0)
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
-		case "deny":
-			s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, toolName, effectiveInput, "thinking")
-			remainingReqs := s.deps.Approvals.List()
-			s.deps.Machine.SetPendingApprovals(remainingReqs)
-			nextApr := s.deps.Approvals.Current()
-			s.deps.Machine.SetApproval(nextApr, "")
-			if nextApr == nil {
-				s.deps.Machine.SetStateFromHook(model.StateIdle, "已拦截该高风险操作！", model.EmotionTsundere, 4000, "status", 0)
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"decision": "deny",
-				"reason":   "Denied by user via AGY-Pet",
-			})
-		default:
-			reason := "Deferred to IDE confirmation via AGY-Pet"
-			if timedOut {
-				reason = "Approval timed out in AGY-Pet; falling back to IDE confirmation"
-			}
-			// Keep session marked as approval while IDE displays its confirmation dialog.
-			s.deps.Machine.SetSessionApprovalWithAgent(payload.ConversationID, agents.AgentAGY, agyName, toolName, "等待 IDE 确认")
-			remainingReqs := s.deps.Approvals.List()
-			s.deps.Machine.SetPendingApprovals(remainingReqs)
-			nextApr := s.deps.Approvals.Current()
-			s.deps.Machine.SetApproval(nextApr, "")
-			if nextApr == nil {
-				s.deps.Machine.SetStateFromHook(model.StateApproval, "", model.EmotionNeutral, 3000, "status", 0)
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"decision": "ask",
-				"reason":   reason,
-			})
-		}
+		s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
+		writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 
 	case "PostToolUse":
 		if s.deps.Machine.WasRecentlyCompleted(payload.ConversationID, 3*time.Second) {
@@ -1007,7 +747,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		}
 		s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, "", effectiveInput, "thinking")
 		snap := s.deps.Machine.Snapshot()
-		if snap.State != model.StateError && snap.State != model.StateApproval {
+		if snap.State != model.StateError {
 			s.deps.Machine.SetStateFromHook(model.StateThinking, "", p.EmotionForState(model.StateThinking), 3000, "status", 0)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{})
@@ -1423,13 +1163,6 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 	} else {
 		st = model.StateHappy
 		emotion = p.EmotionForState(model.StateHappy)
-	}
-
-	// Quiet meeting mode: never trigger speaking state, TTS synthesis, or disturbing report bubbles
-	// while the user is in a meeting / external mic call.
-	if s.isQuietMeetingMode() {
-		log.Printf("voice task_report skipped: convID=%s wasDispatched=%v skipped_reason=in_meeting", convID, wasDispatched)
-		return
 	}
 
 	// Non-speaking mode (normal IDE task under default "dispatched" mode, "bubble_only", or TTS muted):
