@@ -7,9 +7,7 @@ enum PetState: String, Codable, CaseIterable {
     case thinking
     case working
     case speaking
-    case approval
     case happy
-    case jealous
     case error
     case sleeping
 
@@ -19,9 +17,7 @@ enum PetState: String, Codable, CaseIterable {
         case .thinking: return "思考中"
         case .working: return "工作中"
         case .speaking: return "说话中"
-        case .approval: return "等待审批"
         case .happy: return "开心"
-        case .jealous: return "吃醋中"
         case .error: return "出错啦"
         case .sleeping: return "打盹中"
         }
@@ -435,45 +431,21 @@ struct AppConfig: Codable, Equatable {
     var sttEnabled: Bool
     var companionEnabled: Bool
     var companionModel: String
-    var companionKnowledgeReadEnabled: Bool
-    var companionIdeContextEnabled: Bool
-    var companionProfileEnabled: Bool
+    var realtimeVoiceProvider: String
     var ttsIdleUnloadSec: Int
     var sttBackend: String
     var sttHotwords: [String]
     var sttSilenceTimeoutSec: Double
     var sttFinalizeTimeoutSec: Double
-    var speakerLockEnabled: Bool
-    var speakerLockMode: String
-    var speakerGuestBypass: Bool
-    var speakerGuestWakeEnabled: Bool
-    var speakerGuestWakeWords: [String]
-    var speakerOverlapSepEnabled: Bool
-    var neuralVadEnabled: Bool
     var taskReportMode: String
-    var jealousyEnabled: Bool
-    var jealousyCooldownSec: Int
     var antiScreenshare: Bool
     var sceneBackground: Bool
     var autonomousLife: Bool
     var patrolEnabled: Bool
-    var systemMonitorEnabled: Bool
-    var monitorPerfEnabled: Bool
-    var monitorPowerEnabled: Bool
-    var monitorNetworkEnabled: Bool
-    var monitorWellnessEnabled: Bool
-    var monitorSceneEnabled: Bool
-    var monitorSoundEnabled: Bool
-    var topPillMode: String
     var manualMood: String
     var bubblePosition: String
     var fxLevel: String
     var motionSpeed: String
-    var hideOnFullscreenApps: [String]
-    var approvalEnabled: Bool
-    var approvalTimeoutSec: Int
-    var highRiskTools: [String]
-    var highRiskPatterns: [String]
 
     static func normalizeRuntimeMode(_ raw: String?) -> String {
         switch (raw ?? "super").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -489,16 +461,15 @@ struct AppConfig: Codable, Equatable {
         petWindowEnabled: Bool,
         ttsEnabled: Bool,
         sttEnabled: Bool,
-        companionEnabled: Bool,
-        systemMonitorEnabled: Bool
+        companionEnabled: Bool
     ) -> String {
-        if !petWindowEnabled && !ttsEnabled && !sttEnabled && !companionEnabled && !systemMonitorEnabled {
+        if !petWindowEnabled && !ttsEnabled && !sttEnabled && !companionEnabled {
             return "eco"
         }
-        if petWindowEnabled && !ttsEnabled && !sttEnabled && !companionEnabled && systemMonitorEnabled {
+        if petWindowEnabled && !ttsEnabled && !sttEnabled && !companionEnabled {
             return "minimal"
         }
-        if petWindowEnabled && ttsEnabled && sttEnabled && companionEnabled && systemMonitorEnabled {
+        if petWindowEnabled && ttsEnabled && sttEnabled && companionEnabled {
             return "super"
         }
         return "custom"
@@ -512,29 +483,25 @@ struct AppConfig: Codable, Equatable {
             ttsEnabled = false
             sttEnabled = false
             companionEnabled = false
-            systemMonitorEnabled = false
             runtimeMode = "eco"
         case "minimal":
             petWindowEnabled = true
             ttsEnabled = false
             sttEnabled = false
             companionEnabled = false
-            systemMonitorEnabled = true
             runtimeMode = "minimal"
         case "super":
             petWindowEnabled = true
             ttsEnabled = true
             sttEnabled = true
             companionEnabled = true
-            systemMonitorEnabled = true
             runtimeMode = "super"
         default:
             runtimeMode = Self.deriveRuntimeMode(
                 petWindowEnabled: petWindowEnabled,
                 ttsEnabled: ttsEnabled,
                 sttEnabled: sttEnabled,
-                companionEnabled: companionEnabled,
-                systemMonitorEnabled: systemMonitorEnabled
+                companionEnabled: companionEnabled
             )
         }
     }
@@ -553,6 +520,10 @@ struct AppConfig: Codable, Equatable {
 
     var isVoiceChatAvailable: Bool {
         return sttEnabled && companionEnabled
+    }
+
+    var resolvedRealtimeProvider: RealtimeVoiceProviderKind {
+        RealtimeVoiceProviderKind.normalize(realtimeVoiceProvider)
     }
 
     static func normalizePreferredAgent(_ raw: String?) -> String {
@@ -613,16 +584,12 @@ struct AppConfig: Codable, Equatable {
         }
     }
 
-    static func normalizeSpeakerLockMode(_ raw: String?) -> String {
-        switch (raw ?? "balanced").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "relaxed": return "relaxed"
-        case "strict": return "strict"
-        default: return "balanced"
-        }
-    }
-
     static func normalizeCompanionModel(_ raw: String?) -> String {
         return (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func normalizeRealtimeVoiceProvider(_ raw: String?) -> String {
+        return RealtimeVoiceProviderKind.normalize(raw).rawValue
     }
 
     static let defaultSTTHotwords: [String] = [
@@ -844,7 +811,7 @@ struct AppConfig: Codable, Equatable {
     }
 
     static let `default` = AppConfig(
-        packId: "dafeiyu",
+        packId: "gemini-chan",
         runtimeMode: "super",
         preferredAgent: "auto",
         packIdleMotions: [:],
@@ -857,8 +824,8 @@ struct AppConfig: Codable, Equatable {
         bubbleScale: 1.0,
         bubbleScaleLinked: true,
         bubbleScaleRatio: 1.0,
-        personaId: "genki_helper",
-        voiceId: "mochi_moe",
+        personaId: "tsundere_cat",
+        voiceId: "neko_sweet",
         userNickname: "",
         chatterLevel: "normal",
         voiceVerbosity: VoiceVerbosity.auto.rawValue,
@@ -868,58 +835,21 @@ struct AppConfig: Codable, Equatable {
         sttEnabled: true,
         companionEnabled: true,
         companionModel: "",
-        companionKnowledgeReadEnabled: true,
-        companionIdeContextEnabled: true,
-        companionProfileEnabled: true,
+        realtimeVoiceProvider: RealtimeVoiceProviderKind.none.rawValue,
         ttsIdleUnloadSec: 180,
         sttBackend: STTBackendMode.qwen3ASR.rawValue,
         sttHotwords: AppConfig.defaultSTTHotwords,
         sttSilenceTimeoutSec: 2.8,
         sttFinalizeTimeoutSec: 1.2,
-        speakerLockEnabled: true,
-        speakerLockMode: "balanced",
-        speakerGuestBypass: false,
-        speakerGuestWakeEnabled: true,
-        speakerGuestWakeWords: [],
-        speakerOverlapSepEnabled: true,
-        neuralVadEnabled: true,
         taskReportMode: TaskReportMode.dispatched.rawValue,
-        jealousyEnabled: true,
-        jealousyCooldownSec: 900,
         antiScreenshare: true,
         sceneBackground: false,
         autonomousLife: true,
         patrolEnabled: true,
-        systemMonitorEnabled: true,
-        monitorPerfEnabled: true,
-        monitorPowerEnabled: true,
-        monitorNetworkEnabled: true,
-        monitorWellnessEnabled: true,
-        monitorSceneEnabled: true,
-        monitorSoundEnabled: true,
-        topPillMode: "abnormal",
         manualMood: "",
         bubblePosition: "smart_vertical",
         fxLevel: "minimal",
-        motionSpeed: "lively",
-        hideOnFullscreenApps: [
-            "com.apple.iWork.Keynote",
-            "com.colliderli.iina",
-            "org.videolan.vlc"
-        ],
-        approvalEnabled: false,
-        approvalTimeoutSec: 30,
-        highRiskTools: ["run_command"],
-        highRiskPatterns: [
-            "git push",
-            "rm -rf /",
-            "rm -rf ~",
-            "kubectl delete",
-            "kubectl apply",
-            "drop table",
-            "mkfs",
-            "dd if="
-        ]
+        motionSpeed: "lively"
     )
 
     init(
@@ -947,45 +877,21 @@ struct AppConfig: Codable, Equatable {
         sttEnabled: Bool = true,
         companionEnabled: Bool = true,
         companionModel: String = "",
-        companionKnowledgeReadEnabled: Bool = true,
-        companionIdeContextEnabled: Bool = true,
-        companionProfileEnabled: Bool = true,
+        realtimeVoiceProvider: String = RealtimeVoiceProviderKind.none.rawValue,
         ttsIdleUnloadSec: Int,
         sttBackend: String = STTBackendMode.qwen3ASR.rawValue,
         sttHotwords: [String] = AppConfig.defaultSTTHotwords,
         sttSilenceTimeoutSec: Double = 2.8,
         sttFinalizeTimeoutSec: Double = 1.2,
-        speakerLockEnabled: Bool = true,
-        speakerLockMode: String = "balanced",
-        speakerGuestBypass: Bool = false,
-        speakerGuestWakeEnabled: Bool = true,
-        speakerGuestWakeWords: [String] = [],
-        speakerOverlapSepEnabled: Bool = true,
-        neuralVadEnabled: Bool = true,
         taskReportMode: String = TaskReportMode.dispatched.rawValue,
-        jealousyEnabled: Bool,
-        jealousyCooldownSec: Int,
         antiScreenshare: Bool,
         sceneBackground: Bool = false,
         autonomousLife: Bool = true,
         patrolEnabled: Bool = true,
-        systemMonitorEnabled: Bool = true,
-        monitorPerfEnabled: Bool = true,
-        monitorPowerEnabled: Bool = true,
-        monitorNetworkEnabled: Bool = true,
-        monitorWellnessEnabled: Bool = true,
-        monitorSceneEnabled: Bool = true,
-        monitorSoundEnabled: Bool = true,
-        topPillMode: String = "abnormal",
         manualMood: String = "",
         bubblePosition: String = "smart_vertical",
         fxLevel: String = "minimal",
-        motionSpeed: String = "lively",
-        hideOnFullscreenApps: [String],
-        approvalEnabled: Bool = false,
-        approvalTimeoutSec: Int,
-        highRiskTools: [String],
-        highRiskPatterns: [String]
+        motionSpeed: String = "lively"
     ) {
         self.packId = packId
         self.runtimeMode = Self.normalizeRuntimeMode(runtimeMode)
@@ -1011,45 +917,21 @@ struct AppConfig: Codable, Equatable {
         self.sttEnabled = sttEnabled
         self.companionEnabled = companionEnabled
         self.companionModel = Self.normalizeCompanionModel(companionModel)
-        self.companionKnowledgeReadEnabled = companionKnowledgeReadEnabled
-        self.companionIdeContextEnabled = companionIdeContextEnabled
-        self.companionProfileEnabled = companionProfileEnabled
+        self.realtimeVoiceProvider = Self.normalizeRealtimeVoiceProvider(realtimeVoiceProvider)
         self.ttsIdleUnloadSec = ttsIdleUnloadSec
         self.sttBackend = Self.normalizeSTTBackend(sttBackend)
         self.sttHotwords = sttHotwords
         self.sttSilenceTimeoutSec = min(8.0, max(1.0, sttSilenceTimeoutSec))
         self.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalizeTimeoutSec))
-        self.speakerLockEnabled = speakerLockEnabled
-        self.speakerLockMode = Self.normalizeSpeakerLockMode(speakerLockMode)
-        self.speakerGuestBypass = speakerGuestBypass
-        self.speakerGuestWakeEnabled = speakerGuestWakeEnabled
-        self.speakerGuestWakeWords = speakerGuestWakeWords
-        self.speakerOverlapSepEnabled = speakerOverlapSepEnabled
-        self.neuralVadEnabled = neuralVadEnabled
         self.taskReportMode = taskReportMode
-        self.jealousyEnabled = jealousyEnabled
-        self.jealousyCooldownSec = jealousyCooldownSec
         self.antiScreenshare = antiScreenshare
         self.sceneBackground = sceneBackground
         self.autonomousLife = autonomousLife
         self.patrolEnabled = patrolEnabled
-        self.systemMonitorEnabled = systemMonitorEnabled
-        self.monitorPerfEnabled = monitorPerfEnabled
-        self.monitorPowerEnabled = monitorPowerEnabled
-        self.monitorNetworkEnabled = monitorNetworkEnabled
-        self.monitorWellnessEnabled = monitorWellnessEnabled
-        self.monitorSceneEnabled = monitorSceneEnabled
-        self.monitorSoundEnabled = monitorSoundEnabled
-        self.topPillMode = topPillMode
         self.manualMood = manualMood
         self.bubblePosition = Self.normalizeBubblePosition(bubblePosition)
         self.fxLevel = Self.normalizeFxLevel(fxLevel)
         self.motionSpeed = Self.normalizeMotionSpeed(motionSpeed)
-        self.hideOnFullscreenApps = hideOnFullscreenApps
-        self.approvalEnabled = approvalEnabled
-        self.approvalTimeoutSec = approvalTimeoutSec
-        self.highRiskTools = highRiskTools
-        self.highRiskPatterns = highRiskPatterns
     }
 
     init(from decoder: Decoder) throws {
@@ -1083,7 +965,6 @@ struct AppConfig: Codable, Equatable {
         let decodedTTS = try? c.decode(Bool.self, forKey: .ttsEnabled)
         let decodedSTT = try? c.decode(Bool.self, forKey: .sttEnabled)
         let decodedCompanion = try? c.decode(Bool.self, forKey: .companionEnabled)
-        let decodedSysMon = try? c.decode(Bool.self, forKey: .systemMonitorEnabled)
 
         switch self.runtimeMode {
         case "eco":
@@ -1091,26 +972,22 @@ struct AppConfig: Codable, Equatable {
             self.ttsEnabled = decodedTTS ?? false
             self.sttEnabled = decodedSTT ?? false
             self.companionEnabled = decodedCompanion ?? false
-            self.systemMonitorEnabled = decodedSysMon ?? false
         case "minimal":
             self.petWindowEnabled = decodedPetWindow ?? true
             self.ttsEnabled = decodedTTS ?? false
             self.sttEnabled = decodedSTT ?? false
             self.companionEnabled = decodedCompanion ?? false
-            self.systemMonitorEnabled = decodedSysMon ?? true
         default:
             let resolvedTTS = decodedTTS ?? d.ttsEnabled
             self.petWindowEnabled = decodedPetWindow ?? d.petWindowEnabled
             self.ttsEnabled = resolvedTTS
             self.sttEnabled = decodedSTT ?? (self.runtimeMode == "super" ? resolvedTTS : d.sttEnabled)
             self.companionEnabled = decodedCompanion ?? (self.runtimeMode == "super" ? resolvedTTS : d.companionEnabled)
-            self.systemMonitorEnabled = decodedSysMon ?? d.systemMonitorEnabled
         }
         let decodedCompanionModel = (try? c.decodeIfPresent(String.self, forKey: .companionModel)) ?? d.companionModel
         self.companionModel = Self.normalizeCompanionModel(decodedCompanionModel)
-        self.companionKnowledgeReadEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .companionKnowledgeReadEnabled)) ?? d.companionKnowledgeReadEnabled
-        self.companionIdeContextEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .companionIdeContextEnabled)) ?? d.companionIdeContextEnabled
-        self.companionProfileEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .companionProfileEnabled)) ?? d.companionProfileEnabled
+        let decodedRealtime = (try? c.decodeIfPresent(String.self, forKey: .realtimeVoiceProvider)) ?? d.realtimeVoiceProvider
+        self.realtimeVoiceProvider = Self.normalizeRealtimeVoiceProvider(decodedRealtime)
         self.ttsIdleUnloadSec = (try? c.decode(Int.self, forKey: .ttsIdleUnloadSec)) ?? d.ttsIdleUnloadSec
         self.sttBackend = Self.normalizeSTTBackend((try? c.decode(String.self, forKey: .sttBackend)) ?? d.sttBackend)
         self.sttHotwords = (try? c.decode([String].self, forKey: .sttHotwords)) ?? d.sttHotwords
@@ -1118,36 +995,15 @@ struct AppConfig: Codable, Equatable {
         self.sttSilenceTimeoutSec = min(8.0, max(1.0, rawSilence > 0 ? rawSilence : d.sttSilenceTimeoutSec))
         let rawFinalize = (try? c.decode(Double.self, forKey: .sttFinalizeTimeoutSec)) ?? d.sttFinalizeTimeoutSec
         self.sttFinalizeTimeoutSec = min(3.0, max(0.4, rawFinalize > 0 ? rawFinalize : d.sttFinalizeTimeoutSec))
-        self.speakerLockEnabled = (try? c.decode(Bool.self, forKey: .speakerLockEnabled)) ?? d.speakerLockEnabled
-        self.speakerLockMode = Self.normalizeSpeakerLockMode(try? c.decode(String.self, forKey: .speakerLockMode))
-        self.speakerGuestBypass = (try? c.decode(Bool.self, forKey: .speakerGuestBypass)) ?? d.speakerGuestBypass
-        self.speakerGuestWakeEnabled = (try? c.decode(Bool.self, forKey: .speakerGuestWakeEnabled)) ?? d.speakerGuestWakeEnabled
-        self.speakerGuestWakeWords = (try? c.decode([String].self, forKey: .speakerGuestWakeWords)) ?? d.speakerGuestWakeWords
-        self.speakerOverlapSepEnabled = (try? c.decode(Bool.self, forKey: .speakerOverlapSepEnabled)) ?? d.speakerOverlapSepEnabled
-        self.neuralVadEnabled = (try? c.decode(Bool.self, forKey: .neuralVadEnabled)) ?? d.neuralVadEnabled
         self.taskReportMode = (try? c.decode(String.self, forKey: .taskReportMode)) ?? d.taskReportMode
-        self.jealousyEnabled = (try? c.decode(Bool.self, forKey: .jealousyEnabled)) ?? d.jealousyEnabled
-        self.jealousyCooldownSec = (try? c.decode(Int.self, forKey: .jealousyCooldownSec)) ?? d.jealousyCooldownSec
         self.antiScreenshare = (try? c.decode(Bool.self, forKey: .antiScreenshare)) ?? d.antiScreenshare
         self.sceneBackground = (try? c.decode(Bool.self, forKey: .sceneBackground)) ?? d.sceneBackground
         self.autonomousLife = (try? c.decode(Bool.self, forKey: .autonomousLife)) ?? d.autonomousLife
         self.patrolEnabled = (try? c.decode(Bool.self, forKey: .patrolEnabled)) ?? d.patrolEnabled
-        self.monitorPerfEnabled = (try? c.decode(Bool.self, forKey: .monitorPerfEnabled)) ?? d.monitorPerfEnabled
-        self.monitorPowerEnabled = (try? c.decode(Bool.self, forKey: .monitorPowerEnabled)) ?? d.monitorPowerEnabled
-        self.monitorNetworkEnabled = (try? c.decode(Bool.self, forKey: .monitorNetworkEnabled)) ?? d.monitorNetworkEnabled
-        self.monitorWellnessEnabled = (try? c.decode(Bool.self, forKey: .monitorWellnessEnabled)) ?? d.monitorWellnessEnabled
-        self.monitorSceneEnabled = (try? c.decode(Bool.self, forKey: .monitorSceneEnabled)) ?? d.monitorSceneEnabled
-        self.monitorSoundEnabled = (try? c.decode(Bool.self, forKey: .monitorSoundEnabled)) ?? d.monitorSoundEnabled
-        self.topPillMode = (try? c.decode(String.self, forKey: .topPillMode)) ?? d.topPillMode
         self.manualMood = (try? c.decode(String.self, forKey: .manualMood)) ?? d.manualMood
         self.bubblePosition = Self.normalizeBubblePosition(try? c.decode(String.self, forKey: .bubblePosition))
         self.fxLevel = Self.normalizeFxLevel(try? c.decode(String.self, forKey: .fxLevel))
         self.motionSpeed = Self.normalizeMotionSpeed(try? c.decode(String.self, forKey: .motionSpeed))
-        self.hideOnFullscreenApps = (try? c.decode([String].self, forKey: .hideOnFullscreenApps)) ?? d.hideOnFullscreenApps
-        self.approvalEnabled = (try? c.decode(Bool.self, forKey: .approvalEnabled)) ?? d.approvalEnabled
-        self.approvalTimeoutSec = (try? c.decode(Int.self, forKey: .approvalTimeoutSec)) ?? d.approvalTimeoutSec
-        self.highRiskTools = (try? c.decode([String].self, forKey: .highRiskTools)) ?? d.highRiskTools
-        self.highRiskPatterns = (try? c.decode([String].self, forKey: .highRiskPatterns)) ?? d.highRiskPatterns
     }
 
     func idleMotion(for packId: String) -> PackIdleMotionConfig {
@@ -1300,127 +1156,6 @@ struct CompanionModelsResponse: Codable, Equatable, Sendable {
         self.source = ((try? c.decodeIfPresent(String.self, forKey: .source)) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         self.models = (try? c.decodeIfPresent([CompanionModelOption].self, forKey: .models)) ?? []
-    }
-}
-
-struct CompanionProfileNote: Codable, Equatable, Identifiable, Sendable {
-    let id: String
-    let text: String
-    let updatedAt: String
-
-    enum CodingKeys: String, CodingKey {
-        case id, text, updatedAt
-    }
-
-    init(id: String, text: String, updatedAt: String = "") {
-        self.id = id
-        self.text = text
-        self.updatedAt = updatedAt
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = ((try? c.decodeIfPresent(String.self, forKey: .id)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.text = ((try? c.decodeIfPresent(String.self, forKey: .text)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.updatedAt = ((try? c.decodeIfPresent(String.self, forKey: .updatedAt)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
-struct CompanionRecentTurn: Codable, Equatable, Sendable {
-    let time: String
-    let character: String?
-    let user: String
-    let assistant: String
-
-    enum CodingKeys: String, CodingKey {
-        case time, character, user, assistant
-    }
-
-    init(time: String = "", character: String? = nil, user: String = "", assistant: String = "") {
-        self.time = time
-        self.character = character
-        self.user = user
-        self.assistant = assistant
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.time = ((try? c.decodeIfPresent(String.self, forKey: .time)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawChar = (try? c.decodeIfPresent(String.self, forKey: .character))?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.character = (rawChar?.isEmpty == false) ? rawChar : nil
-        self.user = (try? c.decodeIfPresent(String.self, forKey: .user)) ?? ""
-        self.assistant = (try? c.decodeIfPresent(String.self, forKey: .assistant)) ?? ""
-    }
-}
-
-struct CompanionMemoryStatus: Codable, Equatable, Sendable {
-    let ok: Bool
-    let recentTurnsCount: Int
-    let recentTurns: [CompanionRecentTurn]
-    let profileNotes: [CompanionProfileNote]
-    let knowledgeVaultAvailable: Bool
-    let knowledgeVaultSource: String
-    let knowledgeActiveCount: Int
-    let lastKnowledgeRecallCount: Int
-    let lastIdeContextWorkspace: String
-
-    enum CodingKeys: String, CodingKey {
-        case ok
-        case recentTurnsCount
-        case recentTurns
-        case profileNotes
-        case knowledgeVaultAvailable
-        case knowledgeVaultSource
-        case knowledgeActiveCount
-        case lastKnowledgeRecallCount
-        case lastIdeContextWorkspace
-    }
-
-    init(
-        ok: Bool = true,
-        recentTurnsCount: Int = 0,
-        recentTurns: [CompanionRecentTurn] = [],
-        profileNotes: [CompanionProfileNote] = [],
-        knowledgeVaultAvailable: Bool = false,
-        knowledgeVaultSource: String = "none",
-        knowledgeActiveCount: Int = 0,
-        lastKnowledgeRecallCount: Int = 0,
-        lastIdeContextWorkspace: String = ""
-    ) {
-        self.ok = ok
-        self.recentTurnsCount = max(0, recentTurnsCount)
-        self.recentTurns = recentTurns
-        self.profileNotes = profileNotes
-        self.knowledgeVaultAvailable = knowledgeVaultAvailable
-        self.knowledgeVaultSource = knowledgeVaultSource
-        self.knowledgeActiveCount = max(0, knowledgeActiveCount)
-        self.lastKnowledgeRecallCount = max(0, lastKnowledgeRecallCount)
-        self.lastIdeContextWorkspace = lastIdeContextWorkspace
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? true
-        let decodedTurns = (try? c.decodeIfPresent([CompanionRecentTurn].self, forKey: .recentTurns)) ?? []
-        self.recentTurns = decodedTurns
-        let decodedCount = try? c.decodeIfPresent(Int.self, forKey: .recentTurnsCount)
-        self.recentTurnsCount = max(0, decodedCount ?? decodedTurns.count)
-        self.profileNotes = (try? c.decodeIfPresent([CompanionProfileNote].self, forKey: .profileNotes)) ?? []
-        self.knowledgeVaultAvailable = (try? c.decodeIfPresent(Bool.self, forKey: .knowledgeVaultAvailable)) ?? false
-        let rawSource = ((try? c.decodeIfPresent(String.self, forKey: .knowledgeVaultSource)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.knowledgeVaultSource = rawSource.isEmpty
-            ? (self.knowledgeVaultAvailable ? "memloom_readonly" : "none")
-            : rawSource
-        self.knowledgeActiveCount = max(0, (try? c.decodeIfPresent(Int.self, forKey: .knowledgeActiveCount)) ?? 0)
-        self.lastKnowledgeRecallCount = max(0, (try? c.decodeIfPresent(Int.self, forKey: .lastKnowledgeRecallCount)) ?? 0)
-        self.lastIdeContextWorkspace = ((try? c.decodeIfPresent(String.self, forKey: .lastIdeContextWorkspace)) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

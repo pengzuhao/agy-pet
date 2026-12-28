@@ -16,8 +16,9 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 	}
 
 	got := store.Get()
-	if got.PersonaID != "tsundere_cat" || got.Scale != 1.0 || got.PackID != "dafeiyu" ||
-		got.ApprovalEnabled || got.SceneBackground || !got.PatrolEnabled ||
+	if got.PersonaID != "tsundere_cat" || got.VoiceID != "neko_sweet" || got.Scale != 1.0 || got.PackID != "gemini-chan" ||
+		got.RealtimeVoiceProvider != model.RealtimeVoiceProviderNone ||
+		got.SceneBackground || !got.PatrolEnabled ||
 		got.TTSIdleUnloadSec != 180 || got.UserNickname != "" ||
 		got.ChatterLevel != model.ChatterNormal || !got.AutoMatchPackPersona ||
 		got.STTSilenceTimeoutSec != 2.8 || got.STTFinalizeTimeoutSec != 1.2 {
@@ -100,16 +101,16 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("switch to eco failed: %v", err)
 	}
-	if ecoCfg.RuntimeMode != model.RuntimeModeEco || ecoCfg.PetWindowEnabled || ecoCfg.TTSEnabled || ecoCfg.STTEnabled || ecoCfg.CompanionEnabled || ecoCfg.SystemMonitorEnabled {
-		t.Fatalf("expected eco mode with all 5 toggles false, got %+v", ecoCfg)
+	if ecoCfg.RuntimeMode != model.RuntimeModeEco || ecoCfg.PetWindowEnabled || ecoCfg.TTSEnabled || ecoCfg.STTEnabled || ecoCfg.CompanionEnabled {
+		t.Fatalf("expected eco mode with all 4 toggles false, got %+v", ecoCfg)
 	}
 	minMode := "minimal"
 	minCfg, err := reloaded.Update(model.ConfigPatch{RuntimeMode: &minMode})
 	if err != nil {
 		t.Fatalf("switch to minimal failed: %v", err)
 	}
-	if minCfg.RuntimeMode != model.RuntimeModeMinimal || !minCfg.PetWindowEnabled || minCfg.TTSEnabled || minCfg.STTEnabled || minCfg.CompanionEnabled || !minCfg.SystemMonitorEnabled {
-		t.Fatalf("expected minimal mode with petWindow+sysMon true and voice off, got %+v", minCfg)
+	if minCfg.RuntimeMode != model.RuntimeModeMinimal || !minCfg.PetWindowEnabled || minCfg.TTSEnabled || minCfg.STTEnabled || minCfg.CompanionEnabled {
+		t.Fatalf("expected minimal mode with petWindow true and voice off, got %+v", minCfg)
 	}
 	// Toggling an individual service off/on derives custom mode automatically.
 	sttOn := true
@@ -140,8 +141,8 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("switch to super failed: %v", err)
 	}
-	if supCfg.RuntimeMode != model.RuntimeModeSuper || !supCfg.PetWindowEnabled || !supCfg.TTSEnabled || !supCfg.STTEnabled || !supCfg.CompanionEnabled || !supCfg.SystemMonitorEnabled {
-		t.Fatalf("expected super mode with all 5 toggles true, got %+v", supCfg)
+	if supCfg.RuntimeMode != model.RuntimeModeSuper || !supCfg.PetWindowEnabled || !supCfg.TTSEnabled || !supCfg.STTEnabled || !supCfg.CompanionEnabled {
+		t.Fatalf("expected super mode with all 4 toggles true, got %+v", supCfg)
 	}
 
 	// Per-clip speed overrides: set, merge sibling clip, clamp, single-clip reset (0), and whole-pack reset ({}).
@@ -228,7 +229,7 @@ func TestStoreMigratesLegacyHealingLoliOnLoad(t *testing.T) {
 	}
 }
 
-func TestStoreSanitizesLegacyPatternsAndStalePack(t *testing.T) {
+func TestStoreSanitizesStalePack(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "agy-pet")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -236,8 +237,7 @@ func TestStoreSanitizesLegacyPatternsAndStalePack(t *testing.T) {
 	cfgPath := filepath.Join(dir, "config.json")
 	legacyJSON := `{
 		"packId": "doujie",
-		"sceneBackground": true,
-		"highRiskPatterns": ["git push", "rm ", "curl ", "BypassSandbox", "kubectl delete"]
+		"sceneBackground": false
 	}`
 	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
 		t.Fatal(err)
@@ -248,35 +248,23 @@ func TestStoreSanitizesLegacyPatternsAndStalePack(t *testing.T) {
 		t.Fatalf("NewStore on legacy config failed: %v", err)
 	}
 	got := store.Get()
-	if got.ApprovalEnabled {
-		t.Fatalf("expected ApprovalEnabled=false by default on legacy config")
-	}
 	if !got.PatrolEnabled {
 		t.Fatalf("expected PatrolEnabled=true by default on legacy config")
 	}
-	if got.SceneBackground {
-		t.Fatalf("expected legacy sceneBackground=true migrated to false on one-time migration")
-	}
-	if got.PackID != "dafeiyu" {
-		t.Fatalf("expected deleted packId doujie healed to dafeiyu, got %q", got.PackID)
-	}
-	for _, pat := range got.HighRiskPatterns {
-		if pat == "BypassSandbox" || pat == "curl " || pat == "rm " {
-			t.Fatalf("legacy noisy pattern %q was not sanitized: %+v", pat, got.HighRiskPatterns)
-		}
+	if got.PackID != "gemini-chan" {
+		t.Fatalf("expected deleted packId doujie healed to gemini-chan, got %q", got.PackID)
 	}
 
-	// Verify migration was persisted atomically to disk.
 	rawDisk, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("read persisted migrated config failed: %v", err)
 	}
 	diskStr := string(rawDisk)
-	if !containsAll(diskStr, `"approvalEnabled": false`, `"sceneBackground": false`, `"patrolEnabled": true`, `"packId": "dafeiyu"`) {
+	if !containsAll(diskStr, `"patrolEnabled": true`, `"packId": "gemini-chan"`, `"realtimeVoiceProvider": "none"`) {
 		t.Fatalf("expected migrated config written to disk, got:\n%s", diskStr)
 	}
 
-	// Subsequent explicit user opt-in to sceneBackground=true must be preserved across reload.
+	// Explicit user opt-in to sceneBackground=true must be preserved across reload.
 	wantGlow := true
 	if _, err := store.Update(model.ConfigPatch{SceneBackground: &wantGlow}); err != nil {
 		t.Fatalf("Update sceneBackground=true failed: %v", err)
@@ -410,8 +398,8 @@ func TestStorePackIDValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore on corrupted packId failed: %v", err)
 	}
-	if got := healedStore.Get().PackID; got != "dafeiyu" {
-		t.Fatalf("expected corrupted persisted packId healed to dafeiyu, got %q", got)
+	if got := healedStore.Get().PackID; got != "gemini-chan" {
+		t.Fatalf("expected corrupted persisted packId healed to gemini-chan, got %q", got)
 	}
 }
 
@@ -494,7 +482,7 @@ func TestBubbleScaleLinkedDefaultAndFreeMode(t *testing.T) {
 func TestStoreLegacyRuntimeModeBackwardCompatLoad(t *testing.T) {
 	// 1. Legacy minimal config omitting petWindowEnabled, sttEnabled, companionEnabled
 	minPath := filepath.Join(t.TempDir(), "config-min.json")
-	if err := os.WriteFile(minPath, []byte(`{"approvalEnabled":false,"runtimeMode":"minimal","ttsEnabled":false,"systemMonitorEnabled":true}`), 0o600); err != nil {
+	if err := os.WriteFile(minPath, []byte(`{"runtimeMode":"minimal","ttsEnabled":false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	minStore, err := NewStore(minPath)
@@ -502,13 +490,13 @@ func TestStoreLegacyRuntimeModeBackwardCompatLoad(t *testing.T) {
 		t.Fatalf("NewStore legacy minimal failed: %v", err)
 	}
 	mc := minStore.Get()
-	if mc.RuntimeMode != model.RuntimeModeMinimal || !mc.PetWindowEnabled || mc.TTSEnabled || mc.STTEnabled || mc.CompanionEnabled || !mc.SystemMonitorEnabled {
+	if mc.RuntimeMode != model.RuntimeModeMinimal || !mc.PetWindowEnabled || mc.TTSEnabled || mc.STTEnabled || mc.CompanionEnabled {
 		t.Fatalf("unexpected legacy minimal migration: %+v", mc)
 	}
 
-	// 2. Legacy config with only ttsEnabled=false derives custom (preserving other 4 enabled defaults)
+	// 2. Legacy config with only ttsEnabled=false derives custom (preserving other 3 enabled defaults)
 	mutedPath := filepath.Join(t.TempDir(), "config-muted.json")
-	if err := os.WriteFile(mutedPath, []byte(`{"approvalEnabled":false,"ttsEnabled":false}`), 0o600); err != nil {
+	if err := os.WriteFile(mutedPath, []byte(`{"ttsEnabled":false}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	mutedStore, err := NewStore(mutedPath)
@@ -516,7 +504,7 @@ func TestStoreLegacyRuntimeModeBackwardCompatLoad(t *testing.T) {
 		t.Fatalf("NewStore legacy muted failed: %v", err)
 	}
 	uc := mutedStore.Get()
-	if uc.RuntimeMode != model.RuntimeModeCustom || !uc.PetWindowEnabled || uc.TTSEnabled || !uc.STTEnabled || !uc.CompanionEnabled || !uc.SystemMonitorEnabled {
+	if uc.RuntimeMode != model.RuntimeModeCustom || !uc.PetWindowEnabled || uc.TTSEnabled || !uc.STTEnabled || !uc.CompanionEnabled {
 		t.Fatalf("unexpected legacy muted migration: %+v", uc)
 	}
 
@@ -527,89 +515,19 @@ func TestStoreLegacyRuntimeModeBackwardCompatLoad(t *testing.T) {
 	}
 }
 
-func TestStoreSpeakerLockAndNeuralVADDefaultsPatchAndLegacyCompat(t *testing.T) {
-	// 1. Fresh store defaults: speakerLockEnabled=true, speakerLockMode="balanced", neuralVadEnabled=true.
+func TestStoreRealtimeVoiceProviderDefaultAndUpdate(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	store, err := NewStore(cfgPath)
 	if err != nil {
 		t.Fatalf("NewStore failed: %v", err)
 	}
-	def := store.Get()
-	if !def.SpeakerLockEnabled || def.SpeakerLockMode != model.SpeakerLockModeBalanced || !def.NeuralVADEnabled {
-		t.Fatalf("unexpected speaker lock defaults: speakerLockEnabled=%v mode=%q neuralVadEnabled=%v",
-			def.SpeakerLockEnabled, def.SpeakerLockMode, def.NeuralVADEnabled)
+	if got := store.Get().RealtimeVoiceProvider; got != model.RealtimeVoiceProviderNone {
+		t.Fatalf("expected default realtimeVoiceProvider=%q, got %q", model.RealtimeVoiceProviderNone, got)
 	}
-
-	// 2. Patch updates & persistence across reload.
-	lockOff := false
-	vadOff := false
-	strictMode := "STRICT"
-	updated, err := store.Update(model.ConfigPatch{
-		SpeakerLockEnabled: &lockOff,
-		SpeakerLockMode:    &strictMode,
-		NeuralVADEnabled:   &vadOff,
-	})
-	if err != nil {
-		t.Fatalf("Update speaker lock config failed: %v", err)
-	}
-	if updated.SpeakerLockEnabled || updated.SpeakerLockMode != model.SpeakerLockModeStrict || updated.NeuralVADEnabled {
-		t.Fatalf("unexpected updated speaker lock config: %+v", updated)
-	}
-	reloaded, err := NewStore(cfgPath)
-	if err != nil {
-		t.Fatalf("reload failed: %v", err)
-	}
-	got := reloaded.Get()
-	if got.SpeakerLockEnabled || got.SpeakerLockMode != model.SpeakerLockModeStrict || got.NeuralVADEnabled {
-		t.Fatalf("reloaded speaker lock config mismatch: %+v", got)
-	}
-
-	// 3. Invalid/empty speakerLockMode normalizes to "balanced" cleanly.
-	for _, rawMode := range []string{"", "   ", "ultra_strict", "unknown"} {
-		m := rawMode
-		norm, err := reloaded.Update(model.ConfigPatch{SpeakerLockMode: &m})
-		if err != nil {
-			t.Fatalf("Update with speakerLockMode=%q failed: %v", rawMode, err)
-		}
-		if norm.SpeakerLockMode != model.SpeakerLockModeBalanced {
-			t.Fatalf("expected speakerLockMode=%q normalized to balanced, got %q", rawMode, norm.SpeakerLockMode)
-		}
-	}
-	relaxed := "relaxed"
-	relCfg, err := reloaded.Update(model.ConfigPatch{SpeakerLockMode: &relaxed})
-	if err != nil || relCfg.SpeakerLockMode != model.SpeakerLockModeRelaxed {
-		t.Fatalf("expected relaxed mode, got %q err=%v", relCfg.SpeakerLockMode, err)
-	}
-
-	// 4. Backward compatibility: existing config.json WITHOUT these 3 keys MUST default to true / "balanced" / true.
-	legacyPath := filepath.Join(t.TempDir(), "legacy-config.json")
-	legacyRaw := `{"approvalEnabled":false,"packId":"dafeiyu","sttEnabled":true,"sttBackend":"qwen3_asr"}`
-	if err := os.WriteFile(legacyPath, []byte(legacyRaw), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	legacyStore, err := NewStore(legacyPath)
-	if err != nil {
-		t.Fatalf("NewStore legacy config failed: %v", err)
-	}
-	lc := legacyStore.Get()
-	if !lc.SpeakerLockEnabled || lc.SpeakerLockMode != model.SpeakerLockModeBalanced || !lc.NeuralVADEnabled {
-		t.Fatalf("legacy config missing speaker keys must default to true/balanced/true, got lock=%v mode=%q vad=%v",
-			lc.SpeakerLockEnabled, lc.SpeakerLockMode, lc.NeuralVADEnabled)
-	}
-
-	// 5. Persisted invalid speakerLockMode heals to "balanced" on load.
-	corruptPath := filepath.Join(t.TempDir(), "corrupt-lock-mode.json")
-	if err := os.WriteFile(corruptPath, []byte(`{"approvalEnabled":false,"speakerLockMode":"bogus","speakerLockEnabled":false,"neuralVadEnabled":false}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	corruptStore, err := NewStore(corruptPath)
-	if err != nil {
-		t.Fatalf("NewStore corrupt lock mode failed: %v", err)
-	}
-	cc := corruptStore.Get()
-	if cc.SpeakerLockMode != model.SpeakerLockModeBalanced || cc.SpeakerLockEnabled || cc.NeuralVADEnabled {
-		t.Fatalf("expected bogus speakerLockMode healed to balanced while preserving explicit false toggles, got lock=%v mode=%q vad=%v",
-			cc.SpeakerLockEnabled, cc.SpeakerLockMode, cc.NeuralVADEnabled)
+	empty := "   "
+	norm, err := store.Update(model.ConfigPatch{RealtimeVoiceProvider: &empty})
+	if err != nil || norm.RealtimeVoiceProvider != model.RealtimeVoiceProviderNone {
+		t.Fatalf("expected empty realtimeVoiceProvider normalized to none, got %q err=%v", norm.RealtimeVoiceProvider, err)
 	}
 }
 
@@ -666,48 +584,6 @@ func TestCompanionModelConfigPersistenceAndValidation(t *testing.T) {
 	}
 	if healed.Get().CompanionModel != "" {
 		t.Fatalf("expected invalid persisted companionModel healed to empty, got %q", healed.Get().CompanionModel)
-	}
-}
-
-func TestStoreCompanionMemoryDefaultsAndToggle(t *testing.T) {
-	// Legacy config omitting the 3 memory flags must default all 3 to true.
-	cfgPath := filepath.Join(t.TempDir(), "legacy-config.json")
-	legacyJSON := `{"packId":"dafeiyu","approvalEnabled":false,"companionEnabled":true}`
-	if err := os.WriteFile(cfgPath, []byte(legacyJSON), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store, err := NewStore(cfgPath)
-	if err != nil {
-		t.Fatalf("NewStore legacy: %v", err)
-	}
-	got := store.Get()
-	if !got.CompanionKnowledgeReadEnabled || !got.CompanionIdeContextEnabled || !got.CompanionProfileEnabled {
-		t.Fatalf("expected legacy config to default all 3 memory flags to true, got knowledge=%v ide=%v profile=%v",
-			got.CompanionKnowledgeReadEnabled, got.CompanionIdeContextEnabled, got.CompanionProfileEnabled)
-	}
-
-	// Partial toggle updates only specified fields and persists across reload.
-	f := false
-	updated, err := store.Update(model.ConfigPatch{
-		CompanionKnowledgeReadEnabled: &f,
-		CompanionProfileEnabled:       &f,
-	})
-	if err != nil {
-		t.Fatalf("Update memory flags: %v", err)
-	}
-	if updated.CompanionKnowledgeReadEnabled || !updated.CompanionIdeContextEnabled || updated.CompanionProfileEnabled {
-		t.Fatalf("unexpected toggled flags: knowledge=%v ide=%v profile=%v",
-			updated.CompanionKnowledgeReadEnabled, updated.CompanionIdeContextEnabled, updated.CompanionProfileEnabled)
-	}
-
-	reloaded, err := NewStore(cfgPath)
-	if err != nil {
-		t.Fatalf("reload NewStore: %v", err)
-	}
-	rGot := reloaded.Get()
-	if rGot.CompanionKnowledgeReadEnabled || !rGot.CompanionIdeContextEnabled || rGot.CompanionProfileEnabled {
-		t.Fatalf("persisted flags mismatch after reload: knowledge=%v ide=%v profile=%v",
-			rGot.CompanionKnowledgeReadEnabled, rGot.CompanionIdeContextEnabled, rGot.CompanionProfileEnabled)
 	}
 }
 

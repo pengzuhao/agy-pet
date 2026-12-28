@@ -633,8 +633,7 @@
   },
   "cueAliases": {
     "meow": "pet",
-    "hm": "poke",
-    "hiss": "jealous"
+    "hm": "poke"
   },
   "cues": [
     {
@@ -651,11 +650,6 @@
       "id": "poke_burst",
       "label": "连戳炸毛",
       "file": "cues/poke_burst.wav"
-    },
-    {
-      "id": "jealous",
-      "label": "吃醋抗议",
-      "file": "cues/jealous.wav"
     },
     {
       "id": "happy",

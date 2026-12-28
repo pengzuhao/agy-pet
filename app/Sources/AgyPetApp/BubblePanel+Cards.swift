@@ -7,7 +7,7 @@ extension BubblePanelController {
     // MARK: - Mode 5: AGY Live Quota Card (1s Live Reset Countdown)
 
     func showQuota(_ quota: QuotaData, isRefreshing: Bool = false, pinned: Bool = true) {
-        guard !isListening, activeApproval == nil else { return }
+        guard !isListening else { return }
         let wasShowingQuota = isShowingQuota
         bubbleStack.removeAll()
         renderedBubbleIDs.removeAll()
@@ -15,10 +15,7 @@ extension BubblePanelController {
         dismissTimer = nil
         quotaHoverHideTimer?.invalidate()
         quotaHoverHideTimer = nil
-        approvalCountdownTimer?.invalidate()
-        approvalCountdownTimer = nil
 
-        isShowingSystem = false
         isShowingQuota = true
         isQuotaPinned = pinned
         currentQuotaData = quota
@@ -36,7 +33,7 @@ extension BubblePanelController {
     }
 
     func updateQuotaIfShowing(_ quota: QuotaData, isRefreshing: Bool = false) {
-        guard isShowingQuota, !isListening, activeApproval == nil else { return }
+        guard isShowingQuota, !isListening else { return }
         currentQuotaData = quota
         activeContent = .quota(quota, isRefreshing: isRefreshing)
         renderQuota(quota, isRefreshing: isRefreshing, animatePopIn: false)
@@ -327,264 +324,6 @@ extension BubblePanelController {
             return "重置 \(resetAt)"
         }
         return pct >= 100 ? "满额未消耗" : ""
-    }
-
-    // MARK: - Mode 6: Live System Health Monitor Card
-
-    func showSystemMonitor(_ metrics: SystemMetrics, isRefreshing: Bool = false) {
-        guard !isListening, activeApproval == nil else { return }
-        let wasShowingSystem = isShowingSystem
-        bubbleStack.removeAll()
-        renderedBubbleIDs.removeAll()
-        clearQuotaState()
-        stopModeTimers()
-        dismissTimer?.invalidate()
-        dismissTimer = nil
-
-        isShowingSystem = true
-        activeContent = .systemMonitor(metrics, isRefreshing: isRefreshing)
-        renderSystemMonitor(metrics, isRefreshing: isRefreshing, animatePopIn: !wasShowingSystem)
-        presentPanel()
-        installQuotaOutsideClickMonitors()
-    }
-
-    func updateSystemMonitorIfShowing(_ metrics: SystemMetrics, isRefreshing: Bool = false) {
-        guard isShowingSystem, !isListening, activeApproval == nil else { return }
-        activeContent = .systemMonitor(metrics, isRefreshing: isRefreshing)
-        renderSystemMonitor(metrics, isRefreshing: isRefreshing, animatePopIn: false)
-        if isVisible && !isSuppressed {
-            reposition()
-        }
-    }
-
-    func renderSystemMonitor(_ m: SystemMetrics, isRefreshing: Bool, animatePopIn: Bool) {
-        clearLiveRefs()
-        let s = CGFloat(bubbleScale)
-        let cardWidth = (344.0 * s).rounded()
-        let padH = (14.0 * s).rounded()
-        let padV = (12.0 * s).rounded()
-        let closeSize = (20.0 * s).rounded()
-        let innerWidth = cardWidth - padH * 2
-
-        let card = GlassCardView(style: .normal, cornerRadius: (18.0 * s).rounded())
-        card.translatesAutoresizingMaskIntoConstraints = false
-        card.widthAnchor.constraint(equalToConstant: cardWidth).isActive = true
-
-        let sceneNames: [String: String] = [
-            "coding_focus": "专注写代码",
-            "coding": "写代码",
-            "music": "听音乐",
-            "video_chill": "看视频放松",
-            "video": "看视频",
-            "meeting": "开会静音",
-            "browser": "浏览网页",
-            "chat": "沟通聊天",
-            "idle": "桌面空闲"
-        ]
-        let sceneText = sceneNames[m.activeScene] ?? "日常使用"
-
-        // Header
-        let badge = BubbleBadgeView(text: "💻 电脑实时状态 · \(sceneText)", style: .happy, scale: s)
-        let refreshBtn = BubblePillButton(icon: "↻", title: "刷新", scale: s)
-        refreshBtn.setSpinning(isRefreshing)
-        refreshBtn.onClick = { [weak self, weak refreshBtn] in
-            refreshBtn?.setSpinning(true)
-            self?.onSystemRefreshRequested?()
-            self?.onSystemMonitorRefreshRequested?()
-        }
-        systemRefreshButton = refreshBtn
-
-        let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s))
-        closeBtn.toolTip = "关闭"
-        closeBtn.onClick = { [weak self] in
-            self?.onSystemMonitorCloseRequested?()
-            self?.hidePanel()
-        }
-
-        let rightControls = NSStackView(views: [refreshBtn, closeBtn])
-        rightControls.orientation = .horizontal
-        rightControls.alignment = .centerY
-        rightControls.spacing = 6
-
-        let headerRow = NSStackView(views: [badge, makeSpacer(), rightControls])
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .centerY
-        headerRow.spacing = 8
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-
-        // Status chips
-        var chipViews: [NSView] = []
-        let thermalWarn = (m.thermalState == "serious" || m.thermalState == "critical")
-        let thermalText = m.thermalLabel.isEmpty ? "正常" : m.thermalLabel
-        chipViews.append(BubbleChipView(text: "🌡️ \(thermalText)", style: thermalWarn ? .warn : .normal, scale: s))
-
-        if m.hasBattery {
-            let bat = max(0, min(100, m.batteryPercent))
-            let batWarn = !m.isPluggedIn && bat <= 20
-            let batIcon = m.isCharging ? "⚡" : (batWarn ? "🪫" : "🔋")
-            let batStyle: BubbleChipView.Style = batWarn ? .warn : (m.isCharging ? .good : .normal)
-            chipViews.append(BubbleChipView(text: "\(batIcon) \(bat)%\(m.isCharging ? " 充电中" : "")", style: batStyle, scale: s))
-        }
-
-        let netText = !m.isOnline ? "📡 离线" : (m.networkType == "wired" ? "🔌 有线在线" : "📶 Wi-Fi 在线")
-        chipViews.append(BubbleChipView(text: netText, style: m.isOnline ? .good : .warn, scale: s))
-
-        if m.inMeeting {
-            chipViews.append(BubbleChipView(text: "🤫 开会静音中", style: .meeting, scale: s))
-        } else if m.headphonesConnected {
-            let outName = m.audioOutputName.isEmpty ? "蓝牙耳机" : m.audioOutputName
-            chipViews.append(BubbleChipView(text: "🎧 \(outName)", style: .good, scale: s))
-        } else if m.audioPlaying {
-            chipViews.append(BubbleChipView(text: "🎵 音频播放中", style: .normal, scale: s))
-        }
-
-        let chipsWrap = ChipWrapView(chips: chipViews, maxWidth: innerWidth, hSpacing: 5, vSpacing: 5)
-        chipsWrap.translatesAutoresizingMaskIntoConstraints = false
-
-        // CPU & Memory metrics
-        let cpu = max(0, min(100, m.cpuPercent))
-        let mem = max(0, min(100, m.memoryPercent))
-        let cpuColors: [NSColor] = cpu >= 80
-            ? [BubblePalette.rose, BubblePalette.redBright]
-            : (cpu >= 55 ? [BubblePalette.amber, BubblePalette.yellowBright] : [CompanionStudioTheme.primary, BubblePalette.skyBlue])
-        let memColors: [NSColor] = mem >= 85
-            ? [BubblePalette.rose, BubblePalette.redBright]
-            : (mem >= 70 ? [BubblePalette.amber, BubblePalette.yellowBright] : [BubblePalette.skyBlue, BubblePalette.emerald])
-
-        let cpuRow = makeMetricBarBlock(title: "CPU 负载", extraMeta: nil, percent: cpu, colors: cpuColors, scale: s)
-        let swapText = m.swapUsedMB >= 256 ? String(format: "Swap %.1fG", Double(m.swapUsedMB) / 1024.0) : nil
-        let memRow = makeMetricBarBlock(title: "内存压力", extraMeta: swapText, percent: mem, colors: memColors, scale: s)
-
-        // Divider + Top 3 processes
-        let divider = AdaptiveSurfaceBox(fill: BubblePalette.dividerColor, border: NSColor.clear, radius: 0)
-        divider.heightAnchor.constraint(equalToConstant: 1.0).isActive = true
-
-        let procTitle = makeSingleLineLabel("🔥 资源占用 Top 3 进程", font: NSFont.systemFont(ofSize: 11.0 * s, weight: .semibold), color: BubblePalette.textSub)
-        let procList = NSStackView()
-        procList.orientation = .vertical
-        procList.alignment = .leading
-        procList.spacing = 4.0
-        procList.translatesAutoresizingMaskIntoConstraints = false
-
-        if m.topProcesses.isEmpty {
-            let emptyRow = makeProcessRow(name: "正在采样 Top 进程…", metricsText: nil, scale: s)
-            procList.addArrangedSubview(emptyRow)
-            emptyRow.widthAnchor.constraint(equalTo: procList.widthAnchor).isActive = true
-        } else {
-            for proc in m.topProcesses.prefix(3) {
-                let metricStr = String(format: "CPU %.1f%%   MEM %.1f%%", proc.cpuPercent, proc.memPercent)
-                let row = makeProcessRow(name: proc.name, metricsText: metricStr, scale: s)
-                procList.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: procList.widthAnchor).isActive = true
-            }
-        }
-
-        // Footer
-        let updatedText = m.updatedAt.isEmpty ? "刚刚" : m.updatedAt
-        let footLeft = makeSingleLineLabel("连续专注 \(max(0, m.activeMinutes))m · \(max(1, m.displayCount)) 屏", font: NSFont.monospacedDigitSystemFont(ofSize: 10.5 * s, weight: .regular), color: BubblePalette.textMuted)
-        let footRight = makeSingleLineLabel("更新：\(updatedText)", font: NSFont.monospacedDigitSystemFont(ofSize: 10.5 * s, weight: .regular), color: BubblePalette.textMuted)
-        let footerRow = NSStackView(views: [footLeft, makeSpacer(), footRight])
-        footerRow.orientation = .horizontal
-        footerRow.alignment = .centerY
-        footerRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let bodyStack = NSStackView(views: [headerRow, chipsWrap, cpuRow, memRow, divider, procTitle, procList, footerRow])
-        bodyStack.orientation = .vertical
-        bodyStack.alignment = .leading
-        bodyStack.spacing = (8.0 * s).rounded()
-        bodyStack.setCustomSpacing(5.0, after: procTitle)
-        bodyStack.translatesAutoresizingMaskIntoConstraints = false
-
-        card.bodyView.addSubview(bodyStack)
-        NSLayoutConstraint.activate([
-            bodyStack.leadingAnchor.constraint(equalTo: card.bodyView.leadingAnchor, constant: padH),
-            bodyStack.trailingAnchor.constraint(equalTo: card.bodyView.trailingAnchor, constant: -padH),
-            bodyStack.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: padV),
-            bodyStack.bottomAnchor.constraint(equalTo: card.bodyView.bottomAnchor, constant: -padV),
-
-            headerRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
-            chipsWrap.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
-            cpuRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
-            memRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
-            divider.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
-            procList.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
-            footerRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor)
-        ])
-
-        rootView.setContentView(card, tailEnabled: true, tailAnchorCards: [card])
-        updateDesiredSizeFromLayout()
-        if animatePopIn {
-            card.playPopIn()
-        }
-    }
-
-    private func makeMetricBarBlock(title: String, extraMeta: String?, percent: Int, colors: [NSColor], scale s: CGFloat) -> NSStackView {
-        let titleLabel = makeSingleLineLabel(title, font: NSFont.systemFont(ofSize: 12.0 * s, weight: .semibold), color: BubblePalette.textMain)
-        let pctLabel = makeSingleLineLabel("\(percent)%", font: NSFont.monospacedDigitSystemFont(ofSize: 11.5 * s, weight: .bold), color: BubblePalette.accentGold)
-        pctLabel.alignment = .right
-
-        var rightViews: [NSView] = []
-        if let extra = extraMeta, !extra.isEmpty {
-            let extraLabel = makeSingleLineLabel(extra, font: NSFont.monospacedDigitSystemFont(ofSize: 11.0 * s, weight: .regular), color: BubblePalette.textSub)
-            rightViews.append(extraLabel)
-        }
-        rightViews.append(pctLabel)
-
-        let metaStack = NSStackView(views: rightViews)
-        metaStack.orientation = .horizontal
-        metaStack.alignment = .centerY
-        metaStack.spacing = 8
-
-        let topRow = NSStackView(views: [titleLabel, makeSpacer(), metaStack])
-        topRow.orientation = .horizontal
-        topRow.alignment = .centerY
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let bar = GradientProgressBar(height: max(6.0, (7.0 * s).rounded()))
-        bar.setProgress(CGFloat(percent) / 100.0, colors: colors, animated: false)
-        bar.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [topRow, bar])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 4.0
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            bar.widthAnchor.constraint(equalTo: stack.widthAnchor)
-        ])
-        return stack
-    }
-
-    private func makeProcessRow(name: String, metricsText: String?, scale s: CGFloat) -> NSView {
-        let container = AdaptiveSurfaceBox(fill: BubblePalette.procRowBg, border: NSColor.clear, radius: 8.0)
-
-        let nameLabel = makeSingleLineLabel(name, font: NSFont.systemFont(ofSize: 11.5 * s, weight: .semibold), color: BubblePalette.textMain)
-        nameLabel.lineBreakMode = .byTruncatingTail
-        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        var rowViews: [NSView] = [nameLabel, makeSpacer()]
-        if let metricsText = metricsText {
-            let mLabel = makeSingleLineLabel(metricsText, font: NSFont.monospacedDigitSystemFont(ofSize: 11.0 * s, weight: .medium), color: BubblePalette.accentGold)
-            mLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-            mLabel.setContentHuggingPriority(.required, for: .horizontal)
-            rowViews.append(mLabel)
-        }
-
-        let row = NSStackView(views: rowViews)
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.translatesAutoresizingMaskIntoConstraints = false
-
-        container.addSubview(row)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 4.5),
-            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -4.5)
-        ])
-        return container
     }
 
     func makeSingleLineLabel(_ text: String, font: NSFont, color: NSColor) -> NSTextField {
@@ -1234,6 +973,34 @@ final class GradientProgressBar: NSView {
             CATransaction.setAnimationDuration(0.22)
         }
         fillLayer.frame = CGRect(x: 0, y: 0, width: targetW, height: bounds.height)
+        CATransaction.commit()
+    }
+}
+
+final class GradientFillView: NSView {
+    private let gradLayer = CAGradientLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        gradLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        gradLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        layer?.addSublayer(gradLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setColors(_ colors: [CGColor]) {
+        gradLayer.colors = colors
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        gradLayer.frame = bounds
         CATransaction.commit()
     }
 }

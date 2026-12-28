@@ -25,50 +25,24 @@ type STTRequest struct {
 	PackID      string
 	SessionID   string
 	Source      string
-	NeuralVAD        bool
-	SpeakerLock      bool
-	GuestBypass      bool
-	GuestWakeEnabled bool
-	GuestWakeWords   []string
-	OverlapSep       bool
-	LockMode         string
-	AllowEnroll      *bool
 }
 
 // STTResult is the normalized transcription result across local and cloud providers.
 type STTResult struct {
-	OK                bool    `json:"ok"`
-	Text              string  `json:"text"`
-	RawText           string  `json:"raw_text,omitempty"`
-	Backend           string  `json:"backend,omitempty"`
-	Engine            string  `json:"engine,omitempty"`
-	Provider          string  `json:"provider"`
-	Language          string  `json:"language,omitempty"`
-	DurationSec       float64 `json:"durationSec,omitempty"`
-	DurationMs        int     `json:"duration_ms,omitempty"`
-	TrimmedMs         int     `json:"trimmed_ms,omitempty"`
-	LatencyMs         int     `json:"latencyMs,omitempty"`
-	Degraded          bool    `json:"degraded,omitempty"`
-	Filtered          bool    `json:"filtered,omitempty"`
-	FilterReason      string  `json:"filterReason,omitempty"`
-	HasSpeech         *bool   `json:"hasSpeech,omitempty"`
-	SpeechSec         float64 `json:"speechSec,omitempty"`
-	SpeechRatio       float64 `json:"speechRatio,omitempty"`
-	SpeakerScore      float64 `json:"speakerScore,omitempty"`
-	Threshold         float64 `json:"threshold,omitempty"`
-	LockState         string  `json:"lockState,omitempty"`
-	EnrolledSpeechSec float64 `json:"enrolledSpeechSec,omitempty"`
-	RejectedStreak    int     `json:"rejectedStreak,omitempty"`
-	OwnerEnrolled     bool    `json:"ownerEnrolled"`
-	OwnerSpeechSec    float64 `json:"ownerSpeechSec,omitempty"`
-	LockSource        string  `json:"lockSource,omitempty"`
-	GuestWakeMatched  string  `json:"guestWakeMatched,omitempty"`
-	OverlapSliced     bool    `json:"overlapSliced,omitempty"`
-	TSEApplied           bool    `json:"tseApplied,omitempty"`
-	TSEBackend           string  `json:"tseBackend,omitempty"`
-	TSELatencyMs         int     `json:"tseLatencyMs,omitempty"`
-	MultiSpeakerDetected bool    `json:"multiSpeakerDetected,omitempty"`
-	DistinctSpeakers     int     `json:"distinctSpeakers,omitempty"`
+	OK           bool    `json:"ok"`
+	Text         string  `json:"text"`
+	RawText      string  `json:"raw_text,omitempty"`
+	Backend      string  `json:"backend,omitempty"`
+	Engine       string  `json:"engine,omitempty"`
+	Provider     string  `json:"provider"`
+	Language     string  `json:"language,omitempty"`
+	DurationSec  float64 `json:"durationSec,omitempty"`
+	DurationMs   int     `json:"duration_ms,omitempty"`
+	TrimmedMs    int     `json:"trimmed_ms,omitempty"`
+	LatencyMs    int     `json:"latencyMs,omitempty"`
+	Degraded     bool    `json:"degraded,omitempty"`
+	Filtered     bool    `json:"filtered,omitempty"`
+	FilterReason string  `json:"filterReason,omitempty"`
 }
 
 // TTSRequest describes a text-to-speech synthesis request.
@@ -106,6 +80,42 @@ type TTSProvider interface {
 	ID() string
 	Synthesize(ctx context.Context, req TTSRequest) (TTSResult, error)
 	StreamSynthesizePCM(ctx context.Context, req TTSRequest, onChunk func([]byte) error) (PCMStreamMeta, error)
+}
+
+// RealtimeVoiceProvider reserves the clean extension hook for future native realtime voice models
+// (e.g., Gemini Live / OpenAI Realtime API) without carrying hand-rolled duplex DSP complexity.
+type RealtimeVoiceProvider interface {
+	ID() string
+	Configured() bool
+	CreateSession(ctx context.Context, req RealtimeSessionRequest) (RealtimeSessionResponse, error)
+}
+
+// RealtimeSessionRequest configures a future realtime voice session handshake.
+type RealtimeSessionRequest struct {
+	VoiceID string `json:"voiceId,omitempty"`
+	Model   string `json:"model,omitempty"`
+}
+
+// RealtimeSessionResponse describes the result of creating a realtime voice session.
+type RealtimeSessionResponse struct {
+	OK       bool   `json:"ok"`
+	Status   string `json:"status"` // "not_configured" | "ready"
+	Provider string `json:"provider,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
+// NoneRealtimeVoiceProvider is the default placeholder implementation when no realtime voice model is configured.
+type NoneRealtimeVoiceProvider struct{}
+
+func (NoneRealtimeVoiceProvider) ID() string       { return "none" }
+func (NoneRealtimeVoiceProvider) Configured() bool { return false }
+func (NoneRealtimeVoiceProvider) CreateSession(_ context.Context, _ RealtimeSessionRequest) (RealtimeSessionResponse, error) {
+	return RealtimeSessionResponse{
+		OK:       false,
+		Status:   "not_configured",
+		Provider: "none",
+		Message:  "尚未接入实时语音模型，当前请使用按键问答或语音派活",
+	}, nil
 }
 
 // ProviderStatus is the sanitized public status view returned by GET /api/voice/providers.

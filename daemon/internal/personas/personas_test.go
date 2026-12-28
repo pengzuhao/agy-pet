@@ -68,46 +68,8 @@ func TestAllContractedPersonasVoiceBindingsAndNoHardcodedGeminiChan(t *testing.T
 		if errRep := p.FormatTaskReport(true, true, "端口超时"); !strings.Contains(errRep, "端口超时") {
 			t.Errorf("persona %q FormatTaskReport error missing summary: %q", id, errRep)
 		}
-		jl := p.PickJealousLine("Cursor")
-		if !strings.Contains(jl, "Cursor") {
-			t.Errorf("persona %q jealous line %q does not mention Cursor", id, jl)
-		}
-		if em := p.EmotionForState(model.StateJealous); em == "" {
-			t.Errorf("persona %q missing emotion for jealous state", id)
-		}
-	}
-
-	// Verify all 21 Plan B system events (+ legacy v2 aliases) across all 5 personas have >= 4 lines and zero hardcoded Gemini 娘.
-	sysEvents := append([]string{}, AllPlanBSystemEvents...)
-	sysEvents = append(sysEvents,
-		"cpu_high", "mem_high", "thermal_high",
-		"battery_low", "network_offline", "network_online",
-		"headphone_connected", "meeting_started", "system_wake", "sedentary_break",
-	)
-	for id := range expectedVoices {
-		p := MustGet(id)
-		for _, ev := range sysEvents {
-			pool := systemEventLinePools[id][ev]
-			if len(pool) < 4 {
-				t.Errorf("systemEventLinePools[%s][%s] has only %d lines (want >= 4)", id, ev, len(pool))
-			}
-			for _, rawLine := range pool {
-				if strings.Contains(rawLine, "Gemini 娘") {
-					t.Errorf("systemEventLinePools[%s][%s] hardcodes Gemini 娘: %q", id, ev, rawLine)
-				}
-			}
-		}
-		// Verify overheat {{proc}} placeholder replacement across 10 consecutive avoid-last picks.
-		prevOverheat := ""
-		for i := 0; i < 10; i++ {
-			line := p.FormatSystemEventLineWithProc("overheat", "CPU 94%", "WindowServer", "老板")
-			if !strings.Contains(line, "WindowServer") || strings.Contains(line, "{{proc}}") || strings.Contains(line, "%s") {
-				t.Fatalf("persona %s overheat line failed {{proc}} replacement: %q", id, line)
-			}
-			if line == prevOverheat {
-				t.Fatalf("persona %s repeated overheat line back-to-back: %q", id, line)
-			}
-			prevOverheat = line
+		if em := p.EmotionForState(model.StateHappy); em == "" {
+			t.Errorf("persona %q missing emotion for happy state", id)
 		}
 	}
 }
@@ -124,25 +86,6 @@ func TestPickLineAvoidLastAndUserNickname(t *testing.T) {
 			t.Fatalf("iteration %d repeated previous pet line: %q", i, cur)
 		}
 		prev = cur
-	}
-
-	// Same avoid-last guarantee for jealous lines and system lines.
-	prevJ := ""
-	for i := 0; i < 20; i++ {
-		cur := p.PickJealousLine("Cursor")
-		if cur == prevJ {
-			t.Fatalf("iteration %d repeated previous jealous line: %q", i, cur)
-		}
-		prevJ = cur
-	}
-
-	prevSys := ""
-	for i := 0; i < 20; i++ {
-		cur := p.FormatSystemEventLine("cpu_high", "CPU 95%")
-		if cur == prevSys {
-			t.Fatalf("iteration %d repeated previous system line: %q", i, cur)
-		}
-		prevSys = cur
 	}
 
 	// UserNickname substitution works cleanly for both configured and empty nicknames.

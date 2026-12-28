@@ -205,7 +205,7 @@ final class AudioManager: NSObject, AVAudioPlayerDelegate {
                     return
                 }
 
-                // Notify speaking BEFORE `avPlayer.play()` so VoiceRecognizer / VoiceSessionEngine
+                // Notify speaking BEFORE `avPlayer.play()` so PetPanel / Bubble UI can sync animation immediately
                 // gate mic capture before the very first audio frame leaves the speaker.
                 self.isStartingPlayback = true
                 self.onSpeakingChanged?(true, nextEvent)

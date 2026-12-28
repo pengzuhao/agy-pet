@@ -582,357 +582,43 @@ struct PackInfo: Codable, Identifiable {
         let eng = (engine ?? "sprite").lowercased()
         if eng == "video" { return "电影级动作" }
         if is3DModel { return "3D VRM" }
-        switch eng {
-        case "live2d": return "Live2D"
-        default: return "2D灵动"
-        }
+        return "2D灵动"
     }
 
     static let fallback = PackInfo(
-        id: "dafeiyu",
-        name: "大肥鱼 · 干饭 DeepSeek",
-        selfName: "大肥鱼",
-        characterBio: "怀抱巨型电饭煲的软萌蓝鲸女仆大肥鱼，最爱干饭和陪写代码",
-        engine: "video",
+        id: "gemini-chan",
+        name: "Gemini 大小姐 · 星穹 3D",
+        selfName: "Gemini 娘",
+        characterBio: "紫发异瞳星穹猫耳小傲娇，3D VRM 灵动陪伴，日常陪写代码超护短",
+        engine: "vrm",
         customization: PackCustomization(
-            proportionPreset: "chibi",
-            accessories: ["rice_cooker", "whale_tail", "maid_headband"],
-            lightingPreset: "soft_pastel"
+            proportionPreset: "moe",
+            accessories: ["cat_ears", "cat_tail", "starlight"],
+            lightingPreset: "warm_anime"
         ),
         archetype: "moe",
-        recommendedPersonaId: "genki_helper",
-        recommendedVoiceId: "mochi_moe",
+        recommendedPersonaId: "tsundere_cat",
+        recommendedVoiceId: "neko_sweet",
         idleThoughts: [
-            PackIdleThought(icon: "🍚", text: "米饭焖好啦，写完这行一起干饭吧~", prop: "steam"),
-            PackIdleThought(icon: "🍜", text: "热腾腾的拉面永远最治愈！", prop: "ramen"),
-            PackIdleThought(icon: "🧋", text: "三分糖去冰奶茶，续命快乐水~", prop: "boba")
+            PackIdleThought(icon: "✨", text: "许个愿：今天代码一遍过零报错✨", prop: "stars"),
+            PackIdleThought(icon: "🧋", text: "哼，才不是想和你一起喝奶茶呢", prop: "boba"),
+            PackIdleThought(icon: "🎧", text: "听着 Lo-fi 陪你守着终端哦♡", prop: "music")
         ],
-        tagline: "电影级动作软萌蓝鲸女仆大肥鱼：硬件解码真动作、干饭陪伴与贴边偷看",
-        emoji: "🐋",
-        category: "电影级动作",
-        tags: ["电影级动作", "大肥鱼", "极致萌"],
-        accent: ["#3B82F6", "#93C5FD"],
+        tagline: "默认内置 3D VRM 星穹猫娘：轻盈 3D 骨骼动作与贴心语音陪伴",
+        emoji: "✨",
+        category: "3D VRM",
+        tags: ["3D VRM", "Gemini", "星穹猫娘"],
+        accent: ["#A78BFA", "#F472B6"],
         author: "agy-pet",
         defaultScale: 1.0,
         baseSize: PackBaseSize(width: 220, height: 220),
         anchor: PackAnchor(bubbleOffsetY: -12),
         states: nil,
-        previewUrl: "/packs/dafeiyu/preview.png"
+        previewUrl: "/packs/gemini-chan/preview.png"
     )
 
     static let defaults: [PackInfo] = [
-        fallback,
-        PackInfo(
-            id: "doujie-heisi",
-            name: "美女豆姐 · 御姐豆包",
-            selfName: "美女豆姐",
-            characterBio: "从容优雅的红围巾黑丝御姐，温柔体贴又带点成熟反差感",
-            engine: "video",
-            customization: PackCustomization(
-                proportionPreset: "tall_queen",
-                accessories: ["red_scarf"],
-                lightingPreset: "warm_anime"
-            ),
-            archetype: "ojou",
-            recommendedPersonaId: "gentle_sister",
-            recommendedVoiceId: "lazy_oneesan",
-            idleThoughts: [
-                PackIdleThought(icon: "☕", text: "先喝口热咖啡，别把脖子坐僵啦~", prop: "coffee"),
-                PackIdleThought(icon: "🎧", text: "放首轻音乐，慢慢把需求理顺吧", prop: "music"),
-                PackIdleThought(icon: "📖", text: "我在旁边静静看着你写代码哦", prop: "book")
-            ],
-            tagline: "电影级动作红围巾黑丝御姐：优雅日常动作陪伴与贴边偷看",
-            emoji: "🧣",
-            category: "电影级动作",
-            tags: ["电影级动作", "美女豆姐", "御姐"],
-            accent: ["#DC2626", "#FB7185"],
-            author: "agy-pet",
-            defaultScale: 1.0,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/doujie-heisi/preview.png"
-        ),
-        PackInfo(
-            id: "claude-ojou",
-            name: "Claude 大小姐",
-            selfName: "Claude 大小姐",
-            characterBio: "怀抱金向日葵精装典籍的焦糖橙发维多利亚蕾丝大小姐，优雅嘴硬但关键时刻绝对可靠",
-            engine: "video",
-            customization: PackCustomization(
-                proportionPreset: "standard",
-                accessories: ["sunflower_pin"],
-                lightingPreset: "warm_anime"
-            ),
-            archetype: "ojou",
-            recommendedPersonaId: "tsundere_cat",
-            recommendedVoiceId: "ojou_tsun",
-            idleThoughts: [
-                PackIdleThought(icon: "☕", text: "下午茶时间，本小姐准你休息三分钟", prop: "coffee"),
-                PackIdleThought(icon: "📖", text: "这段架构还算优雅，勉强给个好评", prop: "book"),
-                PackIdleThought(icon: "✨", text: "哼，才不是在偷偷关心你的进度呢", prop: "stars")
-            ],
-            tagline: "电影级动作铜橘长发维多利亚宫廷大小姐：向日葵典籍与优雅陪伴",
-            emoji: "🌻",
-            category: "电影级动作",
-            tags: ["电影级动作", "Claude", "御姐"],
-            accent: ["#F59E0B", "#FB923C"],
-            author: "agy-pet",
-            defaultScale: 1.0,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/claude-ojou/preview.png"
-        ),
-        PackInfo(
-            id: "gpt-dragon",
-            name: "GPT 大小姐 · 白龙女王",
-            selfName: "GPT 大小姐",
-            characterBio: "银发龙角双龙翼的高冷白龙女王 GPT 大小姐，冷静克制但对你的工程质量极其上心",
-            engine: "video",
-            customization: PackCustomization(
-                proportionPreset: "tall_queen",
-                accessories: ["dragon_horns", "dragon_wings", "dragon_tail"],
-                lightingPreset: "cool_cel"
-            ),
-            archetype: "ojou",
-            recommendedPersonaId: "kuudere_senpai",
-            recommendedVoiceId: "cool_queen",
-            idleThoughts: [
-                PackIdleThought(icon: "✦", text: "……星轨平稳，今天不会出线上事故", prop: "stars"),
-                PackIdleThought(icon: "📖", text: "边界条件都覆盖了吗？我替你盯着", prop: "book"),
-                PackIdleThought(icon: "☕", text: "别硬撑，喝口水再继续", prop: "coffee")
-            ],
-            tagline: "电影级动作银白长发珠光龙角双龙翼女王：冷静守护工程质量",
-            emoji: "🐉",
-            category: "电影级动作",
-            tags: ["电影级动作", "GPT 大小姐", "G姐", "白龙女王"],
-            accent: ["#38BDF8", "#E2E8F0"],
-            author: "agy-pet",
-            defaultScale: 1.0,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/gpt-dragon/preview.png"
-        ),
-        PackInfo(
-            id: "doubao-hanpi",
-            name: "憨批豆包",
-            selfName: "憨批豆包",
-            characterBio: "偏分深棕短发、肉嘟嘟胖脸蛋、围着厚红围巾穿藏青卫衣的傻憨憨豆包。眼神清澈又愚蠢，嘴角常年挂着晶莹口水丝，单核大脑经常宕机发呆。",
-            engine: "video",
-            customization: PackCustomization(
-                proportionPreset: "moe",
-                accessories: [],
-                lightingPreset: "warm_anime"
-            ),
-            archetype: "moe",
-            recommendedPersonaId: "silly_goof",
-            recommendedVoiceId: "hanpi_doubao",
-            idleThoughts: [
-                PackIdleThought(icon: "🤤", text: "俺刚才想说啥来着……全忘光啦哦嚯嚯~", prop: "boba"),
-                PackIdleThought(icon: "🧣", text: "动感光波——哔哔哔~ 诶不对，红围巾捂得俺好困哦…", prop: "zzz"),
-                PackIdleThought(icon: "🍜", text: "嘴角不是口水，是俺在想香喷喷的大肉包嘿嘿~", prop: "ramen")
-            ],
-            tagline: "电影级动作红围巾流口水傻憨憨豆包：清澈愚蠢呆萌陪伴",
-            emoji: "🤤",
-            category: "电影级动作",
-            tags: ["电影级动作", "憨批豆包", "清澈愚蠢", "红围巾流口水"],
-            accent: ["#F59E0B", "#FB7185"],
-            author: "agy-pet",
-            defaultScale: 1.0,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/doubao-hanpi/preview.png"
-        ),
-        PackInfo(
-            id: "gemini-chan",
-            name: "Gemini 大小姐 · Q版",
-            selfName: "Gemini 娘",
-            characterBio: "紫发异瞳星穹猫耳小傲娇，软萌粘人又超会吃醋",
-            engine: "video",
-            customization: PackCustomization(
-                proportionPreset: "moe",
-                accessories: ["cat_ears", "cat_tail", "starlight"],
-                lightingPreset: "warm_anime"
-            ),
-            archetype: "moe",
-            recommendedPersonaId: "tsundere_cat",
-            recommendedVoiceId: "neko_sweet",
-            idleThoughts: [
-                PackIdleThought(icon: "✨", text: "许个愿：今天代码一遍过零报错✨", prop: "stars"),
-                PackIdleThought(icon: "🧋", text: "哼，才不是想和你一起喝奶茶呢", prop: "boba"),
-                PackIdleThought(icon: "🎧", text: "听着 Lo-fi 陪你守着终端哦♡", prop: "music")
-            ],
-            tagline: "电影级动作紫发灵动星穹猫娘：软萌傲娇陪伴与贴边偷看",
-            emoji: "✨",
-            category: "电影级动作",
-            tags: ["电影级动作", "Gemini", "星穹猫娘"],
-            accent: ["#A78BFA", "#F472B6"],
-            author: "agy-pet",
-            defaultScale: 1.0,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/gemini-chan/preview.png"
-        ),
-        PackInfo(
-            id: "gemini-violet",
-            name: "Gemini 娘 · 紫罗兰星语",
-            selfName: "Gemini 娘",
-            characterBio: "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，星光满格全身 Gemini 娘",
-            engine: "video",
-            archetype: "moe",
-            recommendedPersonaId: "tsundere_cat",
-            recommendedVoiceId: "neko_sweet",
-            idleThoughts: [
-                PackIdleThought(icon: "🔮", text: "百万上下文星光充能 100%！今天也要一起冲出全绿测试鸭✨", prop: "stars"),
-                PackIdleThought(icon: "🌟", text: "刚刚扶正了星芒贝雷帽，Gemini 娘的灵感信号瞬间满格啦！", prop: "stars"),
-                PackIdleThought(icon: "🧋", text: "写完这个 PR 奖励自己一杯紫薯芋泥波波奶茶好不好~", prop: "boba")
-            ],
-            tagline: "紫罗兰波浪长发配星芒贝雷帽、暗紫花瓣披肩与紫白渐变星坠纱裙，白丝配紫色双带玛丽珍，星光满格全身 Gemini 娘",
-            emoji: "🔮",
-            category: "紫罗兰星语萌宠",
-            tags: ["紫罗兰星语", "Gemini 娘", "全身星裙", "贝雷帽白丝"],
-            accent: ["#7C3AED", "#C4B5FD"],
-            author: "agy-pet",
-            defaultScale: 1.12,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: 12),
-            states: nil,
-            previewUrl: "/packs/gemini-violet/preview.png"
-        ),
-        PackInfo(
-            id: "qwen-chan",
-            name: "千问娘 · 国风青花",
-            selfName: "千问娘",
-            characterBio: "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇的开源国风才女，博学通透又护短",
-            engine: "video",
-            archetype: "moe",
-            recommendedPersonaId: "genki_helper",
-            recommendedVoiceId: "genki_girl",
-            idleThoughts: [
-                PackIdleThought(icon: "🪭", text: "青花折扇轻摇，今日开源吉象，写代码必能一遍过~", prop: "stars"),
-                PackIdleThought(icon: "✨", text: "有难懂的架构文档尽管丢给千问娘，本才女摇扇三秒为你划重点！", prop: "stars"),
-                PackIdleThought(icon: "🍵", text: "伏案太久伤神，先饮一盏清茶再战下一段逻辑吧~", prop: "coffee")
-            ],
-            tagline: "蓝紫麻花辫青花白裙国风少女，披金纹深蓝广袖披风、执青白折扇，开源全能又灵动护短",
-            emoji: "🪭",
-            category: "国风青花萌宠",
-            tags: ["国风青花", "千问娘", "开源才女", "执扇广袖"],
-            accent: ["#4F46E5", "#93C5FD"],
-            author: "agy-pet",
-            defaultScale: 1.12,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: 12),
-            states: nil,
-            previewUrl: "/packs/qwen-chan/preview.png"
-        ),
-        PackInfo(
-            id: "grok-chan",
-            name: "Grok 娘 · 暗夜魅魔",
-            selfName: "Grok 娘",
-            characterBio: "金色高马尾精灵耳配黑金哥特礼裙、小恶魔蝠翼、极细网眼黑网袜与金属扣哥特厚底短靴，毒舌又撩人的暗夜搭子",
-            engine: "video",
-            archetype: "ojou",
-            recommendedPersonaId: "sarcastic_buddy",
-            recommendedVoiceId: "lazy_oneesan",
-            idleThoughts: [
-                PackIdleThought(icon: "🦇", text: "实话实说，你刚才那段 if-else 嵌套看得本魅魔翅膀都皱起来了😈", prop: "stars"),
-                PackIdleThought(icon: "🥾", text: "别只盯着终端发呆呀，偶尔也欣赏下极细网袜配金属扣哥特厚底短靴嘛~", prop: "stars"),
-                PackIdleThought(icon: "☕", text: "深夜加班还敢不喝咖啡？行吧，报错栈甩过来，本搭子替你兜底。", prop: "coffee")
-            ],
-            tagline: "金色高马尾精灵耳配黑金哥特礼裙、小恶魔蝠翼、极细网眼黑网袜与金属扣哥特厚底短靴，毒舌又撩人的暗夜搭子",
-            emoji: "🦇",
-            category: "暗夜哥特魅魔御姐",
-            tags: ["暗夜魅魔", "Grok 娘", "黑金哥特", "毒舌搭子"],
-            accent: ["#D97706", "#18181B"],
-            author: "agy-pet",
-            defaultScale: 1.12,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/grok-chan/preview.png"
-        ),
-        PackInfo(
-            id: "openclaw-lobster",
-            name: "阿虾 · 暴走龙虾精",
-            selfName: "阿虾",
-            characterBio: "2026 现象级开源 Agent 养龙虾文化化身——朱砂红 3D Vinyl 潮玩龙虾精，戴哑光黑降噪耳麦、别着明黄 ROOT 工牌、挥舞暖金大机械钳抱着琥珀背光迷你键盘。",
-            engine: "video",
-            archetype: "genki",
-            recommendedPersonaId: "sarcastic_buddy",
-            recommendedVoiceId: "claw_bro",
-            idleThoughts: [
-                PackIdleThought(icon: "💀", text: "刚才清理磁盘太顺手了，C 盘应该不需要吧……诶你别看屏幕！", prop: "steam"),
-                PackIdleThought(icon: "🍳", text: "银色迷你主机烧到通红了，顺手在机顶给你摊个焦边荷包蛋~", prop: "ramen"),
-                PackIdleThought(icon: "💸", text: "月薪两万真养不起本虾，刚重试 48 轮工具调用账单飙到 $9,999！", prop: "stars")
-            ],
-            tagline: "2026 养虾顶流零废动作 12 连发：物理崩裂 C 盘 + 蓝屏吹口哨 + 拍飞 STOP + 龙虾锅煎蛋 + 焚钞 $9,999",
-            emoji: "🦞",
-            category: "潮玩非人爆梗宠",
-            tags: ["OpenClaw", "养龙虾", "潮玩手办", "满权限", "删C盘"],
-            accent: ["#DC2626", "#F59E0B"],
-            author: "agy-pet",
-            defaultScale: 1.05,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/openclaw-lobster/preview.png"
-        ),
-        PackInfo(
-            id: "capy-monk",
-            name: "禅豚大师 · 佛系运维水豚",
-            selfName: "禅豚大师",
-            characterBio: "2D 温暖绘本厚涂风佛系运维水豚，头顶一颗绝对水平的大蜜橘，脖挂朱红流苏念珠，怀抱贴着「永不宕机」道符的红木电子木鱼。",
-            engine: "video",
-            archetype: "moe",
-            recommendedPersonaId: "gentle_sister",
-            recommendedVoiceId: "capy_zen",
-            idleThoughts: [
-                PackIdleThought(icon: "🪵", text: "笃、笃、笃……功德加三，今日线上零告警，施主莫慌。", prop: "stars"),
-                PackIdleThought(icon: "🪧", text: "贫豚夜观日志掐指一算：这波玄学报错，重启试试便好。", prop: "coffee"),
-                PackIdleThought(icon: "🐳", text: "刚才有三个 Pod 在木鱼上做仰卧起坐，贫豚一槌全敲服了。", prop: "steam")
-            ],
-            tagline: "天塌下来橘子不倒的 SRE 禅意 11 连发：P0 红警敲木鱼 + 拍符镇火花机箱 + Pod 敲服 + 三层橘塔重启",
-            emoji: "🍊",
-            category: "佛系治愈运维宠",
-            tags: ["卡皮巴拉", "电子木鱼", "永不宕机", "SRE运维", "情绪稳定"],
-            accent: ["#D97706", "#F59E0B"],
-            author: "agy-pet",
-            defaultScale: 1.05,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/capy-monk/preview.png"
-        ),
-        PackInfo(
-            id: "retro-mac-bot",
-            name: "小麦机 1984 · 复古终端精灵",
-            selfName: "小麦机",
-            characterBio: "诞生于 1984 的暖米白复古微缩 CRT 终端精灵，顶着深炭黑凹面屏显粗体琥珀橘像素颜文字，软盘槽永远顽皮地吐出半截钴蓝 3.5 寸软盘。",
-            engine: "video",
-            archetype: "moe",
-            recommendedPersonaId: "sarcastic_buddy",
-            recommendedVoiceId: "mac_8bit",
-            idleThoughts: [
-                PackIdleThought(icon: "📐", text: "刚才屏保方块又差 1 像素撞进右下角……别拦我，我要跺脚了！", prop: "steam"),
-                PackIdleThought(icon: "🧻", text: "用 128K 内存陪你跑现代大模型，我待会儿可能要吐十米打印纸带。", prop: "book"),
-                PackIdleThought(icon: "🧲", text: "友情提示：千万别拿 U 形大磁铁凑近我的 CRT 脸，消磁真的很晕。", prop: "stars")
-            ],
-            tagline: "1984 复古硬件物理喜剧 13 连发：卡盘呸吐盘 + 磁铁吸歪消磁 + 128K 狂喷纸带 + DVD 差 1 像素破防",
-            emoji: "🖥️",
-            category: "复古硬件极客宠",
-            tags: ["复古终端", "1984", "CRT琥珀屏", "软盘", "8-bit"],
-            accent: ["#D97706", "#2563EB"],
-            author: "agy-pet",
-            defaultScale: 1.05,
-            baseSize: PackBaseSize(width: 220, height: 220),
-            anchor: PackAnchor(bubbleOffsetY: -12),
-            states: nil,
-            previewUrl: "/packs/retro-mac-bot/preview.png"
-        )
+        fallback
     ]
 }
 

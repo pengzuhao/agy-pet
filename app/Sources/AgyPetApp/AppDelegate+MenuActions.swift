@@ -5,25 +5,12 @@ import AppKit
 extension AppDelegate {
     func wireStatusBarAndSettingsCallbacks() {
         // Menu Bar & Context Menu actions
-        statusBarController.onTriageApprovalDecision = { [weak self] requestId, decision in
-            self?.resolveApprovalAndRefresh(requestId: requestId, decision: decision)
-        }
-
-        statusBarController.onTriageFocusAgent = { [weak self] agent, workspace in
-            guard let self = self else { return }
-            self.daemon.focusAgentApp(agent: agent, workspace: workspace)
-        }
-
         statusBarController.onStartVoice = { [weak self] mode in
             self?.toggleClickVoiceCapture(mode: mode)
         }
 
-        statusBarController.onToggleChatMode = { [weak self] in
-            self?.toggleChatMode(source: .menuBar)
-        }
-
-        statusBarController.onResetSpeakerLock = { [weak self] in
-            self?.resetChatSpeakerLock(reason: "manual", notifyUser: true)
+        statusBarController.onRealtimeVoiceEntry = { [weak self] in
+            self?.triggerRealtimeVoiceEntry(source: .menuBar)
         }
 
         statusBarController.onStopSpeech = { [weak self] in
@@ -48,29 +35,23 @@ extension AppDelegate {
             let norm = AppConfig.normalizeRuntimeMode(mode)
             switch norm {
             case "eco":
-                if self.isChatModeActive {
-                    self.exitChatMode(reason: nil)
-                }
                 if self.activeVoiceMode != nil {
                     self.cancelVoiceCapture()
                 }
                 self.stopAllSpeech(clearBubbles: false)
                 self.stopLocalShowcase()
                 self.applyConfigPatch(["runtimeMode": "eco"])
-                self.bubbleController.showToast("🪫 已切到极省模式：桌宠渲染、语音与监控已停止，仅保留提醒与审批（0 GPU）", duration: 3.6)
+                self.bubbleController.showToast("🪫 已切到极省模式：桌宠渲染与语音已停止（0 GPU）", duration: 3.4)
             case "minimal":
-                if self.isChatModeActive {
-                    self.exitChatMode(reason: nil)
-                }
                 if self.activeVoiceMode != nil {
                     self.cancelVoiceCapture()
                 }
                 self.stopAllSpeech(clearBubbles: false)
                 self.applyConfigPatch(["runtimeMode": "minimal"])
-                self.bubbleController.showToast("🪶 已切到轻量伴侣模式：语音与伴侣进程已关闭，保留桌宠动画与电脑感知~", duration: 3.4)
+                self.bubbleController.showToast("🪶 已切到轻量伴侣模式：语音与伴侣进程已关闭，保留桌宠动画与互动~", duration: 3.4)
             default:
                 self.applyConfigPatch(["runtimeMode": "super"])
-                self.bubbleController.showToast("🚀 已切到全能语音模式：桌宠动画、语音与 AI 伴侣全部开启！", duration: 3.4)
+                self.bubbleController.showToast("🚀 已切到全能语音模式：桌宠动画、TTS 播报与按键问答全部开启！", duration: 3.4)
             }
         }
 
@@ -97,10 +78,6 @@ extension AppDelegate {
             self?.triggerShowQuota()
         }
 
-        statusBarController.onShowSystemMonitor = { [weak self] in
-            self?.triggerShowSystemMonitor(forceRefresh: true)
-        }
-
         statusBarController.onToggleShowcase = { [weak self] in
             self?.toggleShowcase()
         }
@@ -121,16 +98,7 @@ extension AppDelegate {
         }
 
         statusBarController.onSelectMood = { [weak self] moodId in
-            guard let self = self else { return }
-            if moodId == "off" {
-                self.applyConfigPatch(["manualMood": "off", "topPillMode": "hidden"])
-            } else if moodId.isEmpty {
-                let nextPill = (self.config.topPillMode == "hidden") ? "abnormal" : self.config.topPillMode
-                self.applyConfigPatch(["manualMood": "", "topPillMode": nextPill])
-            } else {
-                let nextPill = (self.config.topPillMode == "hidden") ? "abnormal" : self.config.topPillMode
-                self.applyConfigPatch(["manualMood": moodId, "topPillMode": nextPill])
-            }
+            self?.applyConfigPatch(["manualMood": moodId])
         }
 
         statusBarController.onSelectBubblePosition = { [weak self] pos in
@@ -266,62 +234,8 @@ extension AppDelegate {
             }
         }
 
-        settingsController.onRefreshCompanionMemoryRequested = { [weak self] in
-            guard let self = self else { return }
-            Task { @MainActor [weak self] in
-                await self?.fetchAndApplyCompanionMemory(showFeedback: true)
-            }
-        }
-
-        settingsController.onAddCompanionProfileNoteRequested = { [weak self] text in
-            guard let self = self else { return }
-            Task { @MainActor [weak self] in
-                await self?.addCompanionProfileNoteAndNotify(text: text)
-            }
-        }
-
-        settingsController.onDeleteCompanionProfileNoteRequested = { [weak self] id in
-            guard let self = self else { return }
-            Task { @MainActor [weak self] in
-                await self?.deleteCompanionProfileNoteAndNotify(id: id)
-            }
-        }
-
-        settingsController.onClearCompanionMemoryRequested = { [weak self] scope in
-            guard let self = self else { return }
-            Task { @MainActor [weak self] in
-                await self?.clearCompanionMemoryAndNotify(scope: scope)
-            }
-        }
-
-        settingsController.onResetSpeakerLockRequested = { [weak self] in
-            guard let self = self else { return }
-            self.resetChatSpeakerLock(reason: "manual", notifyUser: true) { ok in
-                self.settingsController.notifySpeakerLockResetResult(
-                    ok: ok,
-                    message: ok ? "已重置当前说话人声纹，下次开口将重新锁定" : "说话人声纹已在本地重置"
-                )
-            }
-        }
-
-        settingsController.onFetchOwnerVoiceprintStatusRequested = { [weak self] in
-            self?.refreshOwnerVoiceprintStatus()
-        }
-
-        settingsController.onStartOwnerVoiceEnrollRequested = { [weak self] in
-            self?.startOwnerVoiceEnrollment()
-        }
-
-        settingsController.onFinishOwnerVoiceEnrollRequested = { [weak self] in
-            self?.finishOwnerVoiceEnrollmentEarly()
-        }
-
-        settingsController.onCancelOwnerVoiceEnrollRequested = { [weak self] in
-            self?.cancelOwnerVoiceEnrollment()
-        }
-
-        settingsController.onDeleteOwnerVoiceprintRequested = { [weak self] in
-            self?.deleteOwnerVoiceprint()
+        settingsController.onTriggerRealtimeVoiceRequested = { [weak self] in
+            self?.triggerRealtimeVoiceEntry(source: .settings)
         }
 
         settingsController.onAuditionRequested = { [weak self] voiceId, emotion, text in
@@ -334,45 +248,6 @@ extension AppDelegate {
                     self.settingsController.notifyAuditionResult(ok: false, message: "Daemon 未连接或 TTS 暂不可用")
                 }
             }
-        }
-
-        settingsController.onTestJealousRequested = { [weak self] in
-            guard let self = self else { return }
-            self.petController.setState(.jealous, emotion: "jealous")
-            self.petController.triggerBurstEffect("jealous")
-            Task {
-                await self.daemon.sendInteract(action: "jealous", appName: "Cursor", count: 1)
-                if !self.daemonConnected {
-                    self.bubbleController.showBubble(BubblePayload(
-                        text: "哼！被我抓到你在偷偷测试吃醋了吧？不许看别人，快回来看我💢",
-                        emotion: "jealous",
-                        ttlMs: 5000,
-                        kind: "jealous"
-                    ))
-                }
-            }
-        }
-
-        settingsController.onTestApprovalRequested = { [weak self] in
-            guard let self = self else { return }
-            let sample = ApprovalRequest(
-                requestId: "preview-\(UUID().uuidString.prefix(6))",
-                toolName: "run_command",
-                summary: "高风险命令确认（界面预览）",
-                command: "git push origin feat/swift-overlay --force-with-lease",
-                timeoutSec: self.config.approvalTimeoutSec,
-                conversationId: nil
-            )
-            self.petController.setState(.approval, emotion: "worried")
-            self.bubbleController.showApproval(sample)
-        }
-
-        settingsController.onTestSystemEventRequested = { [weak self] eventType, detail in
-            self?.triggerTestSystemEvent(eventType: eventType, detail: detail)
-        }
-
-        settingsController.onShowSystemMonitorRequested = { [weak self] in
-            self?.triggerShowSystemMonitor(forceRefresh: true)
         }
 
         settingsController.onToggleShowcaseRequested = { [weak self] in
@@ -707,21 +582,6 @@ extension AppDelegate {
         }
     }
 
-    func triggerShowSystemMonitor(forceRefresh: Bool = true) {
-        if isManuallyHidden {
-            isManuallyHidden = false
-            statusBarController.isPetHidden = false
-            syncPanelVisibility()
-        }
-        bubbleController.showSystemMonitor(systemMonitor.metrics, isRefreshing: forceRefresh)
-        Task { [weak self] in
-            guard let self = self else { return }
-            let updated = await self.systemMonitor.refreshTopProcesses(force: forceRefresh)
-            self.bubbleController.updateSystemMonitorIfShowing(updated, isRefreshing: false)
-        }
-    }
-
-
     func activateImported3DPack(importedPack: PackInfo?, fallbackPackId: String?) async {
         // Refresh full packs & state from daemon so newly written pack.json is registered everywhere
         await syncAllFromDaemon()
@@ -765,9 +625,7 @@ extension AppDelegate {
             syncPanelVisibility()
         }
         petController.triggerBurstEffect("happy")
-        if !isQuietMeetingActive {
-            bubbleController.showToast("🧊 已切换至 3D 桌宠：\(displayName)", duration: 2.6)
-        }
+        bubbleController.showToast("🧊 已切换至 3D 桌宠：\(displayName)", duration: 2.6)
     }
 
     var resolvedCompanionEffectiveModel: String {
@@ -827,83 +685,6 @@ extension AppDelegate {
         )
     }
 
-    func fetchAndApplyCompanionMemory(showFeedback: Bool) async {
-        guard !isFetchingCompanionMemory else { return }
-        isFetchingCompanionMemory = true
-        if showFeedback {
-            settingsController.updateCompanionMemory(companionMemoryStatus, loading: true)
-        }
-        defer { isFetchingCompanionMemory = false }
-
-        guard let status = await daemon.fetchCompanionMemory(), status.ok else {
-            settingsController.updateCompanionMemory(
-                companionMemoryStatus,
-                loading: false,
-                error: showFeedback ? "刷新失败，请确认本地 agy-petd 正在运行" : nil
-            )
-            return
-        }
-        companionMemoryStatus = status
-        settingsController.updateCompanionMemory(
-            status,
-            loading: false,
-            message: showFeedback ? "已刷新小本本与知识库状态" : nil
-        )
-    }
-
-    func addCompanionProfileNoteAndNotify(text: String) async {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        settingsController.updateCompanionMemory(companionMemoryStatus, loading: true)
-        guard let status = await daemon.addCompanionProfileNote(text: trimmed), status.ok else {
-            settingsController.updateCompanionMemory(
-                companionMemoryStatus,
-                loading: false,
-                error: "保存失败，请确认本地 agy-petd 正在运行"
-            )
-            return
-        }
-        companionMemoryStatus = status
-        settingsController.updateCompanionMemory(status, loading: false, message: "已记入宠物小本本")
-    }
-
-    func deleteCompanionProfileNoteAndNotify(id: String) async {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        settingsController.updateCompanionMemory(companionMemoryStatus, loading: true)
-        guard let status = await daemon.deleteCompanionProfileNote(id: trimmed), status.ok else {
-            settingsController.updateCompanionMemory(
-                companionMemoryStatus,
-                loading: false,
-                error: "删除失败，请刷新后重试"
-            )
-            return
-        }
-        companionMemoryStatus = status
-        settingsController.updateCompanionMemory(status, loading: false, message: "已删除该条记录")
-    }
-
-    func clearCompanionMemoryAndNotify(scope: String) async {
-        let norm = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        settingsController.updateCompanionMemory(companionMemoryStatus, loading: true)
-        guard let status = await daemon.clearCompanionMemory(scope: norm), status.ok else {
-            settingsController.updateCompanionMemory(
-                companionMemoryStatus,
-                loading: false,
-                error: "清空失败，请确认本地 agy-petd 正在运行"
-            )
-            return
-        }
-        companionMemoryStatus = status
-        let msg: String
-        switch norm {
-        case "recent": msg = "已清空近聊记录"
-        case "all": msg = "已清空小本本与近聊记录"
-        default: msg = "已清空宠物小本本"
-        }
-        settingsController.updateCompanionMemory(status, loading: false, message: msg)
-    }
-
     func openSettingsWindow(tab: String? = nil) {
         pushSettingsData()
         settingsController.show(tab: tab)
@@ -912,7 +693,6 @@ extension AppDelegate {
             if !hasFetchedCompanionModels {
                 await fetchAndApplyCompanionModels(forceRefresh: false)
             }
-            await fetchAndApplyCompanionMemory(showFeedback: false)
         }
     }
 
@@ -920,9 +700,6 @@ extension AppDelegate {
         let loginEnabled = Self.isLaunchAtLoginEnabled()
         statusBarController.isLaunchAtLoginEnabled = loginEnabled
         settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: loginEnabled)
-        if let ownerVP = ownerVoiceprintStatus {
-            settingsController.updateOwnerVoiceprintStatus(ownerVP)
-        }
         settingsController.updateData(
             config: config,
             personas: personas,
@@ -934,57 +711,18 @@ extension AppDelegate {
             daemonBaseURL: daemon.baseURL.absoluteString,
             companionModels: companionModels,
             companionEffectiveModel: resolvedCompanionEffectiveModel,
-            companionModelsSource: companionModelsSource,
-            companionMemory: companionMemoryStatus
+            companionModelsSource: companionModelsSource
         )
     }
 
     func syncPanelVisibility() {
         petController.setDisabledByConfig(!config.petWindowEnabled)
         petController.setManuallyHidden(isManuallyHidden)
-        petController.setAutoHidden(isAutoHidden)
         statusBarController.isPetHidden = isManuallyHidden || !config.petWindowEnabled
-        let suppressOverlays = isManuallyHidden || isAutoHidden
-        bubbleController.setSuppressed(suppressOverlays)
-        detailCardController.setSuppressed(suppressOverlays)
-        transcriptDrawerController.setSuppressed(suppressOverlays)
+        bubbleController.setSuppressed(isManuallyHidden)
+        detailCardController.setSuppressed(isManuallyHidden)
+        transcriptDrawerController.setSuppressed(isManuallyHidden)
     }
-
-    func resolveApprovalAndRefresh(requestId: String, decision: String) {
-        Task { @MainActor [weak self] in
-            guard let self = self else { return }
-            if requestId.hasPrefix("preview-") {
-                let msg = decision == "allow" ? "已允许（预览模式）✨" : (decision == "deny" ? "已拒绝（预览模式）🛡️" : "已交回 IDE 处理")
-                self.petController.setState(decision == "allow" ? .happy : .idle)
-                self.bubbleController.showBubble(BubblePayload(text: msg, emotion: decision == "allow" ? "happy" : "neutral", ttlMs: 2800))
-                return
-            }
-            let ok = await self.daemon.resolveApproval(requestId: requestId, decision: decision)
-            if ok {
-                self.bubbleController.resolveApproval(requestId: requestId)
-                self.refreshApprovalsAfterResolution()
-            }
-        }
-    }
-
-    func refreshApprovalsAfterResolution() {
-        if statusBarController.pendingApprovalCount > 0 {
-            statusBarController.pendingApprovalCount -= 1
-            let nextIconState: PetState = statusBarController.pendingApprovalCount > 0
-                ? .approval
-                : (isAudioSpeaking ? .speaking : lastDaemonState)
-            statusBarController.updateIcon(state: nextIconState, connected: daemonConnected)
-        }
-        statusBarController.refreshTriageNow()
-        Task { @MainActor [weak self] in
-            guard let self = self, self.daemonConnected else { return }
-            if let snap = await self.daemon.fetchState() {
-                self.applyDaemonSnapshot(snap)
-            }
-        }
-    }
-
-
 
     // MARK: - Online Pack Catalog & On-Demand Installer
 
@@ -1015,9 +753,7 @@ extension AppDelegate {
             ok: true,
             message: resp.message ?? "角色包「\(displayName)」已下载安装完成！"
         )
-        if !isQuietMeetingActive {
-            bubbleController.showToast("📦 角色包已安装：\(displayName)", duration: 2.6)
-        }
+        bubbleController.showToast("📦 角色包已安装：\(displayName)", duration: 2.6)
     }
 
     // MARK: - Expression & Motion Carousel Showcase
@@ -1047,9 +783,6 @@ extension AppDelegate {
                 guard let self = self else { return }
                 let resp = await self.daemon.startShowcase()
                 if let resp = resp, resp.ok {
-                    if resp.suppressed == true && resp.reason == "approval_pending" {
-                        self.bubbleController.showToast("🛡️ 请先处理当前审批确认卡", duration: 2.0)
-                    }
                     return
                 }
                 self.startLocalShowcase()
@@ -1086,9 +819,7 @@ extension AppDelegate {
             (.thinking, "思考中", "歪头星环", "遇到问题时会轻轻歪头，头顶亮起星光努力思考！", "neutral"),
             (.working, "工作中", "雀跃弹跳", "工具跑起来的时候会哒哒哒弹跳，紧盯每一步进度~", "happy"),
             (.speaking, "说话中", "开口律动", "跟主人聊天时不仅会摇头晃脑，还会冒出小音符♪", "happy"),
-            (.approval, "等待审批", "警觉跃起", "发现高风险命令会立刻警觉跃起，亮起金色警戒环🛡️", "worried"),
             (.happy, "开心", "欢呼跳跃", "任务大功告成或被摸头时，就会开心跳起来撒爱心啦♥", "happy"),
-            (.jealous, "吃醋中", "炸毛抖动", "要是看见你偷偷切去用别的 AI，\(activeSelfName)当场炸毛盯人💢", "jealous"),
             (.error, "出错啦", "委屈垂头", "遇到报错会委屈垂下头冒冷汗，陪你一起排查💧", "worried"),
             (.sleeping, "打盹中", "闭目酣睡", "长时间没动静就会乖乖缩起来打盹冒 Zzz，随时叫醒我哦~", "sleepy")
         ]

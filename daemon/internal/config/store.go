@@ -130,12 +130,6 @@ func (s *Store) load() error {
 	if patch.BubbleScaleRatio == nil && next.Scale > 0 && next.BubbleScale > 0 {
 		next.BubbleScaleRatio = clampBubbleScaleRatio(next.BubbleScale / next.Scale)
 	}
-	isLegacyConfig := patch.ApprovalEnabled == nil
-	if isLegacyConfig {
-		// One-time migration off the old forced-background default; once persisted with approvalEnabled,
-		// any future explicit user toggle of sceneBackground is preserved.
-		next.SceneBackground = false
-	}
 	sanitized := sanitizeLoadedConfig(&next)
 	if healLoadedConfig(&next) {
 		sanitized = true
@@ -148,7 +142,7 @@ func (s *Store) load() error {
 		sanitized = true
 	}
 	s.cfg = next
-	if isLegacyConfig || sanitized {
+	if sanitized {
 		_ = writeAtomic(s.path, next)
 	}
 	return nil
@@ -233,8 +227,8 @@ func healLoadedConfig(cfg *model.Config) bool {
 		cfg.STTBackend = def.STTBackend
 		changed = true
 	}
-	if normLockMode := model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode); normLockMode != cfg.SpeakerLockMode {
-		cfg.SpeakerLockMode = normLockMode
+	if normRT := model.NormalizeRealtimeVoiceProvider(cfg.RealtimeVoiceProvider); normRT != cfg.RealtimeVoiceProvider {
+		cfg.RealtimeVoiceProvider = normRT
 		changed = true
 	}
 	trimmedModel := strings.TrimSpace(cfg.CompanionModel)
@@ -429,6 +423,9 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.VoiceProviders != nil {
 		applyVoiceProvidersPatch(&cfg.VoiceProviders, p.VoiceProviders)
 	}
+	if p.RealtimeVoiceProvider != nil {
+		cfg.RealtimeVoiceProvider = model.NormalizeRealtimeVoiceProvider(*p.RealtimeVoiceProvider)
+	}
 	if p.DirectLLM != nil {
 		applyDirectLLMPatch(&cfg.DirectLLM, p.DirectLLM)
 	}
@@ -447,15 +444,6 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.CompanionModel != nil {
 		cfg.CompanionModel = strings.TrimSpace(*p.CompanionModel)
 	}
-	if p.CompanionKnowledgeReadEnabled != nil {
-		cfg.CompanionKnowledgeReadEnabled = *p.CompanionKnowledgeReadEnabled
-	}
-	if p.CompanionIdeContextEnabled != nil {
-		cfg.CompanionIdeContextEnabled = *p.CompanionIdeContextEnabled
-	}
-	if p.CompanionProfileEnabled != nil {
-		cfg.CompanionProfileEnabled = *p.CompanionProfileEnabled
-	}
 	if p.TTSIdleUnloadSec != nil {
 		cfg.TTSIdleUnloadSec = *p.TTSIdleUnloadSec
 	}
@@ -471,35 +459,8 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.STTFinalizeTimeoutSec != nil {
 		cfg.STTFinalizeTimeoutSec = *p.STTFinalizeTimeoutSec
 	}
-	if p.SpeakerLockEnabled != nil {
-		cfg.SpeakerLockEnabled = *p.SpeakerLockEnabled
-	}
-	if p.SpeakerLockMode != nil {
-		cfg.SpeakerLockMode = *p.SpeakerLockMode
-	}
-	if p.SpeakerGuestBypass != nil {
-		cfg.SpeakerGuestBypass = *p.SpeakerGuestBypass
-	}
-	if p.SpeakerGuestWakeEnabled != nil {
-		cfg.SpeakerGuestWakeEnabled = *p.SpeakerGuestWakeEnabled
-	}
-	if p.SpeakerGuestWakeWords != nil {
-		cfg.SpeakerGuestWakeWords = append([]string{}, (*p.SpeakerGuestWakeWords)...)
-	}
-	if p.SpeakerOverlapSepEnabled != nil {
-		cfg.SpeakerOverlapSepEnabled = *p.SpeakerOverlapSepEnabled
-	}
-	if p.NeuralVADEnabled != nil {
-		cfg.NeuralVADEnabled = *p.NeuralVADEnabled
-	}
 	if p.TaskReportMode != nil {
 		cfg.TaskReportMode = *p.TaskReportMode
-	}
-	if p.JealousyEnabled != nil {
-		cfg.JealousyEnabled = *p.JealousyEnabled
-	}
-	if p.JealousyCooldownSec != nil {
-		cfg.JealousyCooldownSec = *p.JealousyCooldownSec
 	}
 	if p.AntiScreenshare != nil {
 		cfg.AntiScreenshare = *p.AntiScreenshare
@@ -512,27 +473,6 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	}
 	if p.PatrolEnabled != nil {
 		cfg.PatrolEnabled = *p.PatrolEnabled
-	}
-	if p.SystemMonitorEnabled != nil {
-		cfg.SystemMonitorEnabled = *p.SystemMonitorEnabled
-	}
-	if p.MonitorPerfEnabled != nil {
-		cfg.MonitorPerfEnabled = *p.MonitorPerfEnabled
-	}
-	if p.MonitorPowerEnabled != nil {
-		cfg.MonitorPowerEnabled = *p.MonitorPowerEnabled
-	}
-	if p.MonitorNetworkEnabled != nil {
-		cfg.MonitorNetworkEnabled = *p.MonitorNetworkEnabled
-	}
-	if p.MonitorWellnessEnabled != nil {
-		cfg.MonitorWellnessEnabled = *p.MonitorWellnessEnabled
-	}
-	if p.MonitorSceneEnabled != nil {
-		cfg.MonitorSceneEnabled = *p.MonitorSceneEnabled
-	}
-	if p.MonitorSoundEnabled != nil {
-		cfg.MonitorSoundEnabled = *p.MonitorSoundEnabled
 	}
 	if p.TopPillMode != nil {
 		cfg.TopPillMode = *p.TopPillMode
@@ -558,23 +498,11 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 	if p.HideOnFullscreenApps != nil {
 		cfg.HideOnFullscreenApps = append([]string{}, (*p.HideOnFullscreenApps)...)
 	}
-	if p.ApprovalEnabled != nil {
-		cfg.ApprovalEnabled = *p.ApprovalEnabled
-	}
-	if p.ApprovalTimeoutSec != nil {
-		cfg.ApprovalTimeoutSec = *p.ApprovalTimeoutSec
-	}
-	if p.HighRiskTools != nil {
-		cfg.HighRiskTools = append([]string{}, (*p.HighRiskTools)...)
-	}
-	if p.HighRiskPatterns != nil {
-		cfg.HighRiskPatterns = append([]string{}, (*p.HighRiskPatterns)...)
-	}
 }
 
 func sanitizeLoadedConfig(cfg *model.Config) bool {
 	changed := false
-	// Auto-heal deleted/rejected legacy pack IDs (doujie, vrm-hero, deepseek-*, static ai-*) or invalid packIds to dafeiyu.
+	// Auto-heal deleted/rejected legacy pack IDs or invalid packIds to gemini-chan.
 	if cfg.PackID == "" ||
 		!IsValidPackID(cfg.PackID) ||
 		cfg.PackID == "doujie" ||
@@ -582,7 +510,7 @@ func sanitizeLoadedConfig(cfg *model.Config) bool {
 		cfg.PackID == "deepseek-vrm" ||
 		cfg.PackID == "deepseek-live2d" ||
 		strings.HasPrefix(cfg.PackID, "ai-") {
-		cfg.PackID = "dafeiyu"
+		cfg.PackID = "gemini-chan"
 		changed = true
 	}
 	if cfg.PackID == "gemini-guofeng" {
@@ -610,22 +538,9 @@ func sanitizeLoadedConfig(cfg *model.Config) bool {
 		cfg.VoiceProviders.TTSProvider = model.VoiceProviderLocal
 		changed = true
 	}
-	// Strip legacy false-positive patterns ("BypassSandbox", "curl ", "rm ") from persisted configs.
-	if len(cfg.HighRiskPatterns) > 0 {
-		cleaned := make([]string, 0, len(cfg.HighRiskPatterns))
-		for _, pat := range cfg.HighRiskPatterns {
-			lower := strings.ToLower(strings.TrimSpace(pat))
-			if lower == "bypasssandbox" || pat == "curl " || pat == "rm " || lower == "curl" || lower == "rm" {
-				changed = true
-				continue
-			}
-			cleaned = append(cleaned, pat)
-		}
-		if len(cleaned) == 0 {
-			cleaned = append([]string{}, model.DefaultConfig().HighRiskPatterns...)
-			changed = true
-		}
-		cfg.HighRiskPatterns = cleaned
+	if strings.TrimSpace(cfg.RealtimeVoiceProvider) == "" {
+		cfg.RealtimeVoiceProvider = model.RealtimeVoiceProviderNone
+		changed = true
 	}
 	return changed
 }
@@ -644,7 +559,6 @@ func validateAndNormalize(cfg *model.Config) error {
 		cfg.TTSEnabled,
 		cfg.STTEnabled,
 		cfg.CompanionEnabled,
-		cfg.SystemMonitorEnabled,
 	)
 	if !personas.Valid(cfg.PersonaID) {
 		return fmt.Errorf("invalid personaId %q", cfg.PersonaID)
@@ -742,46 +656,9 @@ func validateAndNormalize(cfg *model.Config) error {
 	if cfg.STTFinalizeTimeoutSec > 3.0 {
 		cfg.STTFinalizeTimeoutSec = 3.0
 	}
-	cfg.SpeakerLockMode = model.NormalizeSpeakerLockMode(cfg.SpeakerLockMode)
-	if cfg.SpeakerGuestWakeWords == nil {
-		cfg.SpeakerGuestWakeWords = []string{}
-	} else {
-		cleaned := make([]string, 0, len(cfg.SpeakerGuestWakeWords))
-		seen := make(map[string]struct{}, len(cfg.SpeakerGuestWakeWords))
-		for _, w := range cfg.SpeakerGuestWakeWords {
-			w = strings.TrimSpace(w)
-			if w == "" {
-				continue
-			}
-			key := strings.ToLower(w)
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			cleaned = append(cleaned, w)
-			if len(cleaned) >= 32 {
-				break
-			}
-		}
-		cfg.SpeakerGuestWakeWords = cleaned
-	}
-	if cfg.JealousyCooldownSec < 0 {
-		cfg.JealousyCooldownSec = 0
-	}
-	if cfg.ApprovalTimeoutSec < 5 {
-		cfg.ApprovalTimeoutSec = 5
-	}
-	if cfg.ApprovalTimeoutSec > 300 {
-		cfg.ApprovalTimeoutSec = 300
-	}
+	cfg.RealtimeVoiceProvider = model.NormalizeRealtimeVoiceProvider(cfg.RealtimeVoiceProvider)
 	if cfg.HideOnFullscreenApps == nil {
 		cfg.HideOnFullscreenApps = []string{}
-	}
-	if cfg.HighRiskTools == nil {
-		cfg.HighRiskTools = []string{}
-	}
-	if cfg.HighRiskPatterns == nil {
-		cfg.HighRiskPatterns = []string{}
 	}
 	cfg.TopPillMode = strings.ToLower(strings.TrimSpace(cfg.TopPillMode))
 	switch cfg.TopPillMode {
@@ -1189,10 +1066,7 @@ func cloneClipListMap(src map[string][]string) map[string][]string {
 
 func cloneConfig(c model.Config) model.Config {
 	c.STTHotwords = append([]string{}, c.STTHotwords...)
-	c.SpeakerGuestWakeWords = append([]string{}, c.SpeakerGuestWakeWords...)
 	c.HideOnFullscreenApps = append([]string{}, c.HideOnFullscreenApps...)
-	c.HighRiskTools = append([]string{}, c.HighRiskTools...)
-	c.HighRiskPatterns = append([]string{}, c.HighRiskPatterns...)
 	if len(c.PackIdleMotions) > 0 {
 		cloned := make(map[string]model.PackIdleMotionConfig, len(c.PackIdleMotions))
 		for k, v := range c.PackIdleMotions {

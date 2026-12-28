@@ -3,38 +3,70 @@ import XCTest
 
 final class CompanionModelTests: XCTestCase {
 
-    // MARK: - 1. AppConfig Backward-Compatible Decoding & Encoding
+    // MARK: - 1. Default Built-In Pack & Realtime Provider Defaults
+
+    func testAppConfigDefaultsToGeminiChanAndUnconfiguredRealtimeProvider() throws {
+        let cfg = AppConfig.default
+        XCTAssertEqual(cfg.packId, "gemini-chan")
+        XCTAssertEqual(cfg.personaId, "tsundere_cat")
+        XCTAssertEqual(cfg.voiceId, "neko_sweet")
+        XCTAssertEqual(cfg.realtimeVoiceProvider, "none")
+        XCTAssertEqual(cfg.resolvedRealtimeProvider, .none)
+        XCTAssertFalse(cfg.resolvedRealtimeProvider.isConfigured)
+        XCTAssertEqual(PackInfo.fallback.id, "gemini-chan")
+        XCTAssertEqual(PackInfo.fallback.name, "Gemini 大小姐 · 星穹 3D")
+        XCTAssertEqual(PackInfo.fallback.recommendedPersonaId, "tsundere_cat")
+        XCTAssertEqual(PackInfo.fallback.recommendedVoiceId, "neko_sweet")
+    }
+
+    // MARK: - 2. AppConfig Backward-Compatible Decoding & Encoding
 
     func testAppConfigDecodesMissingCompanionModelAsEmptyDefault() throws {
-        let legacyJSON = #"{"packId":"dafeiyu","companionEnabled":true}"#
+        let legacyJSON = #"{"packId":"gemini-chan","companionEnabled":true}"#
         let cfg = try JSONBridge.decoder.decode(AppConfig.self, from: Data(legacyJSON.utf8))
         XCTAssertEqual(cfg.companionModel, "")
         XCTAssertTrue(cfg.companionEnabled)
+        XCTAssertEqual(cfg.realtimeVoiceProvider, "none")
     }
 
     func testAppConfigDecodesNullCompanionModelAsEmptyDefault() throws {
-        let json = #"{"packId":"dafeiyu","companionModel":null}"#
+        let json = #"{"packId":"gemini-chan","companionModel":null,"realtimeVoiceProvider":null}"#
         let cfg = try JSONBridge.decoder.decode(AppConfig.self, from: Data(json.utf8))
         XCTAssertEqual(cfg.companionModel, "")
+        XCTAssertEqual(cfg.realtimeVoiceProvider, "none")
     }
 
-    func testAppConfigDecodesExplicitCompanionModelTrimsWhitespaceAndEncodesKey() throws {
-        let json = #"{"packId":"dafeiyu","companionModel":"  gemini-2.5-flash  "}"#
+    func testAppConfigDecodesExplicitCompanionModelAndRealtimeProvider() throws {
+        let json = #"{"packId":"gemini-chan","companionModel":"  gemini-2.5-flash  ","realtimeVoiceProvider":"gemini_live"}"#
         let cfg = try JSONBridge.decoder.decode(AppConfig.self, from: Data(json.utf8))
         XCTAssertEqual(cfg.companionModel, "gemini-2.5-flash")
+        XCTAssertEqual(cfg.realtimeVoiceProvider, "gemini_live")
+        XCTAssertEqual(cfg.resolvedRealtimeProvider, .geminiLive)
+        XCTAssertTrue(cfg.resolvedRealtimeProvider.isConfigured)
 
         let encoded = try JSONBridge.encoder.encode(cfg)
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         XCTAssertEqual(obj["companionModel"] as? String, "gemini-2.5-flash")
+        XCTAssertEqual(obj["realtimeVoiceProvider"] as? String, "gemini_live")
     }
 
-    func testAppConfigDefaultEncodesEmptyCompanionModel() throws {
-        let encoded = try JSONBridge.encoder.encode(AppConfig.default)
-        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        XCTAssertEqual(obj["companionModel"] as? String, "")
+    func testAppConfigIgnoresLegacyDeletedFieldsGracefully() throws {
+        let legacyJSON = """
+        {
+          "packId": "gemini-chan",
+          "speakerLockEnabled": true,
+          "jealousyEnabled": true,
+          "systemMonitorEnabled": true,
+          "approvalEnabled": true,
+          "companionProfileEnabled": true
+        }
+        """
+        let cfg = try JSONBridge.decoder.decode(AppConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(cfg.packId, "gemini-chan")
+        XCTAssertEqual(cfg.realtimeVoiceProvider, "none")
     }
 
-    // MARK: - 2. CompanionModelsResponse & CompanionModelOption Decoding
+    // MARK: - 3. CompanionModelsResponse & CompanionModelOption Decoding
 
     func testCompanionModelsResponseDecodesFullContractPayload() throws {
         let payload = """
@@ -56,38 +88,7 @@ final class CompanionModelTests: XCTestCase {
         XCTAssertEqual(resp.effectiveModel, "gemini-helium-low")
         XCTAssertEqual(resp.source, "cli")
         XCTAssertEqual(resp.models.count, 3)
-
-        XCTAssertEqual(resp.models[0].id, "")
-        XCTAssertEqual(resp.models[0].label, "自动最快（推荐 · Gemini Helium Low）")
         XCTAssertTrue(resp.models[0].recommended)
-
-        XCTAssertEqual(resp.models[1].id, "gemini-helium-low")
-        XCTAssertEqual(resp.models[1].label, "Gemini Helium (Low)")
-        XCTAssertFalse(resp.models[1].recommended)
-
-        XCTAssertEqual(resp.models[2].id, "claude-sonnet-4-5")
-        XCTAssertEqual(resp.models[2].label, "Claude Sonnet 4.5")
-        XCTAssertFalse(resp.models[2].recommended)
-    }
-
-    func testCompanionModelsResponseDecodesPartialPayloadSafely() throws {
-        let minimal = """
-        {
-          "ok": true,
-          "models": [
-            {"id": "custom-model-v1"}
-          ]
-        }
-        """
-        let resp = try JSONBridge.decoder.decode(CompanionModelsResponse.self, from: Data(minimal.utf8))
-        XCTAssertTrue(resp.ok)
-        XCTAssertEqual(resp.currentModel, "")
-        XCTAssertEqual(resp.effectiveModel, CompanionModelOption.defaultEffectiveModel)
-        XCTAssertEqual(resp.source, "")
-        XCTAssertEqual(resp.models.count, 1)
-        XCTAssertEqual(resp.models[0].id, "custom-model-v1")
-        XCTAssertEqual(resp.models[0].label, "custom-model-v1")
-        XCTAssertFalse(resp.models[0].recommended)
     }
 
     func testBuiltInCompanionModelDefaultsIncludeAutoAndFastFallback() {
@@ -95,129 +96,42 @@ final class CompanionModelTests: XCTestCase {
         XCTAssertTrue(CompanionModelOption.defaults.contains(where: { $0.id == CompanionModelOption.defaultEffectiveModel }))
     }
 
-    // MARK: - 3. AppConfig Read-Through & Isolated Memory Flags
+    // MARK: - 4. Reserved Realtime Voice Session Hook
 
-    func testAppConfigDecodesMissingMemoryFlagsAsTrueDefaults() throws {
-        let legacyJSON = #"{"packId":"dafeiyu","companionEnabled":true}"#
-        let cfg = try JSONBridge.decoder.decode(AppConfig.self, from: Data(legacyJSON.utf8))
-        XCTAssertTrue(cfg.companionKnowledgeReadEnabled)
-        XCTAssertTrue(cfg.companionIdeContextEnabled)
-        XCTAssertTrue(cfg.companionProfileEnabled)
-    }
+    @MainActor
+    func testUnconfiguredRealtimeVoiceSessionReturnsStructuredNotConfigured() async throws {
+        let session = UnconfiguredRealtimeVoiceSession()
+        XCTAssertEqual(session.provider, .none)
+        XCTAssertEqual(session.state, .idle)
 
-    func testAppConfigDecodesNullMemoryFlagsAsTrueDefaults() throws {
-        let json = """
-        {
-          "packId": "dafeiyu",
-          "companionKnowledgeReadEnabled": null,
-          "companionIdeContextEnabled": null,
-          "companionProfileEnabled": null
+        let resp = await session.start()
+        XCTAssertFalse(resp.ok)
+        XCTAssertEqual(resp.status, "not_configured")
+        XCTAssertEqual(resp.provider, "none")
+        XCTAssertFalse(resp.message.isEmpty)
+        if case let .unavailable(reason) = session.state {
+            XCTAssertEqual(reason, resp.message)
+        } else {
+            XCTFail("Expected .unavailable state after starting unconfigured realtime session")
         }
-        """
-        let cfg = try JSONBridge.decoder.decode(AppConfig.self, from: Data(json.utf8))
-        XCTAssertTrue(cfg.companionKnowledgeReadEnabled)
-        XCTAssertTrue(cfg.companionIdeContextEnabled)
-        XCTAssertTrue(cfg.companionProfileEnabled)
+
+        await session.stop()
+        XCTAssertEqual(session.state, .idle)
     }
 
-    func testAppConfigDecodesAndEncodesExplicitMemoryFlags() throws {
-        let json = """
-        {
-          "packId": "dafeiyu",
-          "companionKnowledgeReadEnabled": false,
-          "companionIdeContextEnabled": true,
-          "companionProfileEnabled": false
-        }
-        """
-        let cfg = try JSONBridge.decoder.decode(AppConfig.self, from: Data(json.utf8))
-        XCTAssertFalse(cfg.companionKnowledgeReadEnabled)
-        XCTAssertTrue(cfg.companionIdeContextEnabled)
-        XCTAssertFalse(cfg.companionProfileEnabled)
-
-        let encoded = try JSONBridge.encoder.encode(cfg)
-        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        XCTAssertEqual(obj["companionKnowledgeReadEnabled"] as? Bool, false)
-        XCTAssertEqual(obj["companionIdeContextEnabled"] as? Bool, true)
-        XCTAssertEqual(obj["companionProfileEnabled"] as? Bool, false)
-    }
-
-    func testAppConfigDefaultEncodesAllMemoryFlagsTrue() throws {
-        let encoded = try JSONBridge.encoder.encode(AppConfig.default)
-        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        XCTAssertEqual(obj["companionKnowledgeReadEnabled"] as? Bool, true)
-        XCTAssertEqual(obj["companionIdeContextEnabled"] as? Bool, true)
-        XCTAssertEqual(obj["companionProfileEnabled"] as? Bool, true)
-    }
-
-    // MARK: - 4. CompanionMemoryStatus Decoding
-
-    func testCompanionMemoryStatusDecodesFullContractPayload() throws {
+    func testRealtimeVoiceSessionResponseDecoding() throws {
         let payload = """
         {
-          "ok": true,
-          "recentTurnsCount": 2,
-          "recentTurns": [
-            {
-              "time": "2026-12-27T01:00:00Z",
-              "character": "大肥鱼",
-              "user": "帮我看看刚才报错",
-              "assistant": "收到，我查一下日志"
-            },
-            {
-              "time": "2026-12-27T01:02:00Z",
-              "character": null,
-              "user": "以后叫我船长",
-              "assistant": "好嘞船长！"
-            }
-          ],
-          "profileNotes": [
-            {
-              "id": "note-1",
-              "text": "希望被称呼为船长",
-              "updatedAt": "2026-12-27T01:02:00Z"
-            }
-          ],
-          "knowledgeVaultAvailable": true,
-          "knowledgeVaultSource": "memloom_readonly",
-          "knowledgeActiveCount": 42,
-          "lastKnowledgeRecallCount": 3,
-          "lastIdeContextWorkspace": "agy-pet"
+          "ok": false,
+          "status": "not_configured",
+          "provider": "none",
+          "message": "尚未接入实时语音模型，当前请使用按键问答或语音派活"
         }
         """
-        let status = try JSONBridge.decoder.decode(CompanionMemoryStatus.self, from: Data(payload.utf8))
-        XCTAssertTrue(status.ok)
-        XCTAssertEqual(status.recentTurnsCount, 2)
-        XCTAssertEqual(status.recentTurns.count, 2)
-        XCTAssertEqual(status.recentTurns[0].character, "大肥鱼")
-        XCTAssertNil(status.recentTurns[1].character)
-        XCTAssertEqual(status.profileNotes.count, 1)
-        XCTAssertEqual(status.profileNotes[0].id, "note-1")
-        XCTAssertEqual(status.profileNotes[0].text, "希望被称呼为船长")
-        XCTAssertTrue(status.knowledgeVaultAvailable)
-        XCTAssertEqual(status.knowledgeVaultSource, "memloom_readonly")
-        XCTAssertEqual(status.knowledgeActiveCount, 42)
-        XCTAssertEqual(status.lastKnowledgeRecallCount, 3)
-        XCTAssertEqual(status.lastIdeContextWorkspace, "agy-pet")
-    }
-
-    func testCompanionMemoryStatusDecodesNullSlicesAndPartialPayloadSafely() throws {
-        let partial = """
-        {
-          "ok": true,
-          "recentTurns": null,
-          "profileNotes": null,
-          "knowledgeVaultAvailable": false
-        }
-        """
-        let status = try JSONBridge.decoder.decode(CompanionMemoryStatus.self, from: Data(partial.utf8))
-        XCTAssertTrue(status.ok)
-        XCTAssertEqual(status.recentTurnsCount, 0)
-        XCTAssertTrue(status.recentTurns.isEmpty)
-        XCTAssertTrue(status.profileNotes.isEmpty)
-        XCTAssertFalse(status.knowledgeVaultAvailable)
-        XCTAssertEqual(status.knowledgeVaultSource, "none")
-        XCTAssertEqual(status.knowledgeActiveCount, 0)
-        XCTAssertEqual(status.lastKnowledgeRecallCount, 0)
-        XCTAssertEqual(status.lastIdeContextWorkspace, "")
+        let resp = try JSONBridge.decoder.decode(RealtimeVoiceSessionResponse.self, from: Data(payload.utf8))
+        XCTAssertFalse(resp.ok)
+        XCTAssertEqual(resp.status, "not_configured")
+        XCTAssertEqual(resp.provider, "none")
+        XCTAssertEqual(resp.message, "尚未接入实时语音模型，当前请使用按键问答或语音派活")
     }
 }

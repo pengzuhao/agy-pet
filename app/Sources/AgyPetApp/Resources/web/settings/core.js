@@ -30,15 +30,15 @@
 
   const state = {
     config: {
-      packId: 'dafeiyu',
+      packId: 'gemini-chan',
       runtimeMode: 'super',
       preferredAgent: 'auto',
       scale: 1.0,
       bubbleScale: 1.0,
       bubbleScaleLinked: true,
       bubbleScaleRatio: 1.0,
-      personaId: 'genki_helper',
-      voiceId: 'mochi_moe',
+      personaId: 'tsundere_cat',
+      voiceId: 'neko_sweet',
       userNickname: '',
       chatterLevel: 'normal',
       voiceVerbosity: 'auto',
@@ -48,33 +48,22 @@
       sttEnabled: true,
       companionEnabled: true,
       companionModel: '',
-      companionKnowledgeReadEnabled: true,
-      companionIdeContextEnabled: true,
-      companionProfileEnabled: true,
+      realtimeVoiceProvider: 'none',
       sttBackend: 'qwen3_asr',
-      sttHotwords: ['Antigravity', 'AGY-Pet', '大肥鱼', 'DeepSeek', 'Grok', 'Grok 娘', 'Claude', 'Claude 大小姐', 'Gemini', 'Gemini 娘', 'GPT', 'GPT 大小姐', 'G姐', '千问娘', 'Qwen', 'Qwen3', '美女豆姐', '豆姐', '憨批豆包', '豆包', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'PR', 'API', 'CPU', 'RAM', 'MLX', 'Daemon', 'Cursor', 'Bug', 'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'],
-      sttSilenceTimeoutSec: 2.8,
-      sttFinalizeTimeoutSec: 1.2,
-      speakerLockEnabled: true,
-      speakerLockMode: 'balanced',
-      speakerGuestBypass: false,
-      speakerGuestWakeEnabled: true,
-      speakerGuestWakeWords: [],
-      speakerOverlapSepEnabled: true,
-      neuralVadEnabled: true,
-      jealousyEnabled: true,
+      sttHotwords: [
+        'Antigravity', 'AGY-Pet', 'DeepSeek', 'Claude', 'Gemini', 'Gemini 大小姐',
+        'GPT', 'Qwen', 'Qwen3', 'Kubernetes', 'K8s', 'Docker', 'GitHub',
+        'PR', 'API', 'CPU', 'RAM', 'MLX', 'Daemon', 'Cursor', 'Bug',
+        'Commit', 'Deploy', 'Swift', 'Go', 'Python', 'SSE', 'Pod', 'MCP'
+      ],
       antiScreenshare: true,
-      approvalEnabled: false,
       sceneBackground: false,
       autonomousLife: true,
       patrolEnabled: true,
-      systemMonitorEnabled: true,
-      monitorPerfEnabled: true,
-      monitorPowerEnabled: true,
-      monitorNetworkEnabled: true,
-      monitorWellnessEnabled: true,
-      monitorSceneEnabled: true,
-      monitorSoundEnabled: true
+      taskReportMode: 'dispatched',
+      bubblePosition: 'smart_vertical',
+      fxLevel: 'minimal',
+      motionSpeed: 'lively'
     },
     personas: [],
     voices: [],
@@ -86,20 +75,13 @@
     companionModelsLoading: false,
     companionModelsMessage: '',
     companionModelsError: '',
-    companionMemory: null,
-    companionMemoryLoading: false,
-    companionMemoryMessage: '',
-    companionMemoryError: '',
     packCatalog: [],
     hotkeys: [],
     connected: false,
     showcaseActive: false,
     health: null,
-    metrics: null,
     voiceRuntime: null,
     voiceProviders: null,
-    ownerVoiceprint: null,
-    micIsolationMode: 'unknown',
     appPrefs: { showInDock: true, launchAtLogin: false },
     baseUrl: initialDaemonUrl
   };
@@ -107,10 +89,9 @@
   const emotionSamples = {
     tsundere: '哼，才不是特意来陪你写代码的呢~',
     happy: '耶！测试全部通过啦，主人超厉害的✨',
-    jealous: '喂！你刚刚是不是又偷偷切去用 Cursor 了💢',
     shy: '呜…别、别突然摸头啦，笨蛋主人♥',
     neutral: '主人，随时按住 Option 加空格就可以叫我哦~',
-    worried: '这条命令看起来风险有点高，主人确认要执行吗？',
+    worried: '这个改动看起来要小心一点，记得先跑一遍测试哦~',
     sleepy: '哈欠…有点困了呢，主人写完这行也早点休息哦…'
   };
 
@@ -138,10 +119,9 @@
     const tts = !!c.ttsEnabled;
     const stt = c.sttEnabled !== false;
     const comp = c.companionEnabled !== false;
-    const sys = c.systemMonitorEnabled !== false;
-    if (!pet && !tts && !stt && !comp && !sys) return 'eco';
-    if (pet && !tts && !stt && !comp && sys) return 'minimal';
-    if (pet && tts && stt && comp && sys) return 'super';
+    if (!pet && !tts && !stt && !comp) return 'eco';
+    if (pet && !tts && !stt && !comp) return 'minimal';
+    if (pet && tts && stt && comp) return 'super';
     return 'custom';
   }
 
@@ -153,21 +133,18 @@
       c.ttsEnabled = false;
       c.sttEnabled = false;
       c.companionEnabled = false;
-      c.systemMonitorEnabled = false;
       c.runtimeMode = 'eco';
     } else if (mode === 'minimal') {
       c.petWindowEnabled = true;
       c.ttsEnabled = false;
       c.sttEnabled = false;
       c.companionEnabled = false;
-      c.systemMonitorEnabled = true;
       c.runtimeMode = 'minimal';
     } else if (mode === 'super') {
       c.petWindowEnabled = true;
       c.ttsEnabled = true;
       c.sttEnabled = true;
       c.companionEnabled = true;
-      c.systemMonitorEnabled = true;
       c.runtimeMode = 'super';
     } else {
       c.runtimeMode = deriveRuntimeMode(c);
@@ -220,17 +197,15 @@
     openExternalURL(link.getAttribute('data-external-url'));
   });
 
-  // Tabs (5 consolidated native macOS tabs + full backwards compatibility for legacy tab aliases)
+  // 4 Slim Tabs (+ legacy alias compatibility)
   const TAB_ALIAS_MAP = {
     size: 'general',
     general: 'general',
+    privacy: 'general',
     packs: 'packs',
     persona: 'voice',
     voice: 'voice',
-    agents: 'agents',
-    sysmon: 'security',
-    privacy: 'security',
-    security: 'security'
+    agents: 'agents'
   };
 
   let activeTabName = 'general';
@@ -240,7 +215,7 @@
   const sectionEls = Array.from(document.querySelectorAll('.section'));
   const sectionByTab = new Map(sectionEls.map((el) => [el.id.replace(/^tab-/, ''), el]));
   const modules = {};
-  const dirtyTabs = new Set(['general', 'packs', 'voice', 'agents', 'security']);
+  const dirtyTabs = new Set(['general', 'packs', 'voice', 'agents']);
   let hotkeysDirty = true;
 
   function cancelIdleTabPrewarm() {
@@ -252,7 +227,7 @@
 
   function scheduleIdleTabPrewarm() {
     cancelIdleTabPrewarm();
-    const order = ['voice', 'security', 'agents', 'packs', 'general'].filter((t) => t !== activeTabName);
+    const order = ['voice', 'agents', 'packs', 'general'].filter((t) => t !== activeTabName);
     let idx = 0;
     function step() {
       prewarmTimerId = 0;
@@ -277,9 +252,12 @@
       if (modules.general && modules.general.syncScaleUI) modules.general.syncScaleUI();
       if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
       if (modules.general && modules.general.renderCompanionModels) modules.general.renderCompanionModels();
-      if (modules.general && modules.general.renderCompanionMemory) modules.general.renderCompanionMemory();
       if (modules.general && modules.general.renderVoiceRuntimeStatus) modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
       if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
+      if (hotkeysDirty && modules.general && modules.general.renderHotkeys) {
+        hotkeysDirty = false;
+        modules.general.renderHotkeys();
+      }
     } else if (tab === 'packs') {
       if (modules.packs && modules.packs.renderPacks) modules.packs.renderPacks();
       if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
@@ -289,20 +267,9 @@
       if (modules.persona && modules.persona.syncSwitches) modules.persona.syncSwitches();
       if (modules.persona && modules.persona.syncLocalVoiceBadge) modules.persona.syncLocalVoiceBadge();
       if (modules.persona && modules.persona.renderVoiceProviders) modules.persona.renderVoiceProviders(state.voiceProviders);
-      if (modules.persona && modules.persona.renderOwnerVoiceprintStatus) modules.persona.renderOwnerVoiceprintStatus(state.ownerVoiceprint);
-      if (modules.persona && modules.persona.renderMicIsolationStatus) modules.persona.renderMicIsolationStatus(state.micIsolationMode);
       if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
     } else if (tab === 'agents') {
       if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
-    } else if (tab === 'security') {
-      if (modules.system && modules.system.syncSwitches) modules.system.syncSwitches();
-      if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
-      if (modules.system && modules.system.renderSystemMetrics) modules.system.renderSystemMetrics();
-      if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
-      if (hotkeysDirty && modules.general && modules.general.renderHotkeys) {
-        hotkeysDirty = false;
-        modules.general.renderHotkeys();
-      }
     }
   }
 
@@ -324,17 +291,16 @@
       modules.packs.stopInlineVideoPreview();
     }
 
-    const needsRender = dirtyTabs.has(tab) || (tab === 'security' && hotkeysDirty);
+    const needsRender = dirtyTabs.has(tab) || (tab === 'general' && hotkeysDirty);
     const needsPostWork = (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error'))
       || tab === 'voice'
       || tab === 'packs'
-      || tab === 'security'
       || tab === 'agents';
     if (!needsRender && !needsPostWork) return;
 
     const runTabWork = () => {
       if (activeTabName !== tab) return;
-      if (dirtyTabs.has(tab) || (tab === 'security' && hotkeysDirty)) {
+      if (dirtyTabs.has(tab) || (tab === 'general' && hotkeysDirty)) {
         renderTab(tab);
       }
       if (tab === 'general' && (!state.voiceRuntime || state.voiceRuntime.state === 'error')) {
@@ -342,14 +308,9 @@
       }
       if (tab === 'voice') {
         fetchVoiceProviders();
-        fetchOwnerVoiceprintStatus();
-        refreshMicIsolationMode();
       }
       if (tab === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
         modules.packs.fetchPackCatalog(false);
-      }
-      if (tab === 'security' && modules.system && modules.system.renderSystemMetrics) {
-        modules.system.renderSystemMetrics();
       }
       if (tab === 'agents' && modules.agents && modules.agents.loadAgents) {
         modules.agents.loadAgents(false);
@@ -388,10 +349,9 @@
   function syncAllSwitches() {
     if (modules.general && modules.general.syncSwitches) modules.general.syncSwitches();
     if (modules.persona && modules.persona.syncSwitches) modules.persona.syncSwitches();
-    if (modules.system && modules.system.syncSwitches) modules.system.syncSwitches();
   }
 
-  // Cross-Platform Managed Voice Runtime API (macOS WKWebView bridge + Windows WebView2 HTTP/SSE)
+  // Managed Voice Runtime API
   let voiceEventSource = null;
   let voicePollTimer = null;
 
@@ -426,15 +386,7 @@
           applyVoiceRuntimeStatus(parsed);
         } catch (e) {}
       });
-      es.addEventListener('owner_voiceprint', (ev) => {
-        if (!ev || !ev.data) return;
-        try {
-          const parsed = JSON.parse(ev.data);
-          applyOwnerVoiceprintStatus(parsed);
-        } catch (e) {}
-      });
       es.onerror = () => {
-        // Keep EventSource auto-reconnecting; if installing, fallback polling keeps progress moving.
         if (state.voiceRuntime && state.voiceRuntime.state === 'installing') {
           startVoicePollFallback();
         }
@@ -451,47 +403,6 @@
       voiceEventSource = null;
     }
   });
-
-  let voiceRuntimeEnrichInFlight = false;
-  let lastVoiceRuntimeEnrichAt = 0;
-
-  function maybeEnrichVoiceRuntimeMetrics(rawStatus) {
-    if (!bridge || !rawStatus || typeof rawStatus !== 'object') return;
-    const procSt = String(rawStatus.processStatus || '').toLowerCase();
-    if (procSt !== 'running' && procSt !== 'ready') return;
-    const hasDetailedMetrics = Object.prototype.hasOwnProperty.call(rawStatus, 'metalActiveMb')
-      || Object.prototype.hasOwnProperty.call(rawStatus, 'metalPeakMb')
-      || Object.prototype.hasOwnProperty.call(rawStatus, 'processRssMb');
-    if (hasDetailedMetrics) return;
-    const now = Date.now();
-    if (voiceRuntimeEnrichInFlight || (now - lastVoiceRuntimeEnrichAt) < 1500) return;
-    voiceRuntimeEnrichInFlight = true;
-    lastVoiceRuntimeEnrichAt = now;
-    const base = getDaemonBaseUrl();
-    fetch(`${base}/api/voice/runtime`, { method: 'GET' })
-      .then((resp) => (resp.ok ? resp.json() : null))
-      .then((data) => {
-        if (!data || typeof data !== 'object') return;
-        const cur = state.voiceRuntime;
-        if (!cur) return;
-        const curProc = String(cur.processStatus || '').toLowerCase();
-        if (curProc !== 'running' && curProc !== 'ready') return;
-        state.voiceRuntime = Object.assign({}, cur, {
-          processMemMB: data.processMemMB != null ? data.processMemMB : cur.processMemMB,
-          processRssMb: Number(data.processRssMb) || 0,
-          metalActiveMb: Number(data.metalActiveMb) || 0,
-          metalPeakMb: Number(data.metalPeakMb) || 0,
-          metalCacheMb: Number(data.metalCacheMb) || 0
-        });
-        if (modules.general && modules.general.renderVoiceRuntimeStatus) {
-          modules.general.renderVoiceRuntimeStatus(state.voiceRuntime);
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        voiceRuntimeEnrichInFlight = false;
-      });
-  }
 
   function applyVoiceRuntimeStatus(status) {
     if (!status || typeof status !== 'object') return;
@@ -525,7 +436,6 @@
     if (modules.persona && modules.persona.syncLocalVoiceBadge) {
       modules.persona.syncLocalVoiceBadge();
     }
-    maybeEnrichVoiceRuntimeMetrics(status);
   }
 
   window.__applyVoiceRuntimeStatus = applyVoiceRuntimeStatus;
@@ -539,9 +449,7 @@
     try {
       const resp = await fetch(`${base}/api/voice/runtime`, { method: 'GET' });
       const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok || !data) throw new Error((data && data.error) || `HTTP ${resp.status}`);
       applyVoiceRuntimeStatus(data);
     } catch (err) {
       applyVoiceRuntimeStatus({
@@ -573,9 +481,7 @@
         body: JSON.stringify({ downloadModels, mirror })
       });
       const data = await resp.json().catch(() => null);
-      if (!resp.ok && (!data || !data.state)) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok && (!data || !data.state)) throw new Error((data && data.error) || `HTTP ${resp.status}`);
       if (data) applyVoiceRuntimeStatus(data);
     } catch (err) {
       stopVoicePollFallback();
@@ -599,9 +505,7 @@
         body: '{}'
       });
       const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok || !data) throw new Error((data && data.error) || `HTTP ${resp.status}`);
       applyVoiceRuntimeStatus(data);
     } catch (err) {
       applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
@@ -623,10 +527,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target: 'both' })
       });
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       fetchVoiceRuntime();
       setTimeout(() => fetchVoiceRuntime(), 1200);
       setTimeout(() => fetchVoiceRuntime(), 3500);
@@ -654,9 +555,7 @@
         body: JSON.stringify({ removeModels, keepRuntime })
       });
       const data = await resp.json().catch(() => null);
-      if (!resp.ok && (!data || !data.state)) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok && (!data || !data.state)) throw new Error((data && data.error) || `HTTP ${resp.status}`);
       if (data) applyVoiceRuntimeStatus(data);
     } catch (err) {
       applyVoiceRuntimeStatus(Object.assign({}, state.voiceRuntime || {}, {
@@ -682,12 +581,7 @@
       });
       const data = await resp.json().catch(() => null);
       if (!resp.ok) {
-        return {
-          ok: false,
-          status: resp.status,
-          error: (data && data.error) || `HTTP ${resp.status}`,
-          data
-        };
+        return { ok: false, status: resp.status, error: (data && data.error) || `HTTP ${resp.status}`, data };
       }
       if (data && typeof data === 'object') {
         state.config = Object.assign({}, state.config, data);
@@ -695,11 +589,7 @@
       }
       return { ok: true, status: resp.status, data };
     } catch (err) {
-      return {
-        ok: false,
-        status: 0,
-        error: (err && err.message) ? err.message : '无法连接本地 agy-petd'
-      };
+      return { ok: false, status: 0, error: (err && err.message) ? err.message : '无法连接本地 agy-petd' };
     }
   }
 
@@ -723,9 +613,7 @@
     try {
       const resp = await fetch(`${base}/api/voice/providers`, { method: 'GET' });
       const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok || !data) throw new Error((data && data.error) || `HTTP ${resp.status}`);
       state.voiceProviders = data;
       if (modules.persona && modules.persona.renderVoiceProviders) {
         modules.persona.renderVoiceProviders(data);
@@ -753,120 +641,24 @@
       });
       const data = await resp.json().catch(() => null);
       const ok = resp.ok && !!(data && data.ok);
-      return {
-        ok,
-        status: resp.status,
-        data,
-        error: ok ? '' : ((data && data.error) || `HTTP ${resp.status}`)
-      };
+      return { ok, status: resp.status, data, error: ok ? '' : ((data && data.error) || `HTTP ${resp.status}`) };
     } catch (err) {
-      return {
-        ok: false,
-        status: 0,
-        data: null,
-        error: (err && err.message) ? err.message : '网络请求失败，请确认本地 agy-petd 正在运行'
-      };
+      return { ok: false, status: 0, data: null, error: (err && err.message) ? err.message : '网络请求失败，请确认本地 agy-petd 正在运行' };
     }
   }
 
-  function markAllTabsDirty() {
-    dirtyTabs.add('general');
-    dirtyTabs.add('packs');
-    dirtyTabs.add('voice');
-    dirtyTabs.add('agents');
-    dirtyTabs.add('security');
-  }
-
-  function renderAll() {
-    markAllTabsDirty();
-    hotkeysDirty = true;
-    if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
-    if (modules.general && modules.general.renderBrand) {
-      modules.general.renderBrand();
-    } else if (modules.general && modules.general.renderBrandAndHotkeys) {
-      modules.general.renderBrandAndHotkeys();
-    }
-    renderTab(activeTabName);
-    if (activeTabName === 'agents' && modules.agents && modules.agents.loadAgents) {
-      modules.agents.loadAgents();
-    }
-    if (activeTabName === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
-      modules.packs.fetchPackCatalog(false);
-    }
-    scheduleIdleTabPrewarm();
-  }
-
-  function applyOwnerVoiceprintStatus(status) {
-    if (!status || typeof status !== 'object') return;
-    state.ownerVoiceprint = Object.assign({
-      ok: true,
-      enrolled: false,
-      available: false,
-      dim: 0,
-      speechSec: 0,
-      sampleCount: 0,
-      rmsRef: 0,
-      createdAt: '',
-      updatedAt: '',
-      model: '',
-      voxlockAvailable: false,
-      voxlockRefReady: false
-    }, status);
-    if (modules.persona && modules.persona.renderOwnerVoiceprintStatus) {
-      modules.persona.renderOwnerVoiceprintStatus(state.ownerVoiceprint);
-    }
-  }
-
-  async function fetchOwnerVoiceprintStatus() {
+  async function triggerRealtimeVoice() {
     if (bridge) {
-      postNative({ type: 'fetchOwnerVoiceprintStatus' });
-      return;
+      postNative({ type: 'triggerRealtimeVoice' });
+      return { ok: true, bridged: true };
     }
     const base = getDaemonBaseUrl();
     try {
-      const resp = await fetch(`${base}/api/voice/speaker/owner/status`, { method: 'GET' });
+      const resp = await fetch(`${base}/api/voice/realtime/session`, { method: 'POST', body: '{}' });
       const data = await resp.json().catch(() => null);
-      if (resp.ok && data) {
-        applyOwnerVoiceprintStatus(data);
-      }
-    } catch (e) {}
-  }
-
-  function startOwnerVoiceEnroll() {
-    if (bridge) {
-      postNative({ type: 'startOwnerVoiceEnroll' });
-    }
-  }
-
-  function finishOwnerVoiceEnroll() {
-    if (bridge) {
-      postNative({ type: 'finishOwnerVoiceEnroll' });
-    }
-  }
-
-  function cancelOwnerVoiceEnroll() {
-    if (bridge) {
-      postNative({ type: 'cancelOwnerVoiceEnroll' });
-    }
-  }
-
-  async function deleteOwnerVoiceprint() {
-    if (bridge) {
-      postNative({ type: 'deleteOwnerVoiceprint' });
-      return;
-    }
-    const base = getDaemonBaseUrl();
-    try {
-      const resp = await fetch(`${base}/api/voice/speaker/owner`, { method: 'DELETE' });
-      if (resp.ok) {
-        applyOwnerVoiceprintStatus({ ok: true, enrolled: false, available: true });
-      }
-    } catch (e) {}
-  }
-
-  function refreshMicIsolationMode() {
-    if (bridge) {
-      postNative({ type: 'refreshMicIsolationMode' });
+      return { ok: resp.ok && !!(data && data.ok), data };
+    } catch (err) {
+      return { ok: false, error: (err && err.message) || '尚未接入实时语音模型' };
     }
   }
 
@@ -884,8 +676,7 @@
     if (typeof payload.effectiveModel === 'string' && payload.effectiveModel.trim()) {
       const eff = payload.effectiveModel.trim();
       state.companionEffectiveModel = eff;
-      const curCfgModel = String((state.config && state.config.companionModel) || '').trim();
-      if (!curCfgModel) {
+      if (!String((state.config && state.config.companionModel) || '').trim()) {
         state.companionAutoEffectiveModel = eff;
       }
     }
@@ -901,18 +692,14 @@
       state.companionModelsMessage = '';
       companionModelsFeedbackTimer = setTimeout(() => {
         state.companionModelsError = '';
-        if (modules.general && modules.general.renderCompanionModels) {
-          modules.general.renderCompanionModels();
-        }
+        if (modules.general && modules.general.renderCompanionModels) modules.general.renderCompanionModels();
       }, 4500);
     } else if (typeof payload.message === 'string' && payload.message.trim()) {
       state.companionModelsError = '';
       state.companionModelsMessage = payload.message.trim();
       companionModelsFeedbackTimer = setTimeout(() => {
         state.companionModelsMessage = '';
-        if (modules.general && modules.general.renderCompanionModels) {
-          modules.general.renderCompanionModels();
-        }
+        if (modules.general && modules.general.renderCompanionModels) modules.general.renderCompanionModels();
       }, 3200);
     } else if (!state.companionModelsLoading) {
       state.companionModelsError = '';
@@ -928,9 +715,7 @@
     state.companionModelsLoading = true;
     state.companionModelsError = '';
     state.companionModelsMessage = '';
-    if (modules.general && modules.general.renderCompanionModels) {
-      modules.general.renderCompanionModels();
-    }
+    if (modules.general && modules.general.renderCompanionModels) modules.general.renderCompanionModels();
     if (bridge) {
       postNative({ type: 'refreshCompanionModels' });
       return;
@@ -939,9 +724,7 @@
     try {
       const resp = await fetch(`${base}/api/companion/models?refresh=1`, { method: 'GET' });
       const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data || data.ok === false) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
+      if (!resp.ok || !data || data.ok === false) throw new Error((data && data.error) || `HTTP ${resp.status}`);
       applyCompanionModels({
         models: data.models,
         effectiveModel: data.effectiveModel,
@@ -950,211 +733,34 @@
         message: '已刷新模型列表'
       });
     } catch (err) {
-      applyCompanionModels({
-        loading: false,
-        error: '刷新失败，已保留当前列表'
-      });
+      applyCompanionModels({ loading: false, error: '刷新失败，已保留当前列表' });
     }
   }
 
-  let companionMemoryFeedbackTimer = null;
-
-  function normalizeCompanionMemoryStatus(raw) {
-    if (!raw || typeof raw !== 'object') return null;
-    const notes = Array.isArray(raw.profileNotes)
-      ? raw.profileNotes
-        .filter((item) => item && typeof item === 'object')
-        .map((item) => ({
-          id: String(item.id || '').trim(),
-          text: String(item.text || '').trim(),
-          updatedAt: String(item.updatedAt || '').trim()
-        }))
-        .filter((item) => item.text.length > 0)
-      : [];
-    const turns = Array.isArray(raw.recentTurns) ? raw.recentTurns : [];
-    const turnsCount = Number.isFinite(Number(raw.recentTurnsCount))
-      ? Math.max(0, Math.round(Number(raw.recentTurnsCount)))
-      : turns.length;
-    const avail = !!raw.knowledgeVaultAvailable;
-    const activeCount = Math.max(0, Math.round(Number(raw.knowledgeActiveCount) || 0));
-    return {
-      ok: raw.ok !== false,
-      recentTurnsCount: turnsCount,
-      recentTurns: turns,
-      profileNotes: notes,
-      knowledgeVaultAvailable: avail,
-      knowledgeVaultSource: String(raw.knowledgeVaultSource || (avail ? 'memloom_readonly' : 'none')).trim(),
-      knowledgeActiveCount: activeCount,
-      lastKnowledgeRecallCount: Math.max(0, Math.round(Number(raw.lastKnowledgeRecallCount) || 0)),
-      lastIdeContextWorkspace: String(raw.lastIdeContextWorkspace || '').trim()
-    };
+  function markAllTabsDirty() {
+    dirtyTabs.add('general');
+    dirtyTabs.add('packs');
+    dirtyTabs.add('voice');
+    dirtyTabs.add('agents');
   }
 
-  function applyCompanionMemory(payload) {
-    if (!payload || typeof payload !== 'object') return;
-    const hasEnvelope = Object.prototype.hasOwnProperty.call(payload, 'status')
-      || Object.prototype.hasOwnProperty.call(payload, 'loading')
-      || Object.prototype.hasOwnProperty.call(payload, 'message')
-      || Object.prototype.hasOwnProperty.call(payload, 'error');
-    const rawStatus = hasEnvelope ? payload.status : payload;
-    if (rawStatus && typeof rawStatus === 'object') {
-      state.companionMemory = normalizeCompanionMemoryStatus(rawStatus);
+  function renderAll() {
+    markAllTabsDirty();
+    hotkeysDirty = true;
+    if (modules.general && modules.general.syncDaemonStatus) modules.general.syncDaemonStatus();
+    if (modules.general && modules.general.renderBrand) {
+      modules.general.renderBrand();
+    } else if (modules.general && modules.general.renderBrandAndHotkeys) {
+      modules.general.renderBrandAndHotkeys();
     }
-    if (typeof payload.loading === 'boolean') {
-      state.companionMemoryLoading = payload.loading;
+    renderTab(activeTabName);
+    if (activeTabName === 'agents' && modules.agents && modules.agents.loadAgents) {
+      modules.agents.loadAgents();
     }
-    clearTimeout(companionMemoryFeedbackTimer);
-    if (typeof payload.error === 'string' && payload.error.trim()) {
-      state.companionMemoryError = payload.error.trim();
-      state.companionMemoryMessage = '';
-      companionMemoryFeedbackTimer = setTimeout(() => {
-        state.companionMemoryError = '';
-        if (modules.general && modules.general.renderCompanionMemory) {
-          modules.general.renderCompanionMemory();
-        }
-      }, 4500);
-    } else if (typeof payload.message === 'string' && payload.message.trim()) {
-      state.companionMemoryError = '';
-      state.companionMemoryMessage = payload.message.trim();
-      companionMemoryFeedbackTimer = setTimeout(() => {
-        state.companionMemoryMessage = '';
-        if (modules.general && modules.general.renderCompanionMemory) {
-          modules.general.renderCompanionMemory();
-        }
-      }, 3200);
-    } else if (!state.companionMemoryLoading) {
-      state.companionMemoryError = '';
-      state.companionMemoryMessage = '';
+    if (activeTabName === 'packs' && modules.packs && modules.packs.fetchPackCatalog) {
+      modules.packs.fetchPackCatalog(false);
     }
-    if (modules.general && modules.general.renderCompanionMemory) {
-      modules.general.renderCompanionMemory();
-    }
-  }
-
-  async function refreshCompanionMemory(options) {
-    const opts = options || {};
-    const silent = !!opts.silent;
-    if (state.companionMemoryLoading) return;
-    state.companionMemoryLoading = true;
-    state.companionMemoryError = '';
-    state.companionMemoryMessage = '';
-    if (modules.general && modules.general.renderCompanionMemory) {
-      modules.general.renderCompanionMemory();
-    }
-    if (bridge) {
-      postNative({ type: 'refreshCompanionMemory' });
-      return;
-    }
-    const base = getDaemonBaseUrl();
-    try {
-      const resp = await fetch(`${base}/api/companion/memory`, { method: 'GET' });
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data || data.ok === false) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
-      applyCompanionMemory({
-        status: data,
-        loading: false,
-        message: silent ? '' : '已刷新小本本与知识库状态'
-      });
-    } catch (err) {
-      applyCompanionMemory({
-        loading: false,
-        error: silent ? '' : '刷新失败，请确认本地 agy-petd 正在运行'
-      });
-    }
-  }
-
-  async function addCompanionProfileNote(text) {
-    const trimmed = String(text || '').trim();
-    if (!trimmed) return;
-    const clipped = Array.from(trimmed).slice(0, 80).join('');
-    state.companionMemoryLoading = true;
-    state.companionMemoryError = '';
-    state.companionMemoryMessage = '';
-    if (modules.general && modules.general.renderCompanionMemory) {
-      modules.general.renderCompanionMemory();
-    }
-    if (bridge) {
-      postNative({ type: 'addCompanionProfileNote', text: clipped });
-      return;
-    }
-    const base = getDaemonBaseUrl();
-    try {
-      const resp = await fetch(`${base}/api/companion/profile/note`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: clipped })
-      });
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data || data.ok === false) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
-      applyCompanionMemory({ status: data, loading: false, message: '已记入宠物小本本' });
-    } catch (err) {
-      applyCompanionMemory({ loading: false, error: '保存失败，请确认本地 agy-petd 正在运行' });
-    }
-  }
-
-  async function deleteCompanionProfileNote(id) {
-    const cleanId = String(id || '').trim();
-    if (!cleanId) return;
-    state.companionMemoryLoading = true;
-    state.companionMemoryError = '';
-    state.companionMemoryMessage = '';
-    if (modules.general && modules.general.renderCompanionMemory) {
-      modules.general.renderCompanionMemory();
-    }
-    if (bridge) {
-      postNative({ type: 'deleteCompanionProfileNote', id: cleanId });
-      return;
-    }
-    const base = getDaemonBaseUrl();
-    try {
-      const resp = await fetch(`${base}/api/companion/profile/note/${encodeURIComponent(cleanId)}`, {
-        method: 'DELETE'
-      });
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data || data.ok === false) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
-      applyCompanionMemory({ status: data, loading: false, message: '已删除该条记录' });
-    } catch (err) {
-      applyCompanionMemory({ loading: false, error: '删除失败，请刷新后重试' });
-    }
-  }
-
-  async function clearCompanionMemory(scope) {
-    const norm = String(scope || 'profile').trim().toLowerCase();
-    const resolvedScope = (norm === 'recent' || norm === 'all') ? norm : 'profile';
-    state.companionMemoryLoading = true;
-    state.companionMemoryError = '';
-    state.companionMemoryMessage = '';
-    if (modules.general && modules.general.renderCompanionMemory) {
-      modules.general.renderCompanionMemory();
-    }
-    if (bridge) {
-      postNative({ type: 'clearCompanionMemory', scope: resolvedScope });
-      return;
-    }
-    const base = getDaemonBaseUrl();
-    try {
-      const resp = await fetch(`${base}/api/companion/profile/clear`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope: resolvedScope })
-      });
-      const data = await resp.json().catch(() => null);
-      if (!resp.ok || !data || data.ok === false) {
-        throw new Error((data && data.error) || `HTTP ${resp.status}`);
-      }
-      const msg = resolvedScope === 'recent'
-        ? '已清空近聊记录'
-        : (resolvedScope === 'all' ? '已清空小本本与近聊记录' : '已清空宠物小本本');
-      applyCompanionMemory({ status: data, loading: false, message: msg });
-    } catch (err) {
-      applyCompanionMemory({ loading: false, error: '清空失败，请确认本地 agy-petd 正在运行' });
-    }
+    scheduleIdleTabPrewarm();
   }
 
   window.__agySettings = {
@@ -1165,27 +771,16 @@
     DEFAULT_COMPANION_MODELS,
     applyCompanionModels,
     refreshCompanionModels,
-    applyCompanionMemory,
-    refreshCompanionMemory,
-    addCompanionProfileNote,
-    deleteCompanionProfileNote,
-    clearCompanionMemory,
     fetchVoiceRuntime,
     startVoiceSetup,
     stopVoiceProcess,
     warmupVoiceProcess,
     uninstallVoiceRuntime,
     applyVoiceRuntimeStatus,
-    fetchOwnerVoiceprintStatus,
-    startOwnerVoiceEnroll,
-    finishOwnerVoiceEnroll,
-    cancelOwnerVoiceEnroll,
-    deleteOwnerVoiceprint,
-    applyOwnerVoiceprintStatus,
-    refreshMicIsolationMode,
     saveConfigPatch,
     fetchVoiceProviders,
     testVoiceProvider,
+    triggerRealtimeVoice,
     state,
     emotionSamples,
     escapeHtml,
@@ -1224,20 +819,10 @@
       if (typeof data.companionModelsSource === 'string') {
         state.companionModelsSource = data.companionModelsSource.trim();
       }
-      if (data.companionMemory && typeof data.companionMemory === 'object') {
-        state.companionMemory = normalizeCompanionMemoryStatus(data.companionMemory);
-      }
       if (Array.isArray(data.hotkeys)) state.hotkeys = data.hotkeys;
       state.connected = !!data.connected;
       if (typeof data.showcaseActive === 'boolean') state.showcaseActive = data.showcaseActive;
       state.health = data.health || null;
-      if (data.ownerVoiceprint && typeof data.ownerVoiceprint === 'object') {
-        state.ownerVoiceprint = data.ownerVoiceprint;
-      }
-      if (typeof data.micIsolationMode === 'string' && data.micIsolationMode) {
-        state.micIsolationMode = data.micIsolationMode;
-      }
-      if (data.metrics) state.metrics = data.metrics;
       if (data.appPrefs && typeof data.appPrefs === 'object') {
         state.appPrefs = Object.assign({}, state.appPrefs, data.appPrefs);
       }
@@ -1249,12 +834,6 @@
       state.appPrefs = Object.assign({}, state.appPrefs, prefs);
       if (modules.general && modules.general.syncAppPrefsUI) modules.general.syncAppPrefsUI();
     },
-    updateSystemMetrics(metrics) {
-      state.metrics = metrics;
-      if (activeTabName === 'security' && modules.system && modules.system.renderSystemMetrics) {
-        modules.system.renderSystemMetrics();
-      }
-    },
     setShowcaseActive(active) {
       state.showcaseActive = !!active;
       if (modules.general && modules.general.syncShowcaseButtons) modules.general.syncShowcaseButtons();
@@ -1263,7 +842,7 @@
     updateLSConnected(lsConnected) {
       if (!state.health) state.health = {};
       state.health.lsConnected = !!lsConnected;
-      if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
+      if (modules.general && modules.general.syncDaemonStatus) modules.general.syncDaemonStatus();
       if (modules.agents && modules.agents.updateLSConnected) modules.agents.updateLSConnected(lsConnected);
     },
     selectTab(tabName) {
@@ -1277,9 +856,6 @@
       } else if (tabName === 'voice') {
         const el = document.getElementById('sec-voice-group');
         if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
-      } else if (tabName === 'sysmon') {
-        const el = document.getElementById('sec-sysmon-group');
-        if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
       } else if (tabName === 'privacy') {
         const el = document.getElementById('sec-privacy-group');
         if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
@@ -1289,37 +865,15 @@
       state.config = Object.assign({}, state.config, cfg);
       state.config.runtimeMode = normalizeRuntimeMode(state.config.runtimeMode);
       markAllTabsDirty();
-      if (modules.system && modules.system.syncDaemonStatus) {
-        modules.system.syncDaemonStatus();
-      }
-      if (modules.general && modules.general.renderBrand) {
-        modules.general.renderBrand();
-      }
+      if (modules.general && modules.general.syncDaemonStatus) modules.general.syncDaemonStatus();
+      if (modules.general && modules.general.renderBrand) modules.general.renderBrand();
       renderTab(activeTabName);
     },
     onAuditionDone(payload) {
       if (modules.persona && modules.persona.onAuditionDone) modules.persona.onAuditionDone(payload);
     },
-    onSpeakerLockResetDone(payload) {
-      if (modules.persona && modules.persona.onSpeakerLockResetDone) modules.persona.onSpeakerLockResetDone(payload);
-    },
-    updateOwnerVoiceprintStatus(status) {
-      applyOwnerVoiceprintStatus(status);
-    },
     updateCompanionModels(payload) {
       applyCompanionModels(payload);
-    },
-    updateCompanionMemory(payload) {
-      applyCompanionMemory(payload);
-    },
-    onOwnerEnrollProgress(payload) {
-      if (modules.persona && modules.persona.onOwnerEnrollProgress) modules.persona.onOwnerEnrollProgress(payload);
-    },
-    updateMicIsolationMode(mode) {
-      state.micIsolationMode = String(mode || 'unknown');
-      if (modules.persona && modules.persona.renderMicIsolationStatus) {
-        modules.persona.renderMicIsolationStatus(state.micIsolationMode);
-      }
     },
     onImport3DProgress(payload) {
       if (modules.packs && modules.packs.onImport3DProgress) modules.packs.onImport3DProgress(payload);
@@ -1370,14 +924,11 @@
       postNative({ type: 'ready' });
       fetchVoiceRuntime();
       fetchVoiceProviders();
-      fetchOwnerVoiceprintStatus();
     } else {
       ensureVoiceRuntimeSSE();
       fetchConfigStandalone();
       fetchVoiceRuntime();
       fetchVoiceProviders();
-      fetchOwnerVoiceprintStatus();
-      refreshCompanionMemory({ silent: true });
     }
   }
   if (document.readyState === 'complete') {

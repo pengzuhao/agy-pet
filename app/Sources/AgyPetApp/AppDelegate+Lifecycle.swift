@@ -73,14 +73,8 @@ extension AppDelegate {
         }
         quotaHoverOpenTimer?.invalidate()
         quotaHoverOpenTimer = nil
-        chatModeSilenceTimer?.invalidate()
-        chatModeSilenceTimer = nil
         clickCaptureSilenceTimer?.invalidate()
         clickCaptureSilenceTimer = nil
-        chatModeResumeTask?.cancel()
-        chatModeTurnTimeoutTask?.cancel()
-        chatTurnDetectTask?.cancel()
-        chatSTTKeepaliveTask?.cancel()
         packSwitchFallbackTask?.cancel()
         packSwitchSpeechTask?.cancel()
         bubbleController.hidePanel()
@@ -91,13 +85,8 @@ extension AppDelegate {
         petController.stopMouseTracking()
         stopLocalShowcase()
         hotkeyManager.unregister()
-        appWatcher.stop()
-        systemMonitor.stop()
-        previewMoodResetTask?.cancel()
         voiceRecognizer.cancel()
-        voiceEngine.shutdown()
         audioManager.bargeIn()
-        daemon.stopVoiceWebSocket()
         if !isRelaunching {
             // Synchronously tear down agy-petd + voice-engine process group so zero orphan processes remain.
             daemon.shutdownManagedDaemonSync()
@@ -107,7 +96,7 @@ extension AppDelegate {
     }
 
     /// Acquires or releases macOS App Nap prevention dynamically so idle timers/GPU can be
-    /// coalesced by macOS when no voice capture, voice chat, or audio playback is active.
+    /// coalesced by macOS when no voice capture or audio playback is active.
     func updateAppNapPrevention(active: Bool, reason: String = "AGY-Pet active voice or audio session") {
         if active {
             guard appNapActivityToken == nil else { return }
@@ -121,16 +110,12 @@ extension AppDelegate {
         }
     }
 
-    /// Synchronizes App Nap prevention with live voice chat, recording, and playback states.
+    /// Synchronizes App Nap prevention with live voice recording and one-way TTS playback.
     func syncAppNapPrevention() {
-        let shouldHold = isChatModeActive
-            || activeVoiceMode != nil
+        let shouldHold = activeVoiceMode != nil
             || isDictationRecording
-            || isOwnerVoiceEnrolling
             || isAudioSpeaking
             || audioManager.playbackState.isActive
-            || voiceEngine.isPlayingStream
-            || voiceEngine.isCapturing
         updateAppNapPrevention(active: shouldHold)
     }
 
@@ -250,8 +235,7 @@ extension AppDelegate {
                     petWindowEnabled: next.petWindowEnabled,
                     ttsEnabled: next.ttsEnabled,
                     sttEnabled: next.sttEnabled,
-                    companionEnabled: next.companionEnabled,
-                    systemMonitorEnabled: next.systemMonitorEnabled
+                    companionEnabled: next.companionEnabled
                 )
                 applyConfigLocally(next, updatePack: false)
             } else {
@@ -286,8 +270,7 @@ extension AppDelegate {
                 NSApp.applicationIconImage = icon
             }
         } else if policyChanged {
-            // Keep pet floating smoothly after runtime toggle hides Dock icon (skip at launch before anti-screenshare applies)
-            if !isManuallyHidden && !isAutoHidden {
+            if !isManuallyHidden {
                 petController.panel.orderFrontRegardless()
             }
         }
@@ -527,7 +510,6 @@ extension AppDelegate {
             ))
         }
         daemon.startSSE()
-        daemon.startVoiceWebSocket()
     }
 
     func syncAllFromDaemon() async {
@@ -537,19 +519,13 @@ extension AppDelegate {
         async let voicesTask = daemon.fetchVoices()
         async let packsTask = daemon.fetchPacks()
         async let providersTask = daemon.fetchVoiceProviders()
-        async let ownerVoiceprintTask = daemon.fetchOwnerVoiceprintStatus()
 
-        let (health, state, fetchedPersonas, fetchedVoices, fetchedPacks, providers, ownerVP) = await (
-            healthTask, stateTask, personasTask, voicesTask, packsTask, providersTask, ownerVoiceprintTask
+        let (health, state, fetchedPersonas, fetchedVoices, fetchedPacks, providers) = await (
+            healthTask, stateTask, personasTask, voicesTask, packsTask, providersTask
         )
 
         self.latestHealth = health
         self.voiceProviderStatus = providers
-        if let ownerVP = ownerVP {
-            self.ownerVoiceprintStatus = ownerVP
-            self.settingsController.updateOwnerVoiceprintStatus(ownerVP)
-        }
-        self.syncChatSpeakerLockStateForConfigOrOwnerChange()
         self.personas = fetchedPersonas
         self.voices = fetchedVoices
         self.packs = fetchedPacks.isEmpty ? PackInfo.defaults : fetchedPacks
@@ -560,7 +536,6 @@ extension AppDelegate {
         if let snapshot = state {
             applyDaemonSnapshot(snapshot)
         }
-        // Defense-in-depth: if initial pack load ran before daemon was reachable, reload pack now.
         if !petController.hasLoadedPetMedia {
             petController.setPack(packId: config.packId, archetype: activePack?.archetype, daemonBaseURL: daemon.baseURL.absoluteString)
         }
@@ -579,16 +554,11 @@ extension AppDelegate {
             self.latestQuota = quota
         }
         let activeList = snapshot.activeSessions ?? []
-        let pendingCount = snapshot.pendingApprovals ?? 0
-        let effectiveApprovalCount = max(activeList.filter { $0.status == "approval" }.count, pendingCount)
         petController.setTasksState(
             active: activeList,
-            pendingApprovals: pendingCount,
             completed: snapshot.completedTasks ?? []
         )
-        statusBarController.runningTaskCount = activeList.filter { $0.status != "approval" }.count
-        statusBarController.pendingApprovalCount = effectiveApprovalCount
-        systemMonitor.syncSnoozedCategoriesFromDaemon(snapshot.snoozedCategoryNames)
+        statusBarController.runningTaskCount = activeList.count
 
         let daemonShowcase = snapshot.showcaseActive ?? false
         if daemonShowcase {
@@ -599,23 +569,15 @@ extension AppDelegate {
             syncShowcaseUI()
         }
 
-        let inExplicitVoiceReply = activeVoiceMode != nil || isChatModeActive || Date() < userVoiceReplyGraceUntil
-        let rawState = PetState(rawValue: snapshot.state) ?? .idle
-        let nextState: PetState = (isQuietMeetingActive && !inExplicitVoiceReply && rawState == .speaking)
-            ? (activeList.isEmpty ? .idle : .working)
-            : rawState
+        let nextState = PetState(rawValue: snapshot.state) ?? .idle
         self.lastDaemonState = nextState
         if !isAudioSpeaking && nextState != petController.currentState {
             petController.setState(nextState)
         }
-        let iconState: PetState = effectiveApprovalCount > 0
-            ? .approval
-            : (isAudioSpeaking ? .speaking : nextState)
+        let iconState: PetState = isAudioSpeaking ? .speaking : nextState
         statusBarController.updateIcon(state: iconState, connected: daemonConnected)
 
-        if let approval = snapshot.approval {
-            bubbleController.showApproval(approval)
-        } else if let bubble = snapshot.bubble, !bubble.text.isEmpty, !isQuietMeetingActive {
+        if let bubble = snapshot.bubble, !bubble.text.isEmpty {
             if bubble.id.isEmpty || bubble.id != lastDisplayedBubbleID {
                 lastDisplayedBubbleID = bubble.id
                 if !(config.ttsEnabled && bubble.kind == "speech_sync") {
@@ -694,10 +656,8 @@ extension AppDelegate {
 
                 let canSpeakGreeting = daemonConnected
                     && config.ttsEnabled
-                    && !isQuietMeetingActive
                     && activeVoiceMode == nil
-                    && !isChatModeActive
-                    && petController.currentState != .approval
+                    && !isDictationRecording
                 if canSpeakGreeting {
                     let voiceId = config.voiceId
                     let speechSeq = packSwitchSpeechSeq
@@ -735,11 +695,8 @@ extension AppDelegate {
         let hadPriorSwitchAudio = (packSwitchSpeechTask != nil || activePackSwitchId != nil)
         packSwitchSpeechTask?.cancel()
         packSwitchSpeechTask = nil
-        if hadPriorSwitchAudio && activeVoiceMode == nil && !isChatModeActive {
+        if hadPriorSwitchAudio && activeVoiceMode == nil {
             audioManager.bargeIn()
-            if daemonConnected {
-                Task { await daemon.sendBargeIn() }
-            }
         }
 
         let switchId = UUID().uuidString
@@ -808,10 +765,7 @@ extension AppDelegate {
         let oldPackId = prevConfig.packId
         let packIdChanged = (oldPackId != newConfig.packId)
         self.config = newConfig
-        appWatcher.config = newConfig
-        systemMonitor.config = newConfig
         audioManager.isMuted = !newConfig.ttsEnabled
-        voiceEngine.isMuted = !newConfig.ttsEnabled
 
         if forceAll || prevConfig.antiScreenshare != newConfig.antiScreenshare {
             petController.applyAntiScreenshare(newConfig.antiScreenshare)
@@ -848,15 +802,8 @@ extension AppDelegate {
         if forceAll || packIdChanged || announceMotionPolicy || prevConfig.motionPolicy(for: oldPackId) != nextMotionPolicy {
             petController.setMotionPolicy(nextMotionPolicy, packId: newConfig.packId, announce: announceMotionPolicy)
         }
-        if forceAll || prevConfig.systemMonitorEnabled != newConfig.systemMonitorEnabled
-            || prevConfig.topPillMode != newConfig.topPillMode
-            || prevConfig.manualMood != newConfig.manualMood {
-            petController.setSystemState(
-                systemMonitor.metrics,
-                enabled: newConfig.systemMonitorEnabled,
-                topPillMode: newConfig.topPillMode,
-                manualMood: newConfig.manualMood
-            )
+        if forceAll || prevConfig.manualMood != newConfig.manualMood {
+            petController.setManualMood(newConfig.manualMood)
         }
         if forceAll || prevConfig.fxLevel != newConfig.fxLevel {
             petController.setFxLevel(newConfig.fxLevel)
@@ -889,42 +836,18 @@ extension AppDelegate {
             voiceRecognizer.activePackId = newConfig.packId
             voiceRecognizer.contextualStrings = AppConfig.effectiveSTTHotwords(newConfig.sttHotwords, activePack: activePack)
         }
-        if forceAll || prevConfig.speakerGuestBypass != newConfig.speakerGuestBypass || prevConfig.speakerLockEnabled != newConfig.speakerLockEnabled {
-            syncChatSpeakerLockStateForConfigOrOwnerChange()
-        }
         if forceAll || prevConfig.isVoiceChatAvailable != newConfig.isVoiceChatAvailable {
             petController.setVoiceChatAvailable(newConfig.isVoiceChatAvailable)
         }
-        if !newConfig.ttsEnabled && (audioManager.playbackState.isActive || voiceEngine.isPlayingStream) {
-            _ = voiceEngine.stopStreamPlayback(reason: "tts_disabled")
+        if !newConfig.ttsEnabled && audioManager.playbackState.isActive {
             audioManager.bargeIn()
         }
         if !newConfig.sttEnabled || !newConfig.companionEnabled {
-            if isChatModeActive {
-                exitChatMode(reason: nil)
-            }
             if activeVoiceMode != nil {
                 cancelVoiceCapture()
             }
         }
         syncAppNapPrevention()
-        if forceAll || prevConfig.systemMonitorEnabled != newConfig.systemMonitorEnabled {
-            if newConfig.systemMonitorEnabled {
-                if !appWatcher.isRunning {
-                    appWatcher.start()
-                }
-                if !systemMonitor.isRunning {
-                    systemMonitor.start()
-                }
-            } else {
-                if appWatcher.isRunning {
-                    appWatcher.stop()
-                }
-                if systemMonitor.isRunning {
-                    systemMonitor.stop()
-                }
-            }
-        }
         if forceAll || prevConfig.petWindowEnabled != newConfig.petWindowEnabled {
             if !newConfig.petWindowEnabled {
                 stopLocalShowcase()
@@ -1030,7 +953,6 @@ extension AppDelegate {
             }
         }
         if let anti = patch["antiScreenshare"] as? Bool { next.antiScreenshare = anti }
-        if let approval = patch["approvalEnabled"] as? Bool { next.approvalEnabled = approval }
         if let sceneBg = patch["sceneBackground"] as? Bool { next.sceneBackground = sceneBg }
         if let autoLife = patch["autonomousLife"] as? Bool { next.autonomousLife = autoLife }
         if let patrol = patch["patrolEnabled"] as? Bool { next.patrolEnabled = patrol }
@@ -1040,8 +962,7 @@ extension AppDelegate {
         let patchTTS = patch["ttsEnabled"] as? Bool
         let patchSTT = patch["sttEnabled"] as? Bool
         let patchCompanion = patch["companionEnabled"] as? Bool
-        let patchSysMon = patch["systemMonitorEnabled"] as? Bool
-        let hasIndividualServiceToggle = (patchPetWindow != nil || patchTTS != nil || patchSTT != nil || patchCompanion != nil || patchSysMon != nil)
+        let hasIndividualServiceToggle = (patchPetWindow != nil || patchTTS != nil || patchSTT != nil || patchCompanion != nil)
 
         if let mode = patchRuntimeMode, mode != "custom" {
             next.applyRuntimeModePreset(mode)
@@ -1056,38 +977,24 @@ extension AppDelegate {
             effectivePatch["companionModel"] = normalizedModel
             companionEffectiveModel = normalizedModel.isEmpty ? companionAutoEffectiveModel : normalizedModel
         }
-        if let knowledgeRead = patch["companionKnowledgeReadEnabled"] as? Bool {
-            next.companionKnowledgeReadEnabled = knowledgeRead
+        if let rawRealtime = patch["realtimeVoiceProvider"] as? String {
+            let normRealtime = AppConfig.normalizeRealtimeVoiceProvider(rawRealtime)
+            next.realtimeVoiceProvider = normRealtime
+            effectivePatch["realtimeVoiceProvider"] = normRealtime
         }
-        if let ideContext = patch["companionIdeContextEnabled"] as? Bool {
-            next.companionIdeContextEnabled = ideContext
-        }
-        if let profileEnabled = patch["companionProfileEnabled"] as? Bool {
-            next.companionProfileEnabled = profileEnabled
-        }
-        if let sysMon = patchSysMon { next.systemMonitorEnabled = sysMon }
         if hasIndividualServiceToggle || patchRuntimeMode == "custom" {
             next.runtimeMode = AppConfig.deriveRuntimeMode(
                 petWindowEnabled: next.petWindowEnabled,
                 ttsEnabled: next.ttsEnabled,
                 sttEnabled: next.sttEnabled,
-                companionEnabled: next.companionEnabled,
-                systemMonitorEnabled: next.systemMonitorEnabled
+                companionEnabled: next.companionEnabled
             )
         }
 
-        if let mPerf = patch["monitorPerfEnabled"] as? Bool { next.monitorPerfEnabled = mPerf }
-        if let mPower = patch["monitorPowerEnabled"] as? Bool { next.monitorPowerEnabled = mPower }
-        if let mNet = patch["monitorNetworkEnabled"] as? Bool { next.monitorNetworkEnabled = mNet }
-        if let mWell = patch["monitorWellnessEnabled"] as? Bool { next.monitorWellnessEnabled = mWell }
-        if let mScene = patch["monitorSceneEnabled"] as? Bool { next.monitorSceneEnabled = mScene }
-        if let mSound = patch["monitorSoundEnabled"] as? Bool { next.monitorSoundEnabled = mSound }
-        if let pillMode = patch["topPillMode"] as? String { next.topPillMode = pillMode }
         if let manMood = patch["manualMood"] as? String { next.manualMood = manMood }
         if let bPos = patch["bubblePosition"] as? String { next.bubblePosition = AppConfig.normalizeBubblePosition(bPos) }
         if let fx = patch["fxLevel"] as? String { next.fxLevel = AppConfig.normalizeFxLevel(fx) }
         if let ms = patch["motionSpeed"] as? String { next.motionSpeed = AppConfig.normalizeMotionSpeed(ms) }
-        if let jealous = patch["jealousyEnabled"] as? Bool { next.jealousyEnabled = jealous }
         if let sttBackend = patch["sttBackend"] as? String {
             next.sttBackend = AppConfig.normalizeSTTBackend(sttBackend)
         }
@@ -1099,29 +1006,6 @@ extension AppDelegate {
         }
         if let sttFinalize = patch["sttFinalizeTimeoutSec"] as? Double {
             next.sttFinalizeTimeoutSec = min(3.0, max(0.4, sttFinalize))
-        }
-        if let speakerLock = patch["speakerLockEnabled"] as? Bool {
-            next.speakerLockEnabled = speakerLock
-        }
-        if let speakerMode = patch["speakerLockMode"] as? String {
-            next.speakerLockMode = AppConfig.normalizeSpeakerLockMode(speakerMode)
-        }
-        if let guestBypass = patch["speakerGuestBypass"] as? Bool {
-            next.speakerGuestBypass = guestBypass
-        }
-        if let guestWake = patch["speakerGuestWakeEnabled"] as? Bool {
-            next.speakerGuestWakeEnabled = guestWake
-        }
-        if let wakeWords = patch["speakerGuestWakeWords"] as? [String] {
-            next.speakerGuestWakeWords = wakeWords
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-        }
-        if let overlapSep = patch["speakerOverlapSepEnabled"] as? Bool {
-            next.speakerOverlapSepEnabled = overlapSep
-        }
-        if let neuralVad = patch["neuralVadEnabled"] as? Bool {
-            next.neuralVadEnabled = neuralVad
         }
         if let reportMode = patch["taskReportMode"] as? String { next.taskReportMode = reportMode }
         var idleMotionChangedForActivePack = false

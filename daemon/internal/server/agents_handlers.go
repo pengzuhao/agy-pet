@@ -15,7 +15,6 @@ import (
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agents"
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
-	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 )
@@ -99,75 +98,6 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 
 	case "PreToolUse":
 		s.deps.Machine.UpsertSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
-		tc := normalizedEventToToolCall(ev)
-		isRisky, riskSummary, riskCmd := approval.IsHighRisk(tc, cfg)
-		if cfg.ApprovalEnabled && isRisky {
-			timeoutSec := cfg.ApprovalTimeoutSec
-			if timeoutSec < 5 {
-				timeoutSec = 30
-			}
-			cmdStr := riskCmd
-			if cmdStr == "" {
-				cmdStr = ev.Command
-			}
-			summary := tagPrefix + riskSummary
-			if strings.TrimSpace(riskSummary) == "" {
-				summary = tagPrefix + "执行高危操作：" + ev.ToolName
-			}
-			if cmdStr != "" {
-				summary = tagPrefix + cmdStr
-				if len([]rune(summary)) > 72 {
-					summary = string([]rune(summary)[:72]) + "…"
-				}
-			}
-			reqObj := s.deps.Approvals.CreateWithAgent(ev.AgentID, ev.AgentName, ev.ToolName, summary, cmdStr, ev.ConversationID, timeoutSec)
-			bubbleLine := tagPrefix + p.PickLineForUser("approval", cfg.UserNickname)
-			s.deps.Machine.SetSessionApprovalWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ToolName, summary)
-			s.deps.Machine.SetPendingApprovals(s.deps.Approvals.List())
-			s.deps.Machine.SetApproval(&reqObj, bubbleLine)
-			s.deps.Hub.Broadcast("approval_request", reqObj)
-			s.emitCueForVoice(model.CueAlert, cfg.VoiceID, "", model.EmotionWorried, true)
-
-			decision, timedOut := s.deps.Approvals.Wait(r.Context(), reqObj.RequestID, time.Duration(timeoutSec)*time.Second)
-			s.deps.Hub.Broadcast("approval_resolved", model.ApprovalResolved{
-				RequestID: reqObj.RequestID,
-				Decision:  decision,
-			})
-			// Update the session BEFORE broadcasting approval/FSM state, and use SetStateFromHook
-			// so StateApproval is never overwritten while another approval remains pending.
-			switch decision {
-			case "allow":
-				s.deps.Machine.UpsertSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ModelName, ev.Cwd, ev.ToolName, "", "working")
-			case "deny":
-				s.deps.Machine.UpsertSessionWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ModelName, ev.Cwd, ev.ToolName, "", "thinking")
-			default:
-				s.deps.Machine.SetSessionApprovalWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ToolName, tagPrefix+"等待确认")
-			}
-			remainingReqs := s.deps.Approvals.List()
-			s.deps.Machine.SetPendingApprovals(remainingReqs)
-			nextApr := s.deps.Approvals.Current()
-			s.deps.Machine.SetApproval(nextApr, "")
-			if nextApr == nil {
-				switch decision {
-				case "allow":
-					s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 4000, "status", 0)
-				case "deny":
-					s.deps.Machine.SetStateFromHook(model.StateIdle, tagPrefix+"已拦截该高风险操作！", model.EmotionTsundere, 4000, "status", 0)
-				default:
-					s.deps.Machine.SetStateFromHook(model.StateApproval, "", model.EmotionNeutral, 3000, "status", 0)
-				}
-			}
-			reason := ""
-			if decision == "deny" {
-				reason = "Denied by user via AGY-Pet"
-			} else if decision != "allow" && timedOut {
-				reason = "Approval timed out in AGY-Pet"
-			}
-			writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, decision, reason))
-			return
-		}
-		// When AGY-Pet popup approval is disabled, keep status as working; external agents
-		// emit explicit Notification(permission_prompt) hooks when actually awaiting confirmation.
 		s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 0, "status", 0)
 		writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, "allow", ""))
 
@@ -207,12 +137,6 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			nextState = model.StateError
 			em = model.EmotionWorried
 		}
-		quietMeeting := s.isQuietMeetingMode()
-		if quietMeeting {
-			log.Printf("voice task_report skipped: agent=%s convID=%s skipped_reason=in_meeting", ev.AgentName, ev.ConversationID)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-			return
-		}
 		shouldSpeak := cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled && rawSummary != ""
 		if shouldSpeak {
 			finalState := nextState
@@ -233,15 +157,6 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 		msg := strings.TrimSpace(ev.Message)
 		if msg == "" {
 			msg = strings.TrimSpace(ev.Summary)
-		}
-		bodyLower := strings.ToLower(string(body))
-		if strings.Contains(bodyLower, "permission_prompt") || strings.Contains(bodyLower, "elicitation_dialog") || strings.Contains(bodyLower, `"status":"approval"`) || strings.Contains(bodyLower, `"status":"waiting_approval"`) {
-			reason := msg
-			if reason == "" {
-				reason = tagPrefix + "等待审批确认"
-			}
-			s.deps.Machine.SetSessionApprovalWithAgent(ev.ConversationID, ev.AgentID, ev.AgentName, ev.ToolName, reason)
-			s.deps.Machine.SetStateFromHook(model.StateApproval, "", p.EmotionForState(model.StateApproval), 0, "status", 0)
 		}
 		if msg != "" {
 			s.deps.Machine.ShowBubble(tagPrefix+msg, p.EmotionForState(model.StateSpeaking), 5200, "status")
@@ -281,8 +196,6 @@ func (s *Server) handleAgentWebhookEvent(w http.ResponseWriter, r *http.Request)
 		hookEvent = "UserPromptSubmit"
 	case "working", "tool":
 		hookEvent = "PostToolUse"
-	case "approval", "waiting_approval", "permission":
-		hookEvent = "Notification"
 	case "done", "complete", "error", "failed":
 		hookEvent = "Stop"
 	default:
@@ -303,39 +216,6 @@ func (s *Server) handleAgentWebhookEvent(w http.ResponseWriter, r *http.Request)
 	cloned.SetPathValue("agent", canonAgent)
 	cloned.SetPathValue("event", hookEvent)
 	s.handleAgentHook(w, cloned)
-}
-
-func normalizedEventToToolCall(ev agents.NormalizedHookEvent) *model.ToolCall {
-	args := make(map[string]any)
-	if ev.Raw != nil {
-		for k, v := range ev.Raw {
-			if strings.EqualFold(k, "BypassSandbox") || strings.EqualFold(k, "bypass_sandbox") ||
-				strings.EqualFold(k, "BlockedOnUser") || strings.EqualFold(k, "blocked_on_user") {
-				args[k] = v
-			}
-		}
-		for _, key := range []string{"tool_input", "toolInput", "input", "args"} {
-			if sub, ok := ev.Raw[key].(map[string]any); ok {
-				for k, v := range sub {
-					args[k] = v
-				}
-				break
-			}
-		}
-	}
-	if ev.Command != "" {
-		if _, hasCmd := args["command"]; !hasCmd {
-			if _, hasCL := args["CommandLine"]; !hasCL {
-				if _, hasCLLower := args["commandLine"]; !hasCLLower {
-					args["command"] = ev.Command
-				}
-			}
-		}
-	}
-	return &model.ToolCall{
-		Name: ev.ToolName,
-		Args: args,
-	}
 }
 
 // dispatchVoiceTaskMultiAgent routes voice dispatch requests to Antigravity LS (default when
@@ -382,8 +262,7 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 				em = model.EmotionWorried
 				st = model.StateError
 			}
-			quietMeeting := s.isQuietMeetingMode()
-			if !quietMeeting && curCfg.TTSEnabled && curCfg.TaskReportMode != model.TaskReportOff && curCfg.TaskReportMode != model.TaskReportBubbleOnly {
+			if curCfg.TTSEnabled && curCfg.TaskReportMode != model.TaskReportOff && curCfg.TaskReportMode != model.TaskReportBubbleOnly {
 				s.deps.Machine.SetState(st, "", em, 0, "status", 5*time.Second)
 				s.speakTaskReport(res.AgentName, isErr, true, agy.PrepareTextForSummary(rawSummary, 2000), prompt, line, em, st, 5*time.Second)
 			} else if curCfg.TaskReportMode != model.TaskReportOff {

@@ -15,7 +15,7 @@
     }, 1800);
   }
 
-  // Personas & Personalization Capsules (Decoupled ChatterLevel vs VoiceVerbosity)
+  // Personas & Personalization Capsules
   const presetNicks = ['', '主人', '老板', '哥们'];
   const nickCustomInput = document.getElementById('nick-custom-input');
   const nickCustomSave = document.getElementById('nick-custom-save');
@@ -108,7 +108,7 @@
       state.config.chatterLevel = level;
       syncPersonaPrefs();
       core.saveConfigPatch({ chatterLevel: level });
-      flashVoiceToast('待机搭话频率已更新（不影响聊天输出量）');
+      flashVoiceToast('待机搭话频率已更新');
     });
   });
 
@@ -118,7 +118,7 @@
       state.config.voiceVerbosity = verbosity;
       syncPersonaPrefs();
       core.saveConfigPatch({ voiceVerbosity: verbosity });
-      flashVoiceToast('聊天输出量档位已实时生效');
+      flashVoiceToast('问答输出量档位已实时生效');
     });
   });
 
@@ -200,7 +200,7 @@
   function renderVoices() {
     const grid = document.getElementById('voice-grid');
     if (!grid) return;
-    const activeVoiceId = state.config.voiceId === 'healing_loli' ? 'mochi_moe' : state.config.voiceId;
+    const activeVoiceId = state.config.voiceId === 'healing_loli' ? 'neko_sweet' : state.config.voiceId;
     const sig = state.voices.map((v) => `${v.id}|${v.name}|${v.isCustom ? 1 : 0}`).join(';;');
     if (sig === lastVoicesSig && grid.children.length > 0) {
       grid.querySelectorAll('.choice-card').forEach((card) => {
@@ -322,7 +322,6 @@
       const name = (document.getElementById('cp-name')?.value || '').trim();
       const description = (document.getElementById('cp-desc')?.value || '').trim();
       const defaultUserAddr = (document.getElementById('cp-addr')?.value || '').trim();
-      const jealousyLevel = Number(document.getElementById('cp-jealousy')?.value || 3);
       const systemPrompt = (document.getElementById('cp-prompt')?.value || '').trim();
       const sampleLine = (document.getElementById('cp-sample')?.value || '').trim();
       if (!name || !systemPrompt) {
@@ -336,7 +335,7 @@
         const resp = await fetch(`${base}/api/personas/import`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name, description, defaultUserAddr, jealousyLevel, systemPrompt, sampleLine, activate: true })
+          body: JSON.stringify({ name, description, defaultUserAddr, systemPrompt, sampleLine, activate: true })
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok || !data.ok) {
@@ -484,42 +483,14 @@
     });
   }
 
-  // =========================================================================
-  // Local Voice Engine Primary Zone (TTS, STT, Silence, SSOT Hotwords Tags)
-  // =========================================================================
+  // Local Voice Engine Controls & SSOT Hotwords
   const swTts = document.getElementById('sw-tts');
   const selSTTBackend = document.getElementById('sel-stt-backend');
-  const sttSilenceSlider = document.getElementById('stt-silence-slider');
-  const sttSilencePill = document.getElementById('stt-silence-pill');
-  const swNeuralVad = document.getElementById('sw-neural-vad');
-  const swSpeakerLock = document.getElementById('sw-speaker-lock');
-  const selSpeakerLockMode = document.getElementById('sel-speaker-lock-mode');
-  const btnResetSpeakerLock = document.getElementById('btn-reset-speaker-lock');
-  const swSpeakerGuestBypass = document.getElementById('sw-speaker-guest-bypass');
-  const swSpeakerGuestWake = document.getElementById('sw-speaker-guest-wake');
-  const guestWakeDynamicHint = document.getElementById('guest-wake-dynamic-hint');
-  const inputSpeakerGuestWakeWords = document.getElementById('input-speaker-guest-wake-words');
-  const swSpeakerOverlapSep = document.getElementById('sw-speaker-overlap-sep');
-  const speakerOverlapSepSub = document.getElementById('speaker-overlap-sep-sub');
-  const micIsolationRow = document.getElementById('mic-isolation-row');
-  const micIsolationBadge = document.getElementById('mic-isolation-badge');
-  const ownerVpStatusPill = document.getElementById('owner-vp-status-pill');
-  const ownerVpActions = document.getElementById('owner-vp-actions');
-  const btnOwnerVpEnroll = document.getElementById('btn-owner-vp-enroll');
-  const btnOwnerVpReenroll = document.getElementById('btn-owner-vp-reenroll');
-  const btnOwnerVpDelete = document.getElementById('btn-owner-vp-delete');
-  const ownerVpRecorder = document.getElementById('owner-vp-recorder');
-  const ownerVpRecDot = document.getElementById('owner-vp-rec-dot');
-  const ownerVpRecLabel = document.getElementById('owner-vp-rec-label');
-  const ownerVpTimer = document.getElementById('owner-vp-timer');
-  const ownerVpLevelFill = document.getElementById('owner-vp-level-fill');
-  const ownerVpVoicedMeta = document.getElementById('owner-vp-voiced-meta');
-  const btnOwnerVpFinish = document.getElementById('btn-owner-vp-finish');
-  const btnOwnerVpCancel = document.getElementById('btn-owner-vp-cancel');
-  const ownerVpBanner = document.getElementById('owner-vp-banner');
   const voiceLocalBadge = document.getElementById('voice-local-badge');
   const voiceLocalSttChip = document.getElementById('voice-local-stt-chip');
   const voiceLocalTtsChip = document.getElementById('voice-local-tts-chip');
+  const realtimeProviderBadge = document.getElementById('realtime-provider-badge');
+  const btnTriggerRealtimeVoice = document.getElementById('btn-trigger-realtime-voice');
 
   const sttHotwordsCount = document.getElementById('stt-hotwords-count');
   const sttHotwordsTags = document.getElementById('stt-hotwords-tags');
@@ -529,14 +500,10 @@
   const btnSttHotwordsReset = document.getElementById('btn-stt-hotwords-reset');
 
   const DEFAULT_SSOT_HOTWORDS = [
-    'Antigravity', 'AGY-Pet', '大肥鱼', 'DeepSeek',
-    'Claude', 'Gemini', 'GPT', 'Qwen', 'Qwen3',
-    'Kubernetes', 'K8s', 'Docker', 'GitHub', 'API', 'MCP',
+    'Antigravity', 'AGY-Pet', 'DeepSeek', 'Claude', 'Gemini', 'Gemini 大小姐',
+    'GPT', 'Qwen', 'Qwen3', 'Kubernetes', 'K8s', 'Docker', 'GitHub', 'API', 'MCP',
     'Swift', 'Go', 'Python', 'MLX', 'Daemon', 'Cursor',
-    'PR', 'CPU', 'RAM', 'SSE', 'Pod', 'Bug', 'Commit', 'Deploy',
-    'Grok', 'Grok 娘', 'Claude 大小姐', 'Gemini 娘', 'GPT 大小姐', 'G姐',
-    '千问娘', '美女豆姐', '豆姐', '憨批豆包', '豆包',
-    '阿虾', 'OpenClaw', '禅豚大师', '小麦机'
+    'PR', 'CPU', 'RAM', 'SSE', 'Pod', 'Bug', 'Commit', 'Deploy'
   ];
   const DEFAULT_HOTWORD_SET = new Set(DEFAULT_SSOT_HOTWORDS.map((w) => w.toLowerCase()));
   const HOTWORDS_COLLAPSED_LIMIT = 18;
@@ -589,9 +556,7 @@
     if (btnSttHotwordsExpand) {
       if (needFold) {
         btnSttHotwordsExpand.style.display = '';
-        btnSttHotwordsExpand.textContent = hotwordsExpanded
-          ? '收起词库'
-          : `展开全部 (${ordered.length})`;
+        btnSttHotwordsExpand.textContent = hotwordsExpanded ? '收起词库' : `展开全部 (${ordered.length})`;
       } else {
         btnSttHotwordsExpand.style.display = 'none';
       }
@@ -633,7 +598,6 @@
       flashVoiceToast('该专词已在专词本中');
       return;
     }
-    // Prepend new custom terms so they always get top priority in dynamic top-15 selection.
     const next = added.concat(current).slice(0, 64);
     state.config.sttHotwords = next;
     renderHotwordsTags();
@@ -641,9 +605,7 @@
     flashVoiceToast(added.length === 1 ? `已添加专词「${added[0]}」` : `已添加 ${added.length} 个专词`);
   }
 
-  if (btnSttHotwordAdd) {
-    btnSttHotwordAdd.addEventListener('click', addHotwordsFromInput);
-  }
+  if (btnSttHotwordAdd) btnSttHotwordAdd.addEventListener('click', addHotwordsFromInput);
   if (sttHotwordInput) {
     sttHotwordInput.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {
@@ -672,8 +634,7 @@
     const rt = state.voiceRuntime || {};
     const h = state.health || {};
     const vp = state.voiceProviders || null;
-    const isWin = !!core.isWindowsPlatform;
-    const engineBrand = isWin ? 'ONNX' : 'MLX';
+    const engineBrand = core.isWindowsPlatform ? 'ONNX' : 'MLX';
     const procStatus = String(rt.processStatus || h.ttsStatus || '').toLowerCase();
     const running = procStatus === 'ready' || procStatus === 'running';
     const cloudActive = !!(vp && vp.cloud_enabled && (
@@ -697,273 +658,35 @@
 
     if (voiceLocalSttChip) {
       const b = state.config.sttBackend || 'qwen3_asr';
-      if (b === 'sensevoice') {
-        voiceLocalSttChip.textContent = 'STT · SenseVoiceSmall（静音修剪 + 300s 保活）';
-      } else if (b === 'apple') {
-        voiceLocalSttChip.textContent = 'STT · macOS 系统原生识别';
-      } else {
-        voiceLocalSttChip.textContent = 'STT · Qwen3-ASR（静音修剪 + 300s 保活）';
-      }
+      if (b === 'sensevoice') voiceLocalSttChip.textContent = 'STT · SenseVoiceSmall（静音修剪 + 300s 保活）';
+      else if (b === 'apple') voiceLocalSttChip.textContent = 'STT · macOS 系统原生识别';
+      else voiceLocalSttChip.textContent = 'STT · Qwen3-ASR（静音修剪 + 300s 保活）';
     }
     if (voiceLocalTtsChip) {
       voiceLocalTtsChip.textContent = state.config.ttsEnabled
-        ? 'TTS · Qwen3-TTS（24kHz PCM 流式）'
+        ? 'TTS · Qwen3-TTS（单向音频播报）'
         : 'TTS · 已静音（本地模型保留）';
     }
-  }
-
-  // =========================================================================
-  // Persistent Owner Voiceprint Enrollment & Guest Mode Controls
-  // =========================================================================
-  let ownerEnrollState = 'idle'; // 'idle' | 'recording' | 'uploading' | 'done' | 'error'
-  let ownerBannerTimer = null;
-
-  function setOwnerBanner(text, kind) {
-    if (!ownerVpBanner) return;
-    clearTimeout(ownerBannerTimer);
-    if (!text) {
-      ownerVpBanner.style.display = 'none';
-      ownerVpBanner.textContent = '';
-      ownerVpBanner.className = 'owner-vp-banner';
-      return;
-    }
-    ownerVpBanner.textContent = text;
-    ownerVpBanner.className = `owner-vp-banner${kind ? ' is-' + kind : ''}`;
-    ownerVpBanner.style.display = '';
-    if (kind === 'ok') {
-      ownerBannerTimer = setTimeout(() => {
-        if (ownerVpBanner && ownerVpBanner.classList.contains('is-ok')) {
-          ownerVpBanner.style.display = 'none';
-        }
-      }, 5000);
+    if (realtimeProviderBadge) {
+      const rp = String(state.config.realtimeVoiceProvider || 'none').trim().toLowerCase();
+      realtimeProviderBadge.textContent = (!rp || rp === 'none') ? '未接入 · none' : `已配置 · ${rp}`;
     }
   }
 
-  function renderOwnerVoiceprintStatus(rawStatus) {
-    const vp = rawStatus || state.ownerVoiceprint;
-    const enrolled = !!(vp && vp.enrolled);
-    const speechSec = Math.max(0, Number((vp && vp.speechSec) || 0));
-    const isBusy = ownerEnrollState === 'recording' || ownerEnrollState === 'uploading';
-    const hasNative = !!core.bridge;
-
-    if (ownerVpStatusPill) {
-      if (enrolled) {
-        const secLabel = speechSec > 0 ? `${speechSec.toFixed(1)}s · ` : '';
-        ownerVpStatusPill.textContent = `已录入主人声纹 (${secLabel}对话即锁)`;
-        ownerVpStatusPill.className = 'owner-vp-pill is-enrolled';
-      } else {
-        ownerVpStatusPill.textContent = '未录入 · 当前使用首句动态锁定';
-        ownerVpStatusPill.className = 'owner-vp-pill is-idle';
+  if (btnTriggerRealtimeVoice) {
+    btnTriggerRealtimeVoice.addEventListener('click', async () => {
+      const res = await core.triggerRealtimeVoice();
+      if (!res.bridged) {
+        const msg = (res.data && res.data.message) || res.error || '尚未接入实时语音模型，当前请使用按键问答或语音派活';
+        flashVoiceToast(msg);
       }
-    }
-
-    if (ownerVpActions) {
-      ownerVpActions.style.display = isBusy ? 'none' : '';
-    }
-    if (btnOwnerVpEnroll) {
-      btnOwnerVpEnroll.style.display = enrolled ? 'none' : '';
-      btnOwnerVpEnroll.disabled = isBusy || !hasNative;
-    }
-    if (btnOwnerVpReenroll) {
-      btnOwnerVpReenroll.style.display = enrolled ? '' : 'none';
-      btnOwnerVpReenroll.disabled = isBusy || !hasNative;
-    }
-    if (btnOwnerVpDelete) {
-      btnOwnerVpDelete.style.display = enrolled ? '' : 'none';
-      btnOwnerVpDelete.disabled = isBusy;
-    }
-    syncOverlapSepSubtitle(vp);
-  }
-
-  function syncOverlapSepSubtitle(rawStatus) {
-    if (!speakerOverlapSepSub) return;
-    const vp = rawStatus || state.ownerVoiceprint || {};
-    const voxAvail = !!(vp.voxlockAvailable ?? vp.voxlock_available);
-    const voxRefReady = !!(vp.voxlockRefReady ?? vp.voxlock_ref_ready);
-    if (voxAvail && voxRefReady) {
-      speakerOverlapSepSub.textContent = '已就绪 · 同秒重叠说话时自动按需抠出你的声音（单人对话零开销）';
-    } else if (voxAvail && !voxRefReady) {
-      speakerOverlapSepSub.textContent = '本地模型已就绪 · 录入或重新录入一次主人声纹即可启用';
-    } else {
-      speakerOverlapSepSub.textContent = '未检测到本地 VoxLock 模型（当前使用 1 秒滑动窗切片）';
-    }
-  }
-
-  function onOwnerEnrollProgress(payload) {
-    if (!payload || typeof payload !== 'object') return;
-    const nextState = String(payload.state || 'idle').toLowerCase();
-    ownerEnrollState = nextState;
-
-    const elapsed = Math.max(0, Number(payload.elapsedSec) || 0);
-    const target = Math.max(1, Number(payload.targetSec) || 8.0);
-    const level = Math.max(0, Math.min(1, Number(payload.level) || 0));
-    const voiced = Math.max(0, Number(payload.voicedSec) || 0);
-    const canFinishEarly = !!payload.canFinishEarly;
-
-    if (nextState === 'recording' || nextState === 'uploading') {
-      if (ownerVpRecorder) ownerVpRecorder.style.display = '';
-      setOwnerBanner('', '');
-      if (ownerVpTimer) {
-        ownerVpTimer.textContent = `${elapsed.toFixed(1)}s / ${target.toFixed(1)}s`;
-      }
-      if (ownerVpVoicedMeta) {
-        ownerVpVoicedMeta.textContent = nextState === 'uploading'
-          ? '正在本地提取 CAM++ 声纹特征…'
-          : `已录人声 ${voiced.toFixed(1)}s`;
-      }
-      if (ownerVpRecLabel) {
-        ownerVpRecLabel.textContent = nextState === 'uploading'
-          ? '录音完成 · 正在本地提取声纹向量…'
-          : '正在录音 · 请以自然音量朗读下方句子';
-      }
-      if (ownerVpRecDot) {
-        ownerVpRecDot.classList.toggle('is-uploading', nextState === 'uploading');
-      }
-      if (ownerVpLevelFill) {
-        const pct = nextState === 'uploading' ? 100 : Math.max(4, Math.round(level * 100));
-        ownerVpLevelFill.style.width = `${pct}%`;
-        ownerVpLevelFill.classList.toggle('is-uploading', nextState === 'uploading');
-      }
-      if (btnOwnerVpFinish) {
-        btnOwnerVpFinish.disabled = nextState === 'uploading' || !canFinishEarly;
-        btnOwnerVpFinish.textContent = nextState === 'uploading' ? '提取中…' : '提前完成';
-      }
-      if (btnOwnerVpCancel) {
-        btnOwnerVpCancel.disabled = nextState === 'uploading';
-      }
-    } else {
-      if (ownerVpRecorder) ownerVpRecorder.style.display = 'none';
-      if (ownerVpLevelFill) {
-        ownerVpLevelFill.style.width = '0%';
-        ownerVpLevelFill.classList.remove('is-uploading');
-      }
-      if (nextState === 'error') {
-        setOwnerBanner(`⚠️ ${payload.error || '主人声纹录入失败，请重试。'}`, 'err');
-      } else if (nextState === 'done') {
-        setOwnerBanner(`✓ ${payload.message || '主人声纹录入完成，连续聊天开局即锁。'}`, 'ok');
-        flashVoiceToast('主人声纹已保存');
-      } else if (payload.message) {
-        setOwnerBanner(payload.message, 'ok');
-        flashVoiceToast(payload.message);
-      } else {
-        setOwnerBanner('', '');
-      }
-    }
-    renderOwnerVoiceprintStatus(state.ownerVoiceprint);
-  }
-
-  if (btnOwnerVpEnroll) {
-    btnOwnerVpEnroll.addEventListener('click', () => {
-      setOwnerBanner('', '');
-      core.startOwnerVoiceEnroll();
     });
-  }
-  if (btnOwnerVpReenroll) {
-    btnOwnerVpReenroll.addEventListener('click', () => {
-      setOwnerBanner('', '');
-      core.startOwnerVoiceEnroll();
-    });
-  }
-  if (btnOwnerVpFinish) {
-    btnOwnerVpFinish.addEventListener('click', () => {
-      core.finishOwnerVoiceEnroll();
-    });
-  }
-  if (btnOwnerVpCancel) {
-    btnOwnerVpCancel.addEventListener('click', () => {
-      core.cancelOwnerVoiceEnroll();
-    });
-  }
-  if (btnOwnerVpDelete) {
-    btnOwnerVpDelete.addEventListener('click', () => {
-      setOwnerBanner('', '');
-      core.deleteOwnerVoiceprint();
-    });
-  }
-
-  function renderMicIsolationStatus(rawMode) {
-    if (!micIsolationRow || !micIsolationBadge) return;
-    const mode = String(rawMode || state.micIsolationMode || 'unknown');
-    if (core.isWindowsPlatform || !core.bridge || mode !== 'voiceIsolation') {
-      micIsolationRow.style.display = 'none';
-      return;
-    }
-    micIsolationRow.style.display = '';
-    micIsolationBadge.textContent = '系统语音突显已开启（Mac 3麦阵列定向收音）';
-    micIsolationBadge.className = 'mic-iso-badge is-on';
-  }
-
-  function resolveActivePackDisplayName() {
-    const packs = Array.isArray(state.packs) ? state.packs : [];
-    const active = packs.find((p) => p && p.id === state.config.packId);
-    if (active) {
-      const candidate = String(active.selfName || active.name || '').trim();
-      if (candidate) return candidate;
-    }
-    return '当前角色';
-  }
-
-  function parseWakeWordsInput(raw) {
-    const parts = String(raw || '').split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean);
-    const seen = new Set();
-    const out = [];
-    for (let i = 0; i < parts.length; i++) {
-      const term = parts[i].slice(0, 24);
-      const key = term.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        out.push(term);
-      }
-    }
-    return out.slice(0, 12);
-  }
-
-  function syncGuestWakeHint() {
-    if (!guestWakeDynamicHint) return;
-    const packLabel = resolveActivePackDisplayName();
-    guestWakeDynamicHint.textContent = `喊「${packLabel}」或「小宠物 / 桌宠」可解锁旁人提问，30秒内可连续追问`;
   }
 
   function syncSwitches() {
     syncPersonaPrefs();
     if (swTts) swTts.checked = !!state.config.ttsEnabled;
     if (selSTTBackend) selSTTBackend.value = state.config.sttBackend || 'qwen3_asr';
-    if (sttSilenceSlider) {
-      const sec = Math.min(8.0, Math.max(1.0, Number(state.config.sttSilenceTimeoutSec) || 2.8));
-      sttSilenceSlider.value = sec.toFixed(1);
-      if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
-    }
-    if (swNeuralVad) swNeuralVad.checked = state.config.neuralVadEnabled !== false;
-    const speakerLockOn = state.config.speakerLockEnabled !== false;
-    if (swSpeakerLock) swSpeakerLock.checked = speakerLockOn;
-    if (selSpeakerLockMode) {
-      const m = String(state.config.speakerLockMode || 'balanced').toLowerCase();
-      selSpeakerLockMode.value = (m === 'relaxed' || m === 'strict') ? m : 'balanced';
-      selSpeakerLockMode.disabled = !speakerLockOn;
-    }
-    if (swSpeakerGuestBypass) {
-      swSpeakerGuestBypass.checked = !!state.config.speakerGuestBypass;
-      swSpeakerGuestBypass.disabled = !speakerLockOn;
-    }
-    const guestWakeOn = state.config.speakerGuestWakeEnabled !== false;
-    if (swSpeakerGuestWake) {
-      swSpeakerGuestWake.checked = guestWakeOn;
-      swSpeakerGuestWake.disabled = !speakerLockOn;
-    }
-    if (inputSpeakerGuestWakeWords) {
-      const words = Array.isArray(state.config.speakerGuestWakeWords) ? state.config.speakerGuestWakeWords : [];
-      if (document.activeElement !== inputSpeakerGuestWakeWords) {
-        inputSpeakerGuestWakeWords.value = words.join(', ');
-      }
-      inputSpeakerGuestWakeWords.disabled = !speakerLockOn || !guestWakeOn;
-    }
-    if (swSpeakerOverlapSep) {
-      swSpeakerOverlapSep.checked = state.config.speakerOverlapSepEnabled !== false;
-      swSpeakerOverlapSep.disabled = !speakerLockOn;
-    }
-    syncGuestWakeHint();
-    renderOwnerVoiceprintStatus(state.ownerVoiceprint);
-    renderMicIsolationStatus(state.micIsolationMode);
     renderHotwordsTags();
     syncLocalVoiceBadge();
   }
@@ -972,7 +695,7 @@
     state.config.ttsEnabled = !!swTts.checked;
     state.config.runtimeMode = core.deriveRuntimeMode(state.config);
     core.syncAllSwitches();
-    if (modules.system && modules.system.syncDaemonStatus) modules.system.syncDaemonStatus();
+    if (modules.general && modules.general.syncDaemonStatus) modules.general.syncDaemonStatus();
     core.saveConfigPatch({ ttsEnabled: swTts.checked });
     syncLocalVoiceBadge();
   };
@@ -982,105 +705,8 @@
     core.saveConfigPatch({ sttBackend: selSTTBackend.value });
     flashVoiceToast('本地识别后端已更新');
   };
-  if (sttSilenceSlider) {
-    sttSilenceSlider.oninput = () => {
-      const sec = Math.min(8.0, Math.max(1.0, parseFloat(sttSilenceSlider.value) || 2.8));
-      if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
-    };
-    sttSilenceSlider.onchange = () => {
-      const sec = Math.min(8.0, Math.max(1.0, parseFloat(sttSilenceSlider.value) || 2.8));
-      state.config.sttSilenceTimeoutSec = sec;
-      if (sttSilencePill) sttSilencePill.textContent = `${sec.toFixed(1)}s`;
-      core.saveConfigPatch({ sttSilenceTimeoutSec: sec });
-      flashVoiceToast(`断句等待已设为 ${sec.toFixed(1)}s`);
-    };
-  }
-  if (swNeuralVad) swNeuralVad.onchange = () => {
-    const enabled = !!swNeuralVad.checked;
-    state.config.neuralVadEnabled = enabled;
-    core.saveConfigPatch({ neuralVadEnabled: enabled });
-    flashVoiceToast(enabled ? '已开启神经人声检测' : '已关闭神经人声检测');
-  };
-  if (swSpeakerLock) swSpeakerLock.onchange = () => {
-    const enabled = !!swSpeakerLock.checked;
-    state.config.speakerLockEnabled = enabled;
-    if (selSpeakerLockMode) selSpeakerLockMode.disabled = !enabled;
-    if (swSpeakerGuestBypass) swSpeakerGuestBypass.disabled = !enabled;
-    if (swSpeakerGuestWake) swSpeakerGuestWake.disabled = !enabled;
-    if (swSpeakerOverlapSep) swSpeakerOverlapSep.disabled = !enabled;
-    if (inputSpeakerGuestWakeWords) {
-      inputSpeakerGuestWakeWords.disabled = !enabled || state.config.speakerGuestWakeEnabled === false;
-    }
-    core.saveConfigPatch({ speakerLockEnabled: enabled });
-    flashVoiceToast(enabled ? '已开启连续聊天首音锁定' : '已关闭连续聊天首音锁定');
-  };
-  if (swSpeakerGuestBypass) swSpeakerGuestBypass.onchange = () => {
-    const enabled = !!swSpeakerGuestBypass.checked;
-    state.config.speakerGuestBypass = enabled;
-    core.saveConfigPatch({ speakerGuestBypass: enabled });
-    flashVoiceToast(enabled ? '已开启访客模式（临时放行所有说话人）' : '已关闭访客模式，恢复主人声纹锁');
-  };
-  if (swSpeakerGuestWake) swSpeakerGuestWake.onchange = () => {
-    const enabled = !!swSpeakerGuestWake.checked;
-    state.config.speakerGuestWakeEnabled = enabled;
-    if (inputSpeakerGuestWakeWords) {
-      inputSpeakerGuestWakeWords.disabled = state.config.speakerLockEnabled === false || !enabled;
-    }
-    core.saveConfigPatch({ speakerGuestWakeEnabled: enabled });
-    flashVoiceToast(enabled ? '已开启喊称呼临时解锁旁人（30秒客串）' : '已关闭喊称呼临时解锁旁人');
-  };
-  if (inputSpeakerGuestWakeWords) {
-    const commitGuestWakeWords = () => {
-      const words = parseWakeWordsInput(inputSpeakerGuestWakeWords.value);
-      state.config.speakerGuestWakeWords = words;
-      inputSpeakerGuestWakeWords.value = words.join(', ');
-      core.saveConfigPatch({ speakerGuestWakeWords: words });
-      flashVoiceToast(words.length > 0 ? `已保存 ${words.length} 个额外唤醒昵称` : '已清空额外唤醒昵称');
-    };
-    inputSpeakerGuestWakeWords.addEventListener('change', commitGuestWakeWords);
-    inputSpeakerGuestWakeWords.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
-        ev.preventDefault();
-        inputSpeakerGuestWakeWords.blur();
-      }
-    });
-  }
-  if (swSpeakerOverlapSep) swSpeakerOverlapSep.onchange = () => {
-    const enabled = !!swSpeakerOverlapSep.checked;
-    state.config.speakerOverlapSepEnabled = enabled;
-    core.saveConfigPatch({ speakerOverlapSepEnabled: enabled });
-    flashVoiceToast(enabled ? '已开启同秒抢话人声分离（VoxLock）' : '已关闭同秒抢话人声分离');
-  };
-  if (selSpeakerLockMode) selSpeakerLockMode.onchange = () => {
-    const mode = selSpeakerLockMode.value || 'balanced';
-    state.config.speakerLockMode = mode;
-    core.saveConfigPatch({ speakerLockMode: mode });
-    flashVoiceToast(`声纹锁定严格度已设为「${mode === 'relaxed' ? '宽松' : mode === 'strict' ? '严格' : '均衡'}」`);
-  };
-  if (btnResetSpeakerLock) btnResetSpeakerLock.addEventListener('click', () => {
-    btnResetSpeakerLock.disabled = true;
-    const hasNative = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agyPet);
-    if (hasNative) {
-      postNative({ type: 'resetSpeakerLock' });
-      setTimeout(() => { btnResetSpeakerLock.disabled = false; }, 1200);
-    } else {
-      fetch(`${core.getDaemonBaseUrl()}/api/voice/speaker/reset`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'manual' })
-      }).then((r) => {
-        btnResetSpeakerLock.disabled = false;
-        flashVoiceToast(r.ok ? '已重置当前说话人声纹，下次开口将重新锁定' : '重置声纹失败，请检查本地服务');
-      }).catch(() => {
-        btnResetSpeakerLock.disabled = false;
-        flashVoiceToast('重置声纹失败，请检查本地服务');
-      });
-    }
-  });
 
-  // =========================================================================
-  // 5.3 Commercial Cloud Provider Optional Extension (Collapsed & OFF Default)
-  // =========================================================================
+  // Optional Commercial Cloud Provider Extension (Collapsed & OFF Default)
   const CLOUD_PROVIDER_META = {
     volcengine: {
       id: 'volcengine',
@@ -1238,20 +864,11 @@
 
     if (cpActiveTitle) cpActiveTitle.textContent = meta.title;
     if (cpActiveBadge) {
-      if (entry.configured) {
-        cpActiveBadge.textContent = entry.enabled ? '已配置 · 已启用' : '已配置';
-      } else if (entry.has_key) {
-        cpActiveBadge.textContent = meta.requiresAppId && !entry.app_id ? '缺少 App ID' : '已存 Key';
-      } else {
-        cpActiveBadge.textContent = '未配置';
-      }
+      if (entry.configured) cpActiveBadge.textContent = entry.enabled ? '已配置 · 已启用' : '已配置';
+      else if (entry.has_key) cpActiveBadge.textContent = meta.requiresAppId && !entry.app_id ? '缺少 App ID' : '已存 Key';
+      else cpActiveBadge.textContent = '未配置';
     }
-
-    if (swCpProviderEnabled) {
-      // entry.enabled from backend is (cloud_enabled && ep.enabled); also reflect local config if cloud is off.
-      swCpProviderEnabled.checked = cfgEp ? !!cfgEp.enabled : !!entry.enabled;
-    }
-
+    if (swCpProviderEnabled) swCpProviderEnabled.checked = cfgEp ? !!cfgEp.enabled : !!entry.enabled;
     if (cpApiKey) {
       cpApiKey.value = '';
       cpApiKey.type = 'password';
@@ -1260,7 +877,6 @@
         : `输入 ${meta.shortName} API Key…`;
     }
     if (btnCpToggleKey) btnCpToggleKey.textContent = '显示';
-
     if (cpApiKeyMaskBadge) {
       if (entry.has_key) {
         cpApiKeyMaskBadge.style.display = '';
@@ -1270,28 +886,14 @@
         cpApiKeyMaskBadge.textContent = '';
       }
     }
-    if (btnCpClearKey) {
-      btnCpClearKey.style.display = entry.has_key ? '' : 'none';
-    }
-
+    if (btnCpClearKey) btnCpClearKey.style.display = entry.has_key ? '' : 'none';
     if (cpAppIdLabel) cpAppIdLabel.textContent = meta.appIdLabel;
-    if (cpAppId) {
-      cpAppId.placeholder = meta.appIdPlaceholder;
-      cpAppId.value = entry.app_id || '';
-    }
-    if (cpBaseUrl) {
-      cpBaseUrl.placeholder = meta.defaultBaseUrl;
-      cpBaseUrl.value = entry.base_url || meta.defaultBaseUrl;
-    }
-    if (cpModel) {
-      cpModel.placeholder = meta.defaultModel;
-      cpModel.value = entry.model || (cfgEp && cfgEp.model) || meta.defaultModel;
-    }
+    if (cpAppId) { cpAppId.placeholder = meta.appIdPlaceholder; cpAppId.value = entry.app_id || ''; }
+    if (cpBaseUrl) { cpBaseUrl.placeholder = meta.defaultBaseUrl; cpBaseUrl.value = entry.base_url || meta.defaultBaseUrl; }
+    if (cpModel) { cpModel.placeholder = meta.defaultModel; cpModel.value = entry.model || (cfgEp && cfgEp.model) || meta.defaultModel; }
     if (cpSttModel) {
       const resolvedSttModel = entry.stt_model || entry.sttModel || (cfgEp && cfgEp.sttModel) || '';
-      cpSttModel.placeholder = meta.defaultSttModel
-        ? `可选（推荐：${meta.defaultSttModel}）`
-        : '可选，留空沿用默认 Model';
+      cpSttModel.placeholder = meta.defaultSttModel ? `可选（推荐：${meta.defaultSttModel}）` : '可选，留空沿用默认 Model';
       cpSttModel.value = resolvedSttModel;
     }
     if (cpTtsModel) {
@@ -1302,20 +904,13 @@
         : 'Deepgram 仅支持 STT 语音识别';
       cpTtsModel.value = meta.supportsTts ? resolvedTtsModel : '';
     }
-    if (cpTtsModelHint) {
-      cpTtsModelHint.textContent = meta.supportsTts ? '留空沿用 Model' : '仅支持 STT';
-    }
+    if (cpTtsModelHint) cpTtsModelHint.textContent = meta.supportsTts ? '留空沿用 Model' : '仅支持 STT';
     if (cpVoiceId) {
       cpVoiceId.value = entry.voice_id || '';
       cpVoiceId.disabled = !meta.supportsTts;
-      cpVoiceId.placeholder = meta.supportsTts
-        ? '可选，留空使用服务端默认音色'
-        : 'Deepgram 仅支持 STT 语音识别';
+      cpVoiceId.placeholder = meta.supportsTts ? '可选，留空使用服务端默认音色' : 'Deepgram 仅支持 STT 语音识别';
     }
-    if (cpVoiceIdHint) {
-      cpVoiceIdHint.textContent = meta.supportsTts ? '可选' : '仅支持 STT';
-    }
-
+    if (cpVoiceIdHint) cpVoiceIdHint.textContent = meta.supportsTts ? '可选' : '仅支持 STT';
     cloudFormDirty = false;
   }
 
@@ -1327,7 +922,6 @@
       fallback_to_local: true,
       providers: []
     };
-
     const cloudOn = !!vp.cloud_enabled;
     if (swCloudEnabled) swCloudEnabled.checked = cloudOn;
     if (cloudStateLabel) {
@@ -1360,14 +954,8 @@
         }
       });
     }
-
-    if (!cloudFormDirty) {
-      populateCloudForm(activeCloudProviderId);
-    }
-
-    if (fetchErrMsg) {
-      setCloudSaveStatus(`⚠️ 状态同步失败：${fetchErrMsg}`, 'err');
-    }
+    if (!cloudFormDirty) populateCloudForm(activeCloudProviderId);
+    if (fetchErrMsg) setCloudSaveStatus(`⚠️ 状态同步失败：${fetchErrMsg}`, 'err');
     syncLocalVoiceBadge();
   }
 
@@ -1375,7 +963,6 @@
     const options = opts || {};
     const meta = CLOUD_PROVIDER_META[activeCloudProviderId] || CLOUD_PROVIDER_META.volcengine;
     const entry = getProviderStatusEntry(meta.id);
-
     const rawKey = cpApiKey ? cpApiKey.value.trim() : '';
     const appId = cpAppId ? cpAppId.value.trim() : '';
     const baseUrl = (cpBaseUrl ? cpBaseUrl.value.trim() : '') || meta.defaultBaseUrl;
@@ -1384,56 +971,29 @@
     const ttsModel = (cpTtsModel && meta.supportsTts) ? cpTtsModel.value.trim() : null;
     const voiceId = (cpVoiceId && meta.supportsTts) ? cpVoiceId.value.trim() : '';
 
-    // Auto-enable this provider if the user just entered a new API key and didn't explicitly disable it.
     let providerEnabled = swCpProviderEnabled ? !!swCpProviderEnabled.checked : false;
     if (rawKey && !providerEnabled && !options.respectDisabled) {
       providerEnabled = true;
       if (swCpProviderEnabled) swCpProviderEnabled.checked = true;
     }
 
-    const endpointPatch = {
-      enabled: providerEnabled,
-      baseUrl,
-      appId,
-      model: modelName,
-      voiceId
-    };
-    // Optional sttModel/ttsModel fields: include only when inputs exist while staying 100% compatible with model.
-    if (sttModel !== null) {
-      endpointPatch.sttModel = sttModel;
-    }
-    if (ttsModel !== null) {
-      endpointPatch.ttsModel = ttsModel;
-    }
-    // Critical: omit apiKey when input is blank so an existing saved key is NEVER overwritten!
-    if (rawKey.length > 0) {
-      endpointPatch.apiKey = rawKey;
-    }
+    const endpointPatch = { enabled: providerEnabled, baseUrl, appId, model: modelName, voiceId };
+    if (sttModel !== null) endpointPatch.sttModel = sttModel;
+    if (ttsModel !== null) endpointPatch.ttsModel = ttsModel;
+    if (rawKey.length > 0) endpointPatch.apiKey = rawKey;
 
     cloudSaveBusy = true;
-    if (btnCpSave) {
-      btnCpSave.disabled = true;
-      btnCpSave.textContent = '保存中…';
-    }
+    if (btnCpSave) { btnCpSave.disabled = true; btnCpSave.textContent = '保存中…'; }
     setCloudSaveStatus(`正在保存 ${meta.shortName} 配置…`, '');
 
-    const res = await core.saveConfigPatch({
-      voiceProviders: {
-        [meta.patchKey]: endpointPatch
-      }
-    }, { directHttp: true });
-
+    const res = await core.saveConfigPatch({ voiceProviders: { [meta.patchKey]: endpointPatch } }, { directHttp: true });
     cloudSaveBusy = false;
-    if (btnCpSave) {
-      btnCpSave.disabled = false;
-      btnCpSave.textContent = '保存凭证与端点';
-    }
+    if (btnCpSave) { btnCpSave.disabled = false; btnCpSave.textContent = '保存凭证与端点'; }
 
     if (!res.ok) {
       setCloudSaveStatus(`⚠️ 保存失败（HTTP ${res.status || 'ERR'}）：${res.error || '未知错误'}`, 'err');
       return false;
     }
-
     cloudFormDirty = false;
     await core.fetchVoiceProviders();
     const refreshed = getProviderStatusEntry(meta.id);
@@ -1449,23 +1009,15 @@
     cloudFoldBtn.addEventListener('click', () => {
       cloudExpanded = !cloudExpanded;
       syncCloudFoldUI();
-      if (cloudExpanded && !state.voiceProviders) {
-        core.fetchVoiceProviders();
-      }
+      if (cloudExpanded && !state.voiceProviders) core.fetchVoiceProviders();
     });
   }
-
   if (swCloudEnabled) {
     swCloudEnabled.addEventListener('change', async () => {
       const enabled = !!swCloudEnabled.checked;
-      if (enabled && !cloudExpanded) {
-        cloudExpanded = true;
-        syncCloudFoldUI();
-      }
+      if (enabled && !cloudExpanded) { cloudExpanded = true; syncCloudFoldUI(); }
       setCloudTestResult('', '');
-      const res = await core.saveConfigPatch({
-        voiceProviders: { cloudEnabled: enabled }
-      }, { directHttp: true });
+      const res = await core.saveConfigPatch({ voiceProviders: { cloudEnabled: enabled } }, { directHttp: true });
       if (!res.ok) {
         swCloudEnabled.checked = !enabled;
         setCloudSaveStatus(`⚠️ 切换云端总开关失败：${res.error || '未知错误'}`, 'err');
@@ -1476,7 +1028,6 @@
       flashVoiceToast(enabled ? '商业云端扩展已开启' : '已恢复纯本地零费用模式');
     });
   }
-
   if (cloudProviderGrid) {
     cloudProviderGrid.querySelectorAll('[data-cloud-provider]').forEach((card) => {
       card.addEventListener('click', () => {
@@ -1490,15 +1041,10 @@
       });
     });
   }
-
   [cpApiKey, cpAppId, cpBaseUrl, cpModel, cpSttModel, cpTtsModel, cpVoiceId, swCpProviderEnabled].forEach((el) => {
     if (!el) return;
-    const evName = el.type === 'checkbox' ? 'change' : 'input';
-    el.addEventListener(evName, () => {
-      cloudFormDirty = true;
-    });
+    el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => { cloudFormDirty = true; });
   });
-
   if (btnCpToggleKey && cpApiKey) {
     btnCpToggleKey.addEventListener('click', () => {
       const hidden = cpApiKey.type === 'password';
@@ -1506,17 +1052,12 @@
       btnCpToggleKey.textContent = hidden ? '隐藏' : '显示';
     });
   }
-
   if (btnCpClearKey) {
     btnCpClearKey.addEventListener('click', async () => {
       const meta = CLOUD_PROVIDER_META[activeCloudProviderId] || CLOUD_PROVIDER_META.volcengine;
       btnCpClearKey.disabled = true;
       setCloudSaveStatus(`正在清除 ${meta.shortName} 已存 API Key…`, '');
-      const res = await core.saveConfigPatch({
-        voiceProviders: {
-          [meta.patchKey]: { apiKey: '' }
-        }
-      }, { directHttp: true });
+      const res = await core.saveConfigPatch({ voiceProviders: { [meta.patchKey]: { apiKey: '' } } }, { directHttp: true });
       btnCpClearKey.disabled = false;
       if (!res.ok) {
         setCloudSaveStatus(`⚠️ 清除 Key 失败：${res.error || '未知错误'}`, 'err');
@@ -1527,20 +1068,13 @@
       setCloudSaveStatus(`✓ 已清除 ${meta.shortName} 的已存 API Key`, 'ok');
     });
   }
-
   if (btnCpSave) {
-    btnCpSave.addEventListener('click', () => {
-      if (cloudSaveBusy) return;
-      saveActiveCloudProvider();
-    });
+    btnCpSave.addEventListener('click', () => { if (!cloudSaveBusy) saveActiveCloudProvider(); });
   }
-
   if (selCpSttProvider) {
     selCpSttProvider.addEventListener('change', async () => {
       const val = selCpSttProvider.value || 'local';
-      const res = await core.saveConfigPatch({
-        voiceProviders: { sttProvider: val }
-      }, { directHttp: true });
+      const res = await core.saveConfigPatch({ voiceProviders: { sttProvider: val } }, { directHttp: true });
       if (!res.ok) {
         setCloudSaveStatus(`⚠️ 更新 STT 路由失败：${res.error || '未知错误'}`, 'err');
         await core.fetchVoiceProviders();
@@ -1550,13 +1084,10 @@
       flashVoiceToast('STT 路由绑定已更新');
     });
   }
-
   if (selCpTtsProvider) {
     selCpTtsProvider.addEventListener('change', async () => {
       const val = selCpTtsProvider.value || 'local';
-      const res = await core.saveConfigPatch({
-        voiceProviders: { ttsProvider: val }
-      }, { directHttp: true });
+      const res = await core.saveConfigPatch({ voiceProviders: { ttsProvider: val } }, { directHttp: true });
       if (!res.ok) {
         setCloudSaveStatus(`⚠️ 更新 TTS 路由失败：${res.error || '未知错误'}`, 'err');
         await core.fetchVoiceProviders();
@@ -1566,13 +1097,10 @@
       flashVoiceToast(val === 'local' ? 'TTS 已保持本地（完整保留角色克隆音色）' : 'TTS 路由绑定已更新');
     });
   }
-
   if (swCpFallbackLocal) {
     swCpFallbackLocal.addEventListener('change', async () => {
       const val = !!swCpFallbackLocal.checked;
-      const res = await core.saveConfigPatch({
-        voiceProviders: { fallbackToLocal: val }
-      }, { directHttp: true });
+      const res = await core.saveConfigPatch({ voiceProviders: { fallbackToLocal: val } }, { directHttp: true });
       if (!res.ok) {
         swCpFallbackLocal.checked = !val;
         setCloudSaveStatus(`⚠️ 更新失败降级策略失败：${res.error || '未知错误'}`, 'err');
@@ -1582,35 +1110,26 @@
       flashVoiceToast(val ? '已开启失败自动降级本地' : '已关闭失败自动降级本地');
     });
   }
-
   if (btnCpTest) {
     btnCpTest.addEventListener('click', async () => {
       if (cloudTestBusy) return;
       const meta = CLOUD_PROVIDER_META[activeCloudProviderId] || CLOUD_PROVIDER_META.volcengine;
       const capability = meta.supportsTts ? 'both' : 'stt';
-
       if (cloudFormDirty) {
         const saved = await saveActiveCloudProvider();
         if (!saved) {
-          setCloudTestResult(
-            `<strong>✗ 保存配置失败，未发起连通测试</strong><br/>请先修正上方错误后重试。`,
-            'err'
-          );
+          setCloudTestResult(`<strong>✗ 保存配置失败，未发起连通测试</strong><br/>请先修正上方错误后重试。`, 'err');
           return;
         }
       }
-
       cloudTestBusy = true;
       btnCpTest.disabled = true;
       btnCpTest.textContent = '探测中…';
       setCloudTestResult(`正在调用 <code>POST /api/voice/providers/test</code> 验证 ${escapeHtml(meta.shortName)} 连通性…`, 'busy');
-
       const res = await core.testVoiceProvider(meta.id, capability);
-
       cloudTestBusy = false;
       btnCpTest.disabled = false;
       btnCpTest.textContent = '测试连通性';
-
       if (res.ok) {
         const latency = (res.data && typeof res.data.latency_ms === 'number') ? `${res.data.latency_ms} ms` : '--';
         const msg = (res.data && res.data.message) ? ` · ${escapeHtml(res.data.message)}` : '';
@@ -1637,16 +1156,9 @@
     syncSwitches,
     syncLocalVoiceBadge,
     renderVoiceProviders,
-    renderOwnerVoiceprintStatus,
-    renderMicIsolationStatus,
-    onOwnerEnrollProgress,
     onAuditionDone({ ok, message }) {
       if (auditionBtn) auditionBtn.disabled = false;
       if (auditionMsg) auditionMsg.textContent = (ok ? '🎵 ' : '⚠️ ') + (message || '');
-    },
-    onSpeakerLockResetDone({ ok, message }) {
-      if (btnResetSpeakerLock) btnResetSpeakerLock.disabled = false;
-      flashVoiceToast(message || (ok ? '已重置当前说话人声纹' : '重置声纹失败'));
     },
     onCustomImportResult({ kind, ok, message }) {
       if (kind === 'voice') {

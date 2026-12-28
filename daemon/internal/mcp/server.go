@@ -500,7 +500,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_switch_pack",
 			"title":       "Switch Pet Character",
-			"description": "Switch the active AGY-Pet character pack (e.g., dafeiyu, gemini-chan, doubao-hanpi, claude-ojou, doujie-heisi, gpt-dragon, gemini-violet, qwen-chan, grok-chan).",
+			"description": "Switch the active AGY-Pet character pack (e.g., gemini-chan, dafeiyu, claude-ojou, gpt-dragon, qwen-chan, grok-chan).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -624,7 +624,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		{
 			"name":        "pet_app_update_config",
 			"title":       "App Config Update",
-			"description": "App-only tool for panel.html to merge a partial configuration patch into AGY-Pet (including runtimeMode, companionModel, and the 5 resource service toggles).",
+			"description": "App-only tool for panel.html to merge a partial configuration patch into AGY-Pet (including runtimeMode, companionModel, and the 4 resource service toggles).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -637,12 +637,8 @@ func (s *Server) toolDefinitions() []map[string]any {
 					"petWindowEnabled":     map[string]any{"type": "boolean"},
 					"ttsEnabled":           map[string]any{"type": "boolean"},
 					"sttEnabled":           map[string]any{"type": "boolean"},
-					"companionEnabled":              map[string]any{"type": "boolean"},
-					"companionModel":                map[string]any{"type": "string"},
-					"companionKnowledgeReadEnabled": map[string]any{"type": "boolean"},
-					"companionIdeContextEnabled":    map[string]any{"type": "boolean"},
-					"companionProfileEnabled":       map[string]any{"type": "boolean"},
-					"systemMonitorEnabled":          map[string]any{"type": "boolean"},
+					"companionEnabled":     map[string]any{"type": "boolean"},
+					"companionModel":       map[string]any{"type": "string"},
 					"packIdleMotions":      map[string]any{"type": "object"},
 					"packWorkMotions":      map[string]any{"type": "object"},
 					"packBusyMotions":      map[string]any{"type": "object"},
@@ -793,13 +789,6 @@ type runtimeInfo struct {
 	Version string `json:"version"`
 }
 
-type companionMemorySummary struct {
-	ProfileCount            int  `json:"profileCount"`
-	RecentTurnsCount        int  `json:"recentTurnsCount"`
-	KnowledgeVaultAvailable bool `json:"knowledgeVaultAvailable"`
-	KnowledgeActiveCount    int  `json:"knowledgeActiveCount"`
-}
-
 type panelStatePayload struct {
 	DaemonOnline              bool                           `json:"daemonOnline"`
 	DaemonURL                 string                         `json:"daemonUrl"`
@@ -810,17 +799,15 @@ type panelStatePayload struct {
 	TTSStatus                 string                         `json:"ttsStatus"`
 	STTStatus                 string                         `json:"sttStatus"`
 	CompanionStatus           string                         `json:"companionStatus"`
+	RealtimeVoiceProvider     string                         `json:"realtimeVoiceProvider"`
 	PetWindowEnabled          bool                           `json:"petWindowEnabled"`
-	SystemMonitorEnabled      bool                           `json:"systemMonitorEnabled"`
 	State                     model.PetState                 `json:"state"`
 	ShowcaseActive            bool                           `json:"showcaseActive"`
 	RunningTasks              int                            `json:"runningTasks"`
-	PendingApprovals          int                            `json:"pendingApprovals"`
 	CompletedTasks            int                            `json:"completedTasks"`
 	ActiveSessions            []model.ActiveSession          `json:"activeSessions,omitempty"`
 	Config                    model.Config                   `json:"config"`
 	CompanionModels           *model.CompanionModelsResponse `json:"companionModels,omitempty"`
-	CompanionMemory           *companionMemorySummary        `json:"companionMemory,omitempty"`
 	CurrentPack               *packSummary                   `json:"currentPack,omitempty"`
 	IdleMotion                idleMotionSummary              `json:"idleMotion"`
 	Packs                     []packSummary                  `json:"packs"`
@@ -868,14 +855,13 @@ func (s *Server) buildPanelPayloadWithOptions(ctx context.Context, includeOfflin
 	health, online := s.fetchHealth(ctx)
 
 	var (
-		cfg              model.Config
-		petState         = model.StateIdle
-		showcaseActive   bool
-		runningTasks     int
-		pendingApprovals int
-		completedTasks   int
-		activeSessions   []model.ActiveSession
-		rawPacks         []model.PackManifest
+		cfg            model.Config
+		petState       = model.StateIdle
+		showcaseActive bool
+		runningTasks   int
+		completedTasks int
+		activeSessions []model.ActiveSession
+		rawPacks       []model.PackManifest
 	)
 
 	if online {
@@ -884,18 +870,7 @@ func (s *Server) buildPanelPayloadWithOptions(ctx context.Context, includeOfflin
 			petState = snap.State
 			showcaseActive = snap.ShowcaseActive
 			activeSessions = snap.ActiveSessions
-			approvalSessions := 0
-			for _, sess := range snap.ActiveSessions {
-				if sess.Status == "approval" {
-					approvalSessions++
-				} else {
-					runningTasks++
-				}
-			}
-			pendingApprovals = snap.PendingApprovals
-			if approvalSessions > pendingApprovals {
-				pendingApprovals = approvalSessions
-			}
+			runningTasks = len(snap.ActiveSessions)
 			completedTasks = len(snap.CompletedTasks)
 		} else {
 			cfg = s.cfgStore.Get()
@@ -995,28 +970,27 @@ func (s *Server) buildPanelPayloadWithOptions(ctx context.Context, includeOfflin
 	cfg = config.SanitizeForClient(cfg)
 
 	payload := panelStatePayload{
-		DaemonOnline:         online,
-		DaemonURL:            s.daemonURL,
-		Platform:             s.goos,
-		LSConnected:          lsConnected,
-		LSReconnectHint:      lsReconnectHint,
-		RuntimeMode:          runtimeMode,
-		TTSStatus:            ttsStatus,
-		STTStatus:            sttStatus,
-		CompanionStatus:      companionStatus,
-		PetWindowEnabled:     cfg.PetWindowEnabled,
-		SystemMonitorEnabled: cfg.SystemMonitorEnabled,
-		State:                petState,
-		ShowcaseActive:       showcaseActive,
-		RunningTasks:         runningTasks,
-		PendingApprovals:     pendingApprovals,
-		CompletedTasks:       completedTasks,
-		ActiveSessions:       activeSessions,
-		Config:               cfg,
-		CurrentPack:          current,
-		IdleMotion:           resolveIdleMotion(cfg, cfg.PackID),
-		Packs:                summaries,
-		Runtime:              rtInfo,
+		DaemonOnline:          online,
+		DaemonURL:             s.daemonURL,
+		Platform:              s.goos,
+		LSConnected:           lsConnected,
+		LSReconnectHint:       lsReconnectHint,
+		RuntimeMode:           runtimeMode,
+		TTSStatus:             ttsStatus,
+		STTStatus:             sttStatus,
+		CompanionStatus:       companionStatus,
+		RealtimeVoiceProvider: model.NormalizeRealtimeVoiceProvider(cfg.RealtimeVoiceProvider),
+		PetWindowEnabled:      cfg.PetWindowEnabled,
+		State:                 petState,
+		ShowcaseActive:        showcaseActive,
+		RunningTasks:          runningTasks,
+		CompletedTasks:        completedTasks,
+		ActiveSessions:        activeSessions,
+		Config:                cfg,
+		CurrentPack:           current,
+		IdleMotion:            resolveIdleMotion(cfg, cfg.PackID),
+		Packs:                 summaries,
+		Runtime:               rtInfo,
 	}
 
 	if includeOfflinePreview && !online && current != nil {
@@ -1026,43 +1000,8 @@ func (s *Server) buildPanelPayloadWithOptions(ctx context.Context, includeOfflin
 	}
 	if includeModels {
 		payload.CompanionModels = s.resolveCompanionModels(ctx, online, cfg.CompanionModel, refreshModels)
-		payload.CompanionMemory = s.resolveCompanionMemorySummary(ctx, online)
 	}
 	return payload
-}
-
-func (s *Server) resolveCompanionMemorySummary(ctx context.Context, online bool) *companionMemorySummary {
-	if online {
-		if resp, err := s.fetchCompanionMemory(ctx); err == nil && resp != nil && resp.OK {
-			return &companionMemorySummary{
-				ProfileCount:            len(resp.ProfileNotes),
-				RecentTurnsCount:        resp.RecentTurnsCount,
-				KnowledgeVaultAvailable: resp.KnowledgeVaultAvailable,
-				KnowledgeActiveCount:    resp.KnowledgeActiveCount,
-			}
-		}
-	}
-	cfgDir := filepath.Dir(config.DefaultPath())
-	if s.cfgStore != nil && strings.TrimSpace(s.cfgStore.Path()) != "" {
-		cfgDir = filepath.Dir(s.cfgStore.Path())
-	} else if s.dataDir != "" {
-		cfgDir = s.dataDir
-	}
-	profileCount := agy.NewProfileStore(filepath.Join(cfgDir, "companion_profile.json")).Count()
-	recentCount := 0
-	if raw, err := os.ReadFile(filepath.Join(cfgDir, "companion_memory.json")); err == nil && len(raw) > 0 {
-		var turns []model.CompanionRecentTurn
-		if json.Unmarshal(raw, &turns) == nil {
-			recentCount = len(turns)
-		}
-	}
-	vaultStatus := agy.NewReadOnlyKnowledgeStore("").Status()
-	return &companionMemorySummary{
-		ProfileCount:            profileCount,
-		RecentTurnsCount:        recentCount,
-		KnowledgeVaultAvailable: vaultStatus.Available,
-		KnowledgeActiveCount:    vaultStatus.ActiveCount,
-	}
 }
 
 func (s *Server) resolveCompanionModels(ctx context.Context, online bool, currentModel string, refresh bool) *model.CompanionModelsResponse {
@@ -1458,59 +1397,45 @@ func (s *Server) toolAppState(ctx context.Context, rawArgs json.RawMessage) tool
 // endpoint via pet_app_update_config. All security, approval, credential, voice-provider,
 // direct-LLM, speaker-lock, and agent-dispatch-target fields are strictly denied.
 var mcpAllowedConfigFields = map[string]bool{
-	"packid":                        true,
-	"runtimemode":                   true,
-	"petwindowenabled":              true,
-	"packidlemotions":               true,
-	"packworkmotions":               true,
-	"packbusymotions":               true,
-	"packmotionpolicies":            true,
-	"packclipspeeds":                true,
-	"packsignatureclips":            true,
-	"scale":                         true,
-	"bubblescale":                   true,
-	"bubblescalelinked":             true,
-	"bubblescaleratio":              true,
-	"personaid":                     true,
-	"voiceid":                       true,
-	"usernickname":                  true,
-	"chatterlevel":                  true,
-	"voiceverbosity":                true,
-	"automatchpackpersona":          true,
-	"ttsenabled":                    true,
-	"sttenabled":                    true,
-	"companionenabled":              true,
-	"companionmodel":                true,
-	"companionknowledgereadenabled": true,
-	"companionidecontextenabled":    true,
-	"companionprofileenabled":       true,
-	"ttsidleunloadsec":              true,
-	"sttbackend":                    true,
-	"stthotwords":                   true,
-	"sttsilencetimeoutsec":          true,
-	"sttfinalizetimeoutsec":         true,
-	"neuralvadenabled":              true,
-	"speakeroverlapsepenabled":      true,
-	"taskreportmode":                true,
-	"jealousyenabled":               true,
-	"jealousycooldownsec":           true,
-	"antiscreenshare":               true,
-	"scenebackground":               true,
-	"autonomouslife":                true,
-	"patrolenabled":                 true,
-	"systemmonitorenabled":          true,
-	"monitorperfenabled":            true,
-	"monitorpowerenabled":           true,
-	"monitornetworkenabled":         true,
-	"monitorwellnessenabled":        true,
-	"monitorsceneenabled":           true,
-	"monitorsoundenabled":           true,
-	"toppillmode":                   true,
-	"manualmood":                    true,
-	"bubbleposition":                true,
-	"fxlevel":                       true,
-	"motionspeed":                   true,
-	"hideonfullscreenapps":          true,
+	"packid":                true,
+	"runtimemode":           true,
+	"petwindowenabled":      true,
+	"packidlemotions":       true,
+	"packworkmotions":       true,
+	"packbusymotions":       true,
+	"packmotionpolicies":    true,
+	"packclipspeeds":        true,
+	"packsignatureclips":    true,
+	"scale":                 true,
+	"bubblescale":           true,
+	"bubblescalelinked":     true,
+	"bubblescaleratio":      true,
+	"personaid":             true,
+	"voiceid":               true,
+	"usernickname":          true,
+	"chatterlevel":          true,
+	"voiceverbosity":        true,
+	"automatchpackpersona":  true,
+	"ttsenabled":            true,
+	"sttenabled":            true,
+	"companionenabled":      true,
+	"companionmodel":        true,
+	"ttsidleunloadsec":      true,
+	"sttbackend":            true,
+	"stthotwords":           true,
+	"sttsilencetimeoutsec":  true,
+	"sttfinalizetimeoutsec": true,
+	"taskreportmode":        true,
+	"antiscreenshare":       true,
+	"scenebackground":       true,
+	"autonomouslife":        true,
+	"patrolenabled":         true,
+	"toppillmode":           true,
+	"manualmood":            true,
+	"bubbleposition":        true,
+	"fxlevel":               true,
+	"motionspeed":           true,
+	"hideonfullscreenapps":  true,
 }
 
 func validateMCPConfigPatchKeys(patchBytes []byte) ([]string, error) {
@@ -1531,18 +1456,10 @@ func validateMCPConfigPatchKeys(patchBytes []byte) ([]string, error) {
 }
 
 func hasDeniedMCPConfigFields(p model.ConfigPatch) bool {
-	return p.ApprovalEnabled != nil ||
-		p.ApprovalTimeoutSec != nil ||
-		p.HighRiskTools != nil ||
-		p.HighRiskPatterns != nil ||
-		p.DirectLLM != nil ||
+	return p.DirectLLM != nil ||
 		p.VoiceProviders != nil ||
-		p.PreferredAgent != nil ||
-		p.SpeakerLockEnabled != nil ||
-		p.SpeakerLockMode != nil ||
-		p.SpeakerGuestBypass != nil ||
-		p.SpeakerGuestWakeEnabled != nil ||
-		p.SpeakerGuestWakeWords != nil
+		p.RealtimeVoiceProvider != nil ||
+		p.PreferredAgent != nil
 }
 
 func (s *Server) toolAppUpdateConfig(ctx context.Context, rawArgs json.RawMessage) toolResult {
@@ -1849,20 +1766,6 @@ func (s *Server) fetchCompanionModels(ctx context.Context, refresh bool) (*model
 	defer cancel()
 	var resp model.CompanionModelsResponse
 	status, err := s.getJSON(reqCtx, endpoint, &resp)
-	if err != nil {
-		return nil, err
-	}
-	if status != http.StatusOK || !resp.OK {
-		return nil, fmt.Errorf("unexpected status %d", status)
-	}
-	return &resp, nil
-}
-
-func (s *Server) fetchCompanionMemory(ctx context.Context) (*model.CompanionMemoryResponse, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	var resp model.CompanionMemoryResponse
-	status, err := s.getJSON(reqCtx, "/api/companion/memory", &resp)
 	if err != nil {
 		return nil, err
 	}

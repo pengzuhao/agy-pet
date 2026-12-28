@@ -410,59 +410,6 @@ func TestCompanionIsOwnHookHardening(t *testing.T) {
 	}
 }
 
-type inspectPromptBackend struct {
-	lastPrompt string
-	reply      string
-}
-
-func (b *inspectPromptBackend) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
-	b.lastPrompt = prompt
-	onDelta(b.reply)
-	return "conv-mem-test", nil
-}
-func (b *inspectPromptBackend) Close() {}
-
-func TestCompanionPersistentMemoryAcrossRestarts(t *testing.T) {
-	memFile := t.TempDir() + "/companion_memory.json"
-
-	b1 := &inspectPromptBackend{reply: "[CHAT] 记住啦，主人最喜欢吃生煎包~"}
-	cb1 := NewCompanionBrainWithBackend(b1)
-	cb1.EnablePersistentMemory(memFile)
-	_, err := cb1.ChatWithContext(
-		context.Background(),
-		"persona",
-		CompanionContext{PackSelfName: "大肥鱼", Now: time.Now()},
-		"记住我最喜欢吃生煎包",
-		nil,
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("turn 1 failed: %v", err)
-	}
-	cb1.Close()
-
-	// Simulate daemon restart: new CompanionBrain loadscompanion_memory.json from disk!
-	b2 := &inspectPromptBackend{reply: "[CHAT] 当然记得呀，你刚刚才说最喜欢吃生煎包嘛~"}
-	cb2 := NewCompanionBrainWithBackend(b2)
-	cb2.EnablePersistentMemory(memFile)
-	defer cb2.Close()
-
-	_, err = cb2.ChatWithContext(
-		context.Background(),
-		"persona",
-		CompanionContext{PackSelfName: "大肥鱼", Now: time.Now()},
-		"你还记得我喜欢吃什么吗？",
-		nil,
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("turn 2 failed: %v", err)
-	}
-	if !strings.Contains(b2.lastPrompt, "生煎包") || !strings.Contains(b2.lastPrompt, "[近期聊天记忆") {
-		t.Fatalf("expected persisted memory in turn 2 prompt, got:\n%s", b2.lastPrompt)
-	}
-}
-
 func TestParseQuotaJSON(t *testing.T) {
 	raw := `{
 		"windows": [
@@ -672,31 +619,30 @@ func TestCompanionPromptReflectsLSConnectionAndMarkdownDispatch(t *testing.T) {
 	}
 }
 
-func TestCompanionChatWithContextInjectsPackTimeAndSystemSnapshot(t *testing.T) {
+func TestCompanionChatWithContextInjectsPackAndTime(t *testing.T) {
 	cap := &capturingCompanionBackend{
-		chunks: []string{"现在已经凌晨两点半了，电脑 CPU 飙到 94% 难怪发烫呢，快看看后台进程吧~"},
+		chunks: []string{"现在已经凌晨两点半了，早点休息哦~"},
 	}
 	cb := NewCompanionBrainWithBackend(cap)
 	defer cb.Close()
 
 	_, err := cb.ChatWithContext(
 		context.Background(),
-		"动态四层人设 Prompt",
+		"人设 Prompt",
 		CompanionContext{
-			PackSelfName:    "大肥鱼",
-			PackBio:         "抱着巨无霸电饭煲的软萌团子。",
-			SystemSummary:   "CPU 94%，温度状态 严重过热，电量 35%（充电中）。",
+			PackSelfName:    "Gemini 娘",
+			PackBio:         "嘴硬心软的桌面伴侣。",
 			SessionsSummary: "当前没有正在运行的 AGY 任务。",
 			Now:             time.Date(2026, 12, 19, 2, 30, 0, 0, time.Local),
 		},
-		"电脑怎么这么烫？现在几点了？",
+		"现在几点了？",
 		nil,
 		nil,
 	)
 	if err != nil {
 		t.Fatalf("ChatWithContext failed: %v", err)
 	}
-	for _, want := range []string{"大肥鱼", "抱着巨无霸电饭煲", "凌晨 02:30", "CPU 94%", "严重过热", "7 种声线", "Gemini Helium"} {
+	for _, want := range []string{"Gemini 娘", "嘴硬心软的桌面伴侣", "凌晨 02:30", "当前没有正在运行的 AGY 任务"} {
 		if !strings.Contains(cap.lastPrompt, want) {
 			t.Errorf("ChatWithContext prompt missing %q:\n%s", want, cap.lastPrompt)
 		}
@@ -784,20 +730,18 @@ func TestListConversationsPageSizeBounds(t *testing.T) {
 	}
 }
 
-func TestCompanionBrainSummarizeTaskReportNoMemoryPollutionAndSanitize(t *testing.T) {
-	memFile := t.TempDir() + "/companion_memory.json"
+func TestCompanionBrainSummarizeTaskReportAndSanitize(t *testing.T) {
 	cap := &capturingCompanionBackend{
 		chunks: []string{"[CHAT] “语音汇报优化搞定啦，现在会先总结再念出来，单测也都过了~”"},
 	}
 	cb := NewCompanionBrainWithBackend(cap)
-	cb.EnablePersistentMemory(memFile)
 	defer cb.Close()
 
 	got, err := cb.SummarizeTaskReport(context.Background(), TaskReportSummaryRequest{
-		PackSelfName:  "大肥鱼",
+		PackSelfName:  "Gemini 娘",
 		PersonaName:   "傲娇吃醋猫娘",
 		PersonaTraits: "嘴硬心软",
-		UserNickname:  "阿豪",
+		UserNickname:  "主人",
 		UserPrompt:    "优化语音汇报逻辑",
 		RawOutput:     "### 改动说明\n重构了 server.go。\n```go\nfunc foo() {}\n```\n结论：go test 全部通过。",
 		WasDispatched: true,
@@ -808,20 +752,13 @@ func TestCompanionBrainSummarizeTaskReportNoMemoryPollutionAndSanitize(t *testin
 	if got != "语音汇报优化搞定啦，现在会先总结再念出来，单测也都过了~" {
 		t.Fatalf("unexpected sanitized summary: %q", got)
 	}
-	for _, want := range []string{CompanionPromptMarker, TaskReportSummaryMarker, "大肥鱼", "阿豪", "优化语音汇报逻辑", "go test 全部通过"} {
+	for _, want := range []string{CompanionPromptMarker, TaskReportSummaryMarker, "Gemini 娘", "主人", "优化语音汇报逻辑", "go test 全部通过"} {
 		if !strings.Contains(cap.lastPrompt, want) {
 			t.Errorf("summary prompt missing %q:\n%s", want, cap.lastPrompt)
 		}
 	}
 	if !cb.IsOwnHook("cap-conv-1", "/home/u/.gemini/antigravity-cli/t.jsonl", "") {
 		t.Fatal("expected summary convID registered as own hook")
-	}
-	// Persistent chat memory must NOT be polluted by task summaries.
-	cb.mu.Lock()
-	memLen := len(cb.memoryTurns)
-	cb.mu.Unlock()
-	if memLen != 0 {
-		t.Fatalf("expected 0 memoryTurns after SummarizeTaskReport, got %d", memLen)
 	}
 }
 
@@ -903,10 +840,9 @@ func TestCompanionSummarizePrefersDirectLLMAndWarmupSkipsDirectLLM(t *testing.T)
 	}))
 	defer ts.Close()
 
-	fakeSummary := &capturingCompanionBackend{chunks: []string{"CLI summary"}}
-	cb := NewCompanionBrain("nonexistent-agy-binary", 150*time.Millisecond)
+	fakeCLI := &capturingCompanionBackend{chunks: []string{"CLI summary"}}
+	cb := NewCompanionBrainWithBackend(fakeCLI)
 	defer cb.Shutdown()
-	cb.SetSummaryBackend(fakeSummary)
 	cb.SetDirectLLMBackend(NewDirectLLMBackend(func() model.DirectLLMConfig {
 		return model.DirectLLMConfig{
 			Enabled: true,
@@ -934,12 +870,12 @@ func TestCompanionSummarizePrefersDirectLLMAndWarmupSkipsDirectLLM(t *testing.T)
 	if !strings.Contains(got, "直连模型总结完毕") {
 		t.Fatalf("unexpected DirectLLM summary: %q", got)
 	}
-	if fakeSummary.lastPrompt != "" {
-		t.Fatalf("expected CLI summaryBackend NOT called when DirectLLM enabled, got prompt=%q", fakeSummary.lastPrompt)
+	if fakeCLI.lastPrompt != "" {
+		t.Fatalf("expected CLI backend NOT called when DirectLLM enabled, got prompt=%q", fakeCLI.lastPrompt)
 	}
 }
 
-func TestCompanionWarmupIdleReapAndSummaryShortIdleReap(t *testing.T) {
+func TestCompanionWarmupAndSummaryIdleReap(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix shell fake agy script test")
 	}
@@ -955,7 +891,6 @@ done
 	}
 
 	cb := NewCompanionBrain(fakeAGY, 120*time.Millisecond)
-	cb.SetSummaryIdleTimeout(100 * time.Millisecond)
 	defer cb.Shutdown()
 
 	// 1. Warmup spawns process AND arms idleTimer so unused process is reaped promptly.
@@ -974,23 +909,22 @@ done
 		t.Fatalf("expected unused Warmup() process to be reaped by idleTimer, still %q", cb.Status())
 	}
 
-	// 2. SummarizeTaskReport spawns summaryBackend and reaps it on its short independent idle timer.
+	// 2. SummarizeTaskReport spawns single CLI backend and reaps it on idle timer.
 	out, err := cb.SummarizeTaskReport(context.Background(), TaskReportSummaryRequest{
 		RawOutput: "所有测试都通过了",
 	})
 	if err != nil || !strings.Contains(out, "任务已完成") {
 		t.Fatalf("SummarizeTaskReport failed: out=%q err=%v", out, err)
 	}
-	sumProc := cb.summaryBackend.(*persistentAGYProcess)
 	deadline = time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if !sumProc.isRunning() {
+		if cb.Status() == "sleeping" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if sumProc.isRunning() {
-		t.Fatal("expected summaryBackend to be reaped by short independent summaryIdleTimer")
+	if cb.Status() != "sleeping" {
+		t.Fatalf("expected CLI backend to be reaped by idleTimer, still %q", cb.Status())
 	}
 }
 

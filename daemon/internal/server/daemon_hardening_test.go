@@ -208,7 +208,7 @@ afterActiveCheck:
 	}
 }
 
-func TestSpeechGatingInMeetingAndFinishVoiceTurnNoLeak(t *testing.T) {
+func TestSpeechFinishVoiceTurnNoLeak(t *testing.T) {
 	h := newTestHarness(t, nil)
 
 	// Make TTS Manager ready so handleInteract/handleVoiceSpeak/handleVoiceAudition exercise full TTS path.
@@ -239,46 +239,8 @@ func TestSpeechGatingInMeetingAndFinishVoiceTurnNoLeak(t *testing.T) {
 	sseCh, unsub := h.hub.Subscribe()
 	defer unsub()
 
-	// 1. In meeting -> handleInteract (jealous & poke) and handleVoiceSpeak MUST NOT emit audio_play.
-	h.machine.UpdateSystemSnapshot(model.SystemSnapshot{InMeeting: true})
-
-	for _, action := range []string{"jealous", "poke"} {
-		body := fmt.Sprintf(`{"action":%q,"appName":"Cursor"}`, action)
-		resp, err := h.client.Post(h.baseURL+"/api/interact", "application/json", strings.NewReader(body))
-		if err != nil || resp.StatusCode != http.StatusOK {
-			t.Fatalf("interact %s failed: err=%v resp=%v", action, err, resp)
-		}
-		resp.Body.Close()
-	}
-
-	respSpeakMtg, err := h.client.Post(h.baseURL+"/api/voice/speak", "application/json", strings.NewReader(`{"text":"登场啦！"}`))
-	if err != nil || respSpeakMtg.StatusCode != http.StatusOK {
-		t.Fatalf("voice/speak in meeting failed: err=%v resp=%v", err, respSpeakMtg)
-	}
-	var speakMtgOut map[string]any
-	_ = json.NewDecoder(respSpeakMtg.Body).Decode(&speakMtgOut)
-	respSpeakMtg.Body.Close()
-	if muted, _ := speakMtgOut["muted"].(bool); !muted || speakMtgOut["reason"] != "in_meeting" {
-		t.Fatalf("expected voice/speak muted with reason=in_meeting, got %+v", speakMtgOut)
-	}
-
-	mtgDeadline := time.After(250 * time.Millisecond)
-	for {
-		select {
-		case ev := <-sseCh:
-			if ev.Type == "audio_play" {
-				t.Fatalf("meeting mode must suppress all audio_play, got %s", string(ev.Data))
-			}
-		case <-mtgDeadline:
-			goto leaveMeeting
-		}
-	}
-
-leaveMeeting:
-	h.machine.UpdateSystemSnapshot(model.SystemSnapshot{InMeeting: false})
-
-	// 2. handleVoiceSpeak, handleVoiceAudition, and handleInteract MUST finishVoiceTurn (no voiceCancel leak)
-	//    and populate AudioPlayEvent.Gen > 0.
+	// handleVoiceSpeak, handleVoiceAudition, and handleInteract MUST finishVoiceTurn (no voiceCancel leak)
+	// and populate AudioPlayEvent.Gen > 0.
 	respSpeak, err := h.client.Post(h.baseURL+"/api/voice/speak", "application/json", strings.NewReader(`{"text":"切换角色登场！"}`))
 	if err != nil || respSpeak.StatusCode != http.StatusOK {
 		t.Fatalf("voice/speak failed: err=%v resp=%v", err, respSpeak)
@@ -381,12 +343,9 @@ func TestCancelTargetsTTSOnlyAndIsOrderedBeforeNextTurn(t *testing.T) {
 	_, _, _ = h.srv.synthesizeCached(turn2Ctx, "新回合第一句", "neko_sweet", model.EmotionHappy, 1.0)
 	h.srv.finishVoiceTurn(turn2Gen)
 
-	// 2. Start turn 3, then cancel via cancelVoiceTurnForGen -> MUST also send target:"tts" only.
-	_, gen3 := h.srv.beginVoiceTurn()
-	_, wasActive, stale := h.srv.cancelVoiceTurnForGen(gen3)
-	if !wasActive || stale {
-		t.Fatalf("expected active non-stale cancel, got wasActive=%v stale=%v", wasActive, stale)
-	}
+	// 2. Start turn 3, then cancel via cancelVoiceTurn -> MUST also send target:"tts" only.
+	_, _ = h.srv.beginVoiceTurn()
+	h.srv.cancelVoiceTurn()
 
 	mu.Lock()
 	gotTargets := append([]string(nil), cancelTargets...)
@@ -450,8 +409,8 @@ func TestVoiceTranscribeEmptyTextForcesFilteredTrue(t *testing.T) {
 		},
 		{
 			name:       "backend_filtered_reason_preserved",
-			engineResp: `{"ok":true,"text":"","rawText":"","filtered":true,"filterReason":"speaker_mismatch","engine":"speaker_gate"}`,
-			wantReason: "speaker_mismatch",
+			engineResp: `{"ok":true,"text":"","rawText":"","filtered":true,"filterReason":"silence_gate","engine":"qwen3_asr"}`,
+			wantReason: "silence_gate",
 		},
 	}
 

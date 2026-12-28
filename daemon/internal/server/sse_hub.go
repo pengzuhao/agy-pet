@@ -3,9 +3,17 @@ package server
 import (
 	"fmt"
 	"net/http"
+	"strings"
+	"sync/atomic"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
+
+var voiceEventSeq atomic.Uint64
+
+func nextVoiceEventID(prefix string) string {
+	return fmt.Sprintf("%s-%d", prefix, voiceEventSeq.Add(1))
+}
 
 // handleEvents streams SSE state snapshots, real-time events, and 25s heartbeats
 // to connected clients via the shared sse.Hub.
@@ -31,42 +39,42 @@ func (s *Server) broadcastAudioPlay(ev model.AudioPlayEvent) {
 }
 
 func (s *Server) broadcastAudioStop(reason string) {
-	s.broadcastEvent("audio_stop", model.AudioStopEvent{Reason: reason})
-	if s.voiceWS != nil {
-		s.voiceWS.BroadcastJSON(map[string]any{
-			"type":   "audio_stop",
-			"reason": reason,
-		})
-	}
+	s.broadcastEvent("audio_stop", model.AudioStopEvent{
+		EventID: nextVoiceEventID("stop"),
+		Reason:  reason,
+	})
 }
 
-func (s *Server) broadcastDetailCard(card model.VoiceDetailCardEvent) {
+func (s *Server) emitVoiceDetailCard(card model.VoiceDetailCardEvent) {
+	if strings.TrimSpace(card.ID) == "" {
+		card.ID = fmt.Sprintf("card-%d", s.cardSeq.Add(1))
+	}
 	s.broadcastEvent("voice_detail_card", card)
-	if s.voiceWS != nil {
-		s.voiceWS.BroadcastJSON(map[string]any{
-			"type":          "detail_card",
-			"id":            card.ID,
-			"gen":           card.Gen,
-			"level":         card.Level,
-			"title":         card.Title,
-			"voice_summary": card.VoiceSummary,
-			"markdown_body": card.MarkdownBody,
-			"timestamp":     card.Timestamp,
-		})
-	}
 }
 
-func (s *Server) broadcastVoiceDegraded(reason, provider, fallback string) {
-	payload := map[string]any{
+func (s *Server) emitVoiceDegraded(reason, provider, fallback string, gen uint64) {
+	eventID := nextVoiceEventID("deg")
+	s.broadcastEvent("voice_degraded", map[string]any{
 		"type":     "degraded",
+		"event_id": eventID,
+		"eventId":  eventID,
+		"gen":      gen,
 		"reason":   reason,
 		"provider": provider,
 		"fallback": fallback,
+	})
+}
+
+func (s *Server) emitVoiceTurnDoneEvent(gen uint64, hasAudio bool, route string) {
+	if s.voiceGen.Load() != gen {
+		return
 	}
-	s.broadcastEvent("voice_degraded", payload)
-	if s.voiceWS != nil {
-		s.voiceWS.BroadcastJSON(payload)
-	}
+	s.broadcastEvent("voice_turn_done", model.VoiceTurnDoneEvent{
+		EventID:  nextVoiceEventID("done"),
+		Gen:      gen,
+		HasAudio: hasAudio,
+		Route:    route,
+	})
 }
 
 func (s *Server) broadcastLSStatusIfChanged() {
@@ -77,26 +85,6 @@ func (s *Server) broadcastLSStatusIfChanged() {
 	if s.lastLSConn.Swap(cur) != cur {
 		s.deps.Hub.Broadcast("ls_status", map[string]any{
 			"lsConnected": cur,
-		})
-	}
-}
-
-func (s *Server) emitVoiceTurnDone(gen uint64, hasAudio bool, route string) {
-	if s.voiceGen.Load() != gen {
-		return
-	}
-	s.broadcastEvent("voice_turn_done", model.VoiceTurnDoneEvent{
-		Gen:      gen,
-		HasAudio: hasAudio,
-		Route:    route,
-	})
-	if s.voiceWS != nil {
-		s.voiceWS.BroadcastJSON(map[string]any{
-			"type":      "voice_turn_done",
-			"gen":       gen,
-			"hasAudio":  hasAudio,
-			"has_audio": hasAudio,
-			"route":     route,
 		})
 	}
 }

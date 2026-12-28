@@ -9,9 +9,9 @@ enum VoiceHotkeyMode: String, Sendable {
 }
 
 /// Global voice hotkey manager using Carbon RegisterEventHotKey + NSEvent monitors for Dictation:
-/// - ⌥Space      -> mode = "auto" (push-to-talk: companion brain decides chat / status / dispatch)
+/// - ⌥Space      -> mode = "auto" (push-to-talk: companion brain decides Q&A / status / dispatch)
 /// - ⌥⇧Space     -> mode = "dispatch" (push-to-talk: force dispatch task to Antigravity sidebar)
-/// - ⌥⌃Space     -> toggle continuous hands-free chat mode
+/// - ⌥⌃Space     -> reserved Realtime Voice entry ("实时语音（待接入实时模型）")
 /// - Right-Option (hold) -> short-input Dictation (hold-to-talk, release to polish & inject at cursor)
 /// - Right-Option (double-tap within 300ms) -> lock long-dictation mode (tap Right-Option again to finish)
 /// - Esc (while recording) -> zero-residue cancel
@@ -46,12 +46,12 @@ final class HotkeyManager {
     /// so `Esc` can cleanly cancel active captures.
     var isRecordingActiveProvider: (() -> Bool)?
 
-    // Existing voice callbacks (100% backward compatible)
+    // Voice callbacks
     var onPress: ((VoiceHotkeyMode) -> Void)?
     var onRelease: ((VoiceHotkeyMode) -> Void)?
-    var onToggleChatMode: (() -> Void)?
+    var onRealtimeVoiceEntry: (() -> Void)?
 
-    // New Dictation & Escape callbacks
+    // Dictation & Escape callbacks
     var onDictationStart: ((_ locked: Bool) -> Void)?
     var onDictationStop: (() -> Void)?
     var onDictationCancel: (() -> Void)?
@@ -61,7 +61,7 @@ final class HotkeyManager {
     private static let signature: OSType = 0x41475950 // 'AGYP'
     private static let idAuto: UInt32 = 1
     private static let idDispatch: UInt32 = 2
-    private static let idChatModeToggle: UInt32 = 3
+    private static let idRealtimeVoiceEntry: UInt32 = 3
 
     private static let dictationHoldDisambiguationSec: TimeInterval = 0.16
     private static let dictationDoubleTapWindowSec: TimeInterval = 0.30
@@ -125,20 +125,11 @@ final class HotkeyManager {
         if status != noErr {
             let errMsg = "系统事件监听器安装失败（错误码 \(status)）"
             registrationStatuses = [
-                HotkeyRegistrationStatus(id: "chat_mode", shortcut: "⌥ ⌃ Space", label: "开启/关闭连续聊天模式（免唤醒）", registered: false, statusCode: status, message: errMsg),
-                HotkeyRegistrationStatus(id: "voice_auto", shortcut: "⌥ Space", label: "按住语音对话（自动判断）", registered: false, statusCode: status, message: errMsg),
-                HotkeyRegistrationStatus(id: "voice_dispatch", shortcut: "⌥ ⇧ Space", label: "按住直发侧边栏任务", registered: false, statusCode: status, message: errMsg)
+                HotkeyRegistrationStatus(id: "voice_auto", shortcut: "⌥ Space", label: "按住语音问答（自动判断）", registered: false, statusCode: status, message: errMsg),
+                HotkeyRegistrationStatus(id: "voice_dispatch", shortcut: "⌥ ⇧ Space", label: "按住直发侧边栏任务", registered: false, statusCode: status, message: errMsg),
+                HotkeyRegistrationStatus(id: "realtime_voice", shortcut: "⌥ ⌃ Space", label: "实时语音（待接入实时模型）", registered: false, statusCode: status, message: errMsg)
             ]
         } else {
-            // 3) Option + Control + Space -> toggle hands-free continuous chat mode
-            registerSingle(
-                keyCode: UInt32(kVK_Space),
-                modifiers: UInt32(optionKey | controlKey),
-                id: Self.idChatModeToggle,
-                metaId: "chat_mode",
-                shortcut: "⌥ ⌃ Space",
-                label: "开启/关闭连续聊天模式（免唤醒）"
-            )
             // 1) Option + Space -> auto
             registerSingle(
                 keyCode: UInt32(kVK_Space),
@@ -146,7 +137,7 @@ final class HotkeyManager {
                 id: Self.idAuto,
                 metaId: "voice_auto",
                 shortcut: "⌥ Space",
-                label: "按住语音对话（自动判断）"
+                label: "按住语音问答（自动判断）"
             )
             // 2) Option + Shift + Space -> dispatch
             registerSingle(
@@ -156,6 +147,15 @@ final class HotkeyManager {
                 metaId: "voice_dispatch",
                 shortcut: "⌥ ⇧ Space",
                 label: "按住直发侧边栏任务"
+            )
+            // 3) Option + Control + Space -> reserved realtime voice entry
+            registerSingle(
+                keyCode: UInt32(kVK_Space),
+                modifiers: UInt32(optionKey | controlKey),
+                id: Self.idRealtimeVoiceEntry,
+                metaId: "realtime_voice",
+                shortcut: "⌥ ⌃ Space",
+                label: "实时语音（待接入实时模型）"
             )
         }
 
@@ -491,9 +491,9 @@ final class HotkeyManager {
         }
 
         let kind = GetEventKind(event)
-        if hotKeyID.id == Self.idChatModeToggle {
+        if hotKeyID.id == Self.idRealtimeVoiceEntry {
             if kind == UInt32(kEventHotKeyPressed) {
-                onToggleChatMode?()
+                onRealtimeVoiceEntry?()
             }
             return noErr
         }

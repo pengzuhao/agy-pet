@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
-	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
 	"github.com/pengzuhao/agy-pet/daemon/internal/mcp"
@@ -131,7 +130,6 @@ func main() {
 	})
 	defer machine.Close()
 
-	approvalMgr := approval.NewManager()
 	audioCache := audio.NewCache(64, *repoRoot)
 	packLoader := packs.NewRuntimeLoader(*repoRoot, *packsDir, filepath.Join(cfgDir, "packs"))
 	if curPack := cfgStore.Get().PackID; curPack != "" {
@@ -155,14 +153,6 @@ func main() {
 	companion := agy.NewCompanionBrain(*agyBin, 10*time.Minute)
 	initCfg := cfgStore.Get()
 	companion.SetPreferredModel(initCfg.CompanionModel)
-	companion.EnablePersistentMemory(filepath.Join(cfgDir, "companion_memory.json"))
-	companion.EnablePersistentProfile(filepath.Join(cfgDir, "companion_profile.json"))
-	companion.EnableReadOnlyKnowledge("")
-	companion.SetMemoryOptions(
-		initCfg.CompanionKnowledgeReadEnabled,
-		initCfg.CompanionIdeContextEnabled,
-		initCfg.CompanionProfileEnabled,
-	)
 	defer companion.Shutdown()
 
 	quotaFetcher := agy.NewQuotaFetcher(*agyBin)
@@ -205,7 +195,6 @@ func main() {
 		ConfigStore:   cfgStore,
 		Hub:           hub,
 		Machine:       machine,
-		Approvals:     approvalMgr,
 		AudioCache:    audioCache,
 		PackLoader:    packLoader,
 		TTS:           ttsMgr,

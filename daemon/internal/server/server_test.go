@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/agy"
-	"github.com/pengzuhao/agy-pet/daemon/internal/approval"
 	"github.com/pengzuhao/agy-pet/daemon/internal/audio"
 	"github.com/pengzuhao/agy-pet/daemon/internal/config"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
@@ -240,7 +239,6 @@ func newTestHarness(t *testing.T, compBackend agy.CompanionBackend) *testHarness
 		ConfigStore: cfgStore,
 		Hub:         hub,
 		Machine:     machine,
-		Approvals:   approval.NewManager(),
 		AudioCache:  audioCache,
 		PackLoader:  packs.NewLoader(repoRoot),
 		TTS:         ttsMgr,
@@ -382,7 +380,7 @@ func TestCoreEndpointsPacksAudioConfigQuota(t *testing.T) {
 	}
 }
 
-func TestHooksAntiSelfLoopAndPreToolUseApprovalAndLSDispatch(t *testing.T) {
+func TestHooksAntiSelfLoopAndPreToolUseAndLSDispatch(t *testing.T) {
 	h := newTestHarness(t, nil)
 	h.companion.RegisterOwnConversation("companion-own-id")
 
@@ -398,82 +396,25 @@ func TestHooksAntiSelfLoopAndPreToolUseApprovalAndLSDispatch(t *testing.T) {
 		t.Fatalf("companion hook leaked into state: %+v", snap)
 	}
 
-	// 1.5) By default (approvalEnabled=false), PreToolUse MUST NOT nag/suspend even on high-risk commands
+	// 2) Real AGY PreToolUse hook captures LS headers in memory and always returns decision=allow immediately.
 	preToolBody := `{
 		"conversationId":"user-conv-1",
 		"transcriptPath":"/tmp/antigravity/t.jsonl",
 		"toolCall":{"id":"t1","name":"run_command","args":{"CommandLine":"git push origin main","BypassSandbox":false}}
 	}`
-	reqQuiet, _ := http.NewRequest(http.MethodPost, h.baseURL+"/api/hooks/PreToolUse", strings.NewReader(preToolBody))
-	reqQuiet.Header.Set("X-AGY-LS-Address", "127.0.0.1:42100")
-	reqQuiet.Header.Set("X-AGY-CSRF-Token", "csrf-live-token")
-	reqQuiet.Header.Set("X-AGY-Project-Id", "proj-9")
-	respQuiet, err := h.client.Do(reqQuiet)
-	if err != nil || respQuiet.StatusCode != 200 {
-		t.Fatalf("default quiet PreToolUse failed: %v", err)
+	reqPre, _ := http.NewRequest(http.MethodPost, h.baseURL+"/api/hooks/PreToolUse", strings.NewReader(preToolBody))
+	reqPre.Header.Set("X-AGY-LS-Address", "127.0.0.1:42100")
+	reqPre.Header.Set("X-AGY-CSRF-Token", "csrf-live-token")
+	reqPre.Header.Set("X-AGY-Project-Id", "proj-9")
+	respPre, err := h.client.Do(reqPre)
+	if err != nil || respPre.StatusCode != 200 {
+		t.Fatalf("PreToolUse failed: %v", err)
 	}
-	var quietOut map[string]any
-	_ = json.NewDecoder(respQuiet.Body).Decode(&quietOut)
-	respQuiet.Body.Close()
-	if quietOut["decision"] != "allow" {
-		t.Fatalf("expected immediate allow when approvalEnabled=false, got %+v", quietOut)
-	}
-
-	// Enable approvalEnabled=true via POST /api/config to verify opt-in high-risk PreToolUse suspension still works
-	rCfg, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"approvalEnabled":true}`))
-	if err != nil || rCfg.StatusCode != 200 {
-		t.Fatalf("enable approvalEnabled failed: %v", err)
-	}
-	rCfg.Body.Close()
-
-	// 2) Real AGY hook captures LS headers in memory and triggers high-risk PreToolUse suspension
-	sseCh, unsub := h.hub.Subscribe()
-	defer unsub()
-
-	hookDone := make(chan map[string]any, 1)
-	go func() {
-		req, _ := http.NewRequest(http.MethodPost, h.baseURL+"/api/hooks/PreToolUse", strings.NewReader(preToolBody))
-		req.Header.Set("X-AGY-LS-Address", "127.0.0.1:42100")
-		req.Header.Set("X-AGY-CSRF-Token", "csrf-live-token")
-		req.Header.Set("X-AGY-Project-Id", "proj-9")
-		resp, err := h.client.Do(req)
-		if err != nil {
-			hookDone <- map[string]any{"err": err.Error()}
-			return
-		}
-		defer resp.Body.Close()
-		var out map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		hookDone <- out
-	}()
-
-	// Wait for SSE approval_request event
-	var apr model.ApprovalRequest
-	deadline := time.After(2 * time.Second)
-	for apr.RequestID == "" {
-		select {
-		case ev := <-sseCh:
-			if ev.Type == "approval_request" {
-				_ = json.Unmarshal(ev.Data, &apr)
-			}
-		case <-deadline:
-			t.Fatal("timed out waiting for approval_request SSE event")
-		}
-	}
-	if apr.ToolName != "run_command" || apr.Command != "git push origin main" {
-		t.Fatalf("unexpected approval request: %+v", apr)
-	}
-
-	// Resolve approval with allow
-	rDec, err := h.client.Post(h.baseURL+"/api/approval/"+apr.RequestID, "application/json", strings.NewReader(`{"decision":"allow"}`))
-	if err != nil || rDec.StatusCode != 200 {
-		t.Fatalf("approval resolve failed: %v", err)
-	}
-	rDec.Body.Close()
-
-	out := <-hookDone
-	if out["decision"] != "allow" {
-		t.Fatalf("expected hook decision allow, got %+v", out)
+	var preOut map[string]any
+	_ = json.NewDecoder(respPre.Body).Decode(&preOut)
+	respPre.Body.Close()
+	if preOut["decision"] != "allow" {
+		t.Fatalf("expected immediate allow on PreToolUse, got %+v", preOut)
 	}
 
 	// 3) Because LS headers were captured during the hook, voice dispatch goes straight to app_sidebar!
@@ -490,10 +431,10 @@ func TestHooksAntiSelfLoopAndPreToolUseApprovalAndLSDispatch(t *testing.T) {
 	}
 }
 
-func TestVoiceStreamingTTSAndBargeIn(t *testing.T) {
+func TestVoiceStreamingTTSAndPreemption(t *testing.T) {
 	slowComp := &stubCompanion{
 		convID: "comp-stream-1",
-		chunks: []string{"第一句测试语音合成！", "第二句应该会被打断掉！"},
+		chunks: []string{"第一句测试语音合成！", "第二句应该会被下一轮打断掉！"},
 		delay:  80 * time.Millisecond,
 	}
 	h := newTestHarness(t, slowComp)
@@ -532,12 +473,13 @@ func TestVoiceStreamingTTSAndBargeIn(t *testing.T) {
 		}
 	}
 
-	// Trigger barge-in and expect audio_stop SSE immediately
-	rBarge, err := h.client.Post(h.baseURL+"/api/voice/barge-in", "application/json", nil)
-	if err != nil || rBarge.StatusCode != 200 {
-		t.Fatalf("barge-in failed: %v", err)
+	// Sending a new voice input preempts the previous turn and emits audio_stop SSE immediately.
+	rIn2, err := h.client.Post(h.baseURL+"/api/voice/input", "application/json",
+		strings.NewReader(`{"text":"换个话题","mode":"auto"}`))
+	if err != nil || rIn2.StatusCode != 200 {
+		t.Fatalf("second voice input failed: %v", err)
 	}
-	rBarge.Body.Close()
+	rIn2.Body.Close()
 
 	gotStop := false
 	stopDeadline := time.After(1 * time.Second)
@@ -545,11 +487,7 @@ func TestVoiceStreamingTTSAndBargeIn(t *testing.T) {
 		select {
 		case ev := <-sseCh:
 			if ev.Type == "audio_stop" {
-				var st model.AudioStopEvent
-				_ = json.Unmarshal(ev.Data, &st)
-				if st.Reason == "barge_in" {
-					gotStop = true
-				}
+				gotStop = true
 			}
 		case <-stopDeadline:
 			t.Fatal("timed out waiting for audio_stop SSE")
@@ -1115,98 +1053,6 @@ testAllMode:
 	}
 }
 
-func TestSystemEventAndSnoozeEndpoints(t *testing.T) {
-	h := newTestHarness(t, nil)
-
-	// 1) POST /api/system/event triggers persona bubble + actions
-	resp, err := h.client.Post(h.baseURL+"/api/system/event", "application/json",
-		strings.NewReader(`{"eventType":"cpu_high","detail":"CPU 92% · node"}`))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/system/event failed: err=%v code=%v", err, resp)
-	}
-	var evRes model.SystemEventResult
-	if err := json.NewDecoder(resp.Body).Decode(&evRes); err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if !evRes.OK || evRes.Suppressed || evRes.Mood != "overheat" || evRes.Bubble == nil ||
-		evRes.Bubble.Category != "perf" || len(evRes.Bubble.Actions) != 3 {
-		t.Fatalf("unexpected system event response: %+v", evRes)
-	}
-
-	// 2) POST /api/system/snooze silences battery_low
-	respSnooze, err := h.client.Post(h.baseURL+"/api/system/snooze", "application/json",
-		strings.NewReader(`{"eventType":"battery_low","durationMin":60}`))
-	if err != nil || respSnooze.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/system/snooze failed: err=%v", err)
-	}
-	respSnooze.Body.Close()
-
-	respBat, err := h.client.Post(h.baseURL+"/api/system/event", "application/json",
-		strings.NewReader(`{"eventType":"battery_low","detail":"14%"}`))
-	if err != nil || respBat.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/system/event battery_low failed: err=%v", err)
-	}
-	var batRes model.SystemEventResult
-	_ = json.NewDecoder(respBat.Body).Decode(&batRes)
-	respBat.Body.Close()
-	if !batRes.Suppressed || batRes.Reason != "snoozed" {
-		t.Fatalf("expected battery_low to be snoozed, got %+v", batRes)
-	}
-
-	// 2.5) POST /api/system/snooze v3 category mode + GET /api/state snoozedCategories exposure
-	respCatSnooze, err := h.client.Post(h.baseURL+"/api/system/snooze", "application/json",
-		strings.NewReader(`{"category":"perf","durationSec":3600}`))
-	if err != nil || respCatSnooze.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/system/snooze category=perf failed: err=%v resp=%v", err, respCatSnooze)
-	}
-	respCatSnooze.Body.Close()
-
-	respState, err := h.client.Get(h.baseURL + "/api/state")
-	if err != nil || respState.StatusCode != http.StatusOK {
-		t.Fatalf("GET /api/state failed: %v", err)
-	}
-	var stSnap model.StateSnapshot
-	_ = json.NewDecoder(respState.Body).Decode(&stSnap)
-	respState.Body.Close()
-	if len(stSnap.SnoozedCategories) != 1 || stSnap.SnoozedCategories[0] != "perf" {
-		t.Fatalf("expected snoozedCategories=[perf] on GET /api/state, got %+v", stSnap.SnoozedCategories)
-	}
-
-	respSwap, err := h.client.Post(h.baseURL+"/api/system/event", "application/json",
-		strings.NewReader(`{"eventType":"swap_stress","detail":"Swap 6GB"}`))
-	if err != nil || respSwap.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/system/event swap_stress failed: %v", err)
-	}
-	var swapRes model.SystemEventResult
-	_ = json.NewDecoder(respSwap.Body).Decode(&swapRes)
-	respSwap.Body.Close()
-	if !swapRes.Suppressed || swapRes.Reason != "snoozed" {
-		t.Fatalf("expected swap_stress suppressed by perf category snooze, got %+v", swapRes)
-	}
-
-	// Invalid snooze category returns 400
-	respBadCat, err := h.client.Post(h.baseURL+"/api/system/snooze", "application/json",
-		strings.NewReader(`{"category":"not_a_cat","durationSec":60}`))
-	if err != nil || respBadCat.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for invalid snooze category, got err=%v resp=%v", err, respBadCat)
-	}
-	respBadCat.Body.Close()
-
-	// 3) POST /api/config updates systemMonitorEnabled cleanly
-	respCfg, err := h.client.Post(h.baseURL+"/api/config", "application/json",
-		strings.NewReader(`{"systemMonitorEnabled":false,"monitorSoundEnabled":false}`))
-	if err != nil || respCfg.StatusCode != http.StatusOK {
-		t.Fatalf("POST /api/config failed: err=%v", err)
-	}
-	var cfg model.Config
-	_ = json.NewDecoder(respCfg.Body).Decode(&cfg)
-	respCfg.Body.Close()
-	if cfg.SystemMonitorEnabled || cfg.MonitorSoundEnabled {
-		t.Fatalf("expected monitor toggles updated to false, got %+v", cfg)
-	}
-}
-
 func TestVoiceTurnDoneBroadcast(t *testing.T) {
 	h := newTestHarness(t, &stubCompanion{
 		convID: "companion-turn-done-1",
@@ -1364,12 +1210,10 @@ func TestStrictMuteGateBlocksAllAudioPlay(t *testing.T) {
 	}
 	rMute.Body.Close()
 
-	// Fire interact (pet, poke, jealous), system event, audition, and voice input — ZERO audio_play allowed!
+	// Fire interact (pet, poke), audition, and voice input — ZERO audio_play allowed!
 	calls := [][2]string{
 		{"/api/interact", `{"action":"pet","count":1}`},
 		{"/api/interact", `{"action":"poke","count":1}`},
-		{"/api/interact", `{"action":"jealous","appName":"Cursor","count":1}`},
-		{"/api/system/event", `{"eventType":"cpu_high","detail":"CPU 96%"}`},
 		{"/api/voice/audition", `{"voiceId":"neko_sweet","text":"静音测试"}`},
 		{"/api/voice/input", `{"text":"你好呀","mode":"auto"}`},
 	}
@@ -1897,7 +1741,7 @@ func TestCORSStrictLoopbackAndForbiddenExternalOrNullOrigins(t *testing.T) {
 		{http.MethodGet, "/audio/meow.wav"},
 		{http.MethodPost, "/api/config"},
 		{http.MethodPost, "/api/voice/input"},
-		{http.MethodPost, "/api/approval/apr-deadbeef"},
+		{http.MethodPost, "/api/voice/realtime/session"},
 		{http.MethodOptions, "/api/voice/input"},
 	}
 	for _, orig := range blockedOrigins {
@@ -2122,12 +1966,12 @@ func TestResourceModesHealthStatusAndHardTeardownGating(t *testing.T) {
 
 	// 1) Super mode default: all enabled
 	h1 := getHealth()
-	if h1.RuntimeMode != model.RuntimeModeSuper || !h1.PetWindowEnabled || !h1.SystemMonitorEnabled ||
+	if h1.RuntimeMode != model.RuntimeModeSuper || !h1.PetWindowEnabled ||
 		h1.TTSStatus == "disabled" || h1.STTStatus == "disabled" || h1.CompanionStatus == "disabled" {
 		t.Fatalf("unexpected super health: %+v", h1)
 	}
 
-	// 2) Switch to eco mode: all 5 off, Companion.Close() called, voice endpoints return 409 Conflict
+	// 2) Switch to eco mode: all 4 off, Companion.Close() called, voice endpoints return 409 Conflict
 	rEco, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"runtimeMode":"eco"}`))
 	if err != nil || rEco.StatusCode != http.StatusOK {
 		t.Fatalf("set eco failed: err=%v resp=%v", err, rEco)
@@ -2146,7 +1990,7 @@ func TestResourceModesHealthStatusAndHardTeardownGating(t *testing.T) {
 	}
 
 	hEco := getHealth()
-	if hEco.RuntimeMode != model.RuntimeModeEco || hEco.PetWindowEnabled || hEco.SystemMonitorEnabled ||
+	if hEco.RuntimeMode != model.RuntimeModeEco || hEco.PetWindowEnabled ||
 		hEco.TTSStatus != "disabled" || hEco.STTStatus != "disabled" || hEco.CompanionStatus != "disabled" {
 		t.Fatalf("unexpected eco health: %+v", hEco)
 	}
@@ -2295,160 +2139,6 @@ func TestUnifiedLifecycleEndpointAndSSE(t *testing.T) {
 	}
 }
 
-func TestReconcileLocalDBApprovalUnderRunningOfflineAndFallback(t *testing.T) {
-	lsClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/product.v1.ConversationService/ListConversations" {
-			_, _ = w.Write([]byte(`{"conversations":[
-				{"id":"conv-run-apr","annotations":{"title":"Deploy cluster"},"state":{"runState":"RUN_STATE_RUNNING"}},
-				{"id":"conv-fb-apr","annotations":{"title":"Fallback task"},"state":{"runState":"RUN_STATE_IDLE"}}
-			]}`))
-			return
-		}
-		http.NotFound(w, r)
-	}))
-
-	h := newTestHarness(t, nil)
-	h.depsDispatcherReplaceForTest(t, lsClient)
-
-	// 1) Local DB detects WaitingForApproval EVEN UNDER RUN_STATE_RUNNING, enriches from transcript,
-	//    flips pet to StateApproval, and emits alert cue + bubble ONCE (never spamming on repeat ticks).
-	localData := map[string]agy.LocalConvState{
-		"conv-run-apr": {
-			ID:                 "conv-run-apr",
-			Title:              "Deploy cluster",
-			Status:             "CASCADE_RUN_STATUS_RUNNING",
-			WaitingForApproval: true,
-		},
-	}
-	transcriptData := map[string]agy.TranscriptTailState{
-		"conv-run-apr": {
-			Found:              true,
-			ModTime:            time.Now().Add(-5 * time.Second),
-			HasPendingToolCall: true,
-			ToolName:           "run_command",
-			ToolSummary:        "kubectl apply -f prod.yaml",
-		},
-	}
-	h.srv.setLocalInspectorsForTest(
-		func() (map[string]agy.LocalConvState, bool) { return localData, true },
-		func(id string) (agy.LocalConvState, bool) { v, ok := localData[id]; return v, ok },
-		func(id string) agy.TranscriptTailState { return transcriptData[id] },
-	)
-
-	sseCh, unsub := h.hub.Subscribe()
-	defer unsub()
-
-	h.srv.reconcileSessionsOnce()
-
-	snap := h.machine.Snapshot()
-	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
-		t.Fatalf("expected StateApproval & PendingApprovals=1, got state=%s pending=%d", snap.State, snap.PendingApprovals)
-	}
-	if len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ApprovalSummary != "kubectl apply -f prod.yaml" {
-		t.Fatalf("expected enriched approval summary, got %+v", snap.ActiveSessions)
-	}
-
-	// Count alert audio_play events emitted on first tick vs repeat tick.
-	drainAlerts := func() int {
-		count := 0
-		for {
-			select {
-			case ev := <-sseCh:
-				if ev.Type == "audio_play" {
-					var ap model.AudioPlayEvent
-					_ = json.Unmarshal(ev.Data, &ap)
-					if ap.Cue == string(model.CueAlert) {
-						count++
-					}
-				}
-			default:
-				return count
-			}
-		}
-	}
-	if alerts := drainAlerts(); alerts != 1 {
-		t.Fatalf("expected exactly 1 alert cue on newly discovered IDE approval, got %d", alerts)
-	}
-
-	// Repeat reconcile ticks must NOT spam alert cues.
-	h.srv.reconcileSessionsOnce()
-	h.srv.reconcileSessionsOnce()
-	if alerts := drainAlerts(); alerts != 0 {
-		t.Fatalf("expected 0 duplicate alert cues on repeat ticks, got %d", alerts)
-	}
-
-	// 2) LS disconnected: local DB still detects approval (with fallback summary "等待 IDE 确认")
-	//    and transitions CASCADE_RUN_STATUS_IDLE -> RUN_STATE_IDLE cleanly.
-	h.srv.deps.Dispatcher = agy.NewDispatcher("agy", inMemClient(http.NotFoundHandler())) // LSConnected == false
-	localData = map[string]agy.LocalConvState{
-		"conv-run-apr": {
-			ID:                 "conv-run-apr",
-			Title:              "Deploy cluster",
-			Status:             "CASCADE_RUN_STATUS_IDLE",
-			WaitingForApproval: false,
-		},
-		"conv-offline-apr": {
-			ID:                 "conv-offline-apr",
-			Title:              "Offline approval",
-			Status:             "CASCADE_RUN_STATUS_RUNNING",
-			WaitingForApproval: true,
-		},
-	}
-	transcriptData = map[string]agy.TranscriptTailState{
-		"conv-run-apr": {Found: true, IsTerminal: true},
-	}
-
-	h.srv.reconcileSessionsOnce()
-	snap = h.machine.Snapshot()
-	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
-		t.Fatalf("expected offline localDB approval detected, got state=%s pending=%d", snap.State, snap.PendingApprovals)
-	}
-	if len(snap.ActiveSessions) != 1 || snap.ActiveSessions[0].ConversationID != "conv-offline-apr" ||
-		snap.ActiveSessions[0].ApprovalSummary != "等待 IDE 确认" {
-		t.Fatalf("expected fallback summary '等待 IDE 确认' for conv-offline-apr, got %+v", snap.ActiveSessions)
-	}
-
-	// Clear offline approval via local DB CASCADE_RUN_STATUS_IDLE -> pet returns to idle.
-	localData["conv-offline-apr"] = agy.LocalConvState{
-		ID:                 "conv-offline-apr",
-		Title:              "Offline approval",
-		Status:             "CASCADE_RUN_STATUS_IDLE",
-		WaitingForApproval: false,
-	}
-	transcriptData["conv-offline-apr"] = agy.TranscriptTailState{Found: true, IsTerminal: true}
-	h.srv.reconcileSessionsOnce()
-	snap = h.machine.Snapshot()
-	if snap.State != model.StateIdle || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 0 {
-		t.Fatalf("expected offline IDLE to clear approval and return to idle, got state=%s pending=%d active=%d",
-			snap.State, snap.PendingApprovals, len(snap.ActiveSessions))
-	}
-
-	// 3) Fallback mode (localDB unavailable): existing LS + transcript heuristics still detect approval.
-	h.depsDispatcherReplaceForTest(t, lsClient)
-	h.srv.setLocalInspectorsForTest(
-		func() (map[string]agy.LocalConvState, bool) { return nil, false },
-		func(string) (agy.LocalConvState, bool) { return agy.LocalConvState{}, false },
-		func(id string) agy.TranscriptTailState {
-			if id == "conv-fb-apr" {
-				return agy.TranscriptTailState{
-					Found:              true,
-					ModTime:            time.Now().Add(-5 * time.Second),
-					HasPendingToolCall: true,
-					ToolName:           "run_command",
-					ToolSummary:        "git push --force",
-				}
-			}
-			return agy.TranscriptTailState{}
-		},
-	)
-	h.srv.reconcileSessionsOnce()
-	snap = h.machine.Snapshot()
-	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
-		t.Fatalf("expected fallback LS+transcript heuristic to detect conv-fb-apr, got state=%s pending=%d",
-			snap.State, snap.PendingApprovals)
-	}
-}
-
 func TestSubagentTrackingTitleEnrichmentSwarmWaitAndQuietStop(t *testing.T) {
 	var summaryCalls atomic.Int32
 	comp := &stubCompanion{
@@ -2462,37 +2152,32 @@ func TestSubagentTrackingTitleEnrichmentSwarmWaitAndQuietStop(t *testing.T) {
 
 	localData := map[string]agy.LocalConvState{
 		"parent-main-1": {
-			ID:                 "parent-main-1",
-			Title:              "重构状态机",
-			Status:             "CASCADE_RUN_STATUS_RUNNING",
-			WaitingForApproval: false,
+			ID:     "parent-main-1",
+			Title:  "重构状态机",
+			Status: "CASCADE_RUN_STATUS_RUNNING",
 		},
 		"sub-no-title": {
 			ID:                   "sub-no-title",
 			Title:                "",
 			Status:               "CASCADE_RUN_STATUS_RUNNING",
 			ParentConversationID: "parent-main-1",
-			WaitingForApproval:   false,
 		},
 		"sub-own-title": {
 			ID:                   "sub-own-title",
 			Title:                "Swarm worker",
 			Status:               "CASCADE_RUN_STATUS_RUNNING",
 			ParentConversationID: "parent-main-1",
-			WaitingForApproval:   false,
 		},
 		"sub-parked": {
 			ID:                   "sub-parked",
 			Title:                "Parked worker",
 			Status:               "CASCADE_RUN_STATUS_RUNNING",
 			ParentConversationID: "parent-main-1",
-			WaitingForApproval:   false,
 		},
 		"main-parked": {
-			ID:                 "main-parked",
-			Title:              "Coordinator",
-			Status:             "CASCADE_RUN_STATUS_RUNNING",
-			WaitingForApproval: false,
+			ID:     "main-parked",
+			Title:  "Coordinator",
+			Status: "CASCADE_RUN_STATUS_RUNNING",
 		},
 	}
 	transcriptData := map[string]agy.TranscriptTailState{
@@ -2546,7 +2231,6 @@ func TestSubagentTrackingTitleEnrichmentSwarmWaitAndQuietStop(t *testing.T) {
 		Title:                "",
 		Status:               "CASCADE_RUN_STATUS_IDLE",
 		ParentConversationID: "parent-main-1",
-		WaitingForApproval:   false,
 	}
 	transcriptData["sub-no-title"] = agy.TranscriptTailState{
 		Found:      true,
@@ -2562,42 +2246,12 @@ func TestSubagentTrackingTitleEnrichmentSwarmWaitAndQuietStop(t *testing.T) {
 		t.Fatalf("unexpected completed subagent entry: %+v", snap.CompletedTasks[0])
 	}
 
-	// 3) Subagent WITH WaitingForApproval=true MUST surface with status="approval", StateApproval,
-	//    and "子任务等待审批: " prefix; once resolved & IDLE, transitions to completedTasks cleanly.
-	localData["sub-own-title"] = agy.LocalConvState{
-		ID:                   "sub-own-title",
-		Title:                "Swarm worker",
-		Status:               "CASCADE_RUN_STATUS_RUNNING",
-		ParentConversationID: "parent-main-1",
-		WaitingForApproval:   true,
-	}
-	transcriptData["sub-own-title"] = agy.TranscriptTailState{
-		Found:       true,
-		ToolName:    "run_command",
-		ToolSummary: "rm -rf build/",
-	}
-	h.srv.reconcileSessionsOnce()
-	snap = h.machine.Snapshot()
-	if snap.State != model.StateApproval || snap.PendingApprovals != 1 {
-		t.Fatalf("expected StateApproval & PendingApprovals=1 for subagent approval, got state=%s pending=%d",
-			snap.State, snap.PendingApprovals)
-	}
-	var subApr *model.ActiveSession
-	for i := range snap.ActiveSessions {
-		if snap.ActiveSessions[i].ConversationID == "sub-own-title" {
-			subApr = &snap.ActiveSessions[i]
-		}
-	}
-	if subApr == nil || subApr.Status != "approval" || subApr.ApprovalSummary != "子任务等待审批: rm -rf build/" {
-		t.Fatalf("expected sub-own-title in approval with prefix, got %+v", subApr)
-	}
-
+	// 3) Finish second subagent cleanly.
 	localData["sub-own-title"] = agy.LocalConvState{
 		ID:                   "sub-own-title",
 		Title:                "Swarm worker",
 		Status:               "CASCADE_RUN_STATUS_IDLE",
 		ParentConversationID: "parent-main-1",
-		WaitingForApproval:   false,
 	}
 	transcriptData["sub-own-title"] = agy.TranscriptTailState{
 		Found:      true,
@@ -2605,9 +2259,9 @@ func TestSubagentTrackingTitleEnrichmentSwarmWaitAndQuietStop(t *testing.T) {
 	}
 	h.srv.reconcileSessionsOnce()
 	snap = h.machine.Snapshot()
-	if snap.State != model.StateWorking || snap.PendingApprovals != 0 || len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 2 {
-		t.Fatalf("expected resolved subagent moved to completedTasks and pet back to StateWorking, got state=%s pending=%d active=%+v done=%+v",
-			snap.State, snap.PendingApprovals, snap.ActiveSessions, snap.CompletedTasks)
+	if snap.State != model.StateWorking || len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 2 {
+		t.Fatalf("expected finished subagent moved to completedTasks and pet in StateWorking, got state=%s active=%+v done=%+v",
+			snap.State, snap.ActiveSessions, snap.CompletedTasks)
 	}
 
 	// 4) Subagent hooks (SessionStart / PreToolUse / Stop) update activeSessions & completedTasks
@@ -2622,7 +2276,6 @@ func TestSubagentTrackingTitleEnrichmentSwarmWaitAndQuietStop(t *testing.T) {
 		Title:                "",
 		Status:               "CASCADE_RUN_STATUS_RUNNING",
 		ParentConversationID: "parent-main-1",
-		WaitingForApproval:   false,
 	}
 
 	sseCh, unsub := h.hub.Subscribe()
@@ -2728,7 +2381,7 @@ func TestSubagentTrackingTitleEnrichmentSwarmWaitAndQuietStop(t *testing.T) {
 	}
 }
 
-func TestWatchDispatchedAppTaskWaitsWhileApprovalOrPendingToolActive(t *testing.T) {
+func TestWatchDispatchedAppTaskWaitsWhilePendingToolActive(t *testing.T) {
 	var lsCalls atomic.Int32
 	lsClient := inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/product.v1.ConversationService/GetConversation" {
@@ -2736,7 +2389,7 @@ func TestWatchDispatchedAppTaskWaitsWhileApprovalOrPendingToolActive(t *testing.
 			if n == 1 {
 				_, _ = w.Write([]byte(`{"conversation":{"id":"watch-apr-1","state":{"runState":"RUN_STATE_RUNNING"}}}`))
 			} else {
-				_, _ = w.Write([]byte(`{"conversation":{"id":"watch-apr-1","state":{"runState":"RUN_STATE_IDLE","summary":"审批通过并完成部署。"}}}`))
+				_, _ = w.Write([]byte(`{"conversation":{"id":"watch-apr-1","state":{"runState":"RUN_STATE_IDLE","summary":"部署已顺利完成。"}}}`))
 			}
 			return
 		}
@@ -2748,19 +2401,12 @@ func TestWatchDispatchedAppTaskWaitsWhileApprovalOrPendingToolActive(t *testing.
 	h.srv.watchPollInterval = 15 * time.Millisecond
 	h.srv.watchStopGrace = 10 * time.Millisecond
 
-	var waitingApproval atomic.Bool
 	var pendingTool atomic.Bool
-	waitingApproval.Store(true)
 	pendingTool.Store(true)
 
 	h.srv.setLocalInspectorsForTest(
 		func() (map[string]agy.LocalConvState, bool) { return nil, false },
-		func(id string) (agy.LocalConvState, bool) {
-			if id == "watch-apr-1" {
-				return agy.LocalConvState{ID: id, WaitingForApproval: waitingApproval.Load()}, true
-			}
-			return agy.LocalConvState{}, false
-		},
+		func(id string) (agy.LocalConvState, bool) { return agy.LocalConvState{}, false },
 		func(id string) agy.TranscriptTailState {
 			if id == "watch-apr-1" {
 				return agy.TranscriptTailState{Found: true, HasPendingToolCall: pendingTool.Load()}
@@ -2774,22 +2420,14 @@ func TestWatchDispatchedAppTaskWaitsWhileApprovalOrPendingToolActive(t *testing.
 
 	h.srv.trackDispatchedTask("watch-apr-1", "部署更新", "dispatch_app")
 
-	// While WaitingForApproval is true, watcher MUST NOT complete even though LS returns RUN_STATE_IDLE.
+	// While transcript HasPendingToolCall=true: watcher MUST wait even though LS returns RUN_STATE_IDLE.
 	time.Sleep(80 * time.Millisecond)
-	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 0 {
-		t.Fatalf("watcher prematurely completed while WaitingForApproval=true: active=%+v done=%+v",
-			snap.ActiveSessions, snap.CompletedTasks)
-	}
-
-	// Clear WaitingForApproval, keep transcript HasPendingToolCall=true: MUST still wait!
-	waitingApproval.Store(false)
-	time.Sleep(60 * time.Millisecond)
 	if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 1 || len(snap.CompletedTasks) != 0 {
 		t.Fatalf("watcher prematurely completed while HasPendingToolCall=true: active=%+v done=%+v",
 			snap.ActiveSessions, snap.CompletedTasks)
 	}
 
-	// Clear HasPendingToolCall too: watcher should now complete and announce!
+	// Clear HasPendingToolCall: watcher should now complete and announce!
 	pendingTool.Store(false)
 	deadline := time.After(2 * time.Second)
 	for {
@@ -2798,16 +2436,16 @@ func TestWatchDispatchedAppTaskWaitsWhileApprovalOrPendingToolActive(t *testing.
 			if ev.Type == "audio_play" {
 				var ap model.AudioPlayEvent
 				_ = json.Unmarshal(ev.Data, &ap)
-				if strings.Contains(ap.Text, "审批通过并完成部署") {
+				if strings.Contains(ap.Text, "部署已顺利完成") {
 					if snap := h.machine.Snapshot(); len(snap.ActiveSessions) != 0 || len(snap.CompletedTasks) != 1 {
-						t.Fatalf("expected completed state after approval cleared, got active=%d done=%d",
+						t.Fatalf("expected completed state after pending tool cleared, got active=%d done=%d",
 							len(snap.ActiveSessions), len(snap.CompletedTasks))
 					}
 					return
 				}
 			}
 		case <-deadline:
-			t.Fatal("timed out waiting for watchDispatchedAppTask completion after approval cleared")
+			t.Fatal("timed out waiting for watchDispatchedAppTask completion after pending tool cleared")
 		}
 	}
 }

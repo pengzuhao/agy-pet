@@ -16,41 +16,17 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var isShowInDockEnabled: Bool = true
     var isLaunchAtLoginEnabled: Bool = false
     var isShowcaseActive: Bool = false
-    var isChatModeActive: Bool = false
     var isTranscriptDrawerVisible: Bool = false
     var voiceTranscriptTurnCount: Int = 0
     var isSpeechActive: Bool = false
     var isSpeechPaused: Bool = false
-    var runningTaskCount: Int = 0 {
-        didSet {
-            if runningTaskCount != oldValue {
-                scheduleTriageRefreshIfNeeded(minInterval: 0.8)
-            }
-        }
-    }
-    var pendingApprovalCount: Int = 0 {
-        didSet {
-            if pendingApprovalCount != oldValue {
-                scheduleTriageRefreshIfNeeded(minInterval: 0.4)
-            }
-        }
-    }
-    var triageSnapshot: TriageSnapshot = .empty
+    var runningTaskCount: Int = 0
     var personas: [PersonaPreset] = PersonaPreset.defaults
     var voices: [VoicePreset] = VoicePreset.defaults
     var packs: [PackInfo] = PackInfo.defaults
 
-    /// Shared daemon client injected by `AppDelegate` (avoids spawning duplicate `URLSession`s).
-    var daemonClient: DaemonClient?
-    private var lastTriageFetchAt: Date = .distantPast
-    private var triageFetchTask: Task<Void, Never>?
-    private weak var openMenu: NSMenu?
-
-    var onTriageApprovalDecision: ((String, String) -> Void)?
-    var onTriageFocusAgent: ((String, String?) -> Void)?
     var onStartVoice: ((VoiceHotkeyMode) -> Void)?
-    var onToggleChatMode: (() -> Void)?
-    var onResetSpeakerLock: (() -> Void)?
+    var onRealtimeVoiceEntry: (() -> Void)?
     var onStopSpeech: (() -> Void)?
     var onTogglePauseSpeech: (() -> Void)?
     var onSkipSpeech: (() -> Void)?
@@ -61,7 +37,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     var onSelectVoiceVerbosity: ((String) -> Void)?
     var onToggleTranscriptDrawer: (() -> Void)?
     var onShowQuota: (() -> Void)?
-    var onShowSystemMonitor: (() -> Void)?
     var onToggleShowcase: (() -> Void)?
     var onUpdatePackIdleMotion: ((String, PackIdleMotionConfig) -> Void)?
     var onOpenMotionPickerInSettings: (() -> Void)?
@@ -105,38 +80,24 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func updateIcon(state: PetState, connected: Bool) {
         self.currentState = state
-        let wasConnected = self.daemonConnected
         self.daemonConnected = connected
-        if connected && (!wasConnected || pendingApprovalCount > 0 || runningTaskCount > 0 || state == .approval) {
-            scheduleTriageRefreshIfNeeded(minInterval: 1.5)
-        } else if !connected {
-            triageSnapshot = .empty
-        }
         guard let button = statusItem.button else { return }
 
-        let isApprovalAlert = pendingApprovalCount > 0 || state == .approval
         let symbolName: String
-        if isApprovalAlert {
-            symbolName = "exclamationmark.shield.fill"
-        } else {
-            switch state {
-            case .speaking:
-                symbolName = "waveform"
-            case .jealous:
-                symbolName = "bolt.heart.fill"
-            case .sleeping:
-                symbolName = "moon.zzz.fill"
-            default:
-                symbolName = "sparkles"
-            }
+        switch state {
+        case .speaking:
+            symbolName = "waveform"
+        case .sleeping:
+            symbolName = "moon.zzz.fill"
+        default:
+            symbolName = "sparkles"
         }
 
-        let iconKey = "\(symbolName)|\(isApprovalAlert)|\(connected)"
+        let iconKey = "\(symbolName)|\(connected)"
         if iconKey == lastIconStateKey { return }
         lastIconStateKey = iconKey
 
-        let tint: NSColor? = isApprovalAlert ? .systemOrange : nil
-        if let img = symbolImage(symbolName, tint: tint, pointSize: 14.0) {
+        if let img = symbolImage(symbolName, tint: nil, pointSize: 14.0) {
             button.image = img
             button.title = ""
         } else {
@@ -149,63 +110,12 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         context.autoenablesItems = false
         context.delegate = self
         populate(menu: context)
-        if daemonConnected {
-            refreshTriageSnapshot(repopulateMenu: context, force: false)
-        }
         return context
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        openMenu = menu
-        if daemonConnected {
-            refreshTriageSnapshot(repopulateMenu: menu, force: true)
-        }
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        if openMenu === menu {
-            openMenu = nil
-        }
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.autoenablesItems = false
         populate(menu: menu)
-        if daemonConnected {
-            refreshTriageSnapshot(repopulateMenu: menu, force: false)
-        }
-    }
-
-    private func scheduleTriageRefreshIfNeeded(minInterval: TimeInterval) {
-        guard daemonConnected else { return }
-        if Date().timeIntervalSince(lastTriageFetchAt) < minInterval { return }
-        refreshTriageSnapshot(repopulateMenu: openMenu, force: false)
-    }
-
-    func refreshTriageNow() {
-        refreshTriageSnapshot(repopulateMenu: openMenu, force: true)
-    }
-
-    private func refreshTriageSnapshot(repopulateMenu targetMenu: NSMenu?, force: Bool) {
-        guard daemonConnected, let client = daemonClient else { return }
-        if !force && Date().timeIntervalSince(lastTriageFetchAt) < 1.0 { return }
-        lastTriageFetchAt = Date()
-        triageFetchTask?.cancel()
-        triageFetchTask = Task { @MainActor [weak self, weak targetMenu] in
-            guard let self = self else { return }
-            guard let snap = await client.fetchTriage(timeout: 3.0), !Task.isCancelled else {
-                return
-            }
-            let changed = (snap != self.triageSnapshot)
-            self.triageSnapshot = snap
-            let liveNeedsYou = snap.needsYou.count
-            if liveNeedsYou != self.pendingApprovalCount {
-                self.pendingApprovalCount = liveNeedsYou
-            }
-            if changed, let liveMenu = targetMenu, self.openMenu === liveMenu {
-                self.populate(menu: liveMenu)
-            }
-        }
     }
 
     // MARK: - SF Symbol & Menu Helpers
@@ -259,59 +169,29 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return item
     }
 
-    private func addSectionHeader(_ title: String, to targetMenu: NSMenu) {
-        if #available(macOS 14.0, *) {
-            targetMenu.addItem(NSMenuItem.sectionHeader(title: title))
-        } else {
-            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-            item.isEnabled = false
-            targetMenu.addItem(item)
-        }
-    }
-
-    // MARK: - Menu Population (Plan 1: Ultra-Clean Native macOS Layout)
+    // MARK: - Menu Population
 
     private func populate(menu: NSMenu) {
         menu.removeAllItems()
 
-        // 1. Minimal Live Status Header (with live running / pending approval counts)
+        // 1. Live Status Header
         let activePack = packs.first(where: { $0.id == currentConfig.packId })
         let packLabel = activePack?.selfName ?? activePack?.name ?? "AGY-Pet"
         let headerTitle: String
         if !daemonConnected {
             headerTitle = "\(packLabel) · 离线"
-        } else if runningTaskCount > 0 || pendingApprovalCount > 0 {
-            var parts: [String] = [packLabel]
-            if runningTaskCount > 0 { parts.append("⚡\(runningTaskCount) 运行中") }
-            if pendingApprovalCount > 0 { parts.append("🛡️\(pendingApprovalCount) 待审批") }
-            headerTitle = parts.joined(separator: " · ")
+        } else if runningTaskCount > 0 {
+            headerTitle = "\(packLabel) · ⚡\(runningTaskCount) 运行中"
         } else {
-            let stateText = isChatModeActive ? "连续聊天中" : currentState.displayLabel
-            headerTitle = "\(packLabel) · \(stateText)"
+            headerTitle = "\(packLabel) · \(currentState.displayLabel)"
         }
-        let headerTint: NSColor
-        if !daemonConnected {
-            headerTint = .tertiaryLabelColor
-        } else if pendingApprovalCount > 0 {
-            headerTint = .systemOrange
-        } else {
-            headerTint = .systemGreen
-        }
-        let header = makeItem(
-            title: headerTitle,
-            symbol: "circle.fill",
-            tint: headerTint
-        )
+        let headerTint: NSColor = daemonConnected ? .systemGreen : .tertiaryLabelColor
+        let header = makeItem(title: headerTitle, symbol: "circle.fill", tint: headerTint)
         header.isEnabled = false
         menu.addItem(header)
         menu.addItem(.separator())
 
-        // 1.5 Multi-Agent Triage Queue ("You Are the Queue" interactive section)
-        if populateTriageQueueSection(into: menu) {
-            menu.addItem(.separator())
-        }
-
-        // 2. Dynamic Speech Controls (only shown while actively speaking)
+        // 2. Dynamic One-Way TTS Playback Controls (only shown while speaking)
         if isSpeechActive {
             menu.addItem(makeItem(
                 title: "停止朗读",
@@ -331,34 +211,37 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
         }
 
-        // 3. Primary Voice Actions (shown only when STT & AI Companion are enabled)
+        // 3. Simplex Voice Actions & Reserved Realtime Entry
         if currentConfig.isVoiceChatAvailable {
             menu.addItem(makeItem(
-                title: isChatModeActive ? "退出连续聊天" : "连续聊天模式",
-                symbol: isChatModeActive ? "waveform.circle.fill" : "bubble.left.and.bubble.right",
-                action: #selector(handleToggleChatMode),
-                keyEquivalent: " ",
-                modifiers: [.control, .option],
-                state: isChatModeActive ? .on : .off,
-                toolTip: "免唤醒多轮语音对话"
-            ))
-
-            if isChatModeActive {
-                menu.addItem(makeItem(
-                    title: "重锁说话人声纹",
-                    symbol: "person.wave.2",
-                    action: #selector(handleResetSpeakerLock),
-                    toolTip: "清除当前连续聊天首音说话人声纹锁定，下次开口重新锁定"
-                ))
-            }
-
-            menu.addItem(makeItem(
-                title: "按住语音对话",
+                title: "按住语音问答",
                 symbol: "mic",
                 action: #selector(handleVoiceAuto),
                 keyEquivalent: " ",
                 modifiers: [.option],
-                toolTip: "按住说话或点击触发一次语音对话（⇧⌥Space 直发任务）"
+                toolTip: "按住 ⌥Space 语音问答，或按住 ⌥⇧Space 直发侧边栏任务"
+            ))
+
+            menu.addItem(makeItem(
+                title: "语音直发任务",
+                symbol: "paperplane",
+                action: #selector(handleVoiceDispatch),
+                keyEquivalent: " ",
+                modifiers: [.option, .shift],
+                toolTip: "按住 ⌥⇧Space 直接派发任务至侧边栏"
+            ))
+
+            let rtProvider = currentConfig.resolvedRealtimeProvider
+            let rtTitle = rtProvider.isConfigured
+                ? "实时语音（\(rtProvider.displayLabel)）"
+                : "实时语音（待接入实时模型）"
+            menu.addItem(makeItem(
+                title: rtTitle,
+                symbol: "waveform.and.mic",
+                action: #selector(handleRealtimeVoiceEntry),
+                keyEquivalent: " ",
+                modifiers: [.control, .option],
+                toolTip: "预留原生实时语音模型入口（Gemini Live / Realtime API）"
             ))
 
             menu.addItem(buildVoiceVerbositySubmenu())
@@ -371,21 +254,18 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 symbol: "clock.arrow.circlepath",
                 action: #selector(handleToggleTranscriptDrawer),
                 state: isTranscriptDrawerVisible ? .on : .off,
-                toolTip: "查看本次会话语音记录、被打断未播内容与 L3 详情卡"
+                toolTip: "查看本次会话语音问答记录与 L3 详情卡"
             ))
 
             menu.addItem(.separator())
-        } else {
-            // Even when voice chat is disabled, allow inspecting existing session transcript if any
-            if voiceTranscriptTurnCount > 0 || isTranscriptDrawerVisible {
-                menu.addItem(makeItem(
-                    title: "语音对话回顾抽屉（\(voiceTranscriptTurnCount)）",
-                    symbol: "clock.arrow.circlepath",
-                    action: #selector(handleToggleTranscriptDrawer),
-                    state: isTranscriptDrawerVisible ? .on : .off
-                ))
-                menu.addItem(.separator())
-            }
+        } else if voiceTranscriptTurnCount > 0 || isTranscriptDrawerVisible {
+            menu.addItem(makeItem(
+                title: "语音对话回顾抽屉（\(voiceTranscriptTurnCount)）",
+                symbol: "clock.arrow.circlepath",
+                action: #selector(handleToggleTranscriptDrawer),
+                state: isTranscriptDrawerVisible ? .on : .off
+            ))
+            menu.addItem(.separator())
         }
 
         // 4. High-Frequency Core Actions
@@ -397,15 +277,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             action: #selector(handleShowQuota)
         ))
 
-        menu.addItem(makeItem(
-            title: "电脑状态",
-            symbol: "laptopcomputer",
-            action: #selector(handleShowSystemMonitor)
-        ))
-
         menu.addItem(.separator())
 
-        // 5. 3-Tier Runtime Mode Switcher & Privacy Toggle
+        // 5. Runtime Mode & Privacy
         menu.addItem(buildRuntimeModeSubmenu())
 
         menu.addItem(makeItem(
@@ -438,7 +312,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 title: "取消贴边",
                 symbol: "arrow.left.and.right.square",
                 action: #selector(handleUndockFromEdge),
-                toolTip: "退出贴边模式回到桌面（贴边状态下也可向屏幕内侧直接拖出）"
+                toolTip: "退出贴边模式回到桌面"
             ))
         }
 
@@ -446,8 +320,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             title: "在程序坞显示图标",
             symbol: "dock.rectangle",
             action: #selector(handleToggleShowInDock),
-            state: isShowInDockEnabled ? .on : .off,
-            toolTip: "勾选后在程序坞常驻（可固定或右键退出）；取消后仅保留顶部菜单栏图标"
+            state: isShowInDockEnabled ? .on : .off
         ))
 
         menu.addItem(makeItem(
@@ -459,12 +332,11 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // 7. Unified 2-Button Lifecycle Section
+        // 7. Lifecycle
         menu.addItem(makeItem(
             title: "重启 AGY-Pet",
             symbol: "arrow.triangle.2.circlepath",
-            action: #selector(handleRelaunchApp),
-            toolTip: "重启 AGY-Pet 应用与后台服务"
+            action: #selector(handleRelaunchApp)
         ))
 
         menu.addItem(makeItem(
@@ -475,186 +347,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         ))
     }
 
-    // MARK: - Multi-Agent Triage Queue Section
-
-    private struct TriageApprovalPayload {
-        let requestId: String
-        let decision: String
-    }
-
-    private struct TriageFocusPayload {
-        let agent: String
-        let workspace: String?
-    }
-
-    private func truncateTriageMenuText(_ text: String, maxChars: Int = 46) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > maxChars else { return trimmed }
-        return String(trimmed.prefix(maxChars)) + "…"
-    }
-
-    private func populateTriageQueueSection(into menu: NSMenu) -> Bool {
-        let snap = triageSnapshot
-        let needsYouItems = snap.needsYou
-        let erroredItems = snap.errored
-        let workingItems = snap.working
-
-        let hasLiveItems = !needsYouItems.isEmpty || !erroredItems.isEmpty || !workingItems.isEmpty
-        let hasFallbackCounts = daemonConnected && (pendingApprovalCount > 0 || runningTaskCount > 0)
-        guard hasLiveItems || hasFallbackCounts else {
-            return false
-        }
-
-        // Group 1: 待你处理 (highest priority)
-        if !needsYouItems.isEmpty {
-            addSectionHeader("待你处理 (\(needsYouItems.count))", to: menu)
-            for item in needsYouItems.prefix(6) {
-                let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)", maxChars: 48)
-                let wsTip = item.workspaceBaseName.isEmpty ? "" : "\n目录：\(item.workspace)"
-                let ageTip = item.ageSec > 0 ? " · 已等待 \(item.formattedAge)" : ""
-                let tip = "[\(item.agentName)] \(item.summary)\(ageTip)\(wsTip)"
-
-                if item.canApprove, let reqID = item.requestId, !reqID.isEmpty {
-                    let parent = makeItem(
-                        title: line,
-                        symbol: "exclamationmark.shield.fill",
-                        tint: .systemOrange,
-                        toolTip: tip
-                    )
-                    let sub = NSMenu()
-                    sub.autoenablesItems = false
-
-                    sub.addItem(makeItem(
-                        title: "允许 Allow",
-                        symbol: "checkmark.circle.fill",
-                        tint: .systemGreen,
-                        action: #selector(handleTriageApprovalAction(_:)),
-                        representedObject: TriageApprovalPayload(requestId: reqID, decision: "allow")
-                    ))
-                    sub.addItem(makeItem(
-                        title: "拒绝 Deny",
-                        symbol: "xmark.circle.fill",
-                        tint: .systemRed,
-                        action: #selector(handleTriageApprovalAction(_:)),
-                        representedObject: TriageApprovalPayload(requestId: reqID, decision: "deny")
-                    ))
-                    sub.addItem(makeItem(
-                        title: "交给 IDE 确认",
-                        symbol: "arrow.uturn.right",
-                        action: #selector(handleTriageApprovalAction(_:)),
-                        representedObject: TriageApprovalPayload(requestId: reqID, decision: "ask")
-                    ))
-                    sub.addItem(.separator())
-                    sub.addItem(makeItem(
-                        title: "跳转到 IDE / 终端（Jump to IDE）",
-                        symbol: "arrow.up.forward.app",
-                        tint: .systemBlue,
-                        action: #selector(handleTriageFocusAgent(_:)),
-                        representedObject: TriageFocusPayload(agent: item.agent, workspace: item.workspace.isEmpty ? nil : item.workspace)
-                    ))
-                    if !item.workspaceBaseName.isEmpty || item.ageSec > 0 {
-                        sub.addItem(.separator())
-                        var metaParts: [String] = []
-                        if !item.workspaceBaseName.isEmpty { metaParts.append(item.workspaceBaseName) }
-                        if item.ageSec > 0 { metaParts.append("等待 \(item.formattedAge)") }
-                        let meta = NSMenuItem(title: metaParts.joined(separator: " · "), action: nil, keyEquivalent: "")
-                        meta.isEnabled = false
-                        sub.addItem(meta)
-                    }
-                    parent.submenu = sub
-                    menu.addItem(parent)
-                } else {
-                    // Local-DB / IDE waiting approval: direct 1-click Jump to IDE
-                    let jumpItem = makeItem(
-                        title: "\(line)  ↗",
-                        symbol: "exclamationmark.shield.fill",
-                        tint: .systemOrange,
-                        action: #selector(handleTriageFocusAgent(_:)),
-                        representedObject: TriageFocusPayload(agent: item.agent, workspace: item.workspace.isEmpty ? nil : item.workspace),
-                        toolTip: "\(tip)\n点击直接跳转到对应 IDE 处理确认"
-                    )
-                    menu.addItem(jumpItem)
-                }
-            }
-        } else if pendingApprovalCount > 0 {
-            addSectionHeader("待你处理 (\(pendingApprovalCount))", to: menu)
-            menu.addItem(makeItem(
-                title: "正在同步待审批队列…（点击跳转 IDE）",
-                symbol: "exclamationmark.shield.fill",
-                tint: .systemOrange,
-                action: #selector(handleTriageFocusAgent(_:)),
-                representedObject: TriageFocusPayload(agent: "agy", workspace: nil)
-            ))
-        }
-
-        // Group 2: 任务异常
-        if !erroredItems.isEmpty {
-            addSectionHeader("任务异常 (\(erroredItems.count))", to: menu)
-            for item in erroredItems.prefix(4) {
-                let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)", maxChars: 48)
-                menu.addItem(makeItem(
-                    title: "\(line)  ↗",
-                    symbol: "exclamationmark.triangle.fill",
-                    tint: .systemRed,
-                    action: #selector(handleTriageFocusAgent(_:)),
-                    representedObject: TriageFocusPayload(agent: item.agent, workspace: item.workspace.isEmpty ? nil : item.workspace),
-                    toolTip: "[\(item.agentName)] \(item.summary)\n点击跳转到对应 IDE 查看异常"
-                ))
-            }
-        }
-
-        // Group 3: 运行中
-        if !workingItems.isEmpty {
-            addSectionHeader("运行中 (\(workingItems.count))", to: menu)
-            for item in workingItems.prefix(6) {
-                let wsSuffix = item.workspaceBaseName.isEmpty ? "" : " · \(item.workspaceBaseName)"
-                let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)\(wsSuffix)", maxChars: 48)
-                menu.addItem(makeItem(
-                    title: "\(line)  ↗",
-                    symbol: "bolt.fill",
-                    tint: .systemGreen,
-                    action: #selector(handleTriageFocusAgent(_:)),
-                    representedObject: TriageFocusPayload(agent: item.agent, workspace: item.workspace.isEmpty ? nil : item.workspace),
-                    toolTip: "[\(item.agentName)] \(item.summary)\n点击跳转到对应 IDE / 终端"
-                ))
-            }
-        } else if runningTaskCount > 0 && needsYouItems.isEmpty {
-            addSectionHeader("运行中 (\(runningTaskCount))", to: menu)
-            menu.addItem(makeItem(
-                title: "\(runningTaskCount) 个任务运行中（点击跳转 IDE）",
-                symbol: "bolt.fill",
-                tint: .systemGreen,
-                action: #selector(handleTriageFocusAgent(_:)),
-                representedObject: TriageFocusPayload(agent: "agy", workspace: nil)
-            ))
-        }
-
-        return true
-    }
-
-    @objc private func handleTriageApprovalAction(_ sender: NSMenuItem) {
-        guard let payload = sender.representedObject as? TriageApprovalPayload else { return }
-        if let cb = onTriageApprovalDecision {
-            cb(payload.requestId, payload.decision)
-        } else if let client = daemonClient {
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                _ = await client.resolveApproval(requestId: payload.requestId, decision: payload.decision)
-                self.refreshTriageSnapshot(repopulateMenu: nil, force: true)
-            }
-        }
-    }
-
-    @objc private func handleTriageFocusAgent(_ sender: NSMenuItem) {
-        guard let payload = sender.representedObject as? TriageFocusPayload else { return }
-        if let cb = onTriageFocusAgent {
-            cb(payload.agent, payload.workspace)
-        } else {
-            DaemonClient.focusAgentApp(agent: payload.agent, workspace: payload.workspace)
-        }
-    }
-
-    // MARK: - Voice Verbosity Submenu (L0-L3)
+    // MARK: - Submenu Builders
 
     private func buildVoiceVerbositySubmenu() -> NSMenuItem {
         let current = VoiceVerbosity.normalize(currentConfig.voiceVerbosity)
@@ -665,10 +358,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         case .balanced: shortName = "精讲"
         case .textOnly: shortName = "仅看文字"
         }
-        let parent = makeItem(
-            title: "语音输出量档位（\(shortName)）",
-            symbol: "text.alignleft"
-        )
+        let parent = makeItem(title: "语音输出量档位（\(shortName)）", symbol: "text.alignleft")
         let sub = NSMenu()
         sub.autoenablesItems = false
         let options: [(VoiceVerbosity, String, String)] = [
@@ -690,30 +380,15 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return parent
     }
 
-    // MARK: - Plan 1 Lightweight Pack Switcher Submenu
-
     private func buildSwitchPackSubmenu(activeLabel: String) -> NSMenuItem {
         let parent = makeItem(title: "切换角色（\(activeLabel)）", symbol: "person.crop.circle")
         let sub = NSMenu()
         sub.autoenablesItems = false
 
         let sortedPacks = packs.sorted { a, b in
-            let rank: (PackInfo) -> Int = { p in
-                switch p.id {
-                case "dafeiyu": return 0
-                case "doujie-heisi": return 1
-                case "claude-ojou": return 2
-                case "gpt-dragon": return 3
-                case "doubao-hanpi": return 4
-                case "gemini-chan": return 5
-                case "gemini-violet": return 6
-                case "qwen-chan": return 7
-                case "grok-chan": return 8
-                default: return 9
-                }
-            }
-            let ra = rank(a), rb = rank(b)
-            return ra != rb ? ra < rb : a.id < b.id
+            if a.id == "gemini-chan" && b.id != "gemini-chan" { return true }
+            if b.id == "gemini-chan" && a.id != "gemini-chan" { return false }
+            return a.id < b.id
         }
 
         for pk in sortedPacks {
@@ -728,7 +403,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
         sub.addItem(.separator())
         sub.addItem(makeItem(
-            title: "管理动作、倍速与招牌…",
+            title: "管理角色包与动作…",
             symbol: "slider.horizontal.3",
             action: #selector(handleOpenMotionPickerInSettings)
         ))
@@ -736,8 +411,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         parent.submenu = sub
         return parent
     }
-
-    // MARK: - Submenu Builders
 
     private func buildRuntimeModeSubmenu() -> NSMenuItem {
         let mode = currentConfig.normalizedRuntimeMode
@@ -763,11 +436,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             tint = .systemPurple
         }
 
-        let parent = makeItem(
-            title: "运行模式（\(label)）",
-            symbol: symbol,
-            tint: tint
-        )
+        let parent = makeItem(title: "运行模式（\(label)）", symbol: symbol, tint: tint)
         let sub = NSMenu()
         sub.autoenablesItems = false
         sub.addItem(makeItem(
@@ -775,30 +444,29 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             action: #selector(handleSelectRuntimeMode(_:)),
             state: mode == "eco" ? .on : .off,
             representedObject: "eco",
-            toolTip: "仅留 AI 提醒与审批，关桌宠动画、语音与电脑感知（0 GPU，~30MB）"
+            toolTip: "关闭桌宠渲染与语音（0 GPU，~30MB）"
         ))
         sub.addItem(makeItem(
             title: "🪶 轻量伴侣 · 零语音模型",
             action: #selector(handleSelectRuntimeMode(_:)),
             state: mode == "minimal" ? .on : .off,
             representedObject: "minimal",
-            toolTip: "保留桌宠动画、互动与电脑感知，彻底关闭语音与 AI 伴侣进程（~80MB）"
+            toolTip: "保留桌宠动画与互动，关闭语音与 AI 伴侣进程"
         ))
         sub.addItem(makeItem(
             title: "🚀 全能语音 · 完整功能",
             action: #selector(handleSelectRuntimeMode(_:)),
             state: mode == "super" ? .on : .off,
             representedObject: "super",
-            toolTip: "开启全部能力：桌宠动画、语音合成 TTS、语音识别 STT、AI 伴侣与电脑感知"
+            toolTip: "开启桌宠动画、任务完成语音播报与按键问答/派活"
         ))
         if mode == "custom" {
             sub.addItem(.separator())
-            let customItem = makeItem(
+            sub.addItem(makeItem(
                 title: "🎛️ 当前为自定义服务组合（在设置中心微调）",
                 action: #selector(handleOpenSettings),
                 state: .on
-            )
-            sub.addItem(customItem)
+            ))
         }
         parent.submenu = sub
         return parent
@@ -806,142 +474,30 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Actions
 
-    @objc private func handleVoiceAuto() {
-        onStartVoice?(.auto)
-    }
-
-    @objc private func handleStopSpeech() {
-        onStopSpeech?()
-    }
-
-    @objc private func handleTogglePauseSpeech() {
-        onTogglePauseSpeech?()
-    }
-
-    @objc private func handleSkipSpeech() {
-        onSkipSpeech?()
-    }
-
-    @objc private func handleToggleTTS() {
-        onToggleTTS?()
-    }
-
-    @objc private func handleSelectTaskReportMode(_ sender: NSMenuItem) {
-        if let mode = sender.representedObject as? String {
-            onSelectTaskReportMode?(mode)
-        }
-    }
-
-    @objc private func handleSelectSTTBackend(_ sender: NSMenuItem) {
-        if let backend = sender.representedObject as? String {
-            onSelectSTTBackend?(backend)
-        }
-    }
+    @objc private func handleVoiceAuto() { onStartVoice?(.auto) }
+    @objc private func handleVoiceDispatch() { onStartVoice?(.dispatch) }
+    @objc private func handleRealtimeVoiceEntry() { onRealtimeVoiceEntry?() }
+    @objc private func handleStopSpeech() { onStopSpeech?() }
+    @objc private func handleTogglePauseSpeech() { onTogglePauseSpeech?() }
+    @objc private func handleSkipSpeech() { onSkipSpeech?() }
+    @objc private func handleToggleTTS() { onToggleTTS?() }
+    @objc private func handleToggleTranscriptDrawer() { onToggleTranscriptDrawer?() }
+    @objc private func handleShowQuota() { onShowQuota?() }
+    @objc private func handleToggleShowcase() { onToggleShowcase?() }
+    @objc private func handleOpenMotionPickerInSettings() { onOpenMotionPickerInSettings?() }
+    @objc private func handleToggleAntiScreenshare() { onToggleAntiScreenshare?() }
+    @objc private func handleOpenSettings() { onOpenSettings?() }
+    @objc private func handleTogglePetVisible() { onTogglePetVisible?() }
+    @objc private func handleUndockFromEdge() { onUndockFromEdge?() }
+    @objc private func handleToggleShowInDock() { onToggleShowInDock?() }
+    @objc private func handleToggleLaunchAtLogin() { onToggleLaunchAtLogin?() }
+    @objc private func handleRelaunchApp() { onRelaunchApp?() }
+    @objc private func handleQuit() { onQuit?() }
 
     @objc private func handleSelectVoiceVerbosity(_ sender: NSMenuItem) {
         if let verbosity = sender.representedObject as? String {
             onSelectVoiceVerbosity?(verbosity)
         }
-    }
-
-    @objc private func handleToggleTranscriptDrawer() {
-        onToggleTranscriptDrawer?()
-    }
-
-    @objc private func handleToggleChatMode() {
-        onToggleChatMode?()
-    }
-
-    @objc private func handleResetSpeakerLock() {
-        onResetSpeakerLock?()
-    }
-
-    @objc private func handleVoiceDispatch() {
-        onStartVoice?(.dispatch)
-    }
-
-    @objc private func handleShowQuota() {
-        onShowQuota?()
-    }
-
-    @objc private func handleShowSystemMonitor() {
-        onShowSystemMonitor?()
-    }
-
-    @objc private func handleToggleShowcase() {
-        onToggleShowcase?()
-    }
-
-    @objc private func handleSetIdleMotionDefault() {
-        let packId = currentConfig.packId
-        onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "default", pin: nil, clips: nil))
-    }
-
-    @objc private func handlePinIdleMotion(_ sender: NSMenuItem) {
-        guard let clipId = sender.representedObject as? String, !clipId.isEmpty else { return }
-        let packId = currentConfig.packId
-        let existing = currentConfig.idleMotion(for: packId)
-        let next = PackIdleMotionConfig(mode: "pinned", pin: clipId, clips: existing.clips)
-        onUpdatePackIdleMotion?(packId, next)
-    }
-
-    @objc private func handleToggleCarouselMotion(_ sender: NSMenuItem) {
-        guard let clipId = sender.representedObject as? String, !clipId.isEmpty else { return }
-        let packId = currentConfig.packId
-        let existing = currentConfig.idleMotion(for: packId)
-        var list = existing.clips ?? []
-        if let idx = list.firstIndex(of: clipId) {
-            list.remove(at: idx)
-        } else {
-            list.append(clipId)
-        }
-        if list.isEmpty {
-            onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "default", pin: existing.pin, clips: nil))
-        } else {
-            onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: list))
-        }
-    }
-
-    @objc private func handleActivateSavedCarousel() {
-        let packId = currentConfig.packId
-        let existing = currentConfig.idleMotion(for: packId)
-        guard let clips = existing.clips, !clips.isEmpty else { return }
-        onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: clips))
-    }
-
-    @objc private func handleSelectAllCarousel() {
-        let packId = currentConfig.packId
-        let activePack = packs.first(where: { $0.id == packId })
-        let allIds = (activePack?.motionCatalog ?? []).map { $0.id }
-        guard !allIds.isEmpty else { return }
-        let existing = currentConfig.idleMotion(for: packId)
-        onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: allIds))
-    }
-
-    private func effectiveSignaturePool(for pack: PackInfo?) -> [String] {
-        guard let pack = pack else { return [] }
-        let catalog = pack.motionCatalog ?? []
-        let catalogIds = Set(catalog.map { $0.id })
-        if let custom = currentConfig.signatureClipsOverride(for: pack.id) {
-            let valid = custom.filter { catalogIds.contains($0) }
-            if !valid.isEmpty { return valid }
-        }
-        let daily = (pack.dailyIdlePool ?? []).filter { catalogIds.contains($0) }
-        if !daily.isEmpty { return daily }
-        return catalog.map { $0.id }
-    }
-
-    @objc private func handleSelectDailyPoolCarousel() {
-        let packId = currentConfig.packId
-        let activePack = packs.first(where: { $0.id == packId })
-        let pool = effectiveSignaturePool(for: activePack)
-        guard !pool.isEmpty else { return }
-        let existing = currentConfig.idleMotion(for: packId)
-        onUpdatePackIdleMotion?(packId, PackIdleMotionConfig(mode: "carousel", pin: existing.pin, clips: pool))
-    }
-
-    @objc private func handleOpenMotionPickerInSettings() {
-        onOpenMotionPickerInSettings?()
     }
 
     @objc private func handleSelectRuntimeMode(_ sender: NSMenuItem) {
@@ -950,95 +506,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    @objc private func handleSelectScale(_ sender: NSMenuItem) {
-        if let val = sender.representedObject as? Double {
-            onSelectScale?(val)
-        }
-    }
-
-    @objc private func handleSelectMood(_ sender: NSMenuItem) {
-        if let moodId = sender.representedObject as? String {
-            onSelectMood?(moodId)
-        }
-    }
-
-    @objc private func handleSelectBubblePosition(_ sender: NSMenuItem) {
-        if let pos = sender.representedObject as? String {
-            onSelectBubblePosition?(pos)
-        }
-    }
-
-    @objc private func handleSelectFxLevel(_ sender: NSMenuItem) {
-        if let level = sender.representedObject as? String {
-            onSelectFxLevel?(level)
-        }
-    }
-
-    @objc private func handleSelectMotionSpeed(_ sender: NSMenuItem) {
-        if let speed = sender.representedObject as? String {
-            onSelectMotionSpeed?(speed)
-        }
-    }
-
     @objc private func handleSelectPack(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? String {
             onSelectPack?(id)
         }
-    }
-
-    @objc private func handleToggleSceneBackground() {
-        onToggleSceneBackground?()
-    }
-
-    @objc private func handleTogglePatrol() {
-        onTogglePatrol?()
-    }
-
-    @objc private func handleNextDailyScene() {
-        onNextDailyScene?()
-    }
-
-    @objc private func handleSelectPersona(_ sender: NSMenuItem) {
-        if let id = sender.representedObject as? String {
-            onSelectPersona?(id)
-        }
-    }
-
-    @objc private func handleSelectVoice(_ sender: NSMenuItem) {
-        if let id = sender.representedObject as? String {
-            onSelectVoice?(id)
-        }
-    }
-
-    @objc private func handleToggleAntiScreenshare() {
-        onToggleAntiScreenshare?()
-    }
-
-    @objc private func handleOpenSettings() {
-        onOpenSettings?()
-    }
-
-    @objc private func handleTogglePetVisible() {
-        onTogglePetVisible?()
-    }
-
-    @objc private func handleUndockFromEdge() {
-        onUndockFromEdge?()
-    }
-
-    @objc private func handleToggleShowInDock() {
-        onToggleShowInDock?()
-    }
-
-    @objc private func handleToggleLaunchAtLogin() {
-        onToggleLaunchAtLogin?()
-    }
-
-    @objc private func handleRelaunchApp() {
-        onRelaunchApp?()
-    }
-
-    @objc private func handleQuit() {
-        onQuit?()
     }
 }

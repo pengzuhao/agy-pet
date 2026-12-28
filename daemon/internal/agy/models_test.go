@@ -157,7 +157,6 @@ func TestPersistentAGYProcessHotModelSwitchAndFallback(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	argsLog := filepath.Join(tmpDir, "spawn_models.log")
-	memPath := filepath.Join(tmpDir, "companion_memory.json")
 
 	// Fake `agy` binary that logs its `--model` argument, simulates `invalid model selection`
 	// for `bad-custom-model`, and responds cleanly to stream-json user turns otherwise.
@@ -191,7 +190,6 @@ done
 
 	cb := NewCompanionBrain(fakeAGY, 10*time.Minute)
 	defer cb.Close()
-	cb.EnablePersistentMemory(memPath)
 
 	// Default: preferred "" -> effective gemini-helium-low.
 	if cb.PreferredModel() != "" || cb.EffectiveModel() != DefaultCompanionModelID {
@@ -207,13 +205,10 @@ done
 		t.Fatalf("turn 1 expected gemini-helium-low reply, got %q", r1.SpokenText)
 	}
 
-	// Hot-switch model -> detaches/kills old subprocess, keeps memory intact!
+	// Hot-switch model -> detaches/kills old subprocess cleanly.
 	cb.SetPreferredModel("claude-sonnet-5-5-low")
 	if cb.PreferredModel() != "claude-sonnet-5-5-low" || cb.EffectiveModel() != "claude-sonnet-5-5-low" {
 		t.Fatalf("unexpected model state after switch: pref=%q eff=%q", cb.PreferredModel(), cb.EffectiveModel())
-	}
-	if turns := cb.MemoryTurns(); len(turns) != 1 || turns[0].User != "hello 1" {
-		t.Fatalf("expected memory preserved after hot model switch, got %+v", turns)
 	}
 
 	// Turn 2 spawns immediately on claude-sonnet-5-5-low.
@@ -236,14 +231,6 @@ done
 	}
 	if cb.EffectiveModel() != "gemini-helium-low" {
 		t.Fatalf("expected EffectiveModel() updated to fallback gemini-helium-low, got %q", cb.EffectiveModel())
-	}
-
-	// Memory persisted on disk with all 3 turns intact across switches.
-	if turns := cb.MemoryTurns(); len(turns) != 3 {
-		t.Fatalf("expected 3 memory turns preserved across model switches, got %d", len(turns))
-	}
-	if _, err := os.Stat(memPath); err != nil {
-		t.Fatalf("expected companion_memory.json persisted: %v", err)
 	}
 
 	rawLog, err := os.ReadFile(argsLog)

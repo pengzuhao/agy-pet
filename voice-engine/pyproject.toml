@@ -1,7 +1,7 @@
 [project]
 name = "agy-pet-voice-engine"
-version = "0.1.0"
-description = "Local on-demand moe emotional Chinese TTS engine and instant audio cue library for AGY-Pet"
+version = "0.2.0"
+description = "Lean local macOS one-way TTS and simplex PTT/dictation STT sidecar for AGY-Pet"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "fastapi>=0.115.0",
