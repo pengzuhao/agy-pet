@@ -334,12 +334,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     var onInteract: ((String, Int) -> Void)?
     var onVoicePress: ((VoiceHotkeyMode) -> Void)?
     var onVoiceRelease: ((VoiceHotkeyMode) -> Void)?
-    var onToggleChatModeRequested: (() -> Void)?
+    var onRealtimeVoiceEntryRequested: (() -> Void)?
     var onQuickQuotaRequested: (() -> Void)?
     var onQuotaHoverChanged: ((Bool) -> Void)?
     var onOpenSettingsRequested: (() -> Void)?
     var onStopSpeechRequested: (() -> Void)?
-    var onSystemMonitorRequested: (() -> Void)?
     var onOpenMoreMenuRequested: (() -> Void)?
     var onAckTasksRequested: (() -> Void)?
     var onAutonomousThought: ((_ icon: String, _ text: String, _ durationMs: Int) -> Void)?
@@ -380,7 +379,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var fxActiveUntil: CFTimeInterval = 0
 
     // Pack & Playback State
-    private var packId: String = "dafeiyu"
+    private var packId: String = "gemini-chan"
     private var daemonBaseURL: String = "http://127.0.0.1:17388"
     private var localRepoRoot: URL?
     private var manifest: NativePackManifest?
@@ -415,20 +414,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var edgeRailPullProgress: CGFloat = 0
     private var edgeRailShowPeelHint: Bool = false
     private var speechActive: Bool = false
-    private var chatModePhase: ChatModePhase = .off
     private var sceneBackgroundEnabled: Bool = false
     private var autonomousLifeEnabled: Bool = true
     private var chatterLevel: String = "normal"
     private var fxLevel: String = "minimal"
     private var motionSpeedPreset: String = "lively"
 
-    // System Mood & Task Badge State
-    private var systemMonitorEnabled: Bool = true
-    private var topPillMode: String = "abnormal"
+    // Mood & Task Badge State
     private var manualMood: String = ""
-    private var systemMetrics: SystemMetrics = .initial
     private var activeTasks: [ActiveSessionInfo] = []
-    private var pendingApprovalCount: Int = 0
     private var completedTasks: [CompletedTaskInfo] = []
     private var tasksHydrated: Bool = false
     private var seenCompletedIds: Set<String> = []
@@ -636,7 +630,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 scheduleAutonomousThought(isInitial: false)
             }
             syncAmbientFxTimer()
-            updateChatHalo()
             if manifest != nil && !isSwitchingPack && !isShowcase {
                 taskEventActive = false
                 previewActive = false
@@ -645,21 +638,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
             syncSleepEnergyThrottle()
         }
-    }
-
-    var hasActiveChatHaloAnimation: Bool {
-        chatHaloLayer.animation(forKey: "breath") != nil && chatHaloLayer.opacity > 0
-    }
-
-    func refreshChatHaloIfNeeded() {
-        guard !isRenderPausedByVisibility else { return }
-        if fxLevel == "off" || chatModePhase == .off {
-            if chatHaloLayer.opacity != 0 || chatHaloLayer.animation(forKey: "breath") != nil {
-                updateChatHalo()
-            }
-            return
-        }
-        updateChatHalo()
     }
 
     // MARK: - Sleeping Energy Throttling (2fps MTKView + Zero Hardware Decode)
@@ -674,7 +652,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         guard !fading && !fadeWaitingForFrame else { return false }
         guard !isDragging && !isHovering && !isShowcase && !isSwitchingPack else { return false }
         guard !speechActive && !previewActive && !taskEventActive && !pendingStateTransition else { return false }
-        guard chatModePhase == .off && currentBehavior == .none && !edgeDocked else { return false }
+        guard currentBehavior == .none && !edgeDocked else { return false }
         guard !isFXActive else { return false }
         let active = (activeSlot == 0) ? slotA : slotB
         guard active.item != nil, active.hasFrame, active.mtlTexY != nil, active.mtlTexCbCr != nil else {
@@ -702,7 +680,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             && !previewActive
             && !taskEventActive
             && !isShowcase
-            && chatModePhase == .off
             && currentBehavior == .none
             && defaultDailyPool().contains(curSlot.clipName)
         if isCalmDailyIdle {
@@ -942,7 +919,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         hoverDock.isHidden = true
         addSubview(hoverDock)
 
-        configureDockBtn(dockChatBtn, title: "💬", tip: "连续聊天模式 (⌥⌃Space)", action: #selector(handleDockChat))
+        configureDockBtn(dockChatBtn, title: "💬", tip: "实时语音（待接入实时模型）(⌥⌃Space)", action: #selector(handleDockChat))
         configureDockBtn(dockMicBtn, title: "🎤", tip: "按住说话 (⌥Space / ⇧派活)", action: nil)
         dockMicBtn.onPress = { [weak self] mode in self?.onVoicePress?(mode) }
         dockMicBtn.onRelease = { [weak self] mode in self?.onVoiceRelease?(mode) }
@@ -1180,7 +1157,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     // MARK: - Dock & Pill Actions
 
-    @objc private func handleMoodPillClick() { onSystemMonitorRequested?() }
+    @objc private func handleMoodPillClick() { }
     @objc private func handleTaskBadgeClick() {
         if !completedTasks.isEmpty {
             completedTasks = []
@@ -1188,7 +1165,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             onAckTasksRequested?()
         }
     }
-    @objc private func handleDockChat() { onToggleChatModeRequested?() }
+    @objc private func handleDockChat() { onRealtimeVoiceEntryRequested?() }
     @objc private func handleDockStop() { onStopSpeechRequested?() }
     @objc private func handleDockQuota() { onQuickQuotaRequested?() }
     @objc private func handleDockSettings() { onOpenSettingsRequested?() }
@@ -1818,12 +1795,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         syncSleepEnergyThrottle()
     }
 
-    func setChatMode(_ phase: ChatModePhase) {
-        chatModePhase = phase
-        updateChatHalo()
-        syncSleepEnergyThrottle()
-    }
-
     func setVoiceChatAvailable(_ available: Bool) {
         guard isVoiceChatAvailable != available else { return }
         isVoiceChatAvailable = available
@@ -1870,7 +1841,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     func setFxLevel(_ level: String) {
         fxLevel = AppConfig.normalizeFxLevel(level)
-        updateChatHalo()
         if fxLevel == "off" {
             fxHostLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
         }
@@ -1910,10 +1880,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
     }
 
-    func setSystemState(_ metrics: SystemMetrics, enabled: Bool, topPillMode: String, manualMood: String) {
-        self.systemMetrics = metrics
-        self.systemMonitorEnabled = enabled
-        self.topPillMode = topPillMode
+    func setManualMood(_ manualMood: String) {
         self.manualMood = manualMood.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         updateMoodPill()
     }
@@ -2058,7 +2025,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         targetLayer.add(anim, forKey: "edgeHangSwing")
     }
 
-    func setTasksState(active: [ActiveSessionInfo], pendingApprovals: Int = 0, completed: [CompletedTaskInfo]) {
+    func setTasksState(active: [ActiveSessionInfo], completed: [CompletedTaskInfo]) {
         let prevActiveCount = activeTasks.count
         var newlyCompleted: [CompletedTaskInfo] = []
         for item in completed {
@@ -2072,7 +2039,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         tasksHydrated = true
 
         activeTasks = active
-        pendingApprovalCount = max(0, pendingApprovals)
         completedTasks = completed
         updateTaskBadge()
 
@@ -2369,63 +2335,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func updateMoodPill() {
         let wasHidden = moodPillBtn.isHidden
-        let moodRaw = systemMetrics.mood.lowercased()
-        if topPillMode == "hidden" || manualMood == "off" || moodRaw == "off" {
+        guard !manualMood.isEmpty, manualMood != "off", let info = Self.moodCatalog[manualMood],
+              !isDragging, currentBehavior != .peekLeft, currentBehavior != .peekRight else {
             moodPillBtn.isHidden = true
             if !wasHidden { layoutOverlays() }
             return
         }
-        let hasManual = !manualMood.isEmpty && Self.moodCatalog[manualMood] != nil
-        if !hasManual && !systemMonitorEnabled {
-            moodPillBtn.isHidden = true
-            if !wasHidden { layoutOverlays() }
-            return
-        }
-        let effectiveMood = hasManual ? manualMood : (moodRaw.isEmpty ? "normal" : moodRaw)
-        let isAbnormalOrManual = hasManual || (effectiveMood != "normal" && effectiveMood != "off")
-        let allowed = (topPillMode == "hover") ? (isHovering || isAbnormalOrManual) : isAbnormalOrManual
-        let show = allowed && !isDragging && currentBehavior != .peekLeft && currentBehavior != .peekRight
-        guard show else {
-            moodPillBtn.isHidden = true
-            if !wasHidden { layoutOverlays() }
-            return
-        }
-
-        var label = "💻 \(systemMetrics.cpuPercent)% · 内存 \(systemMetrics.memoryPercent)%"
-        var bg = NSColor(calibratedRed: 0.10, green: 0.08, blue: 0.20, alpha: 0.84)
-        var border = NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.36)
-
-        if let info = Self.moodCatalog[effectiveMood] {
-            label = info.label
-            bg = info.bg
-            border = info.border
-        } else if effectiveMood == "overheat" {
-            label = "🔥 CPU \(systemMetrics.cpuPercent)% · 发烫"
-            bg = NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86)
-            border = NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)
-        } else if effectiveMood == "mem_stress" {
-            label = "🧠 内存 \(systemMetrics.memoryPercent)% 偏高"
-            bg = NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86)
-            border = NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)
-        } else if effectiveMood == "low_battery" {
-            label = "🪫 电量 \(systemMetrics.batteryPercent)%"
-            bg = NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86)
-            border = NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)
-        } else if effectiveMood == "charging" {
-            label = "⚡ 充电中 \(systemMetrics.batteryPercent)%"
-            bg = NSColor(calibratedRed: 0.04, green: 0.35, blue: 0.28, alpha: 0.84)
-            border = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.55)
-        } else if effectiveMood == "offline" {
-            label = "📡 网络已断开"
-            bg = NSColor(calibratedRed: 0.58, green: 0.20, blue: 0.09, alpha: 0.86)
-            border = NSColor(calibratedRed: 0.98, green: 0.57, blue: 0.24, alpha: 0.62)
-        } else if effectiveMood == "wellness" {
-            label = "☕ 已专注 \(max(30, systemMetrics.activeMinutes))m"
-        }
-
-        setStyledTitle(moodPillBtn, label, fontSize: 10.5)
-        moodPillBtn.layer?.backgroundColor = bg.cgColor
-        moodPillBtn.layer?.borderColor = border.cgColor
+        setStyledTitle(moodPillBtn, info.label, fontSize: 10.5)
+        moodPillBtn.layer?.backgroundColor = info.bg.cgColor
+        moodPillBtn.layer?.borderColor = info.border.cgColor
         moodPillBtn.isHidden = false
         layoutOverlays()
     }
@@ -2433,16 +2351,13 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private func updateTaskBadge() {
         taskBadgeBtn.alphaValue = 1.0
 
-        let runningTasks = activeTasks.filter { $0.status != "approval" }
-        let approvalTasks = activeTasks.filter { $0.status == "approval" }
-        let runningCount = runningTasks.count
-        let approvalCount = max(approvalTasks.count, pendingApprovalCount)
+        let runningCount = activeTasks.count
         let successDoneCount = completedTasks.filter { $0.status != "error" }.count
         let errorDoneCount = completedTasks.filter { $0.status == "error" }.count
         let doneCount = completedTasks.count
         let compactEdge = edgeDocked && edgePeekingHidden
 
-        if runningCount == 0 && approvalCount == 0 && doneCount == 0 {
+        if runningCount == 0 && doneCount == 0 {
             if currentState == .thinking {
                 setStyledTitle(taskBadgeBtn, "…", fontSize: 10.5)
                 taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.22, green: 0.16, blue: 0.44, alpha: 0.86).cgColor
@@ -2456,12 +2371,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             return
         }
 
-        // Strict display order: 进行中 (⚡) · 审批中 (🛡️) · 未读完成 (✓) / 出错 (⚠️)
-        // Retention policy:
-        // - 进行中 & 审批中: persistent until resolved (never fade out)
-        // - 未读已完成/出错: persistent until viewed/archived in IDE (Antigravity annotations)
-        //   or manually acknowledged by clicking the task badge
-        if runningCount == 0 && approvalCount == 0 {
+        if runningCount == 0 {
             let txt: String
             if errorDoneCount > 0 && successDoneCount == 0 {
                 txt = compactEdge
@@ -2481,67 +2391,36 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                 taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.58).cgColor
             }
             setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
-        } else if runningCount == 0 && doneCount == 0 {
-            let txt = compactEdge ? "🛡️\(approvalCount)" : "🛡️ \(approvalCount)项待审批"
-            setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
-            taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.57, green: 0.25, blue: 0.05, alpha: 0.92).cgColor
-            taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.75).cgColor
         } else {
-            var parts: [String] = []
-            if runningCount > 0 { parts.append("⚡\(runningCount)") }
-            if approvalCount > 0 { parts.append("🛡️\(approvalCount)") }
+            var parts: [String] = ["⚡\(runningCount)"]
             if successDoneCount > 0 { parts.append("✓\(successDoneCount)") }
             if errorDoneCount > 0 { parts.append("⚠️\(errorDoneCount)") }
-            let txt = parts.joined(separator: " · ")
-            setStyledTitle(taskBadgeBtn, txt, fontSize: 10.5)
-            if approvalCount > 0 {
-                taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.57, green: 0.25, blue: 0.05, alpha: 0.92).cgColor
-                taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.75).cgColor
-            } else {
-                taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.30, green: 0.16, blue: 0.52, alpha: 0.88).cgColor
-                taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.55).cgColor
-            }
+            setStyledTitle(taskBadgeBtn, parts.joined(separator: " · "), fontSize: 10.5)
+            taskBadgeBtn.layer?.backgroundColor = NSColor(calibratedRed: 0.30, green: 0.16, blue: 0.52, alpha: 0.88).cgColor
+            taskBadgeBtn.layer?.borderColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.55).cgColor
         }
 
-        // Detailed hover tooltip: pending approvals first (never silently dropped), then running, then unread completed
-        var tipLines: [String] = ["进行中 \(runningCount) · 审批中 \(approvalCount) · 未读完成 \(doneCount)"]
-
-        let maxApprovalsShown = 6
-        let shownApprovals = Array(approvalTasks.prefix(maxApprovalsShown))
-        for s in shownApprovals {
-            tipLines.append("🛡️ \(formatApprovalTooltipLabel(s))")
-        }
-        let remainingApprovals = approvalCount - shownApprovals.count
-        if remainingApprovals > 0 {
-            if shownApprovals.isEmpty {
-                tipLines.append("🛡️ 等待审批（共 \(approvalCount) 项）")
-            } else {
-                tipLines.append("🛡️ …及其他 \(remainingApprovals) 项")
-            }
-        }
-
+        var tipLines: [String] = ["进行中 \(runningCount) · 未读完成 \(doneCount)"]
         let maxRunningShown = 4
-        let shownRunning = Array(runningTasks.prefix(maxRunningShown))
-        for s in shownRunning {
+        for s in activeTasks.prefix(maxRunningShown) {
             let input = cleanTooltipText(s.lastUserInput)
             let tool = cleanTooltipText(s.lastTool)
             let raw = !input.isEmpty ? input : (!tool.isEmpty ? tool : "处理中")
             tipLines.append("⚡ \(truncateTooltipText(raw, maxLength: 36))")
         }
-        let remainingRunning = runningCount - shownRunning.count
+        let remainingRunning = runningCount - min(runningCount, maxRunningShown)
         if remainingRunning > 0 {
             tipLines.append("⚡ …及其他 \(remainingRunning) 项")
         }
 
         let maxCompletedShown = 6
-        let shownCompleted = Array(completedTasks.suffix(maxCompletedShown).reversed())
-        for d in shownCompleted {
+        for d in completedTasks.suffix(maxCompletedShown).reversed() {
             let icon = d.status == "error" ? "⚠️" : "✓"
             let summary = cleanTooltipText(d.summary)
             let raw = summary.isEmpty ? (d.status == "error" ? "任务出错" : "已完成") : summary
             tipLines.append("\(icon) \(truncateTooltipText(raw, maxLength: 36))")
         }
-        let remainingCompleted = doneCount - shownCompleted.count
+        let remainingCompleted = doneCount - min(doneCount, maxCompletedShown)
         if remainingCompleted > 0 {
             tipLines.append("…及其他 \(remainingCompleted) 项")
         }
@@ -2550,7 +2429,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
 
         taskBadgeBtn.toolTip = tipLines.joined(separator: "\n")
-
         taskBadgeBtn.isHidden = false
         layoutOverlays()
     }
@@ -2566,32 +2444,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private func truncateTooltipText(_ text: String, maxLength: Int) -> String {
         guard maxLength > 1, text.count > maxLength else { return text }
         return String(text.prefix(maxLength - 1)) + "…"
-    }
-
-    private func formatApprovalTooltipLabel(_ session: ActiveSessionInfo) -> String {
-        let title = cleanTooltipText(session.lastUserInput)
-        let summary = cleanTooltipText(session.approvalSummary)
-        let tool = cleanTooltipText(session.lastTool)
-
-        if !title.isEmpty && !summary.isEmpty {
-            if title.caseInsensitiveCompare(summary) == .orderedSame {
-                return truncateTooltipText(summary, maxLength: 42)
-            }
-            return "\(truncateTooltipText(title, maxLength: 18)) · \(truncateTooltipText(summary, maxLength: 24))"
-        }
-        if !summary.isEmpty {
-            return truncateTooltipText(summary, maxLength: 42)
-        }
-        if !title.isEmpty && !tool.isEmpty {
-            return "\(truncateTooltipText(title, maxLength: 18)) · \(truncateTooltipText(tool, maxLength: 24))"
-        }
-        if !title.isEmpty {
-            return truncateTooltipText(title, maxLength: 42)
-        }
-        if !tool.isEmpty {
-            return truncateTooltipText(tool, maxLength: 42)
-        }
-        return "等待审批"
     }
 
     private func flashChip(_ text: String) {
@@ -2614,33 +2466,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     // MARK: - CoreAnimation Cinema Bokeh & Hairline Ripple FX (Zero CPU Polling!)
-
-    private func updateChatHalo() {
-        chatHaloLayer.removeAllAnimations()
-        if fxLevel == "off" || chatModePhase == .off {
-            chatHaloLayer.opacity = 0
-            return
-        }
-        let col: NSColor
-        switch chatModePhase {
-        case .listening: col = NSColor(calibratedRed: 0.20, green: 0.83, blue: 0.60, alpha: 0.65)
-        case .thinking:  col = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.62)
-        case .speaking:  col = NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.71, alpha: 0.65)
-        case .paused:    col = NSColor(calibratedRed: 0.98, green: 0.75, blue: 0.14, alpha: 0.50)
-        case .off:       col = .clear
-        }
-        chatHaloLayer.strokeColor = col.cgColor
-        chatHaloLayer.opacity = 0.9
-
-        let pulse = CABasicAnimation(keyPath: "opacity")
-        pulse.fromValue = 0.45
-        pulse.toValue = 0.95
-        pulse.duration = 1.1
-        pulse.autoreverses = true
-        pulse.repeatCount = .infinity
-        pulse.isRemovedOnCompletion = false
-        chatHaloLayer.add(pulse, forKey: "breath")
-    }
 
     private func characterFxColors() -> [NSColor] {
         switch packId {
@@ -2763,7 +2588,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         autonomousThoughtTimer = Timer.scheduledTimer(withTimeInterval: Double.random(in: range), repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                if self.autonomousLifeEnabled && self.currentState == .idle && self.currentBehavior == .none && !self.isDragging && !self.speechActive && !self.isShowcase && self.chatModePhase == .off && self.systemMetrics.mood != "meeting" {
+                if self.autonomousLifeEnabled && self.currentState == .idle && self.currentBehavior == .none && !self.isDragging && !self.speechActive && !self.isShowcase {
                     self.triggerAutonomousThought(isManual: false)
                 }
                 self.scheduleAutonomousThought(isInitial: false)
@@ -3010,8 +2835,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             if activeTasks.count >= 2 { return "busy" }
             if !customWorkClips().isEmpty { return "working" }
             return "thinking"
-        case .approval:
-            return "approval"
         case .error:
             return "error"
         default:

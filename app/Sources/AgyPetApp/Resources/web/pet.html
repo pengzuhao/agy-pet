@@ -20,11 +20,8 @@
 
     <div id="engine-chip">Shimeji</div>
 
-    <!-- Multi-Engine Stage -->
+    <!-- Multi-Engine Stage (3D VRM + 2D Sprite fallback) -->
     <div id="character-stage">
-      <div id="live2d-layer" class="engine-layer">
-        <canvas id="live2d-canvas"></canvas>
-      </div>
       <div id="vrm-layer" class="engine-layer">
         <canvas id="vrm-canvas"></canvas>
       </div>
@@ -44,12 +41,12 @@
       <div id="task-popover"></div>
     </div>
 
-    <!-- Hover Mini Controls (Plan A: Minimal 3-Button Capsule + Dynamic Stop) -->
+    <!-- Hover Mini Controls -->
     <div id="hover-dock">
-      <button id="mic-btn" class="dock-btn" title="点击说话 / 右键或 ⌥⌃Space 连续聊天">🎙️</button>
-      <button id="stop-speech-btn" class="dock-btn stop-btn" title="立即打断 / 闭嘴">⏹️</button>
+      <button id="mic-btn" class="dock-btn" title="按住说话问答（⇧点击直发任务 / 右键查看实时语音）">🎙️</button>
+      <button id="stop-speech-btn" class="dock-btn stop-btn" title="停止朗读">⏹️</button>
       <button id="quota-btn" class="dock-btn" title="悬停/点击查看实时额度与重置倒计时">✦</button>
-      <button id="more-btn" class="dock-btn" title="更多操作（连续聊天 / 动作预览 / 换角色 / 设置）">⋯</button>
+      <button id="more-btn" class="dock-btn" title="更多操作（动作预览 / 换角色 / 设置）">⋯</button>
     </div>
   </div>
 

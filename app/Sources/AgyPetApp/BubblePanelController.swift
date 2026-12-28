@@ -16,24 +16,12 @@ final class BubblePanelController: NSObject {
         var isPaused: Bool
     }
 
-    enum VoiceChatStageState: Equatable {
-        case idle
-        case listening(transcript: String)
-        case waitMore(transcript: String)
-        case thinking(hint: String)
-        case speaking(text: String, progress: Double)
-        case interrupted(spokenPrefix: String, unspokenSuffix: String, percent: Int, newTranscript: String)
-    }
-
     enum ActiveContent {
         case none
         case bubbleStack
         case toast(text: String)
-        case listening(mode: VoiceHotkeyMode, transcript: String, chatMode: Bool)
-        case voiceChatStage(VoiceChatStageState)
-        case approval(ApprovalRequest)
+        case listening(mode: VoiceHotkeyMode, transcript: String)
         case quota(QuotaData, isRefreshing: Bool)
-        case systemMonitor(SystemMetrics, isRefreshing: Bool)
     }
 
     enum BubbleVisualCategory: Equatable {
@@ -92,45 +80,20 @@ final class BubblePanelController: NSObject {
     var isSuppressed = false
     var isSpeechBubbleMutedForEdgeDock = false
     var isListening = false
-    var isShowingVoiceChatStage: Bool {
-        if case .voiceChatStage = activeContent { return true }
-        return false
-    }
-    var activeVoiceChatStage: VoiceChatStageState? {
-        if case let .voiceChatStage(stage) = activeContent { return stage }
-        return nil
-    }
-    var micGuardBannerText: String?
-    var sttDegradedReason: String?
-    var speakerRelockBannerText: String?
     var isShowingQuota = false
     var isQuotaPinned = false
-    var isShowingSystem = false
     var isHoveringBubble = false
     var isHoveringQuotaTrigger = false
     let quotaHoverGraceSec: TimeInterval = 0.55
-    var characterSelfName: String = "大肥鱼"
+    var characterSelfName: String = "Gemini 娘"
     var characterEmoji: String = "✦"
-    var activeApproval: ApprovalRequest?
-    var approvalDeadline: Date?
-    var approvalTotalSec: TimeInterval = 30.0
-    var approvalQueueIndex: Int = 1
-    var approvalQueueTotal: Int = 1
-    var activeApprovalAgent: String?
-    var activeApprovalWorkspace: String?
-    var onJumpToApprovalAgent: ((String, String?) -> Void)?
 
-    private weak var approvalQueueBadgeView: ApprovalQueueBadgeView?
-    private var lastTriageFetchedRequestID: String?
-    private var approvalTriageTask: Task<Void, Never>?
-    /// Shared daemon client injected by `AppDelegate` (avoids spawning duplicate `URLSession`s).
+    /// Shared daemon client injected by `AppDelegate`.
     var daemonClient: DaemonClient?
-    private static let approvalEnhancedCardID = NSUserInterfaceItemIdentifier("agypet.approval.triageEnhanced")
 
     nonisolated(unsafe) var dismissTimer: Timer?
     nonisolated(unsafe) var quotaHoverHideTimer: Timer?
     nonisolated(unsafe) var quotaCountdownTimer: Timer?
-    nonisolated(unsafe) var approvalCountdownTimer: Timer?
     nonisolated(unsafe) private var globalClickMonitor: Any?
     nonisolated(unsafe) private var localClickMonitor: Any?
     nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
@@ -153,110 +116,19 @@ final class BubblePanelController: NSObject {
     weak var listeningWaveformView: ListeningWaveformView?
     weak var listeningTranscriptLabel: WrappingLabel?
     weak var listeningCardWidthConstraint: NSLayoutConstraint?
-    var listeningChatMode: Bool = false
-
-    // Live subview references for 6-state Full-Duplex Voice Chat Stage
-    weak var chatStageTranscriptLabel: WrappingLabel?
-    weak var chatStageWaveformView: ListeningWaveformView?
-    weak var chatStageProgressBarTrack: NSView?
-    weak var chatStageProgressBarFill: NSView?
-    weak var chatStageProgressBarWidthConstraint: NSLayoutConstraint?
-    weak var chatStageProgressPercentLabel: NSTextField?
-    weak var chatStageFallbackControlsRow: NSView?
-
-    weak var approvalCountdownLabel: NSTextField?
-    weak var approvalProgressBar: GradientProgressBar?
 
     var currentQuotaData: QuotaData?
     var quotaCountdownBindings: [(item: QuotaItem, label: NSTextField)] = []
     weak var quotaRefreshButton: BubblePillButton?
     weak var quotaPinButton: BubblePillButton?
-    weak var systemRefreshButton: BubblePillButton?
 
-    // Public callbacks (100% signature-compatible with AppDelegate)
-    var onApprovalDecision: ((String, String) -> Void)?
+    // Public callbacks
     var onQuotaRefreshRequested: (() -> Void)?
-    var onSystemRefreshRequested: (() -> Void)?
-    var onSystemMonitorRefreshRequested: (() -> Void)?
-    var onSystemMonitorCloseRequested: (() -> Void)?
     var onListeningCancelRequested: (() -> Void)?
     var onStopSpeechRequested: (() -> Void)?
-    var onManualCommitUtteranceRequested: (() -> Void)?
-    var onManualExtendWaitRequested: (() -> Void)?
     var onOpenTranscriptDrawerRequested: (() -> Void)?
-    var onResetSpeakerLockRequested: (() -> Void)?
-    var onToggleSpeakerGuestBypassRequested: (() -> Void)?
     var shouldIgnoreQuotaOutsideClick: (() -> Bool)?
     var onQuotaStateChanged: ((_ visible: Bool, _ pinned: Bool) -> Void)?
-
-    // Minimal owner-lock / temporary guest-window / guest-mode indicator state for Voice Chat Stage
-    enum SpeakerStagePillState: Equatable, Sendable {
-        case hidden
-        case guestActive
-        case guestBypass
-        case ownerLocked
-
-        var title: String {
-            switch self {
-            case .hidden: return ""
-            case .guestActive: return "客串对话中"
-            case .guestBypass: return "访客模式"
-            case .ownerLocked: return "主人锁"
-            }
-        }
-
-        var isHighlighted: Bool {
-            switch self {
-            case .guestActive, .guestBypass: return true
-            case .hidden, .ownerLocked: return false
-            }
-        }
-
-        var toolTip: String {
-            switch self {
-            case .hidden:
-                return ""
-            case .guestActive:
-                return "旁人已通过称呼临时解锁（30秒客串窗口），点击立即恢复仅听主人"
-            case .guestBypass:
-                return "访客模式已开启：临时放行所有说话人，点击恢复主人声纹锁"
-            case .ownerLocked:
-                return "已启用主人声纹锁（对话即锁），点击临时切换为访客模式"
-            }
-        }
-    }
-
-    enum SpeakerStagePillAction: Equatable, Sendable {
-        case none
-        case resetSpeakerLock
-        case toggleGuestBypass
-    }
-
-    nonisolated static func resolveSpeakerStagePillState(
-        speakerLockEnabled: Bool,
-        ownerEnrolled: Bool,
-        guestBypass: Bool,
-        chatSpeakerLockState: String
-    ) -> SpeakerStagePillState {
-        guard speakerLockEnabled else { return .hidden }
-        if guestBypass { return .guestBypass }
-        if chatSpeakerLockState == "guest_active" { return .guestActive }
-        if ownerEnrolled { return .ownerLocked }
-        return .hidden
-    }
-
-    nonisolated static func resolveSpeakerStagePillClickAction(for state: SpeakerStagePillState) -> SpeakerStagePillAction {
-        switch state {
-        case .hidden: return .none
-        case .guestActive: return .resetSpeakerLock
-        case .guestBypass, .ownerLocked: return .toggleGuestBypass
-        }
-    }
-
-    var speakerLockEnabledForStage: Bool = true
-    var ownerVoiceprintEnrolledForStage: Bool = false
-    var speakerGuestBypassForStage: Bool = false
-    var chatSpeakerLockStateForStage: String = "unlocked"
 
     // ISO-8601 formatters (MainActor-isolated)
     static let isoFormatterWithFractional: ISO8601DateFormatter = {
@@ -303,7 +175,6 @@ final class BubblePanelController: NSObject {
         dismissTimer?.invalidate()
         quotaHoverHideTimer?.invalidate()
         quotaCountdownTimer?.invalidate()
-        approvalCountdownTimer?.invalidate()
         if let monitor = globalClickMonitor {
             NSEvent.removeMonitor(monitor)
         }
@@ -322,7 +193,7 @@ final class BubblePanelController: NSObject {
         isSuppressed = suppressed
         if suppressed {
             spaceReassertScheduler.cancel()
-            if isShowingQuota || isShowingSystem {
+            if isShowingQuota {
                 hidePanel()
             } else {
                 panel.orderOut(nil)
@@ -434,7 +305,7 @@ final class BubblePanelController: NSObject {
     func setTTSEnabled(_ enabled: Bool) {
         guard ttsEnabled != enabled else { return }
         ttsEnabled = enabled
-        if !bubbleStack.isEmpty && !isListening && !isShowingQuota && !isShowingSystem && activeApproval == nil {
+        if !bubbleStack.isEmpty && !isListening && !isShowingQuota {
             renderBubbleStack(animateNewOnly: true)
         }
     }
@@ -443,7 +314,7 @@ final class BubblePanelController: NSObject {
         guard playbackState != state else { return }
         playbackState = state
         syncSpeakingFlagsOnStack()
-        if !bubbleStack.isEmpty && !isListening && !isShowingQuota && !isShowingSystem && activeApproval == nil {
+        if !bubbleStack.isEmpty && !isListening && !isShowingQuota {
             renderBubbleStack(animateNewOnly: true)
             if state.isActive {
                 dismissTimer?.invalidate()
@@ -459,16 +330,10 @@ final class BubblePanelController: NSObject {
 
     private func handleHoverChanged(_ hovering: Bool) {
         isHoveringBubble = hovering
-        if let fallbackRow = chatStageFallbackControlsRow {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.14
-                fallbackRow.animator().alphaValue = hovering ? 1.0 : 0.84
-            }
-        }
         if hovering {
             quotaHoverHideTimer?.invalidate()
             quotaHoverHideTimer = nil
-            if !isShowingQuota && !isShowingSystem && !isListening && !isShowingVoiceChatStage && activeApproval == nil && !bubbleStack.isEmpty {
+            if !isShowingQuota && !isListening && !bubbleStack.isEmpty {
                 dismissTimer?.invalidate()
                 dismissTimer = nil
             }
@@ -503,7 +368,7 @@ final class BubblePanelController: NSObject {
 
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, (self.isShowingQuota || self.isShowingSystem) else { return }
+                guard let self = self, self.isShowingQuota else { return }
                 if !self.panel.frame.contains(NSEvent.mouseLocation) {
                     self.hidePanel()
                 }
@@ -512,7 +377,7 @@ final class BubblePanelController: NSObject {
 
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self = self, (self.isShowingQuota || self.isShowingSystem) else { return }
+                guard let self = self, self.isShowingQuota else { return }
                 if event.window === self.panel { return }
                 if self.shouldIgnoreQuotaOutsideClick?() == true { return }
                 self.hidePanel()
@@ -538,7 +403,6 @@ final class BubblePanelController: NSObject {
         quotaCountdownTimer?.invalidate()
         quotaCountdownTimer = nil
         removeQuotaOutsideClickMonitors()
-        isShowingSystem = false
         currentQuotaData = nil
         quotaCountdownBindings.removeAll()
         if isShowingQuota || isQuotaPinned {
@@ -551,30 +415,15 @@ final class BubblePanelController: NSObject {
     func stopModeTimers() {
         quotaCountdownTimer?.invalidate()
         quotaCountdownTimer = nil
-        approvalCountdownTimer?.invalidate()
-        approvalCountdownTimer = nil
-        approvalTriageTask?.cancel()
-        approvalTriageTask = nil
     }
 
     func clearLiveRefs() {
         listeningWaveformView = nil
         listeningTranscriptLabel = nil
         listeningCardWidthConstraint = nil
-        chatStageTranscriptLabel = nil
-        chatStageWaveformView = nil
-        chatStageProgressBarTrack = nil
-        chatStageProgressBarFill = nil
-        chatStageProgressBarWidthConstraint = nil
-        chatStageProgressPercentLabel = nil
-        chatStageFallbackControlsRow = nil
-        approvalCountdownLabel = nil
-        approvalProgressBar = nil
-        approvalQueueBadgeView = nil
         quotaCountdownBindings.removeAll()
         quotaRefreshButton = nil
         quotaPinButton = nil
-        systemRefreshButton = nil
     }
 
     private func rerenderActiveContent(animatePopIn: Bool) {
@@ -585,16 +434,10 @@ final class BubblePanelController: NSObject {
             renderBubbleStack(animateNewOnly: false)
         case let .toast(text):
             renderToast(text: text, animatePopIn: animatePopIn)
-        case let .listening(mode, transcript, chatMode):
-            renderListening(mode: mode, transcript: transcript, chatMode: chatMode, animatePopIn: animatePopIn)
-        case let .voiceChatStage(stage):
-            renderVoiceChatStage(stage, animatePopIn: animatePopIn)
-        case let .approval(req):
-            renderApproval(req, animatePopIn: animatePopIn)
+        case let .listening(mode, transcript):
+            renderListening(mode: mode, transcript: transcript, animatePopIn: animatePopIn)
         case let .quota(data, isRefreshing):
             renderQuota(data, isRefreshing: isRefreshing, animatePopIn: animatePopIn)
-        case let .systemMonitor(metrics, isRefreshing):
-            renderSystemMonitor(metrics, isRefreshing: isRefreshing, animatePopIn: animatePopIn)
         }
     }
 
@@ -606,7 +449,6 @@ final class BubblePanelController: NSObject {
         dismissTimer = nil
         stopModeTimers()
         clearQuotaState()
-        lastTriageFetchedRequestID = nil
         isHoveringBubble = false
         activeContent = .none
         renderedBubbleIDs.removeAll()
@@ -668,145 +510,10 @@ final class BubblePanelController: NSObject {
     // MARK: - Sizing & Smart Vertical/Side Positioning
 
     func updateDesiredSizeFromLayout() {
-        if case let .approval(req) = activeContent {
-            enhanceApprovalCardIfNeeded(for: req)
-        }
         rootView.layoutSubtreeIfNeeded()
         let fit = rootView.fittingSize
         if fit.width > 20, fit.height > 20 {
             desiredSize = NSSize(width: ceil(fit.width), height: ceil(fit.height))
-        }
-    }
-
-    // MARK: - Approval Queue Counter Badge & 1-Click Jump Enhancement
-
-    /// Updates the live approval queue position (`Needs You (k/N)`) and agent/workspace target.
-    func updateApprovalTriageContext(from snapshot: TriageSnapshot) {
-        guard case let .approval(req) = activeContent else { return }
-        let items = snapshot.needsYou
-        let total = max(1, items.count)
-        var idx = 1
-        var matched: TriageItem?
-        for (i, item) in items.enumerated() {
-            if item.requestId == req.requestId || item.id == req.requestId {
-                idx = i + 1
-                matched = item
-                break
-            }
-            if let conv = req.conversationId, !conv.isEmpty, item.conversationId == conv {
-                idx = i + 1
-                matched = item
-                break
-            }
-        }
-        approvalQueueIndex = idx
-        approvalQueueTotal = total
-        if let m = matched {
-            if !m.agent.isEmpty { activeApprovalAgent = m.agent }
-            if !m.workspace.isEmpty { activeApprovalWorkspace = m.workspace }
-        }
-        applyApprovalQueueBadgeDisplay()
-    }
-
-    private func applyApprovalQueueBadgeDisplay() {
-        guard let badge = approvalQueueBadgeView else { return }
-        let shouldShow = approvalQueueTotal > 1
-        badge.isHidden = !shouldShow
-        if shouldShow {
-            badge.setText("待你处理 (\(approvalQueueIndex)/\(approvalQueueTotal))")
-        }
-        rootView.layoutSubtreeIfNeeded()
-        let fit = rootView.fittingSize
-        if fit.width > 20, fit.height > 20 {
-            desiredSize = NSSize(width: ceil(fit.width), height: ceil(fit.height))
-        }
-        if isVisible && !isSuppressed {
-            reposition()
-        }
-    }
-
-    private func resolvedApprovalAgent(for req: ApprovalRequest) -> String {
-        if let explicit = activeApprovalAgent, !explicit.isEmpty { return explicit }
-        if let aid = req.agentId, !aid.isEmpty { return aid }
-        if let aname = req.agentName, !aname.isEmpty { return aname }
-        if let conv = req.conversationId, let colonIdx = conv.firstIndex(of: ":") {
-            let prefix = String(conv[..<colonIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !prefix.isEmpty { return prefix }
-        }
-        return "agy"
-    }
-
-    private func enhanceApprovalCardIfNeeded(for req: ApprovalRequest) {
-        guard let card = rootView.currentContentView as? GlassCardView else { return }
-        let s = CGFloat(bubbleScale)
-
-        if card.identifier != Self.approvalEnhancedCardID {
-            card.identifier = Self.approvalEnhancedCardID
-
-            let targetWidth = max(316.0, (392.0 * s).rounded())
-            for constraint in card.constraints where constraint.firstAttribute == .width && constraint.relation == .equal {
-                constraint.constant = max(constraint.constant, targetWidth)
-            }
-
-            if let bodyStack = card.bodyView.subviews.first as? NSStackView {
-                // 1. Insert queue count badge ("待你处理 (1/N)") into headerRow
-                if let headerRow = bodyStack.arrangedSubviews.first as? NSStackView {
-                    let queueBadge = ApprovalQueueBadgeView(
-                        text: "待你处理 (\(approvalQueueIndex)/\(max(2, approvalQueueTotal)))",
-                        scale: s
-                    )
-                    queueBadge.isHidden = (approvalQueueTotal <= 1)
-                    let insertIdx = min(1, headerRow.arrangedSubviews.count)
-                    headerRow.insertArrangedSubview(queueBadge, at: insertIdx)
-                    approvalQueueBadgeView = queueBadge
-                }
-
-                // 2. Append compact 1-click Jump button to btnRow without altering Allow/Deny flow
-                if let btnRow = bodyStack.arrangedSubviews.last as? NSStackView {
-                    let jumpTitle = (s < 0.85) ? "↗ 跳转" : "↗ Jump"
-                    let jumpBtn = BubbleActionButton(title: jumpTitle, style: .neutral, scale: s)
-                    jumpBtn.toolTip = "跳转到对应 IDE / 终端窗口（不中断审批流程）"
-                    jumpBtn.onClick = { [weak self] in
-                        guard let self = self else { return }
-                        let agent = self.resolvedApprovalAgent(for: req)
-                        let workspace = self.activeApprovalWorkspace
-                        if let cb = self.onJumpToApprovalAgent {
-                            cb(agent, workspace)
-                        } else {
-                            DaemonClient.focusAgentApp(agent: agent, workspace: workspace)
-                        }
-                    }
-                    btnRow.distribution = .fill
-                    btnRow.spacing = (s < 0.85) ? 4.0 : 6.0
-                    btnRow.addArrangedSubview(jumpBtn)
-                    let buttons = btnRow.arrangedSubviews
-                    if buttons.count == 4 {
-                        buttons[0].setContentHuggingPriority(.defaultLow, for: .horizontal)
-                        buttons[1].setContentHuggingPriority(.defaultLow, for: .horizontal)
-                        buttons[2].setContentHuggingPriority(.required, for: .horizontal)
-                        buttons[3].setContentHuggingPriority(.required, for: .horizontal)
-                        buttons[2].setContentCompressionResistancePriority(.required, for: .horizontal)
-                        buttons[3].setContentCompressionResistancePriority(.required, for: .horizontal)
-                        buttons[0].widthAnchor.constraint(equalTo: buttons[1].widthAnchor).isActive = true
-                    }
-                }
-            }
-        }
-
-        // Kick off a single live /api/triage fetch per approval request to populate 1/N queue badge & workspace
-        if lastTriageFetchedRequestID != req.requestId {
-            lastTriageFetchedRequestID = req.requestId
-            activeApprovalAgent = req.agentId ?? req.agentName
-            activeApprovalWorkspace = nil
-            approvalTriageTask?.cancel()
-            approvalTriageTask = Task { @MainActor [weak self] in
-                guard let self = self, let client = self.daemonClient else { return }
-                guard let snap = await client.fetchTriage(timeout: 3.0), !Task.isCancelled else {
-                    return
-                }
-                guard self.activeApproval?.requestId == req.requestId else { return }
-                self.updateApprovalTriageContext(from: snap)
-            }
         }
     }
 

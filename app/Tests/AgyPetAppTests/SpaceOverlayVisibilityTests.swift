@@ -195,10 +195,10 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
     // MARK: - 3. BubblePanelController Cross-Space Reassertion & Animation Race
 
     @MainActor
-    func testBubblePanelReassertsVoiceChatStageWhenVisibleAndUnsuppressed() async {
+    func testBubblePanelReassertsListeningCardWhenVisibleAndUnsuppressed() async {
         let bubble = BubblePanelController()
         bubble.updateAnchor(petFrame: NSRect(x: 400, y: 120, width: 220, height: 220), bubbleOffsetY: -10)
-        bubble.showVoiceChatStage(.listening(transcript: "测试跨桌面"))
+        bubble.showListening(mode: .auto, transcript: "测试跨桌面")
         bubble.panel.collectionBehavior = []
         bubble.panel.alphaValue = 0.25
 
@@ -215,7 +215,7 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
         XCTAssertEqual(bubble.spaceReassertScheduler.executedCount, 2)
         XCTAssertEqual(bubble.panel.alphaValue, 1.0, accuracy: 0.001)
 
-        bubble.hidePanel()
+        bubble.endListening()
     }
 
     @MainActor
@@ -229,19 +229,19 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
         XCTAssertFalse(bubble.hasPendingSpaceReassert)
 
         // Visible + suppressed -> skip
-        bubble.showVoiceChatStage(.listening(transcript: ""))
+        bubble.showListening(mode: .auto, transcript: "")
         bubble.setSuppressed(true)
         bubble.reassertVisibilityForActiveSpace(scheduleSettlePass: true, settleDelaySec: 0.03)
         XCTAssertEqual(bubble.spaceReassertScheduler.executedCount, 0)
         XCTAssertFalse(bubble.hasPendingSpaceReassert)
 
-        // Unsuppress -> reassert schedules settle, then hidePanel() cancels settle
+        // Unsuppress -> reassert schedules settle, then endListening() cancels settle
         bubble.setSuppressed(false)
         bubble.reassertVisibilityForActiveSpace(scheduleSettlePass: true, settleDelaySec: 0.04)
         XCTAssertEqual(bubble.spaceReassertScheduler.executedCount, 1)
         XCTAssertTrue(bubble.hasPendingSpaceReassert)
 
-        bubble.hidePanel()
+        bubble.endListening()
         XCTAssertFalse(bubble.hasPendingSpaceReassert)
         XCTAssertFalse(bubble.isVisible)
 
@@ -249,7 +249,7 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
         XCTAssertEqual(bubble.spaceReassertScheduler.executedCount, 1)
 
         // Show again -> reassert schedules settle, then setSuppressed(true) cancels settle
-        bubble.showVoiceChatStage(.listening(transcript: ""))
+        bubble.showListening(mode: .auto, transcript: "")
         bubble.reassertVisibilityForActiveSpace(scheduleSettlePass: true, settleDelaySec: 0.04)
         XCTAssertEqual(bubble.spaceReassertScheduler.executedCount, 2)
         XCTAssertTrue(bubble.hasPendingSpaceReassert)
@@ -260,22 +260,22 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 90_000_000)
         XCTAssertEqual(bubble.spaceReassertScheduler.executedCount, 2)
 
-        bubble.hidePanel()
+        bubble.endListening()
     }
 
     @MainActor
     func testBubblePanelPresentShortlyAfterHideDoesNotLeaveAlphaZero() async {
         let bubble = BubblePanelController()
         bubble.updateAnchor(petFrame: NSRect(x: 400, y: 120, width: 220, height: 220), bubbleOffsetY: -10)
-        bubble.showVoiceChatStage(.listening(transcript: "第一轮"))
+        bubble.showListening(mode: .auto, transcript: "第一轮")
         bubble.panel.alphaValue = 1.0
 
-        bubble.hidePanel()
+        bubble.endListening()
         XCTAssertFalse(bubble.isVisible)
 
         // Re-present well within the 0.16s fade-out window
         try? await Task.sleep(nanoseconds: 25_000_000)
-        bubble.showVoiceChatStage(.listening(transcript: "第二轮"))
+        bubble.showListening(mode: .auto, transcript: "第二轮")
         XCTAssertTrue(bubble.isVisible)
 
         // Wait past both hide (0.16s) and present (0.18s) animation durations
@@ -283,10 +283,10 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
         XCTAssertTrue(bubble.isVisible)
         XCTAssertEqual(bubble.panel.alphaValue, 1.0, accuracy: 0.01)
 
-        bubble.hidePanel()
+        bubble.endListening()
     }
 
-    // MARK: - 4. PetPanelController & NativeMetalPetView Chat Halo Restoration
+    // MARK: - 4. PetPanelController Cross-Space Reassertion
 
     @MainActor
     func testPetPanelReassertsVisibilityEmitsFrameAndCancelsOnHide() async {
@@ -296,14 +296,12 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
         var frameCallbacks = 0
         pet.onFrameChanged = { _ in frameCallbacks += 1 }
         pet.panel.collectionBehavior = []
-        pet.setChatModeState(.listening)
 
         pet.reassertVisibilityForActiveSpace(scheduleSettlePass: true, settleDelaySec: 0.04)
         XCTAssertTrue(pet.hasPendingSpaceReassert)
         XCTAssertEqual(pet.spaceReassertScheduler.executedCount, 1)
         XCTAssertEqual(frameCallbacks, 1)
         XCTAssertTrue(pet.panel.collectionBehavior.isSuperset(of: SpaceOverlayVisibilityPolicy.requiredCollectionBehavior))
-        XCTAssertTrue(pet.metalView.hasActiveChatHaloAnimation)
 
         // Hiding pet before settle fires cancels the pending settle pass
         pet.setManuallyHidden(true)
@@ -320,27 +318,6 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
         XCTAssertFalse(pet.hasPendingSpaceReassert)
     }
 
-    @MainActor
-    func testNativeMetalPetViewRestoresChatHaloAfterRenderPauseResume() {
-        let view = NativeMetalPetView(frame: NSRect(x: 0, y: 0, width: 220, height: 220))
-        defer { view.shutdown() }
-
-        view.setFxLevel("minimal")
-        view.setChatMode(.listening)
-        XCTAssertTrue(view.hasActiveChatHaloAnimation)
-
-        view.setRenderPaused(true)
-        view.setRenderPaused(false)
-        XCTAssertTrue(view.hasActiveChatHaloAnimation)
-
-        view.refreshChatHaloIfNeeded()
-        XCTAssertTrue(view.hasActiveChatHaloAnimation)
-
-        view.setChatMode(.off)
-        view.refreshChatHaloIfNeeded()
-        XCTAssertFalse(view.hasActiveChatHaloAnimation)
-    }
-
     // MARK: - 5. Detail Card & Transcript Drawer Cross-Space Reassertion
 
     @MainActor
@@ -354,11 +331,9 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
             markdownBody: "内容"
         )
 
-        // Hidden -> skip
         detail.reassertVisibilityForActiveSpace(scheduleSettlePass: true, settleDelaySec: 0.03)
         XCTAssertEqual(detail.spaceReassertScheduler.executedCount, 0)
 
-        // Visible + unsuppressed -> reassert + settle
         detail.show(card: sampleCard)
         detail.panel.collectionBehavior = []
         detail.panel.alphaValue = 0.2
@@ -368,7 +343,6 @@ final class SpaceOverlayVisibilityTests: XCTestCase {
         XCTAssertTrue(detail.panel.collectionBehavior.isSuperset(of: SpaceOverlayVisibilityPolicy.requiredCollectionBehavior))
         XCTAssertEqual(detail.panel.alphaValue, 1.0, accuracy: 0.001)
 
-        // Suppress cancels settle
         detail.setSuppressed(true)
         XCTAssertFalse(detail.hasPendingSpaceReassert)
         try? await Task.sleep(nanoseconds: 90_000_000)

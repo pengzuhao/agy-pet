@@ -96,8 +96,7 @@ enum VoiceDiagnostics {
 
 // MARK: - External VAD Plugin Slot (e.g. TEN-VAD ONNX)
 
-/// Protocol slot allowing a neural VAD implementation (such as TEN-VAD ONNX)
-/// to be plugged into both `VoiceRecognizer` and `VoiceSessionEngine`.
+/// Protocol slot allowing an optional neural VAD implementation to be plugged into `VoiceRecognizer`.
 protocol ExternalVADProcessor: AnyObject, Sendable {
     /// Evaluates a single 16kHz mono PCM16 frame (typically 20ms / 320 samples).
     /// Returns speech probability in `0.0 ... 1.0`.
@@ -1037,7 +1036,7 @@ private final class VoiceTapBridge: @unchecked Sendable {
         }
     }
 
-    /// Invoked on the AVAudioEngine tap thread (or shared VoiceSessionEngine tap): collapses
+    /// Invoked on the AVAudioEngine tap thread: collapses
     /// multi-channel/VPIO hardware buffers into a clean 1-ch standard mono PCM copy and immediately
     /// hands off to `processingQueue` — zero locks, smaller memory copy (1/N for 9-ch VPIO), and
     /// guarantees `SFSpeechAudioBufferRecognitionRequest` and `AVAudioConverter` never drop frames
@@ -1116,7 +1115,7 @@ private final class VoiceTapBridge: @unchecked Sendable {
     }
 }
 
-// MARK: - Standalone Fallback Audio Capture Controller (used only when VoiceSessionEngine is not attached)
+// MARK: - Destroy-on-Stop Audio Capture Controller (active only during explicit PTT / Dictation)
 
 private final class VoiceAudioController: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.agypet.voice.audio", qos: .userInitiated)
@@ -1202,12 +1201,7 @@ final class VoiceRecognizer {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var consecutiveSilentStallCount: Int = 0
 
-    /// Optional shared single-graph `VoiceSessionEngine`. When attached, `VoiceRecognizer`
-    /// consumes input buffers from the unified full-duplex audio graph instead of creating
-    /// a competing `AVAudioEngine`.
-    weak var sharedSessionEngine: VoiceSessionEngine?
-
-    /// Optional external neural VAD slot (e.g., TEN-VAD ONNX) forwarded to `FrameVADTrimmer`.
+    /// Optional external neural VAD slot forwarded to `FrameVADTrimmer`.
     var externalVAD: ExternalVADProcessor? {
         didSet {
             tapBridge.setExternalVAD(externalVAD)
@@ -1216,7 +1210,6 @@ final class VoiceRecognizer {
 
     private(set) var isListening = false
     private var isStarting = false
-    private var usingSharedEngine = false
     private(set) var latestTranscript = ""
     private var committedSegmentsPrefix = ""
     private var currentSegmentText = ""
@@ -1360,12 +1353,8 @@ final class VoiceRecognizer {
         return text.unicodeScalars.filter { !disallowed.contains($0) }.map(String.init).joined()
     }
 
-    /// Starts listening, using the shared `VoiceSessionEngine` full-duplex audio graph when attached.
-    func startListening(
-        keepDuplexEngineRunning: Bool = false,
-        seedPCM16: Data? = nil,
-        preserveIdleClock: Bool = false
-    ) async -> Bool {
+    /// Starts simplex microphone capture using the destroy-on-stop `VoiceAudioController`.
+    func startListening() async -> Bool {
         if isListening || isStarting { return isListening }
 
         guard let recognizer = recognizer, recognizer.isAvailable else {
@@ -1392,7 +1381,7 @@ final class VoiceRecognizer {
         }
 
         finishFinalizeIfWaiting()
-        cleanupEngine(stopSharedCapture: false)
+        cleanupEngine()
         latestTranscript = ""
         committedSegmentsPrefix = ""
         currentSegmentText = ""
@@ -1403,7 +1392,7 @@ final class VoiceRecognizer {
 
         let request = makeRecognitionRequest(recognizer: recognizer, allowOnDevice: preferOnDevice)
         self.recognitionRequest = request
-        tapBridge.reset(request: request, seedPCM16: seedPCM16) { [weak self] telemetry in
+        tapBridge.reset(request: request, seedPCM16: nil) { [weak self] telemetry in
             Task { @MainActor [weak self] in
                 guard let self = self, self.isListening, self.activeSessionID == sessionID else { return }
                 self.onLevelUpdate?(telemetry.normalizedRMS)
@@ -1438,30 +1427,15 @@ final class VoiceRecognizer {
             bridge.enqueueTapBuffer(buffer)
         }
 
-        let startResult: Result<Void, Error>
-        if let shared = sharedSessionEngine {
-            usingSharedEngine = true
-            startResult = await shared.startInputCapture(
-                keepAliveForDuplex: keepDuplexEngineRunning,
-                preserveIdleClock: preserveIdleClock,
-                consumer: bufferHandler
-            )
-        } else {
-            usingSharedEngine = false
-            startResult = await audioController.startCapture(onBuffer: bufferHandler)
-        }
+        let startResult = await audioController.startCapture(onBuffer: bufferHandler)
 
         guard self.activeSessionID == sessionID else {
-            if usingSharedEngine {
-                sharedSessionEngine?.detachInputConsumer(stopEngineIfIdle: !keepDuplexEngineRunning)
-            } else {
-                audioController.stopCapture()
-            }
+            audioController.stopCapture()
             return false
         }
 
         if case let .failure(error) = startResult {
-            cleanupEngine(stopSharedCapture: !keepDuplexEngineRunning)
+            cleanupEngine()
             let msg = (error as NSError).domain == "AgyPet.Voice"
                 ? error.localizedDescription
                 : "无法启动麦克风录音：\(error.localizedDescription)"
@@ -1585,16 +1559,13 @@ final class VoiceRecognizer {
     func stopAndFinalize(
         tailGraceSec: TimeInterval = 0,
         fastAfterSilence: Bool = false,
-        keepDuplexEngineRunning: Bool = false,
         skipAppleWaitWhenEmpty: Bool = false
     ) async -> String {
         guard isListening else {
             if isStarting {
-                // Cancel an in-flight startListening() before it finishes opening the microphone so
-                // a quick press-release never leaves the mic/VPIO stuck open.
                 activeSessionID &+= 1
                 isStarting = false
-                cleanupEngine(stopSharedCapture: !keepDuplexEngineRunning)
+                cleanupEngine()
             }
             return latestTranscript
         }
@@ -1610,11 +1581,7 @@ final class VoiceRecognizer {
             }
         }
 
-        if usingSharedEngine {
-            sharedSessionEngine?.detachInputConsumer(stopEngineIfIdle: !keepDuplexEngineRunning)
-        } else {
-            await audioController.stopCaptureAsync()
-        }
+        await audioController.stopCaptureAsync()
         guard self.activeSessionID == sessionID else {
             return latestTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -1659,7 +1626,7 @@ final class VoiceRecognizer {
         }
 
         if self.activeSessionID == sessionID {
-            cleanupEngine(stopSharedCapture: !keepDuplexEngineRunning)
+            cleanupEngine()
         }
         return finalText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -1673,13 +1640,13 @@ final class VoiceRecognizer {
         lastHasDetectedSpeech = false
     }
 
-    func cancel(keepDuplexEngineRunning: Bool = false) {
+    func cancel() {
         activeSessionID &+= 1
         activeTaskGen &+= 1
         isStarting = false
         isListening = false
         finishFinalizeIfWaiting()
-        cleanupEngine(stopSharedCapture: !keepDuplexEngineRunning)
+        cleanupEngine()
         onLevelUpdate?(0.0)
     }
 
@@ -1690,12 +1657,8 @@ final class VoiceRecognizer {
         }
     }
 
-    private func cleanupEngine(stopSharedCapture: Bool) {
-        if usingSharedEngine {
-            sharedSessionEngine?.detachInputConsumer(stopEngineIfIdle: stopSharedCapture)
-        } else {
-            audioController.stopCapture()
-        }
+    private func cleanupEngine() {
+        audioController.stopCapture()
         tapBridge.clear()
         recognitionRequest = nil
         recognitionTask?.cancel()

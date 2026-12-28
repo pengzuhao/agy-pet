@@ -89,7 +89,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     let metalView: NativeMetalPetView
     let stageFXController = ScreenFXOverlayController()
     private(set) var webView: PetInteractiveWebView?
-    private var isUsingMetal: Bool = true
+    private(set) var isUsingMetal: Bool = true
     var needsAudioAmplitudeMetering: Bool { !isUsingMetal }
     private var isMetalLoaded: Bool = false
 
@@ -110,11 +110,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private(set) var autonomousLifeEnabled: Bool = true
     private(set) var patrolEnabled: Bool = true
     private(set) var chatterLevel: String = "normal"
-    private var packSelfName: String = "大肥鱼"
+    private var packSelfName: String = "Gemini 娘"
     private var packIdleThoughts: [PackIdleThought] = []
-    private var lastSystemMetrics: SystemMetrics = .initial
-    private var lastSystemMonitorEnabled: Bool = true
-    private var lastTopPillMode: String = "abnormal"
     private var lastManualMood: String = ""
     private var lastFxLevel: String = "minimal"
     private var lastMotionSpeed: String = "lively"
@@ -131,7 +128,6 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private(set) var isHoveringQuotaButton = false
     private var isBusyKeepingVisible = false
     private(set) var isShowcaseActive = false
-    private(set) var isChatModeActive = false
     private nonisolated(unsafe) var hidePeekTimer: Timer?
     private nonisolated(unsafe) var edgeDwellTimer: Timer?
     private var pendingDockEdge: DockedEdge = .none
@@ -234,9 +230,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastSignatureClipsPackId: String = ""
     private var lastSignatureClipsOverride: [String]? = nil
     private var lastActiveTasks: [ActiveSessionInfo] = []
-    private var lastPendingApprovals: Int = 0
     private var lastCompletedTasks: [CompletedTaskInfo] = []
-    private var lastChatModePhase: ChatModePhase = .off
     private var lastSpeechActive: Bool = false
     private var lastVoiceChatAvailable: Bool = true
     private var lastQuotaActive: Bool = false
@@ -255,14 +249,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     var onInteract: ((String, Int) -> Void)?
     var onVoicePress: ((VoiceHotkeyMode) -> Void)?
     var onVoiceRelease: ((VoiceHotkeyMode) -> Void)?
-    var onToggleChatModeRequested: (() -> Void)?
+    var onRealtimeVoiceEntryRequested: (() -> Void)?
     var onQuickQuotaRequested: (() -> Void)?
     var onQuotaHoverChanged: ((Bool) -> Void)?
     var onPetHoverChanged: ((Bool) -> Void)?
     var onEdgeDockedChanged: ((Bool) -> Void)?
     var onOpenSettingsRequested: (() -> Void)?
     var onStopSpeechRequested: (() -> Void)?
-    var onSystemMonitorRequested: (() -> Void)?
     var onOpenMoreMenuRequested: (() -> Void)?
     var onAckTasksRequested: (() -> Void)?
     var onAutonomousThought: ((_ icon: String, _ text: String, _ durationMs: Int) -> Void)?
@@ -493,7 +486,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
         metalView.onVoicePress = { [weak self] mode in self?.onVoicePress?(mode) }
         metalView.onVoiceRelease = { [weak self] mode in self?.onVoiceRelease?(mode) }
-        metalView.onToggleChatModeRequested = { [weak self] in self?.onToggleChatModeRequested?() }
+        metalView.onRealtimeVoiceEntryRequested = { [weak self] in self?.onRealtimeVoiceEntryRequested?() }
         metalView.onQuickQuotaRequested = { [weak self] in self?.onQuickQuotaRequested?() }
         metalView.onQuotaHoverChanged = { [weak self] hovering in
             guard let self = self else { return }
@@ -504,7 +497,6 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
         metalView.onOpenSettingsRequested = { [weak self] in self?.onOpenSettingsRequested?() }
         metalView.onStopSpeechRequested = { [weak self] in self?.onStopSpeechRequested?() }
-        metalView.onSystemMonitorRequested = { [weak self] in self?.onSystemMonitorRequested?() }
         metalView.onOpenMoreMenuRequested = { [weak self] in self?.onOpenMoreMenuRequested?() }
         metalView.onAckTasksRequested = { [weak self] in self?.onAckTasksRequested?() }
         metalView.onAutonomousThought = { [weak self] icon, text, dur in
@@ -588,14 +580,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.setWorkMotionsOverride(lastWorkMotionsOverride, packId: lastWorkMotionsPackId.isEmpty ? packId : lastWorkMotionsPackId, announce: false)
         metalView.setBusyMotionsOverride(lastBusyMotionsOverride, packId: lastBusyMotionsPackId.isEmpty ? packId : lastBusyMotionsPackId, announce: false)
         metalView.setMotionPolicy(lastMotionPolicy, packId: lastMotionPolicyPackId.isEmpty ? packId : lastMotionPolicyPackId, announce: false)
-        metalView.setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
+        metalView.setManualMood(lastManualMood)
         metalView.setFxLevel(lastFxLevel)
         metalView.setMotionSpeed(lastMotionSpeed)
         metalView.setClipSpeedOverrides(lastClipSpeedOverrides, packId: lastClipSpeedOverridesPackId.isEmpty ? packId : lastClipSpeedOverridesPackId)
         metalView.setSignatureClipsOverride(lastSignatureClipsOverride, packId: lastSignatureClipsPackId.isEmpty ? packId : lastSignatureClipsPackId)
-        metalView.setTasksState(active: lastActiveTasks, pendingApprovals: lastPendingApprovals, completed: lastCompletedTasks)
+        metalView.setTasksState(active: lastActiveTasks, completed: lastCompletedTasks)
         metalView.setEdgeDocked(dockedEdge != .none, edge: dockedEdge, peekingHidden: isPeekingHidden)
-        metalView.setChatMode(lastChatModePhase)
         metalView.setVoiceChatAvailable(lastVoiceChatAvailable)
         metalView.setSpeechActive(lastSpeechActive)
         metalView.setQuotaButtonActive(lastQuotaActive)
@@ -962,7 +953,6 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             && !isDragging
             && !isPeekingHidden
             && !isShowcaseActive
-            && !isChatModeActive
             && !isStageTrajectoryActive
             && dockedEdge == .none
             && pendingDockEdge == .none
@@ -1397,9 +1387,6 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             syncEffectiveRenderPaused()
         }
         onFrameChanged?(panel.frame)
-        if isUsingMetal {
-            metalView.refreshChatHaloIfNeeded()
-        }
     }
 
     func applyAntiScreenshare(_ enabled: Bool) {
@@ -1554,8 +1541,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             }
         }
 
-        let keepVisible = isShowcaseActive || isChatModeActive || state == .approval
-        setBusyKeepingVisible(keepVisible)
+        setBusyKeepingVisible(isShowcaseActive)
     }
 
     func setShowcaseActive(_ active: Bool) {
@@ -1573,31 +1559,15 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             cancelStageFXAndTrajectory(restoreOrigin: true)
             scheduleNextPatrol()
         }
-        let keepVisible = isShowcaseActive || isChatModeActive || currentState == .approval
-        setBusyKeepingVisible(keepVisible)
+        setBusyKeepingVisible(isShowcaseActive)
     }
 
-    func setChatModeState(_ phase: ChatModePhase) {
-        let active = (phase != .off)
-        isChatModeActive = active
-        lastChatModePhase = phase
-        if isUsingMetal {
-            metalView.setChatMode(phase)
-        } else if let json = JSONBridge.dictToJSONString([
-            "active": active,
-            "phase": phase.rawValue
-        ]) {
-            callPetMethodJSON("setChatMode", jsonString: json)
-        }
-        if active {
-            pausePatrol()
-            patrolScheduleTimer?.invalidate()
-        } else {
-            cancelStageFXAndTrajectory(restoreOrigin: true)
-            scheduleNextPatrol()
-        }
-        let keepVisible = isShowcaseActive || isChatModeActive || currentState == .approval
-        setBusyKeepingVisible(keepVisible)
+    func setSpeaking(_ speaking: Bool) {
+        setSpeechActive(speaking)
+    }
+
+    func setAudioAmplitude(_ amplitude: Double) {
+        setSpeakingAmplitude(amplitude)
     }
 
     func setSpeakingAmplitude(_ amplitude: Double) {
@@ -1692,33 +1662,19 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
-    func setSystemState(_ metrics: SystemMetrics, enabled: Bool, topPillMode: String? = nil, manualMood: String? = nil) {
-        self.lastSystemMetrics = metrics
-        self.lastSystemMonitorEnabled = enabled
-        if let mode = topPillMode, !mode.isEmpty {
-            self.lastTopPillMode = mode
-        }
-        if let mm = manualMood {
-            self.lastManualMood = mm
-        }
+    func setManualMood(_ manualMood: String) {
+        self.lastManualMood = manualMood
         if isUsingMetal {
-            metalView.setSystemState(metrics, enabled: enabled, topPillMode: self.lastTopPillMode, manualMood: self.lastManualMood)
+            metalView.setManualMood(manualMood)
             return
         }
-        if let data = try? JSONBridge.encoder.encode(metrics),
-           let metricsObj = try? JSONSerialization.jsonObject(with: data),
-           let payload = JSONBridge.dictToJSONString([
-               "enabled": enabled,
-               "topPillMode": self.lastTopPillMode,
-               "manualMood": self.lastManualMood,
-               "metrics": metricsObj
-           ]) {
+        if let payload = JSONBridge.dictToJSONString([
+            "enabled": false,
+            "topPillMode": manualMood.isEmpty ? "hidden" : "abnormal",
+            "manualMood": manualMood
+        ]) {
             callPetMethodJSON("setSystemState", jsonString: payload)
         }
-        setPeripherals(
-            headphones: metrics.headphonesConnected,
-            externalDisplay: metrics.externalDisplayConnected
-        )
     }
 
     func setFxLevel(_ level: String) {
@@ -1758,19 +1714,18 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
-    func setTasksState(active: [ActiveSessionInfo], pendingApprovals: Int = 0, completed: [CompletedTaskInfo]) {
+    func setTasksState(active: [ActiveSessionInfo], completed: [CompletedTaskInfo]) {
         self.lastActiveTasks = active
-        self.lastPendingApprovals = pendingApprovals
         self.lastCompletedTasks = completed
         if isUsingMetal {
-            metalView.setTasksState(active: active, pendingApprovals: pendingApprovals, completed: completed)
+            metalView.setTasksState(active: active, completed: completed)
             return
         }
         guard let aData = try? JSONBridge.encoder.encode(active),
               let cData = try? JSONBridge.encoder.encode(completed),
               let aObj = try? JSONSerialization.jsonObject(with: aData),
               let cObj = try? JSONSerialization.jsonObject(with: cData),
-              let payload = JSONBridge.dictToJSONString(["active": aObj, "pendingApprovals": pendingApprovals, "completed": cObj]) else {
+              let payload = JSONBridge.dictToJSONString(["active": aObj, "completed": cObj]) else {
             return
         }
         callPetMethodJSON("setTasksState", jsonString: payload)
@@ -2815,8 +2770,8 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             let modeStr = (dict["mode"] as? String) ?? "auto"
             let mode = VoiceHotkeyMode(rawValue: modeStr) ?? .auto
             onVoiceRelease?(mode)
-        case "toggleChatMode":
-            onToggleChatModeRequested?()
+        case "toggleChatMode", "realtimeVoice":
+            onRealtimeVoiceEntryRequested?()
         case "quickQuota":
             onQuickQuotaRequested?()
         case "quotaHover":
@@ -2829,8 +2784,6 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             onOpenSettingsRequested?()
         case "stopSpeech":
             onStopSpeechRequested?()
-        case "openSystemMonitor":
-            onSystemMonitorRequested?()
         case "openMoreMenu":
             onOpenMoreMenuRequested?()
         case "ackTasks":
@@ -2897,11 +2850,10 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             callPetMethodJSON("loadPack", jsonString: payload)
         }
         setState(currentState)
-        setSystemState(lastSystemMetrics, enabled: lastSystemMonitorEnabled, topPillMode: lastTopPillMode, manualMood: lastManualMood)
+        setManualMood(lastManualMood)
         setFxLevel(lastFxLevel)
         setMotionSpeed(lastMotionSpeed)
         setTasksState(active: lastActiveTasks, completed: lastCompletedTasks)
-        setChatModeState(lastChatModePhase)
         setSpeechActive(lastSpeechActive)
         setQuotaButtonActive(lastQuotaActive)
         if shouldPauseRender {

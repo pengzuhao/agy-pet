@@ -34,9 +34,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var lastPushedConfig: AppConfig?
     private var lastBootstrapSignature: String = ""
     private var activeWebTab: String = "general"
-    var isShowingSecurityTab: Bool {
-        isWebLoaded && window?.isVisible == true && activeWebTab == "security"
-    }
     private var idleTeardownTimer: Timer?
     private var latestPreviewReqId: String = ""
 
@@ -47,16 +44,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var companionModels: [CompanionModelOption] = CompanionModelOption.defaults
     private var companionEffectiveModel: String = CompanionModelOption.defaultEffectiveModel
     private var companionModelsSource: String = ""
-    private var latestCompanionMemoryStatus: CompanionMemoryStatus?
     private var daemonConnected: Bool = false
     private var isShowcaseActive: Bool = false
     private var health: HealthResponse?
-    private var latestMetrics: SystemMetrics = .initial
     private var hotkeyStatuses: [HotkeyRegistrationStatus] = []
     private var daemonBaseURL: String = "http://127.0.0.1:17388"
     private var latestVoiceRuntimeStatus: VoiceRuntimeStatus?
-    private var latestOwnerVoiceprintStatus: OwnerVoiceprintStatus?
-    private var latestMicIsolationMode: String = VoiceIsolationHelper.currentMicrophoneMode().rawValue
     private var pendingTab: String?
     private var showInDock: Bool = true
     private var launchAtLogin: Bool = false
@@ -68,23 +61,10 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
 
     var onConfigPatch: (([String: Any]) -> Void)?
     var onRefreshCompanionModelsRequested: (() -> Void)?
-    var onRefreshCompanionMemoryRequested: (() -> Void)?
-    var onAddCompanionProfileNoteRequested: ((_ text: String) -> Void)?
-    var onDeleteCompanionProfileNoteRequested: ((_ id: String) -> Void)?
-    var onClearCompanionMemoryRequested: ((_ scope: String) -> Void)?
-    var onResetSpeakerLockRequested: (() -> Void)?
-    var onFetchOwnerVoiceprintStatusRequested: (() -> Void)?
-    var onStartOwnerVoiceEnrollRequested: (() -> Void)?
-    var onFinishOwnerVoiceEnrollRequested: (() -> Void)?
-    var onCancelOwnerVoiceEnrollRequested: (() -> Void)?
-    var onDeleteOwnerVoiceprintRequested: (() -> Void)?
+    var onTriggerRealtimeVoiceRequested: (() -> Void)?
     var onLiveScalePreview: ((Double) -> Void)?
     var onLiveBubbleScalePreview: ((Double) -> Void)?
     var onAuditionRequested: ((String, String, String) -> Void)?
-    var onTestJealousRequested: (() -> Void)?
-    var onTestApprovalRequested: (() -> Void)?
-    var onTestSystemEventRequested: ((String, String) -> Void)?
-    var onShowSystemMonitorRequested: (() -> Void)?
     var onToggleShowcaseRequested: (() -> Void)?
     var onRefreshQuotaRequested: (() -> Void)?
     var onRefreshPacksRequested: (() -> Void)?
@@ -126,7 +106,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         window.makeKeyAndOrderFront(nil)
         if !created && isWebLoaded {
             pushBootstrapState(force: false)
-            refreshMicIsolationMode()
         }
         flushPendingTabIfNeeded()
     }
@@ -148,8 +127,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         daemonBaseURL: String = "http://127.0.0.1:17388",
         companionModels: [CompanionModelOption]? = nil,
         companionEffectiveModel: String? = nil,
-        companionModelsSource: String? = nil,
-        companionMemory: CompanionMemoryStatus? = nil
+        companionModelsSource: String? = nil
     ) {
         self.config = config
         self.personas = personas
@@ -169,9 +147,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
         if let src = companionModelsSource {
             self.companionModelsSource = src
-        }
-        if let memory = companionMemory {
-            self.latestCompanionMemoryStatus = memory
         }
         if isWebLoaded && window?.isVisible == true {
             pushBootstrapState(force: false)
@@ -213,38 +188,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         }
     }
 
-    func updateCompanionMemory(
-        _ status: CompanionMemoryStatus?,
-        loading: Bool = false,
-        message: String? = nil,
-        error: String? = nil
-    ) {
-        if let status = status {
-            self.latestCompanionMemoryStatus = status
-        }
-        guard isWebLoaded, window?.isVisible == true else { return }
-        let enc = JSONBridge.encoder
-        var statusObj: Any = NSNull()
-        if let current = self.latestCompanionMemoryStatus,
-           let data = try? enc.encode(current),
-           let obj = try? JSONSerialization.jsonObject(with: data) {
-            statusObj = obj
-        }
-        var payload: [String: Any] = [
-            "status": statusObj,
-            "loading": loading
-        ]
-        if let message = message, !message.isEmpty {
-            payload["message"] = message
-        }
-        if let error = error, !error.isEmpty {
-            payload["error"] = error
-        }
-        if let json = JSONBridge.dictToJSONString(payload) {
-            callSettingsMethod("updateCompanionMemory", jsonString: json)
-        }
-    }
-
     func updateConfig(_ config: AppConfig) {
         self.config = config
         guard isWebLoaded, window?.isVisible == true else { return }
@@ -259,34 +202,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         if let json = JSONBridge.dictToJSONString(["ok": ok, "message": message]) {
             callSettingsMethod("onAuditionDone", jsonString: json)
         }
-    }
-
-    func notifySpeakerLockResetResult(ok: Bool, message: String) {
-        if let json = JSONBridge.dictToJSONString(["ok": ok, "message": message]) {
-            callSettingsMethod("onSpeakerLockResetDone", jsonString: json)
-        }
-    }
-
-    func updateOwnerVoiceprintStatus(_ status: OwnerVoiceprintStatus) {
-        self.latestOwnerVoiceprintStatus = status
-        guard isWebLoaded, window?.isVisible == true else { return }
-        if let json = JSONBridge.encodeToString(status) {
-            callSettingsMethod("updateOwnerVoiceprintStatus", jsonString: json)
-        }
-    }
-
-    func notifyOwnerEnrollProgress(_ payload: [String: Any]) {
-        guard isWebLoaded else { return }
-        if let json = JSONBridge.dictToJSONString(payload) {
-            callSettingsMethod("onOwnerEnrollProgress", jsonString: json)
-        }
-    }
-
-    func refreshMicIsolationMode() {
-        let mode = VoiceIsolationHelper.currentMicrophoneMode().rawValue
-        self.latestMicIsolationMode = mode
-        guard isWebLoaded, window?.isVisible == true else { return }
-        callSettingsMethod("updateMicIsolationMode", value: mode)
     }
 
     func notifyImport3DStarting(fileName: String) {
@@ -361,19 +276,11 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
                 sttStatus: cur.sttStatus,
                 companionStatus: cur.companionStatus,
                 petWindowEnabled: cur.petWindowEnabled,
-                systemMonitorEnabled: cur.systemMonitorEnabled,
-                runtimeMode: cur.runtimeMode
+                runtimeMode: cur.runtimeMode,
+                realtimeProvider: cur.realtimeProvider
             )
         }
         callSettingsMethod("updateLSConnected", value: connected)
-    }
-
-    func updateSystemMetrics(_ metrics: SystemMetrics) {
-        self.latestMetrics = metrics
-        guard isWebLoaded, window?.isVisible == true, activeWebTab == "security" else { return }
-        if let json = JSONBridge.encodeToString(metrics) {
-            callSettingsMethod("updateSystemMetrics", jsonString: json)
-        }
     }
 
     func updateAppPrefs(showInDock: Bool, launchAtLogin: Bool) {
@@ -481,12 +388,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         let voiceSig = voices.map(\.id).joined(separator: ",")
         let modelSig = companionModels.map { "\($0.id):\($0.label)" }.joined(separator: ",")
         let hkSig = hotkeyStatuses.map { "\($0.id):\($0.registered)" }.joined(separator: ",")
-        let healthSig = "\(health?.ok ?? false):\(health?.lsConnected ?? false):\(health?.ttsStatus ?? ""):\(health?.sttStatus ?? ""):\(health?.runtimeMode ?? "")"
-        let ownerSig = "\(latestOwnerVoiceprintStatus?.enrolled ?? false):\(latestOwnerVoiceprintStatus?.speechSec ?? 0):\(latestOwnerVoiceprintStatus?.updatedAt ?? ""):\(latestOwnerVoiceprintStatus?.voxlockAvailable ?? false):\(latestOwnerVoiceprintStatus?.voxlockRefReady ?? false)"
-        let memorySig = "\(latestCompanionMemoryStatus?.recentTurnsCount ?? -1):\(latestCompanionMemoryStatus?.profileNotes.count ?? -1):\(latestCompanionMemoryStatus?.knowledgeVaultAvailable ?? false):\(latestCompanionMemoryStatus?.knowledgeActiveCount ?? 0):\(latestCompanionMemoryStatus?.lastIdeContextWorkspace ?? "")"
-        let micSig = latestMicIsolationMode
+        let healthSig = "\(health?.ok ?? false):\(health?.lsConnected ?? false):\(health?.ttsStatus ?? ""):\(health?.sttStatus ?? ""):\(health?.runtimeMode ?? ""):\(health?.realtimeProvider ?? "")"
         let cfgStr = JSONBridge.encodeToString(config) ?? ""
-        return "\(daemonConnected)|\(isShowcaseActive)|\(showInDock)|\(launchAtLogin)|\(daemonBaseURL)|\(healthSig)|\(ownerSig)|\(memorySig)|\(micSig)|\(hkSig)|\(packSig)|\(personaSig)|\(voiceSig)|\(companionEffectiveModel)|\(companionModelsSource)|\(modelSig)|\(cfgStr)"
+        return "\(daemonConnected)|\(isShowcaseActive)|\(showInDock)|\(launchAtLogin)|\(daemonBaseURL)|\(healthSig)|\(hkSig)|\(packSig)|\(personaSig)|\(voiceSig)|\(companionEffectiveModel)|\(companionModelsSource)|\(modelSig)|\(cfgStr)"
     }
 
     private func pushBootstrapState(force: Bool = true) {
@@ -509,22 +413,7 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             healthObj = obj
         }
 
-        let metricsObj = (try? JSONSerialization.jsonObject(with: enc.encode(latestMetrics))) ?? [:]
         let hotkeysObj = (try? JSONSerialization.jsonObject(with: enc.encode(hotkeyStatuses))) ?? []
-        var ownerVPObj: Any = NSNull()
-        if let vp = latestOwnerVoiceprintStatus,
-           let data = try? enc.encode(vp),
-           let obj = try? JSONSerialization.jsonObject(with: data) {
-            ownerVPObj = obj
-        }
-        var companionMemoryObj: Any = NSNull()
-        if let mem = latestCompanionMemoryStatus,
-           let data = try? enc.encode(mem),
-           let obj = try? JSONSerialization.jsonObject(with: data) {
-            companionMemoryObj = obj
-        }
-
-        latestMicIsolationMode = VoiceIsolationHelper.currentMicrophoneMode().rawValue
 
         let payload: [String: Any] = [
             "config": cfgObj,
@@ -534,13 +423,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             "companionModels": companionModelsObj,
             "companionEffectiveModel": companionEffectiveModel,
             "companionModelsSource": companionModelsSource,
-            "companionMemory": companionMemoryObj,
             "connected": daemonConnected,
             "showcaseActive": isShowcaseActive,
             "health": healthObj,
-            "ownerVoiceprint": ownerVPObj,
-            "micIsolationMode": latestMicIsolationMode,
-            "metrics": metricsObj,
             "hotkeys": hotkeysObj,
             "baseUrl": AgyPetSchemeHandler.origin,
             "appPrefs": [
@@ -573,9 +458,6 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         case "tabChanged":
             if let tab = dict["tab"] as? String, !tab.isEmpty {
                 activeWebTab = tab
-                if tab == "security", let json = JSONBridge.encodeToString(latestMetrics) {
-                    callSettingsMethod("updateSystemMetrics", jsonString: json)
-                }
             }
         case "startWindowDrag":
             if let win = window,
@@ -652,50 +534,13 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
             }
         case "refreshCompanionModels":
             onRefreshCompanionModelsRequested?()
-        case "refreshCompanionMemory":
-            onRefreshCompanionMemoryRequested?()
-        case "addCompanionProfileNote":
-            let text = ((dict["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !text.isEmpty {
-                onAddCompanionProfileNoteRequested?(text)
-            }
-        case "deleteCompanionProfileNote":
-            let id = ((dict["id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !id.isEmpty {
-                onDeleteCompanionProfileNoteRequested?(id)
-            }
-        case "clearCompanionMemory":
-            let rawScope = ((dict["scope"] as? String) ?? "profile").trimmingCharacters(in: .whitespacesAndNewlines)
-            onClearCompanionMemoryRequested?(rawScope.isEmpty ? "profile" : rawScope)
-        case "resetSpeakerLock":
-            onResetSpeakerLockRequested?()
-        case "fetchOwnerVoiceprintStatus":
-            onFetchOwnerVoiceprintStatusRequested?()
-        case "startOwnerVoiceEnroll":
-            onStartOwnerVoiceEnrollRequested?()
-        case "finishOwnerVoiceEnroll":
-            onFinishOwnerVoiceEnrollRequested?()
-        case "cancelOwnerVoiceEnroll":
-            onCancelOwnerVoiceEnrollRequested?()
-        case "deleteOwnerVoiceprint":
-            onDeleteOwnerVoiceprintRequested?()
-        case "refreshMicIsolationMode":
-            refreshMicIsolationMode()
+        case "triggerRealtimeVoice":
+            onTriggerRealtimeVoiceRequested?()
         case "audition":
             let voiceId = (dict["voiceId"] as? String) ?? config.voiceId
             let emotion = (dict["emotion"] as? String) ?? "tsundere"
             let text = (dict["text"] as? String) ?? "哼，才不是特意来陪你写代码的呢~"
             onAuditionRequested?(voiceId, emotion, text)
-        case "testJealous":
-            onTestJealousRequested?()
-        case "testApproval":
-            onTestApprovalRequested?()
-        case "testSystemEvent":
-            let ev = (dict["eventType"] as? String) ?? "overheat"
-            let detail = (dict["detail"] as? String) ?? ""
-            onTestSystemEventRequested?(ev, detail)
-        case "showSystemMonitor":
-            onShowSystemMonitorRequested?()
         case "toggleShowcase":
             onToggleShowcaseRequested?()
         case "refreshQuota":
@@ -1026,17 +871,12 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         flushPendingTabIfNeeded()
     }
 
-    func windowDidBecomeKey(_ notification: Notification) {
-        refreshMicIsolationMode()
-    }
-
     func windowWillClose(_ notification: Notification) {
         // Keep WKWebView warm for 120s so reopening Settings is instant (0ms cold start),
         // then release the WebContent process automatically if idle to stay memory-frugal.
         if isWebLoaded {
             callSettingsNoArg("onWindowHidden")
         }
-        onCancelOwnerVoiceEnrollRequested?()
         onStopMotionPreviewRequested?(false)
         latestPreviewReqId = ""
         idleTeardownTimer?.invalidate()

@@ -69,21 +69,13 @@ final class DaemonClient: @unchecked Sendable {
     let baseURL: URL
     private let session: URLSession
     private let sseSession: URLSession
-    private let wsSession: URLSession
     private let stateLock = NSLock()
     private var _sseTask: Task<Void, Never>?
-    private var _voiceWSLoopTask: Task<Void, Never>?
-    private var _voiceWSTask: URLSessionWebSocketTask?
-    private var _voiceWSConnected = false
     private var _isStopped = false
     private var _isShuttingDown = false
     private var _hasCompletedShutdownSync = false
     private var _managedDaemonProcess: Process?
     private var _daemonRestartTimestamps: [Date] = []
-
-    var isVoiceWebSocketConnected: Bool {
-        stateLock.withLock { _voiceWSConnected }
-    }
 
     private var isStopped: Bool {
         get {
@@ -115,8 +107,6 @@ final class DaemonClient: @unchecked Sendable {
     var onDaemonRecovered: (() -> Void)?
     var onState: ((DaemonStateSnapshot) -> Void)?
     var onBubble: ((BubblePayload) -> Void)?
-    var onApprovalRequest: ((ApprovalRequest) -> Void)?
-    var onApprovalResolved: ((ApprovalResolved) -> Void)?
     var onAudioPlay: ((AudioPlayEvent) -> Void)?
     var onAudioStop: ((AudioStopEvent) -> Void)?
     var onVoiceTurnDone: ((VoiceTurnDoneEvent) -> Void)?
@@ -126,14 +116,8 @@ final class DaemonClient: @unchecked Sendable {
     var onLSStatusChanged: ((Bool) -> Void)?
     var onVoiceSetupProgress: ((VoiceRuntimeStatus) -> Void)?
     var onLifecycleEvent: ((String) -> Void)?
-    var onVoiceWSConnectedChanged: ((Bool) -> Void)?
-    var onStreamTTSStart: ((StreamTTSStartEvent) -> Void)?
-    var onStreamTTSEnd: ((StreamTTSEndEvent) -> Void)?
-    /// High-priority audio PCM callback invoked directly from WebSocket receive loop (24kHz mono PCM16 LE).
-    var onVoiceStreamPCMChunk: (@Sendable (Data) -> Void)?
     var onVoiceDetailCard: ((VoiceDetailCard) -> Void)?
     var onVoiceDegraded: ((VoiceDegradedEvent) -> Void)?
-    var onOwnerVoiceprintStatus: ((OwnerVoiceprintStatus) -> Void)?
 
     private static let fallbackBaseURL: URL = {
         var comps = URLComponents()
@@ -143,16 +127,22 @@ final class DaemonClient: @unchecked Sendable {
         return comps.url ?? URL(fileURLWithPath: "/")
     }()
 
-    init(baseURLString: String = "http://127.0.0.1:17388") {
+    init(
+        baseURLString: String = "http://127.0.0.1:17388",
+        sessionConfiguration: URLSessionConfiguration? = nil
+    ) {
         if let parsed = URL(string: baseURLString), parsed.scheme != nil, parsed.host != nil {
             self.baseURL = parsed
         } else {
             self.baseURL = Self.fallbackBaseURL
         }
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 60
-        cfg.waitsForConnectivity = false
+        let cfg = sessionConfiguration ?? {
+            let c = URLSessionConfiguration.default
+            c.timeoutIntervalForRequest = 20
+            c.timeoutIntervalForResource = 60
+            c.waitsForConnectivity = false
+            return c
+        }()
         self.session = URLSession(configuration: cfg)
 
         let sseCfg = URLSessionConfiguration.default
@@ -161,12 +151,6 @@ final class DaemonClient: @unchecked Sendable {
         sseCfg.waitsForConnectivity = false
         sseCfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         self.sseSession = URLSession(configuration: sseCfg)
-
-        let wsCfg = URLSessionConfiguration.default
-        wsCfg.timeoutIntervalForRequest = 30
-        wsCfg.timeoutIntervalForResource = 60 * 60 * 24
-        wsCfg.waitsForConnectivity = false
-        self.wsSession = URLSession(configuration: wsCfg)
     }
 
     deinit {
@@ -178,18 +162,10 @@ final class DaemonClient: @unchecked Sendable {
         _isStopped = true
         let task = _sseTask
         _sseTask = nil
-        let wsLoop = _voiceWSLoopTask
-        _voiceWSLoopTask = nil
-        let wsTask = _voiceWSTask
-        _voiceWSTask = nil
-        _voiceWSConnected = false
         stateLock.unlock()
         task?.cancel()
-        wsLoop?.cancel()
-        wsTask?.cancel(with: .goingAway, reason: nil)
         session.invalidateAndCancel()
         sseSession.invalidateAndCancel()
-        wsSession.invalidateAndCancel()
     }
 
     struct DaemonLaunchPlan: Sendable {
@@ -250,8 +226,6 @@ final class DaemonClient: @unchecked Sendable {
             return task
         }
         oldSSE?.cancel()
-        stopVoiceWebSocket()
-        await notifyVoiceWSConnectedIfNeeded(false)
 
         await shutdownExistingDaemonAsync()
         terminateManagedProcessIfNeeded()
@@ -264,7 +238,6 @@ final class DaemonClient: @unchecked Sendable {
 
         let health = await ensureDaemonRunning()
         startSSE()
-        startVoiceWebSocket()
         return health
     }
 
@@ -794,14 +767,6 @@ final class DaemonClient: @unchecked Sendable {
             if let bubble = try? decoder.decode(BubblePayload.self, from: jsonData) {
                 await MainActor.run { self.onBubble?(bubble) }
             }
-        case "approval_request":
-            if let req = try? decoder.decode(ApprovalRequest.self, from: jsonData) {
-                await MainActor.run { self.onApprovalRequest?(req) }
-            }
-        case "approval_resolved":
-            if let resolved = try? decoder.decode(ApprovalResolved.self, from: jsonData) {
-                await MainActor.run { self.onApprovalResolved?(resolved) }
-            }
         case "audio_play":
             if let audio = try? decoder.decode(AudioPlayEvent.self, from: jsonData) {
                 await MainActor.run { self.onAudioPlay?(audio) }
@@ -842,10 +807,6 @@ final class DaemonClient: @unchecked Sendable {
             if let status = try? decoder.decode(VoiceRuntimeStatus.self, from: jsonData) {
                 await MainActor.run { self.onVoiceSetupProgress?(status) }
             }
-        case "owner_voiceprint":
-            if let status = try? decoder.decode(OwnerVoiceprintStatus.self, from: jsonData) {
-                await MainActor.run { self.onOwnerVoiceprintStatus?(status) }
-            }
         case "lifecycle":
             if let evt = try? decoder.decode(LifecycleEvent.self, from: jsonData) {
                 let action = evt.action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -877,11 +838,6 @@ final class DaemonClient: @unchecked Sendable {
 
     func fetchState() async -> DaemonStateSnapshot? {
         return await getJSON(path: "api/state", as: DaemonStateSnapshot.self)
-    }
-
-    /// Fetches the priority-sorted multi-agent triage queue (`GET /api/triage`) with Bearer auth.
-    func fetchTriage(timeout: TimeInterval = 4) async -> TriageSnapshot? {
-        return await getJSON(path: "api/triage", as: TriageSnapshot.self, timeout: timeout)
     }
 
     // MARK: - 1-Click Native macOS Focus Jump (Zero Shell / Zero AppleScript)
@@ -1245,459 +1201,14 @@ final class DaemonClient: @unchecked Sendable {
         }
     }
 
-    // MARK: - Bidirectional Voice WebSocket (/ws/voice)
-
-    private enum VoiceWebSocketError: Error {
-        case invalidURL
-        case handshakeTimeout(TimeInterval)
-        case stopped
-    }
-
-    private final class VoiceWSHandshakeGate: @unchecked Sendable {
-        private enum State {
-            case pending
-            case completed
-            case timedOut
-        }
-        private let lock = NSLock()
-        private var state: State = .pending
-
-        func markCompleted() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            guard state == .pending else { return false }
-            state = .completed
-            return true
-        }
-
-        func markTimedOut() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            guard state == .pending else { return false }
-            state = .timedOut
-            return true
-        }
-
-        var isTimedOut: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return state == .timedOut
-        }
-    }
-
-    private var _voiceWSGeneration: UInt64 = 0
-    private var _voiceWSNotifiedConnected = false
-    private var _voiceWSHandshakeTimeoutSec: TimeInterval = 10.0
-    private var _voiceWSInitialBackoffSec: TimeInterval = 1.0
-    private var _voiceWSMaxBackoffSec: TimeInterval = 6.0
-
-    var voiceWSHandshakeTimeoutSec: TimeInterval {
-        get { stateLock.withLock { _voiceWSHandshakeTimeoutSec } }
-        set { stateLock.withLock { _voiceWSHandshakeTimeoutSec = max(0.05, newValue) } }
-    }
-
-    var voiceWSInitialBackoffSec: TimeInterval {
-        get { stateLock.withLock { _voiceWSInitialBackoffSec } }
-        set { stateLock.withLock { _voiceWSInitialBackoffSec = max(0.02, newValue) } }
-    }
-
-    var voiceWSMaxBackoffSec: TimeInterval {
-        get { stateLock.withLock { _voiceWSMaxBackoffSec } }
-        set { stateLock.withLock { _voiceWSMaxBackoffSec = max(0.05, newValue) } }
-    }
-
-    private var voiceWebSocketURL: URL? {
-        guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
-        comps.scheme = (comps.scheme == "https") ? "wss" : "ws"
-        comps.path = "/ws/voice"
-        return comps.url
-    }
-
-    private static func sanitizeVoiceWSURLForLog(_ url: URL) -> String {
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return "/ws/voice"
-        }
-        comps.user = nil
-        comps.password = nil
-        comps.query = nil
-        comps.fragment = nil
-        return comps.string ?? "/ws/voice"
-    }
-
-    private static func describeVoiceWSError(_ error: Error) -> String {
-        if let wsErr = error as? VoiceWebSocketError {
-            switch wsErr {
-            case .invalidURL:
-                return "invalid_url"
-            case .handshakeTimeout(let sec):
-                return "handshake_timeout(\(String(format: "%.2f", sec))s)"
-            case .stopped:
-                return "stopped"
-            }
-        }
-        if error is CancellationError {
-            return "cancelled"
-        }
-        let nsErr = error as NSError
-        return "\(nsErr.domain)#\(nsErr.code)"
-    }
-
-    private static func describeFirstVoiceWSFrame(_ message: URLSessionWebSocketTask.Message) -> String {
-        switch message {
-        case .data(let data):
-            return "binary(\(data.count)B)"
-        case .string(let text):
-            if let rawData = text.data(using: .utf8),
-               let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any],
-               let rawType = (obj["type"] as? String) ?? (obj["event"] as? String) {
-                let norm = rawType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if !norm.isEmpty {
-                    return "text(\(norm))"
-                }
-            }
-            return "text(\(text.count)c)"
-        @unknown default:
-            return "unknown"
-        }
-    }
-
-    @MainActor
-    private func notifyVoiceWSConnectedIfNeeded(_ connected: Bool, expectedGeneration: UInt64? = nil) {
-        let shouldFire: Bool = stateLock.withLock {
-            if connected {
-                if let gen = expectedGeneration, _voiceWSGeneration != gen { return false }
-                guard _voiceWSConnected, !_voiceWSNotifiedConnected else { return false }
-                _voiceWSNotifiedConnected = true
-                return true
-            } else {
-                guard !_voiceWSConnected, _voiceWSNotifiedConnected else { return false }
-                _voiceWSNotifiedConnected = false
-                return true
-            }
-        }
-        if shouldFire {
-            onVoiceWSConnectedChanged?(connected)
-        }
-    }
-
-    func startVoiceWebSocket() {
-        let (oldLoop, oldWS, wasConnected, generation): (Task<Void, Never>?, URLSessionWebSocketTask?, Bool, UInt64) = stateLock.withLock {
-            let l = _voiceWSLoopTask
-            let w = _voiceWSTask
-            let prevConn = _voiceWSConnected
-            _voiceWSGeneration &+= 1
-            let gen = _voiceWSGeneration
-            _voiceWSLoopTask = nil
-            _voiceWSTask = nil
-            _voiceWSConnected = false
-            return (l, w, prevConn, gen)
-        }
-        oldLoop?.cancel()
-        oldWS?.cancel(with: .normalClosure, reason: nil)
-        if wasConnected {
-            Task { @MainActor [weak self] in
-                self?.notifyVoiceWSConnectedIfNeeded(false)
-            }
-        }
-
-        let loopTask = Task { [weak self] in
-            guard let self = self else { return }
-            var backoffSec = self.voiceWSInitialBackoffSec
-            var attempt = 0
-            while !self.isStopped, !self.isShuttingDown, !Task.isCancelled {
-                let isCurrentGen = self.stateLock.withLock { self._voiceWSGeneration == generation }
-                if !isCurrentGen { break }
-
-                attempt += 1
-                var disconnectReason = "eof"
-                do {
-                    try await self.runVoiceWebSocketOnce(generation: generation) {
-                        backoffSec = self.voiceWSInitialBackoffSec
-                        attempt = 0
-                    }
-                } catch {
-                    disconnectReason = Self.describeVoiceWSError(error)
-                }
-
-                let (wasConnectedNow, stillCurrent): (Bool, Bool) = self.stateLock.withLock {
-                    guard self._voiceWSGeneration == generation else {
-                        return (false, false)
-                    }
-                    let prev = self._voiceWSConnected
-                    self._voiceWSConnected = false
-                    self._voiceWSTask = nil
-                    return (prev, true)
-                }
-                if !stillCurrent { break }
-
-                let stopping = self.isStopped || self.isShuttingDown || Task.isCancelled
-                if wasConnectedNow {
-                    VoiceDiagnostics.log("voice_ws", fields: "action=disconnected wasConnected=true reason=\(disconnectReason)")
-                    await self.notifyVoiceWSConnectedIfNeeded(false)
-                } else if !stopping {
-                    VoiceDiagnostics.log("voice_ws", fields: "action=connect_failed attempt=\(attempt) reason=\(disconnectReason)")
-                }
-
-                if stopping { break }
-
-                let delay = backoffSec
-                let maxBackoff = self.voiceWSMaxBackoffSec
-                VoiceDiagnostics.log("voice_ws", fields: "action=retry_backoff attempt=\(attempt) backoffSec=\(String(format: "%.2f", delay))")
-                do {
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                } catch {
-                    break
-                }
-                backoffSec = min(backoffSec * 1.7, maxBackoff)
-            }
-        }
-        stateLock.withLock {
-            if _voiceWSGeneration == generation {
-                _voiceWSLoopTask = loopTask
-            } else {
-                loopTask.cancel()
-            }
-        }
-    }
-
-    func stopVoiceWebSocket() {
-        let (oldLoop, oldWS, wasConnected): (Task<Void, Never>?, URLSessionWebSocketTask?, Bool) = stateLock.withLock {
-            let l = _voiceWSLoopTask
-            let w = _voiceWSTask
-            let prevConn = _voiceWSConnected
-            _voiceWSGeneration &+= 1
-            _voiceWSLoopTask = nil
-            _voiceWSTask = nil
-            _voiceWSConnected = false
-            return (l, w, prevConn)
-        }
-        oldLoop?.cancel()
-        oldWS?.cancel(with: .goingAway, reason: nil)
-        VoiceDiagnostics.log("voice_ws", fields: "action=stopped wasConnected=\(wasConnected)")
-        if wasConnected {
-            Task { @MainActor [weak self] in
-                self?.notifyVoiceWSConnectedIfNeeded(false)
-            }
-        }
-    }
-
-    private func runVoiceWebSocketOnce(generation: UInt64, onConnected: () -> Void) async throws {
-        guard let wsURL = voiceWebSocketURL else {
-            throw VoiceWebSocketError.invalidURL
-        }
-        let endpointDesc = Self.sanitizeVoiceWSURLForLog(wsURL)
-        let handshakeTimeoutSec = voiceWSHandshakeTimeoutSec
-
-        var req = URLRequest(url: wsURL)
-        // Use a generous HTTP request timeout so idle WebSocket connections across
-        // periodic RFC 6455 Ping/Pong keepalives are not prematurely terminated;
-        // bounded handshake completion is enforced explicitly by `handshakeTimer` below.
-        req.timeoutInterval = max(60, handshakeTimeoutSec + 10)
-        DaemonAuthTokenStore.shared.applyAuth(to: &req, forceReload: true)
-
-        let wsTask = wsSession.webSocketTask(with: req)
-        let registered: Bool = stateLock.withLock {
-            guard !self._isStopped, !self._isShuttingDown, self._voiceWSGeneration == generation else {
-                return false
-            }
-            self._voiceWSTask = wsTask
-            return true
-        }
-        guard registered else {
-            wsTask.cancel(with: .goingAway, reason: nil)
-            throw VoiceWebSocketError.stopped
-        }
-
-        VoiceDiagnostics.log("voice_ws", fields: "action=connecting endpoint=\(endpointDesc) handshakeTimeoutSec=\(String(format: "%.2f", handshakeTimeoutSec))")
-        let connectStart = Date()
-        let handshakeGate = VoiceWSHandshakeGate()
-
-        wsTask.resume()
-
-        // Bounded handshake / first-frame timeout: if the server never completes the upgrade
-        // or stalls without sending its initial frame (e.g. `hello`), cancel wsTask so receive()
-        // unblocks cleanly and the reconnect loop never hangs forever.
-        let timeoutNs = UInt64(handshakeTimeoutSec * 1_000_000_000)
-        let handshakeTimer = Task { [weak wsTask] in
-            do {
-                try await Task.sleep(nanoseconds: timeoutNs)
-            } catch {
-                return
-            }
-            if handshakeGate.markTimedOut() {
-                VoiceDiagnostics.log("voice_ws", fields: "action=handshake_timeout endpoint=\(endpointDesc) timeoutSec=\(String(format: "%.2f", handshakeTimeoutSec))")
-                wsTask?.cancel(with: .goingAway, reason: nil)
-            }
-        }
-
-        defer {
-            handshakeTimer.cancel()
-            wsTask.cancel(with: .normalClosure, reason: nil)
-            stateLock.withLock {
-                if self._voiceWSTask === wsTask {
-                    self._voiceWSTask = nil
-                }
-            }
-        }
-
-        // Enter wsTask.receive() immediately after resume() (never block on sendPing() first):
-        // on macOS URLSessionWebSocketTask, a server-initiated `hello` frame arriving before
-        // receive() is active stalls sendPing() and suppresses automatic Pong replies.
-        try await withTaskCancellationHandler {
-            while !isStopped && !isShuttingDown && !Task.isCancelled {
-                let message: URLSessionWebSocketTask.Message
-                do {
-                    message = try await wsTask.receive()
-                } catch {
-                    if handshakeGate.isTimedOut {
-                        throw VoiceWebSocketError.handshakeTimeout(handshakeTimeoutSec)
-                    }
-                    throw error
-                }
-
-                if handshakeGate.markCompleted() {
-                    handshakeTimer.cancel()
-                    let handshakeMs = max(0, Int(Date().timeIntervalSince(connectStart) * 1000.0))
-                    let firstFrameDesc = Self.describeFirstVoiceWSFrame(message)
-                    let stillActive: Bool = stateLock.withLock {
-                        guard !self._isStopped, !self._isShuttingDown,
-                              self._voiceWSGeneration == generation,
-                              self._voiceWSTask === wsTask else {
-                            return false
-                        }
-                        self._voiceWSConnected = true
-                        return true
-                    }
-                    guard stillActive else {
-                        throw VoiceWebSocketError.stopped
-                    }
-                    onConnected()
-                    VoiceDiagnostics.log("voice_ws", fields: "action=connected endpoint=\(endpointDesc) firstFrame=\(firstFrameDesc) handshakeMs=\(handshakeMs)")
-                    await notifyVoiceWSConnectedIfNeeded(true, expectedGeneration: generation)
-                }
-
-                switch message {
-                case .data(let binaryData):
-                    if !binaryData.isEmpty {
-                        onVoiceStreamPCMChunk?(binaryData)
-                    }
-                case .string(let text):
-                    await handleVoiceWSControlText(text)
-                @unknown default:
-                    break
-                }
-            }
-        } onCancel: {
-            handshakeTimer.cancel()
-            wsTask.cancel(with: .goingAway, reason: nil)
-        }
-    }
-
-    private func handleVoiceWSControlText(_ text: String) async {
-        guard let rawData = text.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: rawData)) as? [String: Any] else {
-            return
-        }
-        let rawType = ((obj["type"] as? String) ?? (obj["event"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        guard !rawType.isEmpty else { return }
-
-        // Support both flat envelope {"type":"detail_card", ...} and nested {"type":"detail_card","data":{...}}
-        let payloadData: Data
-        if let nested = obj["data"] ?? obj["payload"],
-           JSONSerialization.isValidJSONObject(nested),
-           let nestedBytes = try? JSONSerialization.data(withJSONObject: nested) {
-            payloadData = nestedBytes
-        } else {
-            payloadData = rawData
-        }
-
-        let decoder = JSONBridge.decoder
-        switch rawType {
-        case "stream_tts_start", "tts_stream_start":
-            if let evt = try? decoder.decode(StreamTTSStartEvent.self, from: payloadData) {
-                await MainActor.run { self.onStreamTTSStart?(evt) }
-            }
-        case "stream_tts_end", "tts_stream_end":
-            let evt = (try? decoder.decode(StreamTTSEndEvent.self, from: payloadData)) ?? StreamTTSEndEvent()
-            await MainActor.run { self.onStreamTTSEnd?(evt) }
-        case "detail_card", "voice_detail_card":
-            if let card = try? decoder.decode(VoiceDetailCard.self, from: payloadData) {
-                await MainActor.run { self.onVoiceDetailCard?(card) }
-            }
-        case "voice_turn_done":
-            if let done = try? decoder.decode(VoiceTurnDoneEvent.self, from: payloadData) {
-                await MainActor.run { self.onVoiceTurnDone?(done) }
-            }
-        case "degraded", "voice_degraded":
-            if let deg = try? decoder.decode(VoiceDegradedEvent.self, from: payloadData) {
-                await MainActor.run { self.onVoiceDegraded?(deg) }
-            }
-        case "audio_stop":
-            let stop = (try? decoder.decode(AudioStopEvent.self, from: payloadData)) ?? AudioStopEvent(reason: "barge_in")
-            await MainActor.run { self.onAudioStop?(stop) }
-        default:
-            break
-        }
-    }
-
-    var isVoiceWSConnected: Bool {
-        stateLock.withLock { _voiceWSConnected && _voiceWSTask != nil }
-    }
-
-    @discardableResult
-    func sendVoiceWSAbort(
-        gen: UInt64,
-        playedMs: Int,
-        spokenChars: Int = 0,
-        partialSpokenText: String = "",
-        reason: String? = nil
-    ) -> Bool {
-        let wsTask = stateLock.withLock { _voiceWSConnected ? _voiceWSTask : nil }
-        guard let wsTask = wsTask else { return false }
-        var body: [String: Any] = [
-            "type": "abort",
-            "gen": gen,
-            "played_ms": max(0, playedMs),
-            "playedMs": max(0, playedMs)
-        ]
-        if spokenChars > 0 {
-            body["spoken_chars"] = spokenChars
-            body["spokenChars"] = spokenChars
-        }
-        if !partialSpokenText.isEmpty {
-            body["partial_spoken_text"] = partialSpokenText
-            body["partialSpokenText"] = partialSpokenText
-        }
-        if let reason = reason, !reason.isEmpty {
-            body["reason"] = reason
-        }
-        guard let str = JSONBridge.dictToJSONString(body) else { return false }
-        wsTask.send(.string(str)) { _ in }
-        return true
-    }
-
-    func sendVoiceWSPlayedProgress(gen: UInt64, playedMs: Int) {
-        let wsTask = stateLock.withLock { _voiceWSConnected ? _voiceWSTask : nil }
-        guard let wsTask = wsTask else { return }
-        let body: [String: Any] = [
-            "type": "played_progress",
-            "gen": gen,
-            "played_ms": max(0, playedMs),
-            "playedMs": max(0, playedMs)
-        ]
-        guard let str = JSONBridge.dictToJSONString(body) else { return }
-        wsTask.send(.string(str)) { _ in }
-    }
+    // MARK: - Simplex Voice Input, Dictation, TTS & Reserved Realtime Session Hook
 
     @discardableResult
     func sendVoiceInput(
         text: String,
         mode: String,
         target: String = "app_sidebar",
-        source: String? = nil,
-        multiSpeaker: Bool? = nil
+        source: String? = nil
     ) async -> VoiceInputResponse? {
         var body: [String: Any] = [
             "text": text,
@@ -1707,40 +1218,24 @@ final class DaemonClient: @unchecked Sendable {
         if let source = source, !source.isEmpty {
             body["source"] = source
         }
-        if let multiSpeaker = multiSpeaker, multiSpeaker {
-            body["multiSpeaker"] = true
-        }
         guard let data = await postJSON(path: "api/voice/input", body: body, timeout: 20) else { return nil }
         return try? JSONBridge.decoder.decode(VoiceInputResponse.self, from: data)
     }
 
-    func sendBargeIn(
-        gen: UInt64? = nil,
-        playedMs: Int? = nil,
-        spokenChars: Int? = nil,
-        partialSpokenText: String? = nil,
-        reason: String? = nil
-    ) async {
-        var body: [String: Any] = [:]
-        if let gen = gen {
-            body["gen"] = gen
+    /// Queries the reserved future realtime voice session endpoint (`POST /api/voice/realtime/session`).
+    func requestRealtimeVoiceSession() async -> RealtimeVoiceSessionResponse? {
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: [:]) else { return nil }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/voice/realtime/session"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 4.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+        do {
+            let (data, _) = try await performDataRequest(req)
+            return try? JSONBridge.decoder.decode(RealtimeVoiceSessionResponse.self, from: data)
+        } catch {
+            return nil
         }
-        if let playedMs = playedMs {
-            body["played_ms"] = max(0, playedMs)
-            body["playedMs"] = max(0, playedMs)
-        }
-        if let spokenChars = spokenChars {
-            body["spoken_chars"] = max(0, spokenChars)
-            body["spokenChars"] = max(0, spokenChars)
-        }
-        if let partial = partialSpokenText, !partial.isEmpty {
-            body["partial_spoken_text"] = partial
-            body["partialSpokenText"] = partial
-        }
-        if let reason = reason, !reason.isEmpty {
-            body["reason"] = reason
-        }
-        _ = await postJSON(path: "api/voice/barge-in", body: body, timeout: 3)
     }
 
     func sendVoiceWarmup() async {
@@ -1751,7 +1246,7 @@ final class DaemonClient: @unchecked Sendable {
         _ = await postJSON(path: "api/voice/warmup", body: ["target": "stt", "keepalive": true], timeout: 4)
     }
 
-    /// Requests lightweight best-effort unload of voice models (e.g. `"stt"` on chat exit)
+    /// Requests lightweight best-effort unload of voice models (e.g. `"stt"`)
     /// to reclaim unified memory immediately without waiting for the daemon idle TTL.
     @discardableResult
     func unloadVoiceModels(target: String = "stt") async -> Bool {
@@ -1798,69 +1293,6 @@ final class DaemonClient: @unchecked Sendable {
         } catch {
             return nil
         }
-    }
-
-    /// Fetches isolated pet memory & read-only work knowledge vault summary (`GET /api/companion/memory`).
-    func fetchCompanionMemory() async -> CompanionMemoryStatus? {
-        return await getJSON(path: "api/companion/memory", as: CompanionMemoryStatus.self, timeout: 6.0)
-    }
-
-    /// Adds or updates a note in the isolated pet notebook (`POST /api/companion/profile/note`).
-    func addCompanionProfileNote(text: String) async -> CompanionMemoryStatus? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let data = await postJSON(
-            path: "api/companion/profile/note",
-            body: ["text": trimmed],
-            timeout: 6.0
-        ) else {
-            return nil
-        }
-        return try? JSONBridge.decoder.decode(CompanionMemoryStatus.self, from: data)
-    }
-
-    /// Deletes a note by ID from the isolated pet notebook (`DELETE /api/companion/profile/note/{id}`).
-    func deleteCompanionProfileNote(id: String) async -> CompanionMemoryStatus? {
-        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              !trimmed.contains("/"),
-              !trimmed.contains("\\"),
-              let encodedId = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
-            return nil
-        }
-        var req = URLRequest(url: baseURL.appendingPathComponent("api/companion/profile/note/\(encodedId)"))
-        req.httpMethod = "DELETE"
-        req.timeoutInterval = 6.0
-        do {
-            let (data, resp) = try await performDataRequest(req)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return nil
-            }
-            return try? JSONBridge.decoder.decode(CompanionMemoryStatus.self, from: data)
-        } catch {
-            return nil
-        }
-    }
-
-    /// Clears isolated pet memory (`POST /api/companion/profile/clear` with `{"scope": scope}`).
-    /// Never touches any external work knowledge vault.
-    func clearCompanionMemory(scope: String) async -> CompanionMemoryStatus? {
-        let norm = scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let resolvedScope: String
-        switch norm {
-        case "recent", "all":
-            resolvedScope = norm
-        default:
-            resolvedScope = "profile"
-        }
-        guard let data = await postJSON(
-            path: "api/companion/profile/clear",
-            body: ["scope": resolvedScope],
-            timeout: 6.0
-        ) else {
-            return nil
-        }
-        return try? JSONBridge.decoder.decode(CompanionMemoryStatus.self, from: data)
     }
 
     @discardableResult
@@ -1926,21 +1358,17 @@ final class DaemonClient: @unchecked Sendable {
         }
     }
 
-    /// Transcribes trimmed 16kHz mono WAV via binary `audio/wav` POST (eliminating double Base64!).
+    /// Transcribes trimmed 16kHz mono WAV via binary `audio/wav` POST (eliminating double Base64).
     /// Automatically falls back to legacy JSON `{audioBase64}` only if an older daemon rejects binary `audio/wav`.
     func transcribeAudio(
         wavData: Data,
         backend: String,
         hotwords: [String],
         language: String = "zh",
-        sessionId: String? = nil,
         source: String? = nil,
-        speakerLock: Bool? = nil,
         timeout: TimeInterval = 8.0
     ) async -> VoiceTranscribeResponse? {
-        // Keep hotwords concise (<= 15) so small local ASR models (0.6B) aren't over-biased
         let compactHotwords = Array(hotwords.prefix(15))
-        let trimmedSessionId = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let trimmedSource = source?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         // 1. Preferred zero-Base64 binary upload
@@ -1953,14 +1381,8 @@ final class DaemonClient: @unchecked Sendable {
             if !compactHotwords.isEmpty {
                 q.append(URLQueryItem(name: "hotwords", value: compactHotwords.joined(separator: ",")))
             }
-            if !trimmedSessionId.isEmpty {
-                q.append(URLQueryItem(name: "session_id", value: trimmedSessionId))
-            }
             if !trimmedSource.isEmpty {
                 q.append(URLQueryItem(name: "source", value: trimmedSource))
-            }
-            if let lockOverride = speakerLock {
-                q.append(URLQueryItem(name: "speaker_lock", value: lockOverride ? "true" : "false"))
             }
             comps.queryItems = q
             if let url = comps.url {
@@ -1968,14 +1390,8 @@ final class DaemonClient: @unchecked Sendable {
                 req.httpMethod = "POST"
                 req.timeoutInterval = timeout
                 req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
-                if !trimmedSessionId.isEmpty {
-                    req.setValue(trimmedSessionId, forHTTPHeaderField: "X-STT-Session-Id")
-                }
                 if !trimmedSource.isEmpty {
                     req.setValue(trimmedSource, forHTTPHeaderField: "X-STT-Source")
-                }
-                if let lockOverride = speakerLock {
-                    req.setValue(lockOverride ? "true" : "false", forHTTPHeaderField: "X-STT-Speaker-Lock")
                 }
                 req.httpBody = wavData
                 do {
@@ -1984,7 +1400,6 @@ final class DaemonClient: @unchecked Sendable {
                     if (200...299).contains(code) {
                         return try? JSONBridge.decoder.decode(VoiceTranscribeResponse.self, from: data)
                     }
-                    // If daemon explicitly rejected binary Content-Type (400/415), fall through to legacy JSON
                     if code != 400 && code != 415 {
                         return nil
                     }
@@ -1994,17 +1409,13 @@ final class DaemonClient: @unchecked Sendable {
             }
         }
 
-        // 2. Legacy JSON fallback for older daemon binaries
+        // 2. Legacy JSON fallback
         var body: [String: Any] = [
             "audioBase64": wavData.base64EncodedString(),
             "backend": backend,
             "language": language,
             "hotwords": compactHotwords
         ]
-        if !trimmedSessionId.isEmpty {
-            body["session_id"] = trimmedSessionId
-            body["sessionId"] = trimmedSessionId
-        }
         if !trimmedSource.isEmpty {
             body["source"] = trimmedSource
         }
@@ -2012,216 +1423,6 @@ final class DaemonClient: @unchecked Sendable {
             return nil
         }
         return try? JSONBridge.decoder.decode(VoiceTranscribeResponse.self, from: data)
-    }
-
-    /// Lightweight live neural VAD + first-speaker verification probe (`POST /api/voice/speaker/probe`).
-    /// Accepts raw 16kHz mono PCM16 (`audio/pcm`) with query parameters and short timeout.
-    func probeSpeaker(
-        pcm16Data: Data,
-        sampleRate: Int = 16000,
-        sessionId: String,
-        mode: String,
-        allowEnroll: Bool = false,
-        neuralVad: Bool = true,
-        speakerLock: Bool = true,
-        timeout: TimeInterval = 0.55
-    ) async -> SpeakerProbeResponse? {
-        guard !pcm16Data.isEmpty else { return nil }
-        guard var comps = URLComponents(
-            url: baseURL.appendingPathComponent("api/voice/speaker/probe"),
-            resolvingAgainstBaseURL: false
-        ) else {
-            return nil
-        }
-        let trimmedSid = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normMode = AppConfig.normalizeSpeakerLockMode(mode)
-        var q: [URLQueryItem] = [
-            URLQueryItem(name: "sample_rate", value: String(max(8000, sampleRate))),
-            URLQueryItem(name: "mode", value: normMode),
-            URLQueryItem(name: "allow_enroll", value: allowEnroll ? "true" : "false"),
-            URLQueryItem(name: "neural_vad", value: neuralVad ? "true" : "false"),
-            URLQueryItem(name: "speaker_lock", value: speakerLock ? "true" : "false")
-        ]
-        if !trimmedSid.isEmpty {
-            q.append(URLQueryItem(name: "session_id", value: trimmedSid))
-        }
-        comps.queryItems = q
-        guard let url = comps.url else { return nil }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = timeout
-        req.setValue("audio/pcm", forHTTPHeaderField: "Content-Type")
-        if !trimmedSid.isEmpty {
-            req.setValue(trimmedSid, forHTTPHeaderField: "X-STT-Session-Id")
-        }
-        req.setValue(normMode, forHTTPHeaderField: "X-STT-Lock-Mode")
-        req.setValue(allowEnroll ? "true" : "false", forHTTPHeaderField: "X-STT-Allow-Enroll")
-        req.setValue(neuralVad ? "true" : "false", forHTTPHeaderField: "X-STT-Neural-Vad")
-        req.setValue(speakerLock ? "true" : "false", forHTTPHeaderField: "X-STT-Speaker-Lock")
-        req.httpBody = pcm16Data
-
-        do {
-            let (data, resp) = try await performDataRequest(req)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return nil
-            }
-            return try? JSONBridge.decoder.decode(SpeakerProbeResponse.self, from: data)
-        } catch {
-            return nil
-        }
-    }
-
-    /// Resets the first-speaker voiceprint lock (`POST /api/voice/speaker/reset`).
-    @discardableResult
-    func resetSpeakerLock(sessionId: String?, reason: String) async -> Bool {
-        var body: [String: Any] = ["reason": reason]
-        if let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
-            body["session_id"] = sid
-            body["sessionId"] = sid
-        }
-        guard let data = await postJSON(path: "api/voice/speaker/reset", body: body, timeout: 2.5) else {
-            return false
-        }
-        if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let ok = obj["ok"] as? Bool {
-            return ok
-        }
-        return true
-    }
-
-    /// Queries the current speaker-lock / neural VAD status (`GET /api/voice/speaker/status`).
-    func fetchSpeakerStatus(sessionId: String?) async -> SpeakerStatusResponse? {
-        guard var comps = URLComponents(
-            url: baseURL.appendingPathComponent("api/voice/speaker/status"),
-            resolvingAgainstBaseURL: false
-        ) else {
-            return nil
-        }
-        if let sid = sessionId?.trimmingCharacters(in: .whitespacesAndNewlines), !sid.isEmpty {
-            comps.queryItems = [URLQueryItem(name: "session_id", value: sid)]
-        }
-        guard let url = comps.url else { return nil }
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 3.0
-        do {
-            let (data, resp) = try await performDataRequest(req)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return nil
-            }
-            return try? JSONBridge.decoder.decode(SpeakerStatusResponse.self, from: data)
-        } catch {
-            return nil
-        }
-    }
-
-    /// Queries the persistent owner voiceprint metadata (`GET /api/voice/speaker/owner/status`).
-    func fetchOwnerVoiceprintStatus() async -> OwnerVoiceprintStatus? {
-        return await getJSON(path: "api/voice/speaker/owner/status", as: OwnerVoiceprintStatus.self, timeout: 4.0)
-    }
-
-    /// Enrolls (or replaces/appends) the persistent owner voiceprint via raw 16kHz mono WAV upload
-    /// (`POST /api/voice/speaker/owner/enroll`).
-    func enrollOwnerVoiceprint(
-        wavData: Data,
-        sampleRate: Int = 16000,
-        append: Bool = false,
-        minSpeechSec: Double = 3.0
-    ) async -> OwnerEnrollResult {
-        guard !wavData.isEmpty else {
-            return OwnerEnrollResult(ok: false, code: "empty_audio", error: "录音数据为空，请重新录制")
-        }
-        guard var comps = URLComponents(
-            url: baseURL.appendingPathComponent("api/voice/speaker/owner/enroll"),
-            resolvingAgainstBaseURL: false
-        ) else {
-            return OwnerEnrollResult(ok: false, code: "invalid_url", error: "无效的本地服务地址")
-        }
-        comps.queryItems = [
-            URLQueryItem(name: "sample_rate", value: String(max(8000, sampleRate))),
-            URLQueryItem(name: "append", value: append ? "true" : "false"),
-            URLQueryItem(name: "min_speech_sec", value: String(format: "%.1f", max(1.0, minSpeechSec)))
-        ]
-        guard let url = comps.url else {
-            return OwnerEnrollResult(ok: false, code: "invalid_url", error: "无效的本地服务地址")
-        }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 28.0
-        req.setValue("audio/wav", forHTTPHeaderField: "Content-Type")
-        req.httpBody = wavData
-
-        do {
-            let (data, resp) = try await performDataRequest(req)
-            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            if (200...299).contains(code) {
-                if let status = try? JSONBridge.decoder.decode(OwnerVoiceprintStatus.self, from: data), status.ok {
-                    return OwnerEnrollResult(
-                        ok: true,
-                        status: status,
-                        code: nil,
-                        error: nil,
-                        speechSec: status.speechSec
-                    )
-                }
-            }
-
-            if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                let errCode = (obj["code"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let errMsg = (obj["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let spSec = (obj["speechSec"] as? Double)
-                    ?? (obj["speech_sec"] as? Double)
-                    ?? (obj["speechSec"] as? NSNumber)?.doubleValue
-                    ?? (obj["speech_sec"] as? NSNumber)?.doubleValue
-                return OwnerEnrollResult(
-                    ok: false,
-                    status: nil,
-                    code: (errCode?.isEmpty == false) ? errCode : (code == 503 ? "unavailable" : "http_\(code)"),
-                    error: (errMsg?.isEmpty == false) ? errMsg : "声纹录入失败（HTTP \(code)）",
-                    speechSec: spSec
-                )
-            }
-
-            let rawText = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return OwnerEnrollResult(
-                ok: false,
-                status: nil,
-                code: code == 503 ? "unavailable" : "http_\(code)",
-                error: (rawText?.isEmpty == false) ? rawText : "声纹录入失败（HTTP \(code)）",
-                speechSec: nil
-            )
-        } catch {
-            return OwnerEnrollResult(
-                ok: false,
-                status: nil,
-                code: "network_error",
-                error: error.localizedDescription,
-                speechSec: nil
-            )
-        }
-    }
-
-    /// Deletes the persisted owner voiceprint (`DELETE /api/voice/speaker/owner`).
-    @discardableResult
-    func deleteOwnerVoiceprint() async -> Bool {
-        var req = URLRequest(url: baseURL.appendingPathComponent("api/voice/speaker/owner"))
-        req.httpMethod = "DELETE"
-        req.timeoutInterval = 6.0
-        do {
-            let (data, resp) = try await performDataRequest(req)
-            guard let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                return false
-            }
-            if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-               let ok = obj["ok"] as? Bool {
-                return ok
-            }
-            return true
-        } catch {
-            return false
-        }
     }
 
     /// Short-input Dictation endpoint (`POST /api/voice/dictation`):
@@ -2297,67 +1498,12 @@ final class DaemonClient: @unchecked Sendable {
         return try? JSONBridge.decoder.decode(VoiceDictationResponse.self, from: data)
     }
 
-    /// Semantic End-of-Turn detection (`POST /api/voice/turn-detect`).
-    /// Uses a strict short timeout so endpointing stays snappy even if backend is busy.
-    func detectTurnEnd(
-        pcm16Data: Data?,
-        sampleRate: Int = 16000,
-        partialText: String,
-        silenceMs: Int,
-        timeout: TimeInterval = 0.9
-    ) async -> VoiceTurnDetectResponse? {
-        if let pcm = pcm16Data, !pcm.isEmpty,
-           var comps = URLComponents(url: baseURL.appendingPathComponent("api/voice/turn-detect"), resolvingAgainstBaseURL: false) {
-            comps.queryItems = [
-                URLQueryItem(name: "sample_rate", value: String(sampleRate)),
-                URLQueryItem(name: "partial_text", value: partialText),
-                URLQueryItem(name: "silence_ms", value: String(max(0, silenceMs)))
-            ]
-            if let url = comps.url {
-                var req = URLRequest(url: url)
-                req.httpMethod = "POST"
-                req.timeoutInterval = timeout
-                req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-                req.httpBody = pcm
-                if let (data, resp) = try? await performDataRequest(req),
-                   let http = resp as? HTTPURLResponse {
-                    if (200...299).contains(http.statusCode),
-                       let decoded = try? JSONBridge.decoder.decode(VoiceTurnDetectResponse.self, from: data) {
-                        return decoded
-                    }
-                    if http.statusCode != 400 && http.statusCode != 415 {
-                        return nil
-                    }
-                }
-            }
-        }
-
-        var body: [String: Any] = [
-            "sample_rate": sampleRate,
-            "sampleRate": sampleRate,
-            "partial_text": partialText,
-            "partialText": partialText,
-            "silence_ms": max(0, silenceMs),
-            "silenceMs": max(0, silenceMs)
-        ]
-        if let pcm = pcm16Data, !pcm.isEmpty {
-            let b64 = pcm.base64EncodedString()
-            body["audio_b64"] = b64
-            body["audio_base64"] = b64
-        }
-        guard let data = await postJSON(path: "api/voice/turn-detect", body: body, timeout: timeout) else {
-            return nil
-        }
-        return try? JSONBridge.decoder.decode(VoiceTurnDetectResponse.self, from: data)
-    }
-
     /// Fetches voice provider statuses & masked configs (`GET /api/voice/providers`).
     func fetchVoiceProviders() async -> VoiceProviderStatus? {
         return await getJSON(path: "api/voice/providers", as: VoiceProviderStatus.self, timeout: 6)
     }
 
     /// Tests connectivity for a configured voice provider (`POST /api/voice/providers/test`).
-    /// Preserves non-2xx JSON error bodies (HTTP 400 / 502) so real backend diagnostics are surfaced.
     func testVoiceProvider(providerId: String) async -> (ok: Bool, message: String) {
         let body: [String: Any] = [
             "provider": providerId,
@@ -2432,59 +1578,6 @@ final class DaemonClient: @unchecked Sendable {
     }
 
     @discardableResult
-    func sendSystemEvent(
-        eventType: String,
-        detail: String = "",
-        severity: String = "info",
-        inMeeting: Bool = false,
-        topProcess: String? = nil,
-        metrics: SystemMetrics? = nil,
-        force: Bool = false
-    ) async -> SystemEventResponse? {
-        var body: [String: Any] = [
-            "eventType": eventType,
-            "detail": detail,
-            "severity": severity,
-            "inMeeting": inMeeting,
-            "force": force
-        ]
-        if let topProcess = topProcess, !topProcess.isEmpty {
-            body["topProcess"] = topProcess
-        }
-        if let m = metrics {
-            body["snapshot"] = Self.makeSnapshotPayload(from: m, inMeetingOverride: inMeeting, topProcess: topProcess)
-        } else {
-            body["snapshot"] = ["inMeeting": inMeeting]
-        }
-        guard let data = await postJSON(path: "api/system/event", body: body, timeout: 6) else { return nil }
-        return try? JSONBridge.decoder.decode(SystemEventResponse.self, from: data)
-    }
-
-    func sendSystemSnapshot(_ metrics: SystemMetrics) async {
-        let body = Self.makeSnapshotPayload(from: metrics, inMeetingOverride: metrics.inMeeting, topProcess: metrics.topProcesses.first?.name)
-        _ = await postJSON(path: "api/system/snapshot", body: body, timeout: 4)
-    }
-
-    private static func makeSnapshotPayload(from m: SystemMetrics, inMeetingOverride: Bool, topProcess: String?) -> [String: Any] {
-        var snap: [String: Any] = [
-            "cpuPercent": Double(m.cpuPercent),
-            "memPercent": Double(m.memoryPercent),
-            "thermalState": m.thermalState,
-            "batteryPercent": m.batteryPercent,
-            "pluggedIn": m.isPluggedIn,
-            "networkOnline": m.isOnline,
-            "inMeeting": inMeetingOverride,
-            "foregroundApp": m.activeAppName,
-            "foregroundScene": m.activeScene,
-            "mood": m.mood
-        ]
-        if let tp = topProcess, !tp.isEmpty {
-            snap["topProcess"] = tp
-        }
-        return snap
-    }
-
-    @discardableResult
     func startShowcase(stepMs: Int? = nil) async -> ShowcaseResponse? {
         var body: [String: Any] = [:]
         if let stepMs = stepMs {
@@ -2498,12 +1591,6 @@ final class DaemonClient: @unchecked Sendable {
     func stopShowcase() async -> ShowcaseResponse? {
         guard let data = await postJSON(path: "api/showcase/stop", body: [:], timeout: 5) else { return nil }
         return try? JSONBridge.decoder.decode(ShowcaseResponse.self, from: data)
-    }
-
-    func resolveApproval(requestId: String, decision: String) async -> Bool {
-        let encodedId = requestId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? requestId
-        let body: [String: Any] = ["decision": decision]
-        return await postJSON(path: "api/approval/\(encodedId)", body: body, timeout: 5) != nil
     }
 
     @discardableResult

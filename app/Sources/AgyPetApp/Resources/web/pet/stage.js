@@ -8,8 +8,6 @@
 
   const stage = document.getElementById('stage');
   const charStage = document.getElementById('character-stage');
-  const live2dLayer = document.getElementById('live2d-layer');
-  const live2dCanvas = document.getElementById('live2d-canvas');
   const vrmLayer = document.getElementById('vrm-layer');
   const vrmCanvas = document.getElementById('vrm-canvas');
   const spriteLayer = document.getElementById('sprite-layer');
@@ -45,7 +43,7 @@
   let currentPack = null;
   let packMetaSelfName = '';
   let packMetaIdleThoughts = [];
-  let activeEngine = 'none'; // live2d | vrm | sprite
+  let activeEngine = 'none'; // vrm | sprite
   let currentState = 'idle';
   let currentEmotion = 'neutral';
   let currentBehavior = 'none'; // none | patrol | dragged | falling | landed | peek_left | peek_right
@@ -55,16 +53,9 @@
   let autonomousLifeEnabled = true;
   let chatterLevel = 'normal';  // quiet | normal | lively
   let speechActive = false;
-  let chatModePhase = 'off';
-  let systemMonitorEnabled = true;
-  let topPillMode = 'abnormal'; // abnormal | hover | hidden
-  let manualMood = '';          // '' (auto) | off | 14 mood ids
   let fxLevel = 'minimal';      // minimal | ambient | off
-  let systemMood = 'normal';
-  let systemMetrics = null;
   let activeTasksList = [];
   let completedTasksList = [];
-  let pendingApprovalsCount = 0;
   let tasksStateHydrated = false;
   let seenCompletedTaskIds = new Set();
   let peripheralsState = { headphones: false, externalDisplay: false };
@@ -100,80 +91,13 @@
   function switchEngineLayer(engineName) {
     activeEngine = engineName;
     document.body.setAttribute('data-engine', engineName);
-    live2dLayer.classList.toggle('active', engineName === 'live2d');
     vrmLayer.classList.toggle('active', engineName === 'vrm');
     spriteLayer.classList.toggle('active', engineName === 'sprite');
   }
 
-  // =========================================================================
-  // TOP LIGHTWEIGHT MOOD & COMPUTER STATUS PILL (Single Clean Micro-Pill)
-  // =========================================================================
-  const MOOD_PILL_CATALOG = {
-    coding:     { label: '💻 写代码中',     cls: 'good' },
-    focus:      { label: '🔥 深度心流',     cls: 'good' },
-    debug:      { label: '🐛 Debug 救火',  cls: 'warn' },
-    ai_sprint:  { label: '⚡ AI 狂飙中',    cls: 'good' },
-    dnd:        { label: '🤫 开会勿扰',     cls: 'meeting' },
-    meeting:    { label: '🤫 开会静音中',   cls: 'meeting' },
-    eating:     { label: '🍚 干饭时间',     cls: 'chill' },
-    coffee:     { label: '☕ 咖啡续命',     cls: 'chill' },
-    music:      { label: '🎧 听歌放松',     cls: 'chill' },
-    boba:       { label: '🧋 奶茶续命',     cls: 'chill' },
-    late_night: { label: '🌙 深夜修仙',     cls: 'meeting' },
-    happy:      { label: '✨ 心情超好',     cls: 'emotion' },
-    need_pet:   { label: '🥺 求摸摸头',     cls: 'emotion' },
-    busy_grump: { label: '💢 勿cue',       cls: 'warn' },
-    sleepy:     { label: '💤 犯困充电',     cls: 'chill' }
-  };
-
   function updateSystemPill() {
-    if (topPillMode === 'hidden' || manualMood === 'off' || systemMood === 'off') {
-      sysPillWrap.classList.remove('visible');
-      document.body.classList.remove('sys-pill-shown');
-      return;
-    }
-    const m = systemMetrics || {};
-    const hasManualMood = !!manualMood && manualMood !== 'off' && !!MOOD_PILL_CATALOG[manualMood];
-    if (!hasManualMood && (!systemMonitorEnabled || !systemMetrics)) {
-      sysPillWrap.classList.remove('visible');
-      document.body.classList.remove('sys-pill-shown');
-      return;
-    }
-
-    const mood = hasManualMood ? manualMood : (systemMood || 'normal');
-    const isAbnormalOrManual = hasManualMood || (mood !== 'normal' && mood !== 'off');
-    const allowedByMode = topPillMode === 'hover' ? (isHovering || isAbnormalOrManual) : isAbnormalOrManual;
-    const shouldShow = allowedByMode && !isDragging && currentBehavior !== 'peek_left' && currentBehavior !== 'peek_right';
-
-    let label = `💻 ${m.cpuPercent || 0}% · 内存 ${m.memoryPercent || 0}%`;
-    let cls = '';
-    if (MOOD_PILL_CATALOG[mood]) {
-      label = MOOD_PILL_CATALOG[mood].label;
-      cls = MOOD_PILL_CATALOG[mood].cls;
-    } else if (mood === 'overheat') {
-      label = `🔥 CPU ${m.cpuPercent || 0}% · ${m.thermalLabel || '发烫'}`;
-      cls = 'warn';
-    } else if (mood === 'mem_stress') {
-      label = `🧠 内存 ${m.memoryPercent || 0}% 偏高`;
-      cls = 'warn';
-    } else if (mood === 'low_battery') {
-      label = `🪫 电量 ${m.batteryPercent || 0}%`;
-      cls = 'warn';
-    } else if (mood === 'charging') {
-      label = `⚡ 充电中 ${m.batteryPercent || 0}%`;
-      cls = 'good';
-    } else if (mood === 'offline') {
-      label = '📡 网络已断开';
-      cls = 'warn';
-    } else if (mood === 'wellness') {
-      label = `☕ 已专注 ${m.activeMinutes || 90}m`;
-      cls = 'chill';
-    }
-
-    sysPill.textContent = label;
-    sysPill.className = cls;
-    sysPillWrap.classList.toggle('visible', shouldShow);
-    document.body.classList.toggle('sys-pill-shown', shouldShow);
+    if (sysPillWrap) sysPillWrap.classList.remove('visible');
+    document.body.classList.remove('sys-pill-shown');
   }
 
   function escapeTaskHtml(str) {
@@ -183,13 +107,10 @@
   function updateTaskBadge() {
     if (!taskBadgeWrap || !taskBadge || !taskPopover) return;
 
-    const allActive = Array.isArray(activeTasksList) ? activeTasksList : [];
-    const running = allActive.filter((s) => s.status !== 'approval');
-    const approvals = allActive.filter((s) => s.status === 'approval');
-    const approvalCount = Math.max(approvals.length, Number(pendingApprovalsCount) || 0);
+    const running = Array.isArray(activeTasksList) ? activeTasksList : [];
     const done = Array.isArray(completedTasksList) ? completedTasksList : [];
 
-    if (running.length === 0 && approvalCount === 0 && done.length === 0) {
+    if (running.length === 0 && done.length === 0) {
       if (currentState === 'thinking') {
         taskBadge.className = 'thinking-only';
         taskBadge.innerHTML = '…';
@@ -201,19 +122,13 @@
       return;
     }
 
-    if (running.length === 0 && approvalCount === 0) {
+    if (running.length === 0) {
       taskBadge.className = 'done-all';
       taskBadge.innerHTML = `✓ ${done.length}项未读`;
-    } else if (running.length === 0 && done.length === 0) {
-      taskBadge.className = 'running';
-      taskBadge.style.background = 'rgba(146, 64, 14, 0.92)';
-      taskBadge.innerHTML = `🛡️ ${approvalCount}项待审批`;
     } else {
       taskBadge.className = 'running';
-      taskBadge.style.background = approvalCount > 0 ? 'rgba(146, 64, 14, 0.92)' : '';
-      const parts = [];
-      if (running.length > 0) parts.push(`⚡${running.length}`);
-      if (approvalCount > 0) parts.push(`🛡️${approvalCount}`);
+      taskBadge.style.background = '';
+      const parts = [`⚡${running.length}`];
       if (done.length > 0) parts.push(`<span class="tb-done-num">✓${done.length}</span>`);
       taskBadge.innerHTML = parts.join(' · ');
     }
@@ -224,11 +139,6 @@
       const sub = s.lastTool ? `工具：${s.lastTool}` : (s.status || 'working');
       rows.push(`<div class="tp-row"><span class="tp-dot">⚡</span><span class="tp-text">${escapeTaskHtml(title)}<span class="tp-sub">${escapeTaskHtml(sub)}</span></span></div>`);
     }
-    for (const s of approvals.slice(0, 4)) {
-      const title = s.approvalSummary || s.lastTool || '等待审批确认';
-      const sub = s.lastTool ? `待审批：${s.lastTool}` : '审批中';
-      rows.push(`<div class="tp-row"><span class="tp-dot">🛡️</span><span class="tp-text">${escapeTaskHtml(title)}<span class="tp-sub">${escapeTaskHtml(sub)}</span></span></div>`);
-    }
     for (const d of done.slice(-4).reverse()) {
       const icon = d.status === 'error' ? '⚠️' : '✓';
       const dur = d.durationSec ? `用时 ${d.durationSec}s` : '刚完成';
@@ -236,7 +146,6 @@
     }
     const headParts = [];
     if (running.length > 0) headParts.push(`进行中 ${running.length}`);
-    if (approvalCount > 0) headParts.push(`审批中 ${approvalCount}`);
     if (done.length > 0) headParts.push(`未读完成 ${done.length}`);
     const headLabel = headParts.join(' · ') || '任务状态';
     taskPopover.innerHTML = `<div class="tp-head"><span>${headLabel}</span>${done.length ? '<button class="tp-ack" id="tp-ack-btn">已读</button>' : ''}</div>${rows.join('')}`;
@@ -294,9 +203,7 @@
       && currentBehavior === 'none'
       && !isDragging
       && !speechActive
-      && !isShowcase
-      && chatModePhase === 'off'
-      && systemMood !== 'meeting';
+      && !isShowcase;
   }
 
   function triggerAutonomousThought(isManual = false) {
@@ -361,205 +268,7 @@
   }
 
   // =========================================================================
-  // ENGINE 1: REAL LIVE2D CUBISM 4/5 (ParamMouthOpenY + Full State Mapping)
-  // =========================================================================
-  const live2d = {
-    libsReady: false,
-    app: null,
-    model: null,
-    framing: { scale: 1.0, offsetY: 0.0 },
-    expressionNames: [],
-    expIdx: 0,
-    targetMouthOpen: 0,
-    targetEyeOpen: 1,
-    targetAngleZ: 0,
-
-    async ensureLibs() {
-      if (this.libsReady) return;
-      const v = `${currentBaseUrl}/packs/_vendor`;
-      await loadScriptOnce(`${v}/pixi.min.js`);
-      window.PIXI = window.PIXI || PIXI;
-      if (PIXI.utils && PIXI.utils.skipHello) PIXI.utils.skipHello();
-      await loadScriptOnce(`${v}/live2dcubismcore.min.js`);
-      await loadScriptOnce(`${v}/pixi-live2d-cubism4.min.js`);
-      this.libsReady = true;
-    },
-
-    ensureApp() {
-      if (this.app) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      this.app = new PIXI.Application({
-        view: live2dCanvas,
-        width: Math.max(100, live2dCanvas.clientWidth || window.innerWidth),
-        height: Math.max(100, live2dCanvas.clientHeight || window.innerHeight),
-        backgroundAlpha: 0,
-        antialias: true,
-        autoDensity: true,
-        resolution: dpr
-      });
-    },
-
-    unload() {
-      if (this.model && this.app) {
-        this.app.stage.removeChild(this.model);
-        this.model.destroy({ children: true, texture: true, baseTexture: true });
-        this.model = null;
-      }
-      this.expressionNames = [];
-    },
-
-    fitModel() {
-      if (!this.model || !this.app) return;
-      const w = this.app.renderer.width / this.app.renderer.resolution;
-      const h = this.app.renderer.height / this.app.renderer.resolution;
-      const rawW = this.model.internalModel.width || 1000;
-      const rawH = this.model.internalModel.height || 1000;
-      const baseScale = Math.min(w / rawW, h / rawH) * (this.framing.scale || 1.02);
-      this.model.scale.set(baseScale);
-      this.model.anchor.set(0.5, 0.5);
-      this.model.x = w * 0.5;
-      this.model.y = h * (0.5 + (this.framing.offsetY || 0));
-    },
-
-    async load(modelUrl, framing) {
-      await this.ensureLibs();
-      this.ensureApp();
-      this.unload();
-      this.framing = framing || { scale: 1.02, offsetY: 0.03 };
-      const model = await PIXI.live2d.Live2DModel.from(modelUrl, { autoInteract: false, autoUpdate: true });
-      this.model = model;
-      this.app.stage.addChild(model);
-      this.fitModel();
-      try {
-        const defs = model.internalModel.motionManager.expressionManager?.definitions || [];
-        this.expressionNames = defs.map((d) => d.Name || d.name).filter(Boolean);
-      } catch (e) {
-        this.expressionNames = [];
-      }
-      this.playMotion('Idle');
-    },
-
-    playMotion(group) {
-      if (!this.model) return;
-      try { this.model.motion(group); } catch (e) {}
-    },
-
-    setExpressionByHints(hints) {
-      if (!this.model || !this.expressionNames.length) return false;
-      for (const h of hints) {
-        const found = this.expressionNames.find((n) => n.toLowerCase().includes(h));
-        if (found) {
-          try { this.model.expression(found); return true; } catch (e) {}
-        }
-      }
-      return false;
-    },
-
-    nextExpression() {
-      if (!this.model || this.expressionNames.length === 0) return;
-      this.expIdx = (this.expIdx + 1) % this.expressionNames.length;
-      try { this.model.expression(this.expressionNames[this.expIdx]); } catch (e) {}
-    },
-
-    setCoreParam(paramId, value) {
-      const core = this.model?.internalModel?.coreModel;
-      if (!core) return;
-      try {
-        if (typeof core.setParameterValueById === 'function') {
-          core.setParameterValueById(paramId, value);
-        }
-      } catch (e) {}
-    },
-
-    onStateChanged(st) {
-      if (!this.model) return;
-      this.targetEyeOpen = (st === 'sleeping') ? 0.0 : 1.0;
-      this.targetAngleZ = 0;
-      switch (st) {
-        case 'happy':
-          this.playMotion('TapBody');
-          if (!this.setExpressionByHints(['happy', 'smile', 'joy'])) this.nextExpression();
-          break;
-        case 'jealous':
-          this.playMotion('TapBody');
-          this.targetAngleZ = -8;
-          if (!this.setExpressionByHints(['angry', 'jealous', 'pout', 'tsun'])) this.nextExpression();
-          break;
-        case 'error':
-          this.targetAngleZ = -10;
-          if (!this.setExpressionByHints(['sad', 'cry', 'worried', 'trouble'])) this.nextExpression();
-          break;
-        case 'approval':
-          this.playMotion('TapBody');
-          if (!this.setExpressionByHints(['surprise', 'shock', 'alert'])) this.nextExpression();
-          break;
-        case 'thinking':
-          this.targetAngleZ = 9;
-          this.setExpressionByHints(['think', 'question', 'normal']);
-          break;
-        case 'working':
-          this.playMotion('Idle');
-          this.setExpressionByHints(['focus', 'serious', 'normal']);
-          break;
-        case 'sleeping':
-          this.targetAngleZ = 6;
-          this.setExpressionByHints(['sleep', 'tired', 'close']);
-          break;
-        case 'speaking':
-          this.setExpressionByHints(['happy', 'normal', 'smile']);
-          break;
-        default:
-          this.playMotion('Idle');
-          this.setExpressionByHints(['normal', 'default', 'idle']);
-          break;
-      }
-    },
-
-    onInteract(action) {
-      if (!this.model) return;
-      this.playMotion('TapBody');
-      if (action === 'poke') {
-        if (!this.setExpressionByHints(['angry', 'surprise', 'shy'])) this.nextExpression();
-      } else {
-        if (!this.setExpressionByHints(['happy', 'shy', 'smile'])) this.nextExpression();
-      }
-    },
-
-    update(dt, tSec) {
-      if (!this.model || activeEngine !== 'live2d') return;
-      const w = this.app.renderer.width / this.app.renderer.resolution;
-      const h = this.app.renderer.height / this.app.renderer.resolution;
-      try { this.model.focus(w * (0.5 + smoothLookX * 0.45), h * (0.45 + smoothLookY * 0.40)); } catch (e) {}
-
-      // Lip-sync ParamMouthOpenY + state parameter modulation
-      const isSpeaking = (currentState === 'speaking' || speechActive);
-      const desiredMouth = isSpeaking
-        ? Math.max(0.08, Math.min(1.0, smoothAmp * 1.45 + (smoothAmp < 0.05 ? Math.abs(Math.sin(tSec * 9.5)) * 0.25 : 0)))
-        : 0.0;
-      this.targetMouthOpen += (desiredMouth - this.targetMouthOpen) * Math.min(1, dt * 18);
-      this.setCoreParam('ParamMouthOpenY', this.targetMouthOpen);
-
-      if (currentState === 'sleeping') {
-        this.setCoreParam('ParamEyeLOpen', 0.0);
-        this.setCoreParam('ParamEyeROpen', 0.0);
-      }
-      if (Math.abs(this.targetAngleZ) > 0.1) {
-        this.setCoreParam('ParamAngleZ', this.targetAngleZ + Math.sin(tSec * 1.6) * 2.5);
-      }
-    },
-
-    resize() {
-      if (!this.app) return;
-      const w = Math.max(100, live2dCanvas.clientWidth || window.innerWidth);
-      const h = Math.max(100, live2dCanvas.clientHeight || window.innerHeight);
-      this.app.renderer.resize(w, h);
-      this.fitModel();
-    }
-  };
-
-
-  // =========================================================================
-  // ENGINE 2: 3D VRM / GLB / FBX ENGINE (loaded from ./pet/legacy-3d.js)
+  // ENGINE 1: 3D VRM / GLB / FBX ENGINE (loaded from ./pet/legacy-3d.js)
   // =========================================================================
   const vrmEngine = window.createAgyPetLegacy3DEngine({
     vrmCanvas,
@@ -1580,17 +1289,7 @@
       const is3DModel = (engine === 'vrm' || engine === 'glb' || engine === 'fbx' || engine === '3d' || /\.(vrm|glb|fbx)$/i.test(modelPath || ''));
 
       let enterClipActive = false;
-      if (engine === 'live2d' && modelPath) {
-        vrmEngine.unload();
-        switchEngineLayer('live2d');
-        if (!silentLoading) setLoading(true, '✨ 加载 Live2D 模型…');
-        const fullModelUrl = `${currentBaseUrl}/packs/${encodeURIComponent(effectivePackId)}/${encodeURI(modelPath)}`;
-        await live2d.load(fullModelUrl, manifest.framing);
-        if (seq !== loadSeq) return { ok: false, cancelled: true };
-        setLoading(false);
-        flashEngineChip(`Live2D · ${manifest.selfName || manifest.name}`);
-      } else if (is3DModel && modelPath) {
-        live2d.unload();
+      if (is3DModel && modelPath) {
         switchEngineLayer('vrm');
         if (!silentLoading) setLoading(true, '🌟 加载 3D 模型…');
         const fullModelUrl = /^https?:\/\//i.test(modelPath)
@@ -1620,7 +1319,6 @@
           }
         }
       } else {
-        live2d.unload();
         vrmEngine.unload();
         switchEngineLayer('sprite');
         setLoading(false);
@@ -1655,8 +1353,7 @@
     updateTaskBadge();
     if (next === prev) return;
 
-    if (activeEngine === 'live2d') live2d.onStateChanged(next, prev);
-    else if (activeEngine === 'vrm') vrmEngine.onStateChanged(next, prev);
+    if (activeEngine === 'vrm') vrmEngine.onStateChanged(next, prev);
     else if (activeEngine === 'sprite') shimejiEngine.onStateChanged(next, prev);
 
     if (next === 'happy') spawnBurst('happy');
@@ -2211,8 +1908,7 @@
     const ampRate = currentAmp > smoothAmp ? 24.0 : 11.0;
     smoothAmp += (currentAmp - smoothAmp) * Math.min(1, dt * ampRate);
 
-    if (activeEngine === 'live2d') live2d.update(dt, tSec);
-    else if (activeEngine === 'vrm') vrmEngine.update(dt, tSec, pointerRecentlyActive);
+    if (activeEngine === 'vrm') vrmEngine.update(dt, tSec, pointerRecentlyActive);
     else if (activeEngine === 'sprite') shimejiEngine.update(dt, tSec, now, pointerRecentlyActive);
 
     renderFX(now, tSec);
@@ -2222,7 +1918,6 @@
 
   window.addEventListener('resize', () => {
     resizeFX();
-    live2d.resize();
     vrmEngine.resize();
     shimejiEngine.resize(true);
     wakeLoop();
@@ -2268,8 +1963,7 @@
     singleClickTimer = setTimeout(() => {
       singleClickTimer = null;
       spawnBurst(action === 'poke' ? 'jealous' : 'pet', clickX, clickY);
-      if (activeEngine === 'live2d') live2d.onInteract(action);
-      else if (activeEngine === 'vrm') vrmEngine.onInteract(action);
+      if (activeEngine === 'vrm') vrmEngine.onInteract(action);
       else if (activeEngine === 'sprite') shimejiEngine.onInteract(action);
       postNative({ type: 'interact', action, count: 1 });
     }, 220);
@@ -2280,13 +1974,10 @@
     clearTimeout(singleClickTimer);
     singleClickTimer = null;
     spawnBurst('happy', ev.clientX, ev.clientY);
-    if (activeEngine === 'live2d') live2d.onInteract('pet');
-    else if (activeEngine === 'vrm') vrmEngine.onInteract('double_click');
+    if (activeEngine === 'vrm') vrmEngine.onInteract('double_click');
     else if (activeEngine === 'sprite') shimejiEngine.onInteract('pet');
     postNative({ type: 'interact', action: 'double_click', count: 2 });
   });
-
-  sysPill.addEventListener('click', (ev) => { ev.stopPropagation(); postNative({ type: 'openSystemMonitor' }); });
 
   // Push-to-talk mic button (drag-blocked in Swift + pointer capture so micHeld never sticks!)
   let micHeld = false;
@@ -2420,28 +2111,6 @@
         spawnBurst('sparkle');
       }
     },
-    setSystemState(payload) {
-      if (!payload || typeof payload !== 'object') return;
-      systemMonitorEnabled = payload.enabled !== false;
-      if (typeof payload.topPillMode === 'string' && payload.topPillMode) {
-        topPillMode = payload.topPillMode;
-      }
-      if (typeof payload.manualMood === 'string') {
-        manualMood = payload.manualMood.trim().toLowerCase();
-      }
-      systemMetrics = payload.metrics || payload;
-      systemMood = (systemMetrics && systemMetrics.mood) ? String(systemMetrics.mood) : 'normal';
-      if (systemMetrics && typeof systemMetrics.headphonesConnected === 'boolean') {
-        const wasHp = peripheralsState.headphones;
-        peripheralsState.headphones = systemMetrics.headphonesConnected;
-        if (!wasHp && peripheralsState.headphones) spawnBurst('sparkle');
-      }
-      if (systemMetrics && typeof systemMetrics.externalDisplayConnected === 'boolean') {
-        peripheralsState.externalDisplay = systemMetrics.externalDisplayConnected;
-      }
-      document.body.setAttribute('data-system-mood', (systemMonitorEnabled && manualMood !== 'off') ? systemMood : 'normal');
-      updateSystemPill();
-    },
     setFxLevel(payload) {
       const raw = (typeof payload === 'string') ? payload : (payload && payload.fxLevel);
       const next = (raw === 'ambient' || raw === 'off') ? raw : 'minimal';
@@ -2470,7 +2139,6 @@
 
       activeTasksList = nextActive;
       completedTasksList = nextCompleted;
-      pendingApprovalsCount = Number(payload && payload.pendingApprovals) || 0;
       updateTaskBadge();
     },
     playMotionClip(payload) {
@@ -2517,13 +2185,6 @@
     },
     nextScene() {
       nextThoughtManual();
-    },
-    setChatMode({ active, phase }) {
-      chatModePhase = active ? (phase || 'listening') : 'off';
-      document.body.setAttribute('data-chat-mode', chatModePhase);
-      if (micBtn) {
-        micBtn.classList.toggle('chat-active', !!active);
-      }
     },
     setRenderPaused(paused) {
       const next = !!paused;

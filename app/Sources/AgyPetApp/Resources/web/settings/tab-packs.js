@@ -254,7 +254,7 @@
   }
 
   function getSortedPacks() {
-    const order = ['dafeiyu', 'doujie-heisi', 'claude-ojou', 'gpt-dragon', 'doubao-hanpi', 'gemini-chan', 'gemini-violet', 'qwen-chan', 'grok-chan'];
+    const order = ['gemini-chan', 'gemini-violet', 'claude-ojou', 'gpt-dragon', 'qwen-chan', 'grok-chan', 'doubao-hanpi', 'doujie-heisi'];
     const rank = (p) => {
       if (String(p.id || '').startsWith('custom-')) return -1;
       const idx = order.indexOf(p.id);
@@ -514,7 +514,7 @@
         const is3D = isPack3D(pack);
         const eng = (pack.engine || 'sprite').toLowerCase();
         const isVideo = eng === 'video';
-        const engLabel = isVideo ? '🎬 电影级动作' : (is3D ? '3D VRM' : (eng === 'live2d' ? 'Live2D 真分层' : '2D 灵动'));
+        const engLabel = isVideo ? '🎬 电影级动作' : (is3D ? '3D VRM' : '2D 灵动');
         const idleEntry = pack.states && pack.states.idle;
         const idleAsset = typeof idleEntry === 'string'
           ? idleEntry

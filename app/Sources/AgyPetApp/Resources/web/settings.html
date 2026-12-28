@@ -4,43 +4,39 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>AGY-Pet · 设置</title>
+  <link rel="stylesheet" href="./settings/ui-tokens.css" />
   <link rel="stylesheet" href="./settings/styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Native macOS Sidebar (5 Consolidated Sections, Monochrome SF-Style SVG Icons) -->
+    <!-- Native macOS Sidebar (4 Slim Sections, Light/Dark Adaptive) -->
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-orb" id="brand-orb">✦</div>
         <div style="min-width:0;">
           <div class="brand-title">AGY-Pet</div>
-          <div class="brand-sub" id="brand-sub">设置</div>
+          <div class="brand-sub" id="brand-sub">Gemini 大小姐</div>
         </div>
       </div>
 
       <button class="nav-btn active" data-tab="general">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>通用与外观</span>
+        <span>通用与快捷键</span>
       </button>
 
       <button class="nav-btn" data-tab="packs">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
-        <span>角色与动作</span>
+        <span>外观与 3D 角色</span>
       </button>
 
       <button class="nav-btn" data-tab="voice">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
-        <span>性格与语音</span>
+        <span>语音与陪伴</span>
       </button>
 
       <button class="nav-btn" data-tab="agents">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h.01M15 9h.01M9 15h6"/></svg>
         <span>Agent 接入</span>
-      </button>
-
-      <button class="nav-btn" data-tab="security">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-        <span>感知与安全</span>
       </button>
 
       <div class="sidebar-bottom">
@@ -55,12 +51,12 @@
     </aside>
 
     <main class="main">
-      <!-- 1. General & Appearance Tab -->
+      <!-- 1. General & Hotkeys Tab -->
       <section class="section active" id="tab-general">
         <div class="sec-header">
           <div>
-            <h1 class="sec-title">通用与外观</h1>
-            <p class="sec-desc">管理服务运行模式、桌宠缩放、气泡停靠位置与整体动作节奏，修改即时生效。</p>
+            <h1 class="sec-title">通用与快捷键</h1>
+            <p class="sec-desc">管理运行模式、桌宠缩放、气泡停靠、隐私防录屏与全局快捷键，修改即时生效。</p>
           </div>
         </div>
 
@@ -74,21 +70,21 @@
               <div class="choice-name">🪫 极省模式 · 仅提醒</div>
               <span class="check-pill">使用中</span>
             </div>
-            <div class="choice-desc">仅留 AI 提醒与审批，彻底关闭桌宠动画、语音与监控（0 GPU，~30MB）。</div>
+            <div class="choice-desc">仅留 AI 任务完成文字提醒，关闭桌宠渲染与语音引擎（0 GPU，~30MB）。</div>
           </div>
           <div class="choice-card" data-runtime-mode="minimal">
             <div class="choice-top">
               <div class="choice-name">🪶 轻量伴侣 · 零语音模型</div>
               <span class="check-pill">使用中</span>
             </div>
-            <div class="choice-desc">保留桌宠动画、互动与电脑感知，彻底关闭语音与伴侣进程（~80MB）。</div>
+            <div class="choice-desc">保留 3D / 透明视频桌宠与桌面互动，关闭本地语音与伴侣进程（~80MB）。</div>
           </div>
           <div class="choice-card selected" data-runtime-mode="super">
             <div class="choice-top">
               <div class="choice-name">🚀 全能语音 · 完整功能</div>
               <span class="check-pill">使用中</span>
             </div>
-            <div class="choice-desc">开启全部能力：桌宠悬浮、TTS 播报、STT 识别、AI 伴侣与电脑感知。</div>
+            <div class="choice-desc">开启全部能力：桌宠渲染、单向任务语音播报、按键问答、语音派活与听写胶囊。</div>
           </div>
         </div>
 
@@ -96,106 +92,49 @@
           <div class="settings-col">
             <div class="group-heading">
               <span>核心服务开关（可独立微调）</span>
-              <span class="value-pill" id="services-summary-pill">5 / 5 已开启</span>
+              <span class="value-pill" id="services-summary-pill">4 / 4 已开启</span>
             </div>
             <div class="panel panel-flush" id="panel-service-toggles">
               <div class="switch-row">
                 <div>
                   <div class="sw-title">桌面悬浮动画 <span class="svc-status-chip" id="svc-status-pet">开启</span></div>
-                  <div class="sw-sub">24fps Metal / WebView 角色渲染、互动特效与桌面巡逻；关闭后 0% GPU 占用</div>
+                  <div class="sw-sub">24fps Metal / 3D VRM 角色渲染与桌面互动；关闭后 0% GPU 占用</div>
                 </div>
                 <label class="toggle"><input type="checkbox" id="sw-svc-pet-window" checked /><span class="toggle-track"></span></label>
               </div>
               <div class="switch-row">
                 <div>
                   <div class="sw-title">语音合成 TTS <span class="svc-status-chip" id="svc-status-tts">休眠</span></div>
-                  <div class="sw-sub">本地情感语音播报与情绪试听；关闭后不加载发声模型</div>
+                  <div class="sw-sub">纯单向播放（零麦克风占用，不触发蓝牙耳机 HFP 音质降级）</div>
                 </div>
                 <label class="toggle"><input type="checkbox" id="sw-svc-tts" checked /><span class="toggle-track"></span></label>
               </div>
               <div class="switch-row">
                 <div>
                   <div class="sw-title">语音识别 STT <span class="svc-status-chip" id="svc-status-stt">休眠</span></div>
-                  <div class="sw-sub">按住说话与免唤醒连续聊天识别；与 TTS 同关时彻底停止语音子进程</div>
+                  <div class="sw-sub">按键问答、语音派活与右 Option 听写胶囊；松手即彻底销毁麦克风管线</div>
                 </div>
                 <label class="toggle"><input type="checkbox" id="sw-svc-stt" checked /><span class="toggle-track"></span></label>
               </div>
               <div class="switch-row">
                 <div>
                   <div class="sw-title">AI 伴侣引擎 <span class="svc-status-chip" id="svc-status-companion">休眠</span></div>
-                  <div class="sw-sub">本地伴侣对话与语音意图路由；关闭后立即终止后台伴侣进程</div>
+                  <div class="sw-sub">本地按键问答与语音派活意图路由；关闭后立即终止后台伴侣进程</div>
                 </div>
                 <label class="toggle"><input type="checkbox" id="sw-svc-companion" checked /><span class="toggle-track"></span></label>
               </div>
               <div class="switch-row companion-model-row" id="row-companion-model">
                 <div style="min-width:0; flex:1;">
-                  <div class="sw-title">聊天大脑模型</div>
+                  <div class="sw-title">问答大脑模型</div>
                   <div class="sw-sub" id="companion-model-hint">当前生效：gemini-helium-low（自动最快）</div>
                 </div>
                 <div class="companion-model-controls">
-                  <select id="sel-companion-model" class="select-input companion-model-select" aria-label="聊天大脑模型">
+                  <select id="sel-companion-model" class="select-input companion-model-select" aria-label="问答大脑模型">
                     <option value="">自动最快（推荐 · Gemini Helium Low）</option>
                     <option value="gemini-helium-low">Gemini Helium (Low)</option>
                   </select>
-                  <button type="button" class="secondary-btn companion-model-refresh-btn" id="btn-refresh-companion-models" title="刷新可用聊天模型列表">刷新</button>
+                  <button type="button" class="secondary-btn companion-model-refresh-btn" id="btn-refresh-companion-models" title="刷新可用模型列表">刷新</button>
                 </div>
-              </div>
-              <div class="companion-memory-subsection" id="section-companion-memory">
-                <div class="companion-memory-subhead">
-                  <span>记忆与上下文（读通、写分）</span>
-                  <span class="companion-memory-badge" id="companion-memory-vault-badge">按需读取</span>
-                </div>
-                <div class="switch-row companion-memory-row">
-                  <div style="min-width:0; flex:1;">
-                    <div class="sw-title">工作知识库只读借脑</div>
-                    <div class="sw-sub" id="companion-knowledge-sub">仅在工作/技术提问时只读参考（绝不写入）</div>
-                  </div>
-                  <label class="toggle"><input type="checkbox" id="sw-companion-knowledge-read" checked /><span class="toggle-track"></span></label>
-                </div>
-                <div class="switch-row companion-memory-row">
-                  <div style="min-width:0; flex:1;">
-                    <div class="sw-title">读取当前 IDE 活跃上下文</div>
-                    <div class="sw-sub" id="companion-ide-context-sub">聊天时顺手了解你当前 IDE 正在聊什么</div>
-                  </div>
-                  <label class="toggle"><input type="checkbox" id="sw-companion-ide-context" checked /><span class="toggle-track"></span></label>
-                </div>
-                <div class="switch-row companion-memory-row">
-                  <div style="min-width:0; flex:1;">
-                    <div class="sw-title">宠物专属小本本</div>
-                    <div class="sw-sub">独立保存日常偏好与称呼（与工作知识库彻底隔离）</div>
-                  </div>
-                  <label class="toggle"><input type="checkbox" id="sw-companion-profile" checked /><span class="toggle-track"></span></label>
-                </div>
-                <details class="companion-memory-details" id="details-companion-memory">
-                  <summary class="companion-memory-summary" id="summary-companion-memory">
-                    <span id="companion-memory-summary-title">查看与管理宠物小本本 (0 条)</span>
-                    <span class="companion-memory-chevron" aria-hidden="true">▸</span>
-                  </summary>
-                  <div class="companion-memory-drawer">
-                    <div class="companion-memory-note-list" id="companion-memory-note-list">
-                      <div class="companion-memory-empty">小本本还是空的，聊天时说「以后叫我…」「记住我喜欢…」会自动记下，也可在下方手动添加。</div>
-                    </div>
-                    <div class="companion-memory-add-row">
-                      <input type="text" id="input-companion-note" maxlength="80" placeholder="记一条偏好或称呼约定（最多 80 字）…" />
-                      <button type="button" class="primary-btn companion-memory-add-btn" id="btn-add-companion-note">记住</button>
-                    </div>
-                    <div class="companion-memory-feedback" id="companion-memory-feedback" style="display:none;"></div>
-                    <div class="companion-memory-footer">
-                      <div class="companion-memory-footer-left">
-                        <button type="button" class="secondary-btn companion-memory-mini-btn" id="btn-clear-companion-profile">清空小本本</button>
-                        <button type="button" class="secondary-btn companion-memory-mini-btn" id="btn-clear-companion-recent">清空近聊记录 (0 轮)</button>
-                      </div>
-                      <button type="button" class="secondary-btn companion-memory-mini-btn" id="btn-refresh-companion-memory">刷新</button>
-                    </div>
-                  </div>
-                </details>
-              </div>
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">电脑状态感知 <span class="svc-status-chip" id="svc-status-sysmon">运行中</span></div>
-                  <div class="sw-sub">CPU / 内存 / 电量 / 会议静音定时轮询；关闭后彻底停止定时器（0 CPU 唤醒）</div>
-                </div>
-                <label class="toggle"><input type="checkbox" id="sw-svc-sysmon" checked /><span class="toggle-track"></span></label>
               </div>
             </div>
 
@@ -208,7 +147,7 @@
                 <div class="voice-rt-head">
                   <div style="min-width:0;">
                     <div class="sw-title" id="voice-rt-title">离线语音运行时（独立 Python 3.12 · 零系统污染）</div>
-                    <div class="sw-sub" id="voice-rt-subtitle">停止进程仅释放内存，不会删除已下载的本地模型；独立存放于应用数据目录，不修改系统 Python 或全局 PATH。</div>
+                    <div class="sw-sub" id="voice-rt-subtitle">停止进程仅释放内存，不会删除已下载的本地模型；独立存放于应用数据目录。</div>
                   </div>
                   <button type="button" class="secondary-btn voice-rt-refresh-btn" id="btn-voice-rt-refresh" title="刷新进程与磁盘状态">刷新</button>
                 </div>
@@ -291,6 +230,11 @@
                 当前正在使用开发仓库 <code>voice-engine/.venv</code>，不支持通过界面删除目录（上方仍可随时停止或预热进程）。
               </div>
             </div>
+
+            <div class="group-heading"><span>全局快捷键与手势</span></div>
+            <div class="panel">
+              <div class="shortcut-list" id="shortcut-list"></div>
+            </div>
           </div>
 
           <div class="settings-col">
@@ -331,12 +275,19 @@
               </div>
             </div>
 
-            <div class="group-heading"><span>显示与动效</span></div>
+            <div class="group-heading" id="sec-privacy-group"><span>显示、隐私与桌面互动</span></div>
             <div class="panel panel-flush">
               <div class="switch-row">
                 <div>
+                  <div class="sw-title">防录屏 / 共享屏幕隐身</div>
+                  <div class="sw-sub">在腾讯会议、飞书投屏与录屏中自动完全隐藏桌宠与气泡</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-anti" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div>
                   <div class="sw-title">任务汇报与卡片停靠位置</div>
-                  <div class="sw-sub">碎碎念与日常聊天自动贴合头部 45° 斜上方并智能左右避边；任务汇报与卡片按此停靠</div>
+                  <div class="sw-sub">语音胶囊、任务汇报与气泡卡片按此规则智能锚定人物上方或下方</div>
                 </div>
                 <select id="sel-bubble-position" class="select-input">
                   <option value="smart_vertical">智能上下（默认）</option>
@@ -359,13 +310,34 @@
               <div class="switch-row">
                 <div>
                   <div class="sw-title">整体动作节奏</div>
-                  <div class="sw-sub">叠加在每个动作的独立倍速之上，可在「角色与动作」单独微调每条动作</div>
+                  <div class="sw-sub">叠加在每个动作的独立倍速之上，可在「外观与 3D 角色」单独微调</div>
                 </div>
                 <select id="sel-motion-speed" class="select-input">
                   <option value="calm">舒缓柔和（0.85×）</option>
                   <option value="lively">灵动活力（默认）</option>
                   <option value="fast">元气快节奏（1.18×）</option>
                 </select>
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">自主日常生活小剧场</div>
+                  <div class="sw-sub">空闲时自动切换动作与角色内心独白（贴边时自动暂停）</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-auto-life" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">桌面自由巡逻</div>
+                  <div class="sw-sub">空闲时沿屏幕底部散步、松手带重力微弹落地</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-patrol-enabled" checked /><span class="toggle-track"></span></label>
+              </div>
+              <div class="switch-row">
+                <div>
+                  <div class="sw-title">桌面微光投影</div>
+                  <div class="sw-sub">默认关闭保持纯透明；开启后在角色身后呈现极轻柔光晕</div>
+                </div>
+                <label class="toggle"><input type="checkbox" id="sw-scene-bg" /><span class="toggle-track"></span></label>
               </div>
             </div>
 
@@ -374,7 +346,7 @@
               <div class="switch-row">
                 <div>
                   <div class="sw-title">在程序坞（Dock）显示图标</div>
-                  <div class="sw-sub">开启后常驻程序坞，支持固定、点击唤出及右键退出；关闭后隐藏程序坞图标，仅保留顶部菜单栏</div>
+                  <div class="sw-sub">开启后常驻程序坞；关闭后隐藏程序坞图标，仅保留顶部菜单栏</div>
                 </div>
                 <label class="toggle"><input type="checkbox" id="sw-show-in-dock" checked /><span class="toggle-track"></span></label>
               </div>
@@ -404,12 +376,12 @@
         </div>
       </section>
 
-      <!-- 2. Characters & Motions Tab -->
+      <!-- 2. Appearance, Packs & 3D Tab -->
       <section class="section" id="tab-packs">
         <div class="sec-header">
           <div>
-            <h1 class="sec-title">角色与动作</h1>
-            <p class="sec-desc">按「待机 / 任务中 / 繁忙」一屏配置动作集、播放顺序与切换节奏，任意动作支持实时播放/暂停并与桌面宠物同步。</p>
+            <h1 class="sec-title">外观与 3D 角色</h1>
+            <p class="sec-desc">默认内置 Gemini 大小姐 3D VRM 角色，同时支持导入透明视频素材包与自定义 3D 模型，任意动作实时同步预览。</p>
           </div>
           <div class="sec-actions">
             <button type="button" class="secondary-btn" id="btn-toggle-pack-import">+ 导入素材</button>
@@ -481,12 +453,12 @@
         </div>
       </section>
 
-      <!-- 3. Persona & Voice Tab (Unified Companion Studio · Scheme B) -->
+      <!-- 3. Voice Q&A, Dispatch, TTS & Realtime Hook Tab -->
       <section class="section" id="tab-voice">
         <div class="sec-header">
           <div>
-            <h1 class="sec-title">性格与语音</h1>
-            <p class="sec-desc">温润陪伴体验：解耦待机搭话与聊天输出量，本地 MLX 默认零费用运行，按需扩展商业云端。</p>
+            <h1 class="sec-title">语音与陪伴</h1>
+            <p class="sec-desc">单向任务 TTS 播报 + 按键问答 / 语音派活 / 听写胶囊；预留原生实时语音模型接入位。</p>
           </div>
           <div class="sec-actions">
             <span class="voice-save-toast" id="voice-save-toast" aria-live="polite"></span>
@@ -528,13 +500,6 @@
                 <input type="text" id="cp-name" maxlength="32" placeholder="性格名称（必填）" />
                 <input type="text" id="cp-desc" maxlength="80" placeholder="一句话简介" />
                 <input type="text" id="cp-addr" maxlength="16" placeholder="默认称呼（如：主人 / 老板）" />
-                <select id="cp-jealousy">
-                  <option value="1">吃醋等级 1 · 佛系不吃醋</option>
-                  <option value="2">吃醋等级 2 · 偶尔调侃</option>
-                  <option value="3" selected>吃醋等级 3 · 适中黏人</option>
-                  <option value="4">吃醋等级 4 · 容易炸毛</option>
-                  <option value="5">吃醋等级 5 · 超高醋意</option>
-                </select>
                 <textarea id="cp-prompt" class="full-span" placeholder="核心性格设定 System Prompt（必填）"></textarea>
                 <input type="text" id="cp-sample" class="full-span" placeholder="示例台词（可选）" />
               </div>
@@ -590,9 +555,9 @@
           </div>
         </div>
 
-        <!-- 5.1 Interaction Preferences & Decoupled Chatter vs Verbosity (Scheme B) -->
+        <!-- 3.1 Interaction Preferences -->
         <div class="group-heading" id="sec-persona-group">
-          <span>互动偏好与输出量解耦</span>
+          <span>互动偏好与输出量</span>
           <span class="value-pill">ChatterLevel ≠ VoiceVerbosity</span>
         </div>
         <div class="panel voice-studio-card">
@@ -637,7 +602,7 @@
                 <span class="sw-title">待机主动搭话频率</span>
                 <span class="value-pill voice-pill-accent" id="chatter-pill">适中 · 22–38s</span>
               </div>
-              <div class="sw-sub">仅控制空闲时桌宠主动冒泡碎碎念的间隔，不影响聊天回答篇幅。</div>
+              <div class="sw-sub">仅控制空闲时桌宠主动冒泡碎碎念的间隔，不影响问答回复篇幅。</div>
               <div class="capsule-group" id="chatter-capsules">
                 <button type="button" class="capsule-btn" data-chatter="quiet">安静（55–80s）</button>
                 <button type="button" class="capsule-btn active" data-chatter="normal">适中（22–38s）</button>
@@ -647,11 +612,11 @@
 
             <div class="voice-subcard">
               <div class="persona-pref-head">
-                <span class="sw-title">聊天输出量档位</span>
+                <span class="sw-title">问答输出量档位</span>
                 <span class="value-pill voice-pill-accent" id="verbosity-pill">智能自动 · L0–L3</span>
               </div>
-              <div class="sw-sub">控制语音对话口播篇幅与 L3 声画分离策略，互不干扰待机频率。</div>
-              <div class="capsule-group" id="verbosity-capsules" role="radiogroup" aria-label="聊天输出量档位">
+              <div class="sw-sub">控制语音问答口播篇幅与详卡声画分离策略，互不干扰待机频率。</div>
+              <div class="capsule-group" id="verbosity-capsules" role="radiogroup" aria-label="问答输出量档位">
                 <button type="button" class="capsule-btn active" data-verbosity="auto">智能自动</button>
                 <button type="button" class="capsule-btn" data-verbosity="concise">极简</button>
                 <button type="button" class="capsule-btn" data-verbosity="balanced">精讲</button>
@@ -664,20 +629,20 @@
         <div class="group-heading"><span>性格人设</span></div>
         <div class="card-grid voice-studio-grid" id="persona-grid" style="margin-bottom:16px;"></div>
 
-        <!-- 5.2 Local Voice Engine Primary Zone (Default Zero-Cost Privacy Offline) -->
+        <!-- 3.2 Local Voice Engine (Simplex PTT Q&A / Dispatch / Dictation + One-way TTS) -->
         <div class="group-heading" id="sec-voice-group">
-          <span>本地语音引擎（默认主力 · 隐私离线零费用）</span>
+          <span>本地语音引擎（单向 TTS · 按键录音即用即毁）</span>
           <span class="voice-studio-pill is-success" id="voice-local-badge">本地 MLX 运行 · 0 费用隐私离线</span>
         </div>
         <div class="panel voice-studio-card" id="voice-local-studio-card">
           <div class="voice-local-hero">
             <div style="min-width:0;">
-              <div class="sw-title">Apple Silicon 本地离线主力栈</div>
-              <div class="sw-sub">全部音频默认在本地处理、不上传云端，完整保留全部自定义角色克隆音色。</div>
+              <div class="sw-title">Apple Silicon 本地离线栈（零蓝牙音质降级）</div>
+              <div class="sw-sub">播报走纯单向 AudioManager，待机与播报绝不触碰麦克风；按键松手立即销毁录音管线。</div>
             </div>
             <div class="voice-stack-chips">
               <span class="voice-stack-chip" id="voice-local-stt-chip">STT · Qwen3-ASR（静音修剪 + 300s 保活）</span>
-              <span class="voice-stack-chip" id="voice-local-tts-chip">TTS · Qwen3-TTS（24kHz PCM 流式）</span>
+              <span class="voice-stack-chip" id="voice-local-tts-chip">TTS · Qwen3-TTS（单向音频播报）</span>
             </div>
           </div>
 
@@ -710,149 +675,13 @@
               <div class="switch-row">
                 <div>
                   <div class="sw-title">本地语音识别（STT）后端</div>
-                  <div class="sw-sub">实时草稿走系统原生，松手后由本地 MLX 精转校对（静音修剪 + 300s 保活）</div>
+                  <div class="sw-sub">按键录音实时草稿走系统原生，松手后由本地 MLX 精转校对</div>
                 </div>
                 <select id="sel-stt-backend" class="select-input">
                   <option value="qwen3_asr">Qwen3-ASR 0.6B（推荐）</option>
                   <option value="sensevoice">SenseVoiceSmall（极速轻量）</option>
                   <option value="apple">仅 macOS 系统原生</option>
                 </select>
-              </div>
-
-              <div class="switch-row" style="flex-direction:column; align-items:stretch; gap:5px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px;">
-                  <div>
-                    <div class="sw-title">连续聊天断句等待时间</div>
-                    <div class="sw-sub">免唤醒连续聊天停顿多久后自动收口发送（默认 2.8s）</div>
-                  </div>
-                  <span class="value-pill" id="stt-silence-pill">2.8s</span>
-                </div>
-                <input type="range" id="stt-silence-slider" min="1.0" max="8.0" step="0.2" value="2.8" />
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">神经人声检测（过滤游戏音效 / 键盘杂音）</div>
-                  <div class="sw-sub">本地 TEN-VAD 神经网络前置过滤非人声，零 ASR 误触发</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-neural-vad" checked />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">连续聊天首音锁定（自动忽略游戏角色 / 旁人语音）</div>
-                  <div class="sw-sub">进入连续聊天后自动锁定首音说话人声纹，防止游戏 NPC 与旁人插话</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-speaker-lock" checked />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row" id="row-speaker-lock-mode">
-                <div>
-                  <div class="sw-title">声纹锁定严格度</div>
-                  <div class="sw-sub">环境嘈杂或外放游戏建议选「严格」，单人安静书房可选「宽松」</div>
-                </div>
-                <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
-                  <select id="sel-speaker-lock-mode" class="select-input">
-                    <option value="relaxed">宽松（relaxed）</option>
-                    <option value="balanced">均衡（balanced · 推荐）</option>
-                    <option value="strict">严格（strict）</option>
-                  </select>
-                  <button type="button" class="secondary-btn" id="btn-reset-speaker-lock" title="清除当前会话已锁定的说话人声纹">重置当前说话人声纹</button>
-                </div>
-              </div>
-
-              <!-- Persistent Owner Voiceprint Card -->
-              <div class="owner-vp-card" id="owner-voiceprint-card">
-                <div class="owner-vp-head">
-                  <div class="owner-vp-title-wrap">
-                    <div class="owner-vp-title-row">
-                      <span class="sw-title">主人声纹</span>
-                      <span class="owner-vp-pill is-idle" id="owner-vp-status-pill">未录入 · 当前使用首句动态锁定</span>
-                    </div>
-                    <div class="sw-sub">使用当前麦克风录入 8 秒人声，仅在本地保存声纹向量（不保存原始录音），进入连续聊天即刻锁定。</div>
-                  </div>
-                  <div class="owner-vp-actions" id="owner-vp-actions">
-                    <button type="button" class="primary-btn" id="btn-owner-vp-enroll">录入我的声纹（约 8 秒）</button>
-                    <button type="button" class="secondary-btn" id="btn-owner-vp-reenroll" style="display:none;">重新录入</button>
-                    <button type="button" class="secondary-btn owner-vp-danger-btn" id="btn-owner-vp-delete" style="display:none;">删除声纹</button>
-                  </div>
-                </div>
-
-                <div class="owner-vp-recorder" id="owner-vp-recorder" style="display:none;">
-                  <div class="owner-vp-rec-top">
-                    <span class="owner-vp-rec-state" id="owner-vp-rec-state">
-                      <span class="owner-vp-rec-dot" id="owner-vp-rec-dot"></span>
-                      <span id="owner-vp-rec-label">正在录音 · 请以自然音量朗读下方句子</span>
-                    </span>
-                    <span class="value-pill" id="owner-vp-timer">0.0s / 8.0s</span>
-                  </div>
-                  <blockquote class="owner-vp-prompt">
-                    “嘿，我是你的主人，今天也要一起写代码、查日志，顺便陪我聊聊天呀。外面如果有点吵，记得只听我的声音哦。”
-                  </blockquote>
-                  <div class="owner-vp-meter-row">
-                    <div class="owner-vp-meter-track" aria-label="麦克风输入音量">
-                      <div class="owner-vp-meter-fill" id="owner-vp-level-fill"></div>
-                    </div>
-                    <span class="owner-vp-voiced-meta" id="owner-vp-voiced-meta">已录人声 0.0s</span>
-                  </div>
-                  <div class="owner-vp-rec-actions">
-                    <button type="button" class="primary-btn" id="btn-owner-vp-finish" disabled>提前完成</button>
-                    <button type="button" class="secondary-btn" id="btn-owner-vp-cancel">取消</button>
-                  </div>
-                </div>
-
-                <div class="owner-vp-banner" id="owner-vp-banner" style="display:none;"></div>
-
-                <div class="mic-iso-row" id="mic-isolation-row" style="display:none;">
-                  <span class="mic-iso-badge is-on" id="mic-isolation-badge">系统语音突显已开启（Mac 3麦阵列定向收音）</span>
-                </div>
-              </div>
-
-              <div class="switch-row" id="row-speaker-guest-bypass">
-                <div>
-                  <div class="sw-title">访客模式（临时关闭主人锁）</div>
-                  <div class="sw-sub">开启后临时放行所有说话人（仍保留人声检测），适合朋友或同事一起对话</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-speaker-guest-bypass" />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row" id="row-speaker-guest-wake">
-                <div>
-                  <div class="sw-title">喊称呼临时解锁旁人（30秒客串）</div>
-                  <div class="sw-sub" id="guest-wake-dynamic-hint">喊「当前角色」或「小宠物 / 桌宠」可解锁旁人提问，30秒内可连续追问</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-speaker-guest-wake" checked />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row" id="row-speaker-guest-wake-words">
-                <div>
-                  <div class="sw-title">额外唤醒昵称（可选）</div>
-                  <div class="sw-sub">支持逗号分隔多个自定义称呼，旁人开口喊到即可触发 30 秒客串窗口</div>
-                </div>
-                <input type="text" id="input-speaker-guest-wake-words" class="guest-wake-words-input" maxlength="160" placeholder="如：小可爱, 搭档" />
-              </div>
-
-              <div class="switch-row" id="row-speaker-overlap-sep">
-                <div>
-                  <div class="sw-title">同秒抢话人声分离（VoxLock）</div>
-                  <div class="sw-sub" id="speaker-overlap-sep-sub">未检测到本地 VoxLock 模型（当前使用 1 秒滑动窗切片）</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-speaker-overlap-sep" checked />
-                  <span class="toggle-track"></span>
-                </label>
               </div>
             </div>
 
@@ -862,7 +691,7 @@
                 <div class="persona-pref-head" style="width:100%;">
                   <div>
                     <div class="sw-title">个人专词本（SSOT 热词与音素纠错）</div>
-                    <div class="sw-sub">自定义专词优先置顶；每次识别动态精选上限 15 词注入本地 ASR + ~10ms 模糊音素纠错。</div>
+                    <div class="sw-sub">自定义专词优先置顶；每次识别动态精选上限 15 词注入本地 ASR 校对。</div>
                   </div>
                   <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
                     <span class="value-pill" id="stt-hotwords-count">0 词 · 动态精选 ≤15</span>
@@ -887,17 +716,10 @@
             <div class="voice-hk-grid">
               <div class="voice-hk-card">
                 <div class="voice-hk-top">
-                  <span class="voice-hk-name">短输入 · 按住 / 锁定</span>
+                  <span class="voice-hk-name">按键问答 / 听写胶囊</span>
                   <div class="voice-hk-caps"><kbd>Right ⌥</kbd><kbd>⌥ Space</kbd></div>
                 </div>
                 <div class="voice-hk-desc">按住说话松手润色；双击锁定长口述，<code>Tab</code> 切去向、<code>Esc</code> 零残留取消</div>
-              </div>
-              <div class="voice-hk-card">
-                <div class="voice-hk-top">
-                  <span class="voice-hk-name">全双工连续聊天</span>
-                  <div class="voice-hk-caps"><kbd>⌥ ⌃ Space</kbd></div>
-                </div>
-                <div class="voice-hk-desc">免唤醒实时开关；支持自然停顿防抢话与播报中随时插话打断</div>
               </div>
               <div class="voice-hk-card">
                 <div class="voice-hk-top">
@@ -906,7 +728,29 @@
                 </div>
                 <div class="voice-hk-desc">按住口述需求直接派发至当前已连接的侧边栏 AI Agent 执行</div>
               </div>
+              <div class="voice-hk-card">
+                <div class="voice-hk-top">
+                  <span class="voice-hk-name">实时语音（预留入口）</span>
+                  <div class="voice-hk-caps"><kbd>⌥ ⌃ Space</kbd></div>
+                </div>
+                <div class="voice-hk-desc">为未来原生实时语音模型预留的轻量入口，当前保持零后台常驻</div>
+              </div>
             </div>
+          </div>
+        </div>
+
+        <!-- 3.3 Reserved Future Realtime Voice Provider Hook -->
+        <div class="group-heading">
+          <span>实时语音模型接入位（预留）</span>
+          <span class="value-pill" id="realtime-provider-badge">未接入 · none</span>
+        </div>
+        <div class="panel voice-studio-card realtime-hook-card" id="realtime-voice-card">
+          <div class="realtime-hook-meta">
+            <div class="sw-title">原生实时语音模型扩展槽（Gemini Live / OpenAI Realtime）</div>
+            <div class="sw-sub" id="realtime-provider-desc">当前未配置实时语音模型，已移除高耗电自研双工链路；待接入原生实时模型后即可通过 <code>⌥ ⌃ Space</code> 或悬浮条一键开启。</div>
+          </div>
+          <div class="realtime-hook-actions">
+            <button type="button" class="secondary-btn" id="btn-trigger-realtime-voice">体验预留入口 (⌥⌃Space)</button>
           </div>
         </div>
 
@@ -917,7 +761,6 @@
             <select id="audition-emotion" style="width:110px;">
               <option value="tsundere">傲娇</option>
               <option value="happy">开心</option>
-              <option value="jealous">吃醋</option>
               <option value="shy">害羞</option>
               <option value="neutral">日常</option>
               <option value="worried">担心</option>
@@ -931,7 +774,7 @@
 
         <div class="card-grid voice-studio-grid" id="voice-grid" style="margin-bottom:16px;"></div>
 
-        <!-- 5.3 Optional Commercial Cloud Provider Extension (Collapsed & OFF by Default) -->
+        <!-- 3.4 Optional Commercial Cloud Provider Extension (Collapsed & OFF by Default) -->
         <div class="group-heading">
           <span>商业云端 Provider 可选扩展</span>
           <span class="voice-studio-pill is-success">默认纯本地零费用，仅按需开启</span>
@@ -945,7 +788,7 @@
                   <span class="sw-title">商业云端语音 Provider 扩展</span>
                   <span class="voice-studio-pill is-success">默认纯本地零费用，仅按需开启</span>
                 </div>
-                <div class="sw-sub">如需极致中英混读识别或云端合成，可展开配置自有 API Key；未开启时绝不发起任何外部请求。</div>
+                <div class="sw-sub">如需云端识别或云端合成，可展开配置自有 API Key；未开启时绝不发起任何外部请求。</div>
               </div>
             </button>
             <div class="cloud-header-switch">
@@ -1120,7 +963,7 @@
         <div class="sec-header">
           <div>
             <h1 class="sec-title">Agent 接入</h1>
-            <p class="sec-desc">统一接入 Antigravity、Claude Code、Codex、Cursor、WorkBuddy 与 DSH。</p>
+            <p class="sec-desc">统一接入 Antigravity、Claude Code、Codex、Cursor、WorkBuddy 与 DSH，支持语音派活与任务完成播报。</p>
           </div>
           <div class="sec-actions">
             <button type="button" class="secondary-btn" id="btn-refresh-agents">重新扫描</button>
@@ -1158,7 +1001,7 @@
           <div class="agent-snippet" id="agent-generic-snippet"># 1. 通用 CLI 钩子（macOS / Windows 通用）
 agy-petd hook --agent generic --event Stop
 
-# 2. HTTP Webhook 事件推送（status: working / thinking / approval / done / error）
+# 2. HTTP Webhook 事件推送（status: working / thinking / done / error）
 curl -X POST http://127.0.0.1:17388/api/agents/generic/event \
   -H 'Content-Type: application/json' \
   -d '{"status":"done","summary":"构建与测试全部通过"}'
@@ -1168,229 +1011,13 @@ agy-petd agents
 agy-petd install-agent --agent claude --agent cursor --agent codex</div>
         </details>
       </section>
-
-      <!-- 5. System Awareness & Security Tab (Unified from Sysmon + Privacy) -->
-      <section class="section" id="tab-security">
-        <div class="sec-header">
-          <div>
-            <h1 class="sec-title">感知与安全</h1>
-            <p class="sec-desc">管理电脑状态感知、隐私防录屏、审批拦截、桌面互动与全局快捷键。</p>
-          </div>
-          <div class="sec-actions">
-            <button type="button" class="secondary-btn" id="btn-open-sys-card">展开桌面状态卡</button>
-          </div>
-        </div>
-
-        <div class="settings-two-col settings-two-col-top">
-          <div class="settings-col">
-            <!-- Privacy & Interaction -->
-            <div class="group-heading" id="sec-privacy-group"><span>隐私与桌面互动</span></div>
-            <div class="panel panel-flush">
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">防录屏 / 共享屏幕隐身</div>
-                  <div class="sw-sub">在腾讯会议、飞书投屏与录屏中自动完全隐藏桌宠与气泡</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-anti" checked />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">高危命令气泡弹窗拦截</div>
-                  <div class="sw-sub">关闭时仅在状态胶囊展示待审批数量，由 IDE 自行确认（默认关闭）</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-approval-enabled" />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">吃醋彩蛋</div>
-                  <div class="sw-sub">切到 Cursor / Claude / ChatGPT 停留超过 3 秒时触发互动提醒</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-jealous" checked />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">自主日常生活小剧场</div>
-                  <div class="sw-sub">空闲时自动切换动作与角色内心独白（贴边时自动暂停）</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-auto-life" checked />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">桌面自由巡逻</div>
-                  <div class="sw-sub">空闲时沿屏幕底部散步、松手带重力微弹落地</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-patrol-enabled" checked />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">桌面微光投影</div>
-                  <div class="sw-sub">默认关闭保持纯透明；开启后在角色身后呈现极轻柔光晕</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-scene-bg" />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-            </div>
-
-            <!-- Global Shortcuts -->
-            <div class="group-heading"><span>全局快捷键与手势</span></div>
-            <div class="panel">
-              <div class="shortcut-list" id="shortcut-list">
-                <div class="kbd-item"><div class="kbd-row"><span>开启/关闭连续聊天模式</span><kbd>⌥ ⌃ Space</kbd></div></div>
-                <div class="kbd-item"><div class="kbd-row"><span>按住语音对话</span><kbd>⌥ Space</kbd></div></div>
-                <div class="kbd-item"><div class="kbd-row"><span>按住直发侧边栏任务</span><kbd>⌥ ⇧ Space</kbd></div></div>
-                <div class="kbd-item"><div class="kbd-row"><span>悬停宠物无级缩放</span><kbd>⌘ + 滚轮</kbd></div></div>
-                <div class="kbd-item"><div class="kbd-row"><span>拖到边缘按住 2 秒贴边</span><kbd>按住贴边</kbd></div></div>
-                <div class="kbd-item"><div class="kbd-row"><span>贴边时上下拖调位置 · 向内拉出取消</span><kbd>沿边滑轨</kbd></div></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="settings-col">
-            <!-- System Monitor & Mood -->
-            <div class="group-heading" id="sec-sysmon-group">
-              <span>电脑状态感知</span>
-              <span class="value-pill" id="sys-live-scene">检测中…</span>
-            </div>
-            <div class="panel" id="sys-live-panel">
-              <div class="shortcut-list" id="sys-live-grid" style="margin-bottom:10px;">
-                <div class="kbd-item"><div class="kbd-row"><span>CPU / 内存</span><kbd id="sys-live-cpu">CPU --% · MEM --%</kbd></div></div>
-                <div class="kbd-item"><div class="kbd-row"><span>温度 / 屏幕</span><kbd id="sys-live-thermal">正常 · 1 屏</kbd></div></div>
-                <div class="kbd-item"><div class="kbd-row"><span>电源 / 电池</span><kbd id="sys-live-power">--</kbd></div></div>
-                <div class="kbd-item"><div class="kbd-row"><span>网络 / 会议</span><kbd id="sys-live-net">在线</kbd></div></div>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">头顶状态标签显示策略</div>
-                  <div class="sw-sub">默认仅在异常提醒时显示，平时保持清爽</div>
-                </div>
-                <select id="sel-top-pill-mode" class="select-input">
-                  <option value="abnormal">仅异常提醒时显示</option>
-                  <option value="hover">鼠标悬停时显示</option>
-                  <option value="hidden">始终隐藏</option>
-                </select>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">当前心情 / 状态模式</div>
-                  <div class="sw-sub">自动感知或手动固定当前状态胶囊</div>
-                </div>
-                <select id="sel-manual-mood" class="select-input">
-                  <option value="">自动感知（推荐）</option>
-                  <option value="off">关闭头顶心情/状态</option>
-                  <optgroup label="工作与专注">
-                    <option value="coding">写代码中</option>
-                    <option value="focus">深度心流</option>
-                    <option value="debug">Debug 救火</option>
-                    <option value="ai_sprint">AI 狂飙中</option>
-                    <option value="dnd">开会勿扰</option>
-                  </optgroup>
-                  <optgroup label="摸鱼与生活">
-                    <option value="eating">干饭时间</option>
-                    <option value="coffee">咖啡续命</option>
-                    <option value="music">听歌放松</option>
-                    <option value="boba">奶茶续命</option>
-                    <option value="late_night">深夜修仙</option>
-                  </optgroup>
-                  <optgroup label="情绪与陪伴">
-                    <option value="happy">心情超好</option>
-                    <option value="need_pet">求摸摸头</option>
-                    <option value="busy_grump">勿cue</option>
-                    <option value="sleepy">犯困充电</option>
-                  </optgroup>
-                </select>
-              </div>
-
-              <div class="switch-row">
-                <div>
-                  <div class="sw-title">电脑状态实时感知总开关</div>
-                  <div class="sw-sub">监测性能、电量、网络、开会静音与久坐关怀</div>
-                </div>
-                <label class="toggle">
-                  <input type="checkbox" id="sw-sys-enabled" checked />
-                  <span class="toggle-track"></span>
-                </label>
-              </div>
-
-              <div class="switch-row">
-                <div class="sw-title">性能与温度告警（CPU / 内存 / 发烫）</div>
-                <label class="toggle"><input type="checkbox" id="sw-sys-perf" checked /><span class="toggle-track"></span></label>
-              </div>
-              <div class="switch-row">
-                <div class="sw-title">电源与外设联动（低电量 / 耳机 / 外接屏）</div>
-                <label class="toggle"><input type="checkbox" id="sw-sys-power" checked /><span class="toggle-track"></span></label>
-              </div>
-              <div class="switch-row">
-                <div class="sw-title">网络状态感知（断网 / 重连）</div>
-                <label class="toggle"><input type="checkbox" id="sw-sys-network" checked /><span class="toggle-track"></span></label>
-              </div>
-              <div class="switch-row">
-                <div class="sw-title">作息与健康关怀（久坐 90m / 熬夜提醒）</div>
-                <label class="toggle"><input type="checkbox" id="sw-sys-wellness" checked /><span class="toggle-track"></span></label>
-              </div>
-              <div class="switch-row">
-                <div class="sw-title">开会免打扰（摄像头/麦克风自动静音）</div>
-                <label class="toggle"><input type="checkbox" id="sw-sys-scene" checked /><span class="toggle-track"></span></label>
-              </div>
-              <div class="switch-row" style="padding-bottom:2px;">
-                <div class="sw-title">紧急状态轻提示音</div>
-                <label class="toggle"><input type="checkbox" id="sw-sys-sound" checked /><span class="toggle-track"></span></label>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Low-frequency Self-Test & Preview Tools (Collapsed by default) -->
-        <details class="native-disclosure">
-          <summary>调试与自检 · 一键预览浮层与系统状态动作</summary>
-          <div class="test-btn-row">
-            <button type="button" class="secondary-btn" id="btn-test-showcase">轮播演示全部动作</button>
-            <button type="button" class="secondary-btn" id="btn-test-jealous">测试吃醋反应</button>
-            <button type="button" class="secondary-btn" id="btn-test-approval">测试高风险审批卡</button>
-            <button type="button" class="secondary-btn" id="btn-test-quota">刷新并展示额度卡</button>
-            <button type="button" class="secondary-btn" data-sys-test="overheat" data-sys-detail="CPU 94% · node 182%">模拟 CPU 飙升</button>
-            <button type="button" class="secondary-btn" data-sys-test="swap_stress" data-sys-detail="Swap 4.8GB · 内存 89%">模拟 Swap 暴涨</button>
-            <button type="button" class="secondary-btn" data-sys-test="low_battery" data-sys-detail="16%">模拟低电量</button>
-            <button type="button" class="secondary-btn" data-sys-test="power_plugged" data-sys-detail="电量 68%">模拟插上电源</button>
-            <button type="button" class="secondary-btn" data-sys-test="offline" data-sys-detail="网络已断开">模拟断网</button>
-            <button type="button" class="secondary-btn" data-sys-test="headphones_connected" data-sys-detail="AirPods Pro">模拟连上耳机</button>
-            <button type="button" class="secondary-btn" data-sys-test="meeting" data-sys-detail="mic">模拟开会静音</button>
-            <button type="button" class="secondary-btn" data-sys-test="wellness" data-sys-detail="90 分钟">模拟久坐提醒</button>
-          </div>
-        </details>
-      </section>
     </main>
   </div>
-
 
 <script src="./settings/core.js"></script>
 <script src="./settings/tab-general.js"></script>
 <script src="./settings/tab-packs.js"></script>
 <script src="./settings/tab-persona.js"></script>
 <script src="./settings/tab-agents.js"></script>
-<script src="./settings/tab-system.js"></script>
 </body>
 </html>

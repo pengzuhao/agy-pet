@@ -24,13 +24,12 @@ struct BubblePayload: Codable, Equatable {
     let emotion: String
     let ttlMs: Int
     let kind: String
-    let systemEvent: String?
     let category: String?
     let actions: [String]?
     let richActions: [BubbleAction]?
 
     enum CodingKeys: String, CodingKey {
-        case id, text, emotion, ttlMs, kind, systemEvent, category, actions
+        case id, text, emotion, ttlMs, kind, category, actions
     }
 
     init(
@@ -39,7 +38,6 @@ struct BubblePayload: Codable, Equatable {
         emotion: String = "neutral",
         ttlMs: Int = 5000,
         kind: String = "status",
-        systemEvent: String? = nil,
         category: String? = nil,
         actions: [String]? = nil,
         richActions: [BubbleAction]? = nil
@@ -49,7 +47,6 @@ struct BubblePayload: Codable, Equatable {
         self.emotion = emotion
         self.ttlMs = ttlMs
         self.kind = kind
-        self.systemEvent = systemEvent
         self.category = category
         self.actions = actions
         self.richActions = richActions
@@ -62,7 +59,6 @@ struct BubblePayload: Codable, Equatable {
         self.emotion = (try? c.decode(String.self, forKey: .emotion)) ?? "neutral"
         self.ttlMs = (try? c.decode(Int.self, forKey: .ttlMs)) ?? 5000
         self.kind = (try? c.decode(String.self, forKey: .kind)) ?? "status"
-        self.systemEvent = try? c.decode(String.self, forKey: .systemEvent)
         self.category = try? c.decode(String.self, forKey: .category)
 
         if let strActions = try? c.decode([String].self, forKey: .actions) {
@@ -70,13 +66,7 @@ struct BubblePayload: Codable, Equatable {
             self.richActions = nil
         } else if let objActions = try? c.decode([BubbleAction].self, forKey: .actions) {
             self.richActions = objActions
-            self.actions = objActions.map { act in
-                switch act.kind {
-                case "processes", "top_procs": return "top_procs"
-                case "snooze", "snooze_1h": return "snooze_1h"
-                default: return act.kind
-                }
-            }
+            self.actions = objActions.map(\.kind)
         } else {
             self.actions = nil
             self.richActions = nil
@@ -90,132 +80,9 @@ struct BubblePayload: Codable, Equatable {
         try c.encode(emotion, forKey: .emotion)
         try c.encode(ttlMs, forKey: .ttlMs)
         try c.encode(kind, forKey: .kind)
-        try c.encodeIfPresent(systemEvent, forKey: .systemEvent)
         try c.encodeIfPresent(category, forKey: .category)
         try c.encodeIfPresent(actions, forKey: .actions)
     }
-}
-
-struct ProcessStat: Codable, Equatable {
-    let name: String
-    let cpuPercent: Double
-    let memPercent: Double
-}
-
-struct SystemMetrics: Codable, Equatable {
-    var cpuPercent: Int
-    var memoryPercent: Int
-    var swapUsedMB: Int
-    var thermalState: String        // nominal | fair | serious | critical
-    var thermalLabel: String        // 正常 | 温热 | 发烫 | 过热降频
-    var hasBattery: Bool
-    var batteryPercent: Int
-    var isCharging: Bool
-    var isPluggedIn: Bool
-    var isOnline: Bool
-    var networkType: String         // wifi | wired | other | offline
-    var inMeeting: Bool
-    var meetingReason: String       // "" | "mic" | "camera" | "app"
-    var audioPlaying: Bool
-    var audioOutputName: String
-    var headphonesConnected: Bool
-    var displayCount: Int
-    var externalDisplayConnected: Bool
-    var activeScene: String         // coding_focus | music | video_chill | meeting | browser | chat | idle
-    var activeAppName: String
-    var mood: String                // normal | overheat | mem_stress | low_battery | charging | offline | meeting | music | wellness
-    var badges: [String]            // e.g. ["meeting", "overheat", "low_battery", "offline", "music"]
-    var topProcesses: [ProcessStat]
-    var activeMinutes: Int
-    var updatedAt: String
-
-    static let initial = SystemMetrics(
-        cpuPercent: 0,
-        memoryPercent: 0,
-        swapUsedMB: 0,
-        thermalState: "nominal",
-        thermalLabel: "正常",
-        hasBattery: false,
-        batteryPercent: 100,
-        isCharging: false,
-        isPluggedIn: true,
-        isOnline: true,
-        networkType: "wifi",
-        inMeeting: false,
-        meetingReason: "",
-        audioPlaying: false,
-        audioOutputName: "",
-        headphonesConnected: false,
-        displayCount: 1,
-        externalDisplayConnected: false,
-        activeScene: "idle",
-        activeAppName: "",
-        mood: "normal",
-        badges: [],
-        topProcesses: [],
-        activeMinutes: 0,
-        updatedAt: ""
-    )
-}
-
-struct SystemEventResponse: Codable {
-    let ok: Bool
-    let eventType: String?
-    let state: String?
-    let mood: String?
-    let effect: String?
-    let bubble: BubblePayload?
-    let cue: String?
-    let suppressed: Bool?
-    let reason: String?
-}
-
-struct ApprovalRequest: Codable, Equatable {
-    let requestId: String
-    let agentId: String?
-    let agentName: String?
-    let toolName: String
-    let summary: String
-    let command: String
-    let timeoutSec: Int
-    let conversationId: String?
-
-    init(
-        requestId: String,
-        toolName: String,
-        summary: String,
-        command: String,
-        timeoutSec: Int = 30,
-        conversationId: String? = nil,
-        agentId: String? = nil,
-        agentName: String? = nil
-    ) {
-        self.requestId = requestId
-        self.agentId = agentId
-        self.agentName = agentName
-        self.toolName = toolName
-        self.summary = summary
-        self.command = command
-        self.timeoutSec = timeoutSec
-        self.conversationId = conversationId
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.requestId = (try? c.decode(String.self, forKey: .requestId)) ?? UUID().uuidString
-        self.agentId = try? c.decode(String.self, forKey: .agentId)
-        self.agentName = try? c.decode(String.self, forKey: .agentName)
-        self.toolName = (try? c.decode(String.self, forKey: .toolName)) ?? "run_command"
-        self.summary = (try? c.decode(String.self, forKey: .summary)) ?? "高风险命令请求"
-        self.command = (try? c.decode(String.self, forKey: .command)) ?? ""
-        self.timeoutSec = (try? c.decode(Int.self, forKey: .timeoutSec)) ?? 30
-        self.conversationId = try? c.decode(String.self, forKey: .conversationId)
-    }
-}
-
-struct ApprovalResolved: Codable, Equatable {
-    let requestId: String
-    let decision: String
 }
 
 struct AudioPlayEvent: Codable, Equatable {
@@ -275,14 +142,6 @@ struct AudioStopEvent: Codable, Equatable {
         self.reason = try? c.decode(String.self, forKey: .reason)
         self.gen = try? c.decode(UInt64.self, forKey: .gen)
     }
-}
-
-enum ChatModePhase: String, Codable, Equatable {
-    case off
-    case listening
-    case thinking
-    case speaking
-    case paused
 }
 
 struct VoiceTurnDoneEvent: Codable, Equatable {
@@ -347,7 +206,6 @@ struct ActiveSessionInfo: Codable, Equatable {
     let cwd: String?
     let lastTool: String?
     let lastUserInput: String?
-    let approvalSummary: String?
     let status: String
     let startedAt: String?
     let updatedAt: String?
@@ -389,63 +247,32 @@ struct QuotaData: Codable, Equatable {
 struct DaemonStateSnapshot: Codable {
     let state: String
     let bubble: BubblePayload?
-    let approval: ApprovalRequest?
     let quota: QuotaData?
     let activeSessions: [ActiveSessionInfo]?
-    let pendingApprovals: Int?
     let completedTasks: [CompletedTaskInfo]?
     let config: AppConfig?
     let showcaseActive: Bool?
     let showcaseStep: Int?
     let showcaseTotal: Int?
-    let snoozedCategoryNames: [String]?
 
     enum CodingKeys: String, CodingKey {
-        case state, bubble, approval, quota, activeSessions, pendingApprovals, completedTasks, config
-        case showcaseActive, showcaseStep, showcaseTotal, snoozedCategories
+        case state, bubble, quota, activeSessions, completedTasks, config
+        case showcaseActive, showcaseStep, showcaseTotal
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.state = (try? c.decode(String.self, forKey: .state)) ?? "idle"
         self.bubble = try? c.decode(BubblePayload.self, forKey: .bubble)
-        self.approval = try? c.decode(ApprovalRequest.self, forKey: .approval)
         self.quota = try? c.decode(QuotaData.self, forKey: .quota)
         self.activeSessions = try? c.decode([ActiveSessionInfo].self, forKey: .activeSessions)
-        self.pendingApprovals = try? c.decode(Int.self, forKey: .pendingApprovals)
         self.completedTasks = try? c.decode([CompletedTaskInfo].self, forKey: .completedTasks)
         self.config = try? c.decode(AppConfig.self, forKey: .config)
         self.showcaseActive = try? c.decode(Bool.self, forKey: .showcaseActive)
         self.showcaseStep = try? c.decode(Int.self, forKey: .showcaseStep)
         self.showcaseTotal = try? c.decode(Int.self, forKey: .showcaseTotal)
-        if let arr = try? c.decode([String].self, forKey: .snoozedCategories) {
-            self.snoozedCategoryNames = arr
-        } else if let strMap = try? c.decode([String: String].self, forKey: .snoozedCategories) {
-            self.snoozedCategoryNames = Array(strMap.keys)
-        } else if let numMap = try? c.decode([String: Double].self, forKey: .snoozedCategories) {
-            self.snoozedCategoryNames = Array(numMap.keys)
-        } else {
-            self.snoozedCategoryNames = nil
-        }
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(state, forKey: .state)
-        try c.encodeIfPresent(bubble, forKey: .bubble)
-        try c.encodeIfPresent(approval, forKey: .approval)
-        try c.encodeIfPresent(quota, forKey: .quota)
-        try c.encodeIfPresent(activeSessions, forKey: .activeSessions)
-        try c.encodeIfPresent(pendingApprovals, forKey: .pendingApprovals)
-        try c.encodeIfPresent(completedTasks, forKey: .completedTasks)
-        try c.encodeIfPresent(config, forKey: .config)
-        try c.encodeIfPresent(showcaseActive, forKey: .showcaseActive)
-        try c.encodeIfPresent(showcaseStep, forKey: .showcaseStep)
-        try c.encodeIfPresent(showcaseTotal, forKey: .showcaseTotal)
-        try c.encodeIfPresent(snoozedCategoryNames, forKey: .snoozedCategories)
     }
 }
-
 
 struct ShowcaseResponse: Codable {
     let ok: Bool
@@ -473,8 +300,8 @@ struct HealthResponse: Codable {
     let sttStatus: String?
     let companionStatus: String?
     let petWindowEnabled: Bool?
-    let systemMonitorEnabled: Bool?
     let runtimeMode: String?
+    let realtimeProvider: String?
 
     init(
         ok: Bool,
@@ -487,8 +314,8 @@ struct HealthResponse: Codable {
         sttStatus: String? = nil,
         companionStatus: String? = nil,
         petWindowEnabled: Bool? = nil,
-        systemMonitorEnabled: Bool? = nil,
-        runtimeMode: String? = nil
+        runtimeMode: String? = nil,
+        realtimeProvider: String? = nil
     ) {
         self.ok = ok
         self.version = version
@@ -500,8 +327,8 @@ struct HealthResponse: Codable {
         self.sttStatus = sttStatus
         self.companionStatus = companionStatus
         self.petWindowEnabled = petWindowEnabled
-        self.systemMonitorEnabled = systemMonitorEnabled
         self.runtimeMode = runtimeMode
+        self.realtimeProvider = realtimeProvider
     }
 }
 
@@ -559,24 +386,6 @@ struct VoiceTranscribeResponse: Codable {
     let degraded: Bool
     let filtered: Bool
     let filterReason: String?
-    let hasSpeech: Bool?
-    let speechSec: Double?
-    let speechRatio: Double?
-    let speakerScore: Double?
-    let threshold: Double?
-    let lockState: String?
-    let enrolledSpeechSec: Double?
-    let rejectedStreak: Int?
-    let ownerEnrolled: Bool?
-    let ownerSpeechSec: Double?
-    let lockSource: String?
-    let guestWakeMatched: String?
-    let overlapSliced: Bool?
-    let tseApplied: Bool?
-    let tseBackend: String?
-    let tseLatencyMs: Int?
-    let multiSpeakerDetected: Bool?
-    let distinctSpeakers: Int?
 
     enum CodingKeys: String, CodingKey {
         case ok, text, rawText, raw_text, backend, engine
@@ -584,24 +393,6 @@ struct VoiceTranscribeResponse: Codable {
         case trimmedMs, trimmed_ms, latencyMs, latency_ms
         case language, emotion, degraded
         case filtered, filterReason, filter_reason
-        case hasSpeech, has_speech
-        case speechSec, speech_sec
-        case speechRatio, speech_ratio
-        case speakerScore, speaker_score
-        case threshold
-        case lockState, lock_state
-        case enrolledSpeechSec, enrolled_speech_sec
-        case rejectedStreak, rejected_streak
-        case ownerEnrolled, owner_enrolled
-        case ownerSpeechSec, owner_speech_sec
-        case lockSource, lock_source
-        case guestWakeMatched, guest_wake_matched
-        case overlapSliced, overlap_sliced
-        case tseApplied, tse_applied
-        case tseBackend, tse_backend
-        case tseLatencyMs, tse_latency_ms
-        case multiSpeakerDetected, multi_speaker_detected
-        case distinctSpeakers, distinct_speakers
     }
 
     init(
@@ -617,25 +408,7 @@ struct VoiceTranscribeResponse: Codable {
         emotion: String? = nil,
         degraded: Bool = false,
         filtered: Bool = false,
-        filterReason: String? = nil,
-        hasSpeech: Bool? = nil,
-        speechSec: Double? = nil,
-        speechRatio: Double? = nil,
-        speakerScore: Double? = nil,
-        threshold: Double? = nil,
-        lockState: String? = nil,
-        enrolledSpeechSec: Double? = nil,
-        rejectedStreak: Int? = nil,
-        ownerEnrolled: Bool? = nil,
-        ownerSpeechSec: Double? = nil,
-        lockSource: String? = nil,
-        guestWakeMatched: String? = nil,
-        overlapSliced: Bool? = nil,
-        tseApplied: Bool? = nil,
-        tseBackend: String? = nil,
-        tseLatencyMs: Int? = nil,
-        multiSpeakerDetected: Bool? = nil,
-        distinctSpeakers: Int? = nil
+        filterReason: String? = nil
     ) {
         self.ok = ok
         self.text = text
@@ -650,24 +423,6 @@ struct VoiceTranscribeResponse: Codable {
         self.degraded = degraded
         self.filtered = filtered
         self.filterReason = filterReason
-        self.hasSpeech = hasSpeech
-        self.speechSec = speechSec
-        self.speechRatio = speechRatio
-        self.speakerScore = speakerScore
-        self.threshold = threshold
-        self.lockState = lockState
-        self.enrolledSpeechSec = enrolledSpeechSec
-        self.rejectedStreak = rejectedStreak
-        self.ownerEnrolled = ownerEnrolled
-        self.ownerSpeechSec = ownerSpeechSec
-        self.lockSource = lockSource
-        self.guestWakeMatched = guestWakeMatched
-        self.overlapSliced = overlapSliced
-        self.tseApplied = tseApplied
-        self.tseBackend = tseBackend
-        self.tseLatencyMs = tseLatencyMs
-        self.multiSpeakerDetected = multiSpeakerDetected
-        self.distinctSpeakers = distinctSpeakers
     }
 
     init(from decoder: Decoder) throws {
@@ -700,44 +455,6 @@ struct VoiceTranscribeResponse: Codable {
         let rawReason = (try? c.decode(String.self, forKey: .filterReason))
             ?? (try? c.decode(String.self, forKey: .filter_reason))
         self.filterReason = (rawReason?.isEmpty == false) ? rawReason : nil
-        self.hasSpeech = (try? c.decode(Bool.self, forKey: .hasSpeech))
-            ?? (try? c.decode(Bool.self, forKey: .has_speech))
-        self.speechSec = (try? c.decode(Double.self, forKey: .speechSec))
-            ?? (try? c.decode(Double.self, forKey: .speech_sec))
-        self.speechRatio = (try? c.decode(Double.self, forKey: .speechRatio))
-            ?? (try? c.decode(Double.self, forKey: .speech_ratio))
-        self.speakerScore = (try? c.decode(Double.self, forKey: .speakerScore))
-            ?? (try? c.decode(Double.self, forKey: .speaker_score))
-        self.threshold = try? c.decode(Double.self, forKey: .threshold)
-        self.lockState = (try? c.decode(String.self, forKey: .lockState))
-            ?? (try? c.decode(String.self, forKey: .lock_state))
-        self.enrolledSpeechSec = (try? c.decode(Double.self, forKey: .enrolledSpeechSec))
-            ?? (try? c.decode(Double.self, forKey: .enrolled_speech_sec))
-        self.rejectedStreak = (try? c.decode(Int.self, forKey: .rejectedStreak))
-            ?? (try? c.decode(Int.self, forKey: .rejected_streak))
-        self.ownerEnrolled = (try? c.decode(Bool.self, forKey: .ownerEnrolled))
-            ?? (try? c.decode(Bool.self, forKey: .owner_enrolled))
-        self.ownerSpeechSec = (try? c.decode(Double.self, forKey: .ownerSpeechSec))
-            ?? (try? c.decode(Double.self, forKey: .owner_speech_sec))
-        let rawLockSource = (try? c.decode(String.self, forKey: .lockSource))
-            ?? (try? c.decode(String.self, forKey: .lock_source))
-        self.lockSource = (rawLockSource?.isEmpty == false) ? rawLockSource : nil
-        let rawGuestWake = (try? c.decode(String.self, forKey: .guestWakeMatched))
-            ?? (try? c.decode(String.self, forKey: .guest_wake_matched))
-        self.guestWakeMatched = (rawGuestWake?.isEmpty == false) ? rawGuestWake : nil
-        self.overlapSliced = (try? c.decode(Bool.self, forKey: .overlapSliced))
-            ?? (try? c.decode(Bool.self, forKey: .overlap_sliced))
-        self.tseApplied = (try? c.decode(Bool.self, forKey: .tseApplied))
-            ?? (try? c.decode(Bool.self, forKey: .tse_applied))
-        let rawTseBackend = (try? c.decode(String.self, forKey: .tseBackend))
-            ?? (try? c.decode(String.self, forKey: .tse_backend))
-        self.tseBackend = (rawTseBackend?.isEmpty == false) ? rawTseBackend : nil
-        self.tseLatencyMs = (try? c.decode(Int.self, forKey: .tseLatencyMs))
-            ?? (try? c.decode(Int.self, forKey: .tse_latency_ms))
-        self.multiSpeakerDetected = (try? c.decode(Bool.self, forKey: .multiSpeakerDetected))
-            ?? (try? c.decode(Bool.self, forKey: .multi_speaker_detected))
-        self.distinctSpeakers = (try? c.decode(Int.self, forKey: .distinctSpeakers))
-            ?? (try? c.decode(Int.self, forKey: .distinct_speakers))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -755,418 +472,10 @@ struct VoiceTranscribeResponse: Codable {
         try c.encode(degraded, forKey: .degraded)
         try c.encode(filtered, forKey: .filtered)
         try c.encodeIfPresent(filterReason, forKey: .filterReason)
-        try c.encodeIfPresent(hasSpeech, forKey: .hasSpeech)
-        try c.encodeIfPresent(speechSec, forKey: .speechSec)
-        try c.encodeIfPresent(speechRatio, forKey: .speechRatio)
-        try c.encodeIfPresent(speakerScore, forKey: .speakerScore)
-        try c.encodeIfPresent(threshold, forKey: .threshold)
-        try c.encodeIfPresent(lockState, forKey: .lockState)
-        try c.encodeIfPresent(enrolledSpeechSec, forKey: .enrolledSpeechSec)
-        try c.encodeIfPresent(rejectedStreak, forKey: .rejectedStreak)
-        try c.encodeIfPresent(ownerEnrolled, forKey: .ownerEnrolled)
-        try c.encodeIfPresent(ownerSpeechSec, forKey: .ownerSpeechSec)
-        try c.encodeIfPresent(lockSource, forKey: .lockSource)
-        try c.encodeIfPresent(guestWakeMatched, forKey: .guestWakeMatched)
-        try c.encodeIfPresent(overlapSliced, forKey: .overlapSliced)
-        try c.encodeIfPresent(tseApplied, forKey: .tseApplied)
-        try c.encodeIfPresent(tseBackend, forKey: .tseBackend)
-        try c.encodeIfPresent(tseLatencyMs, forKey: .tseLatencyMs)
     }
 }
 
-struct SpeakerProbeResponse: Codable, Equatable, Sendable {
-    let ok: Bool
-    let available: Bool
-    let hasSpeech: Bool
-    let speechSec: Double
-    let speechRatio: Double
-    let allowed: Bool
-    let filtered: Bool
-    let filterReason: String?
-    let speakerScore: Double?
-    let threshold: Double?
-    let lockState: String
-    let enrolledSpeechSec: Double
-    let rejectedStreak: Int
-    let latencyMs: Int
-    let ownerEnrolled: Bool?
-    let ownerSpeechSec: Double?
-    let lockSource: String?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, available
-        case hasSpeech, has_speech
-        case speechSec, speech_sec
-        case speechRatio, speech_ratio
-        case allowed, filtered
-        case filterReason, filter_reason
-        case speakerScore, speaker_score
-        case threshold
-        case lockState, lock_state
-        case enrolledSpeechSec, enrolled_speech_sec
-        case rejectedStreak, rejected_streak
-        case latencyMs, latency_ms
-        case ownerEnrolled, owner_enrolled
-        case ownerSpeechSec, owner_speech_sec
-        case lockSource, lock_source
-    }
-
-    init(
-        ok: Bool = true,
-        available: Bool = false,
-        hasSpeech: Bool = true,
-        speechSec: Double = 0,
-        speechRatio: Double = 0,
-        allowed: Bool = true,
-        filtered: Bool = false,
-        filterReason: String? = nil,
-        speakerScore: Double? = nil,
-        threshold: Double? = nil,
-        lockState: String = "unlocked",
-        enrolledSpeechSec: Double = 0,
-        rejectedStreak: Int = 0,
-        latencyMs: Int = 0,
-        ownerEnrolled: Bool? = nil,
-        ownerSpeechSec: Double? = nil,
-        lockSource: String? = nil
-    ) {
-        self.ok = ok
-        self.available = available
-        self.hasSpeech = hasSpeech
-        self.speechSec = speechSec
-        self.speechRatio = speechRatio
-        self.allowed = allowed
-        self.filtered = filtered
-        self.filterReason = filterReason
-        self.speakerScore = speakerScore
-        self.threshold = threshold
-        self.lockState = lockState
-        self.enrolledSpeechSec = enrolledSpeechSec
-        self.rejectedStreak = rejectedStreak
-        self.latencyMs = latencyMs
-        self.ownerEnrolled = ownerEnrolled
-        self.ownerSpeechSec = ownerSpeechSec
-        self.lockSource = lockSource
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
-        self.available = (try? c.decode(Bool.self, forKey: .available)) ?? false
-        self.hasSpeech = (try? c.decode(Bool.self, forKey: .hasSpeech))
-            ?? (try? c.decode(Bool.self, forKey: .has_speech)) ?? true
-        self.speechSec = (try? c.decode(Double.self, forKey: .speechSec))
-            ?? (try? c.decode(Double.self, forKey: .speech_sec)) ?? 0
-        self.speechRatio = (try? c.decode(Double.self, forKey: .speechRatio))
-            ?? (try? c.decode(Double.self, forKey: .speech_ratio)) ?? 0
-        self.filtered = (try? c.decode(Bool.self, forKey: .filtered)) ?? false
-        self.allowed = (try? c.decode(Bool.self, forKey: .allowed)) ?? !self.filtered
-        let rawReason = (try? c.decode(String.self, forKey: .filterReason))
-            ?? (try? c.decode(String.self, forKey: .filter_reason))
-        self.filterReason = (rawReason?.isEmpty == false) ? rawReason : nil
-        self.speakerScore = (try? c.decode(Double.self, forKey: .speakerScore))
-            ?? (try? c.decode(Double.self, forKey: .speaker_score))
-        self.threshold = try? c.decode(Double.self, forKey: .threshold)
-        self.lockState = (try? c.decode(String.self, forKey: .lockState))
-            ?? (try? c.decode(String.self, forKey: .lock_state)) ?? "unlocked"
-        self.enrolledSpeechSec = (try? c.decode(Double.self, forKey: .enrolledSpeechSec))
-            ?? (try? c.decode(Double.self, forKey: .enrolled_speech_sec)) ?? 0
-        self.rejectedStreak = (try? c.decode(Int.self, forKey: .rejectedStreak))
-            ?? (try? c.decode(Int.self, forKey: .rejected_streak)) ?? 0
-        self.latencyMs = (try? c.decode(Int.self, forKey: .latencyMs))
-            ?? (try? c.decode(Int.self, forKey: .latency_ms)) ?? 0
-        self.ownerEnrolled = (try? c.decode(Bool.self, forKey: .ownerEnrolled))
-            ?? (try? c.decode(Bool.self, forKey: .owner_enrolled))
-        self.ownerSpeechSec = (try? c.decode(Double.self, forKey: .ownerSpeechSec))
-            ?? (try? c.decode(Double.self, forKey: .owner_speech_sec))
-        let rawLockSource = (try? c.decode(String.self, forKey: .lockSource))
-            ?? (try? c.decode(String.self, forKey: .lock_source))
-        self.lockSource = (rawLockSource?.isEmpty == false) ? rawLockSource : nil
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(ok, forKey: .ok)
-        try c.encode(available, forKey: .available)
-        try c.encode(hasSpeech, forKey: .hasSpeech)
-        try c.encode(speechSec, forKey: .speechSec)
-        try c.encode(speechRatio, forKey: .speechRatio)
-        try c.encode(allowed, forKey: .allowed)
-        try c.encode(filtered, forKey: .filtered)
-        try c.encodeIfPresent(filterReason, forKey: .filterReason)
-        try c.encodeIfPresent(speakerScore, forKey: .speakerScore)
-        try c.encodeIfPresent(threshold, forKey: .threshold)
-        try c.encode(lockState, forKey: .lockState)
-        try c.encode(enrolledSpeechSec, forKey: .enrolledSpeechSec)
-        try c.encode(rejectedStreak, forKey: .rejectedStreak)
-        try c.encode(latencyMs, forKey: .latencyMs)
-        try c.encodeIfPresent(ownerEnrolled, forKey: .ownerEnrolled)
-        try c.encodeIfPresent(ownerSpeechSec, forKey: .ownerSpeechSec)
-        try c.encodeIfPresent(lockSource, forKey: .lockSource)
-    }
-}
-
-struct SpeakerStatusResponse: Codable, Equatable, Sendable {
-    let ok: Bool
-    let available: Bool
-    let vadAvailable: Bool
-    let speakerAvailable: Bool
-    let vadBackend: String?
-    let speakerBackend: String?
-    let modelLoaded: Bool
-    let sessionId: String
-    let lockState: String
-    let enrolledSpeechSec: Double
-    let rejectedStreak: Int
-    let mode: String
-    let ownerEnrolled: Bool?
-    let ownerSpeechSec: Double?
-    let lockSource: String?
-    let guestBypass: Bool?
-    let guestWakeMatched: String?
-    let overlapSliced: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, available
-        case vadAvailable, vad_available
-        case speakerAvailable, speaker_available
-        case vadBackend, vad_backend
-        case speakerBackend, speaker_backend
-        case modelLoaded, model_loaded
-        case sessionId, session_id
-        case lockState, lock_state
-        case enrolledSpeechSec, enrolled_speech_sec
-        case rejectedStreak, rejected_streak
-        case mode
-        case ownerEnrolled, owner_enrolled
-        case ownerSpeechSec, owner_speech_sec
-        case lockSource, lock_source
-        case guestBypass, guest_bypass
-        case guestWakeMatched, guest_wake_matched
-        case overlapSliced, overlap_sliced
-    }
-
-    init(
-        ok: Bool = true,
-        available: Bool = false,
-        vadAvailable: Bool = false,
-        speakerAvailable: Bool = false,
-        vadBackend: String? = nil,
-        speakerBackend: String? = nil,
-        modelLoaded: Bool = false,
-        sessionId: String = "",
-        lockState: String = "unlocked",
-        enrolledSpeechSec: Double = 0,
-        rejectedStreak: Int = 0,
-        mode: String = "balanced",
-        ownerEnrolled: Bool? = nil,
-        ownerSpeechSec: Double? = nil,
-        lockSource: String? = nil,
-        guestBypass: Bool? = nil,
-        guestWakeMatched: String? = nil,
-        overlapSliced: Bool? = nil
-    ) {
-        self.ok = ok
-        self.available = available
-        self.vadAvailable = vadAvailable
-        self.speakerAvailable = speakerAvailable
-        self.vadBackend = vadBackend
-        self.speakerBackend = speakerBackend
-        self.modelLoaded = modelLoaded
-        self.sessionId = sessionId
-        self.lockState = lockState
-        self.enrolledSpeechSec = enrolledSpeechSec
-        self.rejectedStreak = rejectedStreak
-        self.mode = mode
-        self.ownerEnrolled = ownerEnrolled
-        self.ownerSpeechSec = ownerSpeechSec
-        self.lockSource = lockSource
-        self.guestBypass = guestBypass
-        self.guestWakeMatched = guestWakeMatched
-        self.overlapSliced = overlapSliced
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
-        self.available = (try? c.decode(Bool.self, forKey: .available)) ?? false
-        self.vadAvailable = (try? c.decode(Bool.self, forKey: .vadAvailable))
-            ?? (try? c.decode(Bool.self, forKey: .vad_available)) ?? false
-        self.speakerAvailable = (try? c.decode(Bool.self, forKey: .speakerAvailable))
-            ?? (try? c.decode(Bool.self, forKey: .speaker_available)) ?? false
-        self.vadBackend = (try? c.decode(String.self, forKey: .vadBackend))
-            ?? (try? c.decode(String.self, forKey: .vad_backend))
-        self.speakerBackend = (try? c.decode(String.self, forKey: .speakerBackend))
-            ?? (try? c.decode(String.self, forKey: .speaker_backend))
-        self.modelLoaded = (try? c.decode(Bool.self, forKey: .modelLoaded))
-            ?? (try? c.decode(Bool.self, forKey: .model_loaded)) ?? false
-        self.sessionId = (try? c.decode(String.self, forKey: .sessionId))
-            ?? (try? c.decode(String.self, forKey: .session_id)) ?? ""
-        self.lockState = (try? c.decode(String.self, forKey: .lockState))
-            ?? (try? c.decode(String.self, forKey: .lock_state)) ?? "unlocked"
-        self.enrolledSpeechSec = (try? c.decode(Double.self, forKey: .enrolledSpeechSec))
-            ?? (try? c.decode(Double.self, forKey: .enrolled_speech_sec)) ?? 0
-        self.rejectedStreak = (try? c.decode(Int.self, forKey: .rejectedStreak))
-            ?? (try? c.decode(Int.self, forKey: .rejected_streak)) ?? 0
-        self.mode = (try? c.decode(String.self, forKey: .mode)) ?? "balanced"
-        self.ownerEnrolled = (try? c.decode(Bool.self, forKey: .ownerEnrolled))
-            ?? (try? c.decode(Bool.self, forKey: .owner_enrolled))
-        self.ownerSpeechSec = (try? c.decode(Double.self, forKey: .ownerSpeechSec))
-            ?? (try? c.decode(Double.self, forKey: .owner_speech_sec))
-        let rawLockSource = (try? c.decode(String.self, forKey: .lockSource))
-            ?? (try? c.decode(String.self, forKey: .lock_source))
-        self.lockSource = (rawLockSource?.isEmpty == false) ? rawLockSource : nil
-        self.guestBypass = (try? c.decode(Bool.self, forKey: .guestBypass))
-            ?? (try? c.decode(Bool.self, forKey: .guest_bypass))
-        let rawGuestWake = (try? c.decode(String.self, forKey: .guestWakeMatched))
-            ?? (try? c.decode(String.self, forKey: .guest_wake_matched))
-        self.guestWakeMatched = (rawGuestWake?.isEmpty == false) ? rawGuestWake : nil
-        self.overlapSliced = (try? c.decode(Bool.self, forKey: .overlapSliced))
-            ?? (try? c.decode(Bool.self, forKey: .overlap_sliced))
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(ok, forKey: .ok)
-        try c.encode(available, forKey: .available)
-        try c.encode(vadAvailable, forKey: .vadAvailable)
-        try c.encode(speakerAvailable, forKey: .speakerAvailable)
-        try c.encodeIfPresent(vadBackend, forKey: .vadBackend)
-        try c.encodeIfPresent(speakerBackend, forKey: .speakerBackend)
-        try c.encode(modelLoaded, forKey: .modelLoaded)
-        try c.encode(sessionId, forKey: .sessionId)
-        try c.encode(lockState, forKey: .lockState)
-        try c.encode(enrolledSpeechSec, forKey: .enrolledSpeechSec)
-        try c.encode(rejectedStreak, forKey: .rejectedStreak)
-        try c.encode(mode, forKey: .mode)
-        try c.encodeIfPresent(ownerEnrolled, forKey: .ownerEnrolled)
-        try c.encodeIfPresent(ownerSpeechSec, forKey: .ownerSpeechSec)
-        try c.encodeIfPresent(lockSource, forKey: .lockSource)
-        try c.encodeIfPresent(guestBypass, forKey: .guestBypass)
-        try c.encodeIfPresent(guestWakeMatched, forKey: .guestWakeMatched)
-        try c.encodeIfPresent(overlapSliced, forKey: .overlapSliced)
-    }
-}
-
-struct OwnerVoiceprintStatus: Codable, Equatable, Sendable {
-    let ok: Bool
-    let enrolled: Bool
-    let available: Bool
-    let dim: Int
-    let speechSec: Double
-    let sampleCount: Int
-    let rmsRef: Double
-    let createdAt: String
-    let updatedAt: String
-    let model: String
-    let voxlockAvailable: Bool?
-    let voxlockRefReady: Bool?
-
-    enum CodingKeys: String, CodingKey {
-        case ok, enrolled, available, dim
-        case speechSec, speech_sec
-        case sampleCount, sample_count
-        case rmsRef, rms_ref
-        case createdAt, created_at
-        case updatedAt, updated_at
-        case model
-        case voxlockAvailable, voxlock_available
-        case voxlockRefReady, voxlock_ref_ready
-    }
-
-    init(
-        ok: Bool = true,
-        enrolled: Bool = false,
-        available: Bool = false,
-        dim: Int = 0,
-        speechSec: Double = 0,
-        sampleCount: Int = 0,
-        rmsRef: Double = 0,
-        createdAt: String = "",
-        updatedAt: String = "",
-        model: String = "",
-        voxlockAvailable: Bool? = nil,
-        voxlockRefReady: Bool? = nil
-    ) {
-        self.ok = ok
-        self.enrolled = enrolled
-        self.available = available
-        self.dim = dim
-        self.speechSec = speechSec
-        self.sampleCount = sampleCount
-        self.rmsRef = rmsRef
-        self.createdAt = createdAt
-        self.updatedAt = updatedAt
-        self.model = model
-        self.voxlockAvailable = voxlockAvailable
-        self.voxlockRefReady = voxlockRefReady
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
-        self.enrolled = (try? c.decode(Bool.self, forKey: .enrolled)) ?? false
-        self.available = (try? c.decode(Bool.self, forKey: .available)) ?? self.enrolled
-        self.dim = (try? c.decode(Int.self, forKey: .dim)) ?? 0
-        self.speechSec = (try? c.decode(Double.self, forKey: .speechSec))
-            ?? (try? c.decode(Double.self, forKey: .speech_sec)) ?? 0
-        self.sampleCount = (try? c.decode(Int.self, forKey: .sampleCount))
-            ?? (try? c.decode(Int.self, forKey: .sample_count)) ?? 0
-        self.rmsRef = (try? c.decode(Double.self, forKey: .rmsRef))
-            ?? (try? c.decode(Double.self, forKey: .rms_ref)) ?? 0
-        self.createdAt = (try? c.decode(String.self, forKey: .createdAt))
-            ?? (try? c.decode(String.self, forKey: .created_at)) ?? ""
-        self.updatedAt = (try? c.decode(String.self, forKey: .updatedAt))
-            ?? (try? c.decode(String.self, forKey: .updated_at)) ?? ""
-        self.model = (try? c.decode(String.self, forKey: .model)) ?? ""
-        self.voxlockAvailable = (try? c.decode(Bool.self, forKey: .voxlockAvailable))
-            ?? (try? c.decode(Bool.self, forKey: .voxlock_available))
-        self.voxlockRefReady = (try? c.decode(Bool.self, forKey: .voxlockRefReady))
-            ?? (try? c.decode(Bool.self, forKey: .voxlock_ref_ready))
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(ok, forKey: .ok)
-        try c.encode(enrolled, forKey: .enrolled)
-        try c.encode(available, forKey: .available)
-        try c.encode(dim, forKey: .dim)
-        try c.encode(speechSec, forKey: .speechSec)
-        try c.encode(sampleCount, forKey: .sampleCount)
-        try c.encode(rmsRef, forKey: .rmsRef)
-        try c.encode(createdAt, forKey: .createdAt)
-        try c.encode(updatedAt, forKey: .updatedAt)
-        try c.encode(model, forKey: .model)
-        try c.encodeIfPresent(voxlockAvailable, forKey: .voxlockAvailable)
-        try c.encodeIfPresent(voxlockRefReady, forKey: .voxlockRefReady)
-    }
-
-    static let empty = OwnerVoiceprintStatus()
-}
-
-struct OwnerEnrollResult: Equatable, Sendable {
-    let ok: Bool
-    let status: OwnerVoiceprintStatus?
-    let code: String?
-    let error: String?
-    let speechSec: Double?
-
-    init(
-        ok: Bool,
-        status: OwnerVoiceprintStatus? = nil,
-        code: String? = nil,
-        error: String? = nil,
-        speechSec: Double? = nil
-    ) {
-        self.ok = ok
-        self.status = status
-        self.code = code
-        self.error = error
-        self.speechSec = speechSec
-    }
-}
-
-// MARK: - Voice v2 Full-Duplex, L0-L3 Detail Card, Providers, Transcript & Dictation Models
+// MARK: - Voice L0-L3 Detail Card, Providers, Transcript & Dictation Models
 
 enum VoiceVerbosity: String, Codable, CaseIterable, Sendable {
     case auto = "auto"
@@ -1527,43 +836,6 @@ enum DictationSessionState: Equatable, Sendable {
     }
 }
 
-struct VoiceTurnDetectResponse: Codable, Equatable, Sendable {
-    let complete: Bool
-    let probability: Double
-    let recommendedWaitMs: Int
-    let engine: String
-
-    enum CodingKeys: String, CodingKey {
-        case complete, probability
-        case recommendedWaitMs, recommended_wait_ms
-        case engine
-    }
-
-    init(complete: Bool, probability: Double, recommendedWaitMs: Int, engine: String = "heuristic") {
-        self.complete = complete
-        self.probability = probability
-        self.recommendedWaitMs = recommendedWaitMs
-        self.engine = engine
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.complete = (try? c.decode(Bool.self, forKey: .complete)) ?? false
-        self.probability = (try? c.decode(Double.self, forKey: .probability)) ?? 0.5
-        self.recommendedWaitMs = (try? c.decode(Int.self, forKey: .recommendedWaitMs))
-            ?? (try? c.decode(Int.self, forKey: .recommended_wait_ms)) ?? 900
-        self.engine = (try? c.decode(String.self, forKey: .engine)) ?? "heuristic"
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(complete, forKey: .complete)
-        try c.encode(probability, forKey: .probability)
-        try c.encode(recommendedWaitMs, forKey: .recommendedWaitMs)
-        try c.encode(engine, forKey: .engine)
-    }
-}
-
 struct VoiceDictationResponse: Codable, Equatable, Sendable {
     let ok: Bool
     let text: String
@@ -1633,94 +905,6 @@ struct VoiceDictationResponse: Codable, Equatable, Sendable {
         try c.encode(latencyMs, forKey: .latencyMs)
         try c.encode(filtered, forKey: .filtered)
         try c.encodeIfPresent(filterReason, forKey: .filterReason)
-    }
-}
-
-struct StreamTTSStartEvent: Codable, Equatable, Sendable {
-    let id: String
-    let gen: UInt64
-    let sampleRate: Int
-    let channels: Int
-    let bits: Int
-    let text: String?
-    let emotion: String?
-    let level: String?
-    let kind: String?
-    let interrupt: Bool
-
-    enum CodingKeys: String, CodingKey {
-        case id, gen
-        case sampleRate, sample_rate
-        case channels, bits, text, emotion, level, kind, interrupt
-    }
-
-    init(
-        id: String = UUID().uuidString,
-        gen: UInt64 = 0,
-        sampleRate: Int = 24000,
-        channels: Int = 1,
-        bits: Int = 16,
-        text: String? = nil,
-        emotion: String? = nil,
-        level: String? = nil,
-        kind: String? = nil,
-        interrupt: Bool = true
-    ) {
-        self.id = id
-        self.gen = gen
-        self.sampleRate = sampleRate
-        self.channels = channels
-        self.bits = bits
-        self.text = text
-        self.emotion = emotion
-        self.level = level
-        self.kind = kind
-        self.interrupt = interrupt
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
-        self.gen = (try? c.decode(UInt64.self, forKey: .gen)) ?? 0
-        self.sampleRate = (try? c.decode(Int.self, forKey: .sampleRate))
-            ?? (try? c.decode(Int.self, forKey: .sample_rate)) ?? 24000
-        self.channels = (try? c.decode(Int.self, forKey: .channels)) ?? 1
-        self.bits = (try? c.decode(Int.self, forKey: .bits)) ?? 16
-        self.text = try? c.decode(String.self, forKey: .text)
-        self.emotion = try? c.decode(String.self, forKey: .emotion)
-        self.level = try? c.decode(String.self, forKey: .level)
-        self.kind = try? c.decode(String.self, forKey: .kind)
-        self.interrupt = (try? c.decode(Bool.self, forKey: .interrupt)) ?? true
-    }
-
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(id, forKey: .id)
-        try c.encode(gen, forKey: .gen)
-        try c.encode(sampleRate, forKey: .sampleRate)
-        try c.encode(channels, forKey: .channels)
-        try c.encode(bits, forKey: .bits)
-        try c.encodeIfPresent(text, forKey: .text)
-        try c.encodeIfPresent(emotion, forKey: .emotion)
-        try c.encodeIfPresent(level, forKey: .level)
-        try c.encodeIfPresent(kind, forKey: .kind)
-        try c.encode(interrupt, forKey: .interrupt)
-    }
-}
-
-struct StreamTTSEndEvent: Codable, Equatable, Sendable {
-    let id: String
-    let gen: UInt64
-
-    init(id: String = "", gen: UInt64 = 0) {
-        self.id = id
-        self.gen = gen
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = (try? c.decode(String.self, forKey: .id)) ?? ""
-        self.gen = (try? c.decode(UInt64.self, forKey: .gen)) ?? 0
     }
 }
 
@@ -1893,183 +1077,3 @@ struct VoiceRuntimeStatus: Codable, Equatable, Sendable {
         }
     }
 }
-
-// MARK: - Multi-Agent Triage Queue Models (GET /api/triage)
-
-struct TriageItem: Codable, Equatable, Identifiable, Sendable {
-    let id: String
-    let agent: String
-    let agentName: String
-    let title: String
-    let summary: String
-    let workspace: String
-    let ageSec: Int
-    let requestId: String?
-    let canApprove: Bool
-    let status: String?
-    let toolName: String?
-    let conversationId: String?
-
-    init(
-        id: String,
-        agent: String,
-        agentName: String,
-        title: String,
-        summary: String,
-        workspace: String = "",
-        ageSec: Int = 0,
-        requestId: String? = nil,
-        canApprove: Bool = false,
-        status: String? = nil,
-        toolName: String? = nil,
-        conversationId: String? = nil
-    ) {
-        self.id = id
-        self.agent = agent
-        self.agentName = agentName
-        self.title = title
-        self.summary = summary
-        self.workspace = workspace
-        self.ageSec = ageSec
-        self.requestId = requestId
-        self.canApprove = canApprove
-        self.status = status
-        self.toolName = toolName
-        self.conversationId = conversationId
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
-        self.agent = (try? c.decode(String.self, forKey: .agent)) ?? "agy"
-        self.agentName = (try? c.decode(String.self, forKey: .agentName)) ?? self.agent
-        self.title = (try? c.decode(String.self, forKey: .title)) ?? ""
-        self.summary = (try? c.decode(String.self, forKey: .summary)) ?? self.title
-        self.workspace = (try? c.decode(String.self, forKey: .workspace)) ?? ""
-        self.ageSec = (try? c.decode(Int.self, forKey: .ageSec)) ?? 0
-        let rawReq = try? c.decode(String.self, forKey: .requestId)
-        self.requestId = (rawReq?.isEmpty == false) ? rawReq : nil
-        self.canApprove = (try? c.decode(Bool.self, forKey: .canApprove)) ?? (self.requestId != nil)
-        self.status = try? c.decode(String.self, forKey: .status)
-        self.toolName = try? c.decode(String.self, forKey: .toolName)
-        self.conversationId = try? c.decode(String.self, forKey: .conversationId)
-    }
-
-    var shortAgentLabel: String {
-        switch agent.lowercased() {
-        case "agy", "antigravity": return "AGY"
-        case "claude", "claude-code": return "Claude"
-        case "cursor": return "Cursor"
-        case "codex", "gpt": return "Codex"
-        case "workbuddy": return "WorkBuddy"
-        case "dsh": return "DSH"
-        default:
-            let trimmed = agentName.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? "Agent" : trimmed
-        }
-    }
-
-    var workspaceBaseName: String {
-        let trimmed = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let last = URL(fileURLWithPath: trimmed).lastPathComponent
-        return (last == "/" || last == ".") ? trimmed : last
-    }
-
-    var formattedAge: String {
-        let s = max(0, ageSec)
-        if s < 60 { return "\(s)s" }
-        let m = s / 60
-        if m < 60 { return "\(m)m" }
-        return "\(m / 60)h"
-    }
-}
-
-struct TriageCounts: Codable, Equatable, Sendable {
-    let needsYou: Int
-    let errored: Int
-    let working: Int
-    let done: Int
-    let total: Int
-
-    static let zero = TriageCounts(needsYou: 0, errored: 0, working: 0, done: 0, total: 0)
-
-    init(needsYou: Int, errored: Int, working: Int, done: Int, total: Int) {
-        self.needsYou = needsYou
-        self.errored = errored
-        self.working = working
-        self.done = done
-        self.total = total
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.needsYou = (try? c.decode(Int.self, forKey: .needsYou)) ?? 0
-        self.errored = (try? c.decode(Int.self, forKey: .errored)) ?? 0
-        self.working = (try? c.decode(Int.self, forKey: .working)) ?? 0
-        self.done = (try? c.decode(Int.self, forKey: .done)) ?? 0
-        self.total = (try? c.decode(Int.self, forKey: .total)) ?? (self.needsYou + self.errored + self.working + self.done)
-    }
-}
-
-struct TriageSnapshot: Codable, Equatable, Sendable {
-    let ok: Bool
-    let generatedAt: String
-    let needsYou: [TriageItem]
-    let errored: [TriageItem]
-    let working: [TriageItem]
-    let done: [TriageItem]
-    let counts: TriageCounts
-
-    static let empty = TriageSnapshot(
-        ok: true,
-        generatedAt: "",
-        needsYou: [],
-        errored: [],
-        working: [],
-        done: [],
-        counts: .zero
-    )
-
-    init(
-        ok: Bool = true,
-        generatedAt: String = "",
-        needsYou: [TriageItem] = [],
-        errored: [TriageItem] = [],
-        working: [TriageItem] = [],
-        done: [TriageItem] = [],
-        counts: TriageCounts? = nil
-    ) {
-        self.ok = ok
-        self.generatedAt = generatedAt
-        self.needsYou = needsYou
-        self.errored = errored
-        self.working = working
-        self.done = done
-        self.counts = counts ?? TriageCounts(
-            needsYou: needsYou.count,
-            errored: errored.count,
-            working: working.count,
-            done: done.count,
-            total: needsYou.count + errored.count + working.count + done.count
-        )
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true
-        self.generatedAt = (try? c.decode(String.self, forKey: .generatedAt)) ?? ""
-        self.needsYou = (try? c.decode([TriageItem].self, forKey: .needsYou)) ?? []
-        self.errored = (try? c.decode([TriageItem].self, forKey: .errored)) ?? []
-        self.working = (try? c.decode([TriageItem].self, forKey: .working)) ?? []
-        self.done = (try? c.decode([TriageItem].self, forKey: .done)) ?? []
-        self.counts = (try? c.decode(TriageCounts.self, forKey: .counts)) ?? TriageCounts(
-            needsYou: self.needsYou.count,
-            errored: self.errored.count,
-            working: self.working.count,
-            done: self.done.count,
-            total: self.needsYou.count + self.errored.count + self.working.count + self.done.count
-        )
-    }
-}
-
