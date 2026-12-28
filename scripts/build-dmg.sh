@@ -66,8 +66,11 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 
 VERSION="${VERSION#v}"
-VOLUME_NAME="${VOLUME_NAME:-AGY-Pet v${VERSION}}"
+VOLUME_NAME="${VOLUME_NAME:-AGY Pet v${VERSION}}"
 
+if [[ ! -d "${APP_BUNDLE}" && -d "/Applications/AgyPet.app" ]]; then
+  APP_BUNDLE="/Applications/AgyPet.app"
+fi
 if [[ ! -d "${APP_BUNDLE}" ]]; then
   echo "Error: AgyPet.app not found at ${APP_BUNDLE}. Run ./app/bundle.sh first." >&2
   exit 1

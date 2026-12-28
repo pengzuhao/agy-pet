@@ -9,7 +9,8 @@ elif [[ -z "${AGY_PET_ASSETS_DIR:-}" && -d "${REPO_ROOT}/../../agy-pet-studio" ]
   export AGY_PET_ASSETS_DIR="$(cd "${REPO_ROOT}/../../agy-pet-studio" && pwd)"
 fi
 DAEMON_BIN="${REPO_ROOT}/daemon/bin/agy-petd"
-APP_BUNDLE="${REPO_ROOT}/app/dist/AgyPet.app"
+INSTALLED_APP="/Applications/AgyPet.app"
+DIST_APP="${REPO_ROOT}/app/dist/AgyPet.app"
 LOG_DIR="${REPO_ROOT}/.runtime"
 mkdir -p "${LOG_DIR}"
 
@@ -35,9 +36,18 @@ if [[ ! -x "${DAEMON_BIN}" ]]; then
   (cd "${REPO_ROOT}/daemon" && go build -o bin/agy-petd ./cmd/agy-petd)
 fi
 
-if [[ ! -d "${APP_BUNDLE}" ]]; then
+if [[ -d "${INSTALLED_APP}" ]]; then
+  APP_BUNDLE="${INSTALLED_APP}"
+elif [[ -d "${DIST_APP}" ]]; then
+  APP_BUNDLE="${DIST_APP}"
+else
   echo "[agy-pet] Building macOS AgyPet.app..."
   (cd "${REPO_ROOT}/app" && ./bundle.sh)
+  if [[ -d "${INSTALLED_APP}" ]]; then
+    APP_BUNDLE="${INSTALLED_APP}"
+  else
+    APP_BUNDLE="${DIST_APP}"
+  fi
 fi
 
 escape_curl_cfg() {
@@ -158,4 +168,4 @@ else
   echo "[agy-pet] 说明: Antigravity 出于安全隔离，不会向普通终端或 IDE 底部 Terminal 面板注入侧边栏令牌 (ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN)，仅向「左侧 AI 对话框」中由 Agent 执行的命令注入。"
   echo "[agy-pet] 解决: 请直接切到 Antigravity 左侧 AI 对话输入框发送 /pet-connect（或让 AI 执行 ./scripts/start.sh），1 秒即可热接通侧边栏。"
 fi
-echo "[agy-pet] Done! Look for your AGY-Pet desktop companion (default: Gemini 大小姐 · 星穹 3D / gemini-chan) and the tray icon in the menu bar."
+echo "[agy-pet] Done! Look for your AGY Pet desktop companion (default: Gemini 大小姐 · 星穹 3D / gemini-chan) and the tray icon in the menu bar."

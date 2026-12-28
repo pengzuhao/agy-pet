@@ -426,4 +426,17 @@ EOF
 echo "==> Applying stable ad-hoc code signature (${BUNDLE_ID})..."
 codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
 
-echo "==> Done! App bundle created at: $APP_BUNDLE (v${APP_VERSION})"
+INSTALLED_APP="/Applications/${APP_NAME}.app"
+if [[ -z "${CI:-}" && "${AGY_PET_SKIP_APPLICATIONS_SYNC:-0}" != "1" && -w "/Applications" ]]; then
+  echo "==> Syncing ${APP_NAME}.app -> ${INSTALLED_APP}..."
+  rm -rf "$INSTALLED_APP"
+  ditto "$APP_BUNDLE" "$INSTALLED_APP"
+  touch "$INSTALLED_APP"
+  if [[ "${AGY_PET_KEEP_DIST_APP:-0}" != "1" ]]; then
+    rm -rf "$APP_BUNDLE"
+    echo "==> Removed duplicate ${APP_BUNDLE} to keep Spotlight clean (set AGY_PET_KEEP_DIST_APP=1 to retain)."
+  fi
+  echo "==> Done! Installed at: ${INSTALLED_APP} (v${APP_VERSION})"
+else
+  echo "==> Done! App bundle created at: $APP_BUNDLE (v${APP_VERSION})"
+fi
