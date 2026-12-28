@@ -246,7 +246,11 @@ type CompanionMemoryTurn struct {
 	Assistant string `json:"assistant"`
 }
 
-const maxCompanionMemoryTurns = 16
+const (
+	maxCompanionMemoryTurns   = 16
+	maxOwnConvIDs             = 1024
+	defaultSummaryIdleTimeout = 60 * time.Second
+)
 
 // CompanionBrain maintains a persistent `agy --input-format stream-json --output-format stream-json`
 // process (with auto-restart, model fallback & idle management), an independent summary backend so
@@ -260,6 +264,7 @@ type CompanionBrain struct {
 	summaryBackend           CompanionBackend
 	directLLM                *DirectLLMBackend
 	ownConvIDs               map[string]struct{}
+	ownConvOrder             []string
 	memoryTurns              []CompanionMemoryTurn
 	memoryPath               string
 	profileStore             *ProfileStore
@@ -274,10 +279,13 @@ type CompanionBrain struct {
 	inFlightTime             time.Time
 	inFlightRecorded         bool
 	activeTurns              int
+	summaryActiveTurns       int
 	activeAGYTurns           int
 	lastAGYTurnEndedAt       time.Time
 	idleTimeout              time.Duration
 	idleTimer                *time.Timer
+	summaryIdleTimeout       time.Duration
+	summaryIdleTimer         *time.Timer
 	closed                   bool
 	lsConnectedFn            func() bool
 	dispatchInfoFn           func() (lsConnected bool, preferredAgent string, resolvedTarget string)
@@ -648,6 +656,21 @@ func (c *CompanionBrain) SetDirectLLMBackend(d *DirectLLMBackend) {
 	c.mu.Unlock()
 }
 
+// DirectLLMEnabled reports whether an opt-in direct streaming LLM backend is currently active.
+func (c *CompanionBrain) DirectLLMEnabled() bool {
+	c.mu.Lock()
+	d := c.directLLM
+	c.mu.Unlock()
+	return d != nil && d.Enabled()
+}
+
+// SetSummaryIdleTimeout configures the independent idle reap timeout for CLI summaryBackend.
+func (c *CompanionBrain) SetSummaryIdleTimeout(d time.Duration) {
+	c.mu.Lock()
+	c.summaryIdleTimeout = d
+	c.mu.Unlock()
+}
+
 // SetLSConnectedProvider injects a live check for whether Antigravity Desktop App sidebar LS is connected.
 func (c *CompanionBrain) SetLSConnectedProvider(fn func() bool) {
 	c.mu.Lock()
@@ -675,6 +698,7 @@ func NewCompanionBrain(agyBin string, idleTimeout time.Duration) *CompanionBrain
 		agyBin:               agyBin,
 		ownConvIDs:           make(map[string]struct{}),
 		idleTimeout:          idleTimeout,
+		summaryIdleTimeout:   defaultSummaryIdleTimeout,
 		knowledgeReadEnabled: true,
 		ideContextEnabled:    true,
 		profileEnabled:       true,
@@ -745,9 +769,29 @@ func NewCompanionBrainWithBackend(backend CompanionBackend) *CompanionBrain {
 		backend:              backend,
 		ownConvIDs:           make(map[string]struct{}),
 		idleTimeout:          10 * time.Minute,
+		summaryIdleTimeout:   defaultSummaryIdleTimeout,
 		knowledgeReadEnabled: true,
 		ideContextEnabled:    true,
 		profileEnabled:       true,
+	}
+}
+
+func (c *CompanionBrain) registerOwnConvLocked(convID string) {
+	if convID == "" {
+		return
+	}
+	if c.ownConvIDs == nil {
+		c.ownConvIDs = make(map[string]struct{})
+	}
+	if _, exists := c.ownConvIDs[convID]; exists {
+		return
+	}
+	c.ownConvIDs[convID] = struct{}{}
+	c.ownConvOrder = append(c.ownConvOrder, convID)
+	for len(c.ownConvIDs) > maxOwnConvIDs && len(c.ownConvOrder) > 0 {
+		oldest := c.ownConvOrder[0]
+		c.ownConvOrder = c.ownConvOrder[1:]
+		delete(c.ownConvIDs, oldest)
 	}
 }
 
@@ -758,7 +802,7 @@ func (c *CompanionBrain) RegisterOwnConversation(convID string) {
 		return
 	}
 	c.mu.Lock()
-	c.ownConvIDs[convID] = struct{}{}
+	c.registerOwnConvLocked(convID)
 	c.mu.Unlock()
 }
 
@@ -774,7 +818,7 @@ func (c *CompanionBrain) IsOwnHook(convID, transcriptPath, lastUserInput string)
 			return
 		}
 		c.mu.Lock()
-		c.ownConvIDs[id] = struct{}{}
+		c.registerOwnConvLocked(id)
 		c.mu.Unlock()
 	}
 
@@ -809,7 +853,7 @@ func (c *CompanionBrain) IsOwnHook(convID, transcriptPath, lastUserInput string)
 		ownActiveOrRecent := c.activeAGYTurns > 0 ||
 			(!c.lastAGYTurnEndedAt.IsZero() && time.Since(c.lastAGYTurnEndedAt) < 5*time.Second)
 		if ownActiveOrRecent && convID != "" {
-			c.ownConvIDs[convID] = struct{}{}
+			c.registerOwnConvLocked(convID)
 		}
 		c.mu.Unlock()
 		if ownActiveOrRecent {
@@ -825,7 +869,11 @@ func containsCompanionMarker(s string) bool {
 }
 
 func inspectTranscriptForCompanionMarker(transcriptPath string) (hasMarker bool, nonEmpty bool) {
-	f, err := os.Open(transcriptPath)
+	validPath, err := ValidateTranscriptPath(transcriptPath)
+	if err != nil {
+		return false, false
+	}
+	f, err := os.Open(validPath)
 	if err != nil {
 		return false, false
 	}
@@ -929,18 +977,7 @@ func (c *CompanionBrain) ChatWithContext(
 			c.inFlightRecorded = true
 		}
 		if c.activeTurns == 0 && !c.closed && c.idleTimeout > 0 {
-			c.idleTimer = time.AfterFunc(c.idleTimeout, func() {
-				c.mu.Lock()
-				if c.activeTurns == 0 && !c.closed {
-					if proc, ok := c.backend.(*persistentAGYProcess); ok {
-						proc.stopLocked()
-					}
-					if proc, ok := c.summaryBackend.(*persistentAGYProcess); ok {
-						proc.stopLocked()
-					}
-				}
-				c.mu.Unlock()
-			})
+			c.armMainIdleTimerLocked()
 		}
 		c.mu.Unlock()
 	}()
@@ -1381,44 +1418,56 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 		c.mu.Unlock()
 		return "", errors.New("companion brain closed")
 	}
-	c.activeTurns++
-	c.activeAGYTurns++
-	if c.idleTimer != nil {
-		c.idleTimer.Stop()
-	}
-	// Use dedicated summaryBackend when available so background task report summarization
-	// NEVER blocks foreground user voice chat on persistentAGYProcess.turnMu.
-	backend := c.summaryBackend
-	if backend == nil {
-		backend = c.backend
+	var backend CompanionBackend
+	usingDirectLLM := false
+	usingSummaryBackend := false
+	if c.directLLM != nil && c.directLLM.Enabled() {
+		backend = c.directLLM
+		usingDirectLLM = true
+	} else {
+		c.activeAGYTurns++
+		if c.summaryBackend != nil {
+			backend = c.summaryBackend
+			usingSummaryBackend = true
+			c.summaryActiveTurns++
+			if c.summaryIdleTimer != nil {
+				c.summaryIdleTimer.Stop()
+				c.summaryIdleTimer = nil
+			}
+		} else {
+			backend = c.backend
+			c.activeTurns++
+			if c.idleTimer != nil {
+				c.idleTimer.Stop()
+				c.idleTimer = nil
+			}
+		}
 	}
 	c.mu.Unlock()
 
 	defer func() {
+		if usingDirectLLM {
+			return
+		}
 		c.mu.Lock()
-		c.activeTurns--
 		if c.activeAGYTurns > 0 {
 			c.activeAGYTurns--
 		}
 		c.lastAGYTurnEndedAt = time.Now()
-		if c.activeTurns == 0 {
-			c.inFlightUser = ""
-			c.inFlightChar = ""
-			c.inFlightRecorded = true
-		}
-		if c.activeTurns == 0 && !c.closed && c.idleTimeout > 0 {
-			c.idleTimer = time.AfterFunc(c.idleTimeout, func() {
-				c.mu.Lock()
-				if c.activeTurns == 0 && !c.closed {
-					if proc, ok := c.backend.(*persistentAGYProcess); ok {
-						proc.stopLocked()
-					}
-					if proc, ok := c.summaryBackend.(*persistentAGYProcess); ok {
-						proc.stopLocked()
-					}
-				}
-				c.mu.Unlock()
-			})
+		if usingSummaryBackend {
+			if c.summaryActiveTurns > 0 {
+				c.summaryActiveTurns--
+			}
+			if c.summaryActiveTurns == 0 && !c.closed {
+				c.armSummaryIdleTimerLocked()
+			}
+		} else {
+			if c.activeTurns > 0 {
+				c.activeTurns--
+			}
+			if c.activeTurns == 0 && !c.closed && c.idleTimeout > 0 {
+				c.armMainIdleTimerLocked()
+			}
 		}
 		c.mu.Unlock()
 	}()
@@ -1520,10 +1569,52 @@ func sanitizeTaskReportSummary(raw string) string {
 	return CleanForSpeech(s, 160)
 }
 
+func (c *CompanionBrain) armMainIdleTimerLocked() {
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+		c.idleTimer = nil
+	}
+	if c.activeTurns != 0 || c.closed || c.idleTimeout <= 0 {
+		return
+	}
+	c.idleTimer = time.AfterFunc(c.idleTimeout, func() {
+		c.mu.Lock()
+		if c.activeTurns == 0 && !c.closed {
+			if proc, ok := c.backend.(*persistentAGYProcess); ok {
+				proc.stopLocked()
+			}
+		}
+		c.mu.Unlock()
+	})
+}
+
+func (c *CompanionBrain) armSummaryIdleTimerLocked() {
+	if c.summaryIdleTimer != nil {
+		c.summaryIdleTimer.Stop()
+		c.summaryIdleTimer = nil
+	}
+	if c.summaryActiveTurns != 0 || c.closed {
+		return
+	}
+	timeout := c.summaryIdleTimeout
+	if timeout <= 0 {
+		timeout = defaultSummaryIdleTimeout
+	}
+	c.summaryIdleTimer = time.AfterFunc(timeout, func() {
+		c.mu.Lock()
+		if c.summaryActiveTurns == 0 && !c.closed {
+			if proc, ok := c.summaryBackend.(*persistentAGYProcess); ok {
+				proc.stopLocked()
+			}
+		}
+		c.mu.Unlock()
+	})
+}
+
 // Status reports whether the companion brain subprocess or an active turn is currently running ("running" | "sleeping").
 func (c *CompanionBrain) Status() string {
 	c.mu.Lock()
-	active := c.activeTurns > 0
+	active := c.activeTurns > 0 || c.summaryActiveTurns > 0
 	backend := c.backend
 	c.mu.Unlock()
 	if active {
@@ -1551,6 +1642,34 @@ func (c *CompanionBrain) Close() {
 		c.idleTimer.Stop()
 		c.idleTimer = nil
 	}
+	if c.summaryIdleTimer != nil {
+		c.summaryIdleTimer.Stop()
+		c.summaryIdleTimer = nil
+	}
+	backend := c.backend
+	summaryBackend := c.summaryBackend
+	c.mu.Unlock()
+	if backend != nil {
+		backend.Close()
+	}
+	if summaryBackend != nil && summaryBackend != backend {
+		summaryBackend.Close()
+	}
+}
+
+// Shutdown permanently closes the CompanionBrain during daemon shutdown, preventing
+// any concurrent Warmup/Chat/Summarize calls from spawning new child processes.
+func (c *CompanionBrain) Shutdown() {
+	c.mu.Lock()
+	c.closed = true
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+		c.idleTimer = nil
+	}
+	if c.summaryIdleTimer != nil {
+		c.summaryIdleTimer.Stop()
+		c.summaryIdleTimer = nil
+	}
 	backend := c.backend
 	summaryBackend := c.summaryBackend
 	c.mu.Unlock()
@@ -1563,17 +1682,27 @@ func (c *CompanionBrain) Close() {
 }
 
 // Warmup pre-spawns the persistent agy CLI process in the background so the first
-// voice turn does not pay subprocess cold-start latency.
+// voice turn does not pay subprocess cold-start latency. Skips spawning when DirectLLM
+// is enabled and always arms the idle timer so an unused warmup process is reaped.
 func (c *CompanionBrain) Warmup() {
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || (c.directLLM != nil && c.directLLM.Enabled()) {
 		c.mu.Unlock()
 		return
 	}
 	backend := c.backend
 	c.mu.Unlock()
 	if proc, ok := backend.(*persistentAGYProcess); ok {
-		_ = proc.ensureStarted()
+		if err := proc.ensureStarted(); err == nil {
+			c.mu.Lock()
+			if c.closed {
+				c.mu.Unlock()
+				proc.stopLocked()
+				return
+			}
+			c.armMainIdleTimerLocked()
+			c.mu.Unlock()
+		}
 	}
 }
 
@@ -1851,6 +1980,7 @@ func (p *persistentAGYProcess) ensureStarted() error {
 	}
 	args := buildCompanionAGYArgs(modelID)
 	cmd := exec.Command(p.agyBin, args...)
+	configureAGYSubprocessGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -1868,9 +1998,10 @@ func (p *persistentAGYProcess) ensureStarted() error {
 
 	linesCh := make(chan streamLine, 64)
 	stopCh := make(chan struct{})
-	go func(c *exec.Cmd, r io.ReadCloser, ch chan streamLine, stop <-chan struct{}) {
+	go func(c *exec.Cmd, in io.WriteCloser, r io.ReadCloser, ch chan streamLine, stop <-chan struct{}) {
 		defer close(ch)
 		defer func() {
+			_ = in.Close()
 			_ = r.Close()
 			_ = c.Wait()
 			p.mu.Lock()
@@ -1894,12 +2025,15 @@ func (p *persistentAGYProcess) ensureStarted() error {
 			}
 		}
 		if err := scanner.Err(); err != nil {
+			// Terminate child process group before c.Wait() so >4MB scanner errors never hang waiting on a live child.
+			_ = in.Close()
+			killAGYProcessGroup(c)
 			select {
 			case ch <- streamLine{err: err}:
 			case <-stop:
 			}
 		}
-	}(cmd, stdout, linesCh, stopCh)
+	}(cmd, stdin, stdout, linesCh, stopCh)
 
 	p.cmd = cmd
 	p.stdin = stdin
@@ -1932,9 +2066,7 @@ func (p *persistentAGYProcess) stopLocked() {
 	if stdin != nil {
 		_ = stdin.Close()
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
+	killAGYProcessGroup(cmd)
 }
 
 // detachAndKillAsync detaches the current subprocess immediately and tears it down
@@ -1960,9 +2092,7 @@ func (p *persistentAGYProcess) detachAndKillAsync() {
 		if stdin != nil {
 			_ = stdin.Close()
 		}
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		killAGYProcessGroup(cmd)
 	}()
 }
 
@@ -2040,7 +2170,11 @@ func (p *persistentAGYProcess) sendTurnOnce(ctx context.Context, prompt string, 
 		stdin = p.stdin
 		linesCh = p.linesCh
 		p.mu.Unlock()
+		if stdin == nil || linesCh == nil {
+			return "", errors.New("companion process unavailable")
+		}
 		if _, err := stdin.Write(payload); err != nil {
+			p.stopLocked()
 			return "", err
 		}
 	}
@@ -2055,12 +2189,14 @@ func (p *persistentAGYProcess) sendTurnOnce(ctx context.Context, prompt string, 
 			return convID, ctx.Err()
 		case sl, ok := <-linesCh:
 			if !ok {
+				p.stopLocked()
 				if gotAnyText {
 					return convID, nil
 				}
 				return convID, io.EOF
 			}
 			if sl.err != nil {
+				p.stopLocked()
 				return convID, sl.err
 			}
 			evConvID, textDelta, finalResp, isDone, evErr := parseStreamJSONEvent(sl.data)

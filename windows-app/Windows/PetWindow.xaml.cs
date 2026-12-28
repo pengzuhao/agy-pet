@@ -38,8 +38,17 @@ public partial class PetWindow : Window
     private readonly DispatcherTimer _slideAnimTimer;
 
     private bool _isDragging;
+    private bool _dragUsePhysical;
+    private WindowInterop.NativePoint _dragStartCursorPx;
+    private WindowInterop.NativePoint _dragStartWindowPx;
     private Point _dragStartCursorDip;
     private Point _dragStartWindowDip;
+
+    private sealed class SavedWindowPosition
+    {
+        public double Left { get; set; }
+        public double Top { get; set; }
+    }
 
     private string _dockedEdge = "none"; // none | left | right
     private bool _isEdgePeekingHidden;
@@ -123,8 +132,86 @@ public partial class PetWindow : Window
 
     private async void PetWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        PositionInitialBottomRight();
+        if (!TryRestoreSavedPosition())
+        {
+            PositionInitialBottomRight();
+        }
         await InitializeWebViewAsync();
+    }
+
+    private static string ResolveWindowPosPath()
+    {
+        var dataDir = Environment.GetEnvironmentVariable("AGY_PET_DATA_DIR")?.Trim();
+        if (!string.IsNullOrEmpty(dataDir))
+        {
+            return Path.Combine(dataDir, "window-pos.json");
+        }
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return Path.Combine(appData, "agy-pet", "window-pos.json");
+    }
+
+    private bool TryRestoreSavedPosition()
+    {
+        try
+        {
+            var path = ResolveWindowPosPath();
+            if (!File.Exists(path)) return false;
+
+            var raw = File.ReadAllText(path);
+            var saved = JsonSerializer.Deserialize<SavedWindowPosition>(raw, DaemonJson.Options);
+            if (saved == null || !double.IsFinite(saved.Left) || !double.IsFinite(saved.Top))
+            {
+                return false;
+            }
+
+            var clamped = WindowInterop.ClampPositionToNearestWorkAreaDip(saved.Left, saved.Top, Width, Height, this);
+            Left = clamped.X;
+            Top = clamped.Y;
+            NotifyBoundsChanged();
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void SaveWindowPosition()
+    {
+        try
+        {
+            if (!double.IsFinite(Left) || !double.IsFinite(Top)) return;
+
+            double saveLeft = Left;
+            double saveTop = Top;
+            if (_dockedEdge != "none" || _isEdgePeekingHidden)
+            {
+                var clamped = WindowInterop.ClampPositionToNearestWorkAreaDip(Left, Top, Width, Height, this);
+                saveLeft = clamped.X;
+                saveTop = clamped.Y;
+            }
+
+            var path = ResolveWindowPosPath();
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var json = JsonSerializer.Serialize(new SavedWindowPosition
+            {
+                Left = Math.Round(saveLeft),
+                Top = Math.Round(saveTop)
+            }, DaemonJson.Options);
+
+            var tmpPath = path + ".tmp";
+            File.WriteAllText(tmpPath, json);
+            File.Move(tmpPath, path, overwrite: true);
+        }
+        catch
+        {
+            // Non-fatal: ignore transient filesystem errors.
+        }
     }
 
     private void PositionInitialBottomRight()
@@ -212,6 +299,32 @@ public partial class PetWindow : Window
         if (!_webReady || string.IsNullOrWhiteSpace(clip)) return;
         var payload = JsonSerializer.Serialize(new { clip, label = label ?? clip }, DaemonJson.Options);
         EvalJs($"window.agyWinVideoStage && window.agyWinVideoStage.playMotionClip({payload}); window.agyPet && window.agyPet.playMotionClip && window.agyPet.playMotionClip({payload});");
+    }
+
+    public void PauseMotionPreview()
+    {
+        if (!_webReady) return;
+        EvalJs("if (window.agyWinVideoStage && window.agyWinVideoStage.renderer) { clearTimeout(window.agyWinVideoStage.idleTimer); window.agyWinVideoStage.renderer.setSleeping(true); }");
+    }
+
+    public void ResumeMotionPreview(string? clip = null, string? label = null)
+    {
+        if (!_webReady) return;
+        if (!string.IsNullOrWhiteSpace(clip))
+        {
+            var payload = JsonSerializer.Serialize(new { clip, label = label ?? clip }, DaemonJson.Options);
+            EvalJs($"if (window.agyWinVideoStage) {{ if (window.agyWinVideoStage.renderer) window.agyWinVideoStage.renderer.setSleeping(false); if (window.agyWinVideoStage.playMotionClip) window.agyWinVideoStage.playMotionClip({payload}); }}");
+        }
+        else
+        {
+            EvalJs("if (window.agyWinVideoStage && window.agyWinVideoStage.renderer) { window.agyWinVideoStage.renderer.setSleeping(false); }");
+        }
+    }
+
+    public void StopMotionPreview()
+    {
+        if (!_webReady) return;
+        EvalJs("if (window.agyWinVideoStage) { if (window.agyWinVideoStage.renderer) window.agyWinVideoStage.renderer.setSleeping(false); if (typeof window.agyWinVideoStage._resumeFromCurrentState === 'function') window.agyWinVideoStage._resumeFromCurrentState(); }");
     }
 
     public void UpdateTasks(List<ActiveSession>? active, int pendingApprovals, List<CompletedTask>? completed)
@@ -351,6 +464,8 @@ public partial class PetWindow : Window
             NotifyWebEdgeDock(false, "none", false, string.Empty);
         }
 
+        _dragUsePhysical = WindowInterop.GetCursorPos(out _dragStartCursorPx) &&
+                           WindowInterop.TryGetWindowPhysicalPosition(this, out _dragStartWindowPx);
         _dragStartCursorDip = WindowInterop.GetCursorPositionDip(this);
         _dragStartWindowDip = new Point(Left, Top);
         _dragTimer.Start();
@@ -372,9 +487,23 @@ public partial class PetWindow : Window
             return;
         }
 
-        var cursor = WindowInterop.GetCursorPositionDip(this);
-        Left = Math.Round(_dragStartWindowDip.X + (cursor.X - _dragStartCursorDip.X));
-        Top = Math.Round(_dragStartWindowDip.Y + (cursor.Y - _dragStartCursorDip.Y));
+        if (_dragUsePhysical && WindowInterop.GetCursorPos(out var curPx))
+        {
+            int nextX = _dragStartWindowPx.X + (curPx.X - _dragStartCursorPx.X);
+            int nextY = _dragStartWindowPx.Y + (curPx.Y - _dragStartCursorPx.Y);
+            if (!WindowInterop.TrySetWindowPhysicalPosition(this, nextX, nextY))
+            {
+                var cursor = WindowInterop.GetCursorPositionDip(this);
+                Left = Math.Round(_dragStartWindowDip.X + (cursor.X - _dragStartCursorDip.X));
+                Top = Math.Round(_dragStartWindowDip.Y + (cursor.Y - _dragStartCursorDip.Y));
+            }
+        }
+        else
+        {
+            var cursor = WindowInterop.GetCursorPositionDip(this);
+            Left = Math.Round(_dragStartWindowDip.X + (cursor.X - _dragStartCursorDip.X));
+            Top = Math.Round(_dragStartWindowDip.Y + (cursor.Y - _dragStartCursorDip.Y));
+        }
 
         var wa = WindowInterop.GetWorkAreaDipForWindow(this);
         var near = DetectNearEdge(wa, _pendingDockEdge != "none" ? 10.0 : 0.0);
@@ -407,6 +536,7 @@ public partial class PetWindow : Window
         {
             // Releasing before holding 2.0s never docks: clamp cleanly inside monitor bounds.
             ClampInsideWorkAreaIfNotDocked();
+            SaveWindowPosition();
         }
         NotifyBoundsChanged();
     }
@@ -485,6 +615,7 @@ public partial class PetWindow : Window
 
         NotifyWebEdgeDock(true, edge, true, "dock");
         AnimatePosition(targetX, targetY, 260.0);
+        SaveWindowPosition();
     }
 
     private void RevealFromEdge()
@@ -680,6 +811,7 @@ public partial class PetWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        SaveWindowPosition();
         _webReady = false;
         _dragTimer.Stop();
         _edgeDwellTimer.Stop();

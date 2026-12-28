@@ -63,6 +63,7 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
     private var hasUserDragged = false
     private var characterSelfName: String = "桌面伴侣"
     nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var screenParamsObserver: NSObjectProtocol?
     let spaceReassertScheduler = SpaceReassertScheduler()
     private var visibilityAnimSeq: UInt64 = 0
     var hasPendingSpaceReassert: Bool { spaceReassertScheduler.hasPendingSettle }
@@ -96,11 +97,25 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
                 self?.reassertVisibilityForActiveSpace()
             }
         }
+
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isVisible else { return }
+                self.clampFrameToVisibleScreen()
+            }
+        }
     }
 
     deinit {
         if let obs = activeSpaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        if let obs = screenParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
         }
     }
 
@@ -159,6 +174,8 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
         }
         if !hasUserDragged {
             positionDefaultOnScreen()
+        } else {
+            clampFrameToVisibleScreen()
         }
         panel.alphaValue = 1.0
         panel.orderFrontRegardless()
@@ -204,6 +221,8 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
 
         if !hasUserDragged {
             positionDefaultOnScreen()
+        } else {
+            clampFrameToVisibleScreen()
         }
 
         visibilityAnimSeq &+= 1
@@ -819,6 +838,24 @@ final class VoiceTranscriptDrawerPanelController: NSObject {
             }
         }
         return result
+    }
+
+    private func clampFrameToVisibleScreen() {
+        var frame = panel.frame
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? NSScreen.screens.first(where: { $0.visibleFrame.intersects(frame) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let margin: CGFloat = 18
+        frame.size.width = min(frame.width, max(280, vf.width - margin * 2))
+        frame.size.height = min(frame.height, max(260, vf.height - margin * 2))
+        frame.origin.x = max(vf.minX + margin, min(frame.origin.x, vf.maxX - frame.width - margin)).rounded()
+        frame.origin.y = max(vf.minY + margin, min(frame.origin.y, vf.maxY - frame.height - margin)).rounded()
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+        }
     }
 
     private func positionDefaultOnScreen() {

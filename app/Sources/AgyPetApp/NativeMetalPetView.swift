@@ -372,6 +372,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var lastDrawnMix: Float = -1
     private var lastDrawnFlip: Bool?
     private var isSleepThrottled: Bool = false
+    private var isInsideDraw: Bool = false
+    private var framesSinceTextureCacheFlush: Int = 0
+    private var isVoiceChatAvailable: Bool = true
+    private var isQuotaButtonHighlighted: Bool = false
     private var sleepTargetClip: String = ""
     private var fxActiveUntil: CFTimeInterval = 0
 
@@ -684,23 +688,41 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func preferredFPSForCurrentState() -> Int {
         if isSleepThrottled {
-            return 2
+            return 1
         }
         if fading || fadeWaitingForFrame {
             return 24
         }
         let curSlot = (activeSlot == 0) ? slotA : slotB
-        return (curSlot.clipName == "idle" || curSlot.clipName == "sleeping") ? 20 : 24
+        if curSlot.clipName == "idle" || curSlot.clipName == "sleeping" {
+            return 12
+        }
+        let isCalmDailyIdle = (currentState == .idle)
+            && !speechActive
+            && !previewActive
+            && !taskEventActive
+            && !isShowcase
+            && chatModePhase == .off
+            && currentBehavior == .none
+            && defaultDailyPool().contains(curSlot.clipName)
+        if isCalmDailyIdle {
+            return 18
+        }
+        return 24
     }
 
     private func engageSleepThrottle() {
         guard !isSleepThrottled, shouldThrottleForSleep else { return }
         isSleepThrottled = true
-        mtkView.preferredFramesPerSecond = 2
         slotA.player.pause()
         slotB.player.pause()
         if let cache = textureCache {
             CVMetalTextureCacheFlush(cache, 0)
+            framesSinceTextureCacheFlush = 0
+        }
+        mtkView.isPaused = true
+        if !isInsideDraw {
+            mtkView.draw()
         }
     }
 
@@ -708,10 +730,13 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         guard isSleepThrottled else { return }
         isSleepThrottled = false
         mtkView.preferredFramesPerSecond = preferredFPSForCurrentState()
-        if resumeActivePlayback && !isRenderPausedByVisibility {
-            let active = (activeSlot == 0) ? slotA : slotB
-            if active.item != nil && !active.endFired {
-                active.player.playImmediately(atRate: active.playbackRate)
+        if !isRenderPausedByVisibility {
+            mtkView.isPaused = false
+            if resumeActivePlayback {
+                let active = (activeSlot == 0) ? slotA : slotB
+                if active.item != nil && !active.endFired {
+                    active.player.playImmediately(atRate: active.playbackRate)
+                }
             }
         }
     }
@@ -901,11 +926,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
         // 3. Brief Flash Chip (pack switch / idle mode change)
         flashChipLabel.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-        flashChipLabel.textColor = NSColor(calibratedRed: 0.92, green: 0.84, blue: 1.0, alpha: 1.0)
+        flashChipLabel.textColor = .labelColor
         flashChipLabel.alignment = .center
         flashChipLabel.wantsLayer = true
-        flashChipLabel.layer?.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.07, blue: 0.18, alpha: 0.82).cgColor
-        flashChipLabel.layer?.borderColor = NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.36).cgColor
         flashChipLabel.layer?.borderWidth = 1
         flashChipLabel.layer?.cornerRadius = 9
         flashChipLabel.isHidden = true
@@ -913,8 +936,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
         // 4. Compact Bottom Hover Dock
         hoverDock.wantsLayer = true
-        hoverDock.layer?.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.06, blue: 0.16, alpha: 0.82).cgColor
-        hoverDock.layer?.borderColor = NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.30).cgColor
         hoverDock.layer?.borderWidth = 1
         hoverDock.layer?.cornerRadius = 15
         hoverDock.alphaValue = 0
@@ -942,15 +963,16 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         for btn in [dockChatBtn, dockMicBtn, dockStopBtn, dockQuotaBtn, dockSettingsBtn, dockMoreBtn] {
             hoverDock.addSubview(btn)
         }
+        refreshOverlayThemeColors()
         layoutOverlays()
     }
 
-    private func setStyledTitle(_ btn: NSButton, _ text: String, fontSize: CGFloat, weight: NSFont.Weight = .semibold) {
+    private func setStyledTitle(_ btn: NSButton, _ text: String, fontSize: CGFloat, weight: NSFont.Weight = .semibold, color: NSColor = .white) {
         btn.attributedTitle = NSAttributedString(
             string: text,
             attributes: [
                 .font: NSFont.systemFont(ofSize: fontSize, weight: weight),
-                .foregroundColor: NSColor.white
+                .foregroundColor: color
             ]
         )
     }
@@ -961,18 +983,53 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         btn.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         btn.layer?.cornerRadius = 10
         btn.layer?.borderWidth = 1
-        btn.layer?.backgroundColor = NSColor(calibratedRed: 0.10, green: 0.08, blue: 0.20, alpha: 0.84).cgColor
-        btn.layer?.borderColor = NSColor(calibratedRed: 0.85, green: 0.71, blue: 1.0, alpha: 0.36).cgColor
+        btn.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardSurface, for: self)
+        btn.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: self)
     }
 
     private func configureDockBtn(_ btn: NSButton, title: String, tip: String, action: Selector?) {
         btn.isBordered = false
         btn.wantsLayer = true
-        setStyledTitle(btn, title, fontSize: 13, weight: .regular)
+        btn.identifier = NSUserInterfaceItemIdentifier(title)
+        setStyledTitle(btn, title, fontSize: 13, weight: .regular, color: .labelColor)
         btn.toolTip = tip
         btn.layer?.cornerRadius = 12
         btn.target = self
         btn.action = action
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshOverlayThemeColors()
+    }
+
+    private func refreshOverlayThemeColors() {
+        hoverDock.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardSurface, for: self)
+        hoverDock.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: self)
+        flashChipLabel.textColor = .labelColor
+        flashChipLabel.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardSurface, for: self)
+        flashChipLabel.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: self)
+        dockQuotaBtn.layer?.backgroundColor = isQuotaButtonHighlighted
+            ? CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintFill, for: self)
+            : NSColor.clear.cgColor
+        updateDockButtonTitles(fontSize: currentDockIconFontSize)
+    }
+
+    private var currentDockIconFontSize: CGFloat = 13
+
+    private func updateDockButtonTitles(fontSize: CGFloat) {
+        currentDockIconFontSize = fontSize
+        let buttons: [(NSButton, String)] = [
+            (dockChatBtn, "💬"),
+            (dockMicBtn, "🎤"),
+            (dockStopBtn, "⏹"),
+            (dockQuotaBtn, "✦"),
+            (dockSettingsBtn, "⚙"),
+            (dockMoreBtn, "⋯")
+        ]
+        for (btn, glyph) in buttons {
+            setStyledTitle(btn, glyph, fontSize: fontSize, weight: .regular, color: .labelColor)
+        }
     }
 
     override func layout() {
@@ -1089,17 +1146,34 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             flashChipLabel.frame = NSRect(x: ((w - fw) * 0.5).rounded(), y: max(42, fy), width: fw.rounded(), height: fh)
         }
 
-        // Compact Bottom Hover Dock
+        // Compact Bottom Hover Dock (proportionally shrinks on small scales like 0.6x so buttons never clip)
         let visibleBtns = [dockChatBtn, dockMicBtn, dockStopBtn, dockQuotaBtn, dockSettingsBtn, dockMoreBtn].filter { !$0.isHidden }
-        let btnSize: CGFloat = 24
-        let gap: CGFloat = 3
-        let padX: CGFloat = 7
-        let dockW = CGFloat(visibleBtns.count) * btnSize + CGFloat(max(0, visibleBtns.count - 1)) * gap + padX * 2
-        let dockH: CGFloat = 30
-        hoverDock.frame = NSRect(x: ((w - dockW) * 0.5).rounded(), y: 6, width: dockW, height: dockH)
+        let baseBtnSize: CGFloat = 24
+        let baseGap: CGFloat = 3
+        let basePadX: CGFloat = 7
+        let baseDockH: CGFloat = 30
+        let rawDockW = CGFloat(visibleBtns.count) * baseBtnSize + CGFloat(max(0, visibleBtns.count - 1)) * baseGap + basePadX * 2
+        let maxAllowedW = max(44, w - 8)
+        let dockScale: CGFloat = (rawDockW > maxAllowedW) ? max(0.55, maxAllowedW / max(1, rawDockW)) : 1.0
+
+        let padX = max(3, (basePadX * dockScale).rounded(.down))
+        let gap = max(1, (baseGap * dockScale).rounded(.down))
+        let countF = CGFloat(max(1, visibleBtns.count))
+        let fittedBtnSize = ((maxAllowedW - padX * 2 - CGFloat(max(0, visibleBtns.count - 1)) * gap) / countF).rounded(.down)
+        let btnSize = min(baseBtnSize, max(14, (dockScale < 1.0) ? fittedBtnSize : baseBtnSize))
+        let dockW = min(maxAllowedW, CGFloat(visibleBtns.count) * btnSize + CGFloat(max(0, visibleBtns.count - 1)) * gap + padX * 2)
+        let dockH = max(22, (baseDockH * dockScale).rounded())
+        hoverDock.layer?.cornerRadius = dockH * 0.5
+        hoverDock.frame = NSRect(x: max(4, ((w - dockW) * 0.5).rounded()), y: 6, width: dockW, height: dockH)
+
+        let targetFontSize = max(9.5, (13.0 * dockScale).rounded())
+        if abs(targetFontSize - currentDockIconFontSize) >= 0.5 {
+            updateDockButtonTitles(fontSize: targetFontSize)
+        }
         var x = padX
         for b in visibleBtns {
-            b.frame = NSRect(x: x, y: (dockH - btnSize) * 0.5, width: btnSize, height: btnSize)
+            b.layer?.cornerRadius = btnSize * 0.5
+            b.frame = NSRect(x: x, y: ((dockH - btnSize) * 0.5).rounded(), width: btnSize, height: btnSize)
             x += btnSize + gap
         }
     }
@@ -1536,7 +1610,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                             guard let self = self, mySeq == self.switchSeq else { return }
                             self.isSwitchingPack = false
                             self.onPackTransitionEvent?("finished", packId, switchId)
-                            self.resumeCurrentState(immediate: false)
                         }
                     )
                 }
@@ -1751,6 +1824,14 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         syncSleepEnergyThrottle()
     }
 
+    func setVoiceChatAvailable(_ available: Bool) {
+        guard isVoiceChatAvailable != available else { return }
+        isVoiceChatAvailable = available
+        dockChatBtn.isHidden = !available
+        dockMicBtn.isHidden = !available
+        layoutOverlays()
+    }
+
     func setSpeechActive(_ active: Bool) {
         speechActive = active
         dockStopBtn.isHidden = !active
@@ -1759,8 +1840,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     func setQuotaButtonActive(_ active: Bool) {
+        isQuotaButtonHighlighted = active
         dockQuotaBtn.layer?.backgroundColor = active
-            ? NSColor(calibratedRed: 0.77, green: 0.71, blue: 0.99, alpha: 0.34).cgColor
+            ? CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintFill, for: self)
             : NSColor.clear.cgColor
     }
 
@@ -3281,31 +3363,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
     }
 
-    // MARK: - Pack Built-In Stage FX Defaults
+    // MARK: - Pack Stage FX (Manifest-Driven)
 
-    /// Merges pack.json `stageFx` with built-in defaults for packs with signature full-screen FX.
-    /// Explicit entries in `pack.json` always take precedence.
+    /// Returns manifest-defined `stageFx` directly so pack FX stay purely data-driven.
     private static func mergedStageFx(
         manifestStageFx: [String: StageFXSpec]?,
         packId: String
     ) -> [String: StageFXSpec] {
-        var map = manifestStageFx ?? [:]
-        guard packId == "huawei-hima" else { return map }
-        let defaults: [String: StageFXSpec] = [
-            "m9_lidar_896": StageFXSpec(
-                primitive: .radarScan,
-                primaryColorHex: "#00E5FF",
-                secondaryColorHex: "#E6FCFF",
-                durationSec: 3.6,
-                delaySec: 0.1,
-                anchor: .top,
-                effectKey: "lidar-sweep"
-            )
-        ]
-        for (clip, cfg) in defaults where map[clip] == nil {
-            map[clip] = cfg
-        }
-        return map
+        _ = packId
+        return manifestStageFx ?? [:]
     }
 
     // MARK: - Dual-Slot Hardware Video Playback
@@ -3362,6 +3428,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                         cur.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak cur] _ in
                             Task { @MainActor [weak self, weak cur] in
                                 guard let self = self, !self.isRenderPausedByVisibility, !self.isSleepThrottled, let s = cur, s.token == expectedToken else { return }
+                                if let cache = self.textureCache {
+                                    CVMetalTextureCacheFlush(cache, 0)
+                                    self.framesSinceTextureCacheFlush = 0
+                                }
                                 s.player.rate = s.playbackRate
                             }
                         }
@@ -3439,6 +3509,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
                     weakSlot.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak weakSlot] _ in
                         Task { @MainActor [weak self, weak weakSlot] in
                             guard let self = self, !self.isRenderPausedByVisibility, !self.isSleepThrottled, !(self.manualPreviewLocked && self.manualPreviewPaused), let s = weakSlot, s.token == token else { return }
+                            if let cache = self.textureCache {
+                                CVMetalTextureCacheFlush(cache, 0)
+                                self.framesSinceTextureCacheFlush = 0
+                            }
                             s.player.rate = s.playbackRate
                         }
                     }
@@ -3478,7 +3552,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     ) {
         guard token == pendingToken else { return }
         if isSleepThrottled {
-            isSleepThrottled = false
+            wakeFromSleepThrottle(resumeActivePlayback: false)
         }
         if !isRenderPausedByVisibility && !(manualPreviewLocked && manualPreviewPaused) {
             slot.player.playImmediately(atRate: slot.playbackRate)
@@ -3613,6 +3687,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             slot.isBT709 = isBT709
             slot.hasFrame = true
             slot.lastItemTime = resolvedTime.seconds
+            framesSinceTextureCacheFlush += 1
+            if framesSinceTextureCacheFlush >= 60 {
+                CVMetalTextureCacheFlush(cache, 0)
+                framesSinceTextureCacheFlush = 0
+            }
             return true
         }
         return false
@@ -3624,6 +3703,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         guard !isRenderPausedByVisibility else { return }
+        isInsideDraw = true
+        defer { isInsideDraw = false }
 
         let now = CACurrentMediaTime()
         let dt = min(0.08, max(0.001, now - lastDrawTime))

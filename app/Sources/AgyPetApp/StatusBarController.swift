@@ -147,6 +147,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     func buildContextMenu() -> NSMenu {
         let context = NSMenu()
         context.autoenablesItems = false
+        context.delegate = self
         populate(menu: context)
         if daemonConnected {
             refreshTriageSnapshot(repopulateMenu: context, force: false)
@@ -504,9 +505,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             return false
         }
 
-        // Group 1: Needs You (highest priority)
+        // Group 1: 待你处理 (highest priority)
         if !needsYouItems.isEmpty {
-            addSectionHeader("Needs You (\(needsYouItems.count))", to: menu)
+            addSectionHeader("待你处理 (\(needsYouItems.count))", to: menu)
             for item in needsYouItems.prefix(6) {
                 let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)", maxChars: 48)
                 let wsTip = item.workspaceBaseName.isEmpty ? "" : "\n目录：\(item.workspace)"
@@ -576,7 +577,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 }
             }
         } else if pendingApprovalCount > 0 {
-            addSectionHeader("Needs You (\(pendingApprovalCount))", to: menu)
+            addSectionHeader("待你处理 (\(pendingApprovalCount))", to: menu)
             menu.addItem(makeItem(
                 title: "正在同步待审批队列…（点击跳转 IDE）",
                 symbol: "exclamationmark.shield.fill",
@@ -586,9 +587,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             ))
         }
 
-        // Group 2: Errored
+        // Group 2: 任务异常
         if !erroredItems.isEmpty {
-            addSectionHeader("Errored (\(erroredItems.count))", to: menu)
+            addSectionHeader("任务异常 (\(erroredItems.count))", to: menu)
             for item in erroredItems.prefix(4) {
                 let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)", maxChars: 48)
                 menu.addItem(makeItem(
@@ -602,9 +603,9 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             }
         }
 
-        // Group 3: Working
+        // Group 3: 运行中
         if !workingItems.isEmpty {
-            addSectionHeader("Working (\(workingItems.count))", to: menu)
+            addSectionHeader("运行中 (\(workingItems.count))", to: menu)
             for item in workingItems.prefix(6) {
                 let wsSuffix = item.workspaceBaseName.isEmpty ? "" : " · \(item.workspaceBaseName)"
                 let line = truncateTriageMenuText("[\(item.shortAgentLabel)] \(item.summary)\(wsSuffix)", maxChars: 48)
@@ -618,7 +619,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
                 ))
             }
         } else if runningTaskCount > 0 && needsYouItems.isEmpty {
-            addSectionHeader("Working (\(runningTaskCount))", to: menu)
+            addSectionHeader("运行中 (\(runningTaskCount))", to: menu)
             menu.addItem(makeItem(
                 title: "\(runningTaskCount) 个任务运行中（点击跳转 IDE）",
                 symbol: "bolt.fill",
@@ -799,464 +800,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
             )
             sub.addItem(customItem)
         }
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildMoodSubmenu() -> NSMenuItem {
-        let curLabel = MoodPresetOption.displayLabel(for: currentConfig.manualMood, topPillMode: currentConfig.topPillMode)
-        let isOff = (currentConfig.topPillMode == "hidden" || currentConfig.manualMood == "off")
-        let parent = makeItem(title: "当前心情/状态（\(curLabel)）", symbol: isOff ? "tag.slash" : "face.smiling")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        sub.addItem(makeItem(
-            title: "自动感知（推荐）",
-            symbol: "sparkles",
-            action: #selector(handleSelectMood(_:)),
-            state: (!isOff && currentConfig.manualMood.isEmpty) ? .on : .off,
-            representedObject: ""
-        ))
-        sub.addItem(makeItem(
-            title: "关闭头顶状态胶囊",
-            symbol: "eye.slash",
-            action: #selector(handleSelectMood(_:)),
-            state: isOff ? .on : .off,
-            representedObject: "off"
-        ))
-
-        let groups = ["工作与专注", "摸鱼与生活", "情绪与陪伴"]
-        for g in groups {
-            sub.addItem(.separator())
-            addSectionHeader(g, to: sub)
-            for item in MoodPresetOption.all where item.group == g {
-                sub.addItem(makeItem(
-                    title: "\(item.emoji) \(item.label)",
-                    action: #selector(handleSelectMood(_:)),
-                    state: (!isOff && currentConfig.manualMood == item.id) ? .on : .off,
-                    representedObject: item.id
-                ))
-            }
-        }
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildAppearanceSubmenu() -> NSMenuItem {
-        let parent = makeItem(title: "角色与外观", symbol: "person.crop.circle")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        addSectionHeader("切换角色", to: sub)
-        let sortedPacks = packs.sorted { a, b in
-            let rank: (PackInfo) -> Int = { p in
-                switch p.id {
-                case "dafeiyu": return 0
-                case "doujie-heisi": return 1
-                case "claude-ojou": return 2
-                case "gpt-dragon": return 3
-                case "doubao-hanpi": return 4
-                case "gemini-chan": return 5
-                case "gemini-violet": return 6
-                case "qwen-chan": return 7
-                case "grok-chan": return 8
-                default: return 9
-                }
-            }
-            let ra = rank(a), rb = rank(b)
-            return ra != rb ? ra < rb : a.id < b.id
-        }
-        for pk in sortedPacks {
-            let suffix = pk.is3DModel ? "（3D）" : ""
-            sub.addItem(makeItem(
-                title: "\(pk.name)\(suffix)",
-                action: #selector(handleSelectPack(_:)),
-                state: pk.id == currentConfig.packId ? .on : .off,
-                representedObject: pk.id
-            ))
-        }
-
-        sub.addItem(.separator())
-
-        // Scale nested submenu
-        let pct = Int((currentConfig.scale * 100).rounded())
-        let sizeParent = makeItem(title: "人物大小（\(pct)%）", symbol: "arrow.up.left.and.arrow.down.right")
-        let sizeMenu = NSMenu()
-        sizeMenu.autoenablesItems = false
-        for preset in ScalePreset.all {
-            sizeMenu.addItem(makeItem(
-                title: preset.label,
-                action: #selector(handleSelectScale(_:)),
-                state: abs(currentConfig.scale - preset.value) < 0.04 ? .on : .off,
-                representedObject: preset.value
-            ))
-        }
-        sizeMenu.addItem(.separator())
-        let hintItem = NSMenuItem(title: "悬停宠物按 ⌘+滚轮 可无级缩放", action: nil, keyEquivalent: "")
-        hintItem.isEnabled = false
-        sizeMenu.addItem(hintItem)
-        sizeParent.submenu = sizeMenu
-        sub.addItem(sizeParent)
-
-        sub.addItem(makeItem(
-            title: "桌面微光投影",
-            symbol: "sun.max",
-            action: #selector(handleToggleSceneBackground),
-            state: currentConfig.sceneBackground ? .on : .off
-        ))
-
-        // Bubble docking position submenu
-        let bPosName: String
-        switch currentConfig.bubblePosition {
-        case "top": bPosName = "正上方"
-        case "bottom": bPosName = "正下方"
-        case "smart_side": bPosName = "智能侧边"
-        default: bPosName = "智能上下"
-        }
-        let bPosParent = makeItem(title: "汇报卡片位置（\(bPosName)）", symbol: "text.bubble")
-        let bPosMenu = NSMenu()
-        bPosMenu.autoenablesItems = false
-        let bPosOptions: [(String, String)] = [
-            ("smart_vertical", "智能上下（默认；碎碎念/聊天自动头部 45° 斜上避边）"),
-            ("top", "固定人物正上方"),
-            ("bottom", "固定人物正下方"),
-            ("smart_side", "智能左右侧边")
-        ]
-        for (val, title) in bPosOptions {
-            bPosMenu.addItem(makeItem(
-                title: title,
-                action: #selector(handleSelectBubblePosition(_:)),
-                state: currentConfig.bubblePosition == val ? .on : .off,
-                representedObject: val
-            ))
-        }
-        bPosParent.submenu = bPosMenu
-        sub.addItem(bPosParent)
-
-        // Ambient & interaction FX level submenu
-        let fxName: String
-        switch currentConfig.fxLevel {
-        case "ambient": fxName = "轻氛围"
-        case "off": fxName = "已关闭"
-        default: fxName = "精致互动"
-        }
-        let fxParent = makeItem(title: "身边特效（\(fxName)）", symbol: "wand.and.rays")
-        let fxMenu = NSMenu()
-        fxMenu.autoenablesItems = false
-        let fxOptions: [(String, String)] = [
-            ("minimal", "✨ 精致互动（默认，平时零干扰）"),
-            ("ambient", "🌌 精致互动 + 轻氛围微尘"),
-            ("off", "🚫 关闭全部特效")
-        ]
-        for (val, title) in fxOptions {
-            fxMenu.addItem(makeItem(
-                title: title,
-                action: #selector(handleSelectFxLevel(_:)),
-                state: currentConfig.fxLevel == val ? .on : .off,
-                representedObject: val
-            ))
-        }
-        fxParent.submenu = fxMenu
-        sub.addItem(fxParent)
-
-        // Motion playback speed preset submenu
-        let spdName: String
-        switch currentConfig.motionSpeed {
-        case "calm": spdName = "舒缓"
-        case "fast": spdName = "快节奏"
-        default: spdName = "灵动活力"
-        }
-        let spdParent = makeItem(title: "动作活力节奏（\(spdName)）", symbol: "gauge.with.needle")
-        let spdMenu = NSMenu()
-        spdMenu.autoenablesItems = false
-        let spdOptions: [(String, String)] = [
-            ("calm", "🌿 舒缓柔和（0.85×）"),
-            ("lively", "✨ 灵动活力（默认，按动作智能提速）"),
-            ("fast", "⚡ 元气快节奏（1.18× 叠加）")
-        ]
-        for (val, title) in spdOptions {
-            spdMenu.addItem(makeItem(
-                title: title,
-                action: #selector(handleSelectMotionSpeed(_:)),
-                state: currentConfig.motionSpeed == val ? .on : .off,
-                representedObject: val
-            ))
-        }
-        spdParent.submenu = spdMenu
-        sub.addItem(spdParent)
-
-        sub.addItem(makeItem(
-            title: "防社死隐身",
-            symbol: "shield",
-            action: #selector(handleToggleAntiScreenshare),
-            state: currentConfig.antiScreenshare ? .on : .off,
-            toolTip: "共享屏幕或录屏时自动隐藏桌宠"
-        ))
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildInteractionSubmenu() -> NSMenuItem {
-        let activePack = packs.first(where: { $0.id == currentConfig.packId })
-        let catalog = activePack?.motionCatalog ?? []
-        let totalCount = catalog.count
-        let motionCfg = currentConfig.idleMotion(for: currentConfig.packId)
-        let activeMode = motionCfg.normalizedMode
-        let selectedClips = motionCfg.clips ?? []
-        let selectedSet = Set(selectedClips)
-
-        // Build concise live summary on the submenu title
-        let summaryText: String
-        if activeMode == "pinned", let pinId = motionCfg.pin {
-            let pinName = catalog.first(where: { $0.id == pinId })?.name ?? pinId
-            let shortName = pinName.count > 8 ? String(pinName.prefix(8)) + "…" : pinName
-            summaryText = "常驻：\(shortName)"
-        } else if activeMode == "carousel" {
-            summaryText = totalCount > 0 ? "轮播 \(selectedClips.count)/\(totalCount)" : "轮播 \(selectedClips.count)个"
-        } else {
-            summaryText = totalCount > 0 ? "默认 · \(totalCount)动作" : "默认"
-        }
-
-        let parent = makeItem(title: "动作与互动（\(summaryText)）", symbol: "sparkles")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        if !catalog.isEmpty {
-            addSectionHeader("待机动作模式（本素材共 \(totalCount) 个动作）", to: sub)
-
-            // 1. Default smart mode
-            sub.addItem(makeItem(
-                title: "智能默认（轮播全部 \(totalCount) 个动作）",
-                symbol: "wand.and.stars",
-                action: #selector(handleSetIdleMotionDefault),
-                state: activeMode == "default" ? .on : .off,
-                toolTip: "待机时自动轮播该角色全部动作"
-            ))
-
-            // 2. Pin single motion submenu
-            let pinLabel: String
-            if activeMode == "pinned", let pinId = motionCfg.pin,
-               let match = catalog.first(where: { $0.id == pinId }) {
-                pinLabel = "常驻单个动作（\(match.name)）"
-            } else {
-                pinLabel = "常驻单个动作（任选 1 / \(totalCount)）"
-            }
-            let pinParent = makeItem(
-                title: pinLabel,
-                symbol: "pin",
-                state: activeMode == "pinned" ? .on : .off
-            )
-            let pinMenu = NSMenu()
-            pinMenu.autoenablesItems = false
-            for m in catalog {
-                let prefix = (m.emoji?.isEmpty == false) ? "\(m.emoji!) " : ""
-                let isCurrentPin = (activeMode == "pinned" && motionCfg.pin == m.id)
-                pinMenu.addItem(makeItem(
-                    title: "\(prefix)\(m.name)",
-                    action: #selector(handlePinIdleMotion(_:)),
-                    state: isCurrentPin ? .on : .off,
-                    representedObject: m.id
-                ))
-            }
-            pinParent.submenu = pinMenu
-            sub.addItem(pinParent)
-
-            // 3. Multi-select carousel submenu
-            let carouselLabel: String
-            if activeMode == "carousel" {
-                carouselLabel = "自选多个轮播（已选 \(selectedClips.count) / \(totalCount) 个）"
-            } else if !selectedClips.isEmpty {
-                carouselLabel = "自选多个轮播（已保存 \(selectedClips.count) / \(totalCount) 个）"
-            } else {
-                carouselLabel = "自选多个轮播（勾选任意多个）"
-            }
-            let carouselParent = makeItem(
-                title: carouselLabel,
-                symbol: "repeat",
-                state: activeMode == "carousel" ? .on : .off
-            )
-            let carouselMenu = NSMenu()
-            carouselMenu.autoenablesItems = false
-
-            if activeMode != "carousel" && !selectedClips.isEmpty {
-                carouselMenu.addItem(makeItem(
-                    title: "立即按已保存的 \(selectedClips.count) 个动作轮播",
-                    symbol: "play.circle",
-                    action: #selector(handleActivateSavedCarousel)
-                ))
-            }
-            carouselMenu.addItem(makeItem(
-                title: "全选全部动作（\(totalCount) 个）",
-                symbol: "checkmark.circle",
-                action: #selector(handleSelectAllCarousel)
-            ))
-            let dailyPool = effectiveSignaturePool(for: activePack)
-            if !dailyPool.isEmpty {
-                carouselMenu.addItem(makeItem(
-                    title: "仅选招牌日常动作（推荐 \(dailyPool.count) 个）",
-                    symbol: "star",
-                    action: #selector(handleSelectDailyPoolCarousel)
-                ))
-            }
-            let clearItem = makeItem(
-                title: "清空勾选（恢复智能默认）",
-                symbol: "arrow.uturn.backward",
-                action: #selector(handleSetIdleMotionDefault)
-            )
-            clearItem.isEnabled = (activeMode == "carousel" || !selectedClips.isEmpty)
-            carouselMenu.addItem(clearItem)
-
-            carouselMenu.addItem(makeItem(
-                title: "在设置中心批量勾选…",
-                symbol: "checklist",
-                action: #selector(handleOpenMotionPickerInSettings),
-                toolTip: "打开面板一口气连续勾选多个轮播动作"
-            ))
-
-            carouselMenu.addItem(.separator())
-            for m in catalog {
-                let prefix = (m.emoji?.isEmpty == false) ? "\(m.emoji!) " : ""
-                let isChecked = (activeMode == "carousel" && selectedSet.contains(m.id))
-                    || (activeMode != "carousel" && selectedSet.contains(m.id))
-                carouselMenu.addItem(makeItem(
-                    title: "\(prefix)\(m.name)",
-                    action: #selector(handleToggleCarouselMotion(_:)),
-                    state: isChecked ? .on : .off,
-                    representedObject: m.id
-                ))
-            }
-            carouselParent.submenu = carouselMenu
-            sub.addItem(carouselParent)
-
-            sub.addItem(.separator())
-        }
-
-        addSectionHeader("临时演示与小剧场（可选）", to: sub)
-
-        let showcaseTitle: String
-        if isShowcaseActive {
-            showcaseTitle = "停止演示全部动作动画"
-        } else if totalCount > 0 {
-            showcaseTitle = "演示全部动作动画（\(totalCount) 个全览）"
-        } else {
-            showcaseTitle = "演示全部动作动画"
-        }
-        sub.addItem(makeItem(
-            title: showcaseTitle,
-            symbol: isShowcaseActive ? "stop.circle" : "theatermasks",
-            action: #selector(handleToggleShowcase),
-            state: isShowcaseActive ? .on : .off,
-            toolTip: "可选：按顺序快速预览当前素材的全部动作并附带台词"
-        ))
-
-        sub.addItem(makeItem(
-            title: "换一个日常小剧场",
-            symbol: "film",
-            action: #selector(handleNextDailyScene),
-            toolTip: "切换干饭、逛街、看书等桌面小剧场"
-        ))
-
-        sub.addItem(.separator())
-
-        sub.addItem(makeItem(
-            title: "桌面自由巡逻",
-            symbol: "pawprint",
-            action: #selector(handleTogglePatrol),
-            state: currentConfig.patrolEnabled ? .on : .off,
-            toolTip: "允许桌宠在桌面自由走动、重力下落与贴边偷看"
-        ))
-
-        parent.submenu = sub
-        return parent
-    }
-
-    private func buildPersonaVoiceSubmenu() -> NSMenuItem {
-        let parent = makeItem(title: "性格与语音", symbol: "waveform")
-        let sub = NSMenu()
-        sub.autoenablesItems = false
-
-        // Persona nested submenu
-        let curPersonaName = personas.first(where: { $0.id == currentConfig.personaId })?.name ?? currentConfig.personaId
-        let personaParent = makeItem(title: "性格脾气（\(curPersonaName)）", symbol: "heart")
-        let personaMenu = NSMenu()
-        personaMenu.autoenablesItems = false
-        for p in personas {
-            personaMenu.addItem(makeItem(
-                title: p.name,
-                action: #selector(handleSelectPersona(_:)),
-                state: p.id == currentConfig.personaId ? .on : .off,
-                representedObject: p.id
-            ))
-        }
-        personaParent.submenu = personaMenu
-        sub.addItem(personaParent)
-
-        // Voice nested submenu
-        let curVoiceName = voices.first(where: { $0.id == currentConfig.voiceId })?.name ?? currentConfig.voiceId
-        let voiceParent = makeItem(title: "萌系声线（\(curVoiceName)）", symbol: "music.note")
-        let voiceMenu = NSMenu()
-        voiceMenu.autoenablesItems = false
-        for v in voices {
-            voiceMenu.addItem(makeItem(
-                title: v.name,
-                action: #selector(handleSelectVoice(_:)),
-                state: v.id == currentConfig.voiceId ? .on : .off,
-                representedObject: v.id
-            ))
-        }
-        voiceParent.submenu = voiceMenu
-        sub.addItem(voiceParent)
-
-        sub.addItem(.separator())
-
-        // TTS toggle
-        sub.addItem(makeItem(
-            title: "语音朗读",
-            symbol: currentConfig.ttsEnabled ? "speaker.wave.2" : "speaker.slash",
-            action: #selector(handleToggleTTS),
-            state: currentConfig.ttsEnabled ? .on : .off
-        ))
-
-        // Local STT backend switcher
-        let curSTT = STTBackendMode(rawValue: currentConfig.sttBackend) ?? .qwen3ASR
-        let sttParent = makeItem(title: "语音识别（\(curSTT.shortLabel)）", symbol: "mic.badge.plus")
-        let sttMenu = NSMenu()
-        sttMenu.autoenablesItems = false
-        for mode in STTBackendMode.allCases {
-            sttMenu.addItem(makeItem(
-                title: mode.menuTitle,
-                action: #selector(handleSelectSTTBackend(_:)),
-                state: mode == curSTT ? .on : .off,
-                representedObject: mode.rawValue
-            ))
-        }
-        sttParent.submenu = sttMenu
-        sub.addItem(sttParent)
-
-        // Task completion report mode
-        let curReportMode = TaskReportMode(rawValue: currentConfig.taskReportMode) ?? .dispatched
-        let reportParent = makeItem(title: "任务完成汇报（\(curReportMode.shortLabel)）", symbol: "bell")
-        let reportMenu = NSMenu()
-        reportMenu.autoenablesItems = false
-        let cleanReportTitles: [(TaskReportMode, String)] = [
-            (.dispatched, "仅语音派发任务（推荐）"),
-            (.all, "全部任务语音汇报"),
-            (.bubbleOnly, "仅文字气泡（静音）"),
-            (.off, "关闭任务汇报")
-        ]
-        for (mode, title) in cleanReportTitles {
-            reportMenu.addItem(makeItem(
-                title: title,
-                action: #selector(handleSelectTaskReportMode(_:)),
-                state: mode == curReportMode ? .on : .off,
-                representedObject: mode.rawValue
-            ))
-        }
-        reportParent.submenu = reportMenu
-        sub.addItem(reportParent)
-
         parent.submenu = sub
         return parent
     }

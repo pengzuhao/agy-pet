@@ -323,7 +323,7 @@ extension BubblePanelController {
             accentBar.setColors(
                 isError
                     ? [BubblePalette.rose.cgColor, BubblePalette.amber.cgColor]
-                    : [BubblePalette.emeraldLight.cgColor, BubblePalette.accentLav.cgColor]
+                    : [BubblePalette.emerald.cgColor, CompanionStudioTheme.primary.cgColor]
             )
             accentBar.translatesAutoresizingMaskIntoConstraints = false
 
@@ -646,7 +646,7 @@ extension BubblePanelController {
             return
         }
         if let approval = activeApproval {
-            showApproval(approval)
+            showApproval(approval, preserveExistingDeadline: true)
         } else {
             hidePanel()
         }
@@ -675,7 +675,7 @@ extension BubblePanelController {
         guard isShowingVoiceChatStage else { return }
         clearLiveRefs()
         if let approval = activeApproval {
-            showApproval(approval)
+            showApproval(approval, preserveExistingDeadline: true)
         } else {
             hidePanel()
         }
@@ -912,34 +912,28 @@ extension BubblePanelController {
 
         var bodyViews: [NSView] = [headerRow]
 
-        // 2. Optional Meeting / Lock Auto-Mute Banner
+        // 2. Single Highest-Priority Status Strip (max 1 active warning banner: Mic Guard > STT Degraded > Speaker Relock)
         if let guardText = micGuardBannerText, !guardText.isEmpty {
             let guardBanner = makeStageBannerBox(
                 text: "🔇 会议/锁屏自动挂麦：\(guardText)",
-                bgColor: NSColor(srgbRed: 0.388, green: 0.400, blue: 0.945, alpha: 0.24),
-                borderColor: NSColor(srgbRed: 0.506, green: 0.549, blue: 0.973, alpha: 0.52),
-                textColor: NSColor(srgbRed: 0.910, green: 0.925, blue: 1.0, alpha: 1.0),
+                bgColor: CompanionStudioTheme.primaryTintFill,
+                borderColor: CompanionStudioTheme.primaryTintBorder,
+                textColor: NSColor.labelColor,
                 maxWidth: innerWidth - 20,
                 scale: s
             )
             bodyViews.append(guardBanner)
-        }
-
-        // 3. Optional Explicit Local STT Degradation Badge (never silent!)
-        if let degReason = sttDegradedReason, !degReason.isEmpty {
+        } else if let degReason = sttDegradedReason, !degReason.isEmpty {
             let degBanner = makeStageBannerBox(
                 text: "⚠️ 本地精转降级：\(degReason)",
-                bgColor: NSColor(srgbRed: 0.961, green: 0.620, blue: 0.043, alpha: 0.22),
-                borderColor: NSColor(srgbRed: 0.992, green: 0.878, blue: 0.278, alpha: 0.52),
-                textColor: NSColor(srgbRed: 1.0, green: 0.945, blue: 0.780, alpha: 1.0),
+                bgColor: CompanionStudioTheme.amberTintFill,
+                borderColor: CompanionStudioTheme.amberTintBorder,
+                textColor: NSColor.labelColor,
                 maxWidth: innerWidth - 20,
                 scale: s
             )
             bodyViews.append(degBanner)
-        }
-
-        // 3.5 Optional Speaker-Lock Relock Hint Banner (clickable to reset first-speaker voiceprint)
-        if let relockText = speakerRelockBannerText, !relockText.isEmpty {
+        } else if let relockText = speakerRelockBannerText, !relockText.isEmpty {
             let relockBanner = makeSpeakerRelockBannerBox(
                 text: relockText,
                 maxWidth: innerWidth - 20,
@@ -1039,7 +1033,7 @@ extension BubblePanelController {
 
             let pctLabel = NSTextField(labelWithString: "\(Int((clamped * 100.0).rounded()))%")
             pctLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.0 * s, weight: .semibold)
-            pctLabel.textColor = BubblePalette.accentPink
+            pctLabel.textColor = CompanionStudioTheme.primary
             pctLabel.translatesAutoresizingMaskIntoConstraints = false
             chatStageProgressPercentLabel = pctLabel
 
@@ -1054,18 +1048,18 @@ extension BubblePanelController {
             metaRow.spacing = 6
             metaRow.translatesAutoresizingMaskIntoConstraints = false
 
-            let track = NSView()
-            track.wantsLayer = true
-            track.layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.14).cgColor
-            track.layer?.cornerRadius = 3.0
-            track.translatesAutoresizingMaskIntoConstraints = false
+            let track = AdaptiveSurfaceBox(
+                fill: BubblePalette.trackBg,
+                border: NSColor.clear,
+                radius: 3.0
+            )
             chatStageProgressBarTrack = track
 
             let fill = GradientFillView()
             fill.wantsLayer = true
             fill.layer?.cornerRadius = 3.0
             fill.layer?.masksToBounds = true
-            fill.setColors([BubblePalette.accentPink.cgColor, BubblePalette.accentLav.cgColor])
+            fill.setColors([CompanionStudioTheme.primary.cgColor, BubblePalette.skyBlue.cgColor])
             fill.translatesAutoresizingMaskIntoConstraints = false
             chatStageProgressBarFill = fill
             track.addSubview(fill)
@@ -1085,13 +1079,11 @@ extension BubblePanelController {
 
         case let .interrupted(spokenPrefix, unspokenSuffix, percent, newTranscript):
             // Warm Scheme B Bookmark Card showing truncated spoken vs folded unspoken text
-            let bookmarkBox = NSView()
-            bookmarkBox.wantsLayer = true
-            bookmarkBox.layer?.backgroundColor = NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 0.15).cgColor
-            bookmarkBox.layer?.borderColor = NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 0.44).cgColor
-            bookmarkBox.layer?.borderWidth = 1.0
-            bookmarkBox.layer?.cornerRadius = (14.0 * s).rounded()
-            bookmarkBox.translatesAutoresizingMaskIntoConstraints = false
+            let bookmarkBox = AdaptiveSurfaceBox(
+                fill: CompanionStudioTheme.coralTintFill,
+                border: CompanionStudioTheme.coralTintBorder,
+                radius: (14.0 * s).rounded()
+            )
 
             let bmHeader = WrappingLabel(
                 text: "🔖 已停下听你说 · 刚才未说完部分已折入回顾抽屉（已播 \(percent)%）",
@@ -1191,13 +1183,7 @@ extension BubblePanelController {
         maxWidth: CGFloat,
         scale s: CGFloat
     ) -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
-        box.layer?.backgroundColor = bgColor.cgColor
-        box.layer?.borderColor = borderColor.cgColor
-        box.layer?.borderWidth = 1.0
-        box.layer?.cornerRadius = (10.0 * s).rounded()
-        box.translatesAutoresizingMaskIntoConstraints = false
+        let box = AdaptiveSurfaceBox(fill: bgColor, border: borderColor, radius: (10.0 * s).rounded())
 
         let label = WrappingLabel(text: text, font: NSFont.systemFont(ofSize: 11.0 * s, weight: .semibold), color: textColor, maxWidth: max(80, maxWidth))
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -1212,18 +1198,16 @@ extension BubblePanelController {
     }
 
     private func makeSpeakerRelockBannerBox(text: String, maxWidth: CGFloat, scale s: CGFloat) -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
-        box.layer?.backgroundColor = NSColor(srgbRed: 0.220, green: 0.741, blue: 0.973, alpha: 0.16).cgColor
-        box.layer?.borderColor = NSColor(srgbRed: 0.380, green: 0.820, blue: 1.0, alpha: 0.45).cgColor
-        box.layer?.borderWidth = 1.0
-        box.layer?.cornerRadius = (10.0 * s).rounded()
-        box.translatesAutoresizingMaskIntoConstraints = false
+        let box = AdaptiveSurfaceBox(
+            fill: CompanionStudioTheme.primaryTintFill,
+            border: CompanionStudioTheme.primaryTintBorder,
+            radius: (10.0 * s).rounded()
+        )
 
         let label = WrappingLabel(
             text: "🎙️ \(text)",
             font: NSFont.systemFont(ofSize: 11.0 * s, weight: .medium),
-            color: NSColor(srgbRed: 0.878, green: 0.961, blue: 1.0, alpha: 1.0),
+            color: NSColor.labelColor,
             maxWidth: max(80, maxWidth - 88)
         )
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -1251,13 +1235,11 @@ extension BubblePanelController {
     }
 
     private func makeTranscriptInsetBox(text: String, placeholder: String, maxWidth: CGFloat, scale s: CGFloat) -> NSView {
-        let box = NSView()
-        box.wantsLayer = true
-        box.layer?.backgroundColor = BubblePalette.insetDarkBg.cgColor
-        box.layer?.borderColor = BubblePalette.insetBorder.cgColor
-        box.layer?.borderWidth = 1.0
-        box.layer?.cornerRadius = (12.0 * s).rounded()
-        box.translatesAutoresizingMaskIntoConstraints = false
+        let box = AdaptiveSurfaceBox(
+            fill: BubblePalette.insetDarkBg,
+            border: BubblePalette.insetBorder,
+            radius: (12.0 * s).rounded()
+        )
 
         let padH = (10.0 * s).rounded()
         let padV = (7.5 * s).rounded()
@@ -1363,13 +1345,11 @@ extension BubblePanelController {
         listeningWaveformView = waveform
 
         // Transcript box
-        let transcriptBox = NSView()
-        transcriptBox.wantsLayer = true
-        transcriptBox.layer?.backgroundColor = BubblePalette.insetDarkBg.cgColor
-        transcriptBox.layer?.borderColor = BubblePalette.insetBorder.cgColor
-        transcriptBox.layer?.borderWidth = 1.0
-        transcriptBox.layer?.cornerRadius = (10.0 * s).rounded()
-        transcriptBox.translatesAutoresizingMaskIntoConstraints = false
+        let transcriptBox = AdaptiveSurfaceBox(
+            fill: BubblePalette.insetDarkBg,
+            border: BubblePalette.insetBorder,
+            radius: (10.0 * s).rounded()
+        )
 
         let boxPadH = (10.0 * s).rounded()
         let boxPadV = (7.5 * s).rounded()
@@ -1395,9 +1375,9 @@ extension BubblePanelController {
         if let degReason = sttDegradedReason, !degReason.isEmpty {
             let degBanner = makeStageBannerBox(
                 text: "⚠️ 本地精转降级：\(degReason)",
-                bgColor: NSColor(srgbRed: 0.961, green: 0.620, blue: 0.043, alpha: 0.22),
-                borderColor: NSColor(srgbRed: 0.992, green: 0.878, blue: 0.278, alpha: 0.52),
-                textColor: NSColor(srgbRed: 1.0, green: 0.945, blue: 0.780, alpha: 1.0),
+                bgColor: CompanionStudioTheme.amberTintFill,
+                borderColor: CompanionStudioTheme.amberTintBorder,
+                textColor: NSColor.labelColor,
                 maxWidth: max(80, cardWidth - padH * 2 - 20),
                 scale: s
             )
@@ -1456,9 +1436,9 @@ final class ListeningWaveformView: NSView {
         layer?.backgroundColor = NSColor.clear.cgColor
 
         let resolvedColors = tintColors ?? [
-            BubblePalette.accentGold.cgColor,
-            BubblePalette.accentPink.cgColor,
-            BubblePalette.accentLav.cgColor
+            CompanionStudioTheme.primary.cgColor,
+            BubblePalette.skyBlue.cgColor,
+            BubblePalette.emerald.cgColor
         ]
 
         for _ in 0..<barCount {

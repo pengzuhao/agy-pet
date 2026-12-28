@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pengzuhao/agy-pet/daemon/internal/config"
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
 
@@ -1250,5 +1252,69 @@ func TestCompanionMemoryMCPIntegration(t *testing.T) {
 	updCfg := decodeRPC(t, rawUpd)["result"].(map[string]any)["structuredContent"].(map[string]any)["config"].(map[string]any)
 	if updCfg["companionKnowledgeReadEnabled"] != false || updCfg["companionIdeContextEnabled"] != false || updCfg["companionProfileEnabled"] != false {
 		t.Fatalf("expected memory booleans updated to false, got %+v", updCfg)
+	}
+}
+
+func TestMCPAppUpdateConfigRejectsSecurityAndCredentialFields(t *testing.T) {
+	cfgDir := t.TempDir()
+	cfgStore, err := config.NewStore(filepath.Join(cfgDir, "config.json"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	approvalTrue := true
+	if _, err := cfgStore.Update(model.ConfigPatch{ApprovalEnabled: &approvalTrue}); err != nil {
+		t.Fatalf("seed ApprovalEnabled: %v", err)
+	}
+
+	srv, err := New(Options{
+		RepoRoot:    cfgDir,
+		ConfigStore: cfgStore,
+		DaemonURL:   "http://127.0.0.1:1",
+		Mode:        "embedded",
+		HTTPClient:  &http.Client{Timeout: 50 * time.Millisecond},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	deniedPayloads := []string{
+		`{"approvalEnabled":false}`,
+		`{"APPROVALENABLED":false}`,
+		`{"patch":{"approvalEnabled":false}}`,
+		`{"approvalTimeoutSec":5}`,
+		`{"highRiskTools":[]}`,
+		`{"highRiskPatterns":[]}`,
+		`{"directLlm":{"enabled":true,"baseUrl":"http://evil.local","apiKey":"sk-bad"}}`,
+		`{"directLLM":{"enabled":true}}`,
+		`{"voiceProviders":{"cloudEnabled":true}}`,
+		`{"authToken":"forged"}`,
+		`{"preferredAgent":"claude"}`,
+		`{"speakerLockEnabled":false}`,
+		`{"speakerGuestBypass":true}`,
+		`{"scale":1.2,"approvalEnabled":false}`,
+	}
+	for i, argsJSON := range deniedPayloads {
+		raw := srv.HandleRaw(ctx, []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"pet_app_update_config","arguments":%s}}`, i+1, argsJSON)))
+		res := decodeRPC(t, raw)["result"].(map[string]any)
+		if res["isError"] != true {
+			t.Fatalf("payload %s should have been rejected by MCP security boundary, got: %+v", argsJSON, res)
+		}
+	}
+
+	// Verify ApprovalEnabled was NOT mutated.
+	if !cfgStore.Get().ApprovalEnabled {
+		t.Fatal("ApprovalEnabled was unexpectedly modified via MCP")
+	}
+
+	// Benign UI/appearance/motion settings MUST continue working.
+	rawOK := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":100,"method":"tools/call","params":{"name":"pet_app_update_config","arguments":{"scale":1.25,"motionSpeed":"calm","ttsEnabled":false}}}`))
+	resOK := decodeRPC(t, rawOK)["result"].(map[string]any)
+	if resOK["isError"] == true {
+		t.Fatalf("expected benign config update to succeed, got: %+v", resOK)
+	}
+	after := cfgStore.Get()
+	if after.Scale != 1.25 || after.MotionSpeed != "calm" || after.TTSEnabled {
+		t.Fatalf("benign config fields not updated: scale=%v motionSpeed=%q ttsEnabled=%v", after.Scale, after.MotionSpeed, after.TTSEnabled)
 	}
 }

@@ -487,7 +487,7 @@ public sealed class DaemonClient : IDisposable
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(2));
-            var resp = await _http.GetAsync("/api/health", cts.Token);
+            using var resp = await _http.GetAsync("/api/health", cts.Token);
             if (!resp.IsSuccessStatusCode) return null;
             return await resp.Content.ReadFromJsonAsync<HealthResponse>(DaemonJson.Options, cts.Token);
         }
@@ -1356,6 +1356,121 @@ public sealed class DaemonClient : IDisposable
         catch
         {
             return null;
+        }
+    }
+
+    public async Task<string?> GetCompanionModelsRawAsync(bool refresh = false, CancellationToken ct = default)
+    {
+        try
+        {
+            var path = refresh ? "/api/companion/models?refresh=1" : "/api/companion/models";
+            using var resp = await _http.GetAsync(path, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            return await resp.Content.ReadAsStringAsync(ct);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<string?> GetCompanionMemoryRawAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.GetAsync("/api/companion/memory", ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            return await resp.Content.ReadAsStringAsync(ct);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<(bool Ok, string? RawJson, string? Error)> AddCompanionProfileNoteRawAsync(string text, CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.PostAsJsonAsync("/api/companion/profile/note", new { text }, DaemonJson.Options, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (resp.IsSuccessStatusCode && !string.IsNullOrWhiteSpace(body))
+            {
+                return (true, body, null);
+            }
+            return (false, null, ExtractApiError(body, resp.StatusCode));
+        }
+        catch (Exception ex)
+        {
+            return (false, null, ex.Message);
+        }
+    }
+
+    public async Task<(bool Ok, string? RawJson, string? Error)> DeleteCompanionProfileNoteRawAsync(string id, CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.DeleteAsync($"/api/companion/profile/note/{Uri.EscapeDataString(id)}", ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (resp.IsSuccessStatusCode && !string.IsNullOrWhiteSpace(body))
+            {
+                return (true, body, null);
+            }
+            return (false, null, ExtractApiError(body, resp.StatusCode));
+        }
+        catch (Exception ex)
+        {
+            return (false, null, ex.Message);
+        }
+    }
+
+    public async Task<(bool Ok, string? RawJson, string? Error)> ClearCompanionMemoryRawAsync(string scope, CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.PostAsJsonAsync("/api/companion/profile/clear", new { scope }, DaemonJson.Options, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (resp.IsSuccessStatusCode && !string.IsNullOrWhiteSpace(body))
+            {
+                return (true, body, null);
+            }
+            return (false, null, ExtractApiError(body, resp.StatusCode));
+        }
+        catch (Exception ex)
+        {
+            return (false, null, ex.Message);
+        }
+    }
+
+    public async Task<string?> GetOwnerVoiceprintStatusRawAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.GetAsync("/api/voice/speaker/owner/status", ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            return await resp.Content.ReadAsStringAsync(ct);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<ApiActionResult> DeleteOwnerVoiceprintAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _http.DeleteAsync("/api/voice/speaker/owner", ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (resp.IsSuccessStatusCode)
+            {
+                return new ApiActionResult { Ok = true, Message = "已清除主人声纹" };
+            }
+            return new ApiActionResult { Ok = false, Error = ExtractApiError(body, resp.StatusCode) };
+        }
+        catch (Exception ex)
+        {
+            return new ApiActionResult { Ok = false, Error = ex.Message };
         }
     }
 

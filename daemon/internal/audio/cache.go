@@ -1,6 +1,7 @@
 package audio
 
 import (
+	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -202,9 +203,18 @@ func (c *Cache) SetDiskCache(dir string, maxBytes int64) {
 	}
 }
 
-// Put stores WAV bytes under a freshly generated ID and returns that ID (without .wav).
+func (c *Cache) nextTTSID() string {
+	var raw [16]byte
+	if _, err := crand.Read(raw[:]); err == nil {
+		return "tts-" + hex.EncodeToString(raw[:])
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d-%d", time.Now().UnixNano(), c.seq.Add(1))))
+	return "tts-" + hex.EncodeToString(sum[:16])
+}
+
+// Put stores WAV bytes under a freshly generated unpredictable ID and returns that ID (without .wav).
 func (c *Cache) Put(wav []byte) string {
-	id := fmt.Sprintf("tts-%d", c.seq.Add(1))
+	id := c.nextTTSID()
 	c.PutWithID(id, wav)
 	return id
 }
@@ -212,7 +222,7 @@ func (c *Cache) Put(wav []byte) string {
 // PutTTS stores WAV bytes in L0 memory immediately and persists to the L1 disk LRU cache
 // asynchronously off the TTS hot path so disk I/O and LRU directory scans never stall TTFA.
 func (c *Cache) PutTTS(cacheKey string, wav []byte) string {
-	id := fmt.Sprintf("tts-%d", c.seq.Add(1))
+	id := c.nextTTSID()
 	c.PutWithID(id, wav)
 	if cacheKey != "" {
 		c.mu.Lock()
@@ -274,7 +284,7 @@ func (c *Cache) GetTTS(cacheKey string) (string, bool) {
 	_ = os.Chtimes(diskPath, now, now)
 
 	// Promote disk hit into L0 memory cache so HTTP /audio/<id>.wav serves immediately.
-	id := fmt.Sprintf("tts-%d", c.seq.Add(1))
+	id := c.nextTTSID()
 	c.PutWithID(id, data)
 	c.mu.Lock()
 	if _, ok := c.items[id]; ok {

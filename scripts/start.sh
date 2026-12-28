@@ -2,6 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export PATH="/usr/local/go/bin:/opt/homebrew/bin:${PATH}"
 DAEMON_BIN="${REPO_ROOT}/daemon/bin/agy-petd"
 APP_BUNDLE="${REPO_ROOT}/app/dist/AgyPet.app"
 LOG_DIR="${REPO_ROOT}/.runtime"
@@ -77,12 +78,19 @@ if ! curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1;
   fi
   nohup "${DAEMON_BIN}" "${DAEMON_ARGS[@]}" >"${LOG_DIR}/daemon.log" 2>&1 &
   echo $! >"${LOG_DIR}/daemon.pid"
+  DAEMON_READY=0
   for _ in $(seq 1 30); do
     if curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1; then
+      DAEMON_READY=1
       break
     fi
     sleep 0.2
   done
+  if [[ "${DAEMON_READY}" -ne 1 ]]; then
+    echo "[agy-pet] ERROR: agy-petd failed to become healthy within 6s. Recent ${LOG_DIR}/daemon.log:" >&2
+    tail -n 30 "${LOG_DIR}/daemon.log" >&2 || true
+    exit 1
+  fi
 else
   echo "[agy-pet] agy-petd already running on 127.0.0.1:17388"
   AUTH_TOKEN="$(read_auth_token || true)"
@@ -145,4 +153,4 @@ else
   echo "[agy-pet] 说明: Antigravity 出于安全隔离，不会向普通终端或 IDE 底部 Terminal 面板注入侧边栏令牌 (ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN)，仅向「左侧 AI 对话框」中由 Agent 执行的命令注入。"
   echo "[agy-pet] 解决: 请直接切到 Antigravity 左侧 AI 对话输入框发送 /pet-connect（或让 AI 执行 ./scripts/start.sh），1 秒即可热接通侧边栏。"
 fi
-echo "[agy-pet] Done! Look for Gemini-chan on your desktop and the tray icon in the menu bar."
+echo "[agy-pet] Done! Look for your AGY-Pet desktop companion (default: DaFeiYu) and the tray icon in the menu bar."

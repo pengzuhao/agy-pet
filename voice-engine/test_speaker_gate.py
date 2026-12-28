@@ -56,8 +56,7 @@ def _find_models_dir() -> Path | None:
     env_dir = os.environ.get("AGY_PET_MODELS_DIR", "").strip()
     if env_dir:
         candidates.append(Path(env_dir).expanduser())
-    candidates.append(BASE_DIR / "models")
-    candidates.append(Path("/Users/penghao/Desktop/devops/agy-pet/voice-engine/models"))
+    candidates.append(Path(__file__).resolve().parent / "models")
     for cand in candidates:
         if (cand / TEN_VAD_FILENAME).is_file() and (cand / CAMPPLUS_FILENAME).is_file():
             return cand
@@ -66,8 +65,7 @@ def _find_models_dir() -> Path | None:
 
 def _find_refs_dir() -> Path | None:
     candidates = [
-        BASE_DIR / "refs",
-        Path("/Users/penghao/Desktop/devops/agy-pet/voice-engine/refs"),
+        Path(__file__).resolve().parent / "refs",
     ]
     for cand in candidates:
         if (cand / "neko_sweet.wav").is_file() and (cand / "rtx_boss.wav").is_file():

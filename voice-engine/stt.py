@@ -14,6 +14,7 @@ so standby memory overhead stays at 0 MB:
 from __future__ import annotations
 
 import gc
+import importlib.util
 import io
 import logging
 import math
@@ -24,6 +25,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -425,6 +427,22 @@ def _get_metal_memory_mb(mlx_active: bool = False) -> tuple[float, float, float]
         return 0.0, 0.0, 0.0
 
 
+def _configure_tqdm_lock() -> None:
+    """Use a threading RLock for tqdm so MLX/HF loads never spawn multiprocessing.resource_tracker."""
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    try:
+        if "tqdm" in sys.modules:
+            if sys.modules["tqdm"] is None:
+                return
+        elif importlib.util.find_spec("tqdm") is None:
+            return
+        import tqdm
+
+        tqdm.tqdm.set_lock(threading.RLock())
+    except Exception:
+        pass
+
+
 def _decode_audio_to_16k_mono(
     audio_bytes: bytes,
     sample_rate: int | None = None,
@@ -484,16 +502,26 @@ def _decode_audio_to_16k_mono(
     if arr.ndim > 1:
         arr = arr.mean(axis=-1)
     arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
-    if arr.size == 0 or sr <= 0:
+    if arr.size == 0:
         return np.zeros(0, dtype=np.float32), 0.0
+    if sr <= 0 or sr > 192000:
+        raise ValueError(f"invalid sample_rate: {sr}")
 
     if sr != STT_SAMPLE_RATE:
-        from scipy.signal import resample_poly
-
         g = math.gcd(sr, STT_SAMPLE_RATE)
         up = STT_SAMPLE_RATE // g
         down = sr // g
-        arr = resample_poly(arr, up, down).astype(np.float32)
+        if max(up, down) > 512:
+            frac = Fraction(STT_SAMPLE_RATE, sr).limit_denominator(256)
+            up, down = frac.numerator, frac.denominator
+        if 0 < up <= 512 and 0 < down <= 512:
+            from scipy.signal import resample_poly
+
+            arr = resample_poly(arr, up, down).astype(np.float32)
+        else:
+            out_len = max(1, int(round(arr.size * float(STT_SAMPLE_RATE) / float(sr))))
+            idx = np.linspace(0.0, arr.size - 1.0, num=out_len, dtype=np.float64)
+            arr = np.interp(idx, np.arange(arr.size, dtype=np.float64), arr).astype(np.float32)
 
     duration_sec = float(arr.size) / float(STT_SAMPLE_RATE)
     return arr, duration_sec
@@ -534,23 +562,78 @@ def trim_silence_pcm(
     else:
         frame_rms = np.array([float(np.sqrt(np.mean(x * x)))], dtype=np.float32)
 
+    n_frames = int(frame_rms.size)
     max_rms = float(np.max(frame_rms))
     if max_rms < abs_threshold:
         return np.zeros(0, dtype=np.float32), total_ms, False
 
-    p20 = float(np.percentile(frame_rms, 20))
-    # Reject flat very-low-level ambient hum with no speech modulation
-    if p20 > 0.001 and max_rms < 0.006 and max_rms < p20 * 1.4:
+    # Estimate sustained speech peak energy using a 3-frame (60ms) rolling minimum
+    # when available so isolated 20ms clicks/breaths cannot inflate peak energy or
+    # fake speech presence inside an elevated macOS VPIO-AGC noise floor.
+    if n_frames >= 3:
+        sustained_rms = np.minimum(
+            np.minimum(frame_rms[:-2], frame_rms[1:-1]),
+            frame_rms[2:],
+        )
+        peak_speech_rms = float(np.max(sustained_rms))
+    elif n_frames == 2:
+        peak_speech_rms = float(min(frame_rms[0], frame_rms[1]))
+    else:
+        peak_speech_rms = max_rms
+
+    if peak_speech_rms < abs_threshold:
         return np.zeros(0, dtype=np.float32), total_ms, False
 
-    thresh = max(abs_threshold, min(p20 * 2.5, max_rms * 0.25))
-    active = np.flatnonzero(frame_rms >= thresh)
-    if active.size == 0:
+    p20 = float(np.percentile(frame_rms, 20))
+    p10 = float(np.percentile(frame_rms, 10))
+
+    # Reject flat very-low-level ambient hum or stationary broadband VPIO-AGC room noise
+    # (~-43..-32 dBFS, linear RMS ~0.007..0.025) while preserving quiet tonal/voiced whispers.
+    if p20 > 0.001 and max_rms < 0.006 and max_rms < p20 * 1.4:
+        return np.zeros(0, dtype=np.float32), total_ms, False
+    if peak_speech_rms < 0.032 and peak_speech_rms < p20 * 1.85:
+        if n_full > 0:
+            win = np.hanning(frame_len).astype(np.float32)
+            power = np.abs(np.fft.rfft(frames * win, axis=1)) ** 2 + 1e-12
+            geo = np.exp(np.mean(np.log(power), axis=1))
+            arith = np.mean(power, axis=1)
+            median_sfm = float(np.median(geo / arith))
+            if median_sfm >= 0.15:
+                return np.zeros(0, dtype=np.float32), total_ms, False
+
+    # Use lower-percentile noise floor when silence is present in the buffer, combined
+    # with a relative margin to sustained peak speech energy. Using max() instead of min()
+    # ensures an elevated VPIO-AGC noise floor is never pulled below itself.
+    if p20 < peak_speech_rms * 0.45:
+        noise_floor = p20
+    elif p10 < peak_speech_rms * 0.45:
+        noise_floor = p10
+    else:
+        noise_floor = 0.0
+
+    thresh = max(abs_threshold, noise_floor * 1.85, peak_speech_rms * 0.22)
+    active_mask = frame_rms >= thresh
+
+    padded = np.concatenate(([False], active_mask, [False]))
+    changes = np.diff(padded.astype(np.int8))
+    run_starts = np.flatnonzero(changes == 1)
+    run_ends = np.flatnonzero(changes == -1) - 1  # inclusive
+
+    if n_frames >= 2:
+        runs = [
+            (int(s), int(e))
+            for s, e in zip(run_starts, run_ends)
+            if (e - s + 1) >= 2
+        ]
+    else:
+        runs = [(int(s), int(e)) for s, e in zip(run_starts, run_ends)]
+
+    if not runs:
         return np.zeros(0, dtype=np.float32), total_ms, False
 
     pad_samples = max(0, int(round(sample_rate * pad_ms / 1000.0)))
-    start_sample = max(0, int(active[0]) * frame_len - pad_samples)
-    end_sample = min(x.size, (int(active[-1]) + 1) * frame_len + pad_samples)
+    start_sample = max(0, runs[0][0] * frame_len - pad_samples)
+    end_sample = min(x.size, (runs[-1][1] + 1) * frame_len + pad_samples)
 
     trimmed = x[start_sample:end_sample].copy()
     trimmed_ms = max(0, int(round(((x.size - trimmed.size) / float(sample_rate)) * 1000.0)))
@@ -1021,6 +1104,60 @@ def _estimate_audio_snr_ratio(samples: np.ndarray, sample_rate: int = STT_SAMPLE
     return p90 / max(p20, 1e-6)
 
 
+estimate_audio_snr_ratio = _estimate_audio_snr_ratio
+
+
+def _split_long_audio_at_pauses(
+    samples: np.ndarray,
+    sample_rate: int = STT_SAMPLE_RATE,
+    *,
+    max_seg_sec: float = DEFAULT_SEGMENT_MAX_SEC,
+    search_radius_sec: float = 1.5,
+    min_seg_sec: float = 0.10,
+) -> list[np.ndarray]:
+    """Split >25s speech at the lowest-RMS pause within ±1.5s of each boundary."""
+    x = np.asarray(samples, dtype=np.float32)
+    n = int(x.size)
+    max_samples = max(1, int(round(sample_rate * max_seg_sec)))
+    min_samples = max(1, int(round(sample_rate * min_seg_sec)))
+    if n <= max_samples:
+        return [x] if n >= min_samples else []
+
+    radius = max(0, int(round(sample_rate * search_radius_sec)))
+    frame_len = max(160, int(round(sample_rate * 0.02)))  # 20ms frames
+    segments: list[np.ndarray] = []
+    offset = 0
+    while offset < n:
+        remaining = n - offset
+        if remaining <= max_samples:
+            if remaining >= min_samples:
+                segments.append(x[offset:n])
+            break
+        target = offset + max_samples
+        win_start = max(offset + min_samples, target - radius)
+        win_end = min(n - min_samples, target + radius)
+        split_idx = target
+        if win_end - win_start >= frame_len:
+            window = x[win_start:win_end]
+            n_frames = window.size // frame_len
+            if n_frames >= 1:
+                frames = window[: n_frames * frame_len].reshape(n_frames, frame_len)
+                frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+                if n_frames >= 3:
+                    smooth = (frame_rms[:-2] + frame_rms[1:-1] + frame_rms[2:]) / 3.0
+                    best_frame = int(np.argmin(smooth)) + 1
+                else:
+                    best_frame = int(np.argmin(frame_rms))
+                split_idx = win_start + best_frame * frame_len + (frame_len // 2)
+        if split_idx <= offset:
+            split_idx = target
+        seg = x[offset:split_idx]
+        if seg.size >= min_samples:
+            segments.append(seg)
+        offset = split_idx
+    return segments
+
+
 def _clean_transcript(text: str, pack_id: str = "") -> str:
     cleaned = _CONTROL_TAG_RE.sub("", text or "")
     cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
@@ -1111,7 +1248,9 @@ class LocalSTTEngine:
     ) -> None:
         self.models_dir = models_dir
         self._metal_lock = metal_lock
+        self._load_lock = threading.RLock()
         self._state_lock = threading.Lock()
+        self._state_cond = threading.Condition(self._state_lock)
         resolved_idle = (
             _resolve_default_stt_idle_unload_sec()
             if idle_unload_sec is None
@@ -1124,6 +1263,7 @@ class LocalSTTEngine:
         self._loaded_backend: str | None = None
         self._loaded_model_ref: str | None = None
         self._loaded_impl: str | None = None  # "mlx" | "sherpa"
+        self._in_flight: int = 0
         self._last_used: float = 0.0
         self._idle_timer: threading.Timer | None = None
         self._cancel_lock = threading.Lock()
@@ -1215,59 +1355,97 @@ class LocalSTTEngine:
                 "idleUnloadSec": self._idle_unload_sec,
             }
 
-    def _touch_idle_timer_locked(self) -> None:
-        self._last_used = time.monotonic()
+    def _arm_idle_timer_locked(self, delay_sec: float) -> None:
         if self._idle_timer is not None:
             self._idle_timer.cancel()
-        timer = threading.Timer(self._idle_unload_sec, self._on_idle_timeout)
+            self._idle_timer = None
+        if self._model is None:
+            return
+        timer = threading.Timer(max(1.0, float(delay_sec)), self._on_idle_timeout)
         timer.daemon = True
-        timer.start()
         self._idle_timer = timer
+        timer.start()
+
+    def _touch_idle_timer_locked(self) -> None:
+        self._last_used = time.monotonic()
+        if self._model is None:
+            return
+        # Reuse existing armed timer to avoid per-request OS thread spawn/cancel churn;
+        # `_on_idle_timeout` checks `_last_used` and reschedules for any remaining idle window.
+        if self._idle_timer is None:
+            self._arm_idle_timer_locked(float(self._idle_unload_sec))
 
     def _on_idle_timeout(self) -> None:
+        cur_thread = threading.current_thread()
         with self._state_lock:
+            if self._idle_timer is not None and self._idle_timer is not cur_thread:
+                return
+            self._idle_timer = None
             if self._model is None:
                 return
+            if self._in_flight > 0:
+                self._arm_idle_timer_locked(float(self._idle_unload_sec))
+                return
             elapsed = time.monotonic() - self._last_used
-            if elapsed < self._idle_unload_sec - 1.0:
+            remaining = float(self._idle_unload_sec) - elapsed
+            if remaining > 1.0:
+                self._arm_idle_timer_locked(remaining)
                 return
         logger.info(
             "STT idle for >=%ds; unloading local ASR model to reclaim memory",
             self._idle_unload_sec,
         )
-        self.unload()
+        self.unload(wait_timeout_sec=0.0)
 
-    def unload(self) -> None:
-        with self._state_lock:
-            if self._idle_timer is not None:
-                self._idle_timer.cancel()
-                self._idle_timer = None
-            was_mlx = self._loaded_impl == "mlx"
-            had_model = self._model is not None
-            before_active, _, before_cache = (
-                _get_metal_memory_mb(mlx_active=was_mlx) if had_model else (0.0, 0.0, 0.0)
-            )
-            self._model = None
-            self._loaded_backend = None
-            self._loaded_model_ref = None
-            self._loaded_impl = None
-
-        if had_model:
-            gc.collect()
-            if was_mlx:
-                with self._metal_lock:
-                    _synchronize_mlx()
-                    _clear_mlx_cache()
-                    after_active, _, after_cache = _get_metal_memory_mb(mlx_active=True)
-                logger.info(
-                    "Unloaded local STT model cleanly (metalActiveMb=%.1f->%.1f, metalCacheMb=%.1f->%.1f)",
-                    before_active,
-                    after_active,
-                    before_cache,
-                    after_cache,
+    def unload(self, *, wait_timeout_sec: float = 2.0, force: bool = False) -> bool:
+        with self._load_lock:
+            with self._state_lock:
+                if self._in_flight > 0 and not force:
+                    if wait_timeout_sec > 0.0:
+                        deadline = time.monotonic() + float(wait_timeout_sec)
+                        while self._in_flight > 0:
+                            rem = deadline - time.monotonic()
+                            if rem <= 0.0:
+                                break
+                            self._state_cond.wait(timeout=rem)
+                    if self._in_flight > 0:
+                        if self._model is not None and self._idle_timer is None:
+                            self._arm_idle_timer_locked(float(self._idle_unload_sec))
+                        logger.info(
+                            "Deferring STT unload: %d transcription(s) still in flight",
+                            self._in_flight,
+                        )
+                        return False
+                if self._idle_timer is not None:
+                    self._idle_timer.cancel()
+                    self._idle_timer = None
+                was_mlx = self._loaded_impl == "mlx"
+                had_model = self._model is not None
+                before_active, _, before_cache = (
+                    _get_metal_memory_mb(mlx_active=was_mlx) if had_model else (0.0, 0.0, 0.0)
                 )
-            else:
-                logger.info("Unloaded local STT model cleanly")
+                self._model = None
+                self._loaded_backend = None
+                self._loaded_model_ref = None
+                self._loaded_impl = None
+
+            if had_model:
+                gc.collect()
+                if was_mlx:
+                    with self._metal_lock:
+                        _synchronize_mlx()
+                        _clear_mlx_cache()
+                        after_active, _, after_cache = _get_metal_memory_mb(mlx_active=True)
+                    logger.info(
+                        "Unloaded local STT model cleanly (metalActiveMb=%.1f->%.1f, metalCacheMb=%.1f->%.1f)",
+                        before_active,
+                        after_active,
+                        before_cache,
+                        after_cache,
+                    )
+                else:
+                    logger.info("Unloaded local STT model cleanly")
+            return True
 
     def ensure_loaded(self, requested_backend: str = "auto") -> str:
         target = self._pick_backend(requested_backend)
@@ -1282,66 +1460,75 @@ class LocalSTTEngine:
                 self._touch_idle_timer_locked()
                 return target
 
-        # Unload any different model first to keep unified memory footprint tight on 16GB Macs.
-        self.unload()
+        with self._load_lock:
+            with self._state_lock:
+                if self._model is not None and self._loaded_backend == target:
+                    self._touch_idle_timer_locked()
+                    return target
 
-        t0 = time.perf_counter()
-        if target == "qwen3_asr":
-            model_ref = self._resolve_qwen3_path()
-            if not model_ref:
-                raise RuntimeError("Qwen3-ASR model directory not found")
-            with self._metal_lock:
-                from mlx_audio.stt import load as load_stt
+            # Unload any different model first to keep unified memory footprint tight on 16GB Macs.
+            if not self.unload(wait_timeout_sec=5.0):
+                raise RuntimeError("STT backend switch blocked by active transcription")
 
-                _configure_mlx_limits()
-                loaded = load_stt(model_ref)
-            impl = "mlx"
-        elif target == "sensevoice":
-            sherpa_found = _find_sherpa_sensevoice_dir(self.models_dir)
-            if sherpa_found is not None:
-                model_dir, onnx_file = sherpa_found
-                import sherpa_onnx
-
-                sv_lang = resolve_sensevoice_language(None)
-                loaded = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-                    model=str(onnx_file),
-                    tokens=str(model_dir / "tokens.txt"),
-                    num_threads=self._num_threads,
-                    language="" if sv_lang == "auto" else sv_lang,
-                    use_itn=True,
-                    provider="cpu",
-                )
-                model_ref = str(model_dir)
-                impl = "sherpa"
-            else:
-                model_ref = self._resolve_sensevoice_mlx_path()
+            t0 = time.perf_counter()
+            if target == "qwen3_asr":
+                model_ref = self._resolve_qwen3_path()
                 if not model_ref:
-                    raise RuntimeError("SenseVoice model directory not found")
+                    raise RuntimeError("Qwen3-ASR model directory not found")
+                _configure_tqdm_lock()
                 with self._metal_lock:
                     from mlx_audio.stt import load as load_stt
 
                     _configure_mlx_limits()
                     loaded = load_stt(model_ref)
                 impl = "mlx"
-        else:
-            raise RuntimeError(f"Unsupported STT backend: {target}")
+            elif target == "sensevoice":
+                sherpa_found = _find_sherpa_sensevoice_dir(self.models_dir)
+                if sherpa_found is not None:
+                    model_dir, onnx_file = sherpa_found
+                    import sherpa_onnx
 
-        elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        with self._state_lock:
-            self._model = loaded
-            self._loaded_backend = target
-            self._loaded_model_ref = model_ref
-            self._loaded_impl = impl
-            self._touch_idle_timer_locked()
+                    sv_lang = resolve_sensevoice_language(None)
+                    loaded = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                        model=str(onnx_file),
+                        tokens=str(model_dir / "tokens.txt"),
+                        num_threads=self._num_threads,
+                        language="" if sv_lang == "auto" else sv_lang,
+                        use_itn=True,
+                        provider="cpu",
+                    )
+                    model_ref = str(model_dir)
+                    impl = "sherpa"
+                else:
+                    model_ref = self._resolve_sensevoice_mlx_path()
+                    if not model_ref:
+                        raise RuntimeError("SenseVoice model directory not found")
+                    _configure_tqdm_lock()
+                    with self._metal_lock:
+                        from mlx_audio.stt import load as load_stt
 
-        logger.info(
-            "Loaded local STT backend=%s (%s) from %s in %.0fms",
-            target,
-            impl,
-            model_ref,
-            elapsed_ms,
-        )
-        return target
+                        _configure_mlx_limits()
+                        loaded = load_stt(model_ref)
+                    impl = "mlx"
+            else:
+                raise RuntimeError(f"Unsupported STT backend: {target}")
+
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            with self._state_lock:
+                self._model = loaded
+                self._loaded_backend = target
+                self._loaded_model_ref = model_ref
+                self._loaded_impl = impl
+                self._touch_idle_timer_locked()
+
+            logger.info(
+                "Loaded local STT backend=%s (%s) from %s in %.0fms",
+                target,
+                impl,
+                model_ref,
+                elapsed_ms,
+            )
+            return target
 
     def transcribe(
         self,
@@ -1362,6 +1549,7 @@ class LocalSTTEngine:
         skip_energy_gate: bool = False,
         max_hotwords: int | None = None,
         speaker_verified: bool = False,
+        snr_ratio: float | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
 
@@ -1437,9 +1625,13 @@ class LocalSTTEngine:
             work_samples, energy_trimmed_ms, has_speech = trim_silence_pcm(samples, STT_SAMPLE_RATE)
             trimmed_ms = pre_trimmed_ms + energy_trimmed_ms
         else:
-            _, _, has_speech = trim_silence_pcm(samples, STT_SAMPLE_RATE)
             work_samples = samples
             trimmed_ms = pre_trimmed_ms
+            if snr_ratio is not None or predecoded_samples is not None:
+                # Neural VAD already verified/cropped speech; skip redundant p20 noise-floor rejection.
+                has_speech = samples.size > 0
+            else:
+                _, _, has_speech = trim_silence_pcm(samples, STT_SAMPLE_RATE)
 
         effective_duration_sec = float(work_samples.size) / float(STT_SAMPLE_RATE)
         if not has_speech:
@@ -1465,122 +1657,130 @@ class LocalSTTEngine:
                 trimmed_ms_val=trimmed_ms,
                 filter_reason="energy_gate",
             )
-        snr_ratio = _estimate_audio_snr_ratio(samples, STT_SAMPLE_RATE)
+        if snr_ratio is None:
+            snr_ratio = _estimate_audio_snr_ratio(samples, STT_SAMPLE_RATE)
 
         _check_cancelled("before_load")
-        active_backend = self.ensure_loaded(backend)
-        with self._state_lock:
-            model = self._model
-            impl = self._loaded_impl
-            self._touch_idle_timer_locked()
+        with self._load_lock:
+            active_backend = self.ensure_loaded(backend)
+            with self._state_lock:
+                model = self._model
+                impl = self._loaded_impl
+                if model is None:
+                    raise RuntimeError("STT model unexpectedly unloaded")
+                self._in_flight += 1
+                self._touch_idle_timer_locked()
 
-        if model is None:
-            raise RuntimeError("STT model unexpectedly unloaded")
-
-        _check_cancelled("after_load")
-        effective_hotwords = _effective_hotwords(
-            hotwords, pack_id=pack_id, max_hotwords=max_hotwords
-        )
-
-        detected_lang = ""
-        detected_emotion = ""
-        raw_parts: list[str] = []
-
-        # Segment very long active speech (>25s) so cancellation can interrupt between segments
-        # and release METAL_LOCK promptly.
-        seg_max_samples = int(STT_SAMPLE_RATE * DEFAULT_SEGMENT_MAX_SEC)
-        segments: list[np.ndarray] = []
-        if work_samples.size <= seg_max_samples:
-            segments.append(work_samples)
-        else:
-            for offset in range(0, work_samples.size, seg_max_samples):
-                seg = work_samples[offset : offset + seg_max_samples]
-                if seg.size >= int(STT_SAMPLE_RATE * 0.10):
-                    segments.append(seg)
-
-        if active_backend == "qwen3_asr":
-            lang_arg = resolve_qwen3_language(language)
-
-            # Constrain Qwen3-ASR to verbatim code-switching transcription so English
-            # technical terms (API, PR, K8s, Docker, Antigravity) stay intact, and never echo hotwords.
-            system_prompt = (
-                "请用简体中文普通话逐字忠实转写这段中文或中英混说口语，保留英文技术术语原样，不要转成粤语或繁体，也不要翻译或改写。如果音频里没有清晰人声，请直接输出空字符串，绝对不要复述热词表。"
+        try:
+            _check_cancelled("after_load")
+            effective_hotwords = _effective_hotwords(
+                hotwords, pack_id=pack_id, max_hotwords=max_hotwords
             )
-            extra_prompt = (prompt or "").strip()
-            if extra_prompt:
-                system_prompt = f"{system_prompt} 上下文提示：{extra_prompt[:200]}"
 
-            for seg_idx, seg_samples in enumerate(segments):
-                _check_cancelled(f"before_metal_lock_seg_{seg_idx}")
-                seg_dur_sec = float(seg_samples.size) / float(STT_SAMPLE_RATE)
-                max_tokens = min(512, max(64, int(seg_dur_sec * 18) + 48))
+            detected_lang = ""
+            detected_emotion = ""
+            raw_parts: list[str] = []
 
-                with self._metal_lock:
-                    _check_cancelled(f"inside_metal_lock_seg_{seg_idx}")
-                    try:
-                        result = model.generate(
-                            seg_samples,
-                            language=lang_arg,
-                            hotwords=effective_hotwords,
-                            system_prompt=system_prompt,
-                            temperature=0.0,
-                            max_tokens=max_tokens,
-                            verbose=False,
-                        )
-                    finally:
-                        _clear_mlx_cache()
+            # Segment very long active speech (>25s) at the lowest-RMS pause within ±1.5s
+            # so cancellation can interrupt between segments without splitting mid-word.
+            segments = _split_long_audio_at_pauses(
+                work_samples,
+                STT_SAMPLE_RATE,
+                max_seg_sec=DEFAULT_SEGMENT_MAX_SEC,
+                search_radius_sec=1.5,
+            )
 
-                seg_raw = str(getattr(result, "text", "") or "").strip()
-                if seg_raw:
-                    raw_parts.append(seg_raw)
-                if not detected_lang:
-                    raw_lang = getattr(result, "language", "")
-                    if isinstance(raw_lang, list):
-                        detected_lang = ",".join(str(x) for x in raw_lang if x)
-                    elif raw_lang:
-                        detected_lang = str(raw_lang)
-                _check_cancelled(f"after_seg_{seg_idx}")
+            if active_backend == "qwen3_asr":
+                lang_arg = resolve_qwen3_language(language)
 
-        elif active_backend == "sensevoice" and impl == "sherpa":
-            for seg_idx, seg_samples in enumerate(segments):
-                _check_cancelled(f"before_sherpa_seg_{seg_idx}")
-                stream = model.create_stream()
-                stream.accept_waveform(STT_SAMPLE_RATE, seg_samples)
-                model.decode_stream(stream)
-                res = stream.result
-                seg_raw = str(getattr(res, "text", "") or "").strip()
-                if seg_raw:
-                    raw_parts.append(seg_raw)
-                if not detected_lang:
-                    detected_lang = str(getattr(res, "lang", "") or "")
-                if not detected_emotion:
-                    detected_emotion = str(getattr(res, "emotion", "") or "")
-                _check_cancelled(f"after_sherpa_seg_{seg_idx}")
+                # Constrain Qwen3-ASR to verbatim code-switching transcription so English
+                # technical terms (API, PR, K8s, Docker, Antigravity) stay intact, and never echo hotwords.
+                system_prompt = (
+                    "请用简体中文普通话逐字忠实转写这段中文或中英混说口语，保留英文技术术语原样，不要转成粤语或繁体，也不要翻译或改写。如果音频里没有清晰人声，请直接输出空字符串，绝对不要复述热词表。"
+                )
+                extra_prompt = (prompt or "").strip()
+                if extra_prompt:
+                    system_prompt = f"{system_prompt} 上下文提示：{extra_prompt[:200]}"
 
-        elif active_backend == "sensevoice" and impl == "mlx":
-            lang_arg = resolve_sensevoice_language(language)
-            for seg_idx, seg_samples in enumerate(segments):
-                _check_cancelled(f"before_mlx_sv_seg_{seg_idx}")
-                with self._metal_lock:
-                    _check_cancelled(f"inside_mlx_sv_seg_{seg_idx}")
-                    try:
-                        result = model.generate(
-                            seg_samples,
-                            language=lang_arg,
-                            use_itn=True,
-                        )
-                    finally:
-                        _clear_mlx_cache()
-                seg_raw = str(getattr(result, "text", "") or "").strip()
-                if seg_raw:
-                    raw_parts.append(seg_raw)
-                if not detected_lang:
-                    detected_lang = str(getattr(result, "language", "") or "")
-                if not detected_emotion:
-                    segs = getattr(result, "segments", None) or []
-                    if segs and isinstance(segs[0], dict):
-                        detected_emotion = str(segs[0].get("emotion", "") or "")
-                _check_cancelled(f"after_mlx_sv_seg_{seg_idx}")
+                for seg_idx, seg_samples in enumerate(segments):
+                    _check_cancelled(f"before_metal_lock_seg_{seg_idx}")
+                    seg_dur_sec = float(seg_samples.size) / float(STT_SAMPLE_RATE)
+                    max_tokens = min(512, max(64, int(seg_dur_sec * 18) + 48))
+
+                    with self._metal_lock:
+                        _check_cancelled(f"inside_metal_lock_seg_{seg_idx}")
+                        try:
+                            result = model.generate(
+                                seg_samples,
+                                language=lang_arg,
+                                hotwords=effective_hotwords,
+                                system_prompt=system_prompt,
+                                temperature=0.0,
+                                max_tokens=max_tokens,
+                                verbose=False,
+                            )
+                        finally:
+                            _clear_mlx_cache()
+
+                    seg_raw = str(getattr(result, "text", "") or "").strip()
+                    if seg_raw:
+                        raw_parts.append(seg_raw)
+                    if not detected_lang:
+                        raw_lang = getattr(result, "language", "")
+                        if isinstance(raw_lang, list):
+                            detected_lang = ",".join(str(x) for x in raw_lang if x)
+                        elif raw_lang:
+                            detected_lang = str(raw_lang)
+                    _check_cancelled(f"after_seg_{seg_idx}")
+
+            elif active_backend == "sensevoice" and impl == "sherpa":
+                for seg_idx, seg_samples in enumerate(segments):
+                    _check_cancelled(f"before_sherpa_seg_{seg_idx}")
+                    stream = model.create_stream()
+                    stream.accept_waveform(STT_SAMPLE_RATE, seg_samples)
+                    model.decode_stream(stream)
+                    res = stream.result
+                    seg_raw = str(getattr(res, "text", "") or "").strip()
+                    if seg_raw:
+                        raw_parts.append(seg_raw)
+                    if not detected_lang:
+                        detected_lang = str(getattr(res, "lang", "") or "")
+                    if not detected_emotion:
+                        detected_emotion = str(getattr(res, "emotion", "") or "")
+                    _check_cancelled(f"after_sherpa_seg_{seg_idx}")
+
+            elif active_backend == "sensevoice" and impl == "mlx":
+                lang_arg = resolve_sensevoice_language(language)
+                for seg_idx, seg_samples in enumerate(segments):
+                    _check_cancelled(f"before_mlx_sv_seg_{seg_idx}")
+                    with self._metal_lock:
+                        _check_cancelled(f"inside_mlx_sv_seg_{seg_idx}")
+                        try:
+                            result = model.generate(
+                                seg_samples,
+                                language=lang_arg,
+                                use_itn=True,
+                            )
+                        finally:
+                            _clear_mlx_cache()
+                    seg_raw = str(getattr(result, "text", "") or "").strip()
+                    if seg_raw:
+                        raw_parts.append(seg_raw)
+                    if not detected_lang:
+                        detected_lang = str(getattr(result, "language", "") or "")
+                    if not detected_emotion:
+                        segs = getattr(result, "segments", None) or []
+                        if segs and isinstance(segs[0], dict):
+                            detected_emotion = str(segs[0].get("emotion", "") or "")
+                    _check_cancelled(f"after_mlx_sv_seg_{seg_idx}")
+        finally:
+            with self._state_lock:
+                if self._in_flight > 0:
+                    self._in_flight -= 1
+                if self._in_flight == 0:
+                    self._state_cond.notify_all()
+                if self._model is not None:
+                    self._touch_idle_timer_locked()
 
         raw_text = " ".join(raw_parts).strip()
         text = _clean_transcript(raw_text, pack_id=pack_id)

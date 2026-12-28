@@ -238,6 +238,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var lastCompletedTasks: [CompletedTaskInfo] = []
     private var lastChatModePhase: ChatModePhase = .off
     private var lastSpeechActive: Bool = false
+    private var lastVoiceChatAvailable: Bool = true
     private var lastQuotaActive: Bool = false
 
     private let posXKey = "agypet.pet.originX"
@@ -595,6 +596,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.setTasksState(active: lastActiveTasks, pendingApprovals: lastPendingApprovals, completed: lastCompletedTasks)
         metalView.setEdgeDocked(dockedEdge != .none, edge: dockedEdge, peekingHidden: isPeekingHidden)
         metalView.setChatMode(lastChatModePhase)
+        metalView.setVoiceChatAvailable(lastVoiceChatAvailable)
         metalView.setSpeechActive(lastSpeechActive)
         metalView.setQuotaButtonActive(lastQuotaActive)
         metalView.setState(currentState)
@@ -1671,6 +1673,13 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
             metalView.setQuotaButtonActive(active)
         } else {
             callPetMethod("setQuotaActive", args: [active])
+        }
+    }
+
+    func setVoiceChatAvailable(_ available: Bool) {
+        lastVoiceChatAvailable = available
+        if isUsingMetal {
+            metalView.setVoiceChatAvailable(available)
         }
     }
 

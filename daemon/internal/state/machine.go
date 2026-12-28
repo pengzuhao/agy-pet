@@ -1082,6 +1082,8 @@ func (m *Machine) ReconcileSessionsWithOrphanCheck(
 
 // ReconcileSessionsDetailed performs session reconciliation, syncs pet FSM state priority,
 // and returns newly detected approval sessions so callers can emit one-shot alerts.
+// Callers MUST pass pure in-memory lookups for isOwnConv and isOrphanTerminal (pre-computing
+// any SQLite/filesystem checks before calling) because both execute while m.mu is held.
 func (m *Machine) ReconcileSessionsDetailed(
 	lsStates map[string]LSConvState,
 	isOwnConv func(string) bool,

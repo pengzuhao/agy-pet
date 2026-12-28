@@ -20,13 +20,6 @@ extension AppDelegate {
             return
         }
 
-        // Prevent macOS App Nap from throttling RunLoop/Carbon hotkey delivery without defeating
-        // timer coalescing or Apple Silicon efficiency cores during idle/eco/minimal/sleeping.
-        appNapActivityToken = ProcessInfo.processInfo.beginActivity(
-            options: [.userInitiatedAllowingIdleSystemSleep],
-            reason: "AGY-Pet global voice hotkey and AI companion"
-        )
-
         applyDockVisibility(showInDock, persist: false, showFeedback: false)
         installStandardMainMenu()
 
@@ -108,10 +101,35 @@ extension AppDelegate {
             daemon.shutdownManagedDaemonSync()
             releaseSingleInstanceLock()
         }
-        if let token = appNapActivityToken {
+        updateAppNapPrevention(active: false)
+    }
+
+    /// Acquires or releases macOS App Nap prevention dynamically so idle timers/GPU can be
+    /// coalesced by macOS when no voice capture, voice chat, or audio playback is active.
+    func updateAppNapPrevention(active: Bool, reason: String = "AGY-Pet active voice or audio session") {
+        if active {
+            guard appNapActivityToken == nil else { return }
+            appNapActivityToken = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: reason
+            )
+        } else if let token = appNapActivityToken {
             ProcessInfo.processInfo.endActivity(token)
             appNapActivityToken = nil
         }
+    }
+
+    /// Synchronizes App Nap prevention with live voice chat, recording, and playback states.
+    func syncAppNapPrevention() {
+        let shouldHold = isChatModeActive
+            || activeVoiceMode != nil
+            || isDictationRecording
+            || isOwnerVoiceEnrolling
+            || isAudioSpeaking
+            || audioManager.playbackState.isActive
+            || voiceEngine.isPlayingStream
+            || voiceEngine.isCapturing
+        updateAppNapPrevention(active: shouldHold)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -871,6 +889,9 @@ extension AppDelegate {
         if forceAll || prevConfig.speakerGuestBypass != newConfig.speakerGuestBypass || prevConfig.speakerLockEnabled != newConfig.speakerLockEnabled {
             syncChatSpeakerLockStateForConfigOrOwnerChange()
         }
+        if forceAll || prevConfig.isVoiceChatAvailable != newConfig.isVoiceChatAvailable {
+            petController.setVoiceChatAvailable(newConfig.isVoiceChatAvailable)
+        }
         if !newConfig.ttsEnabled && (audioManager.playbackState.isActive || voiceEngine.isPlayingStream) {
             _ = voiceEngine.stopStreamPlayback(reason: "tts_disabled")
             audioManager.bargeIn()
@@ -883,6 +904,7 @@ extension AppDelegate {
                 cancelVoiceCapture()
             }
         }
+        syncAppNapPrevention()
         if forceAll || prevConfig.systemMonitorEnabled != newConfig.systemMonitorEnabled {
             if newConfig.systemMonitorEnabled {
                 if !appWatcher.isRunning {

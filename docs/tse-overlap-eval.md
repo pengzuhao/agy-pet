@@ -20,7 +20,7 @@
 ## 2. Model & Runtime Feasibility Audit (Verified Evidence)
 
 ### 2.1 Audited Runtime Environment (`Python 3.12.16`, `sherpa_onnx 2.0.4`)
-Inspecting `dir(sherpa_onnx)` in `"/Users/penghao/Library/Application Support/AgyPet/runtime/venv/bin/python"` confirmed built-in support for:
+Inspecting `dir(sherpa_onnx)` in `"$HOME/Library/Application Support/AgyPet/runtime/venv/bin/python"` confirmed built-in support for:
 - **`OfflineSpeechDenoiser` + `OfflineSpeechDenoiserVoxLockModelConfig`** (`enroll_model`, `chunk_model`, `voice_sample`) — **native CPU Target Speaker Extraction**!
 - `OfflineSpeechDenoiserGtcrnModelConfig` / `OfflineSpeechDenoiserDpdfNetModelConfig` (single-channel denoisers — not speaker-conditioned TSE).
 - `OfflineSourceSeparation` (`Spleeter` / `UVR` music stem separation — not speaker-conditioned TSE).
@@ -47,7 +47,7 @@ Downloaded from official release `https://github.com/k2-fsa/sherpa-onnx/releases
 
 ## 3. Real Apple Silicon CPU Performance & Memory Profile (`sherpa_voxlock`)
 
-Measured on this Apple Silicon MacBook using `"/Users/penghao/Library/Application Support/AgyPet/runtime/venv/bin/python"` (`provider="cpu"`, strictly off MLX Metal):
+Measured on this Apple Silicon MacBook using `"$HOME/Library/Application Support/AgyPet/runtime/venv/bin/python"` (`provider="cpu"`, strictly off MLX Metal):
 
 | Threads | Cold Load + Enroll (3 s ref) | 2.8 s Clip Inference (p50) | 2.8 s Clip Inference (p95) | Real-Time Factor (RTF) | Process RSS Delta |
 |---:|---:|---:|---:|---:|---:|
@@ -65,7 +65,7 @@ Measured on this Apple Silicon MacBook using `"/Users/penghao/Library/Applicatio
 
 Command executed:
 ```bash
-"/Users/penghao/Library/Application Support/AgyPet/runtime/venv/bin/python" scripts/eval_tse_vpio.py --backend voxlock --threads 4 --asr-check --seed 42
+"$HOME/Library/Application Support/AgyPet/runtime/venv/bin/python" scripts/eval_tse_vpio.py --backend voxlock --threads 4 --asr-check --seed 42
 ```
 
 Dataset: **16 distinct-speaker public pairs** from `voice-engine/voices.json` (all pairwise clean `CAM++` cosine `< 0.35`: **8 cross-gender** + **8 same-gender**), held-out 3.1–3.4 s VPIO enrollment per owner, 2.8 s VPIO-emulated mixtures (105 Hz HPF + AGC + room RIR + noise), scored with real CPU `CAM++` (`balanced` threshold = `0.45`).

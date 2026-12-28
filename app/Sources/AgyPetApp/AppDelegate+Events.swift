@@ -319,6 +319,11 @@ extension AppDelegate {
             }
         }
 
+        systemMonitor.hasActiveMetricsConsumer = { [weak self] in
+            guard let self = self else { return false }
+            return self.bubbleController.isShowingSystem || self.settingsController.isShowingSecurityTab
+        }
+
         systemMonitor.onMetricsUpdated = { [weak self] metrics in
             guard let self = self else { return }
             if self.previewMoodResetTask == nil {
@@ -690,6 +695,7 @@ extension AppDelegate {
                 interrupt: evt.interrupt,
                 prebufferMs: prebufferMs
             )
+            self.syncAppNapPrevention()
         }
 
         daemon.onVoiceStreamPCMChunk = { [weak self] pcmChunk in
@@ -712,6 +718,7 @@ extension AppDelegate {
                 }
             }
             self.voiceEngine.finishStreamPlayback(gen: evt.gen)
+            self.syncAppNapPrevention()
         }
 
         daemon.onVoiceDetailCard = { [weak self] card in

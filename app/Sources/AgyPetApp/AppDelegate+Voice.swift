@@ -1235,14 +1235,19 @@ extension AppDelegate {
             lastCompletedVoiceTurnGen = gen
         }
         audioManager.bargeIn()
-        if playedMs > 0 {
-            daemon.sendVoiceWSAbort(gen: gen, playedMs: playedMs)
+        if gen > 0 || playedMs > 0 {
+            sendSingleChannelVoiceAbort(
+                gen: gen,
+                playedMs: playedMs,
+                reason: "ptt"
+            )
         }
         Task {
-            await daemon.sendBargeIn(gen: gen > 0 ? gen : nil, playedMs: playedMs > 0 ? playedMs : nil)
             await daemon.sendVoiceWarmup()
         }
 
+        voiceCaptureToken &+= 1
+        let captureToken = voiceCaptureToken
         activeVoiceMode = mode
         isClickVoiceCapture = isClickToggle
         resetTurnVADAndEndpointState()
@@ -1253,6 +1258,13 @@ extension AppDelegate {
 
         Task {
             let started = await voiceRecognizer.startListening(keepDuplexEngineRunning: self.isChatModeActive)
+            // If user already released/cancelled before startListening finished, tear down mic immediately.
+            guard self.voiceCaptureToken == captureToken, self.activeVoiceMode != nil else {
+                if started {
+                    self.voiceRecognizer.cancel(keepDuplexEngineRunning: self.isChatModeActive)
+                }
+                return
+            }
             if !started {
                 self.activeVoiceMode = nil
                 self.isClickVoiceCapture = false
@@ -1655,6 +1667,7 @@ extension AppDelegate {
 
     func endVoiceCapture(mode: VoiceHotkeyMode, fastAfterSilence: Bool = false, reason: EndpointCommitReason = .manual) {
         guard activeVoiceMode != nil else { return }
+        voiceCaptureToken &+= 1
         let effectiveMode = activeVoiceMode ?? mode
         let wasPausedBefore = chatModeWasPausedBeforePTT
         let wasClick = isClickVoiceCapture
@@ -1783,6 +1796,7 @@ extension AppDelegate {
     }
 
     func cancelVoiceCapture() {
+        voiceCaptureToken &+= 1
         activeVoiceMode = nil
         chatModeWasPausedBeforePTT = false
         hotkeyManager.resetActiveMode()
@@ -1835,6 +1849,8 @@ extension AppDelegate {
             pauseChatModeForInterruption(reason: .dictation)
         }
 
+        dictationCaptureToken &+= 1
+        let captureToken = dictationCaptureToken
         dictationContext = ctx
         dictationTarget = .typeAtCursor
         isDictationRecording = true
@@ -1844,7 +1860,15 @@ extension AppDelegate {
 
         Task {
             await daemon.sendVoiceWarmup()
+        }
+        Task {
             let started = await voiceRecognizer.startListening(keepDuplexEngineRunning: false)
+            guard self.dictationCaptureToken == captureToken, self.isDictationRecording else {
+                if started {
+                    self.voiceRecognizer.cancel(keepDuplexEngineRunning: false)
+                }
+                return
+            }
             if !started {
                 self.isDictationRecording = false
                 self.systemMonitor.isSelfRecordingVoice = false
@@ -1869,6 +1893,7 @@ extension AppDelegate {
     }
 
     func cancelDictationCapture() {
+        dictationCaptureToken &+= 1
         guard isDictationRecording || dictationState.isActive else { return }
         isDictationRecording = false
         systemMonitor.isSelfRecordingVoice = false
@@ -1879,6 +1904,7 @@ extension AppDelegate {
 
     func endDictationCapture() {
         guard isDictationRecording else { return }
+        dictationCaptureToken &+= 1
         isDictationRecording = false
         systemMonitor.isSelfRecordingVoice = false
         hotkeyManager.resetDictationGestureState()

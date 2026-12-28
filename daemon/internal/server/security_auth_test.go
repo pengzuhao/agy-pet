@@ -3,6 +3,8 @@ package server
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -97,6 +99,11 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 		{http.MethodGet, "/api/triage", ""},
 		{http.MethodGet, "/api/voice/providers", ""},
 		{http.MethodGet, "/api/voice/speaker/status", ""},
+		{http.MethodGet, "/api/voice/speaker/owner/status", ""},
+		{http.MethodGet, "/api/voice/runtime", ""},
+		{http.MethodGet, "/api/companion/models", ""},
+		{http.MethodGet, "/api/system/resources", ""},
+		{http.MethodGet, "/api/agents", ""},
 		{http.MethodGet, "/ws/voice", ""},
 		{http.MethodGet, "/api/events", ""},
 
@@ -187,13 +194,43 @@ func TestSecurityBearerAuthAcrossAllProtectedAndPublicRoutes(t *testing.T) {
 
 	// 3. Valid X-AgyPet-Token header and Authorization: Bearer succeed on sensitive GETs and POSTs.
 	for _, cli := range []*http.Client{h.client, xHeaderClient} {
-		for _, p := range []string{"/api/config", "/api/state", "/api/triage", "/api/voice/providers", "/api/voice/speaker/status"} {
+		for _, p := range []string{
+			"/api/config",
+			"/api/state",
+			"/api/triage",
+			"/api/voice/providers",
+			"/api/voice/speaker/status",
+			"/api/voice/speaker/owner/status",
+			"/api/voice/runtime",
+			"/api/companion/models",
+			"/api/system/resources",
+			"/api/agents",
+		} {
 			resp, err := cli.Get(h.baseURL + p)
 			if err != nil || resp.StatusCode != http.StatusOK {
 				t.Fatalf("authenticated GET %s failed: err=%v resp=%v", p, err, resp)
 			}
 			resp.Body.Close()
 		}
+	}
+
+	// 3b. Synthesized TTS audio (/audio/tts-*) requires auth (header or ?token=), while static cues stay readable.
+	ttsID := h.srv.deps.AudioCache.Put([]byte("RIFF-SECRET-TTS"))
+	ttsPath := "/audio/" + ttsID + ".wav"
+	if resp, err := unauthClient.Get(h.baseURL + ttsPath); err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET %s expected 401, got err=%v resp=%v", ttsPath, err, resp)
+	} else {
+		resp.Body.Close()
+	}
+	if resp, err := unauthClient.Get(h.baseURL + ttsPath + "?token=" + h.srv.AuthToken()); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("query-token GET %s expected 200, got err=%v resp=%v", ttsPath, err, resp)
+	} else {
+		resp.Body.Close()
+	}
+	if resp, err := h.client.Get(h.baseURL + ttsPath); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("Bearer GET %s expected 200, got err=%v resp=%v", ttsPath, err, resp)
+	} else {
+		resp.Body.Close()
 	}
 
 	// 4. Public read endpoints (/api/health, /audio/*) stay readable without token,
@@ -631,4 +668,92 @@ func TestTTSManagerSendsBearerTokenOnAllVoiceEngineCalls(t *testing.T) {
 			t.Errorf("voice-engine %s Authorization=%q, want %q", p, got, wantAuth)
 		}
 	}
+}
+
+func TestLargeJSONAudioUploadExceeding2MiBNotTruncated(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	// Build a valid 2.4 MiB WAV (>2 MiB default decodeJSON cap, <16 MiB route MaxBytesReader).
+	wav := make([]byte, 44+2400*1024)
+	copy(wav[0:4], "RIFF")
+	copy(wav[8:12], "WAVE")
+	copy(wav[12:16], "fmt ")
+	copy(wav[36:40], "data")
+	payload, err := json.Marshal(map[string]any{
+		"audioBase64": base64.StdEncoding.EncodeToString(wav),
+		"language":    "zh",
+		"source":      "ptt",
+	})
+	if err != nil {
+		t.Fatalf("marshal large json: %v", err)
+	}
+	if len(payload) <= 2<<20 {
+		t.Fatalf("expected >2 MiB JSON payload, got %d bytes", len(payload))
+	}
+
+	resp, err := h.client.Post(h.baseURL+"/api/voice/transcribe", "application/json", strings.NewReader(string(payload)))
+	if err != nil {
+		t.Fatalf("POST /api/voice/transcribe failed: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	// Must NOT fail with 400 invalid json (EOF from 2MiB LimitReader truncation).
+	if resp.StatusCode == http.StatusBadRequest {
+		t.Fatalf("large JSON audio upload truncated by 2 MiB limit: status=400 body=%s", string(body))
+	}
+}
+
+func TestReconcileIntervalBacksOffAfterUnreadWindowAndCloseGuardsActivity(t *testing.T) {
+	h := newTestHarness(t, nil)
+	h.machine.CompleteSessionWithAgent("agy-old-unread", "agy", "Antigravity", "", "finished task", "done")
+	tr := h.srv.getReconcileTracker()
+
+	// Within 3 minutes: stays capped at 3s for prompt badge clearing.
+	if got := h.srv.nextReconcileInterval(tr, 10*time.Second, time.Now().Add(time.Minute)); got > defaultReconcileUnreadInterval {
+		t.Fatalf("expected <=%v within 3m unread window, got %v", defaultReconcileUnreadInterval, got)
+	}
+	// Past 3 minutes: backs off to 15s max idle interval.
+	if got := h.srv.nextReconcileInterval(tr, 10*time.Second, time.Now().Add(4*time.Minute)); got != defaultReconcileMaxIdleInterval {
+		t.Fatalf("expected backoff to %v past 3m unread window, got %v", defaultReconcileMaxIdleInterval, got)
+	}
+
+	// Closing the server and invoking notifyReconcileActivity must NOT leak tracker back into reconcileTrackers.
+	h.srv.Close()
+	h.srv.cleanupReconcileTracker()
+	h.srv.notifyReconcileActivity()
+	reconcileTrackersMu.Lock()
+	_, leaked := reconcileTrackers[h.srv]
+	reconcileTrackersMu.Unlock()
+	if leaked {
+		t.Fatal("notifyReconcileActivity re-inserted tracker after Server.Close()")
+	}
+}
+
+func TestHandleHookNilDispatcherAndCompanionNoPanic(t *testing.T) {
+	h := newTestHarness(t, nil)
+	srv := New(Dependencies{
+		ConfigStore: h.srv.deps.ConfigStore,
+		Hub:         h.hub,
+		Machine:     h.machine,
+		Approvals:   h.srv.deps.Approvals,
+		AudioCache:  h.srv.deps.AudioCache,
+		PackLoader:  h.srv.deps.PackLoader,
+		TTS:         nil,
+		Dispatcher:  nil,
+		Companion:   nil,
+	})
+	defer srv.Close()
+
+	cli := inMemAuthClient(srv.Handler(), srv.AuthToken())
+	resp, err := cli.Post(h.baseURL+"/api/hooks/SessionStart", "application/json", strings.NewReader(`{"conversation_id":"nil-deps-conv","cwd":"/tmp"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/hooks/SessionStart with nil Dispatcher/Companion failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	respLS, err := cli.Post(h.baseURL+"/api/ls/connect", "application/json", strings.NewReader(`{}`))
+	if err != nil || respLS.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/ls/connect with nil Dispatcher failed: err=%v resp=%v", err, respLS)
+	}
+	respLS.Body.Close()
 }

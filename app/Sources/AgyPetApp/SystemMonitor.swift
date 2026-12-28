@@ -48,21 +48,56 @@ final class SystemMonitor {
     var onMetricsUpdated: ((SystemMetrics) -> Void)?
     var onMeetingStateChanged: ((Bool) -> Void)?
     var onSystemEvent: ((SystemEventTrigger) -> Void)?
+    /// Optional predicate returning true when a live metrics viewer (System card / Settings Security tab) is visible.
+    var hasActiveMetricsConsumer: (() -> Bool)?
 
     private let sampleIntervalSec: TimeInterval = 2.5 // 4 samples = 10.0s exact window for CPU > 80%
-    private var sampleTimer: Timer?
-    private var sceneFocusTimer: Timer?
-    private var pathMonitor: NWPathMonitor?
+    private nonisolated(unsafe) var sampleTimer: Timer?
+    private nonisolated(unsafe) var sceneFocusTimer: Timer?
+    private nonisolated(unsafe) var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "com.agypet.network.monitor", qos: .utility)
     private let hardwareSampleQueue = DispatchQueue(label: "com.agypet.sysmon.hardware", qos: .utility)
     private var isHardwareSampleInFlight = false
     private var hardwareSampleGeneration: UInt64 = 0
     private var lastRawExternalMicRunning = false
     private var lastCameraRunning = false
-    private var offlineDebounceTimer: Timer?
-    private var observers: [NSObjectProtocol] = []
-    private var workspaceObservers: [NSObjectProtocol] = []
-    private var audioOutputListenerBlock: AudioObjectPropertyListenerBlock?
+    private nonisolated(unsafe) var offlineDebounceTimer: Timer?
+    private nonisolated(unsafe) var observers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var workspaceObservers: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var audioOutputListenerBlock: AudioObjectPropertyListenerBlock?
+    private var runningMusicAppPIDs: Set<pid_t> = []
+    private var lastPublishedSignature: String = ""
+    private var lastPublishedCPU: Int = -100
+    private var lastPublishedMem: Int = -100
+
+    private static let musicBundlePrefixes: [String] = [
+        "com.apple.music", "com.spotify.client", "com.netease.163music",
+        "com.tencent.qqmusic", "com.luna.music", "com.bytedance.soda"
+    ]
+
+    deinit {
+        sampleTimer?.invalidate()
+        sceneFocusTimer?.invalidate()
+        offlineDebounceTimer?.invalidate()
+        pathMonitor?.cancel()
+        if let block = audioOutputListenerBlock {
+            var addr = AudioObjectPropertyAddress(
+                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                mScope: kAudioObjectPropertyScopeGlobal,
+                mElement: kAudioObjectPropertyElementMain
+            )
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &addr,
+                hardwareSampleQueue,
+                block
+            )
+        }
+        let nc = NotificationCenter.default
+        for obs in observers { nc.removeObserver(obs) }
+        let wnc = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers { wnc.removeObserver(obs) }
+    }
 
     private struct HardwareSampleSnapshot: Sendable {
         let hasBattery: Bool
@@ -246,6 +281,8 @@ final class SystemMonitor {
         let wnc = NSWorkspace.shared.notificationCenter
         for obs in workspaceObservers { wnc.removeObserver(obs) }
         workspaceObservers.removeAll()
+        runningMusicAppPIDs.removeAll()
+        lastPublishedSignature = ""
     }
 
     /// Updates foreground app scene reported by AppWatcher.
@@ -352,7 +389,51 @@ final class SystemMonitor {
             using: handleWake
         )
 
-        workspaceObservers = [sysWakeObs, screenWakeObs]
+        // Seed and track running music player apps via NSWorkspace launch/terminate notifications
+        // instead of scanning NSWorkspace.shared.runningApplications on every 2.5s tick.
+        seedRunningMusicApps()
+        let appLaunchObs = wnc.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let pid = app?.processIdentifier
+            let bid = (app?.bundleIdentifier ?? "").lowercased()
+            Task { @MainActor [weak self] in
+                guard let self = self, let pid = pid, Self.isMusicBundleIdentifier(bid) else { return }
+                self.runningMusicAppPIDs.insert(pid)
+            }
+        }
+        let appTermObs = wnc.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let pid = app?.processIdentifier
+            Task { @MainActor [weak self] in
+                guard let self = self, let pid = pid else { return }
+                self.runningMusicAppPIDs.remove(pid)
+            }
+        }
+
+        workspaceObservers = [sysWakeObs, screenWakeObs, appLaunchObs, appTermObs]
+    }
+
+    private static func isMusicBundleIdentifier(_ lowercasedBundleID: String) -> Bool {
+        musicBundlePrefixes.contains(where: { lowercasedBundleID.hasPrefix($0) })
+    }
+
+    private func seedRunningMusicApps() {
+        var pids = Set<pid_t>()
+        for app in NSWorkspace.shared.runningApplications {
+            let bid = (app.bundleIdentifier ?? "").lowercased()
+            if Self.isMusicBundleIdentifier(bid) {
+                pids.insert(app.processIdentifier)
+            }
+        }
+        runningMusicAppPIDs = pids
     }
 
     private func handleSystemOrScreenWake() {
@@ -475,14 +556,17 @@ final class SystemMonitor {
         sampleWellness(elapsedSec: elapsed, isInitial: isInitial)
 
         metrics.updatedAt = Self.formattedNow()
-        recomputeMoodAndPublish()
 
         // Offload blocking IOKit/CoreAudio/CoreMediaIO HAL IPC to background queue so MainActor never stalls.
-        scheduleAsyncHardwareSample(isInitial: isInitial)
+        // Publish once after the async hardware snapshot lands (avoid double recomputeMoodAndPublish per tick).
+        if !scheduleAsyncHardwareSample(isInitial: isInitial) {
+            recomputeMoodAndPublish()
+        }
     }
 
-    private func scheduleAsyncHardwareSample(isInitial: Bool) {
-        guard isRunning, !isHardwareSampleInFlight else { return }
+    @discardableResult
+    private func scheduleAsyncHardwareSample(isInitial: Bool) -> Bool {
+        guard isRunning, !isHardwareSampleInFlight else { return false }
         isHardwareSampleInFlight = true
         let gen = hardwareSampleGeneration
         let skipMicCheck = isCurrentlySelfRecordingOrInTeardownGrace()
@@ -523,6 +607,7 @@ final class SystemMonitor {
                 self.recomputeMoodAndPublish()
             }
         }
+        return true
     }
 
     private nonisolated static func collectHardwareSnapshot(
@@ -1003,14 +1088,14 @@ final class SystemMonitor {
 
     // MARK: - Mood Computation & Event Emission
 
-    private func recomputeMoodAndPublish() {
+    private func recomputeMoodAndPublish(forcePublish: Bool = false) {
         var badges: [String] = []
         var mood = "normal"
 
         if !config.systemMonitorEnabled {
             metrics.mood = "normal"
             metrics.badges = []
-            onMetricsUpdated?(metrics)
+            publishMetricsIfNeeded(force: forcePublish)
             return
         }
 
@@ -1031,7 +1116,7 @@ final class SystemMonitor {
                 metrics.mood = "normal"
                 metrics.badges = []
             }
-            onMetricsUpdated?(metrics)
+            publishMetricsIfNeeded(force: forcePublish)
             return
         }
 
@@ -1056,28 +1141,32 @@ final class SystemMonitor {
             if mood == "normal" { mood = "offline" }
         }
         // Only tag "music" when an actual music player app is running AND playing audio (never random browser/IM sound).
-        if config.monitorSceneEnabled && !metrics.inMeeting && metrics.audioPlaying && (metrics.activeScene == "music" || Self.isMusicPlayerRunning()) {
+        if config.monitorSceneEnabled && !metrics.inMeeting && metrics.audioPlaying && (metrics.activeScene == "music" || isMusicPlayerRunning()) {
             badges.append("music")
             if mood == "normal" { mood = "music" }
         }
 
         metrics.mood = mood
         metrics.badges = badges
+        publishMetricsIfNeeded(force: forcePublish)
+    }
+
+    private func publishMetricsIfNeeded(force: Bool) {
+        let consumerActive = hasActiveMetricsConsumer?() ?? false
+        let sig = "\(metrics.mood)|\(metrics.badges.joined(separator: ","))|\(metrics.inMeeting)|\(metrics.meetingReason)|\(metrics.activeScene)|\(metrics.activeAppName)|\(metrics.thermalState)|\(metrics.hasBattery)|\(metrics.batteryPercent)|\(metrics.isCharging)|\(metrics.isPluggedIn)|\(metrics.isOnline)|\(metrics.networkType)|\(metrics.headphonesConnected)|\(metrics.audioPlaying)|\(metrics.displayCount)"
+        let significantPerfDelta = abs(metrics.cpuPercent - lastPublishedCPU) >= 5
+            || abs(metrics.memoryPercent - lastPublishedMem) >= 5
+        guard force || consumerActive || sig != lastPublishedSignature || significantPerfDelta else {
+            return
+        }
+        lastPublishedSignature = sig
+        lastPublishedCPU = metrics.cpuPercent
+        lastPublishedMem = metrics.memoryPercent
         onMetricsUpdated?(metrics)
     }
 
-    private static func isMusicPlayerRunning() -> Bool {
-        let musicPrefixes = [
-            "com.apple.music", "com.spotify.client", "com.netease.163music",
-            "com.tencent.qqmusic", "com.luna.music", "com.bytedance.soda"
-        ]
-        for app in NSWorkspace.shared.runningApplications {
-            let bid = (app.bundleIdentifier ?? "").lowercased()
-            if musicPrefixes.contains(where: { bid.hasPrefix($0) }) {
-                return true
-            }
-        }
-        return false
+    private func isMusicPlayerRunning() -> Bool {
+        !runningMusicAppPIDs.isEmpty
     }
 
     private func emitEvent(type: String, detail: String, severity: String, topProcess: String? = nil) {

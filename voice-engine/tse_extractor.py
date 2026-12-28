@@ -27,18 +27,33 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import numpy as np
 
-try:
-    from scipy.signal import resample_poly as _scipy_resample_poly
+# Lazily populated on first non-16kHz resample so `--lazy` startup avoids importing scipy.
+HAS_SCIPY: bool | None = None
+_scipy_resample_poly: Any = None
 
-    HAS_SCIPY = True
-except Exception:  # pragma: no cover
-    _scipy_resample_poly = None
-    HAS_SCIPY = False
+
+def _get_scipy_resample_poly() -> Any:
+    global HAS_SCIPY, _scipy_resample_poly
+    if HAS_SCIPY is False:
+        return None
+    if _scipy_resample_poly is not None:
+        return _scipy_resample_poly
+    try:
+        from scipy.signal import resample_poly as _rp
+
+        _scipy_resample_poly = _rp
+        HAS_SCIPY = True
+        return _rp
+    except Exception:  # pragma: no cover
+        HAS_SCIPY = False
+        _scipy_resample_poly = None
+        return None
 
 logger = logging.getLogger("agy-pet.voice-engine.tse_extractor")
 
@@ -141,9 +156,20 @@ def _sanitize_audio_16k(samples: Any, sample_rate: int = TSE_SAMPLE_RATE) -> np.
     x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32, copy=False)
     sr = int(sample_rate)
     if sr != TSE_SAMPLE_RATE and sr > 0 and x.size > 0:
-        if HAS_SCIPY and _scipy_resample_poly is not None:
+        rp = _get_scipy_resample_poly()
+        if rp is not None:
             g = math.gcd(sr, TSE_SAMPLE_RATE)
-            x = _scipy_resample_poly(x, TSE_SAMPLE_RATE // g, sr // g).astype(np.float32)
+            up = TSE_SAMPLE_RATE // g
+            down = sr // g
+            if max(up, down) > 512:
+                frac = Fraction(TSE_SAMPLE_RATE, sr).limit_denominator(256)
+                up, down = frac.numerator, frac.denominator
+            if 0 < up <= 512 and 0 < down <= 512:
+                x = rp(x, up, down).astype(np.float32)
+            else:
+                out_len = max(1, int(round(x.size * float(TSE_SAMPLE_RATE) / float(sr))))
+                idx = np.linspace(0.0, x.size - 1.0, num=out_len, dtype=np.float64)
+                x = np.interp(idx, np.arange(x.size, dtype=np.float64), x).astype(np.float32)
         else:
             out_len = max(1, int(round(x.size * float(TSE_SAMPLE_RATE) / float(sr))))
             idx = np.linspace(0.0, x.size - 1.0, num=out_len, dtype=np.float64)
@@ -429,6 +455,10 @@ class TargetSpeakerExtractor:
 
         self._voxlock_lock = threading.Lock()
         self._voxlock_cache: tuple[str, int, Any] | None = None  # (voice_sample_path, mtime_ns, denoiser)
+
+    def is_loaded(self) -> bool:
+        """Return True when any CPU neural TSE session is currently loaded in memory."""
+        return (self._voxlock_cache is not None) or (self._onnx_session is not None)
 
     def unload(self) -> None:
         """Unload cached CPU neural TSE sessions (e.g., on idle timeout to reclaim ~300 MB RSS)."""

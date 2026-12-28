@@ -488,6 +488,18 @@ public partial class App : Application
         };
         _bubbleWindow.ApprovalDecisionRequested += async (reqId, decision) =>
         {
+            if (reqId.StartsWith("preview-", StringComparison.Ordinal))
+            {
+                var actionLabel = decision switch
+                {
+                    "allow" => "允许执行",
+                    "deny" => "拒绝执行",
+                    _ => "回到 IDE 处理"
+                };
+                _bubbleWindow.ShowToast($"✅ 审批预览演示：{actionLabel}", 2200);
+                _petWindow?.SetPetState("idle", "neutral", _showcaseActive);
+                return;
+            }
             await _daemon.SendApprovalDecisionAsync(reqId, decision);
         };
         _bubbleWindow.AckTasksRequested += async () => await _daemon.AckTasksAsync();
@@ -800,7 +812,9 @@ public partial class App : Application
             connected,
             _showcaseActive,
             _health,
-            CollectBasicMetrics());
+            CollectBasicMetrics(),
+            PttHotkeyLabel,
+            _hotkeyRegistered);
     }
 
     private static WindowsSystemMetrics CollectBasicMetrics()
@@ -966,6 +980,63 @@ public partial class App : Application
         {
             _petWindow?.PlayMotion(clip, label);
             await _daemon.PlayMotionAsync(clip, label, packId);
+        };
+        _settingsWindow.PauseMotionPreviewRequested += (_, _) =>
+        {
+            _petWindow?.PauseMotionPreview();
+        };
+        _settingsWindow.ResumeMotionPreviewRequested += (clip, label, _) =>
+        {
+            _petWindow?.ResumeMotionPreview(clip, label);
+        };
+        _settingsWindow.StopMotionPreviewRequested += announce =>
+        {
+            _petWindow?.StopMotionPreview();
+            if (announce)
+            {
+                _bubbleWindow?.ShowToast("已退出动作预览", 1600);
+            }
+        };
+        _settingsWindow.TestApprovalRequested += () =>
+        {
+            var sample = new ApprovalRequest
+            {
+                RequestId = $"preview-{Guid.NewGuid():N}"[..14],
+                AgentId = "antigravity",
+                AgentName = "Antigravity",
+                ToolName = "run_command",
+                Summary = "高风险命令确认（界面预览）",
+                Command = "git push origin main --force-with-lease",
+                TimeoutSec = Math.Max(10, _config.ApprovalTimeoutSec),
+                ConversationId = string.Empty
+            };
+            _petWindow?.SetPetState("approval", "worried", _showcaseActive);
+            _bubbleWindow?.ShowApproval(sample);
+        };
+        _settingsWindow.ShowSystemMonitorRequested += () =>
+        {
+            var m = CollectBasicMetrics();
+            var snap = _lastStateSnapshot?.SystemSnapshot;
+            var parts = new List<string>();
+            if (snap != null && (snap.CpuPercent > 0 || snap.MemPercent > 0))
+            {
+                parts.Add($"CPU {Math.Round(snap.CpuPercent)}%");
+                parts.Add($"内存 {Math.Round(snap.MemPercent)}%");
+            }
+            if (m.HasBattery)
+            {
+                parts.Add($"电量 {m.BatteryPercent}%{(m.IsCharging ? " (充电中)" : "")}");
+            }
+            parts.Add($"显示器 {m.DisplayCount} 块");
+            parts.Add(m.IsOnline ? "网络在线" : "网络离线");
+            ShowVoiceCue($"🖥️ 系统感知：{string.Join(" · ", parts)}", "status", 6000);
+        };
+        _settingsWindow.ToastRequested += msg =>
+        {
+            if (!string.IsNullOrWhiteSpace(msg))
+            {
+                _bubbleWindow?.ShowToast(msg, 3200);
+            }
         };
         _settingsWindow.RefreshCatalogRequested += async () => await RefreshCatalogAsync();
         _settingsWindow.VoiceSetupRequested += async (downloadModels, mirror) => await TriggerVoiceSetupAsync(downloadModels, mirror);
@@ -1200,7 +1271,8 @@ public partial class App : Application
             Interlocked.Increment(ref _captureSessionId);
             _captureStopHandled = false;
             SyncTrayVoiceState();
-            ShowVoiceCue($"🎙️ Listening... (再按 {PttHotkeyLabel} 发送)", "status", 30000);
+            int listeningTtlMs = (VoiceCaptureService.MaxDurationSeconds + 5) * 1000;
+            ShowVoiceCue($"🎙️ Listening... (再按 {PttHotkeyLabel} 发送)", "status", listeningTtlMs);
         }
         catch (Exception ex)
         {
@@ -1264,6 +1336,15 @@ public partial class App : Application
             var transcribe = await _daemon.TranscribeVoiceAsync(wavBytes, source: "ptt", sessionId: null, ct: ct);
             if (transcribe.Ok && transcribe.Filtered)
             {
+                var notice = FormatFilteredVoiceNotice(transcribe.FilterReason);
+                if (!string.IsNullOrEmpty(notice))
+                {
+                    ShowVoiceCue(notice, "status", 2400);
+                }
+                else
+                {
+                    _bubbleWindow?.HideSpeechBubble();
+                }
                 return;
             }
             if (!transcribe.Ok)
@@ -1480,6 +1561,20 @@ public partial class App : Application
         }
 
         await RefreshTriageAsync();
+    }
+
+    private static string FormatFilteredVoiceNotice(string? reason)
+    {
+        var norm = (reason ?? string.Empty).Trim().ToLowerInvariant();
+        if (norm.Contains("speaker") || norm.Contains("bystander") || norm.Contains("owner"))
+        {
+            return "🎙️ 非当前说话人声纹，已忽略";
+        }
+        if (norm.Contains("silence") || norm.Contains("no_speech") || norm.Contains("short"))
+        {
+            return "🎙️ 未检测到有效人声，已忽略";
+        }
+        return "🎙️ 已忽略无效/过滤语音";
     }
 
     private void HandleJumpToIde(string agent, string workspace)

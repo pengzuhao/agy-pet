@@ -93,10 +93,10 @@ func TestCleanDictationFillers(t *testing.T) {
 }
 
 func TestNormalizeForSpeech(t *testing.T) {
-	raw := "## 修复说明\n\n我改了 `/Users/penghao/Desktop/devops/agy-pet/daemon/internal/server/voice_handlers.go` 文件。\n详情看 https://example.com/docs/voice?v=1 和 [官方文档](https://docs.example.com/a)。\n```go\nfunc main() { fmt.Println(\"hi\") }\n```\n- 第一步：**重启服务**\n- 第二步：运行 `go test ./...`"
+	raw := "## 修复说明\n\n我改了 `/Users/dev/Desktop/devops/agy-pet/daemon/internal/server/voice_handlers.go` 文件。\n详情看 https://example.com/docs/voice?v=1 和 [官方文档](https://docs.example.com/a)。\n```go\nfunc main() { fmt.Println(\"hi\") }\n```\n- 第一步：**重启服务**\n- 第二步：运行 `go test ./...`"
 	got := NormalizeForSpeech(raw)
 
-	for _, forbidden := range []string{"##", "```", "func main", "https://", "/Users/penghao", "**", "- 第一步"} {
+	for _, forbidden := range []string{"##", "```", "func main", "https://", "/Users/dev", "**", "- 第一步"} {
 		if strings.Contains(got, forbidden) {
 			t.Errorf("NormalizeForSpeech leaked %q in: %q", forbidden, got)
 		}

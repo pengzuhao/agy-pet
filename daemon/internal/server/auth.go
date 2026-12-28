@@ -272,10 +272,26 @@ func requiresAuth(method, path string) (required bool, allowQueryParam bool) {
 	if isMCPPath(path) {
 		return false, false
 	}
+	if strings.HasPrefix(path, "/audio/") {
+		audioID := strings.TrimPrefix(path, "/audio/")
+		if strings.HasPrefix(strings.ToLower(audioID), "tts-") {
+			return true, true
+		}
+	}
 	switch path {
 	case "/ws/voice", "/api/events":
 		return true, true
-	case "/api/config", "/api/voice/providers", "/api/voice/speaker/status", "/api/triage", "/api/state", "/api/companion/memory":
+	case "/api/config",
+		"/api/voice/providers",
+		"/api/voice/speaker/status",
+		"/api/voice/speaker/owner/status",
+		"/api/voice/runtime",
+		"/api/triage",
+		"/api/state",
+		"/api/companion/memory",
+		"/api/companion/models",
+		"/api/system/resources",
+		"/api/agents":
 		return true, false
 	}
 	if strings.HasPrefix(path, "/api/") {

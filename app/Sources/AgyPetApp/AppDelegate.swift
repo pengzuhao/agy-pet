@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var lastDisplayedBubbleID: String?
     var isAudioSpeaking = false
     var activeVoiceMode: VoiceHotkeyMode?
+    var voiceCaptureToken: UInt64 = 0
     var isClickVoiceCapture = false
     var clickCaptureSilenceTimer: Timer?
     var userVoiceReplyGraceUntil: Date = .distantPast
@@ -148,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var dictationTarget: DictationRouteTarget = .typeAtCursor
     var dictationContext: DictationContext?
     var isDictationRecording: Bool = false
+    var dictationCaptureToken: UInt64 = 0
 
     // Transcript history, L3 Detail Card & Provider status
     static let maxDetailCardCacheCount = 40

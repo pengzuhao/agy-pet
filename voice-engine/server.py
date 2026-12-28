@@ -33,8 +33,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import concurrent.futures
 import gc
 import hmac
+import importlib.util
 import io
 import json
 import logging
@@ -50,11 +52,17 @@ import tempfile
 import threading
 import time
 import wave
+import zlib
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
+
+# Disable HF Hub tqdm progress bars before any optional MLX/HF import so tqdm
+# never spawns a permanent multiprocessing.resource_tracker child process.
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
 import numpy as np
 import soundfile as sf
@@ -77,6 +85,7 @@ from stt import (
     STTCancelledError,
     decode_audio_to_16k_mono,
     detect_asr_hallucination,
+    estimate_audio_snr_ratio,
     is_hotword_echo_hallucination,
 )
 from turn_detect import TurnDetector
@@ -190,6 +199,48 @@ def sanitize_tts_text(text: str) -> str:
     return cleaned
 
 
+_LIBC: Any = None
+_LIBC_LOADED: bool = False
+_TOTAL_UNIFIED_MB: float | None = None
+
+
+def _get_libc() -> Any:
+    global _LIBC, _LIBC_LOADED
+    if not _LIBC_LOADED:
+        _LIBC_LOADED = True
+        if sys.platform == "darwin":
+            try:
+                import ctypes
+
+                _LIBC = ctypes.CDLL("/usr/lib/libc.dylib")
+            except Exception:
+                _LIBC = None
+    return _LIBC
+
+
+def _has_python_module(name: str) -> bool:
+    """Check whether a Python package is importable without importing heavy C/Metal extensions."""
+    if name in sys.modules:
+        return sys.modules[name] is not None
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError, AttributeError):
+        return False
+
+
+def _configure_tqdm_lock() -> None:
+    """Use a pure-threading RLock for tqdm so MLX/HF loads never spawn resource_tracker."""
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    if not _has_python_module("tqdm"):
+        return
+    try:
+        import tqdm
+
+        tqdm.tqdm.set_lock(threading.RLock())
+    except Exception:
+        pass
+
+
 def get_peak_rss_mb() -> float:
     """Return process peak resident memory in MB (macOS ru_maxrss is in bytes)."""
     usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -204,65 +255,72 @@ def get_rss_mb() -> float:
         try:
             import ctypes
 
-            class _MachTaskBasicInfo(ctypes.Structure):
-                _fields_ = [
-                    ("virtual_size", ctypes.c_uint64),
-                    ("resident_size", ctypes.c_uint64),
-                    ("resident_size_max", ctypes.c_uint64),
-                    ("user_time", ctypes.c_uint32 * 2),
-                    ("system_time", ctypes.c_uint32 * 2),
-                    ("policy", ctypes.c_int32),
-                    ("suspend_count", ctypes.c_int32),
-                ]
+            libc = _get_libc()
+            if libc is not None:
+                class _MachTaskBasicInfo(ctypes.Structure):
+                    _fields_ = [
+                        ("virtual_size", ctypes.c_uint64),
+                        ("resident_size", ctypes.c_uint64),
+                        ("resident_size_max", ctypes.c_uint64),
+                        ("user_time", ctypes.c_uint32 * 2),
+                        ("system_time", ctypes.c_uint32 * 2),
+                        ("policy", ctypes.c_int32),
+                        ("suspend_count", ctypes.c_int32),
+                    ]
 
-            info = _MachTaskBasicInfo()
-            count = ctypes.c_uint32(ctypes.sizeof(info) // ctypes.sizeof(ctypes.c_uint32))
-            libc = ctypes.CDLL("/usr/lib/libc.dylib")
-            # MACH_TASK_BASIC_INFO = 20
-            kr = libc.task_info(
-                libc.mach_task_self(),
-                20,
-                ctypes.byref(info),
-                ctypes.byref(count),
-            )
-            if kr == 0:
-                return round(float(info.resident_size) / (1024 * 1024), 1)
+                info = _MachTaskBasicInfo()
+                count = ctypes.c_uint32(ctypes.sizeof(info) // ctypes.sizeof(ctypes.c_uint32))
+                # MACH_TASK_BASIC_INFO = 20
+                kr = libc.task_info(
+                    libc.mach_task_self(),
+                    20,
+                    ctypes.byref(info),
+                    ctypes.byref(count),
+                )
+                if kr == 0:
+                    return round(float(info.resident_size) / (1024 * 1024), 1)
         except Exception:
             pass
     return get_peak_rss_mb()
 
 
 def get_total_unified_mb() -> float:
-    """Return host physical/unified memory in MB (0.0 if unavailable)."""
+    """Return host physical/unified memory in MB (cached at module level, 0.0 if unavailable)."""
+    global _TOTAL_UNIFIED_MB
+    if _TOTAL_UNIFIED_MB is not None:
+        return _TOTAL_UNIFIED_MB
+    total = 0.0
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
         phys_pages = os.sysconf("SC_PHYS_PAGES")
         if page_size > 0 and phys_pages > 0:
-            return round(float(page_size * phys_pages) / (1024 * 1024), 1)
+            total = round(float(page_size * phys_pages) / (1024 * 1024), 1)
     except (AttributeError, OSError, ValueError):
         pass
-    if sys.platform == "darwin":
+    if total <= 0.0 and sys.platform == "darwin":
         try:
             import ctypes
 
-            libc = ctypes.CDLL("/usr/lib/libc.dylib")
-            memsize = ctypes.c_uint64(0)
-            size = ctypes.c_size_t(ctypes.sizeof(memsize))
-            if (
-                libc.sysctlbyname(
-                    b"hw.memsize",
-                    ctypes.byref(memsize),
-                    ctypes.byref(size),
-                    None,
-                    0,
-                )
-                == 0
-                and memsize.value > 0
-            ):
-                return round(float(memsize.value) / (1024 * 1024), 1)
+            libc = _get_libc()
+            if libc is not None:
+                memsize = ctypes.c_uint64(0)
+                size = ctypes.c_size_t(ctypes.sizeof(memsize))
+                if (
+                    libc.sysctlbyname(
+                        b"hw.memsize",
+                        ctypes.byref(memsize),
+                        ctypes.byref(size),
+                        None,
+                        0,
+                    )
+                    == 0
+                    and memsize.value > 0
+                ):
+                    total = round(float(memsize.value) / (1024 * 1024), 1)
         except Exception:
             pass
-    return 0.0
+    _TOTAL_UNIFIED_MB = total
+    return total
 
 
 def is_low_mem_mode() -> bool:
@@ -449,16 +507,23 @@ def _build_streaming_wav_header(
 
 
 def _resample_mono_float(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
-    """Resample mono float32 waveform to dst_sr using polyphase filtering."""
+    """Resample mono float32 waveform to dst_sr using bounded polyphase filtering."""
     x = np.asarray(samples, dtype=np.float32)
     if x.size == 0 or src_sr <= 0 or dst_sr <= 0 or src_sr == dst_sr:
         return x
-    from scipy.signal import resample_poly
-
     g = math.gcd(int(src_sr), int(dst_sr))
     up = int(dst_sr) // g
     down = int(src_sr) // g
-    return resample_poly(x, up, down).astype(np.float32)
+    if max(up, down) > 512:
+        frac = Fraction(int(dst_sr), int(src_sr)).limit_denominator(256)
+        up, down = frac.numerator, frac.denominator
+    if 0 < up <= 512 and 0 < down <= 512:
+        from scipy.signal import resample_poly
+
+        return resample_poly(x, up, down).astype(np.float32)
+    out_len = max(1, int(round(x.size * float(dst_sr) / float(src_sr))))
+    idx = np.linspace(0.0, x.size - 1.0, num=out_len, dtype=np.float64)
+    return np.interp(idx, np.arange(x.size, dtype=np.float64), x).astype(np.float32)
 
 
 def _time_stretch_wsola(
@@ -1094,9 +1159,7 @@ class KokoroSherpaBackend(BaseTTSBackend):
         return None
 
     def is_available(self) -> bool:
-        try:
-            import sherpa_onnx  # noqa: F401
-        except Exception:
+        if not _has_python_module("sherpa_onnx"):
             return False
         return self._find_model_dir() is not None
 
@@ -1199,10 +1262,7 @@ class KokoroSherpaBackend(BaseTTSBackend):
             raise SynthesisCancelledError("cancelled before kokoro synthesis")
 
         k_cfg = voice_cfg.get("kokoro", {})
-        sid = int(k_cfg.get("sid", 3))
-        if sid < 0 or sid >= self._tts.num_speakers:
-            sid = 3
-
+        req_sid = int(k_cfg.get("sid", 3))
         base_speed = float(k_cfg.get("baseSpeed", 1.0))
         emo_speed = float(emotion_cfg.get("speedScale", 1.0))
         # Keep fallback speed natural (never drag to slow-motion)
@@ -1211,6 +1271,9 @@ class KokoroSherpaBackend(BaseTTSBackend):
         with self._lock:
             if is_cancelled and is_cancelled():
                 raise SynthesisCancelledError("cancelled waiting for kokoro lock")
+            if not self.loaded or self._tts is None:
+                raise RuntimeError("Kokoro backend not loaded")
+            sid = req_sid if 0 <= req_sid < self._tts.num_speakers else 3
             audio = self._tts.generate(text, sid=sid, speed=eff_speed)
 
         samples = np.asarray(audio.samples, dtype=np.float32)
@@ -1237,7 +1300,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         self._model: Any = None
         self._model_id: str | None = None
         self._lock = metal_lock or METAL_LOCK
-        self._ref_audio_cache: OrderedDict[str, Any] = OrderedDict()
+        self._ref_audio_cache: OrderedDict[tuple[str, int], Any] = OrderedDict()
         self._ref_audio_cache_max: int = self.MAX_REF_AUDIO_CACHE_SIZE
         self._fallback_switched_to_vd: bool = False
 
@@ -1283,6 +1346,7 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
 
     def _swap_model_locked(self, model_ref: str, *, switched_to_vd: bool) -> None:
         """Swap between Base and VoiceDesign weights cleanly under self._lock without doubling Metal RAM."""
+        _configure_tqdm_lock()
         from mlx_audio.tts.utils import load_model
 
         before_active, _, before_cache = _get_metal_memory_mb(mlx_active=self.loaded)
@@ -1309,27 +1373,25 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
     def is_available(self) -> bool:
         if self._resolve_model_path() is None:
             return False
-        try:
-            import mlx_audio  # noqa: F401
-        except Exception:
-            return False
-        return True
+        return _has_python_module("mlx_audio")
 
     def load(self) -> None:
-        from mlx_audio.tts.utils import load_model
-
-        cache_limit_mb = _configure_mlx_limits()
         model_ref = self._resolve_model_path()
         if not model_ref:
             raise RuntimeError(
                 "MLX TTS model not configured. Set AGY_PET_MLX_MODEL or populate models/qwen3-tts-voicedesign/."
             )
+        _configure_tqdm_lock()
+        from mlx_audio.tts.utils import load_model
+
         t0 = time.perf_counter()
-        self._model = load_model(model_ref)
-        self._model_id = model_ref
-        self.loaded = True
+        with self._lock:
+            cache_limit_mb = _configure_mlx_limits()
+            self._model = load_model(model_ref)
+            self._model_id = model_ref
+            self.loaded = True
+            active_mb, peak_mb, cache_mb = _get_metal_memory_mb(mlx_active=True)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        active_mb, peak_mb, cache_mb = _get_metal_memory_mb(mlx_active=True)
         logger.info(
             "Loaded MLX-Audio backend from %s in %.0fms (metal active=%.1fMB, cache=%.1fMB, peak=%.1fMB, cacheLimit=%dMB)",
             model_ref,
@@ -1383,7 +1445,12 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
         return model_type == "base" or "base" in (self._model_id or "").lower()
 
     def _load_ref_audio_mx(self, ref_path: Path) -> Any:
-        key = str(ref_path.resolve())
+        resolved_str = str(ref_path.resolve())
+        try:
+            mtime_ns = int(ref_path.stat().st_mtime_ns)
+        except OSError:
+            mtime_ns = 0
+        key = (resolved_str, mtime_ns)
         cached = self._ref_audio_cache.get(key)
         if cached is not None:
             self._ref_audio_cache.move_to_end(key)
@@ -1392,6 +1459,13 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
 
         arr = load_audio(str(ref_path), sample_rate=OUTPUT_SAMPLE_RATE)
         if self._ref_audio_cache_max > 0:
+            # Drop stale mtime entries for the same file path so edits don't occupy extra slots.
+            stale_keys = [
+                k for k in list(self._ref_audio_cache.keys())
+                if isinstance(k, tuple) and len(k) >= 1 and k[0] == resolved_str
+            ]
+            for sk in stale_keys:
+                self._ref_audio_cache.pop(sk, None)
             while len(self._ref_audio_cache) >= self._ref_audio_cache_max:
                 self._ref_audio_cache.popitem(last=False)
             self._ref_audio_cache[key] = arr
@@ -1449,13 +1523,14 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                     ref_path = resolved
             except Exception:
                 ref_path = None
-        is_voice_design = self._is_voice_design_model()
-        is_base_clone = (not is_voice_design) and self._is_base_clone_model()
-
         with self._lock:
             if is_cancelled and is_cancelled():
                 raise SynthesisCancelledError("cancelled while waiting for lock")
+            if not self.loaded or self._model is None:
+                raise RuntimeError("MLX backend not loaded")
 
+            is_voice_design = self._is_voice_design_model()
+            is_base_clone = (not is_voice_design) and self._is_base_clone_model()
             has_ref_file = bool(ref_path and ref_path.is_file())
 
             # If we previously swapped to VoiceDesign for a voice lacking refs/<id>.wav,
@@ -1591,7 +1666,8 @@ class MlxQwenVoiceDesignBackend(BaseTTSBackend):
                 # Qwen3-TTS Base ICL (and generic fallback generate) ignores `speed` natively,
                 # so apply pitch-preserving WSOLA time-stretching whenever effective speed != 1.0.
                 voice_base_speed = float(voice_cfg.get("speed") or 1.0)
-                eff_speed = max(0.6, min(1.8, float(speed) * voice_base_speed))
+                emo_speed = float(emotion_cfg.get("speedScale", 1.0))
+                eff_speed = max(0.6, min(1.8, float(speed) * voice_base_speed * emo_speed))
                 use_wsola = (not is_voice_design) and abs(eff_speed - 1.0) > 0.02
                 stretcher = (
                     _StreamingTimeStretcher(eff_speed, sample_rate=OUTPUT_SAMPLE_RATE)
@@ -1691,13 +1767,17 @@ class MacOSSayBackend(BaseTTSBackend):
     def load(self) -> None:
         if not self.is_available():
             raise RuntimeError("macOS `say` command is not available on this platform")
-        proc = subprocess.run(
-            ["say", "-v", "?"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                ["say", "-v", "?"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("macOS say voice listing timed out after 5s") from exc
         voices: set[str] = set()
         for line in proc.stdout.splitlines():
             parts = line.split()
@@ -1757,13 +1837,17 @@ class MacOSSayBackend(BaseTTSBackend):
                 "-f",
                 "-",
             ]
-            proc = subprocess.run(
-                cmd,
-                input=text.encode("utf-8"),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    input=text.encode("utf-8"),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                    timeout=20,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("macOS say synthesis timed out after 20s") from exc
             if proc.returncode != 0:
                 raise RuntimeError(
                     f"macOS say failed: {proc.stderr.decode('utf-8', errors='ignore')}"
@@ -1931,8 +2015,14 @@ class VoiceEngine:
         self.voices_by_id: dict[str, dict[str, Any]] = {
             v["id"]: v for v in self.catalog.get("voices", [])
         }
+        self._custom_voices_lock = threading.Lock()
         self._custom_voices_mtime: float = -1.0
         self._custom_voices_by_id: dict[str, dict[str, Any]] = {}
+        self._avail_cache_lock = threading.Lock()
+        self._avail_cache_ttl: float = 5.0
+        self._avail_cache_ts: float = 0.0
+        self._avail_cache_sig: tuple[tuple[str, int], ...] = ()
+        self._avail_cache_names: list[str] = []
         self.voice_aliases: dict[str, str] = {
             **DEFAULT_VOICE_ALIASES,
             **{str(k): str(v) for k, v in self.catalog.get("voiceAliases", {}).items()},
@@ -1960,10 +2050,13 @@ class VoiceEngine:
         self.speaker_gate = SpeakerGateManager(
             models_dir=models_dir,
             idle_unload_sec=stt_idle_unload_sec,
+            speaker_num_threads=max(1, min(2, num_threads)),
+            tse_num_threads=max(1, min(4, num_threads)),
         )
         self.turn_detector = TurnDetector(models_dir=models_dir)
         self.active_backend: BaseTTSBackend | None = None
         self._tts_state_lock = threading.Lock()
+        self._tts_state_cond = threading.Condition(self._tts_state_lock)
         self._tts_in_flight = 0
         self._tts_last_used = 0.0
         self._tts_idle_timer: threading.Timer | None = None
@@ -1983,67 +2076,82 @@ class VoiceEngine:
             self._cancel_gen += 1
             return self._cancel_gen
 
-    def available_backend_names(self) -> list[str]:
-        return [name for name, b in self.backends.items() if b.is_available()]
+    def available_backend_names(self, *, force_refresh: bool = False) -> list[str]:
+        sig = tuple((name, id(b)) for name, b in self.backends.items())
+        now = time.monotonic()
+        with self._avail_cache_lock:
+            if (
+                not force_refresh
+                and self._avail_cache_sig == sig
+                and (now - self._avail_cache_ts) < self._avail_cache_ttl
+            ):
+                return list(self._avail_cache_names)
+        names = [name for name, b in self.backends.items() if b.is_available()]
+        with self._avail_cache_lock:
+            self._avail_cache_sig = sig
+            self._avail_cache_ts = now
+            self._avail_cache_names = list(names)
+        return names
 
     def _load_custom_voices(self) -> dict[str, dict[str, Any]]:
         custom_dir = _custom_voices_dir()
         manifest = custom_dir / "voices.json"
-        try:
-            st = manifest.stat()
-        except OSError:
-            self._custom_voices_mtime = -1.0
-            self._custom_voices_by_id = {}
-            return self._custom_voices_by_id
-        if st.st_mtime == self._custom_voices_mtime:
-            return self._custom_voices_by_id
-        loaded: dict[str, dict[str, Any]] = {}
-        try:
-            items = json.loads(manifest.read_text(encoding="utf-8"))
-            if isinstance(items, list):
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    vid = str(item.get("id") or "").strip()
-                    ref_audio = str(item.get("refAudio") or "").strip()
-                    if not vid or not ref_audio:
-                        continue
-                    ref_p = Path(ref_audio).resolve()
-                    if custom_dir not in ref_p.parents or not ref_p.is_file():
-                        continue
-                    custom_speed = float(item.get("speed") or 1.0)
-                    kokoro_raw = item.get("kokoro") if isinstance(item.get("kokoro"), dict) else {}
-                    say_raw = (
-                        item.get("say")
-                        if isinstance(item.get("say"), dict)
-                        else item.get("macosSay")
-                        if isinstance(item.get("macosSay"), dict)
-                        else {}
-                    )
-                    loaded[vid] = {
-                        "id": vid,
-                        "name": str(item.get("name") or vid),
-                        "speed": custom_speed,
-                        "seed": 1024 + (abs(hash(vid)) % 9000),
-                        "refAudio": str(ref_p),
-                        "refText": str(item.get("refText") or ""),
-                        "kokoro": {
-                            "sid": int(kokoro_raw.get("sid", 3)),
-                            "baseSpeed": float(
-                                kokoro_raw.get("baseSpeed", kokoro_raw.get("speed", custom_speed))
-                            ),
-                        },
-                        "say": {
-                            "voice": str(say_raw.get("voice") or "Tingting"),
-                            "fallbackVoice": str(say_raw.get("fallbackVoice") or "Meijia"),
-                            "rate": int(say_raw.get("rate") or 195),
-                        },
-                    }
-        except Exception as exc:
-            logger.warning("Failed to load custom voices manifest: %s", exc)
-        self._custom_voices_mtime = st.st_mtime
-        self._custom_voices_by_id = loaded
-        return loaded
+        with self._custom_voices_lock:
+            try:
+                st = manifest.stat()
+            except OSError:
+                self._custom_voices_mtime = -1.0
+                self._custom_voices_by_id = {}
+                return self._custom_voices_by_id
+            if st.st_mtime == self._custom_voices_mtime:
+                return self._custom_voices_by_id
+            loaded: dict[str, dict[str, Any]] = {}
+            try:
+                items = json.loads(manifest.read_text(encoding="utf-8"))
+                if isinstance(items, list):
+                    for item in items:
+                        if not isinstance(item, dict):
+                            continue
+                        vid = str(item.get("id") or "").strip()
+                        ref_audio = str(item.get("refAudio") or "").strip()
+                        if not vid or not ref_audio:
+                            continue
+                        ref_p = Path(ref_audio).resolve()
+                        if custom_dir not in ref_p.parents or not ref_p.is_file():
+                            continue
+                        custom_speed = float(item.get("speed") or 1.0)
+                        kokoro_raw = item.get("kokoro") if isinstance(item.get("kokoro"), dict) else {}
+                        say_raw = (
+                            item.get("say")
+                            if isinstance(item.get("say"), dict)
+                            else item.get("macosSay")
+                            if isinstance(item.get("macosSay"), dict)
+                            else {}
+                        )
+                        loaded[vid] = {
+                            "id": vid,
+                            "name": str(item.get("name") or vid),
+                            "speed": custom_speed,
+                            "seed": 1024 + (zlib.crc32(vid.encode("utf-8")) % 9000),
+                            "refAudio": str(ref_p),
+                            "refText": str(item.get("refText") or ""),
+                            "kokoro": {
+                                "sid": int(kokoro_raw.get("sid", 3)),
+                                "baseSpeed": float(
+                                    kokoro_raw.get("baseSpeed", kokoro_raw.get("speed", custom_speed))
+                                ),
+                            },
+                            "say": {
+                                "voice": str(say_raw.get("voice") or "Tingting"),
+                                "fallbackVoice": str(say_raw.get("fallbackVoice") or "Meijia"),
+                                "rate": int(say_raw.get("rate") or 195),
+                            },
+                        }
+            except Exception as exc:
+                logger.warning("Failed to load custom voices manifest: %s", exc)
+            self._custom_voices_mtime = st.st_mtime
+            self._custom_voices_by_id = loaded
+            return loaded
 
     def resolve_voice_id(self, voice_id: str) -> str:
         """Resolve canonical voice ID with transparent backwards-compatible aliasing + custom voices."""
@@ -2077,35 +2185,51 @@ class VoiceEngine:
         raise ValueError(f"Unsupported backend: {self.requested_backend}")
 
     def preferred_backend_name(self) -> str:
+        avail = set(self.available_backend_names())
         for name in self._candidate_order():
-            if self.backends[name].is_available():
+            if name in avail:
                 return name
         return "none"
 
-    def _touch_tts_idle_timer_locked(self) -> None:
-        self._tts_last_used = time.monotonic()
+    def _arm_tts_idle_timer_locked(self, delay_sec: float) -> None:
         if self._tts_idle_timer is not None:
             self._tts_idle_timer.cancel()
             self._tts_idle_timer = None
+        if self.active_backend is None or not self.active_backend.loaded:
+            return
+        timer = threading.Timer(max(1.0, float(delay_sec)), self._on_tts_idle_timeout)
+        timer.daemon = True
+        self._tts_idle_timer = timer
+        timer.start()
+
+    def _touch_tts_idle_timer_locked(self) -> None:
+        self._tts_last_used = time.monotonic()
         if self._tts_in_flight > 0 or self.active_backend is None or not self.active_backend.loaded:
             return
-        timer = threading.Timer(self._tts_idle_unload_sec, self._on_tts_idle_timeout)
-        timer.daemon = True
-        timer.start()
-        self._tts_idle_timer = timer
+        if self._tts_idle_timer is None:
+            self._arm_tts_idle_timer_locked(float(self._tts_idle_unload_sec))
 
     def _on_tts_idle_timeout(self) -> None:
+        cur_thread = threading.current_thread()
         with self._tts_state_lock:
-            if self._tts_in_flight > 0 or self.active_backend is None or not self.active_backend.loaded:
+            if self._tts_idle_timer is not None and self._tts_idle_timer is not cur_thread:
+                return
+            self._tts_idle_timer = None
+            if self.active_backend is None or not self.active_backend.loaded:
+                return
+            if self._tts_in_flight > 0:
+                self._arm_tts_idle_timer_locked(float(self._tts_idle_unload_sec))
                 return
             elapsed = time.monotonic() - self._tts_last_used
-            if elapsed < self._tts_idle_unload_sec - 1.0:
+            remaining = float(self._tts_idle_unload_sec) - elapsed
+            if remaining > 1.0:
+                self._arm_tts_idle_timer_locked(remaining)
                 return
         logger.info(
             "TTS idle for >=%ds; unloading TTS model to reclaim memory",
             self._tts_idle_unload_sec,
         )
-        self.unload_tts()
+        self.unload_tts(wait_timeout_sec=0.0)
 
     def ensure_tts_loaded(self) -> BaseTTSBackend:
         with self._tts_state_lock:
@@ -2137,18 +2261,32 @@ class VoiceEngine:
     def begin_tts_use(self) -> None:
         with self._tts_state_lock:
             self._tts_in_flight += 1
-            if self._tts_idle_timer is not None:
-                self._tts_idle_timer.cancel()
-                self._tts_idle_timer = None
+            self._tts_last_used = time.monotonic()
 
     def end_tts_use(self) -> None:
         with self._tts_state_lock:
             if self._tts_in_flight > 0:
                 self._tts_in_flight -= 1
+            if self._tts_in_flight == 0:
+                self._tts_state_cond.notify_all()
             self._touch_tts_idle_timer_locked()
 
-    def unload_tts(self) -> None:
+    def unload_tts(self, *, wait_timeout_sec: float = 2.0, force: bool = False) -> bool:
         with self._tts_state_lock:
+            if self._tts_in_flight > 0 and not force:
+                if wait_timeout_sec > 0.0:
+                    deadline = time.monotonic() + float(wait_timeout_sec)
+                    while self._tts_in_flight > 0:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0.0:
+                            break
+                        self._tts_state_cond.wait(timeout=rem)
+                if self._tts_in_flight > 0:
+                    logger.info(
+                        "Deferring TTS unload: %d synthesis request(s) still in flight",
+                        self._tts_in_flight,
+                    )
+                    return False
             if self._tts_idle_timer is not None:
                 self._tts_idle_timer.cancel()
                 self._tts_idle_timer = None
@@ -2182,11 +2320,13 @@ class VoiceEngine:
                 before_cache,
                 after_cache,
             )
+        return True
 
     def unload(self) -> None:
-        self.stt.unload()
+        self.stt.unload(wait_timeout_sec=3.0)
         self.speaker_gate.unload()
-        self.unload_tts()
+        self.turn_detector.unload()
+        self.unload_tts(wait_timeout_sec=3.0)
 
     def public_voices(self) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
@@ -2424,8 +2564,22 @@ def create_app(
 
     @app.post("/tts/unload")
     async def tts_unload() -> JSONResponse:
-        await asyncio.to_thread(engine.unload_tts)
-        metal_active_mb, _, metal_cache_mb = _get_metal_memory_mb(mlx_active=False)
+        unloaded = await asyncio.to_thread(engine.unload_tts)
+        active = engine.active_backend
+        loaded_now = bool(active and active.loaded)
+        metal_active_mb, _, metal_cache_mb = _get_metal_memory_mb(mlx_active=loaded_now)
+        if not unloaded:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "busy": True,
+                    "status": "busy",
+                    "modelLoaded": loaded_now,
+                    "metalActiveMb": metal_active_mb,
+                    "metalCacheMb": metal_cache_mb,
+                },
+                status_code=409,
+            )
         return JSONResponse(
             {
                 "ok": True,
@@ -2476,12 +2630,32 @@ def create_app(
 
     @app.post("/stt/unload")
     async def stt_unload() -> JSONResponse:
-        await asyncio.to_thread(engine.stt.unload)
-        metal_active_mb, _, metal_cache_mb = _get_metal_memory_mb(mlx_active=False)
+        def _unload_stt_and_gate() -> bool:
+            ok_stt = engine.stt.unload()
+            engine.speaker_gate.unload()
+            return ok_stt
+
+        unloaded = await asyncio.to_thread(_unload_stt_and_gate)
+        stt_st = engine.stt.status()
+        metal_active_mb, _, metal_cache_mb = _get_metal_memory_mb(
+            mlx_active=(stt_st["impl"] == "mlx" and stt_st["modelLoaded"])
+        )
+        if not unloaded:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "busy": True,
+                    "status": "busy",
+                    **stt_st,
+                    "metalActiveMb": metal_active_mb,
+                    "metalCacheMb": metal_cache_mb,
+                },
+                status_code=409,
+            )
         return JSONResponse(
             {
                 "ok": True,
-                **engine.stt.status(),
+                **stt_st,
                 "metalActiveMb": metal_active_mb,
                 "metalCacheMb": metal_cache_mb,
             }
@@ -2854,19 +3028,6 @@ def create_app(
                 req_guest_bypass = _parse_bool_flag(payload["guest_bypass"], default=False)
             elif "guestBypass" in payload:
                 req_guest_bypass = _parse_bool_flag(payload["guestBypass"], default=False)
-            if "guest_wake_enabled" in payload:
-                req_guest_wake_enabled = _parse_bool_flag(payload["guest_wake_enabled"], default=False)
-            elif "guestWakeEnabled" in payload:
-                req_guest_wake_enabled = _parse_bool_flag(payload["guestWakeEnabled"], default=False)
-            gww = payload.get("guest_wake_words") if "guest_wake_words" in payload else payload.get("guestWakeWords")
-            if isinstance(gww, list):
-                req_guest_wake_words = [str(w).strip() for w in gww if str(w).strip()]
-            elif isinstance(gww, str):
-                req_guest_wake_words = _parse_hotwords_str(gww) or []
-            if "overlap_sep" in payload:
-                req_overlap_sep = _parse_bool_flag(payload["overlap_sep"], default=False)
-            elif "overlapSep" in payload:
-                req_overlap_sep = _parse_bool_flag(payload["overlapSep"], default=False)
         else:
             audio_bytes = raw_body
             if not audio_bytes:
@@ -3145,6 +3306,7 @@ def create_app(
         gate_res = None
         predecoded_samples = None
         original_duration_sec: float | None = None
+        pre_vad_snr_ratio: float | None = None
 
         try:
             if gate_enabled:
@@ -3154,6 +3316,7 @@ def create_app(
                     req_sample_rate,
                     input_format,
                 )
+                pre_vad_snr_ratio = estimate_audio_snr_ratio(decoded_samples, GATE_SAMPLE_RATE)
                 gate_res = await asyncio.to_thread(
                     engine.speaker_gate.evaluate,
                     decoded_samples,
@@ -3174,7 +3337,10 @@ def create_app(
                         and req_guest_wake_words
                     ):
                         if await request.is_disconnected():
-                            engine.speaker_gate.clear_pending_guest(req_session_id)
+                            engine.speaker_gate.clear_pending_guest(
+                                gate_res.session_id,
+                                candidate_emb=gate_res.pending_guest_emb,
+                            )
                             return Response(status_code=499)
                         wake_samples = (
                             gate_res.asr_samples
@@ -3193,13 +3359,14 @@ def create_app(
                             sample_rate=req_sample_rate,
                             input_format=input_format,
                             prompt="",
-                            trim_silence=req_trim_silence,
+                            trim_silence=(req_trim_silence and not gate_res.vad_applied),
                             cancel_gen=stt_cancel_gen,
                             predecoded_samples=wake_samples,
                             original_duration_sec=original_duration_sec,
                             skip_energy_gate=False,
                             max_hotwords=0,
                             speaker_verified=False,
+                            snr_ratio=pre_vad_snr_ratio,
                         )
                         matched_wake = False
                         wake_kw = ""
@@ -3216,7 +3383,10 @@ def create_app(
                                 req_guest_wake_words,
                             )
                         if matched_wake:
-                            promo = engine.speaker_gate.promote_pending_guest(req_session_id)
+                            promo = engine.speaker_gate.promote_pending_guest(
+                                gate_res.session_id,
+                                candidate_emb=gate_res.pending_guest_emb,
+                            )
                             if promo.get("promoted"):
                                 return JSONResponse(
                                     {
@@ -3231,7 +3401,10 @@ def create_app(
                                         "guestWakeMatched": wake_kw,
                                     }
                                 )
-                        engine.speaker_gate.clear_pending_guest(req_session_id)
+                        engine.speaker_gate.clear_pending_guest(
+                            gate_res.session_id,
+                            candidate_emb=gate_res.pending_guest_emb,
+                        )
 
                     dur_ms = int(round(original_duration_sec * 1000.0))
                     return JSONResponse(
@@ -3268,6 +3441,9 @@ def create_app(
             if await request.is_disconnected():
                 return Response(status_code=499)
 
+            effective_trim_silence = (
+                False if (gate_res is not None and gate_res.vad_applied) else req_trim_silence
+            )
             res = await asyncio.to_thread(
                 engine.stt.transcribe,
                 audio_bytes,
@@ -3278,7 +3454,7 @@ def create_app(
                 sample_rate=req_sample_rate,
                 input_format=input_format,
                 prompt=req_prompt,
-                trim_silence=req_trim_silence,
+                trim_silence=effective_trim_silence,
                 cancel_gen=stt_cancel_gen,
                 predecoded_samples=predecoded_samples,
                 original_duration_sec=original_duration_sec,
@@ -3288,6 +3464,7 @@ def create_app(
                     and not gate_res.filtered
                     and gate_res.speaker_score is not None
                 ),
+                snr_ratio=pre_vad_snr_ratio,
             )
             stt_filtered = bool(res.get("filtered"))
             stt_filter_reason = str(res.get("filterReason") or res.get("filter_reason") or "")
@@ -3297,17 +3474,17 @@ def create_app(
                 stt_filter_reason = stt_filter_reason or "empty_transcript"
             if gate_res is not None:
                 # If ASR rejected or returned empty on the exact turn that freshly enrolled
-                # a dynamic session speaker, roll back that noisy enrollment immediately.
+                # a dynamic session speaker, roll back ONLY that normalized session immediately.
                 if (
                     stt_filtered
                     and gate_res.lock_source == "session"
                     and gate_res.speaker_score == 1.0
                 ):
                     engine.speaker_gate.reset(
-                        req_session_id,
+                        gate_res.session_id,
                         reason=f"stt_filtered_rollback:{stt_filter_reason or 'empty'}",
                     )
-                    st_after = engine.speaker_gate.status(session_id=req_session_id)
+                    st_after = engine.speaker_gate.status(session_id=gate_res.session_id)
                     gate_fields = {
                         **gate_res.to_stt_fields(),
                         "lockState": st_after["lockState"],
@@ -3655,7 +3832,9 @@ def create_app(
             return local_cancel.is_set() or engine.cancel_generation() != req_gen
 
         loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=32)
+        # Deep bounded queue (~128s of 0.5s chunks) decouples MLX GPU generation from
+        # downstream HTTP backpressure so METAL_LOCK is released as soon as synthesis finishes.
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=256)
 
         async def _try_put(item: tuple[str, Any]) -> bool:
             try:
@@ -3679,16 +3858,35 @@ def create_app(
                 except asyncio.QueueFull:
                     return False
 
-        def _safe_enqueue(item: tuple[str, Any], terminal: bool = False) -> bool:
+        def _safe_enqueue(
+            item: tuple[str, Any],
+            terminal: bool = False,
+            max_stall_sec: float = 3.0,
+        ) -> bool:
             if loop.is_closed():
                 return False
+            deadline = time.monotonic() + max_stall_sec
             while not loop.is_closed():
                 if not terminal and is_cancelled():
                     return False
                 try:
                     fut = asyncio.run_coroutine_threadsafe(_try_put(item), loop)
+                except RuntimeError:
+                    # Event loop is already closed.
+                    return False
+                try:
                     if fut.result(timeout=0.5):
                         return True
+                except concurrent.futures.TimeoutError:
+                    fut.cancel()
+                    if not terminal and is_cancelled():
+                        return False
+                    if not terminal and time.monotonic() >= deadline:
+                        logger.warning("Aborting stalled TTS stream enqueue after %.1fs", max_stall_sec)
+                        return False
+                    continue
+                except (concurrent.futures.CancelledError, RuntimeError):
+                    return False
                 except Exception:
                     return False
                 if terminal:
@@ -3697,19 +3895,34 @@ def create_app(
                         return bool(fut_force.result(timeout=0.5))
                     except Exception:
                         return False
+                if time.monotonic() >= deadline:
+                    logger.warning("Aborting TTS stream due to downstream queue stall (%.1fs)", max_stall_sec)
+                    return False
             return False
 
+        def _apply_tail_fade_out(samples: np.ndarray, sr_val: int) -> np.ndarray:
+            if samples.size <= 1:
+                return samples
+            out = samples.copy()
+            fade_out = min(int(sr_val * 0.012), out.size)
+            if fade_out > 1:
+                ramp = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out, dtype=np.float32)))
+                out[-fade_out:] *= ramp
+            return out
+
         def _producer() -> None:
+            stream_gen: Any = None
+            tail_carry: np.ndarray | None = None
+            tail_sr = OUTPUT_SAMPLE_RATE
             try:
-                for idx, (chunk, chunk_sr) in enumerate(
-                    backend.synthesize_stream(
-                        text=cleaned,
-                        voice_cfg=voice_cfg,
-                        emotion_cfg=emotion_cfg,
-                        speed=clamped_speed,
-                        is_cancelled=is_cancelled,
-                    )
-                ):
+                stream_gen = backend.synthesize_stream(
+                    text=cleaned,
+                    voice_cfg=voice_cfg,
+                    emotion_cfg=emotion_cfg,
+                    speed=clamped_speed,
+                    is_cancelled=is_cancelled,
+                )
+                for idx, (chunk, chunk_sr) in enumerate(stream_gen):
                     if is_cancelled():
                         raise SynthesisCancelledError("cancelled before chunk emission")
                     out_sr = chunk_sr
@@ -3725,16 +3938,56 @@ def create_app(
                     )
                     if is_cancelled():
                         raise SynthesisCancelledError("cancelled before pcm enqueue")
-                    pcm_bytes = _float_to_pcm16_bytes(conditioned)
+                    if conditioned.size == 0:
+                        continue
+
+                    if tail_carry is not None and tail_carry.size > 0:
+                        if tail_sr == out_sr:
+                            conditioned = np.concatenate([tail_carry, conditioned])
+                            tail_carry = None
+                        else:
+                            flush_bytes = _float_to_pcm16_bytes(tail_carry)
+                            tail_carry = None
+                            if flush_bytes and not _safe_enqueue(("chunk", (flush_bytes, tail_sr))):
+                                raise SynthesisCancelledError("cancelled while enqueueing pcm chunk")
+
+                    # Retain only a tiny 12ms tail so we can apply a smooth fade-out on EOF
+                    # without adding latency to TTFB.
+                    fade_hold = min(int(out_sr * 0.012), conditioned.size // 4)
+                    if fade_hold > 1 and conditioned.size > fade_hold * 2:
+                        emit_part = conditioned[:-fade_hold]
+                        tail_carry = conditioned[-fade_hold:].copy()
+                        tail_sr = out_sr
+                    else:
+                        emit_part = np.zeros(0, dtype=np.float32)
+                        tail_carry = conditioned.copy()
+                        tail_sr = out_sr
+
+                    if emit_part.size > 0:
+                        pcm_bytes = _float_to_pcm16_bytes(emit_part)
+                        if pcm_bytes:
+                            if not _safe_enqueue(("chunk", (pcm_bytes, out_sr))):
+                                raise SynthesisCancelledError("cancelled while enqueueing pcm chunk")
+
+                if tail_carry is not None and tail_carry.size > 0 and not is_cancelled():
+                    faded_tail = _apply_tail_fade_out(tail_carry, tail_sr)
+                    pcm_bytes = _float_to_pcm16_bytes(faded_tail)
                     if pcm_bytes:
-                        if not _safe_enqueue(("chunk", (pcm_bytes, out_sr))):
-                            raise SynthesisCancelledError("cancelled while enqueueing pcm chunk")
+                        if not _safe_enqueue(("chunk", (pcm_bytes, tail_sr))):
+                            raise SynthesisCancelledError("cancelled while enqueueing final pcm chunk")
                 _safe_enqueue(("done", None), terminal=True)
             except SynthesisCancelledError as exc:
                 _safe_enqueue(("cancelled", exc), terminal=True)
             except Exception as exc:
                 _safe_enqueue(("error", exc), terminal=True)
             finally:
+                # Guarantee generator cleanup runs deterministically so MLX mx.clear_cache
+                # monkey-patch is restored and METAL_LOCK is released immediately on cancel/error.
+                if stream_gen is not None and hasattr(stream_gen, "close"):
+                    try:
+                        stream_gen.close()
+                    except Exception:
+                        pass
                 _release_use()
 
         worker = threading.Thread(target=_producer, name="tts-stream-worker", daemon=True)
@@ -3897,7 +4150,9 @@ def create_app(
 
         async def _graceful_exit() -> None:
             await asyncio.sleep(0.08)
-            engine.unload()
+            engine.bump_cancel()
+            engine.stt.bump_cancel()
+            await asyncio.to_thread(engine.unload)
             if shutdown_callback is not None:
                 shutdown_callback()
 

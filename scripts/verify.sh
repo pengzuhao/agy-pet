@@ -203,12 +203,12 @@ run_unit_tests_parallel() {
   for i in "${!pids[@]}"; do
     local name="${names[$i]}"
     local pid="${pids[$i]}"
+    local summary=""
     if wait "${pid}"; then
-      local summary
       if [[ "${name}" == "swift" ]]; then
         summary="$(grep -E 'Executed [0-9]+ tests' "${log_dir}/${name}.log" | tail -n 1 | sed 's/^[[:space:]]*//')"
       fi
-      if [[ -z "${summary:-}" ]]; then
+      if [[ -z "${summary}" ]]; then
         summary="$(tail -n 3 "${log_dir}/${name}.log" | tr '\n' ' ' | sed 's/  */ /g')"
       fi
       echo "[verify:${name}] PASS — ${summary}"
@@ -222,6 +222,41 @@ run_unit_tests_parallel() {
   local elapsed=$(( $(date +%s) - t_start ))
   echo "[verify] Unit test phase finished in ${elapsed}s."
   return "${failed}"
+}
+
+escape_curl_cfg() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\r'/}"
+  s="${s//$'\n'/}"
+  printf '%s' "$s"
+}
+
+read_auth_token() {
+  local candidates=()
+  if [[ -n "${AGY_PET_AUTH_TOKEN_PATH:-}" ]]; then
+    candidates+=("${AGY_PET_AUTH_TOKEN_PATH}")
+  fi
+  if [[ -n "${AGY_PET_DATA_DIR:-}" ]]; then
+    candidates+=("${AGY_PET_DATA_DIR%/}/auth.token")
+  fi
+  if [[ -n "${HOME:-}" ]]; then
+    candidates+=("${HOME}/.config/agy-pet/auth.token")
+  fi
+  local token_path raw
+  for token_path in "${candidates[@]}"; do
+    if [[ -f "${token_path}" && -r "${token_path}" ]]; then
+      raw="$(tr -d '\r\n' < "${token_path}" 2>/dev/null || true)"
+      raw="${raw#"${raw%%[![:space:]]*}"}"
+      raw="${raw%"${raw##*[![:space:]]}"}"
+      if [[ -n "${raw}" ]]; then
+        printf '%s' "${raw}"
+        return 0
+      fi
+    fi
+  done
+  return 1
 }
 
 run_live_smoke() {
@@ -246,17 +281,36 @@ run_live_smoke() {
   fi
   echo "[verify:live] PASS positive check (HTTP 200): ${health_body}"
 
-  echo "[verify:live] Negative check: POST /api/config with malformed payload..."
-  local neg_code
-  neg_code="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' -X POST \
+  echo "[verify:live] Negative check (a): unauthenticated POST /api/config -> HTTP 401..."
+  local unauth_code
+  unauth_code="$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}' -X POST \
     -H 'Content-Type: application/json' \
-    -d '{invalid-json' \
+    -d '{}' \
     "http://127.0.0.1:17388/api/config")"
-  if [[ "${neg_code}" != "400" && "${neg_code}" != "401" && "${neg_code}" != "403" ]]; then
-    echo "[verify:live] FAIL negative check: expected explicit 400/401/403, got HTTP ${neg_code}" >&2
+  if [[ "${unauth_code}" != "401" ]]; then
+    echo "[verify:live] FAIL negative check (a): expected HTTP 401 for unauthenticated POST /api/config, got HTTP ${unauth_code}" >&2
     return 1
   fi
-  echo "[verify:live] PASS negative check (explicit HTTP ${neg_code})."
+  echo "[verify:live] PASS negative check (a) (explicit HTTP 401)."
+
+  echo "[verify:live] Negative check (b): authenticated POST /api/config with malformed JSON -> HTTP 400..."
+  local auth_token auth_safe bad_json_code
+  auth_token="$(read_auth_token || true)"
+  if [[ -z "${auth_token}" ]]; then
+    echo "[verify:live] FAIL negative check (b): auth.token not found (checked AGY_PET_AUTH_TOKEN_PATH / AGY_PET_DATA_DIR / ~/.config/agy-pet/auth.token)" >&2
+    return 1
+  fi
+  auth_safe="$(escape_curl_cfg "${auth_token}")"
+  bad_json_code="$(printf 'header = "Authorization: Bearer %s"\n' "${auth_safe}" | curl -sS --max-time 3 -o /dev/null -w '%{http_code}' -X POST \
+    -H 'Content-Type: application/json' \
+    -K - \
+    -d '{invalid-json' \
+    "http://127.0.0.1:17388/api/config")"
+  if [[ "${bad_json_code}" != "400" ]]; then
+    echo "[verify:live] FAIL negative check (b): expected HTTP 400 for malformed JSON payload, got HTTP ${bad_json_code}" >&2
+    return 1
+  fi
+  echo "[verify:live] PASS negative check (b) (explicit HTTP 400)."
 }
 
 select_targets

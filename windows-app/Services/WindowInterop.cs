@@ -25,10 +25,37 @@ internal static class WindowInterop
     internal const uint ModNoRepeat = 0x4000;
     internal const uint VkSpace = 0x20;
 
-    // --- Window Activation (user32.dll) ---
+    // --- Window Activation & Monitor DPI (user32.dll / shcore.dll) ---
     internal const int SwShow = 5;
     internal const int SwRestore = 9;
     internal static readonly IntPtr HwndMessage = new(-3);
+    private const uint MonitorDefaultToNearest = 0x00000002;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010;
+
+    private enum MonitorDpiType
+    {
+        EffectiveDpi = 0
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct MonitorInfo
+    {
+        public int cbSize;
+        public NativeRect rcMonitor;
+        public NativeRect rcWork;
+        public uint dwFlags;
+    }
 
     // --- Windows Multimedia WaveIn (winmm.dll) ---
     internal const uint MmsysErrNoError = 0;
@@ -119,6 +146,27 @@ internal static class WindowInterop
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(NativePoint pt, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MonitorInfo lpmi);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, MonitorDpiType dpiType, out uint dpiX, out uint dpiY);
 
     [DllImport("winmm.dll")]
     internal static extern uint waveInGetNumDevs();
@@ -341,24 +389,155 @@ internal static class WindowInterop
         return (1.0, 1.0);
     }
 
+    private static (double ScaleX, double ScaleY) GetDpiScaleForMonitor(IntPtr hMonitor, Window? fallbackWindow)
+    {
+        if (hMonitor != IntPtr.Zero)
+        {
+            try
+            {
+                if (GetDpiForMonitor(hMonitor, MonitorDpiType.EffectiveDpi, out uint dpiX, out uint dpiY) == 0 &&
+                    dpiX > 0 && dpiY > 0)
+                {
+                    return (dpiX / 96.0, dpiY / 96.0);
+                }
+            }
+            catch
+            {
+                // Safe fallback when shcore.dll or GetDpiForMonitor is unavailable.
+            }
+        }
+        return fallbackWindow != null ? GetDpiScale(fallbackWindow) : (1.0, 1.0);
+    }
+
+    internal static bool TryGetWindowPhysicalPosition(Window window, out NativePoint pos)
+    {
+        var handle = new WindowInteropHelper(window).Handle;
+        if (handle != IntPtr.Zero && GetWindowRect(handle, out var rect))
+        {
+            pos = new NativePoint { X = rect.Left, Y = rect.Top };
+            return true;
+        }
+        pos = default;
+        return false;
+    }
+
+    internal static bool TrySetWindowPhysicalPosition(Window window, int x, int y)
+    {
+        var handle = new WindowInteropHelper(window).Handle;
+        if (handle == IntPtr.Zero) return false;
+        return SetWindowPos(handle, IntPtr.Zero, x, y, 0, 0, SwpNoSize | SwpNoZOrder | SwpNoActivate);
+    }
+
     public static Rect GetWorkAreaDipForWindow(Window window)
     {
-        var (sx, sy) = GetDpiScale(window);
-        double cx = (window.Left + Math.Max(1.0, window.Width) * 0.5) * sx;
-        double cy = (window.Top + Math.Max(1.0, window.Height) * 0.5) * sy;
+        var handle = new WindowInteropHelper(window).Handle;
+        IntPtr hMonitor = IntPtr.Zero;
 
-        var screen = Forms.Screen.FromPoint(new System.Drawing.Point((int)Math.Round(cx), (int)Math.Round(cy)));
+        if (handle != IntPtr.Zero && GetWindowRect(handle, out var rect))
+        {
+            var centerPt = new NativePoint
+            {
+                X = rect.Left + Math.Max(1, rect.Right - rect.Left) / 2,
+                Y = rect.Top + Math.Max(1, rect.Bottom - rect.Top) / 2
+            };
+            hMonitor = MonitorFromPoint(centerPt, MonitorDefaultToNearest);
+        }
+
+        if (hMonitor == IntPtr.Zero && handle != IntPtr.Zero)
+        {
+            hMonitor = MonitorFromWindow(handle, MonitorDefaultToNearest);
+        }
+
+        if (hMonitor == IntPtr.Zero)
+        {
+            var (fallbackSx, fallbackSy) = GetDpiScale(window);
+            double cx = (window.Left + Math.Max(1.0, window.Width) * 0.5) * fallbackSx;
+            double cy = (window.Top + Math.Max(1.0, window.Height) * 0.5) * fallbackSy;
+            hMonitor = MonitorFromPoint(new NativePoint { X = (int)Math.Round(cx), Y = (int)Math.Round(cy) }, MonitorDefaultToNearest);
+        }
+
+        var (sx, sy) = GetDpiScaleForMonitor(hMonitor, window);
+        if (hMonitor != IntPtr.Zero)
+        {
+            var mi = new MonitorInfo { cbSize = Marshal.SizeOf<MonitorInfo>() };
+            if (GetMonitorInfo(hMonitor, ref mi))
+            {
+                var rc = mi.rcWork;
+                return new Rect(
+                    rc.Left / sx,
+                    rc.Top / sy,
+                    Math.Max(1.0, (rc.Right - rc.Left) / sx),
+                    Math.Max(1.0, (rc.Bottom - rc.Top) / sy));
+            }
+        }
+
+        var (winSx, winSy) = GetDpiScale(window);
+        double fcx = (window.Left + Math.Max(1.0, window.Width) * 0.5) * winSx;
+        double fcy = (window.Top + Math.Max(1.0, window.Height) * 0.5) * winSy;
+        var screen = Forms.Screen.FromPoint(new System.Drawing.Point((int)Math.Round(fcx), (int)Math.Round(fcy)));
         var wa = screen.WorkingArea;
         return new Rect(wa.Left / sx, wa.Top / sy, wa.Width / sx, wa.Height / sy);
     }
 
     public static Point GetCursorPositionDip(Window window)
     {
-        var (sx, sy) = GetDpiScale(window);
         if (GetCursorPos(out var pt))
         {
+            IntPtr hMonitor = MonitorFromPoint(pt, MonitorDefaultToNearest);
+            var (sx, sy) = GetDpiScaleForMonitor(hMonitor, window);
             return new Point(pt.X / sx, pt.Y / sy);
         }
         return new Point(0, 0);
+    }
+
+    public static Point ClampPositionToNearestWorkAreaDip(
+        double left,
+        double top,
+        double width,
+        double height,
+        Window fallbackWindow)
+    {
+        double centerX = left + Math.Max(1.0, width) * 0.5;
+        double centerY = top + Math.Max(1.0, height) * 0.5;
+
+        Rect bestWorkArea = GetWorkAreaDipForWindow(fallbackWindow);
+        double bestDistSq = double.PositiveInfinity;
+
+        try
+        {
+            foreach (var screen in Forms.Screen.AllScreens)
+            {
+                var rawWa = screen.WorkingArea;
+                var centerPx = new NativePoint
+                {
+                    X = rawWa.Left + Math.Max(1, rawWa.Width) / 2,
+                    Y = rawWa.Top + Math.Max(1, rawWa.Height) / 2
+                };
+                IntPtr hMonitor = MonitorFromPoint(centerPx, MonitorDefaultToNearest);
+                var (sx, sy) = GetDpiScaleForMonitor(hMonitor, fallbackWindow);
+                var waDip = new Rect(
+                    rawWa.Left / sx,
+                    rawWa.Top / sy,
+                    Math.Max(1.0, rawWa.Width / sx),
+                    Math.Max(1.0, rawWa.Height / sy));
+
+                double dx = centerX < waDip.Left ? waDip.Left - centerX : (centerX > waDip.Right ? centerX - waDip.Right : 0.0);
+                double dy = centerY < waDip.Top ? waDip.Top - centerY : (centerY > waDip.Bottom ? centerY - waDip.Bottom : 0.0);
+                double distSq = dx * dx + dy * dy;
+                if (distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    bestWorkArea = waDip;
+                }
+            }
+        }
+        catch
+        {
+            // Keep fallback work area on transient display enumeration errors.
+        }
+
+        double clampedX = Math.Clamp(left, bestWorkArea.Left, Math.Max(bestWorkArea.Left, bestWorkArea.Right - width));
+        double clampedY = Math.Clamp(top, bestWorkArea.Top, Math.Max(bestWorkArea.Top, bestWorkArea.Bottom - height));
+        return new Point(Math.Round(clampedX), Math.Round(clampedY));
     }
 }

@@ -1,5 +1,8 @@
+using System.Diagnostics;
 using System.IO;
-using System.Media;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Threading;
 using AgyPet.Windows.Models;
 
 namespace AgyPet.Windows.Services;
@@ -9,6 +12,8 @@ public sealed class AudioPlaybackService : IDisposable
     private readonly record struct QueueItem(AudioPlayEvent Event, long Generation);
 
     private readonly DaemonClient _daemon;
+    private readonly Dispatcher? _uiDispatcher;
+    private readonly string _tempDir;
     private readonly object _lock = new();
     private readonly Queue<QueueItem> _queue = new();
     private readonly SemaphoreSlim _signal = new(0);
@@ -16,7 +21,7 @@ public sealed class AudioPlaybackService : IDisposable
     private readonly Task _consumerTask;
 
     private CancellationTokenSource? _activeItemCts;
-    private SoundPlayer? _activePlayer;
+    private MediaPlayer? _activePlayer;
     private long _generation;
     private volatile bool _isMuted;
     private bool _disposed;
@@ -38,6 +43,16 @@ public sealed class AudioPlaybackService : IDisposable
     public AudioPlaybackService(DaemonClient daemon)
     {
         _daemon = daemon;
+        _uiDispatcher = Application.Current?.Dispatcher;
+        _tempDir = Path.Combine(Path.GetTempPath(), "agy-pet-audio");
+        try
+        {
+            Directory.CreateDirectory(_tempDir);
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[AgyPet] Failed to create audio temp dir: {ex.Message}");
+        }
         _consumerTask = Task.Run(ConsumerLoopAsync);
     }
 
@@ -94,7 +109,43 @@ public sealed class AudioPlaybackService : IDisposable
         }
 
         try { _activeItemCts?.Cancel(); } catch { }
-        try { _activePlayer?.Stop(); } catch { }
+
+        var player = _activePlayer;
+        if (player != null)
+        {
+            StopPlayerOnDispatcher(player);
+        }
+    }
+
+    private void StopPlayerOnDispatcher(MediaPlayer player)
+    {
+        var dispatcher = _uiDispatcher ?? Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+        {
+            return;
+        }
+
+        void DoStop()
+        {
+            try { player.Stop(); } catch { }
+            try { player.Close(); } catch { }
+        }
+
+        if (dispatcher.CheckAccess())
+        {
+            DoStop();
+        }
+        else
+        {
+            try
+            {
+                _ = dispatcher.BeginInvoke(DoStop);
+            }
+            catch
+            {
+                // Ignore if dispatcher is shutting down.
+            }
+        }
     }
 
     private async Task ConsumerLoopAsync()
@@ -142,9 +193,9 @@ public sealed class AudioPlaybackService : IDisposable
             {
                 // Expected on Stop()/Cancel()/barge-in or Dispose().
             }
-            catch
+            catch (Exception ex)
             {
-                // Keep consumer loop alive if a single clip fails to download or decode.
+                Debug.WriteLine($"[AgyPet] Audio playback error ({item.Event.Url}): {ex.Message}");
             }
             finally
             {
@@ -167,65 +218,188 @@ public sealed class AudioPlaybackService : IDisposable
             return;
         }
 
-        var wavBytes = await _daemon.DownloadBytesAsync(item.Event.Url, ct).ConfigureAwait(false);
-        if (wavBytes == null || wavBytes.Length < 44 || ct.IsCancellationRequested || _isMuted)
+        var audioBytes = await _daemon.DownloadBytesAsync(item.Event.Url, ct).ConfigureAwait(false);
+        if (audioBytes == null || audioBytes.Length < 12 || ct.IsCancellationRequested || _isMuted)
         {
             return;
         }
 
-        await Task.Run(() => PlayWavSync(wavBytes, item.Generation, ct), ct).ConfigureAwait(false);
+        await PlayWithMediaPlayerAsync(audioBytes, item.Event.Url, item.Generation, ct).ConfigureAwait(false);
     }
 
-    private void PlayWavSync(byte[] wavBytes, long expectedGeneration, CancellationToken ct)
+    private async Task PlayWithMediaPlayerAsync(byte[] audioBytes, string url, long expectedGeneration, CancellationToken ct)
     {
-        using var stream = new MemoryStream(wavBytes, writable: false);
-        using var player = new SoundPlayer(stream);
-
-        try
+        var dispatcher = _uiDispatcher ?? Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
         {
-            player.Load();
-        }
-        catch
-        {
+            Debug.WriteLine($"[AgyPet] Skipping audio playback ({url}): WPF Dispatcher unavailable.");
             return;
         }
 
-        lock (_lock)
-        {
-            if (_disposed || _isMuted || ct.IsCancellationRequested || expectedGeneration != _generation)
-            {
-                return;
-            }
-            _activePlayer = player;
-        }
+        string ext = DetectAudioExtension(audioBytes, url);
+        Directory.CreateDirectory(_tempDir);
+        string tempPath = Path.Combine(_tempDir, $"clip-{Guid.NewGuid():N}{ext}");
+
+        MediaPlayer? player = null;
+        EventHandler? endedHandler = null;
+        EventHandler<ExceptionEventArgs>? failedHandler = null;
 
         try
         {
-            using var cancelReg = ct.Register(() =>
-            {
-                try { player.Stop(); } catch { }
-            });
+            await File.WriteAllBytesAsync(tempPath, audioBytes, ct).ConfigureAwait(false);
 
-            if (ct.IsCancellationRequested || _isMuted)
+            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            bool started = await dispatcher.InvokeAsync(() =>
+            {
+                lock (_lock)
+                {
+                    if (_disposed || _isMuted || ct.IsCancellationRequested || expectedGeneration != _generation)
+                    {
+                        return false;
+                    }
+                }
+
+                var mp = new MediaPlayer();
+                endedHandler = (_, _) => tcs.TrySetResult(true);
+                failedHandler = (_, args) =>
+                {
+                    Debug.WriteLine($"[AgyPet] MediaPlayer failed ({url}): {args.ErrorException?.Message ?? "unknown decode error"}");
+                    tcs.TrySetResult(false);
+                };
+
+                mp.MediaEnded += endedHandler;
+                mp.MediaFailed += failedHandler;
+
+                lock (_lock)
+                {
+                    if (_disposed || _isMuted || ct.IsCancellationRequested || expectedGeneration != _generation)
+                    {
+                        mp.MediaEnded -= endedHandler;
+                        mp.MediaFailed -= failedHandler;
+                        try { mp.Close(); } catch { }
+                        return false;
+                    }
+                    _activePlayer = mp;
+                    player = mp;
+                }
+
+                mp.Open(new Uri(tempPath, UriKind.Absolute));
+                mp.Play();
+                return true;
+            }, DispatcherPriority.Normal, ct).Task.ConfigureAwait(false);
+
+            if (!started)
             {
                 return;
             }
 
-            player.PlaySync();
-        }
-        catch
-        {
-            // Ignore audio device / playback errors for individual utterances.
+            using var cancelReg = ct.Register(() =>
+            {
+                tcs.TrySetCanceled(ct);
+                if (player != null)
+                {
+                    StopPlayerOnDispatcher(player);
+                }
+            });
+
+            await tcs.Task.ConfigureAwait(false);
         }
         finally
         {
-            lock (_lock)
+            if (player != null)
             {
-                if (ReferenceEquals(_activePlayer, player))
+                lock (_lock)
                 {
-                    _activePlayer = null;
+                    if (ReferenceEquals(_activePlayer, player))
+                    {
+                        _activePlayer = null;
+                    }
+                }
+
+                if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+                {
+                    try
+                    {
+                        await dispatcher.InvokeAsync(() =>
+                        {
+                            if (endedHandler != null) player.MediaEnded -= endedHandler;
+                            if (failedHandler != null) player.MediaFailed -= failedHandler;
+                            try { player.Stop(); } catch { }
+                            try { player.Close(); } catch { }
+                        }).Task.ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Ignore shutdown race.
+                    }
                 }
             }
+
+            TryDeleteTempFile(tempPath);
+        }
+    }
+
+    private static string DetectAudioExtension(byte[] data, string url)
+    {
+        if (data.Length >= 12 &&
+            data[0] == (byte)'R' && data[1] == (byte)'I' && data[2] == (byte)'F' && data[3] == (byte)'F' &&
+            data[8] == (byte)'W' && data[9] == (byte)'A' && data[10] == (byte)'V' && data[11] == (byte)'E')
+        {
+            return ".wav";
+        }
+        if (data.Length >= 4 &&
+            data[0] == (byte)'O' && data[1] == (byte)'g' && data[2] == (byte)'g' && data[3] == (byte)'S')
+        {
+            return ".ogg";
+        }
+        if (data.Length >= 4 &&
+            data[0] == (byte)'f' && data[1] == (byte)'L' && data[2] == (byte)'a' && data[3] == (byte)'C')
+        {
+            return ".flac";
+        }
+        if ((data.Length >= 3 && data[0] == (byte)'I' && data[1] == (byte)'D' && data[2] == (byte)'3') ||
+            (data.Length >= 2 && data[0] == 0xFF && (data[1] & 0xE0) == 0xE0))
+        {
+            return ".mp3";
+        }
+        if (data.Length >= 8 &&
+            data[4] == (byte)'f' && data[5] == (byte)'t' && data[6] == (byte)'y' && data[7] == (byte)'p')
+        {
+            return ".m4a";
+        }
+
+        try
+        {
+            var cleanPath = url;
+            int q = cleanPath.IndexOfAny(new[] { '?', '#' });
+            if (q >= 0) cleanPath = cleanPath[..q];
+            var ext = Path.GetExtension(cleanPath)?.ToLowerInvariant();
+            if (ext is ".wav" or ".mp3" or ".ogg" or ".m4a" or ".aac" or ".flac" or ".wma")
+            {
+                return ext;
+            }
+        }
+        catch
+        {
+            // Fall through to default.
+        }
+
+        return ".wav";
+    }
+
+    private static void TryDeleteTempFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Media Foundation may release file handle asynchronously; best-effort cleanup.
         }
     }
 

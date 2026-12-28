@@ -1117,7 +1117,14 @@ func (s *Server) handleTasksAck(w http.ResponseWriter, r *http.Request) {
 }
 
 func decodeJSON(r io.Reader, dst any) error {
-	dec := json.NewDecoder(io.LimitReader(r, 2<<20))
+	return decodeJSONLimit(r, 2<<20, dst)
+}
+
+func decodeJSONLimit(r io.Reader, maxBytes int64, dst any) error {
+	if maxBytes <= 0 {
+		maxBytes = 2 << 20
+	}
+	dec := json.NewDecoder(io.LimitReader(r, maxBytes))
 	return dec.Decode(dst)
 }
 

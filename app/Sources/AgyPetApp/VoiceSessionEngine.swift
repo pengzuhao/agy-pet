@@ -549,13 +549,25 @@ final class VoiceSessionEngine: @unchecked Sendable {
     private let stateLock = NSLock()
     private let disableHardwareAudioGraph: Bool
 
-    private let engine = AVAudioEngine()
-    private let playerNode = AVAudioPlayerNode()
+    private var engine = AVAudioEngine()
+    private var playerNode = AVAudioPlayerNode()
     private var isPlayerAttached = false
     private var isTapInstalled = false
     private var hasTouchedInputNode = false
     private var isDuplexSessionPinned = false
     private var isScreenLocked = false
+
+    /// Test-only visibility into whether the current `AVAudioEngine` instance ever touched `inputNode`.
+    /// Must remain `false` for pure speaker playback and after idle teardown so macOS CoreAudio never
+    /// creates or retains a bidirectional `CADefaultDeviceAggregate` that forces Bluetooth headsets into 16kHz HFP/SCO.
+    var hasTouchedInputNodeForTesting: Bool {
+        audioQueue.sync { hasTouchedInputNode }
+    }
+
+    /// Test-only visibility into whether the idle Mic Guard watchdog timer is currently armed.
+    var isGuardTimerRunningForTesting: Bool {
+        stateLock.withLock { guardTimer != nil }
+    }
 
     private var currentTopology: AudioTopology = .builtInSpeakerAndMic
     private var aecEnabled: Bool = false
@@ -1101,7 +1113,6 @@ final class VoiceSessionEngine: @unchecked Sendable {
         self.disableHardwareAudioGraph = disableHardwareAudioGraph
         if !disableHardwareAudioGraph {
             installSystemObservers()
-            startGuardTimer()
         }
     }
 
@@ -1161,16 +1172,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.cancelPrebufferSafetyTimerOnAudioQueue()
             self.pendingTestBuffers.removeAll(keepingCapacity: false)
             if !self.disableHardwareAudioGraph {
-                if self.isTapInstalled {
-                    self.engine.inputNode.removeTap(onBus: 0)
-                    self.isTapInstalled = false
-                }
-                if self.playerNode.isPlaying {
-                    self.playerNode.stop()
-                }
-                if self.engine.isRunning {
-                    self.engine.stop()
-                }
+                self.teardownEngineOnAudioQueue(rebuildClean: false)
             } else {
                 self.stateLock.withLock {
                     self.isTapInstalled = false
@@ -1218,6 +1220,9 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.lowPowerWatchSpeechFrames = 0
             return prevPinned
         }
+        if keepAliveForDuplex {
+            ensureGuardTimerRunning()
+        }
 
         return await withCheckedContinuation { cont in
             audioQueue.async { [weak self] in
@@ -1227,11 +1232,15 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 }
                 let result = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
                 if case .failure = result {
-                    self.stateLock.withLock {
+                    let shouldStopTimer: Bool = self.stateLock.withLock {
                         self.inputConsumer = nil
                         if keepAliveForDuplex && !wasPinnedBefore {
                             self.isDuplexSessionPinned = false
                         }
+                        return !self.isDuplexSessionPinned
+                    }
+                    if shouldStopTimer {
+                        self.stopGuardTimer()
                     }
                 }
                 cont.resume(returning: result)
@@ -1242,15 +1251,18 @@ final class VoiceSessionEngine: @unchecked Sendable {
     /// Detaches the active SFSpeech input consumer. If `stopEngineIfIdle` is true and no stream
     /// playback is active, stops the audio engine cleanly to save battery.
     func detachInputConsumer(stopEngineIfIdle: Bool) {
-        let shouldStop: Bool = stateLock.withLock {
+        let state: (shouldStop: Bool, stillPinned: Bool) = stateLock.withLock {
             self.inputConsumer = nil
             if stopEngineIfIdle {
                 self.isDuplexSessionPinned = false
             }
-            return stopEngineIfIdle && !self.isStreamPlayingFlag
+            return (stopEngineIfIdle && !self.isStreamPlayingFlag, self.isDuplexSessionPinned)
         }
 
-        if shouldStop {
+        if !state.stillPinned {
+            stopGuardTimer()
+        }
+        if state.shouldStop {
             audioQueue.async { [weak self] in
                 self?.stopEngineOnAudioQueue()
             }
@@ -1274,6 +1286,11 @@ final class VoiceSessionEngine: @unchecked Sendable {
             let shouldStop = !pinned && self.inputConsumer == nil && !self.isStreamPlayingFlag
             let shouldEnsureTap = pinned && self.isExternalPlaybackActiveFlag && !self.isScreenLocked
             return (shouldStop, shouldEnsureTap)
+        }
+        if pinned {
+            ensureGuardTimerRunning()
+        } else {
+            stopGuardTimer()
         }
         if action.shouldStop {
             audioQueue.async { [weak self] in
@@ -1887,7 +1904,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                         && !self.isStreamPlayingFlag
                         && !self.isExternalPlaybackActiveFlag
                 }
-                if stillIdle && self.engine.isRunning {
+                if stillIdle && (self.engine.isRunning || self.hasTouchedInputNode || self.isPlayerAttached) {
                     self.stopEngineOnAudioQueue()
                 }
             }
@@ -2004,7 +2021,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             }
             if finishResult.shouldDowngradeWatch {
                 self.reconcileVPIOForLowPowerWatchOnAudioQueue()
-            } else if finishResult.shouldStopIdleEngine && self.engine.isRunning {
+            } else if finishResult.shouldStopIdleEngine && (self.engine.isRunning || self.hasTouchedInputNode || self.isPlayerAttached) {
                 self.stopEngineOnAudioQueue()
             }
             if finishResult.done {
@@ -2099,7 +2116,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 }
             }
             let keepAlive = self.stateLock.withLock { self.isDuplexSessionPinned || self.inputConsumer != nil || self.isStreamPlayingFlag }
-            if !keepAlive && self.engine.isRunning {
+            if !keepAlive && (self.engine.isRunning || self.hasTouchedInputNode || self.isPlayerAttached) {
                 self.stopEngineOnAudioQueue()
             }
         }
@@ -2176,7 +2193,18 @@ final class VoiceSessionEngine: @unchecked Sendable {
             return changed
         }
 
-        let shouldAccessInputNode = needInputTap || captureNeeded || hasTouchedInputNode
+        // CRITICAL (Bluetooth A2DP / CoreAudio isolation):
+        // Once an `AVAudioEngine` instance has touched `inputNode`, CoreAudio permanently binds it
+        // to a bidirectional `CADefaultDeviceAggregate` (audio-in + audio-out). If we only need pure
+        // speaker playback (e.g. background task reports when continuous chat is OFF), discard the
+        // input-tainted engine and rebuild a clean output-only `AVAudioEngine` so Bluetooth headsets
+        // are NEVER forced into 16kHz mono HFP/SCO call mode.
+        let needInputHardware = needInputTap || captureNeeded
+        if !needInputHardware && hasTouchedInputNode {
+            teardownEngineOnAudioQueue(rebuildClean: true)
+        }
+
+        let shouldAccessInputNode = needInputHardware || hasTouchedInputNode
         var actualAEC = false
         var needVPIOToggle = false
         if shouldAccessInputNode {
@@ -2324,19 +2352,26 @@ final class VoiceSessionEngine: @unchecked Sendable {
         _ = ensureGraphRunningOnAudioQueue(needInputTap: true)
     }
 
-    private func stopEngineOnAudioQueue() {
-        cancelPrebufferSafetyTimerOnAudioQueue()
-        if disableHardwareAudioGraph {
-            bargeInFrameAccum.removeAll(keepingCapacity: false)
-            bargeInConverter.releaseResources()
-            stateLock.withLock {
-                self.isTapInstalled = false
-                self.needsBargeInDSPReset = true
-                self.cachedRenderedSamplesAnchor = 0
-                self.cachedRenderedAnchorUptime = 0
-            }
-            return
+    private func rebindConfigChangeObserverOnAudioQueue() {
+        if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
         }
+        guard !disableHardwareAudioGraph, !stateLock.withLock({ self.isShutDown }) else { return }
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.scheduleGraphRebuildAfterRouteChange()
+        }
+    }
+
+    /// Fully tears down the active `AVAudioEngine` + `AVAudioPlayerNode` so macOS CoreAudio
+    /// immediately destroys any `CADefaultDeviceAggregate` and releases all `audio-in`/`audio-out`
+    /// hardware assertions. When `rebuildClean` is true, installs a brand-new output-only engine
+    /// that has never touched `inputNode`.
+    private func teardownEngineOnAudioQueue(rebuildClean: Bool) {
         if isTapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             isTapInstalled = false
@@ -2347,17 +2382,41 @@ final class VoiceSessionEngine: @unchecked Sendable {
         if engine.isRunning {
             engine.stop()
         }
-        // Release macOS VoiceProcessingIO aggregate mic hardware completely when idle so
-        // CoreAudio does not leave the mic active and trigger false inMeeting detection.
-        // Only touch `engine.inputNode` if input was previously activated; accessing `inputNode`
-        // lazily attaches the mic input unit to `AVAudioEngine` even on pure speaker playback.
         if hasTouchedInputNode && engine.inputNode.isVoiceProcessingEnabled {
             lastSelfVPIOToggleUptime = ProcessInfo.processInfo.systemUptime
             try? engine.inputNode.setVoiceProcessingEnabled(false)
-            if isPlayerAttached && engine.outputConnectionPoints(for: playerNode, outputBus: 0).isEmpty {
-                engine.connect(playerNode, to: engine.mainMixerNode, format: playbackFormat)
-            }
         }
+        engine.reset()
+        isPlayerAttached = false
+        hasTouchedInputNode = false
+        if rebuildClean {
+            engine = AVAudioEngine()
+            playerNode = AVAudioPlayerNode()
+            rebindConfigChangeObserverOnAudioQueue()
+        } else if let obs = configChangeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configChangeObserver = nil
+        }
+    }
+
+    private func stopEngineOnAudioQueue() {
+        cancelPrebufferSafetyTimerOnAudioQueue()
+        if disableHardwareAudioGraph {
+            bargeInFrameAccum.removeAll(keepingCapacity: false)
+            bargeInConverter.releaseResources()
+            stateLock.withLock {
+                self.isTapInstalled = false
+                self.hasTouchedInputNode = false
+                self.needsBargeInDSPReset = true
+                self.cachedRenderedSamplesAnchor = 0
+                self.cachedRenderedAnchorUptime = 0
+            }
+            return
+        }
+        // Destroy & recreate a clean output-only `AVAudioEngine` on idle teardown so CoreAudio
+        // completely drops `CADefaultDeviceAggregate` (`audio-in` + `audio-out`) rather than
+        // keeping the mic/output device asserted when the pet is idle or only playing reports later.
+        teardownEngineOnAudioQueue(rebuildClean: true)
         bargeInFrameAccum.removeAll(keepingCapacity: false)
         bargeInConverter.releaseResources()
         clearBargeInRing(releaseStorage: true)
@@ -3345,18 +3404,16 @@ final class VoiceSessionEngine: @unchecked Sendable {
     }
 
     private static func audioDeviceName(_ deviceID: AudioDeviceID) -> String? {
-        var cfName: CFString = "" as CFString
-        var size = UInt32(MemoryLayout<CFString>.size)
+        var nameRef: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioObjectPropertyName,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        let status = withUnsafeMutablePointer(to: &cfName) { ptr in
-            AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, ptr)
-        }
-        guard status == noErr else { return nil }
-        return cfName as String
+        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &nameRef)
+        guard status == noErr, let ref = nameRef else { return nil }
+        return ref.takeRetainedValue() as String
     }
 
     // MARK: - Hot-Plug Configuration Change & Mic Guard Watchdog
@@ -3548,10 +3605,12 @@ final class VoiceSessionEngine: @unchecked Sendable {
                     let expectedAEC = Self.shouldEnableVPIO(
                         topology: liveTopo,
                         micGuardState: snap.guardState,
-                        isPlaybackActive: snap.playing
+                        isPlaybackActive: snap.playing,
+                        isInputCaptureNeeded: snap.needTap
                     )
+                    let currentAEC = self.hasTouchedInputNode ? self.engine.inputNode.isVoiceProcessingEnabled : false
                     if liveTopo == snap.topo
-                        && self.engine.inputNode.isVoiceProcessingEnabled == expectedAEC
+                        && currentAEC == expectedAEC
                         && (!snap.needTap || self.isTapInstalled) {
                         return
                     }
@@ -3586,21 +3645,22 @@ final class VoiceSessionEngine: @unchecked Sendable {
                 self.cancelPrebufferSafetyTimerOnAudioQueue()
                 self.pendingTestBuffers.removeAll(keepingCapacity: false)
 
-                if self.isTapInstalled {
-                    self.engine.inputNode.removeTap(onBus: 0)
-                    self.isTapInstalled = false
-                }
-                if self.playerNode.isPlaying {
-                    self.playerNode.stop()
-                }
-                if self.engine.isRunning {
-                    self.engine.stop()
-                }
-                self.bargeInFrameAccum.removeAll(keepingCapacity: false)
-                self.bargeInConverter.releaseResources()
-
                 if routeReset.needTap {
+                    if self.isTapInstalled {
+                        self.engine.inputNode.removeTap(onBus: 0)
+                        self.isTapInstalled = false
+                    }
+                    if self.playerNode.isPlaying {
+                        self.playerNode.stop()
+                    }
+                    if self.engine.isRunning {
+                        self.engine.stop()
+                    }
+                    self.bargeInFrameAccum.removeAll(keepingCapacity: false)
+                    self.bargeInConverter.releaseResources()
                     _ = self.ensureGraphRunningOnAudioQueue(needInputTap: true)
+                } else {
+                    self.stopEngineOnAudioQueue()
                 }
                 if routeReset.wasPlaying {
                     self.emitPlaybackEnded(gen: routeReset.gen, playedMs: routeReset.playedMs)
@@ -3621,14 +3681,27 @@ final class VoiceSessionEngine: @unchecked Sendable {
         }
     }
 
-    private func startGuardTimer() {
-        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        timer.schedule(deadline: .now() + 3.0, repeating: 3.0, leeway: .milliseconds(500))
-        timer.setEventHandler { [weak self] in
-            self?.tickMicGuard()
+    private func ensureGuardTimerRunning() {
+        guard !disableHardwareAudioGraph else { return }
+        stateLock.withLock {
+            guard !isShutDown, guardTimer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+            timer.schedule(deadline: .now() + 3.0, repeating: 3.0, leeway: .milliseconds(500))
+            timer.setEventHandler { [weak self] in
+                self?.tickMicGuard()
+            }
+            timer.resume()
+            guardTimer = timer
         }
-        timer.resume()
-        guardTimer = timer
+    }
+
+    private func stopGuardTimer() {
+        let existing: DispatchSourceTimer? = stateLock.withLock {
+            let t = guardTimer
+            guardTimer = nil
+            return t
+        }
+        existing?.cancel()
     }
 
     /// Deterministic testing helper for Mic Guard transitions (15s watch / 90s hibernate / cached meeting app).
@@ -3715,6 +3788,7 @@ final class VoiceSessionEngine: @unchecked Sendable {
             self.isDuplexSessionPinned = false
             self.inputConsumer = nil
         }
+        stopGuardTimer()
         audioQueue.async { [weak self] in
             guard let self = self else { return }
             if !self.stateLock.withLock({ self.isStreamPlayingFlag }) {

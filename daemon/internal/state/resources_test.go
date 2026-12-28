@@ -169,3 +169,29 @@ func TestFetchTTSHealthAndMetalPeakSummary(t *testing.T) {
 		t.Errorf("expected unloaded summary to retain Metal peak visibility, got:\n%s", unloadedSummary)
 	}
 }
+
+func TestClassifyPetProcessIncludesCompanionAntigravityAndBoundsHealthRead(t *testing.T) {
+	samplePSWithPPID := `
+44137     1  0.3  28672 /Users/u/agy-pet/daemon/bin/agy-petd /Users/u/agy-pet/daemon/bin/agy-petd --repo-root /Users/u/agy-pet
+44200 44137  1.2 122880 /Applications/Antigravity.app/Contents/MacOS/antigravity /Applications/Antigravity.app/Contents/MacOS/antigravity -p= --input-format stream-json --output-format stream-json --disable-slash-commands
+44201 44200  0.5  65536 /Applications/Antigravity.app/Contents/MacOS/antigravity-helper /Applications/Antigravity.app/Contents/MacOS/antigravity-helper --worker
+99999     1  5.0 524288 /Applications/Antigravity.app/Contents/MacOS/Antigravity /Applications/Antigravity.app/Contents/MacOS/Antigravity
+`
+	petProcs, _, _ := parsePSOutputWithPPID(samplePSWithPPID)
+	if len(petProcs) != 3 {
+		t.Fatalf("expected agy-petd + 2 antigravity children (excluding unrelated IDE pid 99999), got %d: %+v", len(petProcs), petProcs)
+	}
+	for _, p := range petProcs {
+		if p.PID == 99999 {
+			t.Fatalf("unrelated main Antigravity IDE process should not be counted as pet child: %+v", p)
+		}
+	}
+
+	// Oversized /health response (>64 KiB) must be bounded safely without OOM/panic.
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"backend":"mlx","pad":"` + strings.Repeat("x", 128*1024) + `"}`))
+	}))
+	defer ts.Close()
+	var pet PetResourceSummary
+	fetchTTSHealth(context.Background(), ts.URL+"/health", &pet)
+}

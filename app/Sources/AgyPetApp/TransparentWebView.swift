@@ -57,9 +57,16 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
     nonisolated static let host = "app"
     nonisolated static let origin = "agypet://app"
 
+    private final class SendableStreamBox: @unchecked Sendable {
+        let stream: InputStream
+        init(_ stream: InputStream) { self.stream = stream }
+    }
+
     private let daemonBaseURL: URL
     private let proxySession: URLSession
     private var activeTasks: [ObjectIdentifier: (schemeTask: WKURLSchemeTask, dataTask: URLSessionDataTask)] = [:]
+    private var pendingBodyStreamTasks: [ObjectIdentifier: WKURLSchemeTask] = [:]
+    private let bodyReadQueue = DispatchQueue(label: "com.agypet.webview.bodyread", qos: .userInitiated)
 
     init(daemonBaseURL: URL = URL(string: "http://127.0.0.1:17388")!) {
         self.daemonBaseURL = daemonBaseURL
@@ -100,6 +107,7 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
         let taskID = ObjectIdentifier(urlSchemeTask as AnyObject)
+        pendingBodyStreamTasks.removeValue(forKey: taskID)
         if let entry = activeTasks.removeValue(forKey: taskID) {
             entry.dataTask.cancel()
         }
@@ -111,13 +119,7 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
             || path == "/audio" || path.hasPrefix("/audio/")
     }
 
-    private static func extractRequestBody(from request: URLRequest) -> Data? {
-        if let body = request.httpBody, !body.isEmpty {
-            return body
-        }
-        guard let stream = request.httpBodyStream else {
-            return nil
-        }
+    private nonisolated static func readInputStreamOffMain(_ stream: InputStream) -> Data? {
         stream.open()
         defer { stream.close() }
         var data = Data()
@@ -158,7 +160,51 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
             return
         }
 
-        let resolvedBody = cachedBody ?? Self.extractRequestBody(from: urlSchemeTask.request)
+        if cachedBody == nil,
+           (urlSchemeTask.request.httpBody == nil || urlSchemeTask.request.httpBody?.isEmpty == true),
+           let stream = urlSchemeTask.request.httpBodyStream {
+            pendingBodyStreamTasks[taskID] = urlSchemeTask
+            let box = SendableStreamBox(stream)
+            bodyReadQueue.async { [weak self] in
+                let streamedBody = Self.readInputStreamOffMain(box.stream)
+                Task { @MainActor [weak self] in
+                    guard let self = self,
+                          let liveSchemeTask = self.pendingBodyStreamTasks.removeValue(forKey: taskID) else {
+                        // Task was cancelled via webView(_:stop:) while reading the upload stream.
+                        return
+                    }
+                    self.startProxyDataTask(
+                        urlSchemeTask: liveSchemeTask,
+                        taskID: taskID,
+                        origURL: origURL,
+                        targetURL: targetURL,
+                        retryOn401: retryOn401,
+                        resolvedBody: streamedBody
+                    )
+                }
+            }
+            return
+        }
+
+        let resolvedBody = cachedBody ?? urlSchemeTask.request.httpBody
+        startProxyDataTask(
+            urlSchemeTask: urlSchemeTask,
+            taskID: taskID,
+            origURL: origURL,
+            targetURL: targetURL,
+            retryOn401: retryOn401,
+            resolvedBody: resolvedBody
+        )
+    }
+
+    private func startProxyDataTask(
+        urlSchemeTask: WKURLSchemeTask,
+        taskID: ObjectIdentifier,
+        origURL: URL,
+        targetURL: URL,
+        retryOn401: Bool,
+        resolvedBody: Data?
+    ) {
 
         var req = URLRequest(url: targetURL)
         req.httpMethod = urlSchemeTask.request.httpMethod ?? "GET"

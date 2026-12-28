@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -142,5 +143,20 @@ func TestInstallAGYUsesOfficialSchemaAndTracksLSConnected(t *testing.T) {
 	stOn := DetectAll(fakeHome, true, nil)[0]
 	if !stOn.LSConnected {
 		t.Fatalf("expected LSConnected=true when lsConnected=true, got %+v", stOn)
+	}
+}
+
+func TestBoundedBufferCapsOutputWithoutError(t *testing.T) {
+	b := &boundedBuffer{max: 16}
+	n, err := b.Write([]byte("0123456789abcdefXYZ"))
+	if err != nil || n != 19 {
+		t.Fatalf("expected (19, nil), got (%d, %v)", n, err)
+	}
+	n2, err := b.Write([]byte(strings.Repeat("Q", 100)))
+	if err != nil || n2 != 100 {
+		t.Fatalf("expected (100, nil), got (%d, %v)", n2, err)
+	}
+	if got := b.String(); got != "0123456789abcdef" {
+		t.Fatalf("unexpected bounded output: %q", got)
 	}
 }

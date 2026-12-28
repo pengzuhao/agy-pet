@@ -254,9 +254,11 @@ type Manager struct {
 	ttsIdleDeadline     time.Time
 	sttIdleDeadline     time.Time
 	processIdleDeadline time.Time
-	ttsIdleOverride     time.Duration // optional test override
-	sttIdleOverride     time.Duration // optional test override
-	closed              bool
+	ttsIdleOverride       time.Duration // optional test override
+	sttIdleOverride       time.Duration // optional test override
+	startupFinisherActive bool
+	closeCh               chan struct{}
+	closed                bool
 }
 
 // NewManager creates an on-demand TTS Manager initially in "sleeping" status.
@@ -303,6 +305,7 @@ func NewManager(opts Options) *Manager {
 		disableSpawn: opts.DisableSpawn,
 		authToken:    authToken,
 		status:       StatusSleeping,
+		closeCh:      make(chan struct{}),
 	}
 }
 
@@ -1544,7 +1547,12 @@ func (m *Manager) StopProcess(ctx context.Context) {
 // Close shuts down the voice-engine and stops idle unload timers.
 func (m *Manager) Close() {
 	m.mu.Lock()
-	m.closed = true
+	if !m.closed {
+		m.closed = true
+		if m.closeCh != nil {
+			close(m.closeCh)
+		}
+	}
 	m.mu.Unlock()
 	m.Shutdown(context.Background())
 }
@@ -1561,6 +1569,10 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 	if ok {
 		fallbackDur := m.ttsIdleDuration()
 		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return ErrUnavailable
+		}
 		m.status = StatusReady
 		if m.inFlight == 0 {
 			m.rearmIdleTimerLocked(time.Now(), fallbackDur)
@@ -1589,6 +1601,8 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 		m.mu.Unlock()
 		return ErrUnavailable
 	}
+	var spawnedCmd *exec.Cmd
+	var spawnedExitCh chan struct{}
 	if m.status != StatusStarting {
 		voiceEngineDir := ""
 		if m.runtime != nil {
@@ -1661,6 +1675,8 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 		m.cmd = cmd
 		m.exitCh = exitCh
 		m.status = StatusStarting
+		spawnedCmd = cmd
+		spawnedExitCh = exitCh
 
 		// Single reaper goroutine owns cmd.Wait() so Shutdown never races on Wait().
 		go func(c *exec.Cmd, done chan struct{}) {
@@ -1675,6 +1691,9 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 			}
 			m.mu.Unlock()
 		}(cmd, exitCh)
+	} else {
+		spawnedCmd = m.cmd
+		spawnedExitCh = m.exitCh
 	}
 	m.mu.Unlock()
 
@@ -1686,6 +1705,10 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 		if ok, authMismatch, _, _ := m.probeHealth(ctx); ok {
 			fallbackDur := m.ttsIdleDuration()
 			m.mu.Lock()
+			if m.closed {
+				m.mu.Unlock()
+				return ErrUnavailable
+			}
 			m.status = StatusReady
 			if m.inFlight == 0 {
 				m.rearmIdleTimerLocked(time.Now(), fallbackDur)
@@ -1693,17 +1716,129 @@ func (m *Manager) ensureRunning(ctx context.Context) error {
 			m.mu.Unlock()
 			return nil
 		} else if authMismatch {
+			m.abortStartingProcess(spawnedCmd, spawnedExitCh)
 			return fmt.Errorf("%w: voice-engine auth token mismatch (401)", ErrUnavailable)
 		}
+		if spawnedExitCh != nil {
+			select {
+			case <-spawnedExitCh:
+				return fmt.Errorf("%w: voice-engine exited during startup", ErrUnavailable)
+			default:
+			}
+		}
 		if time.Now().After(deadline) {
+			m.abortStartingProcess(spawnedCmd, spawnedExitCh)
 			return fmt.Errorf("%w: timed out waiting for voice-engine health", ErrUnavailable)
 		}
 		select {
 		case <-ctx.Done():
+			m.startStartupFinisher(spawnedCmd, spawnedExitCh, deadline)
 			return ctx.Err()
+		case <-m.closeCh:
+			return ErrUnavailable
 		case <-ticker.C:
 		}
 	}
+}
+
+func (m *Manager) abortStartingProcess(targetCmd *exec.Cmd, targetExitCh chan struct{}) {
+	m.mu.Lock()
+	if m.status != StatusStarting {
+		m.mu.Unlock()
+		return
+	}
+	if targetCmd != nil && m.cmd != nil && m.cmd != targetCmd {
+		m.mu.Unlock()
+		return
+	}
+	cmd := m.cmd
+	exitCh := m.exitCh
+	m.resetIdleStateLocked()
+	m.cmd = nil
+	m.exitCh = nil
+	m.status = StatusSleeping
+	m.mu.Unlock()
+
+	if cmd != nil && cmd.Process != nil {
+		terminateSubprocessGroup(cmd, exitCh)
+	}
+}
+
+func (m *Manager) startStartupFinisher(targetCmd *exec.Cmd, targetExitCh chan struct{}, deadline time.Time) {
+	m.mu.Lock()
+	if m.closed || m.status != StatusStarting {
+		m.mu.Unlock()
+		return
+	}
+	if targetCmd != nil && m.cmd != targetCmd {
+		m.mu.Unlock()
+		return
+	}
+	if m.startupFinisherActive {
+		m.mu.Unlock()
+		return
+	}
+	m.startupFinisherActive = true
+	closeCh := m.closeCh
+	m.mu.Unlock()
+
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			m.startupFinisherActive = false
+			m.mu.Unlock()
+		}()
+
+		finisherDeadline := deadline
+		if time.Until(finisherDeadline) <= 0 {
+			finisherDeadline = time.Now().Add(2 * time.Second)
+		}
+		ticker := time.NewTicker(150 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			m.mu.Lock()
+			closed := m.closed
+			stillStarting := m.status == StatusStarting && (targetCmd == nil || m.cmd == targetCmd)
+			m.mu.Unlock()
+			if closed || !stillStarting {
+				return
+			}
+			if targetExitCh != nil {
+				select {
+				case <-targetExitCh:
+					return
+				default:
+				}
+			}
+			if ok, authMismatch, _, _ := m.probeHealth(context.Background()); ok {
+				fallbackDur := m.ttsIdleDuration()
+				m.mu.Lock()
+				if !m.closed && m.status == StatusStarting && (targetCmd == nil || m.cmd == targetCmd) {
+					m.status = StatusReady
+					if m.inFlight == 0 {
+						m.rearmIdleTimerLocked(time.Now(), fallbackDur)
+					}
+				}
+				m.mu.Unlock()
+				return
+			} else if authMismatch {
+				m.abortStartingProcess(targetCmd, targetExitCh)
+				return
+			}
+			if time.Now().After(finisherDeadline) {
+				m.abortStartingProcess(targetCmd, targetExitCh)
+				return
+			}
+			select {
+			case <-closeCh:
+				return
+			case <-targetExitCh:
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 }
 
 func (m *Manager) checkHealth(ctx context.Context) bool {

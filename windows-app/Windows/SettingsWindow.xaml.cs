@@ -24,12 +24,26 @@ public partial class SettingsWindow : Window
     private bool _connected;
     private bool _showcaseActive;
     private WindowsSystemMetrics _metrics = new();
+    private JsonElement? _companionModels;
+    private string _companionEffectiveModel = string.Empty;
+    private string _companionModelsSource = string.Empty;
+    private JsonElement? _companionMemory;
+    private JsonElement? _ownerVoiceprint;
+    private string _pttHotkeyLabel = "Ctrl+Alt+Space";
+    private bool _hotkeyRegistered;
+    private string? _latestPreviewReqId;
 
     public event Action<string>? ConfigPatchRawRequested;
     public event Action<double>? LiveScalePreviewRequested;
     public event Action<double>? LiveBubbleScalePreviewRequested;
     public event Action? ToggleShowcaseRequested;
     public event Action<string, string, string>? PlayMotionRequested;
+    public event Action<string, string>? PauseMotionPreviewRequested;
+    public event Action<string, string, string>? ResumeMotionPreviewRequested;
+    public event Action<bool>? StopMotionPreviewRequested;
+    public event Action? TestApprovalRequested;
+    public event Action? ShowSystemMonitorRequested;
+    public event Action<string>? ToastRequested;
     public event Action? RefreshCatalogRequested;
     public event Action<bool, string>? VoiceSetupRequested;
     public event Action? VoiceStopProcessRequested;
@@ -50,7 +64,108 @@ public partial class SettingsWindow : Window
 
     private async void SettingsWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        var extrasTask = LoadBootstrapExtrasAsync();
         await InitializeWebViewAsync();
+        await extrasTask;
+    }
+
+    private async Task LoadBootstrapExtrasAsync()
+    {
+        try
+        {
+            var modelsTask = _daemon.GetCompanionModelsRawAsync(refresh: false);
+            var memoryTask = _daemon.GetCompanionMemoryRawAsync();
+            var vpTask = _daemon.GetOwnerVoiceprintStatusRawAsync();
+
+            await Task.WhenAll(modelsTask, memoryTask, vpTask);
+
+            if (!string.IsNullOrWhiteSpace(modelsTask.Result) && TryParseCompanionModels(modelsTask.Result))
+            {
+                if (_webReady)
+                {
+                    var payload = JsonSerializer.Serialize(new
+                    {
+                        models = _companionModels,
+                        effectiveModel = _companionEffectiveModel,
+                        source = _companionModelsSource,
+                        loading = false
+                    }, DaemonJson.Options);
+                    EvalJs($"window.agySettings && window.agySettings.updateCompanionModels && window.agySettings.updateCompanionModels({payload});");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(memoryTask.Result) && TryCloneJson(memoryTask.Result, out var memEl))
+            {
+                _companionMemory = memEl;
+                if (_webReady)
+                {
+                    var payload = JsonSerializer.Serialize(new
+                    {
+                        status = _companionMemory,
+                        loading = false
+                    }, DaemonJson.Options);
+                    EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({payload});");
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(vpTask.Result) && TryCloneJson(vpTask.Result, out var vpEl))
+            {
+                _ownerVoiceprint = vpEl;
+                if (_webReady)
+                {
+                    var vpJson = JsonSerializer.Serialize(vpEl, DaemonJson.Options);
+                    EvalJs($"window.agySettings && window.agySettings.updateOwnerVoiceprintStatus && window.agySettings.updateOwnerVoiceprintStatus({vpJson});");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[AgyPet] SettingsWindow extras preload failed: {ex.Message}");
+        }
+    }
+
+    private bool TryParseCompanionModels(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (root.TryGetProperty("ok", out var okProp) && okProp.ValueKind == JsonValueKind.False) return false;
+
+            if (root.TryGetProperty("models", out var modelsProp) && modelsProp.ValueKind == JsonValueKind.Array)
+            {
+                _companionModels = modelsProp.Clone();
+            }
+            if (root.TryGetProperty("effectiveModel", out var effProp) && effProp.ValueKind == JsonValueKind.String)
+            {
+                _companionEffectiveModel = effProp.GetString() ?? string.Empty;
+            }
+            if (root.TryGetProperty("source", out var srcProp) && srcProp.ValueKind == JsonValueKind.String)
+            {
+                _companionModelsSource = srcProp.GetString() ?? string.Empty;
+            }
+            return _companionModels.HasValue;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryCloneJson(string rawJson, out JsonElement cloned)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            cloned = doc.RootElement.Clone();
+            return true;
+        }
+        catch
+        {
+            cloned = default;
+            return false;
+        }
     }
 
     private async Task InitializeWebViewAsync()
@@ -92,7 +207,9 @@ public partial class SettingsWindow : Window
         bool connected,
         bool showcaseActive,
         HealthResponse? health,
-        WindowsSystemMetrics? metrics = null)
+        WindowsSystemMetrics? metrics = null,
+        string? pttHotkeyLabel = null,
+        bool? hotkeyRegistered = null)
     {
         _config = config;
         _personas = personas;
@@ -102,6 +219,8 @@ public partial class SettingsWindow : Window
         _showcaseActive = showcaseActive;
         _health = health;
         if (metrics != null) _metrics = metrics;
+        if (!string.IsNullOrWhiteSpace(pttHotkeyLabel)) _pttHotkeyLabel = pttHotkeyLabel;
+        if (hotkeyRegistered.HasValue) _hotkeyRegistered = hotkeyRegistered.Value;
         PushBootstrapState();
     }
 
@@ -140,6 +259,13 @@ public partial class SettingsWindow : Window
 
         var hotkeys = new List<HotkeyStatus>
         {
+            new()
+            {
+                Shortcut = _pttHotkeyLabel,
+                Label = "开始/结束语音对话（全局快捷键）",
+                Registered = _hotkeyRegistered,
+                Message = _hotkeyRegistered ? "已生效" : "快捷键已被其他程序占用（可使用托盘语音入口）"
+            },
             new() { Shortcut = "Ctrl + 滚轮", Label = "悬停桌宠无级缩放", Registered = true, Message = "已生效" },
             new() { Shortcut = "右键桌宠", Label = "快速互动 / 切换角色 / 运行模式", Registered = true, Message = "已生效" },
             new() { Shortcut = "贴边按住 2 秒", Label = "挂边半隐藏，悬停自动探头", Registered = true, Message = "已生效" }
@@ -151,11 +277,18 @@ public partial class SettingsWindow : Window
             personas = _personas,
             voices = _voices,
             packs = _packs,
+            companionModels = _companionModels,
+            companionEffectiveModel = _companionEffectiveModel,
+            companionModelsSource = _companionModelsSource,
+            companionMemory = _companionMemory,
+            ownerVoiceprint = _ownerVoiceprint,
             connected = _connected,
             showcaseActive = _showcaseActive,
             health = _health,
             metrics = _metrics,
             hotkeys,
+            pttHotkeyLabel = _pttHotkeyLabel,
+            hotkeyRegistered = _hotkeyRegistered,
             baseUrl = WebViewDaemonProxy.ProxyPrefix
         };
 
@@ -254,6 +387,241 @@ public partial class SettingsWindow : Window
                     {
                         PlayMotionRequested?.Invoke(clip, label, packId);
                     }
+                    break;
+                }
+
+                case "pauseMotionPreview":
+                {
+                    var label = root.TryGetProperty("label", out var lp) ? (lp.GetString() ?? string.Empty) : string.Empty;
+                    var packId = root.TryGetProperty("packId", out var pp) ? (pp.GetString() ?? string.Empty) : string.Empty;
+                    PauseMotionPreviewRequested?.Invoke(label, packId);
+                    break;
+                }
+
+                case "resumeMotionPreview":
+                {
+                    var clip = root.TryGetProperty("clip", out var cp) ? (cp.GetString() ?? string.Empty) : string.Empty;
+                    var label = root.TryGetProperty("label", out var lp) ? (lp.GetString() ?? clip) : clip;
+                    var packId = root.TryGetProperty("packId", out var pp) ? (pp.GetString() ?? string.Empty) : string.Empty;
+                    ResumeMotionPreviewRequested?.Invoke(clip, label, packId);
+                    break;
+                }
+
+                case "stopMotionPreview":
+                {
+                    bool announce = root.TryGetProperty("announce", out var ap) && ap.GetBoolean();
+                    StopMotionPreviewRequested?.Invoke(announce);
+                    break;
+                }
+
+                case "loadPreviewVideo":
+                {
+                    var reqId = root.TryGetProperty("reqId", out var rp) ? (rp.GetString() ?? string.Empty) : string.Empty;
+                    var packId = root.TryGetProperty("packId", out var pp) ? (pp.GetString() ?? string.Empty) : string.Empty;
+                    var rel = root.TryGetProperty("rel", out var relp) ? (relp.GetString() ?? string.Empty) : string.Empty;
+                    if (!string.IsNullOrWhiteSpace(reqId) && !string.IsNullOrWhiteSpace(packId) && !string.IsNullOrWhiteSpace(rel))
+                    {
+                        await HandleLoadPreviewVideoAsync(reqId, packId, rel);
+                    }
+                    break;
+                }
+
+                case "refreshCompanionModels":
+                {
+                    var raw = await _daemon.GetCompanionModelsRawAsync(refresh: true);
+                    if (!string.IsNullOrWhiteSpace(raw) && TryParseCompanionModels(raw))
+                    {
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            models = _companionModels,
+                            effectiveModel = _companionEffectiveModel,
+                            source = _companionModelsSource,
+                            loading = false,
+                            message = "已刷新模型列表"
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionModels && window.agySettings.updateCompanionModels({arg});");
+                    }
+                    else
+                    {
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            loading = false,
+                            error = "刷新失败，已保留当前列表"
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionModels && window.agySettings.updateCompanionModels({arg});");
+                    }
+                    break;
+                }
+
+                case "refreshCompanionMemory":
+                {
+                    var raw = await _daemon.GetCompanionMemoryRawAsync();
+                    if (!string.IsNullOrWhiteSpace(raw) && TryCloneJson(raw, out var memEl))
+                    {
+                        _companionMemory = memEl;
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            status = _companionMemory,
+                            loading = false,
+                            message = "已刷新小本本与知识库状态"
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({arg});");
+                    }
+                    else
+                    {
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            loading = false,
+                            error = "刷新失败，请确认本地 agy-petd 正在运行"
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({arg});");
+                    }
+                    break;
+                }
+
+                case "addCompanionProfileNote":
+                {
+                    var text = root.TryGetProperty("text", out var tp) ? (tp.GetString() ?? string.Empty).Trim() : string.Empty;
+                    if (string.IsNullOrEmpty(text)) break;
+                    var (ok, raw, err) = await _daemon.AddCompanionProfileNoteRawAsync(text);
+                    if (ok && !string.IsNullOrWhiteSpace(raw) && TryCloneJson(raw, out var memEl))
+                    {
+                        _companionMemory = memEl;
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            status = _companionMemory,
+                            loading = false,
+                            message = "已记入宠物小本本"
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({arg});");
+                    }
+                    else
+                    {
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            loading = false,
+                            error = string.IsNullOrWhiteSpace(err) ? "保存失败，请确认本地 agy-petd 正在运行" : err
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({arg});");
+                    }
+                    break;
+                }
+
+                case "deleteCompanionProfileNote":
+                {
+                    var id = root.TryGetProperty("id", out var idp) ? (idp.GetString() ?? string.Empty).Trim() : string.Empty;
+                    if (string.IsNullOrEmpty(id)) break;
+                    var (ok, raw, err) = await _daemon.DeleteCompanionProfileNoteRawAsync(id);
+                    if (ok && !string.IsNullOrWhiteSpace(raw) && TryCloneJson(raw, out var memEl))
+                    {
+                        _companionMemory = memEl;
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            status = _companionMemory,
+                            loading = false,
+                            message = "已删除该条记录"
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({arg});");
+                    }
+                    else
+                    {
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            loading = false,
+                            error = string.IsNullOrWhiteSpace(err) ? "删除失败，请刷新后重试" : err
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({arg});");
+                    }
+                    break;
+                }
+
+                case "clearCompanionMemory":
+                {
+                    var rawScope = root.TryGetProperty("scope", out var sp) ? (sp.GetString() ?? "profile").Trim().ToLowerInvariant() : "profile";
+                    var scope = rawScope is "recent" or "all" ? rawScope : "profile";
+                    var (ok, raw, err) = await _daemon.ClearCompanionMemoryRawAsync(scope);
+                    if (ok && !string.IsNullOrWhiteSpace(raw) && TryCloneJson(raw, out var memEl))
+                    {
+                        _companionMemory = memEl;
+                        var msg = scope == "recent"
+                            ? "已清空近聊记录"
+                            : (scope == "all" ? "已清空小本本与近聊记录" : "已清空宠物小本本");
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            status = _companionMemory,
+                            loading = false,
+                            message = msg
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({arg});");
+                    }
+                    else
+                    {
+                        var arg = JsonSerializer.Serialize(new
+                        {
+                            loading = false,
+                            error = string.IsNullOrWhiteSpace(err) ? "清空失败，请确认本地 agy-petd 正在运行" : err
+                        }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateCompanionMemory && window.agySettings.updateCompanionMemory({arg});");
+                    }
+                    break;
+                }
+
+                case "fetchOwnerVoiceprintStatus":
+                {
+                    var raw = await _daemon.GetOwnerVoiceprintStatusRawAsync();
+                    if (!string.IsNullOrWhiteSpace(raw) && TryCloneJson(raw, out var vpEl))
+                    {
+                        _ownerVoiceprint = vpEl;
+                        var vpJson = JsonSerializer.Serialize(vpEl, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateOwnerVoiceprintStatus && window.agySettings.updateOwnerVoiceprintStatus({vpJson});");
+                    }
+                    break;
+                }
+
+                case "deleteOwnerVoiceprint":
+                {
+                    var res = await _daemon.DeleteOwnerVoiceprintAsync();
+                    var raw = await _daemon.GetOwnerVoiceprintStatusRawAsync();
+                    if (!string.IsNullOrWhiteSpace(raw) && TryCloneJson(raw, out var vpEl))
+                    {
+                        _ownerVoiceprint = vpEl;
+                        var vpJson = JsonSerializer.Serialize(vpEl, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateOwnerVoiceprintStatus && window.agySettings.updateOwnerVoiceprintStatus({vpJson});");
+                    }
+                    else if (res.Ok)
+                    {
+                        var fallbackVp = JsonSerializer.Serialize(new { ok = true, enrolled = false, available = true }, DaemonJson.Options);
+                        EvalJs($"window.agySettings && window.agySettings.updateOwnerVoiceprintStatus && window.agySettings.updateOwnerVoiceprintStatus({fallbackVp});");
+                    }
+                    var progress = JsonSerializer.Serialize(new
+                    {
+                        state = res.Ok ? "idle" : "error",
+                        message = res.Ok ? (res.Message ?? "已清除主人声纹") : null,
+                        error = res.Ok ? null : (res.Error ?? "清除主人声纹失败")
+                    }, DaemonJson.Options);
+                    EvalJs($"window.agySettings && window.agySettings.onOwnerEnrollProgress && window.agySettings.onOwnerEnrollProgress({progress});");
+                    break;
+                }
+
+                case "startOwnerVoiceEnroll":
+                case "finishOwnerVoiceEnroll":
+                case "cancelOwnerVoiceEnroll":
+                {
+                    const string unsupportedMsg = "Windows 端暂不支持本机声纹录入，可使用首句动态声纹锁定（支持查看与清除已有声纹）。";
+                    var progress = JsonSerializer.Serialize(new
+                    {
+                        state = msgType == "startOwnerVoiceEnroll" ? "error" : "idle",
+                        error = msgType == "startOwnerVoiceEnroll" ? unsupportedMsg : null,
+                        message = msgType == "startOwnerVoiceEnroll" ? null : unsupportedMsg
+                    }, DaemonJson.Options);
+                    EvalJs($"window.agySettings && window.agySettings.onOwnerEnrollProgress && window.agySettings.onOwnerEnrollProgress({progress});");
+                    ToastRequested?.Invoke($"ℹ️ {unsupportedMsg}");
+                    break;
+                }
+
+                case "refreshMicIsolationMode":
+                {
+                    EvalJs("window.agySettings && window.agySettings.updateMicIsolationMode && window.agySettings.updateMicIsolationMode('unsupported');");
                     break;
                 }
 
@@ -368,7 +736,11 @@ public partial class SettingsWindow : Window
                     break;
 
                 case "testApproval":
-                    await _daemon.TriggerSystemEventAsync("overheat", "测试审批/状态提醒", force: true);
+                    TestApprovalRequested?.Invoke();
+                    break;
+
+                case "showSystemMonitor":
+                    ShowSystemMonitorRequested?.Invoke();
                     break;
 
                 case "testSystemEvent":
@@ -448,6 +820,50 @@ public partial class SettingsWindow : Window
         {
             System.Diagnostics.Debug.WriteLine($"[AgyPet] Settings message error: {ex.Message}");
         }
+    }
+
+    private async Task HandleLoadPreviewVideoAsync(string reqId, string packId, string rel)
+    {
+        if (!IsSafePreviewSegment(packId) || !IsSafePreviewSegment(rel))
+        {
+            SendPreviewVideoData(reqId, string.Empty, "非法的动作视频路径");
+            return;
+        }
+
+        _latestPreviewReqId = reqId;
+        var encodedRel = string.Join("/", rel.Split('/').Select(Uri.EscapeDataString));
+        var bytes = await _daemon.DownloadBytesAsync($"/packs/{Uri.EscapeDataString(packId)}/{encodedRel}");
+        if (!string.Equals(_latestPreviewReqId, reqId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (bytes == null || bytes.Length == 0)
+        {
+            SendPreviewVideoData(reqId, string.Empty, "无法读取动作视频");
+            return;
+        }
+
+        SendPreviewVideoData(reqId, Convert.ToBase64String(bytes), string.Empty);
+    }
+
+    private void SendPreviewVideoData(string reqId, string b64, string errMsg)
+    {
+        if (!_webReady) return;
+        var r = JsonSerializer.Serialize(reqId);
+        var b = JsonSerializer.Serialize(b64);
+        var e = JsonSerializer.Serialize(errMsg);
+        EvalJs($"window.agySettings && window.agySettings.onPreviewVideoData && window.agySettings.onPreviewVideoData({r}, {b}, {e});");
+    }
+
+    private static bool IsSafePreviewSegment(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s) || s.StartsWith('/') || s.StartsWith('\\')) return false;
+        foreach (var seg in s.Split('/'))
+        {
+            if (string.IsNullOrEmpty(seg) || seg == "." || seg == "..") return false;
+        }
+        return !s.Contains('\\') && !s.Contains('\0');
     }
 
     private async Task HandlePick3DModelAsync(JsonElement root)

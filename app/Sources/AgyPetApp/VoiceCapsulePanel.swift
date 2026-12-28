@@ -769,6 +769,10 @@ final class VoiceCapsulePanelController: NSObject {
     nonisolated(unsafe) private var elapsedTimer: Timer?
     nonisolated(unsafe) private var undoCountdownTimer: Timer?
     nonisolated(unsafe) private var autoHideTimer: Timer?
+    nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
+    let spaceReassertScheduler = SpaceReassertScheduler()
+    private var visibilityAnimSeq: UInt64 = 0
+    var hasPendingSpaceReassert: Bool { spaceReassertScheduler.hasPendingSettle }
     private var undoSecondsLeft: Int = 5
 
     override init() {
@@ -782,12 +786,55 @@ final class VoiceCapsulePanelController: NSObject {
 
         buildViewHierarchy()
         wireButtonActions()
+
+        activeSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reassertVisibilityForActiveSpace()
+            }
+        }
     }
 
     deinit {
+        if let obs = activeSpaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
         elapsedTimer?.invalidate()
         undoCountdownTimer?.invalidate()
         autoHideTimer?.invalidate()
+    }
+
+    func reassertVisibilityForActiveSpace(
+        scheduleSettlePass: Bool = true,
+        settleDelaySec: TimeInterval = SpaceOverlayVisibilityPolicy.settleDelaySec
+    ) {
+        spaceReassertScheduler.trigger(
+            shouldReassert: { [weak self] in
+                guard let self = self else { return false }
+                return SpaceOverlayVisibilityPolicy.shouldReassertOverlayOnActiveSpaceChange(
+                    isVisible: self.isVisible,
+                    isSuppressed: false
+                )
+            },
+            perform: { [weak self] in
+                self?.performActiveSpaceVisibilityReassert()
+            },
+            scheduleSettlePass: scheduleSettlePass,
+            settleDelaySec: settleDelaySec
+        )
+    }
+
+    private func performActiveSpaceVisibilityReassert() {
+        guard isVisible else { return }
+        let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+        if panel.collectionBehavior != requiredBehavior {
+            panel.collectionBehavior = requiredBehavior
+        }
+        panel.alphaValue = 1.0
+        panel.orderFrontRegardless()
     }
 
     func applyAntiScreenshare(_ enabled: Bool) {
@@ -962,11 +1009,15 @@ final class VoiceCapsulePanelController: NSObject {
     }
 
     func hide() {
+        spaceReassertScheduler.cancel()
+        visibilityAnimSeq &+= 1
+        let seq = visibilityAnimSeq
         stopElapsedTimer()
         stopUndoTimer()
         autoHideTimer?.invalidate()
         autoHideTimer = nil
         guard isVisible else {
+            panel.alphaValue = 0.0
             panel.orderOut(nil)
             return
         }
@@ -976,7 +1027,10 @@ final class VoiceCapsulePanelController: NSObject {
             panel.animator().alphaValue = 0.0
         } completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self = self, !self.isVisible else { return }
+                guard let self = self,
+                      !self.isVisible,
+                      self.visibilityAnimSeq == seq else { return }
+                self.panel.alphaValue = 0.0
                 self.panel.orderOut(nil)
             }
         }
@@ -1218,16 +1272,39 @@ final class VoiceCapsulePanelController: NSObject {
             panel.setFrame(targetFrame, display: true)
         }
 
+        let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
+        if panel.collectionBehavior != requiredBehavior {
+            panel.collectionBehavior = requiredBehavior
+        }
+
+        visibilityAnimSeq &+= 1
+        let seq = visibilityAnimSeq
         if !isVisible {
             isVisible = true
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.0
+                panel.animator().alphaValue = 0.0
+            }
             panel.alphaValue = 0.0
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = animatePop ? 0.22 : 0.14
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 panel.animator().alphaValue = 1.0
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self = self,
+                          self.isVisible,
+                          self.visibilityAnimSeq == seq else { return }
+                    self.panel.alphaValue = 1.0
+                }
             }
         } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.0
+                panel.animator().alphaValue = 1.0
+            }
+            panel.alphaValue = 1.0
             panel.orderFrontRegardless()
         }
     }

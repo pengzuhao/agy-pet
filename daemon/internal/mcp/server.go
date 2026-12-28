@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -1452,6 +1453,98 @@ func (s *Server) toolAppState(ctx context.Context, rawArgs json.RawMessage) tool
 	return okResult(formatStatusSummary(payload), payload)
 }
 
+// mcpAllowedConfigFields is the explicit allowlist of benign pet UI/appearance/motion/panel
+// configuration fields that may be modified over the unauthenticated Streamable HTTP /mcp
+// endpoint via pet_app_update_config. All security, approval, credential, voice-provider,
+// direct-LLM, speaker-lock, and agent-dispatch-target fields are strictly denied.
+var mcpAllowedConfigFields = map[string]bool{
+	"packid":                        true,
+	"runtimemode":                   true,
+	"petwindowenabled":              true,
+	"packidlemotions":               true,
+	"packworkmotions":               true,
+	"packbusymotions":               true,
+	"packmotionpolicies":            true,
+	"packclipspeeds":                true,
+	"packsignatureclips":            true,
+	"scale":                         true,
+	"bubblescale":                   true,
+	"bubblescalelinked":             true,
+	"bubblescaleratio":              true,
+	"personaid":                     true,
+	"voiceid":                       true,
+	"usernickname":                  true,
+	"chatterlevel":                  true,
+	"voiceverbosity":                true,
+	"automatchpackpersona":          true,
+	"ttsenabled":                    true,
+	"sttenabled":                    true,
+	"companionenabled":              true,
+	"companionmodel":                true,
+	"companionknowledgereadenabled": true,
+	"companionidecontextenabled":    true,
+	"companionprofileenabled":       true,
+	"ttsidleunloadsec":              true,
+	"sttbackend":                    true,
+	"stthotwords":                   true,
+	"sttsilencetimeoutsec":          true,
+	"sttfinalizetimeoutsec":         true,
+	"neuralvadenabled":              true,
+	"speakeroverlapsepenabled":      true,
+	"taskreportmode":                true,
+	"jealousyenabled":               true,
+	"jealousycooldownsec":           true,
+	"antiscreenshare":               true,
+	"scenebackground":               true,
+	"autonomouslife":                true,
+	"patrolenabled":                 true,
+	"systemmonitorenabled":          true,
+	"monitorperfenabled":            true,
+	"monitorpowerenabled":           true,
+	"monitornetworkenabled":         true,
+	"monitorwellnessenabled":        true,
+	"monitorsceneenabled":           true,
+	"monitorsoundenabled":           true,
+	"toppillmode":                   true,
+	"manualmood":                    true,
+	"bubbleposition":                true,
+	"fxlevel":                       true,
+	"motionspeed":                   true,
+	"hideonfullscreenapps":          true,
+}
+
+func validateMCPConfigPatchKeys(patchBytes []byte) ([]string, error) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(patchBytes, &rawMap); err != nil {
+		return nil, err
+	}
+	var rejected []string
+	for k := range rawMap {
+		norm := strings.ToLower(strings.TrimSpace(k))
+		normCompact := strings.NewReplacer("_", "", "-", "").Replace(norm)
+		if !mcpAllowedConfigFields[norm] || !mcpAllowedConfigFields[normCompact] {
+			rejected = append(rejected, k)
+		}
+	}
+	sort.Strings(rejected)
+	return rejected, nil
+}
+
+func hasDeniedMCPConfigFields(p model.ConfigPatch) bool {
+	return p.ApprovalEnabled != nil ||
+		p.ApprovalTimeoutSec != nil ||
+		p.HighRiskTools != nil ||
+		p.HighRiskPatterns != nil ||
+		p.DirectLLM != nil ||
+		p.VoiceProviders != nil ||
+		p.PreferredAgent != nil ||
+		p.SpeakerLockEnabled != nil ||
+		p.SpeakerLockMode != nil ||
+		p.SpeakerGuestBypass != nil ||
+		p.SpeakerGuestWakeEnabled != nil ||
+		p.SpeakerGuestWakeWords != nil
+}
+
 func (s *Server) toolAppUpdateConfig(ctx context.Context, rawArgs json.RawMessage) toolResult {
 	// Accept either {"patch": {...}} or direct ConfigPatch fields at top-level.
 	var wrapper struct {
@@ -1463,9 +1556,23 @@ func (s *Server) toolAppUpdateConfig(ctx context.Context, rawArgs json.RawMessag
 		patchBytes = wrapper.Patch
 	}
 
+	rejected, err := validateMCPConfigPatchKeys(patchBytes)
+	if err != nil {
+		return errResult("配置参数解析失败: "+err.Error(), nil)
+	}
+	if len(rejected) > 0 {
+		return errResult(
+			fmt.Sprintf("出于安全边界限制，MCP 不允许修改敏感或不受支持的配置字段: %s", strings.Join(rejected, ", ")),
+			map[string]any{"rejectedFields": rejected},
+		)
+	}
+
 	var patch model.ConfigPatch
 	if err := json.Unmarshal(patchBytes, &patch); err != nil {
 		return errResult("配置参数解析失败: "+err.Error(), nil)
+	}
+	if hasDeniedMCPConfigFields(patch) {
+		return errResult("出于安全边界限制，MCP 不允许修改安全审批、凭据或云端服务商配置字段", nil)
 	}
 	_, viaDaemon, err := s.updateConfig(ctx, patch)
 	if err != nil {

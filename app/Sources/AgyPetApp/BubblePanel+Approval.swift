@@ -6,10 +6,19 @@ import QuartzCore
 extension BubblePanelController {
     // MARK: - Mode 4: High-Risk Approval Confirmation Card
 
-    func showApproval(_ request: ApprovalRequest) {
-        activeApproval = request
-        approvalTotalSec = TimeInterval(max(5, request.timeoutSec))
-        approvalDeadline = Date().addingTimeInterval(approvalTotalSec)
+    func showApproval(_ request: ApprovalRequest, preserveExistingDeadline: Bool = false) {
+        if preserveExistingDeadline,
+           activeApproval?.requestId == request.requestId,
+           let existingDeadline = approvalDeadline {
+            if existingDeadline.timeIntervalSinceNow <= 0 {
+                clearApproval()
+                return
+            }
+        } else {
+            activeApproval = request
+            approvalTotalSec = TimeInterval(max(5, request.timeoutSec))
+            approvalDeadline = Date().addingTimeInterval(approvalTotalSec)
+        }
         clearQuotaState()
         stopModeTimers()
         dismissTimer?.invalidate()
@@ -51,7 +60,7 @@ extension BubblePanelController {
     func renderApproval(_ req: ApprovalRequest, animatePopIn: Bool) {
         clearLiveRefs()
         let s = CGFloat(bubbleScale)
-        let cardWidth = (344.0 * s).rounded()
+        let cardWidth = max(316.0, (392.0 * s).rounded())
         let padH = (14.0 * s).rounded()
         let padV = (12.0 * s).rounded()
         let closeSize = (20.0 * s).rounded()
@@ -101,13 +110,11 @@ extension BubblePanelController {
         )
         let cmdHeight = min(maxCmdHeight, max((34.0 * s).rounded(), ceil(measuredCmdRect.height) + cmdBoxPadV * 2 + 4))
 
-        let cmdContainer = NSView()
-        cmdContainer.wantsLayer = true
-        cmdContainer.layer?.backgroundColor = BubblePalette.codeBg.cgColor
-        cmdContainer.layer?.borderColor = BubblePalette.codeBorder.cgColor
-        cmdContainer.layer?.borderWidth = 1.0
-        cmdContainer.layer?.cornerRadius = (10.0 * s).rounded()
-        cmdContainer.translatesAutoresizingMaskIntoConstraints = false
+        let cmdContainer = AdaptiveSurfaceBox(
+            fill: BubblePalette.codeBg,
+            border: BubblePalette.codeBorder,
+            radius: (10.0 * s).rounded()
+        )
 
         let scrollView = NSScrollView()
         scrollView.drawsBackground = false
@@ -154,22 +161,26 @@ extension BubblePanelController {
         cdRow.translatesAutoresizingMaskIntoConstraints = false
 
         let cdBar = GradientProgressBar(height: 5.0)
-        cdBar.setProgress(CGFloat(remainSec / max(1, approvalTotalSec)), colors: [BubblePalette.accentPink, BubblePalette.amber, BubblePalette.accentLav], animated: false)
+        cdBar.setProgress(CGFloat(remainSec / max(1, approvalTotalSec)), colors: [BubblePalette.amber, CompanionStudioTheme.primary], animated: false)
         cdBar.translatesAutoresizingMaskIntoConstraints = false
         approvalProgressBar = cdBar
 
-        // Action buttons: Allow / Deny / IDE
-        let allowBtn = BubbleActionButton(title: "✓ 允许 Allow", style: .allow, scale: s)
+        // Action buttons: Allow / Deny / IDE (compact labels on small scale to prevent clipping)
+        let allowTitle = (s < 0.85) ? "✓ 允许" : "✓ 允许 Allow"
+        let denyTitle = (s < 0.85) ? "✕ 拒绝" : "✕ 拒绝 Deny"
+        let ideTitle = (s < 0.85) ? "IDE" : "交给 IDE"
+
+        let allowBtn = BubbleActionButton(title: allowTitle, style: .allow, scale: s)
         allowBtn.onClick = { [weak self] in
             self?.sendApprovalDecision("allow", requestId: reqID)
         }
 
-        let denyBtn = BubbleActionButton(title: "✕ 拒绝 Deny", style: .deny, scale: s)
+        let denyBtn = BubbleActionButton(title: denyTitle, style: .deny, scale: s)
         denyBtn.onClick = { [weak self] in
             self?.sendApprovalDecision("deny", requestId: reqID)
         }
 
-        let ideBtn = BubbleActionButton(title: "交给 IDE", style: .neutral, scale: s)
+        let ideBtn = BubbleActionButton(title: ideTitle, style: .neutral, scale: s)
         ideBtn.onClick = { [weak self] in
             self?.sendApprovalDecision("ask", requestId: reqID)
         }
@@ -200,7 +211,7 @@ extension BubblePanelController {
             cdRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
             cdBar.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
             btnRow.widthAnchor.constraint(equalTo: bodyStack.widthAnchor),
-            btnRow.heightAnchor.constraint(equalToConstant: (30.0 * s).rounded())
+            btnRow.heightAnchor.constraint(equalToConstant: max(26.0, (30.0 * s).rounded()))
         ])
 
         rootView.setContentView(card, tailEnabled: true, tailAnchorCards: [card])
@@ -222,7 +233,7 @@ extension BubblePanelController {
                 let remain = max(0.0, deadline.timeIntervalSinceNow)
                 let ratio = CGFloat(remain / max(1.0, self.approvalTotalSec))
                 self.approvalCountdownLabel?.stringValue = "\(Int(ceil(remain)))s"
-                self.approvalProgressBar?.setProgress(ratio, colors: [BubblePalette.accentPink, BubblePalette.amber, BubblePalette.accentLav], animated: true)
+                self.approvalProgressBar?.setProgress(ratio, colors: [BubblePalette.amber, CompanionStudioTheme.primary], animated: true)
                 if remain <= 0 {
                     self.sendApprovalDecision("ask", requestId: req.requestId)
                 }
@@ -285,16 +296,18 @@ final class BubbleActionButton: NSView {
         fillView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(fillView)
 
-        titleLabel.font = NSFont.systemFont(ofSize: 12.0 * s, weight: .semibold)
-        titleLabel.textColor = (style == .neutral) ? NSColor(srgbRed: 0.953, green: 0.910, blue: 1.0, alpha: 1.0) : .white
+        titleLabel.font = NSFont.systemFont(ofSize: max(10.5, 11.8 * s), weight: .semibold)
+        titleLabel.textColor = (style == .neutral) ? NSColor.labelColor : .white
         titleLabel.alignment = .center
         titleLabel.drawsBackground = false
         titleLabel.isBezeled = false
         titleLabel.isEditable = false
         titleLabel.isSelectable = false
+        titleLabel.lineBreakMode = .byClipping
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(titleLabel)
 
+        let padH: CGFloat = max(6.0, (8.0 * s).rounded())
         NSLayoutConstraint.activate([
             fillView.leadingAnchor.constraint(equalTo: leadingAnchor),
             fillView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -303,8 +316,8 @@ final class BubbleActionButton: NSView {
 
             titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
             titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6)
+            titleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: padH),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -padH)
         ])
         updateAppearance()
     }
@@ -313,25 +326,47 @@ final class BubbleActionButton: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
     private func updateAppearance() {
-        let boost: CGFloat = isPressed ? 0.18 : (isHovered ? 0.10 : 0.0)
+        let boost: CGFloat = isPressed ? 0.16 : (isHovered ? 0.08 : 0.0)
         switch style {
         case .allow:
-            let c1 = BubblePalette.emerald.blended(withFraction: boost, of: .white) ?? BubblePalette.emerald
-            let c2 = BubblePalette.emeraldDark.blended(withFraction: boost, of: .white) ?? BubblePalette.emeraldDark
+            let base1 = CompanionStudioTheme.cgColor(BubblePalette.emerald, for: self)
+            let base2 = CompanionStudioTheme.cgColor(BubblePalette.emeraldDark, for: self)
+            let c1 = (NSColor(cgColor: base1) ?? BubblePalette.emerald).blended(withFraction: boost, of: .white) ?? BubblePalette.emerald
+            let c2 = (NSColor(cgColor: base2) ?? BubblePalette.emeraldDark).blended(withFraction: boost, of: .white) ?? BubblePalette.emeraldDark
             fillView.setColors([c1.cgColor, c2.cgColor])
             layer?.borderWidth = 0
         case .deny:
-            let c1 = BubblePalette.rose.blended(withFraction: boost, of: .white) ?? BubblePalette.rose
-            let c2 = BubblePalette.crimson.blended(withFraction: boost, of: .white) ?? BubblePalette.crimson
+            let base1 = CompanionStudioTheme.cgColor(BubblePalette.rose, for: self)
+            let base2 = CompanionStudioTheme.cgColor(BubblePalette.crimson, for: self)
+            let c1 = (NSColor(cgColor: base1) ?? BubblePalette.rose).blended(withFraction: boost, of: .white) ?? BubblePalette.rose
+            let c2 = (NSColor(cgColor: base2) ?? BubblePalette.crimson).blended(withFraction: boost, of: .white) ?? BubblePalette.crimson
             fillView.setColors([c1.cgColor, c2.cgColor])
             layer?.borderWidth = 0
         case .neutral:
-            let alpha: CGFloat = isPressed ? 0.36 : (isHovered ? 0.28 : 0.16)
-            let c = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: alpha)
-            fillView.setColors([c.cgColor, c.cgColor])
+            let bgColor: NSColor
+            if isPressed {
+                bgColor = CompanionStudioTheme.adaptive(
+                    light: NSColor.labelColor.withAlphaComponent(0.14),
+                    dark: NSColor.white.withAlphaComponent(0.20)
+                )
+            } else if isHovered {
+                bgColor = CompanionStudioTheme.adaptive(
+                    light: NSColor.labelColor.withAlphaComponent(0.09),
+                    dark: NSColor.white.withAlphaComponent(0.14)
+                )
+            } else {
+                bgColor = CompanionStudioTheme.subtleSurface
+            }
+            let cg = CompanionStudioTheme.cgColor(bgColor, for: self)
+            fillView.setColors([cg, cg])
             layer?.borderWidth = 1.0
-            layer?.borderColor = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: 0.30).cgColor
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: self)
         }
     }
 

@@ -163,7 +163,7 @@ func main() {
 		initCfg.CompanionIdeContextEnabled,
 		initCfg.CompanionProfileEnabled,
 	)
-	defer companion.Close()
+	defer companion.Shutdown()
 
 	quotaFetcher := agy.NewQuotaFetcher(*agyBin)
 
@@ -275,7 +275,7 @@ func main() {
 			srv.Close()
 			audioCache.Close()
 			ttsMgr.Close()
-			companion.Close()
+			companion.Shutdown()
 			machine.Close()
 		})
 	}

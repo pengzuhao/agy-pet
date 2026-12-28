@@ -2,10 +2,10 @@ package state
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"os/exec"
@@ -149,8 +149,8 @@ func collectReadOnlyResourcesFresh(ctx context.Context, ttsBaseURL, ttsStatus st
 
 	go func() {
 		defer wg.Done()
-		if out, err := exec.CommandContext(probeCtx, "ps", "-axo", "pid=,pcpu=,rss=,ucomm=,args=").Output(); err == nil {
-			petProcs, topMem, topCPU := parsePSOutput(string(out))
+		if out, err := exec.CommandContext(probeCtx, "ps", "-axo", "pid=,ppid=,pcpu=,rss=,ucomm=,args=").Output(); err == nil {
+			petProcs, topMem, topCPU := parsePSOutputWithPPID(string(out))
 			var totalRSS, totalCPU float64
 			for _, p := range petProcs {
 				totalRSS += p.RSSMB
@@ -314,9 +314,31 @@ func FormatResourceSummary(s ResourceUsageSnapshot) string {
 	return strings.Join(parts, "；")
 }
 
+type parsedPSRow struct {
+	pid    int
+	ppid   int
+	cpuPct float64
+	rssMB  float64
+	comm   string
+	args   string
+}
+
 func parsePSOutput(raw string) (petProcs []ProcessResource, topMem []ProcessResource, topCPU []ProcessResource) {
-	allByNameMem := make(map[string]ProcessResource)
-	allByNameCPU := make(map[string]ProcessResource)
+	return parsePSRows(raw, false)
+}
+
+func parsePSOutputWithPPID(raw string) (petProcs []ProcessResource, topMem []ProcessResource, topCPU []ProcessResource) {
+	return parsePSRows(raw, true)
+}
+
+func parsePSRows(raw string, hasPPID bool) (petProcs []ProcessResource, topMem []ProcessResource, topCPU []ProcessResource) {
+	minFields := 4
+	if hasPPID {
+		minFields = 5
+	}
+	rows := make([]parsedPSRow, 0, 64)
+	parentOf := make(map[int]int)
+	petDaemonPIDs := make(map[int]bool)
 
 	scanner := bufio.NewScanner(strings.NewReader(raw))
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
@@ -326,43 +348,93 @@ func parsePSOutput(raw string) (petProcs []ProcessResource, topMem []ProcessReso
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 4 {
+		if len(fields) < minFields {
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil {
 			continue
 		}
-		cpuPct, err := strconv.ParseFloat(fields[1], 64)
+		idx := 1
+		ppid := 0
+		if hasPPID {
+			ppid, err = strconv.Atoi(fields[idx])
+			if err != nil {
+				continue
+			}
+			idx++
+		}
+		cpuPct, err := strconv.ParseFloat(fields[idx], 64)
 		if err != nil {
 			continue
 		}
-		rssKB, err := strconv.ParseFloat(fields[2], 64)
+		rssKB, err := strconv.ParseFloat(fields[idx+1], 64)
 		if err != nil {
 			continue
 		}
-		comm := filepath.Base(fields[3])
-		args := strings.Join(fields[4:], " ")
+		comm := filepath.Base(fields[idx+2])
+		args := strings.Join(fields[idx+3:], " ")
 		rssMB := round1(rssKB / 1024.0)
 
-		if role := classifyPetProcess(comm, args); role != "" {
+		rows = append(rows, parsedPSRow{
+			pid:    pid,
+			ppid:   ppid,
+			cpuPct: cpuPct,
+			rssMB:  rssMB,
+			comm:   comm,
+			args:   args,
+		})
+		if hasPPID {
+			parentOf[pid] = ppid
+			if classifyPetProcess(comm, args) == "agy-petd(守护进程)" {
+				petDaemonPIDs[pid] = true
+			}
+		}
+	}
+
+	isDescendantOfPetDaemon := func(pid int) bool {
+		if !hasPPID || len(petDaemonPIDs) == 0 {
+			return false
+		}
+		cur := parentOf[pid]
+		for depth := 0; depth < 16 && cur > 1; depth++ {
+			if petDaemonPIDs[cur] {
+				return true
+			}
+			next, ok := parentOf[cur]
+			if !ok || next == cur {
+				break
+			}
+			cur = next
+		}
+		return false
+	}
+
+	allByNameMem := make(map[string]ProcessResource)
+	allByNameCPU := make(map[string]ProcessResource)
+	for _, r := range rows {
+		role := classifyPetProcess(r.comm, r.args)
+		if role == "" && isDescendantOfPetDaemon(r.pid) && isCompanionAntigravityProcess(strings.ToLower(r.comm), strings.ToLower(r.args)) {
+			role = "antigravity(伴侣进程)"
+		}
+		if role != "" {
 			petProcs = append(petProcs, ProcessResource{
-				PID:    pid,
-				Name:   comm,
+				PID:    r.pid,
+				Name:   r.comm,
 				Role:   role,
-				CPUPct: round1(cpuPct),
-				RSSMB:  rssMB,
+				CPUPct: round1(r.cpuPct),
+				RSSMB:  r.rssMB,
 			})
 		}
 
 		// Aggregate host top processes by clean executable name for readability.
-		displayName := friendlyProcName(comm, args)
+		displayName := friendlyProcName(r.comm, r.args)
 		aggM := allByNameMem[displayName]
 		aggM.Name = displayName
-		aggM.RSSMB = round1(aggM.RSSMB + rssMB)
-		aggM.CPUPct = round1(aggM.CPUPct + cpuPct)
+		aggM.RSSMB = round1(aggM.RSSMB + r.rssMB)
+		aggM.CPUPct = round1(aggM.CPUPct + r.cpuPct)
 		if aggM.PID == 0 {
-			aggM.PID = pid
+			aggM.PID = r.pid
 		}
 		allByNameMem[displayName] = aggM
 		allByNameCPU[displayName] = aggM
@@ -395,6 +467,13 @@ func parsePSOutput(raw string) (petProcs []ProcessResource, topMem []ProcessReso
 	return petProcs, memList, cpuList
 }
 
+func isCompanionAntigravityProcess(lowerComm, lowerArgs string) bool {
+	return lowerComm == "agy" ||
+		strings.Contains(lowerComm, "antigravity") ||
+		strings.Contains(lowerArgs, "antigravity") ||
+		strings.Contains(lowerArgs, "/.gemini/bin/agy")
+}
+
 func classifyPetProcess(comm, args string) string {
 	lowerComm := strings.ToLower(comm)
 	lowerArgs := strings.ToLower(args)
@@ -405,6 +484,9 @@ func classifyPetProcess(comm, args string) string {
 		return "agy-petd(守护进程)"
 	case strings.Contains(lowerArgs, "voice-engine/server.py"):
 		return "voice-engine(语音引擎)"
+	case isCompanionAntigravityProcess(lowerComm, lowerArgs) &&
+		(strings.Contains(lowerArgs, "stream-json") || strings.Contains(lowerArgs, "--disable-slash-commands")):
+		return "antigravity(伴侣进程)"
 	default:
 		return ""
 	}
@@ -561,9 +643,8 @@ func fetchTTSHealth(ctx context.Context, url string, pet *PetResourceSummary) {
 		MetalPeakMB   float64 `json:"metalPeakMb"`
 		MetalCacheMB  float64 `json:"metalCacheMb"`
 	}
-	var buf bytes.Buffer
-	_, _ = buf.ReadFrom(resp.Body)
-	if json.Unmarshal(buf.Bytes(), &payload) == nil {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err == nil && json.Unmarshal(raw, &payload) == nil {
 		pet.TTSBackend = payload.Backend
 		pet.VoiceRSSMB = round1(payload.RSSMB)
 		pet.MetalActiveMB = round1(payload.MetalActiveMB)

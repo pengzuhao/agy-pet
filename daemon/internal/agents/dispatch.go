@@ -43,6 +43,32 @@ func ResolveDispatchTarget(preferredAgent string, agyLSConnected bool) string {
 	return AgentGeneric
 }
 
+const maxHeadlessCLIOutputBytes = 1 << 20 // 1 MiB cap per stream
+
+type boundedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if b.max <= 0 {
+		return origLen, nil
+	}
+	rem := b.max - b.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			p = p[:rem]
+		}
+		_, _ = b.buf.Write(p)
+	}
+	return origLen, nil
+}
+
+func (b *boundedBuffer) String() string {
+	return b.buf.String()
+}
+
 // RunHeadlessCLITask executes a one-shot non-interactive task against Claude Code, Codex, or Cursor Agent CLI.
 func RunHeadlessCLITask(ctx context.Context, agentID, prompt, workdir string) (DispatchResult, error) {
 	canon := NormalizeAgentID(agentID)
@@ -80,12 +106,14 @@ func RunHeadlessCLITask(ctx context.Context, agentID, prompt, workdir string) (D
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, bin, args...)
+	configureCLIProcessGroup(cmd)
 	if strings.TrimSpace(workdir) != "" {
 		cmd.Dir = workdir
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &boundedBuffer{max: maxHeadlessCLIOutputBytes}
+	stderr := &boundedBuffer{max: maxHeadlessCLIOutputBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 
 	err := cmd.Run()
 	out := strings.TrimSpace(stdout.String())

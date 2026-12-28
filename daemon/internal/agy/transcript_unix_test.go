@@ -28,4 +28,9 @@ func TestValidateTranscriptPathRejectsFIFO(t *testing.T) {
 	if got := ExtractLastAssistantSummary(fifoPath, 90); got != "" {
 		t.Fatalf("expected empty summary for FIFO, got %q", got)
 	}
+	cb := NewCompanionBrainWithBackend(&mockCompanionBackend{})
+	defer cb.Shutdown()
+	if cb.IsOwnHook("fifo-conv", fifoPath, "") {
+		t.Fatal("expected IsOwnHook to reject FIFO without blocking")
+	}
 }

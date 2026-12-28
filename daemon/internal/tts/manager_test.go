@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -809,5 +810,84 @@ func TestProcessInfoSeparatesRSSAndMetalMetrics(t *testing.T) {
 	}
 	if info.RSSMB != 34.2 || info.MetalActiveMB != 3620.5 || info.MetalPeakMB != 3890.0 || info.MetalCacheMB != 128.4 {
 		t.Fatalf("expected separated RSS/Metal metrics, got %+v", info)
+	}
+}
+
+func TestEnsureRunningTimeoutAndCallerCancelRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell fake python test")
+	}
+	repoRoot := t.TempDir()
+	veDir := filepath.Join(repoRoot, "voice-engine")
+	venvBin := filepath.Join(veDir, ".venv", "bin")
+	if err := os.MkdirAll(venvBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(veDir, "server.py"), []byte("# stub\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Fake python executable that sleeps (never binds health port) to exercise startup timeout & finisher reap.
+	fakePy := filepath.Join(venvBin, "python")
+	if err := os.WriteFile(fakePy, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var healthy atomic.Bool
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			if req.URL.Path == "/health" && healthy.Load() {
+				rec.WriteHeader(http.StatusOK)
+				_, _ = rec.Write([]byte(`{"ok":true,"pid":1234}`))
+			} else {
+				rec.WriteHeader(http.StatusServiceUnavailable)
+			}
+			return rec.Result(), nil
+		}),
+	}
+
+	// 1. Startup timeout resets status from StatusStarting back to StatusSleeping and kills subprocess.
+	mgrTimeout := NewManager(Options{
+		BaseURL:      "http://mock-timeout.local",
+		RepoRoot:     repoRoot,
+		Runtime:      NewRuntimeManager(RuntimeManagerOptions{DataDir: t.TempDir(), RepoRoot: repoRoot}),
+		HTTPClient:   client,
+		StartTimeout: 250 * time.Millisecond,
+	})
+	defer mgrTimeout.Close()
+
+	if err := mgrTimeout.Warmup(context.Background()); err == nil {
+		t.Fatal("expected Warmup to time out when health stays 503")
+	}
+	if st := mgrTimeout.Status(); st != StatusSleeping {
+		t.Fatalf("expected status reset to sleeping after startup timeout, got %q", st)
+	}
+
+	// 2. Caller cancel spawns background finisher that transitions to StatusReady + arms idle timer once healthy.
+	mgrCancel := NewManager(Options{
+		BaseURL:      "http://mock-cancel.local",
+		RepoRoot:     repoRoot,
+		Runtime:      NewRuntimeManager(RuntimeManagerOptions{DataDir: t.TempDir(), RepoRoot: repoRoot}),
+		HTTPClient:   client,
+		StartTimeout: 2 * time.Second,
+	})
+	defer mgrCancel.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	if err := mgrCancel.Warmup(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded on caller cancel, got %v", err)
+	}
+	// Flip health to 200 -> background finisher must transition from StatusStarting to StatusReady.
+	healthy.Store(true)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgrCancel.Status() == StatusReady {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if st := mgrCancel.Status(); st != StatusReady {
+		t.Fatalf("expected background startup finisher to transition to ready, got %q", st)
 	}
 }

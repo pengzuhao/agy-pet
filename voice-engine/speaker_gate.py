@@ -750,6 +750,7 @@ class SpeakerGateResult:
     owner_speech_sec: float = 0.0
     lock_source: str = "none"  # owner | session | guest | guest_window | none
     guest_wake_candidate: bool = False
+    pending_guest_emb: np.ndarray | None = None
     overlap_sliced: bool = False
     tse_applied: bool = False
     tse_backend: str = ""
@@ -970,15 +971,7 @@ class NeuralVADFilter:
             backend = self._loaded_backend or "ten_vad"
             raw_segments: list[tuple[int, int, np.ndarray]] = []
 
-            try:
-                vad.reset()
-                n = x.size
-                for offset in range(0, n, ws):
-                    chunk = x[offset : offset + ws]
-                    if chunk.size < ws:
-                        chunk = np.pad(chunk, (0, ws - chunk.size))
-                    vad.accept_waveform(chunk)
-                vad.flush()
+            def _drain_vad() -> None:
                 while not vad.empty():
                     front = vad.front
                     seg = np.asarray(front.samples, dtype=np.float32)
@@ -992,6 +985,18 @@ class NeuralVADFilter:
                             span_end = -1
                         raw_segments.append((span_start, span_end, seg))
                     vad.pop()
+
+            try:
+                vad.reset()
+                n = x.size
+                for offset in range(0, n, ws):
+                    chunk = x[offset : offset + ws]
+                    if chunk.size < ws:
+                        chunk = np.pad(chunk, (0, ws - chunk.size))
+                    vad.accept_waveform(chunk)
+                    _drain_vad()
+                vad.flush()
+                _drain_vad()
             finally:
                 # Always reset recurrent hidden state so requests never leak into one another
                 try:
@@ -1085,6 +1090,7 @@ class SpeakerGateManager:
         idle_unload_sec: int | None = None,
         vad_num_threads: int = 1,
         speaker_num_threads: int = 2,
+        tse_num_threads: int | None = None,
         max_sessions: int = MAX_SESSIONS,
         voice_data_dir: Path | None = None,
     ) -> None:
@@ -1096,6 +1102,9 @@ class SpeakerGateManager:
         )
         self._idle_unload_sec = max(15, resolved_idle)
         self._speaker_num_threads = max(1, min(4, int(speaker_num_threads)))
+        resolved_tse_threads = (
+            self._speaker_num_threads if tse_num_threads is None else int(tse_num_threads)
+        )
         self._max_sessions = max(1, int(max_sessions))
         self._owner_path: Path = resolve_owner_voiceprint_path(voice_data_dir)
         self._owner_voxlock_ref_path: Path = self._owner_path.parent / OWNER_VOXLOCK_REF_FILENAME
@@ -1103,7 +1112,7 @@ class SpeakerGateManager:
         self.vad = NeuralVADFilter(self.models_dir, num_threads=vad_num_threads)
         self.tse = TargetSpeakerExtractor(
             models_dir=self.models_dir,
-            num_threads=4,
+            num_threads=max(1, min(4, resolved_tse_threads)),
             allow_spectral_fallback=False,
         )
 
@@ -1121,6 +1130,7 @@ class SpeakerGateManager:
         self._idle_lock = threading.Lock()
         self._last_used: float = 0.0
         self._idle_timer: threading.Timer | None = None
+        self._replay_lock = threading.Lock()
         self._replay_detector: Any = None
         self._replay_detector_checked: bool = False
 
@@ -1315,6 +1325,14 @@ class SpeakerGateManager:
                     self.tse.unload()
                 except Exception as exc:
                     logger.warning("Failed to write local owner VoxLock ref WAV: %s", exc)
+            elif not append:
+                # Overwriting owner with <3s speech (or without VoxLock): remove stale ref WAV
+                # from any previous owner so TSE can never target an outdated voiceprint.
+                try:
+                    self._owner_voxlock_ref_path.unlink(missing_ok=True)
+                except OSError as exc:
+                    logger.warning("Failed to unlink stale owner VoxLock ref %s: %s", self._owner_voxlock_ref_path, exc)
+                self.tse.unload()
             self._owner = profile
 
         with self._sessions_lock:
@@ -1369,7 +1387,17 @@ class SpeakerGateManager:
         return self._resolve_speaker_model() is not None
 
     def model_loaded(self) -> bool:
-        return self.vad.is_loaded() or (self._extractor is not None)
+        replay_loaded = bool(
+            self._replay_detector is not None
+            and hasattr(self._replay_detector, "is_loaded")
+            and self._replay_detector.is_loaded()
+        )
+        return (
+            self.vad.is_loaded()
+            or (self._extractor is not None)
+            or self.tse.is_loaded()
+            or replay_loaded
+        )
 
     def _ensure_speaker_loaded_locked(self) -> bool:
         if self._extractor is not None:
@@ -1428,24 +1456,37 @@ class SpeakerGateManager:
                 logger.warning("CAM++ embedding extraction failed: %s", exc)
                 return None
 
-    def _touch_idle_timer_locked(self) -> None:
-        self._last_used = time.monotonic()
+    def _arm_idle_timer_locked(self, delay_sec: float) -> None:
         if self._idle_timer is not None:
             self._idle_timer.cancel()
             self._idle_timer = None
         if not self.model_loaded():
             return
-        timer = threading.Timer(self._idle_unload_sec, self._on_idle_timeout)
+        timer = threading.Timer(max(1.0, float(delay_sec)), self._on_idle_timeout)
         timer.daemon = True
-        timer.start()
         self._idle_timer = timer
+        timer.start()
+
+    def _touch_idle_timer_locked(self) -> None:
+        self._last_used = time.monotonic()
+        if not self.model_loaded():
+            return
+        # Reuse existing armed timer to avoid spawning/cancelling OS threads on every evaluate() stage.
+        if self._idle_timer is None:
+            self._arm_idle_timer_locked(float(self._idle_unload_sec))
 
     def _on_idle_timeout(self) -> None:
+        cur_thread = threading.current_thread()
         with self._idle_lock:
+            if self._idle_timer is not None and self._idle_timer is not cur_thread:
+                return
+            self._idle_timer = None
             if not self.model_loaded():
                 return
             elapsed = time.monotonic() - self._last_used
-            if elapsed < self._idle_unload_sec - 1.0:
+            remaining = float(self._idle_unload_sec) - elapsed
+            if remaining > 1.0:
+                self._arm_idle_timer_locked(remaining)
                 return
         logger.info(
             "SpeakerGate idle for >=%ds; unloading CPU VAD + CAM++ models",
@@ -1470,6 +1511,10 @@ class SpeakerGateManager:
         had_models = self.model_loaded()
         self.vad.unload()
         self.tse.unload()
+        with self._replay_lock:
+            det = self._replay_detector
+        if det is not None and hasattr(det, "unload"):
+            det.unload()
         with self._speaker_lock:
             self._extractor = None
             self._loaded_speaker_path = None
@@ -1495,15 +1540,16 @@ class SpeakerGateManager:
 
     def _check_guest_wake_replay_blocked(self, samples_16k_f32: np.ndarray) -> bool:
         """Non-blocking soft PA replay guard for guest wake candidates (optional replay_detector)."""
-        if not self._replay_detector_checked:
-            self._replay_detector_checked = True
-            try:
-                from replay_detector import ReplayDetector
+        with self._replay_lock:
+            if not self._replay_detector_checked:
+                self._replay_detector_checked = True
+                try:
+                    from replay_detector import ReplayDetector
 
-                self._replay_detector = ReplayDetector(models_dir=self.models_dir)
-            except Exception:
-                self._replay_detector = None
-        det = self._replay_detector
+                    self._replay_detector = ReplayDetector(models_dir=self.models_dir)
+                except Exception:
+                    self._replay_detector = None
+            det = self._replay_detector
         if det is None:
             return False
         try:
@@ -1580,27 +1626,47 @@ class SpeakerGateManager:
             return None, window_scores
         return (kept_audio, re_score, re_thresh), window_scores
 
-    def promote_pending_guest(self, session_id: str) -> dict[str, Any]:
-        """Promote a verified guest-wake pending embedding into an active 30s guest window."""
+    def promote_pending_guest(
+        self,
+        session_id: str,
+        *,
+        candidate_emb: np.ndarray | None = None,
+    ) -> dict[str, Any]:
+        """Promote a verified guest-wake candidate embedding into an active 30s guest window."""
         sid = self._normalize_session_id(session_id)
         now = time.monotonic()
+        explicit_emb = _l2_normalize(candidate_emb) if candidate_emb is not None else None
         with self._sessions_lock:
             sess = self._sessions.get(sid)
-            if (
-                sess is None
-                or sess.pending_guest_emb is None
-                or (now - sess.pending_guest_at) > PENDING_GUEST_TTL_SEC
-            ):
-                if sess is not None:
+            if explicit_emb is not None:
+                if sess is None:
+                    sess = self._get_or_create_session_locked(sid, "balanced")
+                sess.guest_centroid = explicit_emb.copy()
+                sess.guest_expires_at = now + GUEST_SESSION_TTL_SEC
+                if sess.pending_guest_emb is not None and (
+                    sess.pending_guest_emb.shape == explicit_emb.shape
+                    and np.allclose(sess.pending_guest_emb, explicit_emb)
+                ):
                     sess.pending_guest_emb = None
                     sess.pending_guest_at = 0.0
-                return {"promoted": False, "lockState": "locked", "lockSource": "owner"}
-            sess.guest_centroid = sess.pending_guest_emb.copy()
-            sess.guest_expires_at = now + GUEST_SESSION_TTL_SEC
-            sess.pending_guest_emb = None
-            sess.pending_guest_at = 0.0
-            sess.rejected_streak = 0
-            sess.updated_at = now
+                sess.rejected_streak = 0
+                sess.updated_at = now
+            else:
+                if (
+                    sess is None
+                    or sess.pending_guest_emb is None
+                    or (now - sess.pending_guest_at) > PENDING_GUEST_TTL_SEC
+                ):
+                    if sess is not None:
+                        sess.pending_guest_emb = None
+                        sess.pending_guest_at = 0.0
+                    return {"promoted": False, "lockState": "locked", "lockSource": "owner"}
+                sess.guest_centroid = sess.pending_guest_emb.copy()
+                sess.guest_expires_at = now + GUEST_SESSION_TTL_SEC
+                sess.pending_guest_emb = None
+                sess.pending_guest_at = 0.0
+                sess.rejected_streak = 0
+                sess.updated_at = now
         logger.info("Promoted temporary guest window for session=%s (ttl=%.0fs)", sid, GUEST_SESSION_TTL_SEC)
         return {
             "promoted": True,
@@ -1609,13 +1675,25 @@ class SpeakerGateManager:
             "guestExpiresInSec": GUEST_SESSION_TTL_SEC,
         }
 
-    def clear_pending_guest(self, session_id: str) -> None:
+    def clear_pending_guest(
+        self,
+        session_id: str,
+        *,
+        candidate_emb: np.ndarray | None = None,
+    ) -> None:
         sid = self._normalize_session_id(session_id)
         with self._sessions_lock:
             sess = self._sessions.get(sid)
-            if sess is not None:
-                sess.pending_guest_emb = None
-                sess.pending_guest_at = 0.0
+            if sess is None:
+                return
+            if candidate_emb is not None and sess.pending_guest_emb is not None:
+                if (
+                    sess.pending_guest_emb.shape != candidate_emb.shape
+                    or not np.allclose(sess.pending_guest_emb, candidate_emb)
+                ):
+                    return
+            sess.pending_guest_emb = None
+            sess.pending_guest_at = 0.0
 
     def status(self, session_id: str = "") -> dict[str, Any]:
         sid = self._normalize_session_id(session_id)
@@ -1784,6 +1862,7 @@ class SpeakerGateManager:
         total_sec = float(x.size) / float(GATE_SAMPLE_RATE)
 
         def _snapshot_session() -> tuple[str, float, int, str]:
+            now = time.monotonic()
             with self._sessions_lock:
                 s = self._sessions.get(sid)
                 rej = s.rejected_streak if s is not None else 0
@@ -1791,6 +1870,8 @@ class SpeakerGateManager:
                     enrolled_s = owner_speech_sec if owner_enrolled else (s.enrolled_speech_sec if s is not None else 0.0)
                     return "guest_bypass", enrolled_s, rej, "guest"
                 if owner_enrolled:
+                    if s is not None and s.has_active_guest(now):
+                        return "guest_active", owner_speech_sec, rej, "guest_window"
                     return "locked", owner_speech_sec, rej, "owner"
                 if s is None:
                     return "unlocked", 0.0, 0, "none"
@@ -2010,6 +2091,7 @@ class SpeakerGateManager:
             lock_state_out = "locked"
             lock_source_out = "owner"
             guest_wake_candidate = False
+            pending_guest_emb_out: np.ndarray | None = None
             overlap_sliced = False
             tse_applied = False
             tse_backend = ""
@@ -2142,7 +2224,23 @@ class SpeakerGateManager:
                         )
                         post_sec = float(tse_res.audio.size) / float(GATE_SAMPLE_RATE)
                         post_thresh = threshold_for_duration(norm_mode, post_sec)
-                        if post_score is not None and post_score >= post_thresh and post_score > raw_score:
+                        post_rms = (
+                            float(np.sqrt(np.mean(tse_res.audio * tse_res.audio)))
+                            if tse_res.audio.size > 0
+                            else 0.0
+                        )
+                        post_near_field_reject = (
+                            owner.rms_ref >= OWNER_NEAR_FIELD_MIN_REF_RMS
+                            and post_rms < OWNER_NEAR_FIELD_MIN_RATIO * owner.rms_ref
+                            and post_score is not None
+                            and post_score < post_thresh + OWNER_NEAR_FIELD_SCORE_MARGIN
+                        )
+                        if (
+                            post_score is not None
+                            and post_score >= post_thresh
+                            and post_score > raw_score
+                            and not post_near_field_reject
+                        ):
                             owner_passed = True
                             overlap_sliced = False
                             tse_applied = True
@@ -2222,6 +2320,7 @@ class SpeakerGateManager:
                             if can_candidate:
                                 sess.pending_guest_emb = emb.copy()
                                 sess.pending_guest_at = now
+                                pending_guest_emb_out = emb.copy()
                                 guest_wake_candidate = True
                             else:
                                 sess.pending_guest_emb = None
@@ -2265,6 +2364,7 @@ class SpeakerGateManager:
                 owner_speech_sec=owner_speech_sec,
                 lock_source=lock_source_out,
                 guest_wake_candidate=guest_wake_candidate,
+                pending_guest_emb=pending_guest_emb_out,
                 overlap_sliced=overlap_sliced,
                 tse_applied=tse_applied,
                 tse_backend=tse_backend,

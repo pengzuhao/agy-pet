@@ -19,7 +19,7 @@
 ## 2. Environment & Lightweight PA ONNX Feasibility Audit
 
 ### 2.1 Audited Runtime Environment
-Inspected `"/Users/penghao/Library/Application Support/AgyPet/runtime/venv/bin/python"` (`Python 3.12.16`):
+Inspected `"$HOME/Library/Application Support/AgyPet/runtime/venv/bin/python"` (`Python 3.12.16`):
 
 | Package / Tool | Status | Version / Notes |
 |---|---|---|
@@ -70,7 +70,7 @@ All spectral features are computed strictly **above 200 Hz** (avoiding VPIO's ~1
 
 Command executed:
 ```bash
-"/Users/penghao/Library/Application Support/AgyPet/runtime/venv/bin/python" scripts/eval_replay_vpio.py simulate --seed 42
+"$HOME/Library/Application Support/AgyPet/runtime/venv/bin/python" scripts/eval_replay_vpio.py simulate --seed 42
 ```
 
 Dataset: **66 live near-field VPIO clips** (untreated home-office RIR: `DRR 7–16 dB`, `T60 0.18–0.38 s`, SNR `20–35 dB`) vs. **132 external loudspeaker VPIO clips** across 4 device profiles (33 clips each), with owner baselines built on held-out enrollment clips per speaker.
@@ -133,7 +133,7 @@ Simulation cannot perfectly capture Apple's proprietary `VoiceProcessingIO` DSP:
 Run these three commands on the target MacBook (with macOS Mic Mode set to **Voice Isolation** or capturing directly through AGY-Pet's VPIO pipeline):
 
 ```bash
-PY="/Users/penghao/Library/Application Support/AgyPet/runtime/venv/bin/python"
+PY="$HOME/Library/Application Support/AgyPet/runtime/venv/bin/python"
 
 # 1. Record 5 live clips (30-50 cm in front of MacBook, natural speech)
 "$PY" scripts/eval_replay_vpio.py record --label live --out-dir /tmp/vpio_eval/live --duration 6 --count 5

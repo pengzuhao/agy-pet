@@ -24,6 +24,7 @@ import (
 const (
 	defaultReconcileFastInterval    = 2500 * time.Millisecond
 	defaultReconcileUnreadInterval  = 3 * time.Second
+	defaultReconcileUnreadWindow    = 3 * time.Minute
 	defaultReconcileMaxIdleInterval = 15 * time.Second
 	defaultReconcileActivityWindow  = 15 * time.Second
 )
@@ -86,6 +87,9 @@ func (s *Server) setReconcileTimingForTest(fast, maxIdle, activityWindow time.Du
 // notifyReconcileActivity records recent hook/dispatch/LS activity and wakes
 // sessionReconcileLoop out of any long idle backoff back to the fast 2.5s cadence.
 func (s *Server) notifyReconcileActivity() {
+	if s.closeCtx != nil && s.closeCtx.Err() != nil {
+		return
+	}
 	tr := s.getReconcileTracker()
 	tr.mu.Lock()
 	tr.lastActivityAt = time.Now()
@@ -142,13 +146,15 @@ func (s *Server) hasActiveReconcileWork() bool {
 	return false
 }
 
-func (s *Server) hasUnreadAGYCompletedTasks() bool {
+func (s *Server) hasRecentUnreadAGYCompletedTasks(now time.Time) bool {
 	if s.deps.Machine == nil {
 		return false
 	}
 	for _, ct := range s.deps.Machine.Snapshot().CompletedTasks {
 		if !ct.IsSubagent && (ct.AgentID == "" || ct.AgentID == agents.AgentAGY) {
-			return true
+			if ct.CompletedAt.IsZero() || now.Sub(ct.CompletedAt) <= defaultReconcileUnreadWindow {
+				return true
+			}
 		}
 	}
 	return false
@@ -161,9 +167,10 @@ func (s *Server) nextReconcileInterval(tr *reconcileTracker, prev time.Duration,
 	window := tr.activityWindow
 	lastAct := tr.lastActivityAt
 	tr.mu.Unlock()
-	// While unread Antigravity completed tasks exist, cap idle polling at 3s so opening
-	// the conversation in the IDE clears the pet badge promptly without busy-spinning.
-	if s.hasUnreadAGYCompletedTasks() && maxIdle > defaultReconcileUnreadInterval {
+	// While recent unread Antigravity completed tasks exist (within 3 minutes of completion),
+	// cap idle polling at 3s so opening the conversation in the IDE clears the pet badge promptly,
+	// then back off to the 15s idle interval once tasks age past the recent window.
+	if s.hasRecentUnreadAGYCompletedTasks(now) && maxIdle > defaultReconcileUnreadInterval {
 		maxIdle = defaultReconcileUnreadInterval
 		if maxIdle < fast {
 			maxIdle = fast
@@ -604,38 +611,66 @@ func (s *Server) reconcileSessionsOnce() {
 		lsMap[id] = st
 	}
 
-	var isOwn func(string) bool
+	// Pre-compute own-conversation and orphan-terminal maps BEFORE acquiring Machine.mu
+	// so ReconcileSessionsDetailed performs strictly O(1) in-memory lookups with zero sqlite3/disk I/O.
+	var ownConv map[string]bool
 	if s.deps.Companion != nil {
-		isOwn = func(id string) bool {
-			return s.deps.Companion.IsOwnHook(id, "", "")
+		ownConv = make(map[string]bool)
+		for id, st := range lsMap {
+			if st.PendingApproval || st.RunState == "RUN_STATE_RUNNING" {
+				if s.deps.Companion.IsOwnHook(id, "", "") {
+					ownConv[id] = true
+				}
+			}
 		}
 	}
-	isOrphanTerminal := func(convID string) bool {
+	orphanTerminal := make(map[string]bool)
+	for _, sess := range snapBefore.ActiveSessions {
+		convID := sess.ConversationID
+		if _, found := lsMap[convID]; found {
+			continue
+		}
+		if sess.AgentID != "" && sess.AgentID != agents.AgentAGY {
+			continue
+		}
 		if localOK {
 			if loc, ok := localConvs[convID]; ok {
 				if loc.WaitingForApproval {
-					return false
+					orphanTerminal[convID] = false
+					continue
 				}
 				if loc.Status == "CASCADE_RUN_STATUS_IDLE" {
-					return true
+					orphanTerminal[convID] = true
+					continue
 				}
 			} else if loc, ok := s.inspectLocalConversation(convID); ok {
 				if loc.WaitingForApproval {
-					return false
+					orphanTerminal[convID] = false
+					continue
 				}
 				if loc.Status == "CASCADE_RUN_STATUS_IDLE" {
-					return true
+					orphanTerminal[convID] = true
+					continue
 				}
 			}
 		}
 		tail := s.inspectTranscript(convID)
 		if !tail.Found {
-			return false
+			continue
 		}
-		if tail.IsPassiveWait {
-			return true
+		if tail.IsPassiveWait || (tail.IsTerminal && !tail.HasPendingToolCall) {
+			orphanTerminal[convID] = true
 		}
-		return tail.IsTerminal && !tail.HasPendingToolCall
+	}
+
+	var isOwn func(string) bool
+	if ownConv != nil {
+		isOwn = func(id string) bool {
+			return ownConv[id]
+		}
+	}
+	isOrphanTerminal := func(convID string) bool {
+		return orphanTerminal[convID]
 	}
 	res := s.deps.Machine.ReconcileSessionsDetailed(lsMap, isOwn, isOrphanTerminal)
 	s.notifyNewIDEApprovals(res.NewApprovals)
@@ -731,6 +766,13 @@ func (s *Server) handleQuotaRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLSConnect(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Dispatcher == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"lsConnected": false,
+		})
+		return
+	}
 	// Capture runtime LS context into memory ONLY (never logged, never persisted).
 	changed := s.deps.Dispatcher.UpdateLSContext(
 		r.Header.Get("X-AGY-LS-Address"),
@@ -754,15 +796,17 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	s.notifyReconcileActivity()
 
 	// Capture runtime LS context into memory ONLY (never logged, never persisted).
-	if s.deps.Dispatcher.UpdateLSContext(
-		r.Header.Get("X-AGY-LS-Address"),
-		r.Header.Get("X-AGY-CSRF-Token"),
-		r.Header.Get("X-AGY-Project-Id"),
-	) {
-		log.Printf("LS context updated from hook %s: %s", event, s.deps.Dispatcher.LSContextSummary())
-		s.triggerReconcileAsync()
+	if s.deps.Dispatcher != nil {
+		if s.deps.Dispatcher.UpdateLSContext(
+			r.Header.Get("X-AGY-LS-Address"),
+			r.Header.Get("X-AGY-CSRF-Token"),
+			r.Header.Get("X-AGY-Project-Id"),
+		) {
+			log.Printf("LS context updated from hook %s: %s", event, s.deps.Dispatcher.LSContextSummary())
+			s.triggerReconcileAsync()
+		}
+		s.broadcastLSStatusIfChanged()
 	}
-	s.broadcastLSStatusIfChanged()
 
 	var payload model.HookPayload
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
@@ -775,7 +819,7 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 
 	// Anti-self-loop filter: ignore hooks generated by our own companion brain agy process.
 	// IMPORTANT: PreToolUse must explicitly return {"decision":"allow"} (empty {} denies in Antigravity!).
-	if s.deps.Companion.IsOwnHook(payload.ConversationID, payload.TranscriptPath, payload.LastUserInput) {
+	if s.deps.Companion != nil && s.deps.Companion.IsOwnHook(payload.ConversationID, payload.TranscriptPath, payload.LastUserInput) {
 		if event == "PreToolUse" {
 			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
 		} else {

@@ -135,8 +135,20 @@ final class DaemonClient: @unchecked Sendable {
     var onVoiceDegraded: ((VoiceDegradedEvent) -> Void)?
     var onOwnerVoiceprintStatus: ((OwnerVoiceprintStatus) -> Void)?
 
+    private static let fallbackBaseURL: URL = {
+        var comps = URLComponents()
+        comps.scheme = "http"
+        comps.host = "127.0.0.1"
+        comps.port = 17388
+        return comps.url ?? URL(fileURLWithPath: "/")
+    }()
+
     init(baseURLString: String = "http://127.0.0.1:17388") {
-        self.baseURL = URL(string: baseURLString)!
+        if let parsed = URL(string: baseURLString), parsed.scheme != nil, parsed.host != nil {
+            self.baseURL = parsed
+        } else {
+            self.baseURL = Self.fallbackBaseURL
+        }
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20
         cfg.timeoutIntervalForResource = 60
@@ -231,20 +243,15 @@ final class DaemonClient: @unchecked Sendable {
 
     /// Cleanly restarts the managed agy-petd (and its voice-engine subprocess) from inside the App.
     func restartDaemon() async -> HealthResponse? {
-        let (oldSSE, oldWSLoop, oldWSTask): (Task<Void, Never>?, Task<Void, Never>?, URLSessionWebSocketTask?) = stateLock.withLock {
+        let oldSSE: Task<Void, Never>? = stateLock.withLock {
             _isShuttingDown = true
             let task = _sseTask
             _sseTask = nil
-            let wsLoop = _voiceWSLoopTask
-            _voiceWSLoopTask = nil
-            let wsTask = _voiceWSTask
-            _voiceWSTask = nil
-            _voiceWSConnected = false
-            return (task, wsLoop, wsTask)
+            return task
         }
         oldSSE?.cancel()
-        oldWSLoop?.cancel()
-        oldWSTask?.cancel(with: .goingAway, reason: nil)
+        stopVoiceWebSocket()
+        await notifyVoiceWSConnectedIfNeeded(false)
 
         await shutdownExistingDaemonAsync()
         terminateManagedProcessIfNeeded()
@@ -338,7 +345,7 @@ final class DaemonClient: @unchecked Sendable {
 
         // Fallback for legacy/hung agy-petd lacking POST /api/shutdown:
         // safely terminate ONLY a verified `agy-petd` listening on our port.
-        terminateStaleAgyPetdOnPort()
+        await terminateStaleAgyPetdOnPort()
         for _ in 0..<10 {
             try? await Task.sleep(nanoseconds: 150_000_000)
             if await checkHealth() == nil {
@@ -348,35 +355,46 @@ final class DaemonClient: @unchecked Sendable {
         terminateManagedProcessIfNeeded()
     }
 
-    private func terminateStaleAgyPetdOnPort() {
+    private func terminateStaleAgyPetdOnPort() async {
         let port = baseURL.port ?? 17388
-        let lsof = Process()
-        lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        lsof.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
-        let pipe = Pipe()
-        lsof.standardOutput = pipe
-        lsof.standardError = FileHandle.nullDevice
-        guard (try? lsof.run()) != nil else { return }
-        lsof.waitUntilExit()
-        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-        let pids = out.split(whereSeparator: \.isNewline).compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-        for pid in pids where pid > 1 {
-            // Verify command name is literally agy-petd before signaling.
-            let ps = Process()
-            ps.executableURL = URL(fileURLWithPath: "/bin/ps")
-            ps.arguments = ["-p", "\(pid)", "-o", "comm="]
-            let psPipe = Pipe()
-            ps.standardOutput = psPipe
-            ps.standardError = FileHandle.nullDevice
-            guard (try? ps.run()) != nil else { continue }
-            ps.waitUntilExit()
-            let comm = (String(data: psPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard comm.hasSuffix("agy-petd") else { continue }
+        let targetPIDs: [Int32] = await Task.detached(priority: .utility) {
+            let lsof = Process()
+            lsof.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+            lsof.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-t"]
+            let pipe = Pipe()
+            lsof.standardOutput = pipe
+            lsof.standardError = FileHandle.nullDevice
+            guard (try? lsof.run()) != nil else { return [] }
+            let outData = pipe.fileHandleForReading.readDataToEndOfFile()
+            lsof.waitUntilExit()
+            let out = String(data: outData, encoding: .utf8) ?? ""
+            let pids = out.split(whereSeparator: \.isNewline).compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+            var matched: [Int32] = []
+            for pid in pids where pid > 1 {
+                // Verify command name is literally agy-petd before signaling.
+                let ps = Process()
+                ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+                ps.arguments = ["-p", "\(pid)", "-o", "comm="]
+                let psPipe = Pipe()
+                ps.standardOutput = psPipe
+                ps.standardError = FileHandle.nullDevice
+                guard (try? ps.run()) != nil else { continue }
+                let psData = psPipe.fileHandleForReading.readDataToEndOfFile()
+                ps.waitUntilExit()
+                let comm = (String(data: psData, encoding: .utf8) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if comm.hasSuffix("agy-petd") {
+                    matched.append(pid)
+                }
+            }
+            return matched
+        }.value
+
+        for pid in targetPIDs {
             _ = kill(pid, SIGTERM)
             let deadline = Date().addingTimeInterval(1.0)
             while kill(pid, 0) == 0 && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.08)
+                try? await Task.sleep(nanoseconds: 80_000_000)
             }
             if kill(pid, 0) == 0 {
                 _ = kill(pid, SIGKILL)

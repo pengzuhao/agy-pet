@@ -20,24 +20,40 @@ Key design constraints:
 
 from __future__ import annotations
 
+import gc
 import logging
 import math
 import os
 import threading
 import time
 from dataclasses import dataclass, field
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
-try:
-    from scipy.signal import resample_poly as _scipy_resample_poly
+# Lazily populated on first non-16kHz resample so `--lazy` startup avoids importing scipy.
+HAS_SCIPY: bool | None = None
+_scipy_resample_poly: Any = None
 
-    HAS_SCIPY = True
-except Exception:  # pragma: no cover - exercised via unit tests mocking absence
-    _scipy_resample_poly = None
-    HAS_SCIPY = False
+
+def _get_scipy_resample_poly() -> Any:
+    global HAS_SCIPY, _scipy_resample_poly
+    if HAS_SCIPY is False:
+        return None
+    if _scipy_resample_poly is not None:
+        return _scipy_resample_poly
+    try:
+        from scipy.signal import resample_poly as _rp
+
+        _scipy_resample_poly = _rp
+        HAS_SCIPY = True
+        return _rp
+    except Exception:  # pragma: no cover - exercised via unit tests mocking absence
+        HAS_SCIPY = False
+        _scipy_resample_poly = None
+        return None
 
 logger = logging.getLogger("agy-pet.voice-engine.replay_detector")
 
@@ -163,11 +179,16 @@ def _resample_to_16k(samples: np.ndarray, sample_rate: int) -> np.ndarray:
     if sr <= 0:
         return samples.astype(np.float32, copy=False)
 
-    if HAS_SCIPY and _scipy_resample_poly is not None:
+    rp = _get_scipy_resample_poly()
+    if rp is not None:
         g = math.gcd(sr, DEFAULT_SAMPLE_RATE)
-        return _scipy_resample_poly(
-            samples, DEFAULT_SAMPLE_RATE // g, sr // g
-        ).astype(np.float32)
+        up = DEFAULT_SAMPLE_RATE // g
+        down = sr // g
+        if max(up, down) > 512:
+            frac = Fraction(DEFAULT_SAMPLE_RATE, sr).limit_denominator(256)
+            up, down = frac.numerator, frac.denominator
+        if 0 < up <= 512 and 0 < down <= 512:
+            return rp(samples, up, down).astype(np.float32)
 
     # Pure-numpy linear interpolation fallback (fast, zero extra deps)
     out_len = max(1, int(round(samples.size * float(DEFAULT_SAMPLE_RATE) / float(sr))))
@@ -598,6 +619,19 @@ class ReplayDetector:
         self._onnx_input_name: str | None = None
         self._onnx_loaded_path: str | None = None
         self._onnx_failed: bool = False
+
+    def is_loaded(self) -> bool:
+        return self._onnx_session is not None
+
+    def unload(self) -> None:
+        with self._onnx_lock:
+            had = self._onnx_session is not None
+            self._onnx_session = None
+            self._onnx_input_name = None
+            self._onnx_loaded_path = None
+            self._onnx_failed = False
+        if had:
+            gc.collect()
 
     def _resolve_onnx_model(self) -> Path | None:
         env_path = os.environ.get("AGY_PET_REPLAY_MODEL", "").strip()

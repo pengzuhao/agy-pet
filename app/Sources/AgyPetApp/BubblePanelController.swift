@@ -713,7 +713,7 @@ final class BubblePanelController: NSObject {
         let shouldShow = approvalQueueTotal > 1
         badge.isHidden = !shouldShow
         if shouldShow {
-            badge.setText("Needs You (\(approvalQueueIndex)/\(approvalQueueTotal))")
+            badge.setText("待你处理 (\(approvalQueueIndex)/\(approvalQueueTotal))")
         }
         rootView.layoutSubtreeIfNeeded()
         let fit = rootView.fittingSize
@@ -743,16 +743,16 @@ final class BubblePanelController: NSObject {
         if card.identifier != Self.approvalEnhancedCardID {
             card.identifier = Self.approvalEnhancedCardID
 
-            // Give the 4-button action bar (Allow / Deny / IDE / Jump) generous width so labels never clip.
+            let targetWidth = max(316.0, (392.0 * s).rounded())
             for constraint in card.constraints where constraint.firstAttribute == .width && constraint.relation == .equal {
-                constraint.constant = max(constraint.constant, (392.0 * s).rounded())
+                constraint.constant = max(constraint.constant, targetWidth)
             }
 
             if let bodyStack = card.bodyView.subviews.first as? NSStackView {
-                // 1. Insert queue count badge ("Needs You (1/N)") into headerRow
+                // 1. Insert queue count badge ("待你处理 (1/N)") into headerRow
                 if let headerRow = bodyStack.arrangedSubviews.first as? NSStackView {
                     let queueBadge = ApprovalQueueBadgeView(
-                        text: "Needs You (\(approvalQueueIndex)/\(max(2, approvalQueueTotal)))",
+                        text: "待你处理 (\(approvalQueueIndex)/\(max(2, approvalQueueTotal)))",
                         scale: s
                     )
                     queueBadge.isHidden = (approvalQueueTotal <= 1)
@@ -761,9 +761,10 @@ final class BubblePanelController: NSObject {
                     approvalQueueBadgeView = queueBadge
                 }
 
-                // 2. Append compact 1-click "↗ Jump" button to btnRow without altering Allow/Deny flow
+                // 2. Append compact 1-click Jump button to btnRow without altering Allow/Deny flow
                 if let btnRow = bodyStack.arrangedSubviews.last as? NSStackView {
-                    let jumpBtn = BubbleActionButton(title: "↗ Jump", style: .neutral, scale: s)
+                    let jumpTitle = (s < 0.85) ? "↗ 跳转" : "↗ Jump"
+                    let jumpBtn = BubbleActionButton(title: jumpTitle, style: .neutral, scale: s)
                     jumpBtn.toolTip = "跳转到对应 IDE / 终端窗口（不中断审批流程）"
                     jumpBtn.onClick = { [weak self] in
                         guard let self = self else { return }
@@ -776,13 +777,17 @@ final class BubblePanelController: NSObject {
                         }
                     }
                     btnRow.distribution = .fill
-                    btnRow.spacing = 6.0
+                    btnRow.spacing = (s < 0.85) ? 4.0 : 6.0
                     btnRow.addArrangedSubview(jumpBtn)
                     let buttons = btnRow.arrangedSubviews
                     if buttons.count == 4 {
+                        buttons[0].setContentHuggingPriority(.defaultLow, for: .horizontal)
+                        buttons[1].setContentHuggingPriority(.defaultLow, for: .horizontal)
+                        buttons[2].setContentHuggingPriority(.required, for: .horizontal)
+                        buttons[3].setContentHuggingPriority(.required, for: .horizontal)
+                        buttons[2].setContentCompressionResistancePriority(.required, for: .horizontal)
+                        buttons[3].setContentCompressionResistancePriority(.required, for: .horizontal)
                         buttons[0].widthAnchor.constraint(equalTo: buttons[1].widthAnchor).isActive = true
-                        buttons[2].widthAnchor.constraint(equalToConstant: (68.0 * s).rounded()).isActive = true
-                        buttons[3].widthAnchor.constraint(equalToConstant: (66.0 * s).rounded()).isActive = true
                     }
                 }
             }
@@ -979,77 +984,136 @@ final class BubblePanelController: NSObject {
 }
 
 
-// MARK: - Design Tokens
+// MARK: - Design Tokens (Adaptive Light/Dark Unified with CompanionStudioTheme)
 
 enum BubblePalette {
-    static let glassTop = NSColor(srgbRed: 0.106, green: 0.078, blue: 0.188, alpha: 0.86)
-    static let glassBottom = NSColor(srgbRed: 0.176, green: 0.110, blue: 0.282, alpha: 0.82)
-    static let glassBorder = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.000, alpha: 0.34)
-    static let topHighlight = NSColor(srgbRed: 1.000, green: 1.000, blue: 1.000, alpha: 0.22)
-    static let shadowColor = NSColor(srgbRed: 0.067, green: 0.039, blue: 0.149, alpha: 1.00)
+    static let glassTop = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.996, green: 0.994, blue: 0.990, alpha: 0.94),
+        dark: NSColor(srgbRed: 0.145, green: 0.145, blue: 0.160, alpha: 0.92)
+    )
+    static let glassBottom = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.978, green: 0.978, blue: 0.984, alpha: 0.92),
+        dark: NSColor(srgbRed: 0.120, green: 0.120, blue: 0.135, alpha: 0.90)
+    )
+    static let glassBorder = CompanionStudioTheme.cardBorder
+    static let topHighlight = CompanionStudioTheme.adaptive(
+        light: NSColor.white.withAlphaComponent(0.70),
+        dark: NSColor.white.withAlphaComponent(0.10)
+    )
+    static let shadowColor = CompanionStudioTheme.shadowColor
 
-    static let speakingBorder = NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: 0.75)
-    static let pausedBorder = NSColor(srgbRed: 0.992, green: 0.878, blue: 0.278, alpha: 0.62)
-    static let approvalBorder = NSColor(srgbRed: 0.984, green: 0.749, blue: 0.141, alpha: 0.50)
-    static let reportSuccessBorder = NSColor(srgbRed: 0.204, green: 0.827, blue: 0.600, alpha: 0.52)
-    static let reportErrorBorder = NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 0.56)
+    static let speakingBorder = CompanionStudioTheme.primaryTintBorder
+    static let pausedBorder = CompanionStudioTheme.amberTintBorder
+    static let approvalBorder = CompanionStudioTheme.amberTintBorder
+    static let reportSuccessBorder = CompanionStudioTheme.emeraldTintBorder
+    static let reportErrorBorder = CompanionStudioTheme.coralTintBorder
 
-    // Cute Casual Bubble Palette (soft cloud / pastel comic bubbles — clearly distinct from dark glass task cards)
-    static let cuteThoughtTop = NSColor(srgbRed: 1.000, green: 0.992, blue: 0.996, alpha: 0.97)
-    static let cuteThoughtBottom = NSColor(srgbRed: 0.953, green: 0.922, blue: 1.000, alpha: 0.96)
-    static let cuteThoughtBorder = NSColor(srgbRed: 0.824, green: 0.706, blue: 0.980, alpha: 0.88)
+    // Soft Casual Bubble Palette (crisp Light/Dark adaptive surfaces without neon glare)
+    static let cuteThoughtTop = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.998, green: 0.996, blue: 0.994, alpha: 0.97),
+        dark: NSColor(srgbRed: 0.165, green: 0.165, blue: 0.180, alpha: 0.95)
+    )
+    static let cuteThoughtBottom = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.968, green: 0.970, blue: 0.980, alpha: 0.96),
+        dark: NSColor(srgbRed: 0.140, green: 0.140, blue: 0.155, alpha: 0.94)
+    )
+    static let cuteThoughtBorder = CompanionStudioTheme.adaptive(
+        light: NSColor.separatorColor.withAlphaComponent(0.38),
+        dark: NSColor.white.withAlphaComponent(0.16)
+    )
 
-    static let cuteChatTop = NSColor(srgbRed: 1.000, green: 0.984, blue: 0.994, alpha: 0.97)
-    static let cuteChatBottom = NSColor(srgbRed: 0.988, green: 0.925, blue: 0.984, alpha: 0.96)
-    static let cuteChatBorder = NSColor(srgbRed: 0.933, green: 0.667, blue: 0.855, alpha: 0.86)
+    static let cuteChatTop = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.998, green: 0.996, blue: 0.992, alpha: 0.97),
+        dark: NSColor(srgbRed: 0.165, green: 0.165, blue: 0.182, alpha: 0.95)
+    )
+    static let cuteChatBottom = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.972, green: 0.972, blue: 0.982, alpha: 0.96),
+        dark: NSColor(srgbRed: 0.142, green: 0.142, blue: 0.158, alpha: 0.94)
+    )
+    static let cuteChatBorder = CompanionStudioTheme.adaptive(
+        light: NSColor.controlAccentColor.withAlphaComponent(0.32),
+        dark: NSColor.controlAccentColor.withAlphaComponent(0.38)
+    )
 
-    static let cuteJealousTop = NSColor(srgbRed: 1.000, green: 0.965, blue: 0.976, alpha: 0.97)
-    static let cuteJealousBottom = NSColor(srgbRed: 1.000, green: 0.898, blue: 0.937, alpha: 0.96)
-    static let cuteJealousBorder = NSColor(srgbRed: 0.976, green: 0.549, blue: 0.710, alpha: 0.90)
+    static let cuteJealousTop = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 1.000, green: 0.972, blue: 0.972, alpha: 0.97),
+        dark: NSColor(srgbRed: 0.210, green: 0.145, blue: 0.155, alpha: 0.95)
+    )
+    static let cuteJealousBottom = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.992, green: 0.942, blue: 0.946, alpha: 0.96),
+        dark: NSColor(srgbRed: 0.180, green: 0.125, blue: 0.135, alpha: 0.94)
+    )
+    static let cuteJealousBorder = CompanionStudioTheme.coralTintBorder
 
-    static let cuteVoiceEchoTop = NSColor(srgbRed: 0.965, green: 0.984, blue: 1.000, alpha: 0.97)
-    static let cuteVoiceEchoBottom = NSColor(srgbRed: 0.906, green: 0.953, blue: 1.000, alpha: 0.96)
-    static let cuteVoiceEchoBorder = NSColor(srgbRed: 0.580, green: 0.776, blue: 0.992, alpha: 0.86)
+    static let cuteVoiceEchoTop = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.965, green: 0.984, blue: 1.000, alpha: 0.97),
+        dark: NSColor(srgbRed: 0.135, green: 0.165, blue: 0.205, alpha: 0.95)
+    )
+    static let cuteVoiceEchoBottom = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.925, green: 0.960, blue: 0.995, alpha: 0.96),
+        dark: NSColor(srgbRed: 0.118, green: 0.145, blue: 0.182, alpha: 0.94)
+    )
+    static let cuteVoiceEchoBorder = CompanionStudioTheme.primaryTintBorder
 
-    static let cuteSpeakingBorder = NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: 0.96)
-    static let cutePausedBorder = NSColor(srgbRed: 0.961, green: 0.620, blue: 0.043, alpha: 0.88)
-    static let cuteTextMain = NSColor(srgbRed: 0.227, green: 0.137, blue: 0.325, alpha: 1.00)
-    static let cuteTextJealous = NSColor(srgbRed: 0.310, green: 0.102, blue: 0.212, alpha: 1.00)
-    static let cuteTextEcho = NSColor(srgbRed: 0.122, green: 0.235, blue: 0.388, alpha: 1.00)
-    static let cuteShadowColor = NSColor(srgbRed: 0.322, green: 0.196, blue: 0.490, alpha: 1.00)
-    static let cuteSpeakingShadow = NSColor(srgbRed: 0.910, green: 0.329, blue: 0.624, alpha: 1.00)
+    static let cuteSpeakingBorder = CompanionStudioTheme.primary.withAlphaComponent(0.75)
+    static let cutePausedBorder = CompanionStudioTheme.amber.withAlphaComponent(0.82)
+    static let cuteTextMain = NSColor.labelColor
+    static let cuteTextJealous = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.560, green: 0.120, blue: 0.180, alpha: 1.00),
+        dark: NSColor(srgbRed: 1.000, green: 0.780, blue: 0.800, alpha: 1.00)
+    )
+    static let cuteTextEcho = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.100, green: 0.250, blue: 0.450, alpha: 1.00),
+        dark: NSColor(srgbRed: 0.780, green: 0.900, blue: 1.000, alpha: 1.00)
+    )
+    static let cuteShadowColor = CompanionStudioTheme.shadowColor
+    static let cuteSpeakingShadow = CompanionStudioTheme.adaptive(
+        light: NSColor.controlAccentColor.withAlphaComponent(0.24),
+        dark: NSColor.controlAccentColor.withAlphaComponent(0.38)
+    )
 
-    static let tailFill = NSColor(srgbRed: 0.145, green: 0.098, blue: 0.243, alpha: 0.92)
+    static let tailFill = glassBottom
 
-    static let textMain = NSColor(srgbRed: 0.980, green: 0.961, blue: 1.000, alpha: 1.00)
-    static let toastText = NSColor(srgbRed: 0.961, green: 0.953, blue: 1.000, alpha: 1.00)
-    static let textSub = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.000, alpha: 0.78)
-    static let textMuted = NSColor(srgbRed: 0.847, green: 0.706, blue: 0.996, alpha: 0.64)
-    static let approvalSummary = NSColor(srgbRed: 0.988, green: 0.906, blue: 0.953, alpha: 1.00)
+    static let textMain = NSColor.labelColor
+    static let toastText = NSColor.labelColor
+    static let textSub = NSColor.secondaryLabelColor
+    static let textMuted = NSColor.tertiaryLabelColor
+    static let approvalSummary = NSColor.labelColor
 
-    static let accentLav = NSColor(srgbRed: 0.655, green: 0.545, blue: 0.980, alpha: 1.00)
-    static let accentPink = NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: 1.00)
-    static let accentGold = NSColor(srgbRed: 0.992, green: 0.902, blue: 0.541, alpha: 1.00)
+    static let accentLav = CompanionStudioTheme.primary
+    static let accentPink = CompanionStudioTheme.primary
+    static let accentGold = CompanionStudioTheme.amber
 
-    static let emeraldLight = NSColor(srgbRed: 0.204, green: 0.827, blue: 0.600, alpha: 1.00)
-    static let emerald = NSColor(srgbRed: 0.063, green: 0.725, blue: 0.506, alpha: 1.00)
-    static let emeraldDark = NSColor(srgbRed: 0.020, green: 0.588, blue: 0.412, alpha: 1.00)
+    static let emeraldLight = NSColor.systemGreen
+    static let emerald = NSColor.systemGreen
+    static let emeraldDark = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.045, green: 0.540, blue: 0.360, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.140, green: 0.680, blue: 0.440, alpha: 1.0)
+    )
 
-    static let amber = NSColor(srgbRed: 0.961, green: 0.620, blue: 0.043, alpha: 1.00)
-    static let yellowBright = NSColor(srgbRed: 0.992, green: 0.878, blue: 0.278, alpha: 1.00)
+    static let amber = NSColor.systemOrange
+    static let yellowBright = NSColor.systemYellow
 
-    static let roseLight = NSColor(srgbRed: 0.992, green: 0.643, blue: 0.686, alpha: 1.00)
-    static let rose = NSColor(srgbRed: 0.984, green: 0.443, blue: 0.522, alpha: 1.00)
-    static let redBright = NSColor(srgbRed: 0.937, green: 0.267, blue: 0.267, alpha: 1.00)
-    static let crimson = NSColor(srgbRed: 0.882, green: 0.114, blue: 0.282, alpha: 1.00)
+    static let roseLight = NSColor.systemRed
+    static let rose = NSColor.systemRed
+    static let redBright = NSColor.systemRed
+    static let crimson = CompanionStudioTheme.adaptive(
+        light: NSColor(srgbRed: 0.780, green: 0.140, blue: 0.200, alpha: 1.0),
+        dark: NSColor(srgbRed: 0.860, green: 0.240, blue: 0.280, alpha: 1.0)
+    )
 
-    static let skyBlue = NSColor(srgbRed: 0.220, green: 0.741, blue: 0.973, alpha: 1.00)
+    static let skyBlue = NSColor.systemBlue
 
-    static let insetDarkBg = NSColor(srgbRed: 0.059, green: 0.039, blue: 0.118, alpha: 0.48)
-    static let insetBorder = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.000, alpha: 0.18)
-    static let codeBg = NSColor(srgbRed: 0.039, green: 0.027, blue: 0.086, alpha: 0.72)
-    static let codeBorder = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.000, alpha: 0.22)
-    static let procRowBg = NSColor(srgbRed: 0.059, green: 0.039, blue: 0.118, alpha: 0.42)
+    static let insetDarkBg = CompanionStudioTheme.subtleSurface
+    static let insetBorder = CompanionStudioTheme.cardBorder
+    static let codeBg = CompanionStudioTheme.codeSurface
+    static let codeBorder = CompanionStudioTheme.cardBorder
+    static let procRowBg = CompanionStudioTheme.subtleSurface
+    static let dividerColor = CompanionStudioTheme.cardBorder
+    static let trackBg = CompanionStudioTheme.adaptive(
+        light: NSColor.labelColor.withAlphaComponent(0.10),
+        dark: NSColor.white.withAlphaComponent(0.12)
+    )
 }
 
 extension Set where Element == String {
@@ -1076,7 +1140,6 @@ final class BubbleRootView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        appearance = NSAppearance(named: .darkAqua)
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
@@ -1639,7 +1702,6 @@ final class CuteBubbleCardView: NSView {
 
         wantsLayer = true
         layer?.masksToBounds = false
-        layer?.shadowColor = isSpeaking ? BubblePalette.cuteSpeakingShadow.cgColor : BubblePalette.cuteShadowColor.cgColor
         layer?.shadowOpacity = isOlder ? 0.16 : (isSpeaking ? 0.34 : 0.24)
         layer?.shadowRadius = isOlder ? 7.0 : (isSpeaking ? 13.0 : 10.0)
         layer?.shadowOffset = CGSize(width: 0, height: -3)
@@ -1650,18 +1712,14 @@ final class CuteBubbleCardView: NSView {
 
         clipContainer.wantsLayer = true
         clipContainer.layer?.masksToBounds = true
-        clipContainer.layer?.borderWidth = isSpeaking ? 1.65 : 1.35
-        clipContainer.layer?.borderColor = resolvedBorder.cgColor
+        clipContainer.layer?.borderWidth = isSpeaking ? 1.5 : 1.15
         clipContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(clipContainer)
 
-        gradientLayer.colors = [topCol.cgColor, botCol.cgColor]
         gradientLayer.startPoint = CGPoint(x: 0.2, y: 0.0)
         gradientLayer.endPoint = CGPoint(x: 0.8, y: 1.0)
         clipContainer.layer?.addSublayer(gradientLayer)
 
-        // Subtle candy-like top sheen highlight
-        glossLayer.backgroundColor = NSColor.white.withAlphaComponent(0.70).cgColor
         clipContainer.layer?.addSublayer(glossLayer)
 
         bodyView.translatesAutoresizingMaskIntoConstraints = false
@@ -1678,6 +1736,52 @@ final class CuteBubbleCardView: NSView {
             bodyView.topAnchor.constraint(equalTo: clipContainer.topAnchor),
             bodyView.bottomAnchor.constraint(equalTo: clipContainer.bottomAnchor)
         ])
+        refreshAppearanceColors(topCol: topCol, botCol: botCol, borderCol: resolvedBorder)
+    }
+
+    private func resolvedColorsForVariant() -> (top: NSColor, bot: NSColor, border: NSColor) {
+        let topCol: NSColor
+        let botCol: NSColor
+        let baseBorder: NSColor
+        switch variant {
+        case .thought:
+            topCol = BubblePalette.cuteThoughtTop
+            botCol = BubblePalette.cuteThoughtBottom
+            baseBorder = BubblePalette.cuteThoughtBorder
+        case .chat:
+            topCol = BubblePalette.cuteChatTop
+            botCol = BubblePalette.cuteChatBottom
+            baseBorder = BubblePalette.cuteChatBorder
+        case .jealous:
+            topCol = BubblePalette.cuteJealousTop
+            botCol = BubblePalette.cuteJealousBottom
+            baseBorder = BubblePalette.cuteJealousBorder
+        case .voiceEcho:
+            topCol = BubblePalette.cuteVoiceEchoTop
+            botCol = BubblePalette.cuteVoiceEchoBottom
+            baseBorder = BubblePalette.cuteVoiceEchoBorder
+        }
+        let border = isSpeaking ? BubblePalette.cuteSpeakingBorder : (isPaused ? BubblePalette.cutePausedBorder : baseBorder)
+        return (topCol, botCol, border)
+    }
+
+    private func refreshAppearanceColors(topCol: NSColor, botCol: NSColor, borderCol: NSColor) {
+        layer?.shadowColor = CompanionStudioTheme.cgColor(
+            isSpeaking ? BubblePalette.cuteSpeakingShadow : BubblePalette.cuteShadowColor,
+            for: self
+        )
+        clipContainer.layer?.borderColor = CompanionStudioTheme.cgColor(borderCol, for: self)
+        gradientLayer.colors = [
+            CompanionStudioTheme.cgColor(topCol, for: self),
+            CompanionStudioTheme.cgColor(botCol, for: self)
+        ]
+        glossLayer.backgroundColor = CompanionStudioTheme.cgColor(BubblePalette.topHighlight, for: self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let cols = resolvedColorsForVariant()
+        refreshAppearanceColors(topCol: cols.top, botCol: cols.bot, borderCol: cols.border)
     }
 
     required init?(coder: NSCoder) {
@@ -1748,7 +1852,7 @@ final class CuteBubbleCardView: NSView {
     }
 }
 
-// MARK: - Frosted Deep-Violet Glass Card
+// MARK: - Frosted Adaptive Glass Card
 
 final class GlassOverlayView: NSView {
     private let gradientLayer = CAGradientLayer()
@@ -1762,17 +1866,29 @@ final class GlassOverlayView: NSView {
         wantsLayer = true
         layer?.masksToBounds = true
 
-        gradientLayer.colors = [BubblePalette.glassTop.cgColor, BubblePalette.glassBottom.cgColor]
         gradientLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
-        gradientLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+        gradientLayer.endPoint = CGPoint(x: 0.0, y: 1.0)
         layer?.addSublayer(gradientLayer)
 
-        topHighlightLayer.backgroundColor = BubblePalette.topHighlight.cgColor
         layer?.addSublayer(topHighlightLayer)
+        refreshColors()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    private func refreshColors() {
+        gradientLayer.colors = [
+            CompanionStudioTheme.cgColor(BubblePalette.glassTop, for: self),
+            CompanionStudioTheme.cgColor(BubblePalette.glassBottom, for: self)
+        ]
+        topHighlightLayer.backgroundColor = CompanionStudioTheme.cgColor(BubblePalette.topHighlight, for: self)
     }
 
     override func layout() {
@@ -1824,26 +1940,23 @@ final class GlassCardView: NSView {
 
         wantsLayer = true
         layer?.masksToBounds = false
-        layer?.shadowColor = BubblePalette.shadowColor.cgColor
-        layer?.shadowOpacity = (style == .older) ? 0.36 : 0.52
-        layer?.shadowRadius = (style == .older) ? 8.0 : 12.0
-        layer?.shadowOffset = CGSize(width: 0, height: -4)
+        layer?.shadowOpacity = (style == .older) ? 0.55 : 0.85
+        layer?.shadowRadius = (style == .older) ? 8.0 : 14.0
+        layer?.shadowOffset = CGSize(width: 0, height: -5)
 
         if style == .older {
-            alphaValue = 0.84
+            alphaValue = 0.86
         }
 
         clipContainer.wantsLayer = true
         clipContainer.layer?.masksToBounds = true
         clipContainer.layer?.borderWidth = 1.0
-        clipContainer.layer?.borderColor = borderColor(for: style).cgColor
         clipContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(clipContainer)
 
-        effectView.material = .hudWindow
+        effectView.material = .popover
         effectView.blendingMode = .behindWindow
         effectView.state = .active
-        effectView.appearance = NSAppearance(named: .darkAqua)
         effectView.wantsLayer = true
         effectView.layer?.masksToBounds = true
         effectView.translatesAutoresizingMaskIntoConstraints = false
@@ -1877,10 +1990,21 @@ final class GlassCardView: NSView {
             bodyView.topAnchor.constraint(equalTo: clipContainer.topAnchor),
             bodyView.bottomAnchor.constraint(equalTo: clipContainer.bottomAnchor)
         ])
+        refreshColors()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    private func refreshColors() {
+        layer?.shadowColor = CompanionStudioTheme.cgColor(BubblePalette.shadowColor, for: self)
+        clipContainer.layer?.borderColor = CompanionStudioTheme.cgColor(borderColor(for: style), for: self)
     }
 
     private func borderColor(for style: Style) -> NSColor {
@@ -1992,12 +2116,10 @@ final class ApprovalQueueBadgeView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.borderWidth = 1.0
-        layer?.backgroundColor = NSColor(srgbRed: 0.961, green: 0.451, blue: 0.086, alpha: 0.28).cgColor
-        layer?.borderColor = NSColor(srgbRed: 0.992, green: 0.749, blue: 0.240, alpha: 0.58).cgColor
         translatesAutoresizingMaskIntoConstraints = false
 
         label.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5 * s, weight: .semibold)
-        label.textColor = NSColor(srgbRed: 1.0, green: 0.945, blue: 0.800, alpha: 1.0)
+        label.textColor = CompanionStudioTheme.amber
         label.drawsBackground = false
         label.isBezeled = false
         label.isBordered = false
@@ -2017,10 +2139,21 @@ final class ApprovalQueueBadgeView: NSView {
         ])
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+        refreshColors()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    private func refreshColors() {
+        layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.amberTintFill, for: self)
+        layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.amberTintBorder, for: self)
     }
 
     func setText(_ text: String) {

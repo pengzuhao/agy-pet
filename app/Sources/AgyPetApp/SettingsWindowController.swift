@@ -34,6 +34,9 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
     private var lastPushedConfig: AppConfig?
     private var lastBootstrapSignature: String = ""
     private var activeWebTab: String = "general"
+    var isShowingSecurityTab: Bool {
+        isWebLoaded && window?.isVisible == true && activeWebTab == "security"
+    }
     private var idleTeardownTimer: Timer?
     private var latestPreviewReqId: String = ""
 
@@ -441,21 +444,23 @@ final class SettingsWindowController: NSObject, WKNavigationDelegate, NSWindowDe
         wv.navigationDelegate = self
         container.addSubview(wv)
 
-        // Native macOS titlebar drag strip (clear of the red/yellow/green traffic lights at x: 0..78).
-        let topDragBar = SettingsTitlebarDragView(frame: NSRect(
+        // Native macOS titlebar drag strip restricted strictly to the non-interactive left sidebar
+        // header (clear of traffic lights at x: 0..78 and never overlapping top right-pane HTML controls).
+        let sidebarDragWidth: CGFloat = 176
+        let topSidebarDragBar = SettingsTitlebarDragView(frame: NSRect(
             x: 78,
             y: rect.height - 36,
-            width: max(0, rect.width - 78),
+            width: max(0, sidebarDragWidth - 78),
             height: 36
         ))
-        topDragBar.autoresizingMask = [.width, .minYMargin]
-        container.addSubview(topDragBar)
+        topSidebarDragBar.autoresizingMask = [.maxXMargin, .minYMargin]
+        container.addSubview(topSidebarDragBar)
 
         // Native drag zone over the top-left AGY-Pet brand header (strictly above the first nav button).
         let brandDragZone = SettingsTitlebarDragView(frame: NSRect(
             x: 0,
             y: rect.height - 90,
-            width: 204,
+            width: sidebarDragWidth,
             height: 54
         ))
         brandDragZone.autoresizingMask = [.maxXMargin, .minYMargin]

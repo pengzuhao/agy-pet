@@ -1271,5 +1271,17 @@ func writeAtomic(path string, cfg model.Config) error {
 		os.Remove(tmpName)
 		return err
 	}
-	return os.Rename(tmpName, path)
+	if err := os.Rename(tmpName, path); err != nil {
+		if runtime.GOOS == "windows" {
+			_ = os.Remove(path)
+			if err2 := os.Rename(tmpName, path); err2 != nil {
+				_ = os.Remove(tmpName)
+				return err2
+			}
+			return nil
+		}
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }

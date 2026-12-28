@@ -835,7 +835,7 @@ func (s *Server) runVoiceShowcase(ctx context.Context, gen uint64, cfg model.Con
 	s.deps.Machine.SetState(model.StateSpeaking, intro, emotion, 5000, "chat", 0)
 
 	var audioHold time.Duration
-	if cfg.TTSEnabled && s.deps.TTS.Status() == tts.StatusReady {
+	if cfg.TTSEnabled && s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
 		ttsCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		id, wavDur, ok := s.synthesizeCached(ttsCtx, intro, cfg.VoiceID, emotion, voiceSpeed(cfg.VoiceID))
 		cancel()

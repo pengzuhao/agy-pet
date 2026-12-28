@@ -29,6 +29,7 @@ import threading
 import time
 import unittest
 import wave
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -249,8 +250,17 @@ class TestSTTEngine(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertTrue(res["modelLoaded"])
         self.assertEqual(res["idleUnloadSec"], 300)
-        self.assertIsNot(eng._idle_timer, first_timer)
+        # Reuses existing armed timer (no OS thread spawn/cancel churn) while advancing _last_used
+        self.assertIs(eng._idle_timer, first_timer)
         self.assertGreater(eng._last_used, first_used)
+
+        # If the armed timer wakes up while _last_used is fresh, it reschedules instead of unloading
+        eng._idle_timer = threading.current_thread()  # type: ignore[assignment]
+        eng._on_idle_timeout()
+        self.assertIsNotNone(eng._model)
+        self.assertIsNotNone(eng._idle_timer)
+        self.assertIsNot(eng._idle_timer, first_timer)
+        first_timer.cancel()
         eng.unload()
 
     def test_trim_silence_fixes_global_rms_dilution_and_caps_max_tokens(self) -> None:
@@ -1072,10 +1082,13 @@ class TestFastAPIEndpoints(unittest.TestCase):
             "total_ms=",
             "audio_sec=0.50",
             "rtf=",
-            "chunks=2",
+            "chunks=3",
             "cancelled=False",
         ):
             self.assertIn(token, line)
+        # Verify final streaming PCM samples have a smooth fade-out toward zero
+        pcm_samples = np.frombuffer(body, dtype="<i2").astype(np.float32) / 32768.0
+        self.assertLess(abs(float(pcm_samples[-1])), 0.01)
 
         # 2) Pre-first-chunk cancel logs cancelled=True, chunks=0, audio_sec=0.00
         slow_chunk = make_sine_float(330.0, 0.2, sr=24000, amp=0.3)
@@ -1521,14 +1534,22 @@ class TestMemoryReleaseAndLowMemPolicy(unittest.TestCase):
                 # Adding voice_4 evicts voice_1 (LRU), keeping voice_0
                 backend._load_ref_audio_mx(paths[4])
                 self.assertEqual(len(backend._ref_audio_cache), 4)
-                keys = [Path(k).name for k in backend._ref_audio_cache.keys()]
+                keys = [Path(k[0]).name for k in backend._ref_audio_cache.keys()]
                 self.assertEqual(keys, ["voice_2.wav", "voice_3.wav", "voice_0.wav", "voice_4.wav"])
 
                 # Adding voice_5 evicts voice_2
                 backend._load_ref_audio_mx(paths[5])
                 self.assertEqual(len(backend._ref_audio_cache), 4)
-                keys2 = [Path(k).name for k in backend._ref_audio_cache.keys()]
+                keys2 = [Path(k[0]).name for k in backend._ref_audio_cache.keys()]
                 self.assertEqual(keys2, ["voice_3.wav", "voice_0.wav", "voice_4.wav", "voice_5.wav"])
+
+                # Updating mtime_ns invalidates cached entry for that file without growing cache
+                st_before = paths[5].stat()
+                os.utime(paths[5], ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000))
+                calls_before = len(load_calls)
+                backend._load_ref_audio_mx(paths[5])
+                self.assertEqual(len(load_calls), calls_before + 1)
+                self.assertEqual(len(backend._ref_audio_cache), 4)
 
     def test_low_mem_mode_env_and_default_tts_idle_cap(self) -> None:
         # Existing default constant and CLI arg parsing remain unchanged
@@ -2626,6 +2647,689 @@ class TestVoiceEngineFailClosedAndHardening(unittest.TestCase):
         self.assertFalse(d_unlocked["filtered"])
         self.assertEqual(d_unlocked["text"], "Gemini 娘")
         self.assertEqual(seen_verified, [True, False])
+
+
+class TestAuditFixes(unittest.TestCase):
+    """Regression tests covering P0/P1/P2 audit fixes across voice-engine."""
+
+    def test_mlx_load_holds_metal_lock_and_checks_loaded_inside_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            vd_dir = tmp / "qwen3-tts-voicedesign"
+            vd_dir.mkdir()
+            (vd_dir / "config.json").write_text("{}", encoding="utf-8")
+            (vd_dir / "model.safetensors").write_bytes(b"fake")
+
+            metal_lock = threading.Lock()
+            backend = server.MlxQwenVoiceDesignBackend(tmp, metal_lock=metal_lock)
+            lock_during_load: list[bool] = []
+            lock_during_cfg: list[bool] = []
+
+            def _fake_load_model(ref: str):
+                lock_during_load.append(metal_lock.locked())
+                return SimpleNamespace(config=SimpleNamespace(tts_model_type="voice_design"))
+
+            def _fake_cfg(*args, **kwargs):
+                lock_during_cfg.append(metal_lock.locked())
+                return 256
+
+            fake_utils = SimpleNamespace(load_model=_fake_load_model)
+            with (
+                mock.patch.dict(
+                    sys.modules,
+                    {
+                        "mlx_audio": SimpleNamespace(),
+                        "mlx_audio.tts": SimpleNamespace(),
+                        "mlx_audio.tts.utils": fake_utils,
+                    },
+                ),
+                mock.patch.object(server, "_configure_mlx_limits", side_effect=_fake_cfg),
+            ):
+                backend.load()
+
+            self.assertEqual(lock_during_cfg, [True])
+            self.assertEqual(lock_during_load, [True])
+            self.assertFalse(metal_lock.locked())
+
+            # Re-check inside lock: if unloaded while waiting for lock, must raise RuntimeError
+            backend._model = SimpleNamespace(config=SimpleNamespace(tts_model_type="voice_design"))
+            backend.loaded = True
+            fake_mx = SimpleNamespace(
+                random=SimpleNamespace(seed=lambda s: None),
+                clear_cache=lambda: None,
+            )
+
+            def _unload_while_waiting() -> None:
+                time.sleep(0.03)
+                backend._model = None
+                backend.loaded = False
+                metal_lock.release()
+
+            metal_lock.acquire()
+            th = threading.Thread(target=_unload_while_waiting, daemon=True)
+            th.start()
+            with mock.patch.dict(sys.modules, {"mlx": SimpleNamespace(core=fake_mx), "mlx.core": fake_mx}):
+                with self.assertRaises(RuntimeError):
+                    list(
+                        backend.synthesize_stream(
+                            text="hello",
+                            voice_cfg={"id": "neko_sweet", "seed": 1024},
+                            emotion_cfg={"gainDb": 0.0, "speedScale": 1.0},
+                            speed=1.0,
+                        )
+                    )
+            th.join(timeout=2.0)
+
+    def test_kokoro_rechecks_loaded_inside_lock(self) -> None:
+        backend = server.KokoroSherpaBackend(Path("/nonexistent"))
+        backend.loaded = True
+        backend._tts = SimpleNamespace(num_speakers=10, generate=lambda *a, **kw: None)
+
+        def _unload_holder() -> None:
+            time.sleep(0.03)
+            backend._tts = None
+            backend.loaded = False
+            backend._lock.release()
+
+        backend._lock.acquire()
+        th = threading.Thread(target=_unload_holder, daemon=True)
+        th.start()
+        with self.assertRaises(RuntimeError):
+            backend.synthesize("hi", {"kokoro": {"sid": 1}}, {"speedScale": 1.0}, 1.0)
+        th.join(timeout=2.0)
+
+    def test_unload_tts_defers_while_in_flight_and_returns_409_busy(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            voices_path = tmp / "voices.json"
+            voices_path.write_text(
+                json.dumps(
+                    {
+                        "defaultVoiceId": "neko_sweet",
+                        "voices": [{"id": "neko_sweet", "name": "Test", "seed": 1024}],
+                        "emotions": {"neutral": {"gainDb": 0.0, "speedScale": 1.0}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            eng = server.VoiceEngine(voices_path, tmp, requested_backend="say", lazy=True)
+            dummy = _DummyStreamingBackend([(make_sine_float(240.0, 0.2, sr=24000), 24000)])
+            eng.active_backend = dummy
+            app = server.create_app(eng, auth_token="")
+
+            eng.begin_tts_use()
+            try:
+                # Direct unload_tts with short timeout refuses while in-flight
+                self.assertFalse(eng.unload_tts(wait_timeout_sec=0.05))
+                self.assertIs(eng.active_backend, dummy)
+                self.assertTrue(dummy.loaded)
+
+                # HTTP /tts/unload returns graceful 409 busy when still in flight
+                with mock.patch.object(eng, "unload_tts", return_value=False):
+                    code_busy, _, body_busy = call_asgi(app, "POST", "/tts/unload")
+                self.assertEqual(code_busy, 409)
+                d_busy = json.loads(body_busy.decode("utf-8"))
+                self.assertFalse(d_busy["ok"])
+                self.assertTrue(d_busy["busy"])
+                self.assertTrue(d_busy["modelLoaded"])
+            finally:
+                eng.end_tts_use()
+
+            # Once drained, unload_tts succeeds
+            self.assertTrue(eng.unload_tts(wait_timeout_sec=0.5))
+            self.assertIsNone(eng.active_backend)
+
+    def test_stt_in_flight_blocks_unload_and_load_lock_serializes_concurrent_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            qdir = tmp / "qwen3-asr-0.6b-8bit"
+            qdir.mkdir()
+            (qdir / "config.json").write_text("{}", encoding="utf-8")
+            (qdir / "model.safetensors").write_bytes(b"fake")
+
+            load_count = 0
+            load_entered = threading.Event()
+
+            def _slow_load_stt(ref: str):
+                nonlocal load_count
+                load_count += 1
+                load_entered.set()
+                time.sleep(0.08)
+                return SimpleNamespace(generate=lambda *a, **kw: SimpleNamespace(text="你好测试", language="Chinese"))
+
+            eng = stt.LocalSTTEngine(tmp, threading.Lock(), idle_unload_sec=15)
+            fake_stt_mod = SimpleNamespace(load=_slow_load_stt)
+            with mock.patch.dict(
+                sys.modules,
+                {"mlx_audio": SimpleNamespace(), "mlx_audio.stt": fake_stt_mod},
+            ):
+                results: list[str] = []
+
+                def _worker() -> None:
+                    results.append(eng.ensure_loaded("qwen3_asr"))
+
+                t1 = threading.Thread(target=_worker)
+                t2 = threading.Thread(target=_worker)
+                t1.start()
+                load_entered.wait(timeout=1.0)
+                t2.start()
+                t1.join(timeout=3.0)
+                t2.join(timeout=3.0)
+
+            self.assertEqual(results, ["qwen3_asr", "qwen3_asr"])
+            self.assertEqual(load_count, 1, "concurrent ensure_loaded must not double-load")
+
+            # While _in_flight > 0, unload(wait_timeout_sec=0.05) and idle timeout must NOT unload
+            eng._in_flight = 1
+            eng._last_used = time.monotonic() - 999.0
+            self.assertFalse(eng.unload(wait_timeout_sec=0.05))
+            self.assertIsNotNone(eng._model)
+            eng._idle_timer = threading.current_thread()  # type: ignore[assignment]
+            eng._on_idle_timeout()
+            self.assertIsNotNone(eng._model)
+            eng._in_flight = 0
+            self.assertTrue(eng.unload(wait_timeout_sec=0.5))
+            self.assertIsNone(eng._model)
+
+    def test_stt_filtered_rollback_only_resets_default_session_not_all(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            voices_path = tmp / "voices.json"
+            voices_path.write_text(
+                json.dumps(
+                    {
+                        "defaultVoiceId": "neko_sweet",
+                        "voices": [{"id": "neko_sweet", "name": "Test", "seed": 1024}],
+                        "emotions": {"neutral": {"gainDb": 0.0, "speedScale": 1.0}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            eng = server.VoiceEngine(voices_path, tmp, requested_backend="say", lazy=True)
+            app = server.create_app(eng, auth_token="")
+            mgr = eng.speaker_gate
+
+            e_other = np.zeros(192, dtype=np.float32)
+            e_other[0] = 1.0
+            e_def = np.zeros(192, dtype=np.float32)
+            e_def[1] = 1.0
+            with mgr._sessions_lock:
+                other = mgr._get_or_create_session_locked("other_session", "balanced")
+                other.enroll_initial(e_other, speech_sec=2.5)
+
+            wav_bytes = float_to_wav_bytes(make_sine_float(260.0, 2.0, sr=16000, amp=0.20), sr=16000)
+
+            class _EmptyQwen:
+                def generate(self, samples, **kwargs):
+                    return SimpleNamespace(text="", language="Chinese")
+
+            eng.stt._model = _EmptyQwen()
+            eng.stt._loaded_backend = "qwen3_asr"
+            eng.stt._loaded_impl = "mlx"
+            eng.stt.ensure_loaded = mock.MagicMock(return_value="qwen3_asr")
+
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_def),
+            ):
+                # Omitting session_id normalizes to "default"; empty transcript triggers rollback
+                code, _, body = call_asgi(
+                    app,
+                    "POST",
+                    "/stt/transcribe",
+                    body=wav_bytes,
+                    headers={"content-type": "audio/wav"},
+                    query_string="speaker_lock=true&allow_enroll=true",
+                )
+            self.assertEqual(code, 200)
+            data = json.loads(body.decode("utf-8"))
+            self.assertTrue(data["filtered"])
+            self.assertEqual(data["lockState"], "unlocked")
+            # Crucial: "other_session" MUST NOT have been wiped!
+            self.assertEqual(mgr.status(session_id="other_session")["lockState"], "locked")
+            eng.unload()
+
+    def test_stt_unload_unloads_speaker_gate_and_model_loaded_includes_tse(self) -> None:
+        import replay_detector
+        import speaker_gate
+        import turn_detect
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            voices_path = tmp / "voices.json"
+            voices_path.write_text(
+                json.dumps(
+                    {
+                        "defaultVoiceId": "neko_sweet",
+                        "voices": [{"id": "neko_sweet", "name": "Test", "seed": 1024}],
+                        "emotions": {"neutral": {"gainDb": 0.0, "speedScale": 1.0}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            eng = server.VoiceEngine(voices_path, tmp, requested_backend="say", lazy=True, num_threads=3)
+            self.assertEqual(eng.speaker_gate.tse.num_threads, 3)
+
+            # TSE loaded must be reflected in SpeakerGateManager.model_loaded()
+            self.assertFalse(eng.speaker_gate.model_loaded())
+            eng.speaker_gate.tse._voxlock_cache = ("/tmp/ref.wav", 123, object())
+            self.assertTrue(eng.speaker_gate.model_loaded())
+
+            app = server.create_app(eng, auth_token="")
+            code, _, _ = call_asgi(app, "POST", "/stt/unload")
+            self.assertEqual(code, 200)
+            self.assertFalse(eng.speaker_gate.model_loaded())
+            self.assertIsNone(eng.speaker_gate.tse._voxlock_cache)
+
+            # TurnDetector & ReplayDetector unload() + TurnDetector SessionOptions threads
+            td_det = turn_detect.TurnDetector(tmp)
+            td_det._onnx_session = object()
+            td_det._onnx_checked = True
+            self.assertTrue(td_det.is_loaded())
+            td_det.unload()
+            self.assertFalse(td_det.is_loaded())
+            self.assertFalse(td_det._onnx_checked)
+
+            rp_det = replay_detector.ReplayDetector(tmp)
+            rp_det._onnx_session = object()
+            self.assertTrue(rp_det.is_loaded())
+            rp_det.unload()
+            self.assertFalse(rp_det.is_loaded())
+
+            # TurnDetector._ensure_onnx_session configures intra=1, inter=1
+            fake_model = tmp / "smart-turn-v3.onnx"
+            fake_model.write_bytes(b"fake")
+            captured_opts: list[Any] = []
+
+            class _FakeOpts:
+                def __init__(self) -> None:
+                    self.intra_op_num_threads = 0
+                    self.inter_op_num_threads = 0
+
+            def _fake_session(path, sess_options=None, providers=None):
+                captured_opts.append(sess_options)
+                return object()
+
+            fake_ort = SimpleNamespace(SessionOptions=_FakeOpts, InferenceSession=_fake_session)
+            with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort}):
+                td_det._ensure_onnx_session()
+            self.assertEqual(len(captured_opts), 1)
+            self.assertEqual(captured_opts[0].intra_op_num_threads, 1)
+            self.assertEqual(captured_opts[0].inter_op_num_threads, 1)
+
+    def test_guest_wake_candidate_emb_isolated_from_concurrent_overwrite(self) -> None:
+        import speaker_gate
+
+        with tempfile.TemporaryDirectory() as td:
+            mgr = speaker_gate.SpeakerGateManager(Path(td), voice_data_dir=Path(td))
+            e_owner = np.zeros(192, dtype=np.float32)
+            e_owner[0] = 1.0
+            e_guest_a = np.zeros(192, dtype=np.float32)
+            e_guest_a[1] = 1.0
+            e_guest_b = np.zeros(192, dtype=np.float32)
+            e_guest_b[2] = 1.0
+
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e_owner),
+            ):
+                mgr.enroll_owner(make_sine_float(240.0, 4.0, sr=16000, amp=0.18), min_speech_sec=3.0)
+
+            clip = make_sine_float(240.0, 1.5, sr=16000, amp=0.15)
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "_check_guest_wake_replay_blocked", return_value=False),
+            ):
+                with mock.patch.object(mgr, "extract_embedding", return_value=e_guest_a):
+                    res_a = mgr.evaluate(clip, session_id="race_s", neural_vad=False, speaker_lock=True, allow_guest_wake=True)
+                # Concurrent request B overwrites sess.pending_guest_emb before A finishes ASR
+                with mock.patch.object(mgr, "extract_embedding", return_value=e_guest_b):
+                    res_b = mgr.evaluate(clip, session_id="race_s", neural_vad=False, speaker_lock=True, allow_guest_wake=True)
+
+            self.assertTrue(res_a.guest_wake_candidate)
+            self.assertIsNotNone(res_a.pending_guest_emb)
+            self.assertTrue(res_b.guest_wake_candidate)
+            # Promoting with A's carried candidate_emb must install A (NOT hijacked by B!)
+            promo = mgr.promote_pending_guest("race_s", candidate_emb=res_a.pending_guest_emb)
+            self.assertTrue(promo["promoted"])
+            with mgr._sessions_lock:
+                sess = mgr._sessions["race_s"]
+                self.assertTrue(np.allclose(sess.guest_centroid, e_guest_a))
+
+    def test_coprime_sample_rate_guard_and_wav_sr_validation(self) -> None:
+        import replay_detector
+        import tse_extractor
+
+        sig = make_sine_float(300.0, 0.25, sr=44101, amp=0.2)
+        t0 = time.perf_counter()
+        out_srv = server._resample_mono_float(sig, 44101, 24000)
+        out_stt, _ = stt._decode_audio_to_16k_mono(float_to_wav_bytes(sig, sr=44101))
+        out_rp = replay_detector._resample_to_16k(sig, 44101)
+        out_tse = tse_extractor._sanitize_audio_16k(sig, sample_rate=44101)
+        elapsed = time.perf_counter() - t0
+
+        self.assertLess(elapsed, 2.0, f"coprime resampling took too long: {elapsed:.2f}s")
+        self.assertGreater(out_srv.size, 5000)
+        self.assertGreater(out_stt.size, 3500)
+        self.assertGreater(out_rp.size, 3500)
+        self.assertGreater(out_tse.size, 3500)
+
+        # WAV with sr > 192000 must raise ValueError
+        bad_wav = float_to_wav_bytes(np.zeros(100, dtype=np.float32), sr=250000)
+        with self.assertRaises(ValueError):
+            stt._decode_audio_to_16k_mono(bad_wav)
+
+    def test_vpio_agc_trim_silence_and_long_audio_pause_splitting(self) -> None:
+        sr = 16000
+        rng = np.random.default_rng(77)
+
+        # 1) Pure stationary elevated VPIO-AGC broadband noise + isolated 20ms click -> rejected
+        pure_agc = rng.normal(0.0, 0.017, int(2.0 * sr)).astype(np.float32)
+        pure_agc[8000 : 8000 + 320] = make_sine_float(900.0, 0.02, sr=sr, amp=0.20)
+        trimmed_noise, _, has_sp_noise = stt.trim_silence_pcm(pure_agc, sr)
+        self.assertFalse(has_sp_noise)
+        self.assertEqual(trimmed_noise.size, 0)
+
+        # 2) Real speech + 1.5s trailing elevated VPIO-AGC noise -> trims trailing noise cleanly
+        speech_plus_agc = np.concatenate(
+            [
+                make_sine_float(260.0, 1.0, sr=sr, amp=0.18),
+                rng.normal(0.0, 0.015, int(1.5 * sr)).astype(np.float32),
+            ]
+        )
+        trimmed_sp, trimmed_ms, has_sp = stt.trim_silence_pcm(speech_plus_agc, sr)
+        self.assertTrue(has_sp)
+        self.assertGreater(trimmed_ms, 800)
+        self.assertLess(trimmed_sp.size / float(sr), 1.6)
+
+        # 3) >25s audio splits at the quiet pause within ±1.5s of 25.0s
+        loud_a = make_sine_float(240.0, 24.1, sr=sr, amp=0.20)
+        pause = np.zeros(int(0.4 * sr), dtype=np.float32)  # quiet gap at 24.1..24.5s (within ±1.5s of 25s)
+        loud_b = make_sine_float(240.0, 5.5, sr=sr, amp=0.20)
+        long_audio = np.concatenate([loud_a, pause, loud_b])
+        segs = stt._split_long_audio_at_pauses(long_audio, sr, max_seg_sec=25.0, search_radius_sec=1.5)
+        self.assertEqual(len(segs), 2)
+        split_sec = segs[0].size / float(sr)
+        self.assertGreaterEqual(split_sec, 24.05)
+        self.assertLessEqual(split_sec, 24.55)
+
+    def test_neural_vad_drains_inside_feed_loop(self) -> None:
+        import speaker_gate
+
+        class _MockStreamingVAD:
+            def __init__(self) -> None:
+                self._buf: list[Any] = []
+                self.max_pending = 0
+                self.chunks = 0
+
+            def reset(self) -> None:
+                self._buf.clear()
+                self.chunks = 0
+
+            def accept_waveform(self, chunk: np.ndarray) -> None:
+                self.chunks += 1
+                if self.chunks % 10 == 0:
+                    self._buf.append(SimpleNamespace(samples=make_sine_float(240.0, 0.16, sr=16000, amp=0.2), start=0))
+                    self.max_pending = max(self.max_pending, len(self._buf))
+
+            def flush(self) -> None:
+                pass
+
+            def empty(self) -> bool:
+                return len(self._buf) == 0
+
+            @property
+            def front(self) -> Any:
+                return self._buf[0]
+
+            def pop(self) -> None:
+                self._buf.pop(0)
+
+        vad = speaker_gate.NeuralVADFilter(Path("/nonexistent"))
+        mock_vad = _MockStreamingVAD()
+        vad._vad = mock_vad
+        vad._window_size = 256
+        vad._loaded_backend = "ten_vad"
+        res = vad.extract_speech(np.zeros(256 * 50, dtype=np.float32))
+        self.assertEqual(mock_vad.max_pending, 1, "VAD queue must be drained inside feed loop")
+        self.assertEqual(res.segments_count, 5)
+
+    def test_p2_polish_seed_determinism_voxlock_unlink_snapshot_guest_and_say_timeout(self) -> None:
+        import speaker_gate
+        from turn_detect import TurnDetector
+
+        # 1) Custom voice seed deterministic via crc32
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            voices_path = tmp / "voices.json"
+            voices_path.write_text(
+                json.dumps(
+                    {
+                        "defaultVoiceId": "neko_sweet",
+                        "voices": [{"id": "neko_sweet", "name": "Test", "seed": 1024}],
+                        "emotions": {"neutral": {"gainDb": 0.0, "speedScale": 1.0}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            custom_dir = (tmp / "custom_voices").resolve()
+            custom_dir.mkdir()
+            ref_wav = custom_dir / "c1.wav"
+            ref_wav.write_bytes(b"fake")
+            (custom_dir / "voices.json").write_text(
+                json.dumps([{"id": "custom_alpha", "name": "Alpha", "refAudio": str(ref_wav)}]),
+                encoding="utf-8",
+            )
+            eng = server.VoiceEngine(voices_path, tmp, requested_backend="say", lazy=True)
+            with mock.patch.object(server, "_custom_voices_dir", return_value=custom_dir):
+                loaded = eng._load_custom_voices()
+            expected_seed = 1024 + (zlib.crc32(b"custom_alpha") % 9000)
+            self.assertEqual(loaded["custom_alpha"]["seed"], expected_seed)
+
+        # 2) MacOSSayBackend passes timeout=5 on load and timeout=20 on synthesize
+        say_b = server.MacOSSayBackend(Path("/nonexistent"))
+        seen_timeouts: list[Any] = []
+
+        def _fake_run(cmd, **kwargs):
+            seen_timeouts.append(kwargs.get("timeout"))
+            if "-o" in cmd:
+                out_path = cmd[cmd.index("-o") + 1]
+                Path(out_path).write_bytes(float_to_wav_bytes(make_sine_float(240.0, 0.2, sr=24000), sr=24000))
+            return SimpleNamespace(returncode=0, stdout="Tingting zh_CN\n", stderr=b"")
+
+        with (
+            mock.patch.object(say_b, "is_available", return_value=True),
+            mock.patch.object(server.subprocess, "run", side_effect=_fake_run),
+        ):
+            say_b.load()
+            say_b.synthesize("你好", {"say": {"voice": "Tingting"}}, {"speedScale": 1.0, "gainDb": 0.0}, 1.0)
+        self.assertEqual(seen_timeouts, [5, 20])
+
+        # 3) Overwrite enroll <3s unlinks stale owner_voxlock_ref.wav; _snapshot_session preserves guest_active
+        with tempfile.TemporaryDirectory() as td:
+            mgr = speaker_gate.SpeakerGateManager(Path(td), voice_data_dir=Path(td))
+            mgr._owner_voxlock_ref_path.parent.mkdir(parents=True, exist_ok=True)
+            mgr._owner_voxlock_ref_path.write_bytes(b"stale-ref")
+            e1 = np.zeros(192, dtype=np.float32)
+            e1[0] = 1.0
+            with (
+                mock.patch.object(mgr, "speaker_available", return_value=True),
+                mock.patch.object(mgr, "vad_available", return_value=False),
+                mock.patch.object(mgr, "extract_embedding", return_value=e1),
+                mock.patch.object(mgr.tse, "voxlock_available", return_value=True),
+            ):
+                mgr.enroll_owner(make_sine_float(240.0, 1.5, sr=16000, amp=0.18), append=False, min_speech_sec=1.0)
+            self.assertFalse(mgr._owner_voxlock_ref_path.exists(), "stale VoxLock ref WAV must be unlinked on <3s overwrite")
+
+            # Active guest preserved on non-speech evaluation via _snapshot_session()
+            e_guest = np.zeros(192, dtype=np.float32)
+            e_guest[3] = 1.0
+            mgr.promote_pending_guest("g_snap", candidate_emb=e_guest)
+            with mock.patch.object(mgr, "vad_available", return_value=False):
+                res_sil = mgr.evaluate(
+                    np.zeros(16000, dtype=np.float32),
+                    session_id="g_snap",
+                    neural_vad=False,
+                    speaker_lock=True,
+                )
+            self.assertEqual(res_sil.lock_state, "guest_active")
+            self.assertEqual(res_sil.lock_source, "guest_window")
+
+        # 4) TurnDetector uses fused trailing_ms instead of raw client_silence_ms when silence_ms is omitted
+        td_det = TurnDetector(Path("/nonexistent"))
+        # Rising tail energy + 1.5s acoustic trailing silence (client silence_ms=None) must NOT get -0.10 penalty
+        clip_rising = np.concatenate(
+            [
+                make_sine_float(240.0, 0.6, sr=16000, amp=0.08),
+                make_sine_float(240.0, 0.3, sr=16000, amp=0.16),
+                np.zeros(int(1.5 * 16000), dtype=np.float32),
+            ]
+        )
+        r_no_client = td_det.detect(float_to_wav_bytes(clip_rising, sr=16000), partial_text="好的没问题", silence_ms=None)
+        r_with_client = td_det.detect(float_to_wav_bytes(clip_rising, sr=16000), partial_text="好的没问题", silence_ms=1500)
+        self.assertEqual(r_no_client["probability"], r_with_client["probability"])
+
+    def test_pre_vad_snr_and_skip_double_trim_plus_stream_gen_close(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            voices_path = tmp / "voices.json"
+            voices_path.write_text(
+                json.dumps(
+                    {
+                        "defaultVoiceId": "neko_sweet",
+                        "voices": [{"id": "neko_sweet", "name": "Test", "seed": 1024}],
+                        "emotions": {"neutral": {"gainDb": 0.0, "speedScale": 1.2}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            eng = server.VoiceEngine(voices_path, tmp, requested_backend="say", lazy=True)
+            app = server.create_app(eng, auth_token="")
+
+            # 1) Pre-VAD snr_ratio computed on raw decoded_samples & trim_silence=False when vad_applied=True
+            sr = 16000
+            rng = np.random.default_rng(11)
+            raw_audio = np.concatenate(
+                [
+                    rng.normal(0.0, 0.005, int(0.8 * sr)).astype(np.float32),
+                    make_sine_float(260.0, 0.9, sr=sr, amp=0.20),
+                    rng.normal(0.0, 0.005, int(0.8 * sr)).astype(np.float32),
+                ]
+            )
+            expected_snr = stt.estimate_audio_snr_ratio(raw_audio, sr)
+            self.assertIsNotNone(expected_snr)
+            self.assertGreater(expected_snr, 5.0)
+
+            cropped = make_sine_float(260.0, 0.9, sr=sr, amp=0.20)
+            import speaker_gate
+
+            fake_gate = speaker_gate.SpeakerGateResult(
+                available=True,
+                vad_available=True,
+                speaker_available=False,
+                vad_applied=True,
+                has_speech=True,
+                speech_samples=cropped,
+                speech_sec=0.9,
+                total_sec=2.5,
+                speech_ratio=0.36,
+                segments_count=1,
+                allowed=True,
+                filtered=False,
+                filter_reason="",
+                speaker_score=None,
+                threshold=None,
+                session_id="s_vad",
+                lock_state="unlocked",
+                enrolled_speech_sec=0.0,
+                rejected_streak=0,
+                mode="balanced",
+                latency_ms=3,
+                asr_samples=cropped,
+            )
+            captured_kwargs: dict[str, Any] = {}
+
+            def _fake_transcribe(*args, **kwargs):
+                captured_kwargs.update(kwargs)
+                return {
+                    "ok": True,
+                    "text": "测试通过",
+                    "raw_text": "测试通过",
+                    "rawText": "测试通过",
+                    "language": "zh",
+                    "duration_ms": 2500,
+                    "trimmed_ms": 1600,
+                    "engine": "qwen3_asr",
+                    "degraded": False,
+                    "filtered": False,
+                    "filterReason": "",
+                    "filter_reason": "",
+                    "latency_ms": 5,
+                    "backend": "qwen3_asr",
+                    "durationSec": 2.5,
+                    "latencyMs": 5,
+                    "emotion": "",
+                }
+
+            with (
+                mock.patch.object(eng.speaker_gate, "evaluate", return_value=fake_gate),
+                mock.patch.object(eng.stt, "transcribe", side_effect=_fake_transcribe),
+            ):
+                code, _, _ = call_asgi(
+                    app,
+                    "POST",
+                    "/stt/transcribe",
+                    body=float_to_wav_bytes(raw_audio, sr=sr),
+                    headers={"content-type": "audio/wav"},
+                    query_string="session_id=s_vad&neural_vad=true&trim_silence=true",
+                )
+            self.assertEqual(code, 200)
+            self.assertFalse(captured_kwargs["trim_silence"])
+            self.assertAlmostEqual(captured_kwargs["snr_ratio"], expected_snr, delta=0.5)
+
+            # 2) _producer() closes generator in finally: on error/cancel
+            gen_closed = threading.Event()
+
+            class _ClosingBackend(server.BaseTTSBackend):
+                name = "dummy"
+
+                def __init__(self) -> None:
+                    super().__init__(tmp)
+                    self.loaded = True
+
+                def is_available(self) -> bool:
+                    return True
+
+                def load(self) -> None:
+                    self.loaded = True
+
+                def synthesize(self, *args, **kwargs):
+                    return np.zeros(2400, dtype=np.float32), 24000
+
+                def synthesize_stream(self, text, voice_cfg, emotion_cfg, speed, is_cancelled=None):
+                    def _gen():
+                        try:
+                            yield make_sine_float(240.0, 0.25, sr=24000, amp=0.2), 24000
+                            raise RuntimeError("boom mid-stream")
+                        finally:
+                            gen_closed.set()
+
+                    return _gen()
+
+            eng.active_backend = _ClosingBackend()
+            call_asgi(
+                app,
+                "POST",
+                "/synthesize/stream",
+                body=json.dumps({"text": "测试关闭", "voiceId": "neko_sweet"}).encode("utf-8"),
+                headers={"content-type": "application/json"},
+                query_string="format=pcm",
+            )
+            self.assertTrue(gen_closed.wait(timeout=2.0), "stream generator must be closed in finally:")
+            eng.unload()
 
 
 if __name__ == "__main__":

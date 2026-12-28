@@ -3,14 +3,18 @@ package agy
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -334,9 +338,14 @@ func TestCompanionIsOwnHookHardening(t *testing.T) {
 		t.Fatal("expected TaskReportSummaryMarker to match regardless of transcriptPath")
 	}
 
-	// 2) Empty/truncated lastUserInput on Stop hook is still caught by reading transcriptPath on disk.
-	dir := t.TempDir()
-	ownTranscript := filepath.Join(dir, "own.jsonl")
+	// 2) Empty/truncated lastUserInput on Stop hook is still caught by reading validated transcriptPath under ~/.gemini/.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-1")
+	if err := os.MkdirAll(cliDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ownTranscript := filepath.Join(cliDir, "own.jsonl")
 	if err := os.WriteFile(ownTranscript, []byte(`{"type":"USER_MESSAGE","content":"`+CompanionPromptMarker+`\n`+TaskReportSummaryMarker+`\n请总结"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -347,8 +356,17 @@ func TestCompanionIsOwnHookHardening(t *testing.T) {
 		t.Fatal("expected convID detected from transcript file to be cached")
 	}
 
+	// Out-of-scope file outside ~/.gemini/ must NOT be opened/read by inspectTranscriptForCompanionMarker.
+	outsideTranscript := filepath.Join(t.TempDir(), "outside.jsonl")
+	if err := os.WriteFile(outsideTranscript, []byte(`{"type":"USER_MESSAGE","content":"`+CompanionPromptMarker+`\nsecret"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cb.IsOwnHook("outside-conv", outsideTranscript, "") {
+		t.Fatal("out-of-scope transcript outside ~/.gemini/ must NOT be read by IsOwnHook")
+	}
+
 	// Normal user transcript on disk with empty lastUserInput MUST NOT be falsely filtered.
-	userTranscript := filepath.Join(dir, "user.jsonl")
+	userTranscript := filepath.Join(cliDir, "user.jsonl")
 	if err := os.WriteFile(userTranscript, []byte(`{"type":"USER_MESSAGE","content":"帮我重构 Go HTTP handler"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -844,5 +862,171 @@ func TestCompanionBrainStatusAndReusableClose(t *testing.T) {
 	// Re-enabling companion mode later should allow subsequent turns cleanly.
 	if _, err := cb.Chat(context.Background(), "prompt", "", "back again", nil, nil); err != nil {
 		t.Fatalf("Chat after Close/re-enable failed: %v", err)
+	}
+
+	// Permanent Shutdown marks closed so subsequent turns/summaries fail cleanly.
+	cb.Shutdown()
+	if _, err := cb.Chat(context.Background(), "prompt", "", "after shutdown", nil, nil); err == nil {
+		t.Fatal("expected Chat to fail after Shutdown()")
+	}
+	if _, err := cb.SummarizeTaskReport(context.Background(), TaskReportSummaryRequest{RawOutput: "done"}); err == nil {
+		t.Fatal("expected SummarizeTaskReport to fail after Shutdown()")
+	}
+}
+
+func TestCompanionOwnConvIDsCapped(t *testing.T) {
+	cb := NewCompanionBrainWithBackend(&mockCompanionBackend{})
+	defer cb.Shutdown()
+
+	for i := 0; i < maxOwnConvIDs+50; i++ {
+		cb.RegisterOwnConversation(fmt.Sprintf("conv-%d", i))
+	}
+	cb.mu.Lock()
+	gotLen := len(cb.ownConvIDs)
+	cb.mu.Unlock()
+	if gotLen != maxOwnConvIDs {
+		t.Fatalf("expected ownConvIDs capped at %d, got %d", maxOwnConvIDs, gotLen)
+	}
+	if cb.IsOwnHook("conv-0", "", "") {
+		t.Fatal("expected oldest conv-0 evicted beyond cap")
+	}
+	if !cb.IsOwnHook(fmt.Sprintf("conv-%d", maxOwnConvIDs+49), "", "") {
+		t.Fatal("expected newest conv ID retained")
+	}
+}
+
+func TestCompanionSummarizePrefersDirectLLMAndWarmupSkipsDirectLLM(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"直连模型总结完毕，测试全绿。\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	fakeSummary := &capturingCompanionBackend{chunks: []string{"CLI summary"}}
+	cb := NewCompanionBrain("nonexistent-agy-binary", 150*time.Millisecond)
+	defer cb.Shutdown()
+	cb.SetSummaryBackend(fakeSummary)
+	cb.SetDirectLLMBackend(NewDirectLLMBackend(func() model.DirectLLMConfig {
+		return model.DirectLLMConfig{
+			Enabled: true,
+			BaseURL: ts.URL,
+			APIKey:  "sk-test-direct-summary",
+			Model:   "gpt-4o-mini",
+		}
+	}, ts.Client()))
+
+	if !cb.DirectLLMEnabled() {
+		t.Fatal("expected DirectLLMEnabled=true")
+	}
+	// Warmup must be a no-op when DirectLLM is enabled.
+	cb.Warmup()
+	if cb.Status() != "sleeping" {
+		t.Fatalf("expected Warmup to skip CLI spawn when DirectLLM enabled, got status=%q", cb.Status())
+	}
+
+	got, err := cb.SummarizeTaskReport(context.Background(), TaskReportSummaryRequest{
+		RawOutput: "go test ./... passed",
+	})
+	if err != nil {
+		t.Fatalf("SummarizeTaskReport via DirectLLM failed: %v", err)
+	}
+	if !strings.Contains(got, "直连模型总结完毕") {
+		t.Fatalf("unexpected DirectLLM summary: %q", got)
+	}
+	if fakeSummary.lastPrompt != "" {
+		t.Fatalf("expected CLI summaryBackend NOT called when DirectLLM enabled, got prompt=%q", fakeSummary.lastPrompt)
+	}
+}
+
+func TestCompanionWarmupIdleReapAndSummaryShortIdleReap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell fake agy script test")
+	}
+	dir := t.TempDir()
+	fakeAGY := filepath.Join(dir, "fake-agy-sleep")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '{"event":"result","result":{"conversation_id":"sum-conv-1","status":"SUCCESS","response":"任务已完成。"}}\n'
+done
+`
+	if err := os.WriteFile(fakeAGY, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cb := NewCompanionBrain(fakeAGY, 120*time.Millisecond)
+	cb.SetSummaryIdleTimeout(100 * time.Millisecond)
+	defer cb.Shutdown()
+
+	// 1. Warmup spawns process AND arms idleTimer so unused process is reaped promptly.
+	cb.Warmup()
+	if cb.Status() != "running" {
+		t.Fatalf("expected running right after Warmup(), got %q", cb.Status())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cb.Status() == "sleeping" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if cb.Status() != "sleeping" {
+		t.Fatalf("expected unused Warmup() process to be reaped by idleTimer, still %q", cb.Status())
+	}
+
+	// 2. SummarizeTaskReport spawns summaryBackend and reaps it on its short independent idle timer.
+	out, err := cb.SummarizeTaskReport(context.Background(), TaskReportSummaryRequest{
+		RawOutput: "所有测试都通过了",
+	})
+	if err != nil || !strings.Contains(out, "任务已完成") {
+		t.Fatalf("SummarizeTaskReport failed: out=%q err=%v", out, err)
+	}
+	sumProc := cb.summaryBackend.(*persistentAGYProcess)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !sumProc.isRunning() {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sumProc.isRunning() {
+		t.Fatal("expected summaryBackend to be reaped by short independent summaryIdleTimer")
+	}
+}
+
+func TestPersistentAGYProcessOversizedScannerLineDoesNotHang(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shell fake agy script test")
+	}
+	dir := t.TempDir()
+	fakeAGY := filepath.Join(dir, "fake-agy-bigline")
+	// Emit a >4MiB single line without newline (exceeding bufio.Scanner 4MiB cap), then sleep forever
+	// if not killed — verifies scanner.Err() kills the child process group before c.Wait().
+	script := `#!/bin/sh
+IFS= read -r line
+dd if=/dev/zero bs=1048576 count=5 2>/dev/null | tr '\0' 'a'
+printf '\n'
+sleep 30
+`
+	if err := os.WriteFile(fakeAGY, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	proc := newPersistentAGYProcess(fakeAGY, nil)
+	defer proc.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := proc.SendTurn(ctx, "hello", nil)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected scanner token too long error for >4MB stdout line")
+	}
+	if elapsed > 4*time.Second {
+		t.Fatalf("SendTurn hung on oversized scanner line: took %v (err=%v)", elapsed, err)
+	}
+	if proc.isRunning() {
+		t.Fatal("expected persistentAGYProcess cleaned up after scanner error")
 	}
 }

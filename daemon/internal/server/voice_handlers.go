@@ -631,7 +631,7 @@ func (s *Server) handleVoiceWarmup(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if cfg.CompanionEnabled && (target == "" || target == "companion") && s.deps.Companion != nil {
+	if !req.Keepalive && cfg.CompanionEnabled && (target == "" || target == "companion") && s.deps.Companion != nil && !s.deps.Companion.DirectLLMEnabled() {
 		go s.deps.Companion.Warmup()
 	}
 	// Trigger a non-blocking refresh of the resource snapshot cache while the user speaks.
@@ -757,7 +757,7 @@ func (s *Server) handleVoiceTranscribe(w http.ResponseWriter, r *http.Request) {
 	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
 	if strings.HasPrefix(ct, "application/json") {
 		var req voiceTranscribeRequest
-		if err := decodeJSON(r.Body, &req); err != nil {
+		if err := decodeJSONLimit(r.Body, 16<<20, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
@@ -1181,7 +1181,7 @@ func (s *Server) handleVoiceDictation(w http.ResponseWriter, r *http.Request) {
 	audioCT = ct
 	if strings.HasPrefix(ct, "application/json") {
 		var req voiceDictationRequest
-		if err := decodeJSON(r.Body, &req); err != nil {
+		if err := decodeJSONLimit(r.Body, 16<<20, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
@@ -1452,7 +1452,7 @@ func (s *Server) handleVoiceTurnDetect(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(ct, "application/json") || ct == "" {
 		var req voiceTurnDetectRequest
 		if r.Body != nil {
-			if err := decodeJSON(r.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+			if err := decodeJSONLimit(r.Body, 4<<20, &req); err != nil && !errors.Is(err, io.EOF) {
 				writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 				return
 			}
@@ -1800,7 +1800,7 @@ func (s *Server) handleVoiceSpeakerOwnerEnroll(w http.ResponseWriter, r *http.Re
 
 	if strings.HasPrefix(ct, "application/json") {
 		var req voiceSpeakerOwnerEnrollRequest
-		if err := decodeJSON(r.Body, &req); err != nil {
+		if err := decodeJSONLimit(r.Body, 16<<20, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}
@@ -2063,7 +2063,7 @@ func (s *Server) handleVoiceSpeakerProbe(w http.ResponseWriter, r *http.Request)
 
 	if strings.HasPrefix(ct, "application/json") {
 		var req voiceSpeakerProbeRequest
-		if err := decodeJSON(r.Body, &req); err != nil {
+		if err := decodeJSONLimit(r.Body, 4<<20, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid json: "+err.Error())
 			return
 		}

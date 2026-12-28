@@ -117,6 +117,41 @@ info() { printf '\033[1;35m[agy-pet]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[agy-pet]\033[0m %s\n' "$*" >&2; }
 fail() { printf '\033[1;31m[agy-pet]\033[0m %s\n' "$*" >&2; exit 1; }
 
+escape_curl_cfg() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\r'/}"
+  s="${s//$'\n'/}"
+  printf '%s' "$s"
+}
+
+read_auth_token() {
+  local candidates=()
+  if [[ -n "${AGY_PET_AUTH_TOKEN_PATH:-}" ]]; then
+    candidates+=("${AGY_PET_AUTH_TOKEN_PATH}")
+  fi
+  if [[ -n "${AGY_PET_DATA_DIR:-}" ]]; then
+    candidates+=("${AGY_PET_DATA_DIR%/}/auth.token")
+  fi
+  if [[ -n "${HOME:-}" ]]; then
+    candidates+=("${HOME}/.config/agy-pet/auth.token")
+  fi
+  local token_path raw
+  for token_path in "${candidates[@]}"; do
+    if [[ -f "${token_path}" && -r "${token_path}" ]]; then
+      raw="$(tr -d '\r\n' < "${token_path}" 2>/dev/null || true)"
+      raw="${raw#"${raw%%[![:space:]]*}"}"
+      raw="${raw%"${raw##*[![:space:]]}"}"
+      if [[ -n "${raw}" ]]; then
+        printf '%s' "${raw}"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 # 1. OS & Architecture Check
 if [[ "$(uname -s)" != "Darwin" ]]; then
   fail "AGY-Pet 仅支持 macOS 13+（当前系统: $(uname -s)）。"
@@ -208,6 +243,41 @@ install_standalone_cli() {
   {
     printf '#!/usr/bin/env bash\nset -euo pipefail\nAPP_BUNDLE=%s\nDAEMON_BIN=%s\n' "${esc_app}" "${esc_bin}"
     cat <<'EOF'
+escape_curl_cfg() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\r'/}"
+  s="${s//$'\n'/}"
+  printf '%s' "$s"
+}
+
+read_auth_token() {
+  local candidates=()
+  if [[ -n "${AGY_PET_AUTH_TOKEN_PATH:-}" ]]; then
+    candidates+=("${AGY_PET_AUTH_TOKEN_PATH}")
+  fi
+  if [[ -n "${AGY_PET_DATA_DIR:-}" ]]; then
+    candidates+=("${AGY_PET_DATA_DIR%/}/auth.token")
+  fi
+  if [[ -n "${HOME:-}" ]]; then
+    candidates+=("${HOME}/.config/agy-pet/auth.token")
+  fi
+  local token_path raw
+  for token_path in "${candidates[@]}"; do
+    if [[ -f "${token_path}" && -r "${token_path}" ]]; then
+      raw="$(tr -d '\r\n' < "${token_path}" 2>/dev/null || true)"
+      raw="${raw#"${raw%%[![:space:]]*}"}"
+      raw="${raw%"${raw##*[![:space:]]}"}"
+      if [[ -n "${raw}" ]]; then
+        printf '%s' "${raw}"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 CMD="${1:-start}"
 shift || true
 case "${CMD}" in
@@ -234,11 +304,23 @@ case "${CMD}" in
     ;;
   mode)
     MODE_ARG="${1:-}"
-    if [[ "${MODE_ARG}" != "minimal" && "${MODE_ARG}" != "super" ]]; then
-      echo "Usage: agy-pet mode {super|minimal}" >&2
+    if [[ "${MODE_ARG}" != "minimal" && "${MODE_ARG}" != "super" && "${MODE_ARG}" != "eco" ]]; then
+      echo "Usage: agy-pet mode {super|minimal|eco}" >&2
       exit 2
     fi
-    curl -fsS -X POST "http://127.0.0.1:17388/api/config" -H 'Content-Type: application/json' -d "{\"runtimeMode\":\"${MODE_ARG}\"}"
+    AUTH_TOKEN="$(read_auth_token || true)"
+    if [[ -n "${AUTH_TOKEN}" ]]; then
+      AUTH_SAFE="$(escape_curl_cfg "${AUTH_TOKEN}")"
+      if ! printf 'header = "Authorization: Bearer %s"\n' "${AUTH_SAFE}" | curl -fsS -X POST "http://127.0.0.1:17388/api/config" -H 'Content-Type: application/json' -K - -d "{\"runtimeMode\":\"${MODE_ARG}\"}"; then
+        echo "[agy-pet] WARNING: 切换运行模式 (${MODE_ARG}) 失败，请检查 agy-petd 状态与 auth.token" >&2
+        exit 1
+      fi
+    else
+      if ! curl -fsS -X POST "http://127.0.0.1:17388/api/config" -H 'Content-Type: application/json' -d "{\"runtimeMode\":\"${MODE_ARG}\"}"; then
+        echo "[agy-pet] WARNING: 未读取到 auth.token，切换运行模式 (${MODE_ARG}) 失败" >&2
+        exit 1
+      fi
+    fi
     echo ""
     ;;
   update)
@@ -380,14 +462,35 @@ try_prebuilt_install() {
     info "启动 AGY-Pet 桌面伴侣（独立版，运行模式: ${TARGET_RUNTIME_MODE}）..."
     open "${installed_app}"
     if [[ "${TARGET_RUNTIME_MODE}" == "minimal" ]]; then
+      local mode_switched=0
       for _ in $(seq 1 20); do
         if curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1; then
-          curl -fsS --max-time 2 -X POST -H 'Content-Type: application/json' \
-            -d '{"runtimeMode":"minimal"}' "http://127.0.0.1:17388/api/config" >/dev/null 2>&1 || true
+          local auth_token=""
+          auth_token="$(read_auth_token || true)"
+          if [[ -n "${auth_token}" ]]; then
+            local auth_safe
+            auth_safe="$(escape_curl_cfg "${auth_token}")"
+            if printf 'header = "Authorization: Bearer %s"\n' "${auth_safe}" | curl -fsS --max-time 2 -X POST -H 'Content-Type: application/json' \
+              -K - -d '{"runtimeMode":"minimal"}' "http://127.0.0.1:17388/api/config" >/dev/null 2>&1; then
+              mode_switched=1
+            else
+              warn "自动切换至极简模式失败（API 返回错误，可能认证未就绪），可稍后运行 agy-pet mode minimal 重试"
+            fi
+          else
+            if curl -fsS --max-time 2 -X POST -H 'Content-Type: application/json' \
+              -d '{"runtimeMode":"minimal"}' "http://127.0.0.1:17388/api/config" >/dev/null 2>&1; then
+              mode_switched=1
+            else
+              warn "未读取到 auth.token 且自动切换至极简模式失败，可稍后运行 agy-pet mode minimal 重试"
+            fi
+          fi
           break
         fi
         sleep 0.25
       done
+      if [[ "${mode_switched}" -eq 0 ]] && ! curl -fsS --max-time 1 "http://127.0.0.1:17388/api/health" >/dev/null 2>&1; then
+        warn "等待 agy-petd 就绪超时，未能自动切换至极简模式，可稍后运行 agy-pet mode minimal"
+      fi
     fi
   fi
 
@@ -506,6 +609,41 @@ ESCAPED_REPO_ROOT="$(printf '%q' "${REPO_ROOT}")"
 {
   printf '#!/usr/bin/env bash\nset -euo pipefail\nREPO_ROOT=%s\n' "${ESCAPED_REPO_ROOT}"
   cat <<'EOF'
+escape_curl_cfg() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\r'/}"
+  s="${s//$'\n'/}"
+  printf '%s' "$s"
+}
+
+read_auth_token() {
+  local candidates=()
+  if [[ -n "${AGY_PET_AUTH_TOKEN_PATH:-}" ]]; then
+    candidates+=("${AGY_PET_AUTH_TOKEN_PATH}")
+  fi
+  if [[ -n "${AGY_PET_DATA_DIR:-}" ]]; then
+    candidates+=("${AGY_PET_DATA_DIR%/}/auth.token")
+  fi
+  if [[ -n "${HOME:-}" ]]; then
+    candidates+=("${HOME}/.config/agy-pet/auth.token")
+  fi
+  local token_path raw
+  for token_path in "${candidates[@]}"; do
+    if [[ -f "${token_path}" && -r "${token_path}" ]]; then
+      raw="$(tr -d '\r\n' < "${token_path}" 2>/dev/null || true)"
+      raw="${raw#"${raw%%[![:space:]]*}"}"
+      raw="${raw%"${raw##*[![:space:]]}"}"
+      if [[ -n "${raw}" ]]; then
+        printf '%s' "${raw}"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 CMD="${1:-start}"
 shift || true
 case "${CMD}" in
@@ -519,11 +657,23 @@ case "${CMD}" in
   hooks)     exec "${REPO_ROOT}/scripts/install-hooks.sh" "$@" ;;
   mode)
     MODE_ARG="${1:-}"
-    if [[ "${MODE_ARG}" != "minimal" && "${MODE_ARG}" != "super" ]]; then
-      echo "Usage: agy-pet mode {super|minimal}" >&2
+    if [[ "${MODE_ARG}" != "minimal" && "${MODE_ARG}" != "super" && "${MODE_ARG}" != "eco" ]]; then
+      echo "Usage: agy-pet mode {super|minimal|eco}" >&2
       exit 2
     fi
-    curl -fsS -X POST "http://127.0.0.1:17388/api/config" -H 'Content-Type: application/json' -d "{\"runtimeMode\":\"${MODE_ARG}\"}"
+    AUTH_TOKEN="$(read_auth_token || true)"
+    if [[ -n "${AUTH_TOKEN}" ]]; then
+      AUTH_SAFE="$(escape_curl_cfg "${AUTH_TOKEN}")"
+      if ! printf 'header = "Authorization: Bearer %s"\n' "${AUTH_SAFE}" | curl -fsS -X POST "http://127.0.0.1:17388/api/config" -H 'Content-Type: application/json' -K - -d "{\"runtimeMode\":\"${MODE_ARG}\"}"; then
+        echo "[agy-pet] WARNING: 切换运行模式 (${MODE_ARG}) 失败，请检查 agy-petd 状态与 auth.token" >&2
+        exit 1
+      fi
+    else
+      if ! curl -fsS -X POST "http://127.0.0.1:17388/api/config" -H 'Content-Type: application/json' -d "{\"runtimeMode\":\"${MODE_ARG}\"}"; then
+        echo "[agy-pet] WARNING: 未读取到 auth.token，切换运行模式 (${MODE_ARG}) 失败" >&2
+        exit 1
+      fi
+    fi
     echo ""
     ;;
   update)

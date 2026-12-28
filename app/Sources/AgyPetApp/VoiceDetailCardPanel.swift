@@ -59,12 +59,13 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
     nonisolated(unsafe) private var autoFadeTimer: Timer?
     nonisolated(unsafe) private var copyFlashTimer: Timer?
     nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var screenParamsObserver: NSObjectProtocol?
     let spaceReassertScheduler = SpaceReassertScheduler()
     private var visibilityAnimSeq: UInt64 = 0
     var hasPendingSpaceReassert: Bool { spaceReassertScheduler.hasPendingSettle }
 
     override init() {
-        let initialRect = NSRect(x: 0, y: 0, width: 472, height: 390)
+        let initialRect = NSRect(x: 0, y: 0, width: 472, height: 320)
         self.panel = OverlayPanel(contentRect: initialRect)
         super.init()
         panel.allowsKeyWindow = false
@@ -84,11 +85,25 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
                 self?.reassertVisibilityForActiveSpace()
             }
         }
+
+        screenParamsObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isVisible else { return }
+                self.clampFrameToVisibleScreen()
+            }
+        }
     }
 
     deinit {
         if let obs = activeSpaceObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        if let obs = screenParamsObserver {
+            NotificationCenter.default.removeObserver(obs)
         }
         autoFadeTimer?.invalidate()
         copyFlashTimer?.invalidate()
@@ -200,8 +215,16 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         renderCardBody(card)
         refreshThemeColors()
 
+        let dynamicHeight = computeDynamicPanelHeight()
         if !hasUserDragged {
-            positionNearPet()
+            positionNearPet(heightOverride: dynamicHeight)
+        } else {
+            var f = panel.frame
+            let topY = f.maxY
+            f.size.height = dynamicHeight
+            f.origin.y = (topY - dynamicHeight).rounded()
+            panel.setFrame(f, display: true)
+            clampFrameToVisibleScreen()
         }
 
         visibilityAnimSeq &+= 1
@@ -457,7 +480,7 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             headerDivider.heightAnchor.constraint(equalToConstant: 0.75),
 
             scrollView.widthAnchor.constraint(equalTo: mainVStack.widthAnchor),
-            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 210),
+            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 80),
 
             flippedClip.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             documentStack.leadingAnchor.constraint(equalTo: flippedClip.leadingAnchor, constant: 16),
@@ -569,6 +592,17 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         footerDivider.isHidden = !expanded
         followUpBar.isHidden = !expanded
         panel.allowsKeyWindow = expanded
+        if isVisible {
+            let nextH = computeDynamicPanelHeight()
+            var f = panel.frame
+            if abs(f.height - nextH) >= 1 {
+                let topY = f.maxY
+                f.size.height = nextH
+                f.origin.y = (topY - nextH).rounded()
+                panel.setFrame(f, display: true)
+                clampFrameToVisibleScreen()
+            }
+        }
         if expanded {
             autoFadeTimer?.invalidate()
             autoFadeTimer = nil
@@ -927,11 +961,41 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         scrollView.contentView.scroll(to: NSPoint(x: 0, y: y))
     }
 
-    // MARK: - Positioning & Auto-Fade
+    // MARK: - Dynamic Height, Positioning & Screen Safety
 
-    private func positionNearPet() {
+    private func computeDynamicPanelHeight() -> CGFloat {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        headerBar.layoutSubtreeIfNeeded()
+        documentStack.layoutSubtreeIfNeeded()
+        let headerH = max(72.0, ceil(headerBar.fittingSize.height))
+        let docH = max(44.0, ceil(documentStack.fittingSize.height)) + 30.0 // top 14 + bottom 16 padding
+        let followH: CGFloat = isFollowUpExpanded ? max(44.0, ceil(followUpBar.fittingSize.height)) + 1.0 : 0.0
+        let outerShadowPadding: CGFloat = 32.0 // top 14 + bottom 18
+        let total = headerH + 1.0 + docH + followH + outerShadowPadding
+        return min(460.0, max(220.0, total.rounded(.up)))
+    }
+
+    private func clampFrameToVisibleScreen() {
+        var frame = panel.frame
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? NSScreen.screens.first(where: { $0.visibleFrame.intersects(frame) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let margin: CGFloat = 18
+        frame.size.width = min(frame.width, max(280, vf.width - margin * 2))
+        frame.size.height = min(frame.height, max(220, vf.height - margin * 2))
+        frame.origin.x = max(vf.minX + margin, min(frame.origin.x, vf.maxX - frame.width - margin)).rounded()
+        frame.origin.y = max(vf.minY + margin, min(frame.origin.y, vf.maxY - frame.height - margin)).rounded()
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+        }
+    }
+
+    private func positionNearPet(heightOverride: CGFloat? = nil) {
         let width: CGFloat = 472
-        let height: CGFloat = 410
+        let height: CGFloat = heightOverride ?? computeDynamicPanelHeight()
         let center = petAnchorFrame.width > 0
             ? NSPoint(x: petAnchorFrame.midX, y: petAnchorFrame.midY)
             : NSEvent.mouseLocation

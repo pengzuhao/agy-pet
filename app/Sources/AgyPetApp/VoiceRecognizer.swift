@@ -1120,7 +1120,7 @@ private final class VoiceTapBridge: @unchecked Sendable {
 
 private final class VoiceAudioController: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.agypet.voice.audio", qos: .userInitiated)
-    private let audioEngine = AVAudioEngine()
+    private var audioEngine: AVAudioEngine?
     private var tapInstalled = false
 
     func startCapture(
@@ -1132,16 +1132,13 @@ private final class VoiceAudioController: @unchecked Sendable {
                     cont.resume(returning: .failure(NSError(domain: "AgyPet.Voice", code: -1, userInfo: [NSLocalizedDescriptionKey: "录音控制器已释放"])))
                     return
                 }
-                if self.audioEngine.isRunning {
-                    self.audioEngine.stop()
-                }
-                let inputNode = self.audioEngine.inputNode
-                if self.tapInstalled {
-                    inputNode.removeTap(onBus: 0)
-                    self.tapInstalled = false
-                }
+                self.stopCaptureLocked()
+                let engine = AVAudioEngine()
+                self.audioEngine = engine
+                let inputNode = engine.inputNode
                 let format = inputNode.outputFormat(forBus: 0)
                 guard format.sampleRate > 0 && format.channelCount > 0 else {
+                    self.stopCaptureLocked()
                     cont.resume(returning: .failure(NSError(domain: "AgyPet.Voice", code: -2, userInfo: [NSLocalizedDescriptionKey: "未检测到可用麦克风输入设备"])))
                     return
                 }
@@ -1149,16 +1146,12 @@ private final class VoiceAudioController: @unchecked Sendable {
                     onBuffer(buffer)
                 }
                 self.tapInstalled = true
-                self.audioEngine.prepare()
+                engine.prepare()
                 do {
-                    try self.audioEngine.start()
+                    try engine.start()
                     cont.resume(returning: .success(()))
                 } catch {
-                    inputNode.removeTap(onBus: 0)
-                    self.tapInstalled = false
-                    if self.audioEngine.isRunning {
-                        self.audioEngine.stop()
-                    }
+                    self.stopCaptureLocked()
                     cont.resume(returning: .failure(error))
                 }
             }
@@ -1181,13 +1174,19 @@ private final class VoiceAudioController: @unchecked Sendable {
     }
 
     private func stopCaptureLocked() {
+        guard let engine = audioEngine else {
+            tapInstalled = false
+            return
+        }
         if tapInstalled {
-            audioEngine.inputNode.removeTap(onBus: 0)
+            engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
-        if audioEngine.isRunning {
-            audioEngine.stop()
+        if engine.isRunning {
+            engine.stop()
         }
+        engine.reset()
+        audioEngine = nil
     }
 }
 
@@ -1589,7 +1588,16 @@ final class VoiceRecognizer {
         keepDuplexEngineRunning: Bool = false,
         skipAppleWaitWhenEmpty: Bool = false
     ) async -> String {
-        guard isListening else { return latestTranscript }
+        guard isListening else {
+            if isStarting {
+                // Cancel an in-flight startListening() before it finishes opening the microphone so
+                // a quick press-release never leaves the mic/VPIO stuck open.
+                activeSessionID &+= 1
+                isStarting = false
+                cleanupEngine(stopSharedCapture: !keepDuplexEngineRunning)
+            }
+            return latestTranscript
+        }
         isListening = false
         let sessionID = activeSessionID
         onLevelUpdate?(0.0)

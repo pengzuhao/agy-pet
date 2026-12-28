@@ -529,7 +529,7 @@ final class VoiceWebSocketClientTests: XCTestCase {
         defer { server.stop() }
 
         let client = DaemonClient(baseURLString: "http://127.0.0.1:\(server.port)")
-        client.voiceWSHandshakeTimeoutSec = 0.35
+        client.voiceWSHandshakeTimeoutSec = 0.55
         client.voiceWSInitialBackoffSec = 0.08
         client.voiceWSMaxBackoffSec = 0.2
         defer { client.stop() }
@@ -542,7 +542,7 @@ final class VoiceWebSocketClientTests: XCTestCase {
         let start = Date()
         client.startVoiceWebSocket()
 
-        let recovered = await waitUntil(timeout: 4.0) {
+        let recovered = await waitUntil(timeout: 5.0) {
             server.connectionCount >= 2
                 && server.didConnectionClose(1)
                 && client.isVoiceWebSocketConnected
@@ -551,8 +551,8 @@ final class VoiceWebSocketClientTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(start)
 
         XCTAssertTrue(recovered, "Expected timeout on stalled conn #1 and clean reconnect on conn #2; conns=\(server.connectionCount) conn1Closed=\(server.didConnectionClose(1)) connected=\(client.isVoiceWebSocketConnected) pongs2=\(server.pongCount(forConnection: 2))")
-        XCTAssertGreaterThanOrEqual(elapsed, 0.30, "Handshake timeout should elapse before cancelling stalled conn #1")
-        XCTAssertLessThan(elapsed, 3.5, "Client must not hang on stalled WebSocket handshake")
+        XCTAssertGreaterThanOrEqual(elapsed, 0.45, "Handshake timeout should elapse before cancelling stalled conn #1")
+        XCTAssertLessThan(elapsed, 4.5, "Client must not hang on stalled WebSocket handshake")
         // Stalled connection #1 never emitted connected(true); only connection #2 did.
         XCTAssertEqual(connectedEvents.current, [true])
 

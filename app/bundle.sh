@@ -60,14 +60,17 @@ if [[ -d "$SCRIPT_DIR/Sources/${EXECUTABLE_NAME}/Resources/web" ]]; then
   cp -R "$SCRIPT_DIR/Sources/${EXECUTABLE_NAME}/Resources/web" "$RESOURCES_DIR/"
 fi
 
-# Embed agy-petd into Contents/Helpers/agy-petd if already built in sibling daemon/bin/
+# Embed agy-petd into Contents/Helpers/agy-petd (required for standalone AgyPet.app)
 DAEMON_BIN="$REPO_ROOT/daemon/bin/agy-petd"
-if [[ -x "$DAEMON_BIN" ]]; then
-  mkdir -p "$CONTENTS_DIR/Helpers"
-  cp "$DAEMON_BIN" "$CONTENTS_DIR/Helpers/agy-petd"
-  chmod +x "$CONTENTS_DIR/Helpers/agy-petd"
-  echo "==> Embedded agy-petd into Contents/Helpers/agy-petd"
+if [[ ! -x "$DAEMON_BIN" ]]; then
+  echo "Error: executable agy-petd not found at $DAEMON_BIN" >&2
+  echo "Build the daemon first: (cd \"$REPO_ROOT/daemon\" && go build -o bin/agy-petd ./cmd/agy-petd)" >&2
+  exit 1
 fi
+mkdir -p "$CONTENTS_DIR/Helpers"
+cp "$DAEMON_BIN" "$CONTENTS_DIR/Helpers/agy-petd"
+chmod +x "$CONTENTS_DIR/Helpers/agy-petd"
+echo "==> Embedded agy-petd into Contents/Helpers/agy-petd"
 
 # Embed built-in default pack (dafeiyu) and pack catalog into Contents/Resources/packs/
 # so AgyPet.app works 100% standalone when dragged to /Applications with zero repo clone.
@@ -108,6 +111,10 @@ if [[ -d "$VOICE_SRC_DIR" ]]; then
   mkdir -p "$VOICE_DST_DIR"
   shopt -s nullglob
   for py_file in "$VOICE_SRC_DIR"/*.py; do
+    py_base="$(basename "$py_file")"
+    case "$py_base" in
+      test_*.py|build_*.py) continue ;;
+    esac
     cp "$py_file" "$VOICE_DST_DIR/"
   done
   shopt -u nullglob

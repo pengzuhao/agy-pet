@@ -9,6 +9,7 @@ end-of-utterance heuristic. Startup is strictly zero-blocking and zero-error.
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import re
@@ -666,8 +667,12 @@ class TurnDetector:
             try:
                 import onnxruntime as ort
 
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = 1
+                opts.inter_op_num_threads = 1
                 sess = ort.InferenceSession(
                     str(model_path),
+                    sess_options=opts,
                     providers=["CPUExecutionProvider"],
                 )
                 self._onnx_session = sess
@@ -680,6 +685,18 @@ class TurnDetector:
                 )
                 self._onnx_session = None
             return self._onnx_session
+
+    def is_loaded(self) -> bool:
+        return self._onnx_session is not None
+
+    def unload(self) -> None:
+        with self._lock:
+            had = self._onnx_session is not None
+            self._onnx_session = None
+            self._onnx_model_path = None
+            self._onnx_checked = False
+        if had:
+            gc.collect()
 
     def _infer_smart_turn(self, sess: Any, samples: np.ndarray) -> float | None:
         """Run Smart Turn v3 ONNX inference on up to 8s of 16kHz float32 audio."""
@@ -821,7 +838,7 @@ class TurnDetector:
             # Falling tail energy indicates natural phrase finality; rising/abrupt energy indicates continuation
             if decay <= 0.65:
                 prob += 0.10
-            elif decay >= 1.15 and client_silence_ms < 350.0:
+            elif decay >= 1.15 and trailing_ms < 350.0:
                 prob -= 0.10
 
             # Elongated steady vowel at the tail (e.g. "那——个——", "然后——") signals hesitation

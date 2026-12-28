@@ -297,7 +297,7 @@ public partial class BubbleWindow : Window
 
         SpeechText.Text = text;
         SpeechBubbleBorder.Visibility = Visibility.Visible;
-        _lastSpeechTtlMs = Math.Clamp(bubble.TtlMs > 0 ? bubble.TtlMs : 5000, 2200, 30000);
+        _lastSpeechTtlMs = Math.Clamp(bubble.TtlMs > 0 ? bubble.TtlMs : 5000, 2200, 90000);
         ScheduleSpeechDismiss(_lastSpeechTtlMs);
 
         SyncWindowVisibility();

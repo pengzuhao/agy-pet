@@ -3,6 +3,7 @@ package audio
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -186,5 +187,28 @@ func TestSemanticCueVariantAntiRepeatRotation(t *testing.T) {
 	}
 	if u := cache.CueURLForVoice("hiss", "neko_sweet"); u != "/audio/cue-neko_sweet--jealous.wav" {
 		t.Fatalf("expected legacy hiss -> jealous.wav, got %s", u)
+	}
+}
+
+func TestRandomTTSAudioIDsAreUnpredictableHex(t *testing.T) {
+	t.Setenv("AGY_PET_TTS_CACHE_DIR", "off")
+	cache := NewCache(16, "")
+	defer cache.Close()
+
+	hexIDRe := regexp.MustCompile(`^tts-[0-9a-f]{32}$`)
+	seen := make(map[string]bool)
+	for i := 0; i < 8; i++ {
+		id := cache.Put([]byte("RIFF-WAV"))
+		if !hexIDRe.MatchString(id) {
+			t.Fatalf("expected random 128-bit hex TTS ID matching ^tts-[0-9a-f]{32}$, got %q", id)
+		}
+		if seen[id] {
+			t.Fatalf("duplicate random TTS ID generated: %q", id)
+		}
+		seen[id] = true
+	}
+	ttsID := cache.PutTTS("random-key-1", []byte("RIFF-TTS"))
+	if !hexIDRe.MatchString(ttsID) {
+		t.Fatalf("expected PutTTS random 128-bit hex ID, got %q", ttsID)
 	}
 }

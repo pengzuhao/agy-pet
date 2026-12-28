@@ -682,4 +682,47 @@ final class VoicePowerAndIsolationTests: XCTestCase {
         XCTAssertTrue(contents.contains("event=barge_in_trigger"))
         XCTAssertTrue(contents.contains("gen=2"))
     }
+
+    // MARK: - Idle & Output-Only Playback Must Never Touch inputNode or Run Guard Timer
+
+    func testIdleAndOutputOnlyPlaybackNeverTouchesInputNodeOrLeavesGuardTimerRunning() {
+        let engine = VoiceSessionEngine(
+            diagLogger: VoiceSessionEngine.BargeInDiagnosticLogger(logURL: nil),
+            disableHardwareAudioGraph: true
+        )
+        defer { engine.shutdown() }
+
+        // 1. Fresh idle engine: never touches inputNode, no guard timer running
+        XCTAssertFalse(engine.hasTouchedInputNodeForTesting, "Idle engine must not touch inputNode")
+        XCTAssertFalse(engine.isGuardTimerRunningForTesting, "Idle engine must not run Mic Guard timer")
+
+        // 2. Output-only streaming playback lifecycle: begin -> enqueue -> finish -> drain
+        engine.beginStreamPlayback(gen: 101, sampleRate: 24000, channels: 1, interrupt: true, prebufferMs: 80)
+        var pcm = Data(capacity: 2400 * 2)
+        for i in 0..<2400 {
+            var s = Int16(sin(Double(i) * 0.1) * 8000.0).littleEndian
+            withUnsafeBytes(of: &s) { pcm.append(contentsOf: $0) }
+        }
+        engine.enqueueStreamPCM(pcm, gen: 101)
+        engine.finishStreamPlayback(gen: 101)
+        engine.flushAudioQueueForTesting()
+
+        XCTAssertFalse(engine.hasTouchedInputNodeForTesting, "Output-only stream playback must never touch inputNode")
+
+        engine.completeAllScheduledBuffersForTesting()
+        engine.flushAudioQueueForTesting()
+
+        XCTAssertFalse(engine.isPlayingStream)
+        XCTAssertFalse(engine.hasTouchedInputNodeForTesting, "Completed output-only playback must never touch inputNode")
+        XCTAssertFalse(engine.isGuardTimerRunningForTesting, "Idle engine after output-only playback must not keep guard timer running")
+
+        // 3. Explicit stopStreamPlayback on output-only session also stays inputNode-free and timer-free
+        engine.beginStreamPlayback(gen: 102, sampleRate: 24000, channels: 1, interrupt: true, prebufferMs: 80)
+        engine.enqueueStreamPCM(pcm, gen: 102)
+        _ = engine.stopStreamPlayback(reason: "test_stop", abortedGen: 102)
+        engine.flushAudioQueueForTesting()
+
+        XCTAssertFalse(engine.hasTouchedInputNodeForTesting)
+        XCTAssertFalse(engine.isGuardTimerRunningForTesting)
+    }
 }

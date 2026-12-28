@@ -446,20 +446,17 @@ extension BubblePanelController {
         let mem = max(0, min(100, m.memoryPercent))
         let cpuColors: [NSColor] = cpu >= 80
             ? [BubblePalette.rose, BubblePalette.redBright]
-            : (cpu >= 55 ? [BubblePalette.amber, BubblePalette.yellowBright] : [BubblePalette.accentLav, BubblePalette.accentPink])
+            : (cpu >= 55 ? [BubblePalette.amber, BubblePalette.yellowBright] : [CompanionStudioTheme.primary, BubblePalette.skyBlue])
         let memColors: [NSColor] = mem >= 85
             ? [BubblePalette.rose, BubblePalette.redBright]
-            : (mem >= 70 ? [BubblePalette.amber, BubblePalette.yellowBright] : [BubblePalette.skyBlue, BubblePalette.accentLav])
+            : (mem >= 70 ? [BubblePalette.amber, BubblePalette.yellowBright] : [BubblePalette.skyBlue, BubblePalette.emerald])
 
         let cpuRow = makeMetricBarBlock(title: "CPU 负载", extraMeta: nil, percent: cpu, colors: cpuColors, scale: s)
         let swapText = m.swapUsedMB >= 256 ? String(format: "Swap %.1fG", Double(m.swapUsedMB) / 1024.0) : nil
         let memRow = makeMetricBarBlock(title: "内存压力", extraMeta: swapText, percent: mem, colors: memColors, scale: s)
 
         // Divider + Top 3 processes
-        let divider = NSView()
-        divider.wantsLayer = true
-        divider.layer?.backgroundColor = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: 0.16).cgColor
-        divider.translatesAutoresizingMaskIntoConstraints = false
+        let divider = AdaptiveSurfaceBox(fill: BubblePalette.dividerColor, border: NSColor.clear, radius: 0)
         divider.heightAnchor.constraint(equalToConstant: 1.0).isActive = true
 
         let procTitle = makeSingleLineLabel("🔥 资源占用 Top 3 进程", font: NSFont.systemFont(ofSize: 11.0 * s, weight: .semibold), color: BubblePalette.textSub)
@@ -560,11 +557,7 @@ extension BubblePanelController {
     }
 
     private func makeProcessRow(name: String, metricsText: String?, scale s: CGFloat) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-        container.layer?.backgroundColor = BubblePalette.procRowBg.cgColor
-        container.layer?.cornerRadius = 8.0
-        container.translatesAutoresizingMaskIntoConstraints = false
+        let container = AdaptiveSurfaceBox(fill: BubblePalette.procRowBg, border: NSColor.clear, radius: 8.0)
 
         let nameLabel = makeSingleLineLabel(name, font: NSFont.systemFont(ofSize: 11.5 * s, weight: .semibold), color: BubblePalette.textMain)
         nameLabel.lineBreakMode = .byTruncatingTail
@@ -664,22 +657,26 @@ final class BubbleIconButton: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
     private func updateAppearance() {
-        let activeAlpha: CGFloat = isPressed ? 0.65 : 0.48
-        if lightTheme {
-            layer?.backgroundColor = isHovered
-                ? NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: isPressed ? 0.92 : 0.78).cgColor
-                : NSColor(srgbRed: 0.455, green: 0.255, blue: 0.690, alpha: 0.10).cgColor
-            label.textColor = isHovered
-                ? NSColor.white
-                : NSColor(srgbRed: 0.345, green: 0.196, blue: 0.502, alpha: 0.68)
+        let _ = lightTheme
+        if isHovered {
+            let hoverBg = isPressed
+                ? CompanionStudioTheme.primary.withAlphaComponent(0.32)
+                : CompanionStudioTheme.primaryTintFill
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(hoverBg, for: self)
+            label.textColor = CompanionStudioTheme.primary
         } else {
-            layer?.backgroundColor = isHovered
-                ? NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: activeAlpha).cgColor
-                : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09).cgColor
-            label.textColor = isHovered
-                ? NSColor.white
-                : NSColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: 0.74)
+            let restBg = CompanionStudioTheme.adaptive(
+                light: NSColor.labelColor.withAlphaComponent(0.06),
+                dark: NSColor.white.withAlphaComponent(0.08)
+            )
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(restBg, for: self)
+            label.textColor = NSColor.secondaryLabelColor
         }
     }
 
@@ -734,7 +731,7 @@ final class SpinIconView: NSView {
         glyphLayer.string = symbol
         glyphLayer.font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         glyphLayer.fontSize = fontSize
-        glyphLayer.foregroundColor = NSColor(srgbRed: 0.953, green: 0.910, blue: 1.0, alpha: 1.0).cgColor
+        glyphLayer.foregroundColor = CompanionStudioTheme.cgColor(NSColor.labelColor, for: self)
         glyphLayer.alignmentMode = .center
         glyphLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
         glyphLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
@@ -748,6 +745,11 @@ final class SpinIconView: NSView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        glyphLayer.foregroundColor = CompanionStudioTheme.cgColor(NSColor.labelColor, for: self)
     }
 
     override func layout() {
@@ -795,7 +797,7 @@ final class BubblePillButton: NSView {
 
         let tl = NSTextField(labelWithString: title)
         tl.font = NSFont.systemFont(ofSize: 11.0 * s, weight: .semibold)
-        tl.textColor = NSColor(srgbRed: 0.953, green: 0.910, blue: 1.0, alpha: 1.0)
+        tl.textColor = NSColor.labelColor
         tl.drawsBackground = false
         tl.isBezeled = false
         tl.isEditable = false
@@ -849,14 +851,37 @@ final class BubblePillButton: NSView {
         layer?.cornerRadius = bounds.height / 2.0
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
     private func updateAppearance() {
-        let pressBoost: CGFloat = isPressed ? 0.12 : 0.0
         if isHighlightedState {
-            layer?.backgroundColor = NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: (isHovered ? 0.38 : 0.28) + pressBoost).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.976, green: 0.659, blue: 0.831, alpha: 0.55).cgColor
+            let bg: NSColor = isPressed
+                ? CompanionStudioTheme.primary.withAlphaComponent(0.32)
+                : (isHovered ? CompanionStudioTheme.primary.withAlphaComponent(0.24) : CompanionStudioTheme.primaryTintFill)
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(bg, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintBorder, for: self)
+            titleLabel.textColor = CompanionStudioTheme.primary
         } else {
-            layer?.backgroundColor = NSColor(srgbRed: 0.769, green: 0.710, blue: 0.992, alpha: (isHovered ? 0.34 : 0.18) + pressBoost).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: 0.28).cgColor
+            let bg: NSColor
+            if isPressed {
+                bg = CompanionStudioTheme.adaptive(
+                    light: NSColor.labelColor.withAlphaComponent(0.13),
+                    dark: NSColor.white.withAlphaComponent(0.18)
+                )
+            } else if isHovered {
+                bg = CompanionStudioTheme.adaptive(
+                    light: NSColor.labelColor.withAlphaComponent(0.08),
+                    dark: NSColor.white.withAlphaComponent(0.13)
+                )
+            } else {
+                bg = CompanionStudioTheme.subtleSurface
+            }
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(bg, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: self)
+            titleLabel.textColor = NSColor.labelColor
         }
     }
 
@@ -902,40 +927,23 @@ final class BubblePillButton: NSView {
 final class BubbleBadgeView: NSView {
     enum Style { case happy, worried, dispatch, report }
 
+    private let style: Style
+    private let label: NSTextField
+
     init(text: String, style: Style, scale s: CGFloat, pulsingDotColor: NSColor? = nil) {
+        self.style = style
+        self.label = NSTextField(labelWithString: text)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.borderWidth = 1.0
         translatesAutoresizingMaskIntoConstraints = false
-
-        let textColor: NSColor
-        switch style {
-        case .happy:
-            layer?.backgroundColor = NSColor(srgbRed: 0.957, green: 0.447, blue: 0.714, alpha: 0.22).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.976, green: 0.659, blue: 0.831, alpha: 0.42).cgColor
-            textColor = NSColor(srgbRed: 0.988, green: 0.906, blue: 0.953, alpha: 1.0)
-        case .worried:
-            layer?.backgroundColor = NSColor(srgbRed: 0.984, green: 0.749, blue: 0.141, alpha: 0.22).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.992, green: 0.878, blue: 0.278, alpha: 0.42).cgColor
-            textColor = NSColor(srgbRed: 0.996, green: 0.953, blue: 0.780, alpha: 1.0)
-        case .dispatch:
-            layer?.backgroundColor = NSColor(srgbRed: 0.925, green: 0.282, blue: 0.600, alpha: 0.34).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.976, green: 0.659, blue: 0.831, alpha: 0.52).cgColor
-            textColor = NSColor(srgbRed: 1.0, green: 0.945, blue: 0.949, alpha: 1.0)
-        case .report:
-            layer?.backgroundColor = NSColor(srgbRed: 0.063, green: 0.725, blue: 0.506, alpha: 0.22).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.204, green: 0.827, blue: 0.600, alpha: 0.46).cgColor
-            textColor = NSColor(srgbRed: 0.820, green: 0.988, blue: 0.910, alpha: 1.0)
-        }
 
         var items: [NSView] = []
         if let dotColor = pulsingDotColor {
             items.append(PulsingDotView(color: dotColor, diameter: max(7, (8.0 * s).rounded())))
         }
 
-        let label = NSTextField(labelWithString: text)
         label.font = NSFont.systemFont(ofSize: 11.0 * s, weight: .semibold)
-        label.textColor = textColor
         label.drawsBackground = false
         label.isBezeled = false
         label.isEditable = false
@@ -957,10 +965,37 @@ final class BubbleBadgeView: NSView {
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
         ])
+        refreshColors()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    private func refreshColors() {
+        switch style {
+        case .happy:
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintFill, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintBorder, for: self)
+            label.textColor = CompanionStudioTheme.primary
+        case .worried:
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.amberTintFill, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.amberTintBorder, for: self)
+            label.textColor = CompanionStudioTheme.amber
+        case .dispatch:
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintFill, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintBorder, for: self)
+            label.textColor = CompanionStudioTheme.primary
+        case .report:
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.emeraldTintFill, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.emeraldTintBorder, for: self)
+            label.textColor = CompanionStudioTheme.emerald
+        }
     }
 
     override func layout() {
@@ -1018,35 +1053,18 @@ final class PulsingDotView: NSView {
 final class BubbleChipView: NSView {
     enum Style { case normal, warn, good, meeting }
 
+    private let style: Style
+    private let label: NSTextField
+
     init(text: String, style: Style, scale s: CGFloat) {
+        self.style = style
+        self.label = NSTextField(labelWithString: text)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.borderWidth = 1.0
         translatesAutoresizingMaskIntoConstraints = false
 
-        let textColor: NSColor
-        switch style {
-        case .normal:
-            layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.09).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.914, green: 0.835, blue: 1.0, alpha: 0.22).cgColor
-            textColor = NSColor(srgbRed: 0.953, green: 0.910, blue: 1.0, alpha: 1.0)
-        case .warn:
-            layer?.backgroundColor = NSColor(srgbRed: 0.976, green: 0.451, blue: 0.086, alpha: 0.24).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.984, green: 0.573, blue: 0.235, alpha: 0.50).cgColor
-            textColor = NSColor(srgbRed: 1.0, green: 0.929, blue: 0.835, alpha: 1.0)
-        case .good:
-            layer?.backgroundColor = NSColor(srgbRed: 0.063, green: 0.725, blue: 0.506, alpha: 0.22).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.204, green: 0.827, blue: 0.600, alpha: 0.45).cgColor
-            textColor = NSColor(srgbRed: 0.820, green: 0.980, blue: 0.898, alpha: 1.0)
-        case .meeting:
-            layer?.backgroundColor = NSColor(srgbRed: 0.388, green: 0.400, blue: 0.945, alpha: 0.26).cgColor
-            layer?.borderColor = NSColor(srgbRed: 0.506, green: 0.549, blue: 0.973, alpha: 0.50).cgColor
-            textColor = NSColor(srgbRed: 0.878, green: 0.906, blue: 1.0, alpha: 1.0)
-        }
-
-        let label = NSTextField(labelWithString: text)
         label.font = NSFont.systemFont(ofSize: 10.5 * s, weight: .semibold)
-        label.textColor = textColor
         label.drawsBackground = false
         label.isBezeled = false
         label.isEditable = false
@@ -1060,10 +1078,37 @@ final class BubbleChipView: NSView {
             label.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
         ])
+        refreshColors()
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshColors()
+    }
+
+    private func refreshColors() {
+        switch style {
+        case .normal:
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.subtleSurface, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: self)
+            label.textColor = NSColor.labelColor
+        case .warn:
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.amberTintFill, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.amberTintBorder, for: self)
+            label.textColor = CompanionStudioTheme.amber
+        case .good:
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.emeraldTintFill, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.emeraldTintBorder, for: self)
+            label.textColor = CompanionStudioTheme.emerald
+        case .meeting:
+            layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintFill, for: self)
+            layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintBorder, for: self)
+            label.textColor = CompanionStudioTheme.primary
+        }
     }
 
     override func layout() {
@@ -1136,12 +1181,13 @@ final class GradientProgressBar: NSView {
     private let barHeight: CGFloat
     private let fillLayer = CAGradientLayer()
     private var progress: CGFloat = 0
+    private var currentColors: [NSColor] = []
 
     init(height: CGFloat) {
         self.barHeight = height
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.12).cgColor
+        layer?.backgroundColor = CompanionStudioTheme.cgColor(BubblePalette.trackBg, for: self)
         layer?.cornerRadius = height / 2.0
         layer?.masksToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
@@ -1158,9 +1204,18 @@ final class GradientProgressBar: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        layer?.backgroundColor = CompanionStudioTheme.cgColor(BubblePalette.trackBg, for: self)
+        if !currentColors.isEmpty {
+            fillLayer.colors = currentColors.map { CompanionStudioTheme.cgColor($0, for: self) }
+        }
+    }
+
     func setProgress(_ value: CGFloat, colors: [NSColor], animated: Bool) {
         progress = max(0.0, min(1.0, value))
-        fillLayer.colors = colors.map(\.cgColor)
+        currentColors = colors
+        fillLayer.colors = colors.map { CompanionStudioTheme.cgColor($0, for: self) }
         updateFillFrame(animated: animated)
     }
 
