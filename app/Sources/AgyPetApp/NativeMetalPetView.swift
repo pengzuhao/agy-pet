@@ -648,44 +648,12 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private var shouldThrottleForSleep: Bool {
-        guard !isRenderPausedByVisibility else { return false }
-        guard currentState == .sleeping else { return false }
-        guard !fading && !fadeWaitingForFrame else { return false }
-        guard !isDragging && !isHovering && !isShowcase && !isSwitchingPack else { return false }
-        guard !speechActive && !previewActive && !taskEventActive && !pendingStateTransition else { return false }
-        guard currentBehavior == .none && !edgeDocked else { return false }
-        guard !isFXActive else { return false }
-        let active = (activeSlot == 0) ? slotA : slotB
-        guard active.item != nil, active.hasFrame, active.mtlTexY != nil, active.mtlTexCbCr != nil else {
-            return false
-        }
-        if !sleepTargetClip.isEmpty && active.clipName != sleepTargetClip {
-            return false
-        }
-        return true
+        // Never freeze or downclock active animation playback while the pet window is visible;
+        // zero-GPU pausing is handled strictly by `isRenderPausedByVisibility` when hidden/occluded.
+        return false
     }
 
     private func preferredFPSForCurrentState() -> Int {
-        if isSleepThrottled {
-            return 1
-        }
-        if fading || fadeWaitingForFrame {
-            return 24
-        }
-        let curSlot = (activeSlot == 0) ? slotA : slotB
-        if curSlot.clipName == "idle" || curSlot.clipName == "sleeping" {
-            return 12
-        }
-        let isCalmDailyIdle = (currentState == .idle)
-            && !speechActive
-            && !previewActive
-            && !taskEventActive
-            && !isShowcase
-            && currentBehavior == .none
-            && defaultDailyPool().contains(curSlot.clipName)
-        if isCalmDailyIdle {
-            return 18
-        }
         return 24
     }
 

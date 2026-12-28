@@ -1820,18 +1820,7 @@
   let isRenderPaused = false;
   function computeTargetFrameDelayMs() {
     if (document.hidden || isRenderPaused) return 250;
-    const pointerIdleMs = performance.now() - lastPointerAt;
-    const isCalmEco = (
-      !isHovering &&
-      !isDragging &&
-      !speechActive &&
-      !isShowcase &&
-      particles.length === 0 &&
-      currentBehavior === 'none' &&
-      (currentState === 'idle' || currentState === 'sleeping') &&
-      pointerIdleMs > 12000
-    );
-    return isCalmEco ? 41 : 0;
+    return 0;
   }
   function scheduleNextFrame() {
     if (isRenderPaused) return;
