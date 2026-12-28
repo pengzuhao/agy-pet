@@ -725,4 +725,53 @@ final class VoicePowerAndIsolationTests: XCTestCase {
         XCTAssertFalse(engine.hasTouchedInputNodeForTesting)
         XCTAssertFalse(engine.isGuardTimerRunningForTesting)
     }
+
+    // MARK: - Voice Capsule Anchoring Above / Below Pet
+
+    func testVoiceCapsuleAnchorsAboveOrBelowPetByVerticalHalf() {
+        let vf = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let size = CGSize(width: 520, height: 124)
+
+        // 1. Pet in lower half of screen -> capsule placed directly ABOVE pet
+        let lowerPet = NSRect(x: 1180, y: 120, width: 220, height: 220)
+        let aboveFrame = VoiceCapsulePanelController.computeAnchoredFrame(
+            size: size,
+            petFrame: lowerPet,
+            visibleFrame: vf,
+            bubblePosition: "smart_vertical"
+        )
+        XCTAssertGreaterThanOrEqual(aboveFrame.minY, lowerPet.maxY, "Pet in lower half must place capsule above pet")
+        XCTAssertLessThanOrEqual(aboveFrame.maxX, vf.maxX - 12, "Capsule must clamp within right screen edge")
+
+        // 2. Pet in upper half of screen (e.g. docked right at y=509) -> capsule placed directly BELOW pet
+        let upperPet = NSRect(x: 1388, y: 509, width: 220, height: 220)
+        let belowFrame = VoiceCapsulePanelController.computeAnchoredFrame(
+            size: size,
+            petFrame: upperPet,
+            visibleFrame: vf,
+            bubblePosition: "smart_vertical"
+        )
+        XCTAssertLessThanOrEqual(belowFrame.maxY, upperPet.minY, "Pet in upper half must place capsule below pet")
+        XCTAssertLessThanOrEqual(belowFrame.maxX, vf.maxX - 12)
+
+        // 3. Explicit "top" when pet is near top edge -> flips cleanly below instead of clipping off-screen
+        let topEdgePet = NSRect(x: 600, y: 700, width: 200, height: 190)
+        let flippedFrame = VoiceCapsulePanelController.computeAnchoredFrame(
+            size: size,
+            petFrame: topEdgePet,
+            visibleFrame: vf,
+            bubblePosition: "top"
+        )
+        XCTAssertLessThanOrEqual(flippedFrame.maxY, topEdgePet.minY, "Near top edge should flip below pet")
+
+        // 4. Hidden pet (.zero frame) -> graceful fallback centered at bottom of screen
+        let fallbackFrame = VoiceCapsulePanelController.computeAnchoredFrame(
+            size: size,
+            petFrame: .zero,
+            visibleFrame: vf,
+            bubblePosition: "smart_vertical"
+        )
+        XCTAssertEqual(fallbackFrame.minX, (vf.midX - size.width / 2.0).rounded())
+        XCTAssertEqual(fallbackFrame.minY, 30.0)
+    }
 }

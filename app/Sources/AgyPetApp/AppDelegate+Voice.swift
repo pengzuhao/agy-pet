@@ -1855,6 +1855,11 @@ extension AppDelegate {
         dictationTarget = .typeAtCursor
         isDictationRecording = true
         systemMonitor.isSelfRecordingVoice = true
+        let activePetFrame = (config.petWindowEnabled && !isManuallyHidden && !isAutoHidden)
+            ? petController.panel.frame
+            : .zero
+        voiceCapsuleController.updateAnchor(petFrame: activePetFrame)
+        voiceCapsuleController.setBubblePosition(config.bubblePosition)
         voiceCapsuleController.updateForegroundAppHint(ctx.activeAppName)
         setDictationState(.recording(locked: locked, target: dictationTarget, draft: ""))
 

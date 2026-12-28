@@ -26,10 +26,11 @@ extension AppDelegate {
     }
 
     func wirePetAndBubbleCallbacks() {
-        // Pet -> Bubble & DetailCard anchor & interactions
+        // Pet -> Bubble, VoiceCapsule & DetailCard anchor & interactions
         petController.onFrameChanged = { [weak self] frame in
             guard let self = self else { return }
             self.bubbleController.updateAnchor(petFrame: frame, bubbleOffsetY: self.petController.bubbleOffsetY)
+            self.voiceCapsuleController.updateAnchor(petFrame: frame)
             self.detailCardController.updateAnchor(petFrame: frame)
         }
 

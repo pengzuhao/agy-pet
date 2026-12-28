@@ -48,6 +48,8 @@ extension AppDelegate {
         settingsController.updateAppPrefs(showInDock: showInDock, launchAtLogin: launchEnabled)
         wireControllers()
         bubbleController.updateAnchor(petFrame: petController.panel.frame, bubbleOffsetY: petController.bubbleOffsetY)
+        voiceCapsuleController.updateAnchor(petFrame: petController.panel.frame)
+        detailCardController.updateAnchor(petFrame: petController.panel.frame)
         applyConfigLocally(config, updatePack: true, forceAll: true)
         if config.petWindowEnabled {
             petController.show()
@@ -875,6 +877,7 @@ extension AppDelegate {
         }
         if forceAll || prevConfig.bubblePosition != newConfig.bubblePosition {
             bubbleController.setBubblePosition(newConfig.bubblePosition)
+            voiceCapsuleController.setBubblePosition(newConfig.bubblePosition)
         }
         if forceAll || prevConfig.ttsEnabled != newConfig.ttsEnabled {
             bubbleController.setTTSEnabled(newConfig.ttsEnabled)

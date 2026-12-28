@@ -817,7 +817,9 @@ final class BubblePanelController: NSObject {
         guard Self.visualCategory(forKind: latest.kind).isCasualCute else {
             return false
         }
-        return bubblePosition != "top" && bubblePosition != "bottom"
+        // Only use diagonal side placement in explicit `smart_side` mode;
+        // `smart_vertical` / `top` / `bottom` strictly honor above/below pet placement.
+        return bubblePosition == "smart_side"
     }
 
     func reposition() {

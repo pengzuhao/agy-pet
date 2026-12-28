@@ -763,6 +763,8 @@ final class VoiceCapsulePanelController: NSObject {
     private var currentState: DictationSessionState = .idle
     private var currentTarget: DictationRouteTarget = .typeAtCursor
     private var currentContextAppName: String = ""
+    private var petAnchorFrame: NSRect = .zero
+    private var bubblePosition: String = "smart_vertical"
     private var isVisible = false
     private var recordingStartedAt: Date?
 
@@ -839,6 +841,80 @@ final class VoiceCapsulePanelController: NSObject {
 
     func applyAntiScreenshare(_ enabled: Bool) {
         panel.applyAntiScreenshare(enabled)
+    }
+
+    func updateAnchor(petFrame: NSRect) {
+        petAnchorFrame = petFrame
+        if isVisible {
+            repositionPanel()
+        }
+    }
+
+    func setBubblePosition(_ position: String) {
+        bubblePosition = position
+        if isVisible {
+            repositionPanel()
+        }
+    }
+
+    /// Computes the dictation capsule frame anchored directly above or below the pet
+    /// based on whether the pet sits in the lower or upper half of the screen
+    /// (matching `BubblePanelController`'s `smart_vertical` contract).
+    nonisolated static func computeAnchoredFrame(
+        size: CGSize,
+        petFrame: NSRect,
+        visibleFrame vf: NSRect,
+        bubblePosition: String
+    ) -> NSRect {
+        let margin: CGFloat = 12.0
+        let topClearance: CGFloat = 12.0
+        let bottomClearance: CGFloat = 10.0
+        let width = min(size.width, max(280.0, vf.width - margin * 2))
+        let height = min(size.height, max(100.0, vf.height - margin * 2))
+
+        guard petFrame.width > 0 && petFrame.height > 0 else {
+            let fallbackX = (vf.midX - width / 2.0).rounded()
+            let fallbackY = (vf.minY + 30.0).rounded()
+            return NSRect(
+                x: max(vf.minX + margin, min(fallbackX, vf.maxX - width - margin)),
+                y: max(vf.minY + margin, min(fallbackY, vf.maxY - height - margin)),
+                width: width,
+                height: height
+            )
+        }
+
+        let preferTop: Bool
+        switch bubblePosition {
+        case "top":
+            preferTop = true
+        case "bottom":
+            preferTop = false
+        default:
+            // Lower half of screen -> place above pet; upper half -> place below pet
+            preferTop = (petFrame.midY <= vf.midY)
+        }
+
+        let rawX = petFrame.midX - width / 2.0
+        let originX = min(max(rawX, vf.minX + margin), vf.maxX - width - margin).rounded()
+
+        let originY: CGFloat
+        if preferTop {
+            let aboveY = petFrame.maxY + topClearance
+            if aboveY + height <= vf.maxY - margin {
+                originY = aboveY.rounded()
+            } else {
+                originY = max(vf.minY + margin, petFrame.minY - height - bottomClearance).rounded()
+            }
+        } else {
+            let belowY = petFrame.minY - height - bottomClearance
+            if belowY >= vf.minY + margin {
+                originY = belowY.rounded()
+            } else {
+                originY = min(vf.maxY - height - margin, petFrame.maxY + topClearance).rounded()
+            }
+        }
+
+        return NSRect(x: originX, y: originY, width: width, height: height)
     }
 
     func setCharacterIdentity(selfName: String, emoji: String?) {
@@ -1246,31 +1322,39 @@ final class VoiceCapsulePanelController: NSObject {
         }
     }
 
-    private func showOrReposition(animatePop: Bool) {
-        footerDivider.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: footerDivider)
-        podView.refreshAppearance()
-
+    private func repositionPanel() {
         rootView.layoutSubtreeIfNeeded()
         let fit = rootView.fittingSize
         let width = max(520, ceil(fit.width))
         let height = max(112, min(260, ceil(fit.height)))
 
-        let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+        let screen: NSScreen?
+        if petAnchorFrame.width > 0 && petAnchorFrame.height > 0 {
+            let center = NSPoint(x: petAnchorFrame.midX, y: petAnchorFrame.midY)
+            screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main
+        } else {
+            let mouse = NSEvent.mouseLocation
+            screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
+        }
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-        let originX = (vf.midX - width / 2.0).rounded()
-        let originY = (vf.minY + 30.0).rounded()
-        let targetFrame = NSRect(
-            x: max(vf.minX + 12, min(originX, vf.maxX - width - 12)),
-            y: max(vf.minY + 12, min(originY, vf.maxY - height - 12)),
-            width: width,
-            height: height
+        let targetFrame = Self.computeAnchoredFrame(
+            size: CGSize(width: width, height: height),
+            petFrame: petAnchorFrame,
+            visibleFrame: vf,
+            bubblePosition: bubblePosition
         )
 
         if panel.frame != targetFrame {
             panel.setFrame(targetFrame, display: true)
         }
+    }
+
+    private func showOrReposition(animatePop: Bool) {
+        footerDivider.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: footerDivider)
+        podView.refreshAppearance()
+
+        repositionPanel()
 
         let requiredBehavior = SpaceOverlayVisibilityPolicy.ensureAllSpacesCollectionBehavior(panel.collectionBehavior)
         if panel.collectionBehavior != requiredBehavior {
