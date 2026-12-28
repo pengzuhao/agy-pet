@@ -72,10 +72,12 @@ cp "$DAEMON_BIN" "$CONTENTS_DIR/Helpers/agy-petd"
 chmod +x "$CONTENTS_DIR/Helpers/agy-petd"
 echo "==> Embedded agy-petd into Contents/Helpers/agy-petd"
 
-# Resolve optional external studio assets repo (AGY_PET_ASSETS_DIR or sibling ../agy-pet-studio)
+# Resolve optional external studio assets repo (AGY_PET_ASSETS_DIR or sibling ../agy-pet-studio / ../../agy-pet-studio)
 ASSETS_DIR="${AGY_PET_ASSETS_DIR:-}"
 if [[ -z "$ASSETS_DIR" && -d "$REPO_ROOT/../agy-pet-studio" ]]; then
   ASSETS_DIR="$(cd "$REPO_ROOT/../agy-pet-studio" && pwd)"
+elif [[ -z "$ASSETS_DIR" && -d "$REPO_ROOT/../../agy-pet-studio" ]]; then
+  ASSETS_DIR="$(cd "$REPO_ROOT/../../agy-pet-studio" && pwd)"
 fi
 
 # Embed built-in default pack (gemini-chan) and pack catalog into Contents/Resources/packs/
@@ -383,7 +385,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>AGY-Pet</string>
+  <string>AGY Pet</string>
   <key>CFBundleExecutable</key>
   <string>${EXECUTABLE_NAME}</string>
   <key>CFBundleIconFile</key>

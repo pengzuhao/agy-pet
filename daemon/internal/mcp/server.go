@@ -373,7 +373,7 @@ func (s *Server) handleInitialize(params json.RawMessage) map[string]any {
 			"name":    "agy-pet",
 			"version": model.Version,
 		},
-		"instructions": "AGY-Pet desktop & Antigravity companion MCP server. Call pet_open_panel to open the interactive AGY-Pet control panel.",
+		"instructions": "AGY Pet desktop & Antigravity companion MCP server. Call pet_open_panel to open the interactive AGY Pet control panel.",
 	}
 }
 
@@ -393,8 +393,8 @@ func (s *Server) resourceDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"uri":         PanelResourceURI,
-			"name":        "AGY-Pet Control Panel",
-			"description": "Interactive MCP App sidebar & global panel for AGY-Pet with live 24fps Stacked-Alpha WebGL preview, 6 character packs, motion modes, and macOS desktop launcher.",
+			"name":        "AGY Pet Control Panel",
+			"description": "Interactive MCP App sidebar & global panel for AGY Pet with live 24fps Stacked-Alpha WebGL preview, 6 character packs, motion modes, and macOS desktop launcher.",
 			"mimeType":    MCPAppMimeType,
 			"_meta":       s.resourceMeta(),
 		},
@@ -456,8 +456,8 @@ func (s *Server) toolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "pet_open_panel",
-			"title":       "AGY-Pet",
-			"description": "Open the interactive AGY-Pet MCP App control panel (character switcher, 24fps transparent stage, idle motion modes, showcase, and macOS desktop launcher). All arguments are optional.",
+			"title":       "AGY Pet",
+			"description": "Open the interactive AGY Pet MCP App control panel (character switcher, 24fps transparent stage, idle motion modes, showcase, and macOS desktop launcher). All arguments are optional.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -476,12 +476,12 @@ func (s *Server) toolDefinitions() []map[string]any {
 					"entrypoints": []map[string]any{
 						{
 							"type":                 "aux_pane",
-							"title":                "AGY-Pet",
+							"title":                "AGY Pet",
 							"hideFloatingComposer": true,
 						},
 						{
 							"type":  "global",
-							"title": "AGY-Pet",
+							"title": "AGY Pet",
 						},
 					},
 				},
@@ -489,7 +489,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "pet_status",
-			"title":       "Get AGY-Pet Status",
+			"title":       "Get AGY Pet Status",
 			"description": "Get AGY-Pet daemon running status, current character pack, idle/carousel motion mode, Antigravity LS connection status, and available character packs.",
 			"inputSchema": map[string]any{
 				"type":                 "object",
@@ -662,7 +662,7 @@ func (s *Server) toolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "pet_app_lifecycle",
-			"title":       "AGY-Pet Lifecycle Control",
+			"title":       "AGY Pet Lifecycle Control",
 			"description": "App-only tool for panel.html to restart AGY-Pet, completely stop AGY-Pet, or show/unhide the desktop pet window.",
 			"inputSchema": map[string]any{
 				"type": "object",

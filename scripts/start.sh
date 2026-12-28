@@ -5,6 +5,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="/usr/local/go/bin:/opt/homebrew/bin:${PATH}"
 if [[ -z "${AGY_PET_ASSETS_DIR:-}" && -d "${REPO_ROOT}/../agy-pet-studio" ]]; then
   export AGY_PET_ASSETS_DIR="$(cd "${REPO_ROOT}/../agy-pet-studio" && pwd)"
+elif [[ -z "${AGY_PET_ASSETS_DIR:-}" && -d "${REPO_ROOT}/../../agy-pet-studio" ]]; then
+  export AGY_PET_ASSETS_DIR="$(cd "${REPO_ROOT}/../../agy-pet-studio" && pwd)"
 fi
 DAEMON_BIN="${REPO_ROOT}/daemon/bin/agy-petd"
 APP_BUNDLE="${REPO_ROOT}/app/dist/AgyPet.app"

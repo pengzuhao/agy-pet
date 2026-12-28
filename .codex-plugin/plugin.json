@@ -13,7 +13,7 @@
   "skills": "./skills/",
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
-    "displayName": "AGY-Pet Desktop Companion",
+    "displayName": "AGY Pet",
     "shortDescription": "100% local animated AI desktop companion with MCP controls and task status sync.",
     "longDescription": "Cross-platform (macOS & Windows) desktop companion featuring 12+ animated 24fps transparent character packs, customizable motions, system monitor, and MCP controls.",
     "developerName": "pengzuhao",
@@ -21,7 +21,7 @@
     "capabilities": ["Read", "Write"],
     "websiteURL": "https://github.com/pengzuhao/agy-pet",
     "defaultPrompt": [
-      "Check my AGY-Pet desktop companion status and switch character"
+      "Check my AGY Pet desktop companion status and switch character"
     ]
   }
 }

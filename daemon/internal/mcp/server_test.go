@@ -212,11 +212,11 @@ func TestToolsListAndResourcesRead(t *testing.T) {
 		t.Fatalf("expected 2 entrypoints, got %d", len(entrypoints))
 	}
 	aux := entrypoints[0].(map[string]any)
-	if aux["type"] != "aux_pane" || aux["title"] != "AGY-Pet" || aux["hideFloatingComposer"] != true {
+	if aux["type"] != "aux_pane" || aux["title"] != "AGY Pet" || aux["hideFloatingComposer"] != true {
 		t.Fatalf("unexpected aux_pane entrypoint: %v", aux)
 	}
 	global := entrypoints[1].(map[string]any)
-	if global["type"] != "global" || global["title"] != "AGY-Pet" {
+	if global["type"] != "global" || global["title"] != "AGY Pet" {
 		t.Fatalf("unexpected global entrypoint: %v", global)
 	}
 
