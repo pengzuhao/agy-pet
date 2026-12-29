@@ -485,3 +485,35 @@ ctrl.destroy();
 		t.Fatalf("stage-video sleep transition/wake regression failed: %v\n%s", err, string(out))
 	}
 }
+
+func TestPanelHTMLUsesRealStageControllerContract(t *testing.T) {
+	html := renderPanelHTML(panelHTML)
+
+	for _, required := range []string{
+		"ensureCanvas:",
+		"onVideoModeChange:",
+		"onFallbackPreview:",
+		".sync(",
+		".playMotionClip(",
+		"核心待机",
+		"招牌动作",
+		"互动表情",
+		"日常动作",
+		"btn-stage-replay",
+		"btn-stage-next",
+		"pack-thumb",
+	} {
+		if !strings.Contains(html, required) {
+			t.Fatalf("panel.html missing required stage contract token %q", required)
+		}
+	}
+
+	for _, forbidden := range []string{
+		".loadPack(",
+		".setPaused(",
+	} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("panel.html must not call non-existent stage API %q", forbidden)
+		}
+	}
+}
