@@ -490,21 +490,20 @@ func TestPanelHTMLUsesRealStageControllerContract(t *testing.T) {
 	html := renderPanelHTML(panelHTML)
 
 	for _, required := range []string{
-		"ensureCanvas:",
-		"onVideoModeChange:",
-		"onFallbackPreview:",
-		".sync(",
-		".playMotionClip(",
-		"核心待机",
-		"招牌动作",
-		"互动表情",
-		"日常动作",
-		"btn-stage-replay",
-		"btn-stage-next",
-		"pack-thumb",
+		"StackedAlphaRenderer",
+		"btn-motion-speed-toggle",
+		"motion-speed-bar",
+		"motion-strategy-table",
+		"motion-thumb-grid",
+		"packClipSpeeds",
+		"packWorkMotions",
+		"packBusyMotions",
+		"packMotionPolicies",
+		"/thumbs/",
+		"倍速微调",
 	} {
 		if !strings.Contains(html, required) {
-			t.Fatalf("panel.html missing required stage contract token %q", required)
+			t.Fatalf("panel.html missing required App-parity token %q", required)
 		}
 	}
 

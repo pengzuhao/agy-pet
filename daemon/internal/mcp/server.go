@@ -655,6 +655,8 @@ func (s *Server) toolDefinitions() []map[string]any {
 					"packWorkMotions":      map[string]any{"type": "object"},
 					"packBusyMotions":      map[string]any{"type": "object"},
 					"packMotionPolicies":   map[string]any{"type": "object"},
+					"packClipSpeeds":       map[string]any{"type": "object"},
+					"motionSpeed":          map[string]any{"type": "string", "enum": []string{"calm", "lively", "fast"}},
 					"scale":                map[string]any{"type": "number"},
 					"bubbleScale":          map[string]any{"type": "number"},
 					"bubbleScaleLinked":    map[string]any{"type": "boolean"},
@@ -775,15 +777,19 @@ type packSummary struct {
 	ID            string                 `json:"id"`
 	Name          string                 `json:"name"`
 	SelfName      string                 `json:"selfName,omitempty"`
+	CharacterBio  string                 `json:"characterBio,omitempty"`
 	Tagline       string                 `json:"tagline,omitempty"`
 	Emoji         string                 `json:"emoji,omitempty"`
 	Category      string                 `json:"category,omitempty"`
+	Tags          []string               `json:"tags,omitempty"`
 	Engine        string                 `json:"engine,omitempty"`
 	Accent        []string               `json:"accent,omitempty"`
 	PreviewURL    string                 `json:"previewUrl,omitempty"`
 	DailyIdlePool []string               `json:"dailyIdlePool,omitempty"`
 	MotionCatalog []model.PackMotionItem `json:"motionCatalog,omitempty"`
 	Videos        map[string]string      `json:"videos,omitempty"`
+	ClipSpeeds    map[string]float64     `json:"clipSpeeds,omitempty"`
+	Animations    map[string][]string    `json:"animations,omitempty"`
 	ClipAlign     json.RawMessage        `json:"clipAlign,omitempty"`
 }
 
@@ -832,15 +838,19 @@ func summarizePack(m model.PackManifest) packSummary {
 		ID:            m.ID,
 		Name:          m.Name,
 		SelfName:      m.SelfName,
+		CharacterBio:  m.CharacterBio,
 		Tagline:       m.Tagline,
 		Emoji:         m.Emoji,
 		Category:      m.Category,
+		Tags:          m.Tags,
 		Engine:        m.Engine,
 		Accent:        m.Accent,
 		PreviewURL:    m.PreviewURL,
 		DailyIdlePool: m.DailyIdlePool,
 		MotionCatalog: m.MotionCatalog,
 		Videos:        m.Videos,
+		ClipSpeeds:    m.ClipSpeeds,
+		Animations:    m.Animations,
 	}
 }
 

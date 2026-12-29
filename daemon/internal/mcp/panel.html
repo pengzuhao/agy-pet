@@ -6,380 +6,689 @@
 <title>AGY Pet 控制面板</title>
 <style>
   :root {
-    --color-background-primary: #f6f7fb;
-    --color-background-secondary: #ffffff;
-    --color-background-tertiary: #eef1f7;
-    --color-text-primary: #141824;
-    --color-text-secondary: #5a6478;
-    --color-border-primary: rgba(20, 24, 36, 0.10);
-    --color-accent: #6c5ce7;
-    --color-accent-soft: rgba(108, 92, 231, 0.12);
-    --color-ok: #12b886;
-    --color-warn: #f59f00;
-    --color-danger: #e03131;
-    --color-danger-soft: rgba(224, 49, 49, 0.12);
+    --color-background-primary: #f4f5f8;
+    --bg-app: var(--color-background-primary);
+    --bg-surface: #ffffff;
+    --bg-subtle: #eef0f5;
+    --bg-hover: #e7eaf2;
+    --text-main: #151923;
+    --text-secondary: #535d70;
+    --text-muted: #768096;
+    --border: rgba(21, 25, 35, 0.10);
+    --border-strong: rgba(21, 25, 35, 0.18);
+    --accent: #007aff;
+    --accent-soft: rgba(0, 122, 255, 0.11);
+    --accent-ring: rgba(0, 122, 255, 0.28);
+    --ok: #12b886;
+    --ok-soft: rgba(18, 184, 134, 0.14);
+    --warn: #f59f00;
+    --danger: #e03131;
+    --danger-soft: rgba(224, 49, 49, 0.12);
+    --shadow-card: 0 1px 4px rgba(15, 23, 42, 0.05);
+    --shadow-toast: 0 10px 26px rgba(15, 23, 42, 0.18);
     --radius-lg: 14px;
     --radius-md: 10px;
-    --radius-sm: 8px;
-    --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.05);
-    --shadow-toast: 0 8px 24px rgba(15, 23, 42, 0.18);
+    --radius-sm: 7px;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --color-background-primary: #11131a;
-      --color-background-secondary: #191c26;
-      --color-background-tertiary: #222634;
-      --color-text-primary: #edf0f7;
-      --color-text-secondary: #98a2b3;
-      --color-border-primary: rgba(255, 255, 255, 0.10);
-      --color-accent: #8b7cff;
-      --color-accent-soft: rgba(139, 124, 255, 0.16);
-      --color-danger-soft: rgba(255, 107, 107, 0.16);
-      --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.30);
-      --shadow-toast: 0 10px 28px rgba(0, 0, 0, 0.48);
+      --color-background-primary: #12141b;
+      --bg-app: var(--color-background-primary);
+      --bg-surface: #1a1d27;
+      --bg-subtle: #232734;
+      --bg-hover: #2c3142;
+      --text-main: #eef1f7;
+      --text-secondary: #a8b1c2;
+      --text-muted: #7f899d;
+      --border: rgba(255, 255, 255, 0.10);
+      --border-strong: rgba(255, 255, 255, 0.19);
+      --accent: #4c9aff;
+      --accent-soft: rgba(76, 154, 255, 0.16);
+      --accent-ring: rgba(76, 154, 255, 0.36);
+      --ok: #20c997;
+      --ok-soft: rgba(32, 201, 151, 0.16);
+      --danger: #ff6b6b;
+      --danger-soft: rgba(255, 107, 107, 0.16);
+      --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.28);
+      --shadow-toast: 0 10px 28px rgba(0, 0, 0, 0.50);
     }
   }
   [data-theme="dark"] {
-    --color-background-primary: #11131a;
-    --color-background-secondary: #191c26;
-    --color-background-tertiary: #222634;
-    --color-text-primary: #edf0f7;
-    --color-text-secondary: #98a2b3;
-    --color-border-primary: rgba(255, 255, 255, 0.10);
-    --color-accent: #8b7cff;
-    --color-accent-soft: rgba(139, 124, 255, 0.16);
-    --color-danger-soft: rgba(255, 107, 107, 0.16);
-    --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.30);
-    --shadow-toast: 0 10px 28px rgba(0, 0, 0, 0.48);
+    --color-background-primary: #12141b;
+    --bg-app: var(--color-background-primary);
+    --bg-surface: #1a1d27;
+    --bg-subtle: #232734;
+    --bg-hover: #2c3142;
+    --text-main: #eef1f7;
+    --text-secondary: #a8b1c2;
+    --text-muted: #7f899d;
+    --border: rgba(255, 255, 255, 0.10);
+    --border-strong: rgba(255, 255, 255, 0.19);
+    --accent: #4c9aff;
+    --accent-soft: rgba(76, 154, 255, 0.16);
+    --accent-ring: rgba(76, 154, 255, 0.36);
+    --ok: #20c997;
+    --ok-soft: rgba(32, 201, 151, 0.16);
+    --danger: #ff6b6b;
+    --danger-soft: rgba(255, 107, 107, 0.16);
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.28);
+    --shadow-toast: 0 10px 28px rgba(0, 0, 0, 0.50);
   }
   [data-theme="light"] {
-    --color-background-primary: #f6f7fb;
-    --color-background-secondary: #ffffff;
-    --color-background-tertiary: #eef1f7;
-    --color-text-primary: #141824;
-    --color-text-secondary: #5a6478;
-    --color-border-primary: rgba(20, 24, 36, 0.10);
-    --color-accent: #6c5ce7;
-    --color-accent-soft: rgba(108, 92, 231, 0.12);
-    --color-danger-soft: rgba(224, 49, 49, 0.12);
-    --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.05);
-    --shadow-toast: 0 8px 24px rgba(15, 23, 42, 0.18);
+    --color-background-primary: #f4f5f8;
+    --bg-app: var(--color-background-primary);
+    --bg-surface: #ffffff;
+    --bg-subtle: #eef0f5;
+    --bg-hover: #e7eaf2;
+    --text-main: #151923;
+    --text-secondary: #535d70;
+    --text-muted: #768096;
+    --border: rgba(21, 25, 35, 0.10);
+    --border-strong: rgba(21, 25, 35, 0.18);
+    --accent: #007aff;
+    --accent-soft: rgba(0, 122, 255, 0.11);
+    --accent-ring: rgba(0, 122, 255, 0.28);
+    --ok: #12b886;
+    --ok-soft: rgba(18, 184, 134, 0.14);
+    --danger: #e03131;
+    --danger-soft: rgba(224, 49, 49, 0.12);
+    --shadow-card: 0 1px 4px rgba(15, 23, 42, 0.05);
+    --shadow-toast: 0 10px 26px rgba(15, 23, 42, 0.18);
   }
+
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
-    font-size: 13px;
-    line-height: 1.45;
-    background: var(--color-background-primary);
-    color: var(--color-text-primary);
+    font-size: 12.5px;
+    line-height: 1.42;
+    background: var(--bg-app);
+    color: var(--text-main);
     padding: 12px;
     user-select: none;
   }
 
   .shell {
-    max-width: 1080px;
+    max-width: 1240px;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
   }
 
-  /* Responsive 2-column studio layout (wide) / sticky top stage (narrow) */
-  .studio {
+  /* Compact topbar */
+  .topbar {
     display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .stage-col {
-    position: sticky;
-    top: 0;
-    z-index: 20;
-    background: var(--color-background-primary);
-    padding-bottom: 2px;
-  }
-  .main-col {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    min-width: 0;
-  }
-  @media (min-width: 680px) {
-    .studio {
-      display: grid;
-      grid-template-columns: 276px minmax(0, 1fr);
-      gap: 12px;
-      align-items: start;
-    }
-    .stage-col {
-      top: 12px;
-      padding-bottom: 0;
-    }
-  }
-
-  .card {
-    background: var(--color-background-secondary);
-    border: 1px solid var(--color-border-primary);
-    border-radius: var(--radius-lg);
-    padding: 11px 12px;
-    box-shadow: var(--shadow-card);
-  }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-  .row-nowrap { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
-  .title { font-size: 14px; font-weight: 650; letter-spacing: -0.01em; }
-  .section-title { font-size: 12px; font-weight: 600; color: var(--color-text-secondary); }
-  .muted { color: var(--color-text-secondary); font-size: 11.5px; }
-  .pill {
-    display: inline-flex; align-items: center; gap: 5px;
-    padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 500;
-    background: var(--color-background-tertiary); color: var(--color-text-secondary);
-    border: 1px solid var(--color-border-primary);
-    white-space: nowrap;
-  }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--color-text-secondary); flex-shrink: 0; }
-  .dot.ok { background: var(--color-ok); }
-  .dot.warn { background: var(--color-warn); }
-  .dot.err { background: var(--color-danger); }
-
-  /* Error banner shown when initial state load fails */
-  .banner {
-    display: none;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 12px;
-    border-radius: var(--radius-md);
-    background: var(--color-danger-soft);
-    border: 1px solid rgba(224, 49, 49, 0.35);
-    color: var(--color-text-primary);
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-card);
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .brand-title { font-size: 14px; font-weight: 700; white-space: nowrap; }
+  .status-line {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    font-size: 11px; color: var(--text-secondary);
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 500;
+    background: var(--bg-subtle); color: var(--text-secondary);
+    border: 1px solid var(--border); white-space: nowrap;
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0; }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--danger); }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tab-bar {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 4px 10px;
+    border-radius: 7px;
     font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tab-btn:hover { color: var(--text-main); }
+  .tab-btn.active {
+    background: var(--bg-surface);
+    color: var(--accent);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  }
+
+  .btn-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  button, select {
+    font: inherit;
+    font-size: 12px;
+    color: var(--text-main);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 5px 10px;
+    cursor: pointer;
+    transition: border-color .12s, background-color .12s, opacity .12s;
+  }
+  button:hover { border-color: var(--accent); background: var(--bg-hover); }
+  button:disabled, select:disabled { opacity: 0.5; cursor: not-allowed; }
+  button.btn-sm { font-size: 11.5px; padding: 4px 9px; }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; font-weight: 600; }
+  button.primary:hover { opacity: 0.92; background: var(--accent); }
+  button.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  button.danger { color: var(--danger); }
+  button.link-btn {
+    background: transparent; border: none; color: var(--accent);
+    padding: 2px 4px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  }
+  button.link-btn:hover { text-decoration: underline; background: transparent; }
+
+  /* Error banner & non-blocking top toast */
+  .banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 12px; border-radius: var(--radius-md);
+    background: var(--danger-soft); border: 1px solid rgba(224, 49, 49, 0.35);
+    color: var(--text-main); font-size: 12px;
   }
   .banner.show { display: flex; }
   .banner-text { flex: 1; min-width: 0; word-break: break-word; }
 
-  /* Live animated preview stage */
-  .stage-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 6px;
-    margin-bottom: 8px;
-  }
-  .status-pills { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-  .stage-wrap {
-    position: relative;
-    height: 136px;
-    padding-top: 22px;
+  .ls-hint {
+    display: none;
+    padding: 7px 11px;
     border-radius: var(--radius-md);
-    background:
-      radial-gradient(circle at 50% 45%, var(--color-accent-soft), transparent 72%),
-      var(--color-background-tertiary);
-    border: 1px solid var(--color-border-primary);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-ring);
+    color: var(--text-main);
+    font-size: 11.5px;
   }
-  #stage-canvas { width: 112px; height: 112px; display: none; }
-  #stage-preview { max-width: 112px; max-height: 112px; object-fit: contain; border-radius: 10px; }
-  @media (min-width: 680px) {
-    .stage-wrap { height: 248px; padding-top: 26px; }
-    #stage-canvas { width: 212px; height: 212px; }
-    #stage-preview { max-width: 204px; max-height: 204px; }
-  }
-  .stage-badge {
-    position: absolute; left: 8px; top: 8px; right: 8px;
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    pointer-events: none;
-  }
-  .stage-badge-chip {
-    display: inline-flex; align-items: center; gap: 5px;
-    max-width: 100%;
-    font-size: 11px; font-weight: 500;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: var(--color-background-secondary);
-    border: 1px solid var(--color-border-primary);
-    color: var(--color-text-primary);
-    opacity: 0.92;
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .stage-empty {
-    font-size: 12px; color: var(--color-text-secondary);
-    text-align: center; padding: 12px;
-  }
-  .stage-controls {
-    display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap;
-  }
-  .stage-controls .btn-playback { flex: 1; min-width: 0; text-align: center; white-space: nowrap; }
-  .desktop-actions {
-    display: flex; align-items: center; gap: 6px; margin-top: 7px;
-  }
-  .desktop-actions .primary { flex: 1; min-width: 0; white-space: nowrap; }
-  .stage-subline {
-    margin-top: 7px;
-    font-size: 11px;
-    color: var(--color-text-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  @media (max-width: 679px) {
-    .stage-col .card { padding: 9px 10px; }
-    .stage-header { margin-bottom: 6px; }
-    .stage-subline { margin-top: 4px; }
-    .stage-controls { margin-top: 6px; gap: 5px; }
-    .desktop-actions { margin-top: 5px; gap: 5px; }
-    #btn-lifecycle-restart, #btn-lifecycle-stop { padding: 4px 7px; font-size: 11px; }
-  }
+  .ls-hint.show { display: block; }
 
-  /* Inline search toolbar */
-  .card-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    margin-bottom: 8px;
-  }
-  .card-head-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-  .search-input {
-    width: 100%;
-    font: inherit; font-size: 12px;
-    color: var(--color-text-primary);
-    background: var(--color-background-tertiary);
-    border: 1px solid var(--color-border-primary);
-    border-radius: var(--radius-sm);
-    padding: 5px 9px;
-    outline: none;
-    user-select: text;
-    margin-bottom: 8px;
-  }
-  .search-input:focus { border-color: var(--color-accent); }
-  .search-input::placeholder { color: var(--color-text-secondary); }
-
-  /* Character cards with real thumbnails */
-  .pack-drawer {
-    max-height: 220px;
-    overflow-y: auto;
-    padding-right: 2px;
-  }
-  .pack-drawer.expanded { max-height: 360px; }
-  @media (min-width: 680px) {
-    .pack-drawer { max-height: 260px; }
-    .pack-drawer.expanded { max-height: 440px; }
-  }
-  .pack-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    gap: 6px;
-  }
-  @media (max-width: 420px) {
-    .pack-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
-  .pack-btn {
-    display: flex; align-items: center; gap: 8px;
-    padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; text-align: left;
-    background: var(--color-background-tertiary); color: var(--color-text-primary);
-    border: 1px solid var(--color-border-primary);
-    transition: border-color .15s, background .15s;
-    min-width: 0;
-  }
-  .pack-btn:hover { border-color: var(--color-accent); }
-  .pack-btn.active { border-color: var(--color-accent); background: var(--color-accent-soft); }
-  .pack-thumb-wrap {
-    width: 36px; height: 36px; flex-shrink: 0;
-    border-radius: 8px; overflow: hidden;
-    background: var(--color-background-secondary);
-    border: 1px solid var(--color-border-primary);
-    display: flex; align-items: center; justify-content: center;
-    font-size: 18px;
-  }
-  .pack-thumb {
-    width: 100%; height: 100%; object-fit: cover; display: block;
-  }
-  .pack-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-  .pack-name {
-    font-size: 12px; font-weight: 600;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .pack-meta {
-    font-size: 10.5px; color: var(--color-text-secondary);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-
-  /* Motion selector */
-  .motion-drawer {
-    max-height: 180px;
-    overflow-y: auto;
-    padding-right: 2px;
-  }
-  .motion-drawer.expanded { max-height: 360px; }
-  @media (min-width: 680px) {
-    .motion-drawer { max-height: 240px; }
-    .motion-drawer.expanded { max-height: 440px; }
-  }
-  .motion-group { margin-bottom: 8px; }
-  .motion-group:last-child { margin-bottom: 0; }
-  .motion-group-label {
-    font-size: 10.5px; font-weight: 600; color: var(--color-text-secondary);
-    margin-bottom: 4px; letter-spacing: 0.02em;
-  }
-  .chip-list { display: flex; flex-wrap: wrap; gap: 5px; }
-  .chip {
-    padding: 4px 9px; border-radius: 999px; font-size: 11px; cursor: pointer;
-    background: var(--color-background-tertiary); border: 1px solid var(--color-border-primary);
-    color: var(--color-text-primary);
-    transition: border-color .12s, background .12s;
-  }
-  .chip:hover { border-color: var(--color-accent); }
-  .chip.active { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent); font-weight: 600; }
-  .chip.previewing { border-color: var(--color-ok); box-shadow: 0 0 0 1px var(--color-ok) inset; }
-
-  .btn-group { display: flex; flex-wrap: wrap; gap: 6px; }
-  button, select {
-    font: inherit; font-size: 12px; color: var(--color-text-primary);
-    background: var(--color-background-tertiary);
-    border: 1px solid var(--color-border-primary);
-    border-radius: var(--radius-sm); padding: 5px 9px; cursor: pointer;
-  }
-  button.btn-sm { font-size: 11px; padding: 3px 7px; }
-  button:hover { border-color: var(--color-accent); }
-  button.primary { background: var(--color-accent); color: #fff; border-color: transparent; font-weight: 600; }
-  button.primary:hover { opacity: 0.92; }
-  button.active { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent); font-weight: 600; }
-  button.danger { color: var(--color-danger); }
-  button.link-btn {
-    background: transparent; border: none; color: var(--color-accent);
-    padding: 2px 4px; font-size: 11px; font-weight: 600; white-space: nowrap;
-  }
-  button.link-btn:hover { text-decoration: underline; }
-  select { max-width: 100%; }
-
-  .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .toggle-row {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 6px 9px; border-radius: var(--radius-sm); font-size: 12px;
-    background: var(--color-background-tertiary); border: 1px solid var(--color-border-primary);
-  }
-  .toggle-row input[type="checkbox"] { accent-color: var(--color-accent); width: 15px; height: 15px; cursor: pointer; }
-
-  /* Non-blocking top notification bar — never covers bottom action buttons */
   .toast {
     position: fixed; left: 12px; right: 12px; top: 10px; z-index: 999;
     display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
-    background: var(--color-background-secondary); color: var(--color-text-primary);
-    border: 1px solid var(--color-border-primary);
-    border-left: 3px solid var(--color-accent);
-    padding: 8px 10px; border-radius: var(--radius-md); font-size: 12px;
+    background: var(--bg-surface); color: var(--text-main);
+    border: 1px solid var(--border-strong); border-left: 3px solid var(--accent);
+    padding: 8px 11px; border-radius: var(--radius-md); font-size: 12px;
     box-shadow: var(--shadow-toast);
     opacity: 0; pointer-events: none; transform: translateY(-6px);
     transition: opacity .18s ease, transform .18s ease;
-    max-width: 696px; margin: 0 auto;
+    max-width: 680px; margin: 0 auto;
   }
-  .toast.error { border-left-color: var(--color-danger); }
+  .toast.error { border-left-color: var(--danger); }
   .toast.show { opacity: 1; pointer-events: auto; transform: translateY(0); }
   .toast-msg { flex: 1; min-width: 0; word-break: break-word; line-height: 1.4; }
   .toast-close {
     flex-shrink: 0; padding: 0 5px; font-size: 14px; line-height: 1.2;
-    background: transparent; border: none; color: var(--color-text-secondary);
+    background: transparent; border: none; color: var(--text-secondary);
   }
-  .toast-close:hover { color: var(--color-text-primary); }
+  .toast-close:hover { color: var(--text-main); background: transparent; }
+
+  /* Section toolbar */
+  .section-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    flex-wrap: wrap;
+  }
+  .section-bar-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .section-label { font-size: 12.5px; font-weight: 700; color: var(--text-main); }
+  .muted { font-size: 11.5px; color: var(--text-secondary); }
+  .search-input {
+    font: inherit; font-size: 12px;
+    color: var(--text-main);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: 4.5px 9px;
+    outline: none;
+    user-select: text;
+    min-width: 170px;
+  }
+  .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .search-input::placeholder { color: var(--text-muted); }
+
+  /* Pack Cards Grid (App-style rich cards) */
+  .pack-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 900px) {
+    .pack-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 560px) {
+    .pack-grid { grid-template-columns: 1fr; }
+  }
+  .pack-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 11px;
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+    border: 1.5px solid var(--border);
+    box-shadow: var(--shadow-card);
+    cursor: pointer;
+    transition: border-color .14s, background-color .14s, box-shadow .14s;
+    min-width: 0;
+  }
+  .pack-card:hover { border-color: var(--border-strong); }
+  .pack-card.active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .pack-card-main {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+  }
+  .pack-thumb {
+    position: relative;
+    width: 68px;
+    height: 68px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    overflow: hidden;
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 30px;
+  }
+  .pack-thumb img {
+    width: 100%; height: 100%; object-fit: cover; display: block;
+  }
+  .pack-thumb-badge {
+    position: absolute;
+    left: 3px; right: 3px; bottom: 3px;
+    text-align: center;
+    font-size: 9.5px; font-weight: 600;
+    line-height: 1.3;
+    padding: 1px 3px;
+    border-radius: 5px;
+    background: rgba(15, 20, 32, 0.72);
+    color: #fff;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pack-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .pack-title-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0;
+  }
+  .pack-title {
+    font-size: 13px; font-weight: 700; color: var(--text-main);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pack-use-pill {
+    flex-shrink: 0;
+    font-size: 10px; font-weight: 600;
+    padding: 1px 6px; border-radius: 999px;
+    background: var(--accent); color: #fff;
+  }
+  .pack-desc {
+    font-size: 11px;
+    color: var(--text-secondary);
+    line-height: 1.38;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 30px;
+  }
+  .tag-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .tag {
+    font-size: 10px; font-weight: 500;
+    padding: 1.5px 6px; border-radius: 5px;
+    background: var(--bg-subtle); color: var(--text-secondary);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .tag.engine {
+    background: var(--accent-soft);
+    border-color: var(--accent-ring);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .pack-card-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding-top: 7px;
+    border-top: 1px solid var(--border);
+  }
+  .pack-mode-pill {
+    font-size: 10.5px; color: var(--text-secondary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .pack-motion-btn {
+    flex-shrink: 0;
+    font-size: 11px; font-weight: 600;
+    padding: 3px 9px; border-radius: 7px;
+    background: var(--bg-subtle); border: 1px solid var(--border-strong);
+    color: var(--text-main);
+  }
+  .pack-motion-btn.open {
+    background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
+  }
+
+  /* Inline Motion & Speed Studio Drawer */
+  .motion-drawer-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    padding: 13px;
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .drawer-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+    flex-wrap: wrap;
+  }
+  .drawer-meta { flex: 1; min-width: 200px; }
+  .drawer-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .drawer-title { font-size: 13.5px; font-weight: 700; color: var(--text-main); }
+  .live-tag {
+    font-size: 10.5px; font-weight: 600;
+    padding: 2px 7px; border-radius: 999px;
+    background: var(--ok-soft); color: var(--ok);
+    border: 1px solid rgba(18, 184, 134, 0.30);
+    white-space: nowrap;
+  }
+  .live-tag.preset {
+    background: var(--bg-subtle); color: var(--text-secondary);
+    border-color: var(--border);
+  }
+  .drawer-sub { margin-top: 3px; font-size: 11.5px; color: var(--text-secondary); }
+  .drawer-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  /* 3-Phase Trigger Strategy Table */
+  .motion-strategy-wrap {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  .motion-strategy-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .motion-strategy-table th {
+    padding: 7px 10px;
+    text-align: left;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  .motion-strategy-table td {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: middle;
+    background: var(--bg-surface);
+  }
+  .motion-strategy-table tr:last-child td { border-bottom: none; }
+  .motion-strategy-table tbody tr { cursor: pointer; }
+  .motion-strategy-table tbody tr.is-editing td { background: var(--accent-soft); }
+  .st-state { display: flex; flex-direction: column; gap: 1px; }
+  .st-title { font-size: 12px; font-weight: 650; color: var(--text-main); white-space: nowrap; }
+  .st-sub { font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+  .st-select {
+    height: 27px; padding: 0 8px;
+    border-radius: 6px; font-size: 11.5px;
+    background: var(--bg-surface); color: var(--text-main);
+    border: 1px solid var(--border-strong);
+    max-width: 100%;
+  }
+  .st-pin-pill {
+    display: inline-flex; align-items: center;
+    padding: 2px 8px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600;
+    background: var(--bg-subtle); border: 1px solid var(--border);
+    color: var(--text-secondary); white-space: nowrap;
+  }
+  .st-edit-btn {
+    padding: 4px 10px; font-size: 11.5px; font-weight: 600;
+    border-radius: 6px; border: 1px solid var(--border-strong);
+    background: var(--bg-surface); color: var(--text-main);
+    white-space: nowrap;
+  }
+  .st-edit-btn.active {
+    background: var(--accent); border-color: transparent; color: #fff;
+  }
+  @media (max-width: 560px) {
+    .motion-strategy-table thead { display: none; }
+    .motion-strategy-table, .motion-strategy-table tbody, .motion-strategy-table tr, .motion-strategy-table td {
+      display: block; width: 100%;
+    }
+    .motion-strategy-table tr {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 6px 8px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-surface);
+    }
+    .motion-strategy-table tr.is-editing { background: var(--accent-soft); }
+    .motion-strategy-table tr:last-child { border-bottom: none; }
+    .motion-strategy-table td {
+      padding: 0; border: none; background: transparent !important;
+    }
+    .motion-strategy-table td[data-col="state"] { grid-column: 1; grid-row: 1; }
+    .motion-strategy-table td[data-col="action"] { grid-column: 2; grid-row: 1; text-align: right; }
+    .motion-strategy-table td[data-col="source"] { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: center; gap: 6px; }
+    .motion-strategy-table td[data-col="order"] { grid-column: 1; grid-row: 3; }
+    .motion-strategy-table td[data-col="pace"] { grid-column: 2; grid-row: 3; text-align: right; }
+    .st-select { width: 100%; }
+  }
+
+  /* Editor bar & active preview bar */
+  .editor-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border);
+    font-size: 11.5px; color: var(--text-secondary);
+  }
+  .editor-bar strong { color: var(--text-main); }
+  .editor-bar-right { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  .preview-bar {
+    display: none;
+    align-items: center; justify-content: space-between; gap: 8px;
+    flex-wrap: wrap;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--ok-soft);
+    border: 1px solid rgba(18, 184, 134, 0.35);
+    font-size: 11.5px; color: var(--text-main);
+  }
+  .preview-bar.visible { display: flex; }
+  .preview-bar-sub { color: var(--text-secondary); font-weight: 400; }
+
+  /* Motion Thumbnail Grid with Inline WebGL2 Video & Speed Stepper */
+  .motion-thumb-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 460px) {
+    .motion-thumb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  }
+  .motion-thumb-card {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px;
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    border: 1.5px solid var(--border);
+    cursor: pointer;
+    transition: border-color .13s, background-color .13s, opacity .13s;
+    min-width: 0;
+  }
+  .motion-thumb-card:hover { border-color: var(--border-strong); }
+  .motion-thumb-card.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+  .motion-thumb-card.is-readonly { opacity: 0.78; }
+  .motion-thumb-card.is-readonly:hover { opacity: 1; }
+  .motion-thumb-card.is-preview-playing {
+    border-color: var(--ok);
+    box-shadow: 0 0 0 2px var(--ok-soft);
+    opacity: 1;
+  }
+  .motion-thumb-media {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .motion-thumb-img {
+    width: 100%; height: 100%; object-fit: contain; display: block;
+    background: radial-gradient(circle at 50% 45%, var(--accent-soft), transparent 72%), var(--bg-surface);
+  }
+  .motion-inline-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: none;
+    pointer-events: none;
+    background: radial-gradient(circle at 50% 45%, var(--accent-soft), transparent 72%), var(--bg-surface);
+  }
+  .motion-thumb-card.is-video-active .motion-inline-canvas { display: block; }
+  .motion-thumb-card.is-video-active .motion-thumb-img { opacity: 0; }
+  .motion-thumb-fallback { font-size: 28px; }
+  .motion-thumb-badge {
+    position: absolute; left: 5px; top: 5px; z-index: 3;
+    min-width: 19px; height: 19px;
+    padding: 0 5px;
+    border-radius: 999px;
+    display: none;
+    align-items: center; justify-content: center;
+    font-size: 10px; font-weight: 700;
+    background: var(--accent); color: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  }
+  .motion-thumb-card.active .motion-thumb-badge { display: inline-flex; }
+  .motion-speed-dot {
+    position: absolute; right: 5px; top: 5px; z-index: 3;
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--warn);
+    display: none;
+    box-shadow: 0 0 0 1.5px var(--bg-surface);
+  }
+  .motion-thumb-grid.hide-speeds .motion-thumb-card.has-custom-speed .motion-speed-dot { display: block; }
+  .motion-play-btn {
+    position: absolute; right: 5px; bottom: 5px; z-index: 4;
+    width: 24px; height: 24px; padding: 0;
+    border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 10px; line-height: 1;
+    background: rgba(20, 24, 36, 0.72);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+  }
+  .motion-play-btn:hover { background: var(--accent); border-color: transparent; }
+  .motion-play-btn.is-playing { background: var(--ok); border-color: transparent; color: #fff; }
+  .motion-play-btn.is-paused { background: var(--warn); border-color: transparent; color: #151923; }
+
+  .motion-thumb-label {
+    font-size: 11px; font-weight: 600; color: var(--text-main);
+    text-align: center;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    padding: 0 2px;
+  }
+
+  .motion-speed-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 3px;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+  }
+  .motion-thumb-grid.hide-speeds .motion-speed-bar { display: none; }
+  .motion-speed-btn {
+    width: 22px; height: 20px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 5px; font-size: 12px; font-weight: 700;
+    background: var(--bg-subtle); border: 1px solid var(--border);
+    color: var(--text-main);
+  }
+  .motion-speed-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .motion-speed-val {
+    flex: 1; min-width: 0; height: 20px; padding: 0 2px;
+    border: none; background: transparent;
+    font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+    border-radius: 4px;
+  }
+  .motion-speed-val:hover { background: var(--bg-subtle); color: var(--text-main); }
+  .motion-thumb-card.has-custom-speed .motion-speed-val { color: var(--accent); }
+
+  /* Settings Tab */
+  .settings-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 14px;
+    box-shadow: var(--shadow-card);
+    display: flex; flex-direction: column; gap: 12px;
+    max-width: 760px;
+  }
+  .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 480px) { .kv-grid { grid-template-columns: 1fr; } }
+  .toggle-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 11px; border-radius: var(--radius-sm); font-size: 12.5px;
+    background: var(--bg-subtle); border: 1px solid var(--border);
+  }
+  .toggle-row input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
+  .setting-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
 </style>
 </head>
 <body>
@@ -395,111 +704,93 @@
     <button id="btn-retry-init" class="primary btn-sm" type="button">重试连接</button>
   </div>
 
-  <div class="studio">
-    <!-- Sticky Live Preview Stage Column (left on wide, top on narrow) -->
-    <aside class="stage-col">
-      <section class="card">
-        <div class="stage-header">
-          <div style="min-width:0;">
-            <div class="title">AGY Pet</div>
-          </div>
-          <div class="status-pills">
-            <span class="pill"><span id="dot-daemon" class="dot"></span><span id="txt-daemon">守护进程</span></span>
-            <span class="pill"><span id="dot-ls" class="dot"></span><span id="txt-ls">LS</span></span>
-          </div>
+  <!-- Compact Topbar -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div>
+        <div class="brand-title">AGY Pet</div>
+        <div class="status-line">
+          <span class="pill"><span id="dot-daemon" class="dot"></span><span id="txt-daemon">守护进程</span></span>
+          <span class="pill"><span id="dot-ls" class="dot"></span><span id="txt-ls">LS</span></span>
+          <span id="status-sub">正在连接本地守护进程…</span>
         </div>
+      </div>
+    </div>
 
-        <div class="stage-wrap">
-          <div class="stage-badge">
-            <span id="stage-badge" class="stage-badge-chip">待机</span>
-          </div>
-          <canvas id="stage-canvas" width="448" height="448"></canvas>
-          <img id="stage-preview" alt="Pet preview" style="display:none;" />
-          <div id="stage-empty" class="stage-empty" style="display:none;">离线预览暂不可用</div>
-        </div>
+    <div class="topbar-right">
+      <nav class="tab-bar" role="tablist">
+        <button id="tab-btn-packs" class="tab-btn active" type="button" role="tab" aria-selected="true">外观与动作</button>
+        <button id="tab-btn-settings" class="tab-btn" type="button" role="tab" aria-selected="false">运行与声音</button>
+      </nav>
+      <div class="btn-group">
+        <button id="btn-primary-pet" class="primary btn-sm" type="button">启动桌面宠</button>
+        <button id="btn-lifecycle-restart" class="btn-sm" type="button">重启</button>
+        <button id="btn-lifecycle-stop" class="danger btn-sm" type="button">停止</button>
+      </div>
+    </div>
+  </header>
 
-        <div id="status-sub" class="stage-subline">正在连接本地守护进程…</div>
+  <div id="ls-hint" class="ls-hint"></div>
 
-        <div class="stage-controls">
-          <button id="btn-stage-replay" class="btn-sm btn-playback" type="button">重播</button>
-          <button id="btn-stage-next" class="btn-sm btn-playback" type="button">换动作</button>
-          <button id="btn-showcase" class="btn-sm btn-playback" type="button">全套演示</button>
-        </div>
+  <!-- TAB 1: Appearance & Motion Studio (1:1 App Parity) -->
+  <section id="view-packs" style="display:flex; flex-direction:column; gap:12px;">
+    <div class="section-bar">
+      <div class="section-bar-left">
+        <span class="section-label">角色外观</span>
+        <span id="pack-count" class="muted">0 个角色</span>
+        <button id="btn-toggle-packs" class="link-btn" type="button" style="display:none;">展开全部</button>
+      </div>
+      <input id="pack-search" class="search-input" type="search" placeholder="搜索角色名称或 ID…" autocomplete="off" style="display:none;" />
+    </div>
 
-        <div class="desktop-actions">
-          <button id="btn-primary-pet" class="primary btn-sm" type="button">启动桌面宠</button>
-          <button id="btn-lifecycle-restart" class="btn-sm" type="button">重启</button>
-          <button id="btn-lifecycle-stop" class="danger btn-sm" type="button">停止</button>
-        </div>
+    <div id="pack-grid" class="pack-grid"></div>
 
-        <div id="ls-hint" class="muted" style="margin-top:6px; display:none;"></div>
-      </section>
-    </aside>
+    <!-- Inline Motion & Speed Studio Drawer -->
+    <div id="pack-motion-drawer" class="motion-drawer-card" style="display:none;"></div>
+  </section>
 
-    <!-- Main Browsing & Settings Column -->
-    <main class="main-col">
-      <!-- Pack Switcher -->
-      <section class="card" id="card-packs">
-        <div class="card-head">
-          <div class="section-title">角色外观</div>
-          <div class="card-head-right">
-            <span id="pack-count" class="muted">0 个角色</span>
-            <button id="btn-toggle-packs" class="link-btn" type="button" style="display:none;">展开全部</button>
-          </div>
-        </div>
-        <input id="pack-search" class="search-input" type="search" placeholder="搜索角色名称或 ID…" autocomplete="off" style="display:none;" />
-        <div id="pack-drawer" class="pack-drawer">
-          <div id="pack-grid" class="pack-grid"></div>
-        </div>
-      </section>
+  <!-- TAB 2: Runtime Mode & Voice Settings -->
+  <section id="view-settings" style="display:none;">
+    <div class="settings-card">
+      <div class="section-bar">
+        <span class="section-label">运行模式</span>
+        <span id="realtime-pill" class="pill" style="display:none;"></span>
+      </div>
+      <div class="btn-group" id="runtime-mode-group">
+        <button data-rt="eco" type="button">极省模式</button>
+        <button data-rt="minimal" type="button">轻量伴侣</button>
+        <button data-rt="super" type="button">全能语音</button>
+      </div>
 
-      <!-- Motion Switcher & Preview -->
-      <section class="card" id="card-motions">
-        <div class="card-head">
-          <div class="section-title">待机动作 &amp; 预览</div>
-          <div class="card-head-right">
-            <span id="motion-count" class="muted">0 个动作</span>
-            <button id="btn-toggle-motions" class="link-btn" type="button" style="display:none;">展开全部</button>
-          </div>
-        </div>
-        <div class="btn-group" id="motion-mode-group" style="margin-bottom: 8px;">
-          <button data-mode="default" class="btn-sm" type="button">智能默认</button>
-          <button data-mode="pinned" class="btn-sm" type="button">常驻单动作</button>
-          <button data-mode="carousel" class="btn-sm" type="button">自选轮播</button>
-        </div>
-        <input id="motion-search" class="search-input" type="search" placeholder="搜索动作名称或 ID…" autocomplete="off" style="display:none;" />
-        <div id="motion-drawer" class="motion-drawer">
-          <div id="motion-chips"></div>
-        </div>
-      </section>
+      <div class="section-bar" style="padding-top:4px; border-top:1px solid var(--border);">
+        <span class="section-label">全局动作速度</span>
+        <span class="muted">与单个动作的倍速微调叠加生效</span>
+      </div>
+      <div class="btn-group" id="global-speed-group">
+        <button data-gspeed="calm" type="button">舒缓 0.85×</button>
+        <button data-gspeed="lively" type="button">灵动 1.00×</button>
+        <button data-gspeed="fast" type="button">活力 1.18×</button>
+      </div>
 
-      <!-- Runtime Mode & Voice Settings -->
-      <section class="card">
-        <div class="card-head">
-          <div class="section-title">运行模式与声音设置</div>
-          <span id="realtime-pill" class="pill" style="display:none;"></span>
+      <div class="section-bar" style="padding-top:4px; border-top:1px solid var(--border);">
+        <span class="section-label">核心服务开关</span>
+      </div>
+      <div class="kv-grid">
+        <label class="toggle-row"><span>桌面悬浮宠</span><input id="chk-pet-window" type="checkbox" /></label>
+        <label class="toggle-row"><span>语音播报 (TTS)</span><input id="chk-tts" type="checkbox" /></label>
+        <label class="toggle-row"><span>按键听写 (STT)</span><input id="chk-stt" type="checkbox" /></label>
+        <label class="toggle-row"><span>AI 问答大脑</span><input id="chk-companion" type="checkbox" /></label>
+      </div>
+
+      <div class="setting-row" style="padding-top:4px; border-top:1px solid var(--border);">
+        <label for="select-companion-model" class="section-label">问答大脑模型</label>
+        <div class="btn-group" style="flex:1; justify-content:flex-end;">
+          <select id="select-companion-model"></select>
+          <button id="btn-refresh-models" class="btn-sm" type="button">刷新</button>
         </div>
-        <div class="btn-group" id="runtime-mode-group" style="margin-bottom: 8px;">
-          <button data-rt="eco" type="button">极省模式</button>
-          <button data-rt="minimal" type="button">轻量伴侣</button>
-          <button data-rt="super" type="button">全能语音</button>
-        </div>
-        <div class="kv-grid" style="margin-bottom: 8px;">
-          <label class="toggle-row"><span>桌面悬浮宠</span><input id="chk-pet-window" type="checkbox" /></label>
-          <label class="toggle-row"><span>语音播报 (TTS)</span><input id="chk-tts" type="checkbox" /></label>
-          <label class="toggle-row"><span>按键听写 (STT)</span><input id="chk-stt" type="checkbox" /></label>
-          <label class="toggle-row"><span>AI 问答大脑</span><input id="chk-companion" type="checkbox" /></label>
-        </div>
-        <div class="row">
-          <label for="select-companion-model" class="muted">问答大脑模型</label>
-          <div class="btn-group" style="flex:1; justify-content:flex-end;">
-            <select id="select-companion-model"></select>
-            <button id="btn-refresh-models" class="btn-sm" type="button" title="刷新模型列表">刷新</button>
-          </div>
-        </div>
-      </section>
-    </main>
-  </div>
+      </div>
+    </div>
+  </section>
 </div>
 
 <script>
@@ -507,78 +798,64 @@
 </script>
 <script>
 (function () {
-  const DEFAULT_VISIBLE_PACKS = 12;
-  const DEFAULT_VISIBLE_MOTIONS = 16;
-  const SEARCH_THRESHOLD = 6;
+  const DEFAULT_VISIBLE_PACKS = 9;
+  const PACK_SEARCH_THRESHOLD = 6;
+  const MOTION_SEARCH_THRESHOLD = 8;
+
+  const MOTION_SCENES = [
+    { key: 'idle', label: '待机', sub: '0 个任务' },
+    { key: 'working', label: '任务中', sub: '1 个任务' },
+    { key: 'busy', label: '繁忙', sub: '2+ 个任务' },
+  ];
+  const MOTION_ORDERS = [
+    { key: 'srswor', label: '洗牌随机 (不重复)' },
+    { key: 'seq', label: '顺序' },
+    { key: 'srswr', label: '真随机' },
+  ];
+  const MOTION_PACES = [
+    { key: 'once', label: '播完即切' },
+    { key: 'relaxed', label: '舒缓停顿' },
+  ];
+
+  const VOICE_STATUS_ZH = {
+    running: '运行中', ready: '就绪', starting: '启动中', sleeping: '休眠',
+    idle: '空闲', offline: '离线', stopped: '已停止', disabled: '已关闭',
+    off: '已关闭', error: '异常',
+  };
 
   const state = {
     payload: null,
     rpcId: 1,
     pending: new Map(),
-    stageCtrl: null,
-    lastStageKey: '',
-    previewClipId: '',
-    previewClipLabel: '',
-    showcaseTimer: null,
-    showcaseIdx: 0,
+    activeTab: 'packs',
+    expandedPackId: '',
+    drawerClosedByUser: false,
     packsExpanded: false,
-    motionsExpanded: false,
     packQuery: '',
     motionQuery: '',
+    sceneByPack: {},
+    speedVisibleByPack: {}, // defaults to true (开) per pack when undefined
+    lastDrawerCardsSig: '',
+    inlinePreview: {
+      packId: '',
+      clipId: '',
+      label: '',
+      paused: false,
+      hasFrame: false,
+      renderer: null,
+      cardEl: null,
+    },
   };
 
   const $ = (id) => document.getElementById(id);
 
-  const VOICE_STATUS_ZH = {
-    running: '运行中',
-    ready: '就绪',
-    starting: '启动中',
-    sleeping: '休眠',
-    idle: '空闲',
-    offline: '离线',
-    stopped: '已停止',
-    disabled: '已关闭',
-    off: '已关闭',
-    error: '异常',
-  };
-
-  const PET_STATE_ZH = {
-    idle: '待机',
-    thinking: '思考中',
-    working: '工作中',
-    speaking: '播报中',
-    happy: '开心',
-    error: '异常',
-    sleeping: '休眠',
-  };
-
-  const MOTION_CATEGORY_ZH = {
-    core: '核心待机',
-    idle: '待机',
-    daily: '日常动作',
-    emote: '互动表情',
-    signature: '招牌动作',
-    work: '工作',
-    working: '工作',
-    busy: '忙碌',
-    thinking: '思考',
-    react: '反馈',
-    reaction: '反馈',
-    sleep: '休眠',
-    sleeping: '休眠',
-    other: '其他',
-  };
-
-  const MOTION_GROUP_ORDER = ['核心待机', '待机', '日常动作', '互动表情', '招牌动作', '工作', '忙碌', '思考', '反馈', '休眠', '其他'];
+  function escapeHTML(s) {
+    return String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
 
   function localizeVoiceStatus(raw) {
     const key = String(raw || 'sleeping').trim().toLowerCase();
     return VOICE_STATUS_ZH[key] || key;
-  }
-
-  function localizePetState(raw) {
-    const key = String(raw || 'idle').trim().toLowerCase();
-    return PET_STATE_ZH[key] || key;
   }
 
   function showToast(msg, isError) {
@@ -587,8 +864,7 @@
     el.classList.toggle('error', !!isError);
     el.classList.add('show');
     clearTimeout(showToast._t);
-    const delay = isError ? 5200 : 2400;
-    showToast._t = setTimeout(() => el.classList.remove('show'), delay);
+    showToast._t = setTimeout(() => el.classList.remove('show'), isError ? 5200 : 2400);
   }
 
   function hideToast() {
@@ -601,7 +877,7 @@
     $('init-error-banner').classList.add('show');
     $('dot-daemon').className = 'dot err';
     $('txt-daemon').textContent = '连接失败';
-    $('status-sub').textContent = '初始化失败，点击上方「重试连接」';
+    $('status-sub').textContent = '初始化失败，点击「重试连接」';
   }
 
   function hideInitError() {
@@ -614,7 +890,7 @@
     }
   }
 
-  // MCP App postMessage JSON-RPC 2.0 bridge
+  // MCP App JSON-RPC 2.0 bridge
   function rpcRequest(method, params) {
     return new Promise((resolve, reject) => {
       const id = state.rpcId++;
@@ -662,425 +938,904 @@
     }
   });
 
-  function resolvePreviewUrl(pk, daemonUrl) {
-    if (!pk || !pk.previewUrl) return '';
-    if (/^(https?:|data:)/i.test(pk.previewUrl)) return pk.previewUrl;
-    const base = String(daemonUrl || '').replace(/\/+$/, '');
-    if (!base) return '';
-    return base + (pk.previewUrl.startsWith('/') ? '' : '/') + pk.previewUrl;
+  function daemonBase(p) {
+    return String((p && p.daemonUrl) || 'http://127.0.0.1:17388').replace(/\/+$/, '');
   }
 
-  function ensureStageController(daemonUrl) {
-    if (state.stageCtrl || !window.AgyPetStageVideo || typeof window.AgyPetStageVideo.createPetStageController !== 'function') {
-      return state.stageCtrl;
+  function resolveAssetUrl(relOrAbs, p) {
+    if (!relOrAbs) return '';
+    if (/^(https?:|data:)/i.test(relOrAbs)) return relOrAbs;
+    const base = daemonBase(p);
+    return base + (String(relOrAbs).startsWith('/') ? '' : '/') + relOrAbs;
+  }
+
+  // --- Speed & Scene Helpers (matches App tab-packs.js semantics) ---
+
+  function getGlobalSpeedMultiplier() {
+    const m = (state.payload && state.payload.config && state.payload.config.motionSpeed) || 'lively';
+    return m === 'calm' ? 0.85 : (m === 'fast' ? 1.18 : 1.0);
+  }
+
+  function getDefaultClipSpeed(pack, clipId) {
+    const raw = pack && pack.clipSpeeds && Number(pack.clipSpeeds[clipId]);
+    return Number.isFinite(raw) && raw > 0 ? Math.max(0.6, Math.min(2.2, raw)) : 1.0;
+  }
+
+  function getCustomClipSpeed(packId, clipId) {
+    const map = state.payload && state.payload.config && state.payload.config.packClipSpeeds && state.payload.config.packClipSpeeds[packId];
+    if (!map || typeof map[clipId] !== 'number') return null;
+    const v = Number(map[clipId]);
+    return Number.isFinite(v) && v > 0 ? Math.max(0.6, Math.min(2.2, v)) : null;
+  }
+
+  function getClipSpeed(pack, clipId) {
+    const custom = getCustomClipSpeed(pack.id, clipId);
+    return custom !== null ? custom : getDefaultClipSpeed(pack, clipId);
+  }
+
+  function getEffectivePlaybackRate(pack, clipId) {
+    return Math.max(0.5, Math.min(2.5, getClipSpeed(pack, clipId) * getGlobalSpeedMultiplier()));
+  }
+
+  function getPolicy(packId) {
+    const raw = (state.payload && state.payload.config && state.payload.config.packMotionPolicies && state.payload.config.packMotionPolicies[packId]) || {};
+    const ord = (v, fb) => (v === 'seq' || v === 'srswor' || v === 'srswr') ? v : fb;
+    const pace = (v) => (v === 'relaxed' ? 'relaxed' : 'once');
+    return {
+      idleOrder: ord(raw.idleOrder, 'srswor'),
+      idlePace: pace(raw.idlePace),
+      workOrder: ord(raw.workOrder, 'seq'),
+      workPace: pace(raw.workPace),
+      busyOrder: ord(raw.busyOrder, 'seq'),
+      busyPace: pace(raw.busyPace),
+      busyFollowWork: !!raw.busyFollowWork,
+    };
+  }
+
+  function validClips(list, allIds) {
+    const seen = new Set();
+    const out = [];
+    for (const id of Array.isArray(list) ? list : []) {
+      if (id && allIds.has(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
     }
-    state.stageCtrl = window.AgyPetStageVideo.createPetStageController({
-      baseUrl: daemonUrl || 'http://127.0.0.1:17388',
-      ensureCanvas: () => $('stage-canvas'),
-      onVideoModeChange: (active) => {
-        $('stage-canvas').style.display = active ? 'block' : 'none';
-        if (active) {
-          $('stage-preview').style.display = 'none';
-          $('stage-empty').style.display = 'none';
-        }
-      },
-      onFallbackPreview: (url) => {
-        const img = $('stage-preview');
-        const empty = $('stage-empty');
-        if (url) {
-          img.src = url;
-          img.style.display = 'block';
-          empty.style.display = 'none';
-          $('stage-canvas').style.display = 'none';
-        }
-      },
-      rendererOptions: { maxDpr: 2, fadeDurationMs: 220 },
-    });
-    return state.stageCtrl;
+    return out;
   }
 
-  function updateStageBadge(p) {
-    const pack = p && p.currentPack;
-    const name = pack ? (pack.selfName || pack.name || pack.id) : ((p && p.config && p.config.packId) || 'gemini-chan');
-    const emoji = (pack && pack.emoji) ? (pack.emoji + ' ') : '';
-    const suffix = state.previewClipLabel
-      ? ('预览：' + state.previewClipLabel)
-      : (p && p.showcaseActive ? '全套演示中' : (p && p.daemonOnline && p.state === 'sleeping' ? '待机预览' : localizePetState(p && p.state)));
-    $('stage-badge').textContent = emoji + name + ' · ' + suffix;
-  }
+  function getPackMotionState(pack) {
+    const cfg = (state.payload && state.payload.config) || {};
+    const catalog = Array.isArray(pack.motionCatalog) ? pack.motionCatalog : [];
+    const allIds = new Set(catalog.map((m) => m.id));
+    const anims = pack.animations || {};
+    const pol = getPolicy(pack.id);
 
-  function stopLocalShowcaseTimer() {
-    if (state.showcaseTimer) {
-      clearInterval(state.showcaseTimer);
-      state.showcaseTimer = null;
+    const idleDefault = validClips(pack.dailyIdlePool, allIds);
+    const workDefault = validClips(anims.working, allIds);
+    const busyDefault = validClips(anims.busy, allIds);
+    const fallbackAll = catalog.map((m) => m.id);
+
+    const idleEntry = (cfg.packIdleMotions && cfg.packIdleMotions[pack.id]) || null;
+    let idleCustom = [];
+    if (idleEntry) {
+      if (idleEntry.mode === 'pinned' && idleEntry.pin && allIds.has(idleEntry.pin)) {
+        idleCustom = [idleEntry.pin];
+      } else if (idleEntry.mode === 'carousel') {
+        idleCustom = validClips(idleEntry.clips, allIds);
+      }
     }
+    const workCustom = validClips(cfg.packWorkMotions && cfg.packWorkMotions[pack.id], allIds);
+    const busyCustom = validClips(cfg.packBusyMotions && cfg.packBusyMotions[pack.id], allIds);
+
+    const idleEffDefault = idleDefault.length ? idleDefault : fallbackAll;
+    const workEffDefault = workDefault.length ? workDefault : idleEffDefault;
+    const busyEffDefault = busyDefault.length ? busyDefault : workEffDefault;
+
+    const scenes = {
+      idle: {
+        source: idleCustom.length > 0 ? 'custom' : 'default',
+        defaultClips: idleEffDefault,
+        customClips: idleCustom,
+        effectiveClips: idleCustom.length > 0 ? idleCustom : idleEffDefault,
+        order: pol.idleOrder,
+        pace: pol.idlePace,
+        followWorking: false,
+      },
+      working: {
+        source: workCustom.length > 0 ? 'custom' : 'default',
+        defaultClips: workEffDefault,
+        customClips: workCustom,
+        effectiveClips: workCustom.length > 0 ? workCustom : workEffDefault,
+        order: pol.workOrder,
+        pace: pol.workPace,
+        followWorking: false,
+      },
+      busy: {
+        source: busyCustom.length > 0 ? 'custom' : 'default',
+        defaultClips: busyEffDefault,
+        customClips: busyCustom,
+        effectiveClips: pol.busyFollowWork
+          ? (workCustom.length > 0 ? workCustom : workEffDefault)
+          : (busyCustom.length > 0 ? busyCustom : busyEffDefault),
+        order: pol.busyFollowWork ? pol.workOrder : pol.busyOrder,
+        pace: pol.busyFollowWork ? pol.workPace : pol.busyPace,
+        followWorking: pol.busyFollowWork,
+      },
+    };
+
+    const hasCustomSpeeds = catalog.some((m) => getCustomClipSpeed(pack.id, m.id) !== null);
+    const hasCustomPolicies = !!(cfg.packMotionPolicies && cfg.packMotionPolicies[pack.id]);
+    const hasAnyCustom = idleCustom.length > 0 || workCustom.length > 0 || busyCustom.length > 0 || hasCustomSpeeds || hasCustomPolicies;
+
+    return {
+      catalog,
+      scenes,
+      activeScene: state.sceneByPack[pack.id] || 'idle',
+      hasAnyCustom,
+    };
   }
 
-  function syncLocalShowcaseTimer(p) {
-    const shouldRun = !!(p && p.showcaseActive && p.daemonOnline && p.currentPack && p.currentPack.videos && Object.keys(p.currentPack.videos).length > 1);
-    if (!shouldRun) {
-      stopLocalShowcaseTimer();
+  // --- Inline WebGL2 Stacked-Alpha Card Video Player ---
+
+  function stopInlinePreview() {
+    const ip = state.inlinePreview;
+    if (ip.renderer) {
+      try { ip.renderer.destroy(); } catch (_) {}
+      ip.renderer = null;
+    }
+    if (ip.cardEl) {
+      ip.cardEl.classList.remove('is-video-active', 'is-preview-playing', 'is-preview-paused');
+    }
+    ip.packId = '';
+    ip.clipId = '';
+    ip.label = '';
+    ip.paused = false;
+    ip.hasFrame = false;
+    ip.cardEl = null;
+    updateInlinePreviewControls();
+  }
+
+  function startInlinePreview(pack, clipId, label, cardEl) {
+    const p = state.payload;
+    if (!p || !p.daemonOnline || !pack || !pack.videos || !pack.videos[clipId]) {
+      showToast('当前离线或该动作无视频资源', true);
       return;
     }
-    if (state.showcaseTimer) return;
-    const runNext = () => {
-      const cur = state.payload;
-      if (!cur || !cur.showcaseActive) {
-        stopLocalShowcaseTimer();
-        return;
-      }
-      const catalog = getMotionCatalog(cur);
-      if (catalog.length === 0) return;
-      const item = catalog[state.showcaseIdx % catalog.length];
-      state.showcaseIdx = (state.showcaseIdx + 1) % catalog.length;
-      previewClipOnStage(item);
-    };
-    state.showcaseTimer = setInterval(runNext, 3600);
-  }
-
-  function getMotionCatalog(p) {
-    return (p && p.currentPack && Array.isArray(p.currentPack.motionCatalog)) ? p.currentPack.motionCatalog : [];
-  }
-
-  function previewClipOnStage(item) {
-    if (!item || !item.id) return;
-    const p = state.payload;
-    state.previewClipId = item.id;
-    state.previewClipLabel = item.name || item.id;
-    if (p) {
-      updateStageBadge(p);
-      highlightPreviewingChip();
+    if (!window.AgyPetStageVideo || typeof window.AgyPetStageVideo.StackedAlphaRenderer !== 'function') {
+      return;
     }
-    const ctrl = state.stageCtrl;
-    if (ctrl && ctrl.videoModeActive && typeof ctrl.playMotionClip === 'function') {
-      ctrl.playMotionClip({ clip: item.id });
-    }
-  }
+    const canvas = cardEl && cardEl.querySelector('.motion-inline-canvas');
+    if (!canvas) return;
 
-  function highlightPreviewingChip() {
-    document.querySelectorAll('#motion-chips .chip').forEach((chip) => {
-      chip.classList.toggle('previewing', !!state.previewClipId && chip.dataset.clipId === state.previewClipId);
+    stopInlinePreview();
+
+    const ip = state.inlinePreview;
+    ip.packId = pack.id;
+    ip.clipId = clipId;
+    ip.label = label || clipId;
+    ip.paused = false;
+    ip.hasFrame = false;
+    ip.cardEl = cardEl;
+
+    const renderer = new window.AgyPetStageVideo.StackedAlphaRenderer(canvas, {
+      maxDpr: 2,
+      fadeDurationMs: 120,
+      maxSize: 360,
     });
+    if (pack.clipAlign) {
+      renderer.setClipAlign(pack.clipAlign);
+    }
+    ip.renderer = renderer;
+
+    const videoUrl = resolveAssetUrl('/packs/' + encodeURIComponent(pack.id) + '/' + String(pack.videos[clipId]).replace(/^\/+/, ''), p);
+    const rate = getEffectivePlaybackRate(pack, clipId);
+
+    renderer.play(videoUrl, {
+      clip: clipId,
+      loop: true,
+      immediate: true,
+      rate,
+      onPlaying: () => {
+        if (state.inlinePreview.renderer !== renderer) return;
+        state.inlinePreview.hasFrame = true;
+        updateInlinePreviewControls();
+      },
+      onError: () => {
+        if (state.inlinePreview.renderer !== renderer) return;
+        showToast('视频预览加载失败：' + (label || clipId), true);
+        stopInlinePreview();
+      },
+    });
+
+    // Also sync the desktop pet if this is the active pack.
+    if (p.config && pack.id === p.config.packId) {
+      callTool('pet_play_motion', { clip: clipId, label: label || clipId, packId: pack.id }).catch((e) => showToast(e.message, true));
+    }
+    updateInlinePreviewControls();
   }
 
-  function updateStage(p) {
-    const pack = p.currentPack;
-    const img = $('stage-preview');
-    const canvas = $('stage-canvas');
-    const empty = $('stage-empty');
-    const hasVideos = !!(pack && pack.videos && Object.keys(pack.videos).length > 0);
-    const isVideo = !!(p.daemonOnline && pack && (String(pack.engine || '').toLowerCase() === 'video' || hasVideos));
-
-    if (isVideo) {
-      const ctrl = ensureStageController(p.daemonUrl);
-      const stageKey = [
-        pack.id,
-        JSON.stringify(p.idleMotion || {}),
-        p.showcaseActive ? '1' : '0',
-        p.daemonOnline ? '1' : '0',
-      ].join('|');
-
-      if (ctrl && typeof ctrl.sync === 'function') {
-        if (stageKey !== state.lastStageKey) {
-          const prevPackId = state.lastStageKey.split('|')[0];
-          state.lastStageKey = stageKey;
-          if (prevPackId !== pack.id) {
-            state.previewClipId = '';
-            state.previewClipLabel = '';
-            state.showcaseIdx = 0;
-          }
-          // Keep panel preview alive & animated even when the desktop pet is sleeping.
-          const previewState = p.state === 'sleeping' ? 'idle' : (p.state || 'idle');
-          ctrl.sync({
-            baseUrl: p.daemonUrl,
-            pack,
-            config: p.config,
-            state: previewState,
-            showcaseActive: !!p.showcaseActive,
-          });
-        }
-        empty.style.display = 'none';
-        updateStageBadge(p);
-        syncLocalShowcaseTimer(p);
-        return;
+  function toggleInlinePlayPause(pack, clipId, label, cardEl) {
+    const ip = state.inlinePreview;
+    if (ip.packId === pack.id && ip.clipId === clipId && ip.renderer) {
+      const slot = ip.renderer.getActiveOrPendingSlot && ip.renderer.getActiveOrPendingSlot();
+      if (ip.paused) {
+        ip.paused = false;
+        if (slot && slot.video) slot.video.play().catch(() => {});
+        ip.renderer.requestRedraw();
+      } else {
+        ip.paused = true;
+        if (slot && slot.video) slot.video.pause();
       }
+      updateInlinePreviewControls();
+      return;
     }
-
-    // Offline or non-video fallback
-    stopLocalShowcaseTimer();
-    state.lastStageKey = '';
-    if (state.stageCtrl && state.stageCtrl.renderer && typeof state.stageCtrl.renderer.stop === 'function') {
-      state.stageCtrl.renderer.stop();
-    }
-    canvas.style.display = 'none';
-    const previewSrc = p.currentPackPreviewDataUrl || (p.daemonOnline ? resolvePreviewUrl(pack, p.daemonUrl) : '');
-    if (previewSrc) {
-      img.src = previewSrc;
-      img.style.display = 'block';
-      empty.style.display = 'none';
-    } else {
-      img.style.display = 'none';
-      empty.style.display = 'block';
-    }
-    updateStageBadge(p);
+    startInlinePreview(pack, clipId, label, cardEl);
   }
 
-  function packLabel(pk) {
-    if (!pk) return '未选择角色';
-    return pk.selfName || pk.name || pk.id;
+  function updateInlinePreviewControls() {
+    const drawer = $('pack-motion-drawer');
+    if (!drawer) return;
+    const ip = state.inlinePreview;
+    const drawerPackId = drawer.getAttribute('data-drawer-pack') || '';
+    const isActivePack = !!(state.payload && state.payload.config && drawerPackId === state.payload.config.packId);
+    const hasPreview = ip.packId === drawerPackId && !!ip.clipId && !!ip.renderer;
+
+    drawer.querySelectorAll('.motion-thumb-card').forEach((card) => {
+      const c = card.getAttribute('data-clip');
+      const isThis = hasPreview && ip.clipId === c;
+      card.classList.toggle('is-video-active', isThis && ip.hasFrame);
+      card.classList.toggle('is-preview-playing', isThis && !ip.paused);
+      card.classList.toggle('is-preview-paused', isThis && ip.paused);
+      const pbtn = card.querySelector('[data-play-toggle]');
+      if (pbtn) {
+        pbtn.classList.toggle('is-playing', isThis && !ip.paused);
+        pbtn.classList.toggle('is-paused', isThis && ip.paused);
+        pbtn.textContent = (isThis && !ip.paused) ? '⏸' : '▶';
+      }
+    });
+
+    const bar = drawer.querySelector('#motion-preview-bar');
+    if (!bar) return;
+    bar.classList.toggle('visible', hasPreview);
+    if (!hasPreview) return;
+    const statusEl = bar.querySelector('#motion-preview-status');
+    const toggleBtn = bar.querySelector('#btn-preview-toggle');
+    const pk = (state.payload && Array.isArray(state.payload.packs) ? state.payload.packs : []).find((x) => x.id === drawerPackId);
+    const spdStr = pk ? getClipSpeed(pk, ip.clipId).toFixed(2) + '×' : '';
+    if (statusEl) {
+      const syncHint = isActivePack ? '已同步桌面宠物' : '仅面板内预览（切换为该角色后同步桌面）';
+      statusEl.innerHTML = '<span>' + (ip.paused ? '⏸ 已暂停：' : '▶ 正在播放：') + escapeHTML(ip.label) + (spdStr ? ' (' + spdStr + ')' : '') + '</span> <span class="preview-bar-sub">· ' + syncHint + '</span>';
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = ip.paused ? '▶ 继续' : '⏸ 暂停';
+    }
   }
 
-  function packSubtitle(pk) {
-    if (!pk) return '';
-    if (pk.name && pk.name !== pk.selfName) return pk.name;
-    if (pk.tagline) return pk.tagline;
-    return pk.id || '';
+  // --- Config Mutation Helpers ---
+
+  async function patchConfig(patch, okMsg) {
+    try {
+      await callTool('pet_app_update_config', patch);
+      if (okMsg) showToast(okMsg);
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  }
+
+  async function saveSceneClips(pack, sceneKey, nextClips) {
+    const clean = Array.from(new Set(nextClips.filter(Boolean)));
+    if (sceneKey === 'idle') {
+      const mode = clean.length === 0 ? 'default' : (clean.length === 1 ? 'pinned' : 'carousel');
+      const entry = mode === 'default'
+        ? { mode: 'default' }
+        : (mode === 'pinned' ? { mode: 'pinned', pin: clean[0] } : { mode: 'carousel', clips: clean });
+      await patchConfig({ packIdleMotions: { [pack.id]: entry } });
+    } else if (sceneKey === 'working') {
+      await patchConfig({ packWorkMotions: { [pack.id]: clean } });
+    } else if (sceneKey === 'busy') {
+      const pol = getPolicy(pack.id);
+      const patch = { packBusyMotions: { [pack.id]: clean } };
+      if (pol.busyFollowWork && clean.length > 0) {
+        patch.packMotionPolicies = { [pack.id]: { ...pol, busyFollowWork: false } };
+      }
+      await patchConfig(patch);
+    }
+  }
+
+  async function savePolicyField(packId, fieldPatch) {
+    const nextPol = { ...getPolicy(packId), ...fieldPatch };
+    await patchConfig({ packMotionPolicies: { [packId]: nextPol } });
+  }
+
+  async function saveClipSpeed(pack, clipId, nextSpeed, label, cardEl) {
+    const defSpd = getDefaultClipSpeed(pack, clipId);
+    const rounded = nextSpeed <= 0 ? 0 : Math.round(Math.max(0.6, Math.min(2.2, nextSpeed)) * 100) / 100;
+    const isReset = rounded <= 0 || Math.abs(rounded - defSpd) < 0.005;
+    const patchVal = isReset ? 0 : rounded;
+
+    // Optimistically update local config & live inline video speed immediately.
+    if (state.payload && state.payload.config) {
+      const all = Object.assign({}, state.payload.config.packClipSpeeds || {});
+      const pm = Object.assign({}, all[pack.id] || {});
+      if (isReset) delete pm[clipId];
+      else pm[clipId] = rounded;
+      if (Object.keys(pm).length === 0) delete all[pack.id];
+      else all[pack.id] = pm;
+      state.payload.config.packClipSpeeds = all;
+    }
+
+    if (state.inlinePreview.packId === pack.id && state.inlinePreview.clipId === clipId && state.inlinePreview.renderer) {
+      state.inlinePreview.renderer.setPlaybackRate(getEffectivePlaybackRate(pack, clipId));
+    } else if (cardEl && state.payload && state.payload.daemonOnline) {
+      startInlinePreview(pack, clipId, label, cardEl);
+    }
+
+    await patchConfig({ packClipSpeeds: { [pack.id]: { [clipId]: patchVal } } });
+  }
+
+  async function resetPackAll(pack) {
+    const defaultPol = {
+      idleOrder: 'srswor', idlePace: 'once',
+      workOrder: 'seq', workPace: 'once',
+      busyOrder: 'seq', busyPace: 'once',
+      busyFollowWork: false,
+    };
+    await patchConfig({
+      packIdleMotions: { [pack.id]: { mode: 'default' } },
+      packWorkMotions: { [pack.id]: [] },
+      packBusyMotions: { [pack.id]: [] },
+      packMotionPolicies: { [pack.id]: defaultPol },
+      packClipSpeeds: { [pack.id]: {} },
+    }, '已恢复默认动作与倍速');
+  }
+
+  // --- Renderers ---
+
+  function renderTabs() {
+    const isPacks = state.activeTab === 'packs';
+    $('tab-btn-packs').classList.toggle('active', isPacks);
+    $('tab-btn-packs').setAttribute('aria-selected', isPacks ? 'true' : 'false');
+    $('tab-btn-settings').classList.toggle('active', !isPacks);
+    $('tab-btn-settings').setAttribute('aria-selected', !isPacks ? 'true' : 'false');
+    $('view-packs').style.display = isPacks ? 'flex' : 'none';
+    $('view-settings').style.display = isPacks ? 'none' : 'block';
   }
 
   function renderPacks(p) {
     const packs = Array.isArray(p.packs) ? p.packs : [];
     const activeId = (p.config && p.config.packId) || '';
-    const activePack = packs.find((pk) => pk.id === activeId) || p.currentPack || null;
     $('pack-count').textContent = packs.length + ' 个角色';
 
     const searchEl = $('pack-search');
-    searchEl.style.display = packs.length > SEARCH_THRESHOLD ? '' : 'none';
+    searchEl.style.display = packs.length > PACK_SEARCH_THRESHOLD ? '' : 'none';
 
-    const toggleBtn = $('btn-toggle-packs');
     const q = state.packQuery.trim().toLowerCase();
     const showAll = state.packsExpanded || q.length > 0;
+    const toggleBtn = $('btn-toggle-packs');
     toggleBtn.style.display = packs.length > DEFAULT_VISIBLE_PACKS ? '' : 'none';
     toggleBtn.textContent = state.packsExpanded ? '收起' : ('展开全部 (' + packs.length + ')');
 
     let filtered = packs;
     if (q) {
       filtered = packs.filter((pk) => {
-        const hay = [pk.id, pk.name, pk.selfName, pk.tagline, pk.category].filter(Boolean).join(' ').toLowerCase();
+        const hay = [pk.id, pk.name, pk.selfName, pk.tagline, pk.characterBio, ...(pk.tags || [])].filter(Boolean).join(' ').toLowerCase();
         return hay.includes(q);
       });
     } else if (!showAll) {
-      const others = packs.filter((pk) => pk.id !== activeId);
+      const activePack = packs.find((pk) => pk.id === activeId);
       const picked = activePack ? [activePack] : [];
-      for (const pk of others) {
+      for (const pk of packs) {
         if (picked.length >= DEFAULT_VISIBLE_PACKS) break;
-        picked.push(pk);
+        if (pk.id !== activeId) picked.push(pk);
       }
       filtered = picked;
     }
 
-    const drawer = $('pack-drawer');
-    drawer.classList.toggle('expanded', showAll);
     const grid = $('pack-grid');
     grid.innerHTML = '';
-
     if (filtered.length === 0) {
-      grid.innerHTML = '<span class="muted" style="grid-column:1/-1;">未找到匹配角色</span>';
+      grid.innerHTML = '<div class="muted" style="grid-column:1/-1; padding:12px;">未找到匹配角色</div>';
       return;
     }
 
     for (const pk of filtered) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'pack-btn' + (pk.id === activeId ? ' active' : '');
-      btn.title = packSubtitle(pk) || packLabel(pk);
+      const isActive = pk.id === activeId;
+      const isDrawerOpen = state.expandedPackId === pk.id;
+      const ms = getPackMotionState(pk);
+      const eng = String(pk.engine || 'sprite').toLowerCase();
+      const isVideo = eng === 'video';
+      const is3D = eng === 'vrm';
+      const thumbBadge = isVideo ? '电影级' : (is3D ? '3D VRM' : '2D');
+      const engineTag = isVideo ? '电影级真动作' : (is3D ? '3D VRM' : '2D 灵动');
+      const emoji = pk.emoji || (is3D ? '🧊' : '✨');
+      const desc = pk.tagline || pk.characterBio || ('ID: ' + pk.id);
+      const tags = (Array.isArray(pk.tags) ? pk.tags : []).filter((t) => String(t).toUpperCase() !== '3D VRM').slice(0, 2);
 
-      const thumbWrap = document.createElement('span');
-      thumbWrap.className = 'pack-thumb-wrap';
-      const fallbackEmoji = pk.emoji || '✨';
-      const thumbUrl = p.daemonOnline ? resolvePreviewUrl(pk, p.daemonUrl) : '';
-      if (thumbUrl) {
+      const idleLabel = ms.scenes.idle.source === 'custom'
+        ? (ms.scenes.idle.effectiveClips.length === 1 ? '单动作' : ('自选' + ms.scenes.idle.effectiveClips.length))
+        : ('默认·' + ms.catalog.length + '动作');
+      const workPart = ms.scenes.working.source === 'custom' ? (' · 任务' + ms.scenes.working.effectiveClips.length) : '';
+      const busyPart = ms.scenes.busy.source === 'custom' ? (' · 繁忙' + ms.scenes.busy.effectiveClips.length) : '';
+
+      const card = document.createElement('div');
+      card.className = 'pack-card' + (isActive ? ' active' : '');
+
+      const main = document.createElement('div');
+      main.className = 'pack-card-main';
+
+      const thumb = document.createElement('div');
+      thumb.className = 'pack-thumb';
+      const previewUrl = p.daemonOnline ? resolveAssetUrl(pk.previewUrl, p) : '';
+      if (previewUrl) {
         const img = document.createElement('img');
-        img.className = 'pack-thumb';
-        img.src = thumbUrl;
+        img.src = previewUrl;
         img.loading = 'lazy';
-        img.alt = '';
+        img.decoding = 'async';
+        img.alt = pk.name || pk.id;
         img.addEventListener('error', () => {
-          thumbWrap.textContent = fallbackEmoji;
+          img.style.display = 'none';
+          thumb.insertAdjacentText('afterbegin', emoji);
         }, { once: true });
-        thumbWrap.appendChild(img);
+        thumb.appendChild(img);
       } else {
-        thumbWrap.textContent = fallbackEmoji;
+        thumb.textContent = emoji;
+      }
+      const tb = document.createElement('span');
+      tb.className = 'pack-thumb-badge';
+      tb.textContent = thumbBadge;
+      thumb.appendChild(tb);
+
+      const info = document.createElement('div');
+      info.className = 'pack-info';
+
+      const titleRow = document.createElement('div');
+      titleRow.className = 'pack-title-row';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'pack-title';
+      titleEl.textContent = (emoji ? emoji + ' ' : '') + (pk.name || pk.selfName || pk.id);
+      titleRow.appendChild(titleEl);
+      if (isActive) {
+        const usePill = document.createElement('span');
+        usePill.className = 'pack-use-pill';
+        usePill.textContent = '使用中';
+        titleRow.appendChild(usePill);
       }
 
-      const textWrap = document.createElement('span');
-      textWrap.className = 'pack-text';
-      const nameEl = document.createElement('span');
-      nameEl.className = 'pack-name';
-      nameEl.textContent = packLabel(pk);
-      const metaEl = document.createElement('span');
-      metaEl.className = 'pack-meta';
-      metaEl.textContent = packSubtitle(pk);
-      textWrap.appendChild(nameEl);
-      textWrap.appendChild(metaEl);
+      const descEl = document.createElement('div');
+      descEl.className = 'pack-desc';
+      descEl.textContent = desc;
 
-      btn.appendChild(thumbWrap);
-      btn.appendChild(textWrap);
-      btn.addEventListener('click', async () => {
-        try {
-          state.previewClipId = '';
-          state.previewClipLabel = '';
-          await callTool('pet_switch_pack', { packId: pk.id });
-          showToast('已切换为 ' + packLabel(pk));
-        } catch (e) { showToast(e.message, true); }
-      });
-      grid.appendChild(btn);
-    }
-  }
-
-  function classifyMotion(item) {
-    const raw = String(item.category || item.group || '').trim();
-    if (raw) {
-      const mapped = MOTION_CATEGORY_ZH[raw.toLowerCase()];
-      if (mapped) return mapped;
-      return raw;
-    }
-    const text = (String(item.id || '') + ' ' + String(item.name || '')).toLowerCase();
-    if (/(work|code|type|build|debug|think|read|search|write|工作|写码|思考|调试|查)/.test(text)) return '工作';
-    if (/(happy|sad|angry|shy|sleep|cry|laugh|cheer|love|surpris|mood|开心|难过|生气|害羞|困|睡|笑|情绪|欢呼)/.test(text)) return '互动表情';
-    if (/(poke|pat|pet|wave|bow|dance|eat|drink|greet|hug|jump|互动|摸|戳|招手|鞠躬|吃|喝|跳|舞)/.test(text)) return '日常动作';
-    if (/(idle|stand|sit|breathe|blink|look|stretch|yawn|待机|站|坐|呼吸|发呆|伸懒腰|打哈欠)/.test(text)) return '核心待机';
-    return '其他';
-  }
-
-  function renderMotions(p) {
-    const mode = (p.idleMotion && p.idleMotion.mode) || 'default';
-    document.querySelectorAll('#motion-mode-group button').forEach((b) => {
-      b.classList.toggle('active', b.dataset.mode === mode);
-    });
-    const showBtn = $('btn-showcase');
-    showBtn.textContent = p.showcaseActive ? '停止演示' : '全套演示';
-    showBtn.classList.toggle('active', !!p.showcaseActive);
-
-    const catalog = getMotionCatalog(p);
-    $('motion-count').textContent = catalog.length + ' 个动作';
-
-    const searchEl = $('motion-search');
-    searchEl.style.display = catalog.length > SEARCH_THRESHOLD ? '' : 'none';
-
-    const selectedSet = new Set(mode === 'carousel' && p.idleMotion && Array.isArray(p.idleMotion.clips) ? p.idleMotion.clips : []);
-    const pinnedId = mode === 'pinned' && p.idleMotion ? p.idleMotion.pin : '';
-
-    const toggleBtn = $('btn-toggle-motions');
-    const q = state.motionQuery.trim().toLowerCase();
-    const showAll = state.motionsExpanded || q.length > 0;
-    toggleBtn.style.display = catalog.length > DEFAULT_VISIBLE_MOTIONS ? '' : 'none';
-    toggleBtn.textContent = state.motionsExpanded ? '收起' : ('展开全部 (' + catalog.length + ')');
-
-    const drawer = $('motion-drawer');
-    drawer.classList.toggle('expanded', showAll);
-    const container = $('motion-chips');
-    container.innerHTML = '';
-
-    if (catalog.length === 0) {
-      container.innerHTML = '<span class="muted">当前角色无自定义动作列表</span>';
-      return;
-    }
-
-    let items = catalog;
-    if (q) {
-      items = catalog.filter((it) => {
-        const gLabel = classifyMotion(it);
-        const hay = [it.id, it.name, it.category, it.group, gLabel].filter(Boolean).join(' ').toLowerCase();
-        return hay.includes(q);
-      });
-    } else if (!showAll) {
-      const picked = [];
-      const seen = new Set();
-      for (const it of catalog) {
-        if ((mode === 'pinned' && it.id === pinnedId) || (mode === 'carousel' && selectedSet.has(it.id))) {
-          picked.push(it);
-          seen.add(it.id);
-        }
+      const tagRow = document.createElement('div');
+      tagRow.className = 'tag-row';
+      const eTag = document.createElement('span');
+      eTag.className = 'tag engine';
+      eTag.textContent = engineTag;
+      tagRow.appendChild(eTag);
+      for (const t of tags) {
+        const s = document.createElement('span');
+        s.className = 'tag';
+        s.textContent = t;
+        tagRow.appendChild(s);
       }
-      for (const it of catalog) {
-        if (picked.length >= DEFAULT_VISIBLE_MOTIONS) break;
-        if (!seen.has(it.id)) {
-          picked.push(it);
-          seen.add(it.id);
-        }
-      }
-      items = picked;
-    }
 
-    if (items.length === 0) {
-      container.innerHTML = '<span class="muted">未找到匹配动作</span>';
-      return;
-    }
+      info.appendChild(titleRow);
+      info.appendChild(descEl);
+      info.appendChild(tagRow);
+      main.appendChild(thumb);
+      main.appendChild(info);
 
-    const makeChip = (item) => {
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.dataset.clipId = item.id;
-      const active = (mode === 'pinned' && item.id === pinnedId) || (mode === 'carousel' && selectedSet.has(item.id));
-      chip.className = 'chip' + (active ? ' active' : '') + (state.previewClipId === item.id ? ' previewing' : '');
-      chip.textContent = (item.emoji ? item.emoji + ' ' : '') + (item.name || item.id);
-      chip.addEventListener('click', async () => {
-        // Immediate local stage preview so user sees the animation right here.
-        previewClipOnStage(item);
-        try {
-          if (mode === 'pinned') {
-            await callTool('pet_set_idle_motion', { packId: p.config.packId, mode: 'pinned', pin: item.id });
-          } else if (mode === 'carousel') {
-            const next = new Set(selectedSet);
-            if (next.has(item.id)) next.delete(item.id);
-            else next.add(item.id);
-            const arr = Array.from(next);
-            if (arr.length === 0) {
-              await callTool('pet_set_idle_motion', { packId: p.config.packId, mode: 'default' });
-            } else {
-              await callTool('pet_set_idle_motion', { packId: p.config.packId, mode: 'carousel', clips: arr });
-            }
+      const footer = document.createElement('div');
+      footer.className = 'pack-card-footer';
+      const modePill = document.createElement('span');
+      modePill.className = 'pack-mode-pill';
+      modePill.textContent = '✨ ' + idleLabel + workPart + busyPart;
+      footer.appendChild(modePill);
+
+      if (ms.catalog.length > 0) {
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'pack-motion-btn' + (isDrawerOpen ? ' open' : '');
+        toggle.textContent = isDrawerOpen ? '收起 ▲' : '轮播 / 多选';
+        toggle.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (state.expandedPackId === pk.id) {
+            stopInlinePreview();
+            state.expandedPackId = '';
+            state.drawerClosedByUser = true;
           } else {
-            await callTool('pet_play_motion', { clip: item.id, label: item.name || item.id, packId: p.config.packId });
+            state.expandedPackId = pk.id;
+            state.drawerClosedByUser = false;
           }
-        } catch (e) { showToast(e.message, true); }
+          renderPacks(p);
+          renderMotionDrawer(p);
+        });
+        footer.appendChild(toggle);
+      }
+
+      card.appendChild(main);
+      card.appendChild(footer);
+      card.addEventListener('click', async () => {
+        state.expandedPackId = pk.id;
+        state.drawerClosedByUser = false;
+        try {
+          await callTool('pet_switch_pack', { packId: pk.id });
+          showToast('已切换为 ' + (pk.selfName || pk.name || pk.id));
+        } catch (e) {
+          showToast(e.message, true);
+        }
       });
-      return chip;
+      grid.appendChild(card);
+    }
+  }
+
+  function renderMotionDrawer(p) {
+    const drawer = $('pack-motion-drawer');
+    const packs = Array.isArray(p.packs) ? p.packs : [];
+    const targetPack = packs.find((pk) => pk.id === state.expandedPackId);
+    if (!targetPack || !Array.isArray(targetPack.motionCatalog) || targetPack.motionCatalog.length === 0) {
+      stopInlinePreview();
+      drawer.style.display = 'none';
+      state.lastDrawerCardsSig = '';
+      return;
+    }
+
+    drawer.style.display = 'flex';
+    drawer.setAttribute('data-drawer-pack', targetPack.id);
+
+    const ms = getPackMotionState(targetPack);
+    const { catalog, scenes, activeScene, hasAnyCustom } = ms;
+    const isActivePack = !!(p.config && targetPack.id === p.config.packId);
+    const showSpeeds = state.speedVisibleByPack[targetPack.id] !== false; // default ON
+    const q = state.motionQuery.trim().toLowerCase();
+    const cardsSig = targetPack.id + '|' + catalog.map((m) => m.id).join(',') + '|' + (p.daemonOnline ? '1' : '0');
+
+    if (cardsSig !== state.lastDrawerCardsSig || !drawer.querySelector('#motion-preview-grid')) {
+      stopInlinePreview();
+      state.lastDrawerCardsSig = cardsSig;
+      drawer.innerHTML =
+        '<div class="drawer-head">' +
+          '<div class="drawer-meta">' +
+            '<div class="drawer-badges">' +
+              '<span class="drawer-title" id="motion-drawer-title"></span>' +
+              '<span class="live-tag" id="motion-drawer-live"></span>' +
+            '</div>' +
+            '<div class="drawer-sub" id="motion-drawer-sub"></div>' +
+          '</div>' +
+          '<div class="drawer-actions">' +
+            '<button type="button" class="btn-sm" id="btn-motion-speed-toggle"></button>' +
+            '<button type="button" class="btn-sm" id="btn-motion-reset-all" style="display:none;">↺ 全部恢复默认</button>' +
+            '<button type="button" class="btn-sm" id="btn-showcase"></button>' +
+            '<button type="button" class="btn-sm" id="btn-motion-close">收起</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="motion-strategy-wrap">' +
+          '<table class="motion-strategy-table">' +
+            '<thead><tr><th>触发状态</th><th>动作集</th><th>播放顺序</th><th>切换节奏</th><th style="text-align:right;">操作</th></tr></thead>' +
+            '<tbody id="motion-strategy-tbody"></tbody>' +
+          '</table>' +
+        '</div>' +
+        '<div class="editor-bar" id="motion-editor-bar"></div>' +
+        '<div class="preview-bar" id="motion-preview-bar">' +
+          '<div id="motion-preview-status"></div>' +
+          '<div class="btn-group">' +
+            '<button type="button" class="btn-sm" id="btn-preview-toggle">⏸ 暂停</button>' +
+            '<button type="button" class="btn-sm" id="btn-preview-exit">退出预览</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="motion-thumb-grid" id="motion-preview-grid">' +
+          catalog.map((m) => {
+            const thumbUrl = p.daemonOnline
+              ? resolveAssetUrl('/packs/' + encodeURIComponent(targetPack.id) + '/thumbs/' + encodeURIComponent(m.id) + '.png', p)
+              : '';
+            const emoji = escapeHTML(m.emoji || '✨');
+            const label = escapeHTML(m.name || m.id);
+            const cid = escapeHTML(m.id);
+            return (
+              '<div role="button" tabindex="0" class="motion-thumb-card" data-clip="' + cid + '" data-label="' + label + '">' +
+                '<div class="motion-thumb-media">' +
+                  (thumbUrl ? '<img class="motion-thumb-img" src="' + escapeHTML(thumbUrl) + '" loading="lazy" decoding="async" alt="' + label + '" data-fallback-emoji="' + emoji + '" />' : '<span class="motion-thumb-fallback">' + emoji + '</span>') +
+                  '<canvas class="motion-inline-canvas"></canvas>' +
+                  '<span class="motion-thumb-badge" data-clip-badge="' + cid + '"></span>' +
+                  '<span class="motion-speed-dot" title="已自定义倍速"></span>' +
+                  '<button type="button" class="motion-play-btn" data-play-toggle="' + cid + '" title="在卡片内播放/暂停（当前角色同步桌面宠物）">▶</button>' +
+                '</div>' +
+                '<div class="motion-thumb-label">' + emoji + ' ' + label + '</div>' +
+                '<div class="motion-speed-bar" data-speed-bar="' + cid + '">' +
+                  '<button type="button" class="motion-speed-btn" data-speed-step="-0.1" title="放慢 0.1×">−</button>' +
+                  '<button type="button" class="motion-speed-val" data-speed-val="' + cid + '" title="单击播放/暂停，双击恢复默认倍速">1.00×</button>' +
+                  '<button type="button" class="motion-speed-btn" data-speed-step="0.1" title="加快 0.1×">+</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }).join('') +
+        '</div>';
+
+      drawer.querySelectorAll('img.motion-thumb-img').forEach((img) => {
+        img.addEventListener('error', () => {
+          if (img.dataset.fallbackApplied) return;
+          img.dataset.fallbackApplied = '1';
+          img.style.display = 'none';
+          const sp = document.createElement('span');
+          sp.className = 'motion-thumb-fallback';
+          sp.textContent = img.getAttribute('data-fallback-emoji') || '✨';
+          img.parentElement.insertBefore(sp, img.nextSibling);
+        });
+      });
+
+      const prevToggle = drawer.querySelector('#btn-preview-toggle');
+      if (prevToggle) {
+        prevToggle.onclick = () => {
+          const ip = state.inlinePreview;
+          if (ip.clipId && ip.cardEl) toggleInlinePlayPause(targetPack, ip.clipId, ip.label, ip.cardEl);
+        };
+      }
+      const prevExit = drawer.querySelector('#btn-preview-exit');
+      if (prevExit) prevExit.onclick = () => stopInlinePreview();
+    }
+
+    // Header
+    drawer.querySelector('#motion-drawer-title').textContent = '🎬 ' + (targetPack.emoji || '✨') + ' ' + (targetPack.selfName || targetPack.name || targetPack.id) + ' · 共 ' + catalog.length + ' 个动作';
+    const liveEl = drawer.querySelector('#motion-drawer-live');
+    liveEl.textContent = isActivePack ? '桌面使用中 · 实时生效' : '预设保存 · 切换后生效';
+    liveEl.className = 'live-tag' + (isActivePack ? '' : ' preset');
+    drawer.querySelector('#motion-drawer-sub').textContent = isActivePack
+      ? '点击卡片勾选/取消当前状态动作（只留 1 个自动常驻）；点右下角 ▶/⏸ 就在卡片内播停并同步桌面宠物。'
+      : '点击卡片勾选/取消当前状态动作（只留 1 个自动常驻）；点右下角 ▶/⏸ 在卡片内预览播放。';
+
+    const customSpeedCount = catalog.filter((m) => getCustomClipSpeed(targetPack.id, m.id) !== null).length;
+    const speedBtn = drawer.querySelector('#btn-motion-speed-toggle');
+    speedBtn.textContent = showSpeeds
+      ? '倍速微调：开'
+      : (customSpeedCount > 0 ? ('倍速微调 (' + customSpeedCount + ')') : '倍速微调：关');
+    speedBtn.classList.toggle('active', showSpeeds);
+    speedBtn.onclick = () => {
+      state.speedVisibleByPack[targetPack.id] = !showSpeeds;
+      renderMotionDrawer(p);
     };
 
-    // Always render grouped Chinese categories when there are multiple categories.
-    const buckets = new Map();
-    for (const it of items) {
-      const g = classifyMotion(it);
-      if (!buckets.has(g)) buckets.set(g, []);
-      buckets.get(g).push(it);
-    }
-    const keys = Array.from(buckets.keys()).sort((a, b) => {
-      const ia = MOTION_GROUP_ORDER.indexOf(a);
-      const ib = MOTION_GROUP_ORDER.indexOf(b);
-      if (ia === -1 && ib === -1) return a.localeCompare(b);
-      if (ia === -1) return 1;
-      if (ib === -1) return -1;
-      return ia - ib;
+    const resetAllBtn = drawer.querySelector('#btn-motion-reset-all');
+    resetAllBtn.style.display = hasAnyCustom ? '' : 'none';
+    resetAllBtn.onclick = () => resetPackAll(targetPack);
+
+    const showcaseBtn = drawer.querySelector('#btn-showcase');
+    showcaseBtn.style.display = isActivePack ? '' : 'none';
+    showcaseBtn.textContent = p.showcaseActive ? '⏹ 停止演示' : ('演示全部 (' + catalog.length + ')');
+    showcaseBtn.classList.toggle('active', !!p.showcaseActive);
+    showcaseBtn.onclick = async () => {
+      try {
+        await callTool('pet_toggle_showcase', { action: p.showcaseActive ? 'stop' : 'start' });
+      } catch (e) { showToast(e.message, true); }
+    };
+
+    drawer.querySelector('#btn-motion-close').onclick = () => {
+      stopInlinePreview();
+      state.expandedPackId = '';
+      state.drawerClosedByUser = true;
+      renderPacks(p);
+      renderMotionDrawer(p);
+    };
+
+    // 3-Phase Trigger Strategy Table
+    const tbody = drawer.querySelector('#motion-strategy-tbody');
+    tbody.innerHTML = MOTION_SCENES.map((sc) => {
+      const info = scenes[sc.key];
+      const isEditing = activeScene === sc.key;
+      const isSingle = info.effectiveClips.length === 1;
+      const isFollow = sc.key === 'busy' && info.followWorking;
+      const customN = info.source === 'custom' ? info.customClips.length : info.defaultClips.length;
+
+      const sourceOpts =
+        '<option value="default"' + (info.source === 'default' && !isFollow ? ' selected' : '') + '>默认推荐 (' + info.defaultClips.length + ')</option>' +
+        '<option value="custom"' + (info.source === 'custom' && !isFollow ? ' selected' : '') + '>自定义 (' + customN + ')</option>' +
+        (sc.key === 'busy' ? '<option value="follow"' + (isFollow ? ' selected' : '') + '>同「任务中」</option>' : '');
+
+      const orderCell = isSingle
+        ? '<span class="st-pin-pill">单动作常驻</span>'
+        : '<select class="st-select" data-st-order="' + sc.key + '"' + (isFollow ? ' disabled' : '') + '>' +
+          MOTION_ORDERS.map((o) => '<option value="' + o.key + '"' + (info.order === o.key ? ' selected' : '') + '>' + o.label + '</option>').join('') +
+          '</select>';
+
+      const paceCell = isSingle
+        ? '<span class="muted">—</span>'
+        : '<select class="st-select" data-st-pace="' + sc.key + '"' + (isFollow ? ' disabled' : '') + '>' +
+          MOTION_PACES.map((pc) => '<option value="' + pc.key + '"' + (info.pace === pc.key ? ' selected' : '') + '>' + pc.label + '</option>').join('') +
+          '</select>';
+
+      return (
+        '<tr class="' + (isEditing ? 'is-editing' : '') + '" data-st-row="' + sc.key + '">' +
+          '<td data-col="state"><div class="st-state"><span class="st-title">' + sc.label + '</span><span class="st-sub">' + sc.sub + '</span></div></td>' +
+          '<td data-col="source"><select class="st-select" data-st-source="' + sc.key + '">' + sourceOpts + '</select></td>' +
+          '<td data-col="order">' + orderCell + '</td>' +
+          '<td data-col="pace">' + paceCell + '</td>' +
+          '<td data-col="action" style="text-align:right;"><button type="button" class="st-edit-btn' + (isEditing ? ' active' : '') + '" data-st-edit="' + sc.key + '">' + (isEditing ? '正在挑选' : '挑选动作') + '</button></td>' +
+        '</tr>'
+      );
+    }).join('');
+
+    tbody.querySelectorAll('[data-st-row]').forEach((tr) => {
+      tr.onclick = (ev) => {
+        if (ev.target && ev.target.closest('select, button')) return;
+        state.sceneByPack[targetPack.id] = tr.getAttribute('data-st-row') || 'idle';
+        renderMotionDrawer(p);
+      };
     });
-    for (const g of keys) {
-      const wrap = document.createElement('div');
-      wrap.className = 'motion-group';
-      if (keys.length > 1 || q) {
-        const lbl = document.createElement('div');
-        lbl.className = 'motion-group-label';
-        lbl.textContent = g + ' (' + buckets.get(g).length + ')';
-        wrap.appendChild(lbl);
-      }
-      const list = document.createElement('div');
-      list.className = 'chip-list';
-      buckets.get(g).forEach((it) => list.appendChild(makeChip(it)));
-      wrap.appendChild(list);
-      container.appendChild(wrap);
+    tbody.querySelectorAll('[data-st-edit]').forEach((btn) => {
+      btn.onclick = (ev) => {
+        ev.stopPropagation();
+        state.sceneByPack[targetPack.id] = btn.getAttribute('data-st-edit') || 'idle';
+        renderMotionDrawer(p);
+      };
+    });
+    tbody.querySelectorAll('[data-st-source]').forEach((sel) => {
+      sel.onchange = () => {
+        const sk = sel.getAttribute('data-st-source') || 'idle';
+        const val = sel.value;
+        state.sceneByPack[targetPack.id] = sk;
+        if (sk === 'busy' && val === 'follow') {
+          savePolicyField(targetPack.id, { busyFollowWork: true });
+          return;
+        }
+        if (sk === 'busy' && scenes.busy.followWorking) {
+          savePolicyField(targetPack.id, { busyFollowWork: false });
+        }
+        if (val === 'default') {
+          saveSceneClips(targetPack, sk, []);
+        } else {
+          const seed = scenes[sk].customClips.length > 0 ? scenes[sk].customClips : scenes[sk].defaultClips;
+          saveSceneClips(targetPack, sk, seed.length > 0 ? seed : catalog.map((m) => m.id));
+        }
+      };
+    });
+    tbody.querySelectorAll('[data-st-order]').forEach((sel) => {
+      sel.onchange = () => {
+        const sk = sel.getAttribute('data-st-order') || 'idle';
+        state.sceneByPack[targetPack.id] = sk;
+        const field = sk === 'working' ? 'workOrder' : (sk === 'busy' ? 'busyOrder' : 'idleOrder');
+        savePolicyField(targetPack.id, { [field]: sel.value });
+      };
+    });
+    tbody.querySelectorAll('[data-st-pace]').forEach((sel) => {
+      sel.onchange = () => {
+        const sk = sel.getAttribute('data-st-pace') || 'idle';
+        state.sceneByPack[targetPack.id] = sk;
+        const field = sk === 'working' ? 'workPace' : (sk === 'busy' ? 'busyPace' : 'idlePace');
+        savePolicyField(targetPack.id, { [field]: sel.value });
+      };
+    });
+
+    // Editor bar
+    const activeInfo = scenes[activeScene] || scenes.idle;
+    const activeMeta = MOTION_SCENES.find((s) => s.key === activeScene) || MOTION_SCENES[0];
+    const effPool = activeInfo.effectiveClips;
+    const isSingle = effPool.length === 1;
+    const showSeqNums = !isSingle && activeInfo.order === 'seq';
+
+    let descHtml = '';
+    if (activeScene === 'busy' && activeInfo.followWorking) {
+      descHtml = '<strong>正在查看「繁忙」</strong> · 跟随「任务中」（' + effPool.length + '/' + catalog.length + '），直接点任意卡片转为自定义';
+    } else if (isSingle) {
+      const only = catalog.find((m) => m.id === effPool[0]);
+      descHtml = '<strong>正在编辑「' + activeMeta.label + '」</strong> · 单动作常驻「' + escapeHTML((only && only.name) || effPool[0]) + '」，再点其他卡片即可轮播';
+    } else if (activeInfo.source === 'default') {
+      descHtml = '<strong>正在编辑「' + activeMeta.label + '」</strong> · 默认推荐（' + effPool.length + '/' + catalog.length + '），直接点卡片可基于默认微调';
+    } else {
+      descHtml = '<strong>正在编辑「' + activeMeta.label + '」</strong> · 自定义（' + effPool.length + '/' + catalog.length + '），' + (showSeqNums ? '角标数字即播放顺序' : '当前为随机播放');
     }
+
+    const editorBar = drawer.querySelector('#motion-editor-bar');
+    editorBar.innerHTML =
+      '<div>' + descHtml + '</div>' +
+      '<div class="editor-bar-right">' +
+        (catalog.length > MOTION_SEARCH_THRESHOLD ? '<input id="motion-search" class="search-input" type="search" placeholder="筛选动作…" style="min-width:130px; padding:3px 7px; font-size:11.5px;" value="' + escapeHTML(state.motionQuery) + '" />' : '') +
+        '<button type="button" class="btn-sm" id="btn-ed-all">全选 (' + catalog.length + ')</button>' +
+        '<button type="button" class="btn-sm" id="btn-ed-invert">反选</button>' +
+        (activeInfo.source === 'custom' ? '<button type="button" class="btn-sm" id="btn-ed-reset">恢复默认</button>' : '') +
+      '</div>';
+
+    const mSearch = editorBar.querySelector('#motion-search');
+    if (mSearch) {
+      mSearch.addEventListener('input', (ev) => {
+        state.motionQuery = ev.target.value || '';
+        applyMotionCardFilters(drawer, catalog, targetPack, activeScene, effPool, isSingle, showSeqNums, showSpeeds);
+      });
+    }
+    editorBar.querySelector('#btn-ed-all').onclick = () => saveSceneClips(targetPack, activeScene, catalog.map((m) => m.id));
+    editorBar.querySelector('#btn-ed-invert').onclick = () => {
+      const next = catalog.map((m) => m.id).filter((id) => !effPool.includes(id));
+      saveSceneClips(targetPack, activeScene, next);
+    };
+    const edReset = editorBar.querySelector('#btn-ed-reset');
+    if (edReset) edReset.onclick = () => saveSceneClips(targetPack, activeScene, []);
+
+    // Bind & update motion thumbnail cards
+    const grid = drawer.querySelector('#motion-preview-grid');
+    grid.classList.toggle('hide-speeds', !showSpeeds);
+    applyMotionCardFilters(drawer, catalog, targetPack, activeScene, effPool, isSingle, showSeqNums, showSpeeds);
+    updateInlinePreviewControls();
   }
 
-  function renderVoiceAndModels(p) {
+  function applyMotionCardFilters(drawer, catalog, targetPack, activeScene, effPool, isSingle, showSeqNums, showSpeeds) {
+    const q = state.motionQuery.trim().toLowerCase();
+    const byId = new Map(catalog.map((m) => [m.id, m]));
+    drawer.querySelectorAll('.motion-thumb-card').forEach((card) => {
+      const clipId = card.getAttribute('data-clip');
+      const label = card.getAttribute('data-label') || clipId;
+      const item = byId.get(clipId) || { id: clipId, name: label };
+
+      const visible = !q || [item.id, item.name, item.category].filter(Boolean).join(' ').toLowerCase().includes(q);
+      card.style.display = visible ? '' : 'none';
+
+      const idx = effPool.indexOf(clipId);
+      const selected = idx >= 0;
+      card.classList.toggle('active', selected);
+      card.classList.toggle('is-readonly', !selected);
+
+      const badge = card.querySelector('[data-clip-badge]');
+      if (badge) {
+        badge.textContent = selected ? (isSingle ? '常驻' : (showSeqNums ? String(idx + 1) : '✓')) : '';
+      }
+
+      const customSpd = getCustomClipSpeed(targetPack.id, clipId);
+      const curSpd = getClipSpeed(targetPack, clipId);
+      card.classList.toggle('has-custom-speed', customSpd !== null);
+      const valBtn = card.querySelector('[data-speed-val]');
+      if (valBtn) {
+        valBtn.textContent = curSpd.toFixed(2) + '×';
+        valBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          toggleInlinePlayPause(targetPack, clipId, label, card);
+        };
+        valBtn.ondblclick = (ev) => {
+          ev.stopPropagation();
+          saveClipSpeed(targetPack, clipId, 0, label, card);
+        };
+      }
+
+      card.querySelectorAll('[data-speed-step]').forEach((sBtn) => {
+        sBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          const delta = Number(sBtn.getAttribute('data-speed-step')) || 0;
+          saveClipSpeed(targetPack, clipId, curSpd + delta, label, card);
+        };
+      });
+
+      const playBtn = card.querySelector('[data-play-toggle]');
+      if (playBtn) {
+        playBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          toggleInlinePlayPause(targetPack, clipId, label, card);
+        };
+      }
+
+      card.onclick = () => {
+        let next = effPool.slice();
+        if (selected) {
+          if (next.length <= 1) {
+            showToast('每个状态至少保留 1 个动作');
+            return;
+          }
+          next = next.filter((id) => id !== clipId);
+        } else {
+          next.push(clipId);
+        }
+        saveSceneClips(targetPack, activeScene, next);
+      };
+    });
+    const grid = drawer.querySelector('#motion-preview-grid');
+    if (grid) grid.classList.toggle('hide-speeds', !showSpeeds);
+  }
+
+  function renderSettings(p) {
     const cfg = p.config || {};
     const rt = p.runtimeMode || cfg.runtimeMode || 'super';
     document.querySelectorAll('#runtime-mode-group button').forEach((b) => {
       b.classList.toggle('active', b.dataset.rt === rt);
     });
-
-    // Single state-aware primary desktop button
-    const primaryBtn = $('btn-primary-pet');
-    primaryBtn.textContent = p.daemonOnline ? '唤出桌宠' : '启动桌面宠';
-    primaryBtn.dataset.online = p.daemonOnline ? '1' : '0';
+    const gs = cfg.motionSpeed || 'lively';
+    document.querySelectorAll('#global-speed-group button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.gspeed === gs);
+    });
 
     $('chk-pet-window').checked = !!cfg.petWindowEnabled;
     $('chk-tts').checked = !!cfg.ttsEnabled;
@@ -1093,7 +1848,6 @@
       rtPill.textContent = '实时语音：' + rtProv;
       rtPill.style.display = '';
     } else {
-      rtPill.textContent = '';
       rtPill.style.display = 'none';
     }
 
@@ -1120,27 +1874,35 @@
     if (!p) return;
     hideInitError();
     state.payload = p;
+
+    if (!state.expandedPackId && !state.drawerClosedByUser) {
+      const activeId = (p.config && p.config.packId) || (p.currentPack && p.currentPack.id) || '';
+      if (activeId) state.expandedPackId = activeId;
+    }
+
     $('dot-daemon').className = 'dot ' + (p.daemonOnline ? 'ok' : 'err');
     $('txt-daemon').textContent = p.daemonOnline ? '服务在线' : '服务离线';
     $('dot-ls').className = 'dot ' + (p.lsConnected ? 'ok' : 'warn');
     $('txt-ls').textContent = p.lsConnected ? 'LS 已连接' : 'LS 未同步';
+    $('status-sub').textContent =
+      '进行中 ' + (p.runningTasks || 0) + ' · 待查看 ' + (p.completedTasks || 0) +
+      ' · 播报 ' + localizeVoiceStatus(p.ttsStatus) + ' · 听写 ' + localizeVoiceStatus(p.sttStatus);
 
-    const tasksPart = '进行中 ' + (p.runningTasks || 0) + ' · 待查看 ' + (p.completedTasks || 0);
-    const voicePart = '播报 ' + localizeVoiceStatus(p.ttsStatus) + ' · 听写 ' + localizeVoiceStatus(p.sttStatus);
-    $('status-sub').textContent = tasksPart + ' · ' + voicePart;
+    const primaryBtn = $('btn-primary-pet');
+    primaryBtn.textContent = p.daemonOnline ? '唤出桌宠' : '启动桌面宠';
 
     const hint = $('ls-hint');
     if (!p.lsConnected && p.ls_reconnect_hint) {
       hint.textContent = '提示：在 Antigravity 对话框发送 /pet-connect 即可接通语音派活。';
-      hint.style.display = 'block';
+      hint.classList.add('show');
     } else {
-      hint.style.display = 'none';
+      hint.classList.remove('show');
     }
 
-    updateStage(p);
+    renderTabs();
     renderPacks(p);
-    renderMotions(p);
-    renderVoiceAndModels(p);
+    renderMotionDrawer(p);
+    renderSettings(p);
   }
 
   // Event bindings
@@ -1151,102 +1913,34 @@
     init();
   });
 
-  $('btn-stage-replay').addEventListener('click', () => {
-    const p = state.payload;
-    if (!p) return;
-    const catalog = getMotionCatalog(p);
-    const cur = catalog.find((c) => c.id === state.previewClipId) || catalog[0];
-    if (cur) {
-      previewClipOnStage(cur);
-    } else if (state.stageCtrl && state.stageCtrl.videoModeActive && typeof state.stageCtrl.playMotionClip === 'function') {
-      state.stageCtrl.playMotionClip({ clip: 'idle' });
-    }
-  });
-
-  $('btn-stage-next').addEventListener('click', () => {
-    const p = state.payload;
-    if (!p) return;
-    const catalog = getMotionCatalog(p);
-    if (catalog.length === 0) return;
-    const curIdx = catalog.findIndex((c) => c.id === state.previewClipId);
-    const nextItem = catalog[(curIdx + 1) % catalog.length];
-    previewClipOnStage(nextItem);
-  });
+  $('tab-btn-packs').addEventListener('click', () => { state.activeTab = 'packs'; renderTabs(); });
+  $('tab-btn-settings').addEventListener('click', () => { state.activeTab = 'settings'; renderTabs(); });
 
   $('btn-toggle-packs').addEventListener('click', () => {
     state.packsExpanded = !state.packsExpanded;
     if (state.payload) renderPacks(state.payload);
   });
-
   $('pack-search').addEventListener('input', (ev) => {
     state.packQuery = ev.target.value || '';
     if (state.payload) renderPacks(state.payload);
   });
 
-  $('btn-toggle-motions').addEventListener('click', () => {
-    state.motionsExpanded = !state.motionsExpanded;
-    if (state.payload) renderMotions(state.payload);
-  });
-
-  $('motion-search').addEventListener('input', (ev) => {
-    state.motionQuery = ev.target.value || '';
-    if (state.payload) renderMotions(state.payload);
-  });
-
-  document.querySelectorAll('#motion-mode-group button').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      if (!state.payload || !state.payload.config) return;
-      const mode = btn.dataset.mode;
-      const catalog = getMotionCatalog(state.payload);
-      try {
-        if (mode === 'default') {
-          await callTool('pet_set_idle_motion', { packId: state.payload.config.packId, mode: 'default' });
-        } else if (mode === 'pinned') {
-          const first = (catalog[0] && catalog[0].id) || 'idle';
-          await callTool('pet_set_idle_motion', { packId: state.payload.config.packId, mode: 'pinned', pin: first });
-        } else if (mode === 'carousel') {
-          const clips = catalog.slice(0, 3).map((c) => c.id);
-          await callTool('pet_set_idle_motion', { packId: state.payload.config.packId, mode: 'carousel', clips: clips.length ? clips : ['idle'] });
-        }
-      } catch (e) { showToast(e.message, true); }
-    });
-  });
-
-  $('btn-showcase').addEventListener('click', async () => {
-    const active = state.payload && state.payload.showcaseActive;
-    try {
-      await callTool('pet_toggle_showcase', { action: active ? 'stop' : 'start' });
-    } catch (e) { showToast(e.message, true); }
-  });
-
   document.querySelectorAll('#runtime-mode-group button').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      try {
-        await callTool('pet_app_update_config', { runtimeMode: btn.dataset.rt });
-        showToast('已切换运行模式');
-      } catch (e) { showToast(e.message, true); }
-    });
+    btn.addEventListener('click', () => patchConfig({ runtimeMode: btn.dataset.rt }, '已切换运行模式'));
+  });
+  document.querySelectorAll('#global-speed-group button').forEach((btn) => {
+    btn.addEventListener('click', () => patchConfig({ motionSpeed: btn.dataset.gspeed }, '已更新全局动作速度'));
   });
 
   async function bindToggle(id, field) {
-    $(id).addEventListener('change', async (ev) => {
-      try {
-        await callTool('pet_app_update_config', { [field]: !!ev.target.checked });
-      } catch (e) { showToast(e.message, true); }
-    });
+    $(id).addEventListener('change', (ev) => patchConfig({ [field]: !!ev.target.checked }));
   }
   bindToggle('chk-pet-window', 'petWindowEnabled');
   bindToggle('chk-tts', 'ttsEnabled');
   bindToggle('chk-stt', 'sttEnabled');
   bindToggle('chk-companion', 'companionEnabled');
 
-  $('select-companion-model').addEventListener('change', async (ev) => {
-    try {
-      await callTool('pet_app_update_config', { companionModel: ev.target.value });
-      showToast('已更新问答模型');
-    } catch (e) { showToast(e.message, true); }
-  });
-
+  $('select-companion-model').addEventListener('change', (ev) => patchConfig({ companionModel: ev.target.value }, '已更新问答模型'));
   $('btn-refresh-models').addEventListener('click', async () => {
     try {
       await callTool('pet_app_state', { refreshModels: true });
@@ -1266,7 +1960,6 @@
       }
     } catch (e) { showToast(e.message, true); }
   });
-
   $('btn-lifecycle-restart').addEventListener('click', async () => {
     try {
       const uiHash = (state.payload && state.payload.runtime && state.payload.runtime.uiHash) || '';
@@ -1274,7 +1967,6 @@
       showToast('已触发服务重启 / 热重载');
     } catch (e) { showToast(e.message, true); }
   });
-
   $('btn-lifecycle-stop').addEventListener('click', async () => {
     try {
       await callTool('pet_app_lifecycle', { action: 'stop' });
