@@ -31,6 +31,8 @@ type TaskReportSummaryRequest struct {
 	PersonaTraits string
 	UserNickname  string
 	AgentName     string
+	ProjectName   string
+	SessionTitle  string
 	UserPrompt    string
 	RawOutput     string
 	IsError       bool
@@ -918,6 +920,13 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 	if ag := strings.TrimSpace(req.AgentName); ag != "" && !strings.EqualFold(ag, "Antigravity") && !strings.EqualFold(ag, "agy") {
 		source = fmt.Sprintf("%s 的%s", ag, source)
 	}
+	sourceMetaLines := ""
+	if proj := strings.TrimSpace(req.ProjectName); proj != "" {
+		sourceMetaLines += fmt.Sprintf("- 所属项目/仓库：%s\n", proj)
+	}
+	if title := PrepareTextForSummary(req.SessionTitle, 80); title != "" {
+		sourceMetaLines += fmt.Sprintf("- 会话主题：%s\n", title)
+	}
 	userPromptLine := ""
 	if up := PrepareTextForSummary(req.UserPrompt, 240); up != "" {
 		userPromptLine = fmt.Sprintf("- 原始任务需求：%s\n", up)
@@ -934,12 +943,14 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 			"- 任务来源：%s\n"+
 			"- 任务结果：%s\n"+
 			"%s"+
+			"%s"+
 			"- 任务最后生成的回复原文：\n%s\n\n"+
 			"[输出硬性要求]\n"+
 			"1. 先读懂原文核心结论，再用 1～2 句简短、顺口的中文大白话做口语化总结（建议 20～65 字），直接输出可朗读的最终台词。\n"+
-			"2. 严禁直接照搬截断原文，严禁念出 Markdown 标题/符号、文件路径、URL、代码块、命令片段或逐项罗列清单。\n"+
-			"3. 重点讲清楚“做成了什么 / 核心结论是什么 / 测试或验证情况”；如果失败，讲清楚“大致卡在哪类原因、下一步建议看哪”。\n"+
-			"4. 自然融入你的角色口吻，但不要啰嗦抢戏，不要加引号、前缀标签（如 [CHAT]、[DISPATCH]、[SHOWCASE]）或任何解释。",
+			"2. 当提供了所属项目/仓库（或会话主题）时，必须在第一句开头自然点出项目名或主题名（如「nginx-model 那边已经测完了」「agy-pet 刚修好误报」），让听众光听声音就能分辨是哪个窗口的任务；绝不念完整路径、UUID 或生硬的“项目名：”前缀。\n"+
+			"3. 严禁直接照搬截断原文，严禁念出 Markdown 标题/符号、文件路径、URL、代码块、命令片段或逐项罗列清单。\n"+
+			"4. 重点讲清楚“做成了什么 / 核心结论是什么 / 测试或验证情况”；如果失败，讲清楚“大致卡在哪类原因、下一步建议看哪”。\n"+
+			"5. 自然融入你的角色口吻，但不要啰嗦抢戏，不要加引号、前缀标签（如 [CHAT]、[DISPATCH]、[SHOWCASE]）或任何解释。",
 		CompanionPromptMarker,
 		TaskReportSummaryMarker,
 		selfName,
@@ -948,6 +959,7 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 		addrLine,
 		source,
 		outcome,
+		sourceMetaLines,
 		userPromptLine,
 		rawOut,
 	)

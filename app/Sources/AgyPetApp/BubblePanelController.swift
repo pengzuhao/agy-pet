@@ -14,6 +14,10 @@ final class BubblePanelController: NSObject {
         let audioId: String?
         var isSpeaking: Bool
         var isPaused: Bool
+        let projectName: String?
+        let sessionTitle: String?
+        let agentName: String?
+        let conversationId: String?
     }
 
     enum ActiveContent {
@@ -85,6 +89,10 @@ final class BubblePanelController: NSObject {
     var isHoveringBubble = false
     var isHoveringQuotaTrigger = false
     let quotaHoverGraceSec: TimeInterval = 0.55
+    static let defaultTaskReportGuardInterval: TimeInterval = 8.0
+    var taskReportGuardInterval: TimeInterval = BubblePanelController.defaultTaskReportGuardInterval
+    var taskReportGuardUntil: Date = .distantPast
+    var nowProvider: () -> Date = Date.init
     var characterSelfName: String = "Gemini 娘"
     var characterEmoji: String = "✦"
 
@@ -311,9 +319,14 @@ final class BubblePanelController: NSObject {
     }
 
     func updatePlaybackState(_ state: AudioPlaybackState) {
+        let wasActive = playbackState.isActive
         guard playbackState != state else { return }
         playbackState = state
         syncSpeakingFlagsOnStack()
+        let hasTaskReport = bubbleStack.contains { Self.priority(forKind: $0.kind) == .taskReport }
+        if hasTaskReport && (state.isActive || wasActive) {
+            extendTaskReportGuard()
+        }
         if !bubbleStack.isEmpty && !isListening && !isShowingQuota {
             renderBubbleStack(animateNewOnly: true)
             if state.isActive {
@@ -339,7 +352,11 @@ final class BubblePanelController: NSObject {
             }
         } else {
             scheduleQuotaHoverHideIfNeeded()
-            scheduleBubbleDismissIfNeeded()
+            if bubbleStack.contains(where: { Self.priority(forKind: $0.kind) == .taskReport }) {
+                scheduleBubbleDismissIfNeeded(ttlMs: max(3000, min(lastBubbleTTLMs, 5000)))
+            } else {
+                scheduleBubbleDismissIfNeeded()
+            }
         }
     }
 

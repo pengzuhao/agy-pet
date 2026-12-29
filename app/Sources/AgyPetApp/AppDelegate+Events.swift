@@ -122,8 +122,7 @@ extension AppDelegate {
 
         petController.onAutonomousThought = { [weak self] icon, text, durationMs in
             guard let self = self else { return }
-            guard !self.audioManager.playbackState.isActive,
-                  !self.bubbleController.isShowingQuota,
+            guard !self.bubbleController.shouldSuppressAutonomousThought(isAudioActive: self.audioManager.playbackState.isActive),
                   self.activeVoiceMode == nil else { return }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
@@ -133,7 +132,7 @@ extension AppDelegate {
                 ttlMs: max(3600, min(6500, durationMs)),
                 kind: "thought"
             )
-            self.bubbleController.pushBubble(payload, replaceStack: true)
+            self.bubbleController.pushBubble(payload)
         }
 
         petController.onPackTransitionEvent = { [weak self] phase, _, switchId in
@@ -232,7 +231,11 @@ extension AppDelegate {
                         text: text,
                         emotion: audio.emotion ?? "neutral",
                         ttlMs: dynamicTTL,
-                        kind: resolvedKind
+                        kind: resolvedKind,
+                        projectName: audio.projectName,
+                        sessionTitle: audio.sessionTitle,
+                        agentName: audio.agentName,
+                        conversationId: audio.conversationId
                     ))
                 }
                 return
@@ -245,7 +248,11 @@ extension AppDelegate {
                     text: text,
                     emotion: audio.emotion ?? "neutral",
                     ttlMs: dynamicTTL,
-                    kind: resolvedKind
+                    kind: resolvedKind,
+                    projectName: audio.projectName,
+                    sessionTitle: audio.sessionTitle,
+                    agentName: audio.agentName,
+                    conversationId: audio.conversationId
                 ))
                 return
             }

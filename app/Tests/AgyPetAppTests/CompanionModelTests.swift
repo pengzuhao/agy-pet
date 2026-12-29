@@ -195,4 +195,140 @@ final class CompanionModelTests: XCTestCase {
         XCTAssertFalse(bubble.isVisible)
         XCTAssertTrue(bubble.bubbleStack.isEmpty)
     }
+
+    func testTaskReportErrorClassificationDoesNotTriggerOnSuccessKeywords() {
+        XCTAssertFalse(BubblePanelController.isErrorTaskReport(emotion: "shy", kind: "report"))
+        XCTAssertFalse(BubblePanelController.isErrorTaskReport(emotion: "happy", kind: "report"))
+        XCTAssertFalse(BubblePanelController.isErrorTaskReport(emotion: "neutral", kind: "report"))
+
+        XCTAssertTrue(BubblePanelController.isErrorTaskReport(emotion: "worried", kind: "report"))
+        XCTAssertTrue(BubblePanelController.isErrorTaskReport(emotion: " Worried ", kind: "report"))
+        XCTAssertTrue(BubblePanelController.isErrorTaskReport(emotion: "neutral", kind: "error"))
+        XCTAssertTrue(BubblePanelController.isErrorTaskReport(emotion: "happy", kind: "report_error"))
+    }
+
+    func testBubblePayloadAndAudioPlayEventDecodeSessionSourceMetadata() throws {
+        let bubbleJSON = """
+        {
+          "id": "b-1",
+          "text": "巡检完成",
+          "emotion": "shy",
+          "ttlMs": 9000,
+          "kind": "report",
+          "projectName": "nginx-model",
+          "sessionTitle": "巡检 dev 零干扰复测",
+          "agentName": "Claude Code",
+          "conversationId": "conv-123"
+        }
+        """
+        let decodedBubble = try JSONBridge.decoder.decode(BubblePayload.self, from: Data(bubbleJSON.utf8))
+        XCTAssertEqual(decodedBubble.projectName, "nginx-model")
+        XCTAssertEqual(decodedBubble.sessionTitle, "巡检 dev 零干扰复测")
+        XCTAssertEqual(decodedBubble.agentName, "Claude Code")
+        XCTAssertEqual(decodedBubble.conversationId, "conv-123")
+
+        let reencoded = try JSONBridge.encoder.encode(decodedBubble)
+        let roundTrip = try JSONBridge.decoder.decode(BubblePayload.self, from: reencoded)
+        XCTAssertEqual(roundTrip, decodedBubble)
+
+        let legacyAudioJSON = #"{"id":"tts-1","url":"/audio/tts-1.wav","kind":"report","interrupt":false}"#
+        let legacyAudio = try JSONBridge.decoder.decode(AudioPlayEvent.self, from: Data(legacyAudioJSON.utf8))
+        XCTAssertNil(legacyAudio.projectName)
+        XCTAssertNil(legacyAudio.conversationId)
+
+        let richAudioJSON = """
+        {
+          "id": "tts-2",
+          "url": "/audio/tts-2.wav",
+          "kind": "report",
+          "interrupt": false,
+          "projectName": "agy-pet",
+          "sessionTitle": "修复任务异常误报",
+          "agentName": "Antigravity",
+          "conversationId": "conv-456"
+        }
+        """
+        let richAudio = try JSONBridge.decoder.decode(AudioPlayEvent.self, from: Data(richAudioJSON.utf8))
+        XCTAssertEqual(richAudio.projectName, "agy-pet")
+        XCTAssertEqual(richAudio.sessionTitle, "修复任务异常误报")
+        XCTAssertEqual(richAudio.agentName, "Antigravity")
+        XCTAssertEqual(richAudio.conversationId, "conv-456")
+    }
+
+    func testProjectColorIndexIsDeterministic() {
+        let a1 = BubblePanelController.projectColorIndex(for: "nginx-model", paletteCount: 6)
+        let a2 = BubblePanelController.projectColorIndex(for: " Nginx-Model ", paletteCount: 6)
+        XCTAssertEqual(a1, a2)
+        XCTAssertGreaterThanOrEqual(a1, 0)
+        XCTAssertLessThan(a1, 6)
+    }
+
+    @MainActor
+    func testAutonomousThoughtIsSuppressedByTaskReportAnd8sGuardWindow() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        let bubble = BubblePanelController()
+        bubble.nowProvider = { now }
+        bubble.taskReportGuardInterval = 8.0
+
+        // 1. Report arrives -> thought MUST be suppressed while report is visible.
+        bubble.pushBubble(BubblePayload(id: "rep-1", text: "nginx-model那边巡检完成", emotion: "shy", ttlMs: 9000, kind: "report", projectName: "nginx-model"))
+        bubble.pushBubble(BubblePayload(id: "th-1", text: "💭 好想喝奶茶", emotion: "neutral", ttlMs: 4000, kind: "thought"))
+        XCTAssertEqual(bubble.bubbleStack.count, 1)
+        XCTAssertEqual(bubble.bubbleStack[0].id, "rep-1")
+
+        // 2. Dismiss report, advance +4s (< 8s guard) -> thought MUST still be suppressed.
+        bubble.dismissBubble(id: "rep-1")
+        XCTAssertTrue(bubble.bubbleStack.isEmpty)
+        now = now.addingTimeInterval(4.0)
+        bubble.pushBubble(BubblePayload(id: "th-2", text: "💭 伸个懒腰", emotion: "neutral", ttlMs: 4000, kind: "thought"))
+        XCTAssertTrue(bubble.bubbleStack.isEmpty)
+
+        // 3. Advance +5s (total 9s > 8s) -> thought is now allowed.
+        now = now.addingTimeInterval(5.0)
+        bubble.pushBubble(BubblePayload(id: "th-3", text: "💭 伸个懒腰", emotion: "neutral", ttlMs: 4000, kind: "thought"))
+        XCTAssertEqual(bubble.bubbleStack.count, 1)
+        XCTAssertEqual(bubble.bubbleStack[0].id, "th-3")
+
+        // 4. Task report arrives while thought is showing -> report MUST immediately preempt thought.
+        bubble.pushBubble(BubblePayload(id: "rep-2", text: "agy-pet那边测试通过", emotion: "happy", ttlMs: 9000, kind: "report", projectName: "agy-pet"))
+        XCTAssertEqual(bubble.bubbleStack.count, 1)
+        XCTAssertEqual(bubble.bubbleStack[0].id, "rep-2")
+    }
+
+    @MainActor
+    func testSameConversationReportSpeechChunksReuseSingleCard() {
+        let bubble = BubblePanelController()
+        bubble.pushBubble(BubblePayload(
+            id: "audio-c1-1",
+            text: "nginx-model 那边已经测完啦。",
+            emotion: "shy",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "nginx-model",
+            conversationId: "conv-1"
+        ), audioID: "c1-1")
+        bubble.pushBubble(BubblePayload(
+            id: "audio-c1-2",
+            text: "线上节点完全没受影响。",
+            emotion: "shy",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "nginx-model",
+            conversationId: "conv-1"
+        ), audioID: "c1-2")
+        bubble.pushBubble(BubblePayload(
+            id: "audio-c2-1",
+            text: "agy-pet 这边误报也修好了。",
+            emotion: "happy",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "agy-pet",
+            conversationId: "conv-2"
+        ), audioID: "c2-1")
+
+        XCTAssertEqual(bubble.bubbleStack.count, 2)
+        XCTAssertEqual(bubble.bubbleStack[0].conversationId, "conv-1")
+        XCTAssertEqual(bubble.bubbleStack[0].text, "线上节点完全没受影响。")
+        XCTAssertEqual(bubble.bubbleStack[1].conversationId, "conv-2")
+    }
 }

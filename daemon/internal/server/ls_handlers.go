@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -795,13 +797,15 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		} else {
 			remaining = s.deps.Machine.CompleteSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.Cwd, stopSummary, statusLabel)
 		}
-		if isErr {
-			s.deps.Machine.SetStateFromHook(model.StateError, "", p.EmotionForState(model.StateError), 0, "error", 6*time.Second)
-		} else if remaining > 0 {
-			// Another concurrent task is still running: briefly celebrate (1.8s) then return to working!
-			s.deps.Machine.SetStateFromHook(model.StateHappy, "", p.EmotionForState(model.StateHappy), 0, "status", 1800*time.Millisecond)
-		} else {
-			s.deps.Machine.SetStateFromHook(model.StateHappy, "", p.EmotionForState(model.StateHappy), 0, "status", 6*time.Second)
+		if !s.isReportSpeaking() && !s.hasActiveVoiceTurn() {
+			if isErr {
+				s.deps.Machine.SetStateFromHook(model.StateError, "", p.EmotionForState(model.StateError), 0, "error", 6*time.Second)
+			} else if remaining > 0 {
+				// Another concurrent task is still running: briefly celebrate (1.8s) then return to working!
+				s.deps.Machine.SetStateFromHook(model.StateHappy, "", p.EmotionForState(model.StateHappy), 0, "status", 1800*time.Millisecond)
+			} else {
+				s.deps.Machine.SetStateFromHook(model.StateHappy, "", p.EmotionForState(model.StateHappy), 0, "status", 6*time.Second)
+			}
 		}
 		// Actively read final transcript summary & announce result via voice + bubble asynchronously
 		// so the Stop hook always returns {} in <5ms without blocking AGY.
@@ -1093,6 +1097,59 @@ func (s *Server) markReported(convID, content string) (alreadyReported bool, was
 	return false, false, dispatchedTask{}, ""
 }
 
+func (s *Server) resolveTaskReportSource(convID, cwd, agentName, lastUserInput string) model.BubbleSource {
+	convID = strings.TrimSpace(convID)
+	resolvedCwd := strings.TrimSpace(cwd)
+	if resolvedCwd == "" && convID != "" && s.deps.Machine != nil {
+		resolvedCwd = strings.TrimSpace(s.deps.Machine.SessionCwd(convID))
+	}
+	projectName := ""
+	if resolvedCwd != "" {
+		base := strings.TrimSpace(filepath.Base(filepath.Clean(resolvedCwd)))
+		if base != "" && base != "." && base != "/" {
+			projectName = base
+		}
+	}
+	sessionTitle := ""
+	if convID != "" {
+		if loc, ok := s.inspectLocalConversation(convID); ok {
+			sessionTitle = strings.TrimSpace(loc.Title)
+		}
+	}
+	if sessionTitle == "" {
+		cleanInput := strings.Join(strings.Fields(strings.TrimSpace(lastUserInput)), " ")
+		if runes := []rune(cleanInput); len(runes) > 24 {
+			cleanInput = string(runes[:23]) + "…"
+		}
+		sessionTitle = cleanInput
+	}
+	if projectName != "" && strings.EqualFold(sessionTitle, projectName) {
+		sessionTitle = ""
+	}
+	ag := strings.TrimSpace(agentName)
+	if ag == "" {
+		ag = agents.DisplayName(agents.AgentAGY)
+	}
+	return model.BubbleSource{
+		ProjectName:    projectName,
+		SessionTitle:   sessionTitle,
+		AgentName:      ag,
+		ConversationID: convID,
+	}
+}
+
+func prependProjectToReportFallback(projectName, text string) string {
+	proj := strings.TrimSpace(projectName)
+	t := strings.TrimSpace(text)
+	if proj == "" || t == "" {
+		return t
+	}
+	if strings.Contains(strings.ToLower(t), strings.ToLower(proj)) {
+		return t
+	}
+	return fmt.Sprintf("%s那边，%s", proj, t)
+}
+
 func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, terminationReason, errText, fallbackSummary string) {
 	cfg := s.deps.ConfigStore.Get()
 	reportMode := cfg.TaskReportMode
@@ -1151,9 +1208,10 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 		maxSummaryRunes = 80
 	}
 
+	src := s.resolveTaskReportSource(convID, "", agents.DisplayName(agents.AgentAGY), lastUserInput)
 	p := personas.MustGet(cfg.PersonaID)
 	fallbackSnippet := agy.CleanForSpeech(rawForSummary, maxSummaryRunes)
-	fallbackReportText := p.FormatTaskReportForUser(isErr, wasDispatched, fallbackSnippet, cfg.UserNickname)
+	fallbackReportText := prependProjectToReportFallback(src.ProjectName, p.FormatTaskReportForUser(isErr, wasDispatched, fallbackSnippet, cfg.UserNickname))
 
 	var st model.PetState
 	var emotion model.Emotion
@@ -1168,9 +1226,20 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 	// Non-speaking mode (normal IDE task under default "dispatched" mode, "bubble_only", or TTS muted):
 	// show a single concise silent bubble immediately with zero LLM/TTS call or queue blocking.
 	if !shouldSpeak || !cfg.TTSEnabled || (!wasDispatched && rawSummary == "" && !isErr) {
-		s.deps.Machine.SetState(st, fallbackReportText, emotion, 9000, "report", 9*time.Second)
+		s.deps.Machine.SetStateWithSource(st, fallbackReportText, emotion, 9000, "report", 9*time.Second, src)
 		return
 	}
 
-	s.speakTaskReport("", isErr, wasDispatched, rawForSummary, lastUserInput, fallbackReportText, emotion, st, 9*time.Second)
+	s.enqueueTaskReport(queuedTaskReport{
+		agentName:          src.AgentName,
+		isErr:              isErr,
+		wasDispatched:      wasDispatched,
+		rawForSummary:      rawForSummary,
+		taskPrompt:         lastUserInput,
+		fallbackReportText: fallbackReportText,
+		emotion:            emotion,
+		finalState:         st,
+		finalFallback:      9 * time.Second,
+		source:             src,
+	})
 }

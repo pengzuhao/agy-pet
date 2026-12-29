@@ -6,6 +6,74 @@ import QuartzCore
 extension BubblePanelController {
     // MARK: - Mode 1: Minimal Speech Bubble Stack
 
+    enum BubblePriority: Int, Comparable {
+        case thought = 0
+        case casual = 1
+        case taskReport = 2
+        case critical = 3
+
+        static func < (lhs: BubblePriority, rhs: BubblePriority) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    nonisolated static func priority(forKind kind: String) -> BubblePriority {
+        switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "thought":
+            return .thought
+        case "report", "error", "report_error":
+            return .taskReport
+        default:
+            return .casual
+        }
+    }
+
+    nonisolated static func projectColorIndex(for projectName: String, paletteCount: Int = 6) -> Int {
+        guard paletteCount > 0 else { return 0 }
+        let normalized = projectName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var hash: UInt64 = 14695981039346656037 // FNV-1a 64-bit
+        for byte in normalized.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return Int(hash % UInt64(paletteCount))
+    }
+
+    private static let projectDotPalette: [NSColor] = [
+        NSColor(srgbRed: 0.231, green: 0.510, blue: 0.965, alpha: 1.0), // #3B82F6
+        NSColor(srgbRed: 0.063, green: 0.725, blue: 0.506, alpha: 1.0), // #10B981
+        NSColor(srgbRed: 0.961, green: 0.620, blue: 0.043, alpha: 1.0), // #F59E0B
+        NSColor(srgbRed: 0.388, green: 0.400, blue: 0.945, alpha: 1.0), // #6366F1
+        NSColor(srgbRed: 0.957, green: 0.247, blue: 0.369, alpha: 1.0), // #F43F5E
+        NSColor(srgbRed: 0.024, green: 0.714, blue: 0.831, alpha: 1.0)  // #06B6D4
+    ]
+
+    private static func displayAgentLabel(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        let lower = trimmed.lowercased()
+        if lower == "antigravity" || lower == "agy" {
+            return nil
+        }
+        if lower == "claude code" || lower == "claude-code" {
+            return "Claude"
+        }
+        return trimmed
+    }
+
+    func extendTaskReportGuard() {
+        taskReportGuardUntil = nowProvider().addingTimeInterval(taskReportGuardInterval)
+    }
+
+    func shouldSuppressAutonomousThought(isAudioActive: Bool = false) -> Bool {
+        if isAudioActive || playbackState.isActive { return true }
+        if isShowingQuota || isListening { return true }
+        if bubbleStack.contains(where: { Self.priority(forKind: $0.kind) > .thought }) { return true }
+        if nowProvider() < taskReportGuardUntil { return true }
+        return false
+    }
+
     func showBubble(_ bubble: BubblePayload, audioID: String? = nil, replaceStack: Bool = false) {
         pushBubble(bubble, audioID: audioID, replaceStack: replaceStack)
     }
@@ -16,10 +84,24 @@ extension BubblePanelController {
         guard !trimmed.isEmpty else { return }
         guard !isListening else { return }
 
+        let incomingPriority = Self.priority(forKind: bubble.kind)
+        if incomingPriority == .thought && shouldSuppressAutonomousThought() {
+            return
+        }
+        let lowerKind = bubble.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if (lowerKind == "status" || lowerKind == "interact"),
+           bubbleStack.contains(where: { Self.priority(forKind: $0.kind) == .taskReport }) {
+            return
+        }
+
         clearQuotaState()
         stopModeTimers()
         dismissTimer?.invalidate()
         dismissTimer = nil
+
+        if incomingPriority == .taskReport {
+            extendTaskReportGuard()
+        }
 
         let incomingCat = Self.visualCategory(forKind: bubble.kind)
         if replaceStack || bubble.kind == "showcase" {
@@ -36,16 +118,37 @@ extension BubblePanelController {
         let itemID = bubble.id.isEmpty ? UUID().uuidString : bubble.id
         let isCurSpeaking = (audioID != nil && playbackState.activeAudioID == audioID && playbackState.isPlaying)
         let isCurPaused = (audioID != nil && playbackState.activeAudioID == audioID && playbackState.isPaused)
+        let cleanConvID = bubble.conversationId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasConvID = (cleanConvID?.isEmpty == false)
 
-        if let existingIdx = bubbleStack.firstIndex(where: { $0.id == itemID || ($0.text == trimmed && $0.kind == bubble.kind) }) {
-            bubbleStack[existingIdx] = StackedBubbleItem(
+        let existingIdx: Int?
+        if let direct = bubbleStack.firstIndex(where: { $0.id == itemID || ($0.text == trimmed && $0.kind == bubble.kind) }) {
+            existingIdx = direct
+        } else if lowerKind == "report",
+                  audioID != nil,
+                  hasConvID,
+                  let last = bubbleStack.last,
+                  last.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "report",
+                  last.conversationId == cleanConvID {
+            existingIdx = bubbleStack.count - 1
+        } else {
+            existingIdx = nil
+        }
+
+        if let idx = existingIdx {
+            let prev = bubbleStack[idx]
+            bubbleStack[idx] = StackedBubbleItem(
                 id: itemID,
                 text: trimmed,
                 emotion: bubble.emotion,
                 kind: bubble.kind,
-                audioId: audioID ?? bubbleStack[existingIdx].audioId,
+                audioId: audioID ?? prev.audioId,
                 isSpeaking: isCurSpeaking,
-                isPaused: isCurPaused
+                isPaused: isCurPaused,
+                projectName: bubble.projectName ?? prev.projectName,
+                sessionTitle: bubble.sessionTitle ?? prev.sessionTitle,
+                agentName: bubble.agentName ?? prev.agentName,
+                conversationId: cleanConvID ?? prev.conversationId
             )
         } else {
             bubbleStack.append(StackedBubbleItem(
@@ -55,7 +158,11 @@ extension BubblePanelController {
                 kind: bubble.kind,
                 audioId: audioID,
                 isSpeaking: isCurSpeaking,
-                isPaused: isCurPaused
+                isPaused: isCurPaused,
+                projectName: bubble.projectName,
+                sessionTitle: bubble.sessionTitle,
+                agentName: bubble.agentName,
+                conversationId: cleanConvID
             ))
             while bubbleStack.count > maxVisibleBubbles {
                 bubbleStack.removeFirst()
@@ -245,6 +352,12 @@ extension BubblePanelController {
         updateDesiredSizeFromLayout()
     }
 
+    nonisolated static func isErrorTaskReport(emotion: String, kind: String) -> Bool {
+        let em = emotion.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let kd = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return em == "worried" || kd == "error" || kd == "report_error"
+    }
+
     private func renderTaskReportStack(animateNewOnly: Bool) {
         let s = CGFloat(bubbleScale)
         let prevIDs = renderedBubbleIDs
@@ -272,7 +385,7 @@ extension BubblePanelController {
             nextIDs.insert(item.id)
             let isNew = !prevIDs.hasElement(item.id)
             let isLast = (idx == bubbleStack.count - 1)
-            let isError = (item.emotion.lowercased() == "worried" || item.text.contains("失败") || item.text.contains("报错"))
+            let isError = Self.isErrorTaskReport(emotion: item.emotion, kind: item.kind)
 
             let cardStyle: GlassCardView.Style
             if item.isSpeaking {
@@ -305,26 +418,64 @@ extension BubblePanelController {
                 style: isError ? .worried : .report,
                 scale: s
             )
+            var leftHeaderViews: [NSView] = [badge]
+            let cleanProject = item.projectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !cleanProject.isEmpty {
+                let chip = makeProjectPillView(name: cleanProject, scale: s)
+                leftHeaderViews.append(chip)
+            }
+            let leftHeader = NSStackView(views: leftHeaderViews)
+            leftHeader.orientation = .horizontal
+            leftHeader.alignment = .centerY
+            leftHeader.spacing = 6
+            leftHeader.translatesAutoresizingMaskIntoConstraints = false
+
+            var rightHeaderViews: [NSView] = []
+            if let agentText = Self.displayAgentLabel(item.agentName) {
+                let agentTag = makeAgentTagView(name: agentText, scale: s)
+                rightHeaderViews.append(agentTag)
+            }
             let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s))
             closeBtn.toolTip = "关闭并停止播报"
             let targetID = item.id
             closeBtn.onClick = { [weak self] in
                 self?.dismissBubble(id: targetID)
             }
+            rightHeaderViews.append(closeBtn)
+            let rightHeader = NSStackView(views: rightHeaderViews)
+            rightHeader.orientation = .horizontal
+            rightHeader.alignment = .centerY
+            rightHeader.spacing = 5
+            rightHeader.translatesAutoresizingMaskIntoConstraints = false
 
-            let headerRow = NSStackView(views: [badge, makeSpacer(), closeBtn])
+            let headerRow = NSStackView(views: [leftHeader, makeSpacer(), rightHeader])
             headerRow.orientation = .horizontal
             headerRow.alignment = .centerY
-            headerRow.spacing = 8
+            headerRow.spacing = 6
             headerRow.translatesAutoresizingMaskIntoConstraints = false
 
             let label = WrappingLabel(text: item.text, font: font, color: BubblePalette.textMain, maxWidth: textMaxWidth)
             label.translatesAutoresizingMaskIntoConstraints = false
 
-            let contentStack = NSStackView(views: [headerRow, label])
+            var bodyViews: [NSView] = [headerRow]
+            let cleanTitle = item.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !cleanTitle.isEmpty && cleanTitle.caseInsensitiveCompare(cleanProject) != .orderedSame {
+                let titleLabel = NSTextField(labelWithString: cleanTitle)
+                titleLabel.font = NSFont.systemFont(ofSize: 11.5 * s, weight: .regular)
+                titleLabel.textColor = BubblePalette.textMuted
+                titleLabel.lineBreakMode = .byTruncatingTail
+                titleLabel.maximumNumberOfLines = 1
+                titleLabel.usesSingleLineMode = true
+                titleLabel.translatesAutoresizingMaskIntoConstraints = false
+                titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: textMaxWidth).isActive = true
+                bodyViews.append(titleLabel)
+            }
+            bodyViews.append(label)
+
+            let contentStack = NSStackView(views: bodyViews)
             contentStack.orientation = .vertical
             contentStack.alignment = .leading
-            contentStack.spacing = (6.5 * s).rounded()
+            contentStack.spacing = (5.5 * s).rounded()
             contentStack.translatesAutoresizingMaskIntoConstraints = false
 
             card.bodyView.addSubview(accentBar)
@@ -355,6 +506,78 @@ extension BubblePanelController {
         renderedBubbleIDs = nextIDs
         rootView.setContentView(stackView, tailEnabled: true, tailAnchorCards: cards, tailStyle: .glassTriangle)
         updateDesiredSizeFromLayout()
+    }
+
+    private func makeProjectPillView(name: String, scale s: CGFloat) -> NSView {
+        let pill = NSView()
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = (9.0 * s).rounded()
+        pill.layer?.borderWidth = 1.0
+        pill.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.subtleSurface, for: pill)
+        pill.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: pill)
+        pill.translatesAutoresizingMaskIntoConstraints = false
+
+        let dotSize = (7.0 * s).rounded()
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = dotSize / 2.0
+        let colorIdx = Self.projectColorIndex(for: name, paletteCount: Self.projectDotPalette.count)
+        dot.layer?.backgroundColor = Self.projectDotPalette[colorIdx].cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+
+        let text = NSTextField(labelWithString: name)
+        text.font = NSFont.systemFont(ofSize: 11.0 * s, weight: .medium)
+        text.textColor = BubblePalette.textMain
+        text.lineBreakMode = .byTruncatingTail
+        text.maximumNumberOfLines = 1
+        text.usesSingleLineMode = true
+        text.translatesAutoresizingMaskIntoConstraints = false
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let row = NSStackView(views: [dot, text])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 4.5
+        row.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: dotSize),
+            dot.heightAnchor.constraint(equalToConstant: dotSize),
+            row.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 6.5),
+            row.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -6.5),
+            row.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2.5),
+            row.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2.5),
+            pill.widthAnchor.constraint(lessThanOrEqualToConstant: (132.0 * s).rounded())
+        ])
+        return pill
+    }
+
+    private func makeAgentTagView(name: String, scale s: CGFloat) -> NSView {
+        let pill = NSView()
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = (5.0 * s).rounded()
+        pill.layer?.borderWidth = 1.0
+        pill.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.subtleSurface, for: pill)
+        pill.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: pill)
+        pill.translatesAutoresizingMaskIntoConstraints = false
+
+        let text = NSTextField(labelWithString: name)
+        text.font = NSFont.systemFont(ofSize: 10.5 * s, weight: .medium)
+        text.textColor = BubblePalette.textMuted
+        text.lineBreakMode = .byTruncatingTail
+        text.maximumNumberOfLines = 1
+        text.usesSingleLineMode = true
+        text.translatesAutoresizingMaskIntoConstraints = false
+        pill.addSubview(text)
+
+        NSLayoutConstraint.activate([
+            text.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
+            text.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
+            text.topAnchor.constraint(equalTo: pill.topAnchor, constant: 1.5),
+            text.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -1.5)
+        ])
+        return pill
     }
 
     private func renderSystemGlassStack(animateNewOnly: Bool) {

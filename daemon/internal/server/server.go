@@ -79,6 +79,11 @@ type Server struct {
 	cardSeq                 atomic.Uint64
 	lastLSConn              atomic.Bool
 
+	reportQueueMu   sync.Mutex
+	reportQueue     []queuedTaskReport
+	reportQueueWake chan struct{}
+	voiceDoneWake   chan struct{}
+
 	dispatchMu      sync.Mutex
 	dispatched      map[string]dispatchedTask
 	reported        map[string]reportedSessionEntry
@@ -136,6 +141,8 @@ func New(deps Dependencies) *Server {
 		closeCtx:                closeCtx,
 		closeCancel:             closeCancel,
 		taskReportQuietCooldown: defaultTaskReportQuietCooldown,
+		reportQueueWake:         make(chan struct{}, 1),
+		voiceDoneWake:           make(chan struct{}, 1),
 		dispatched:              make(map[string]dispatchedTask),
 		reported:                make(map[string]reportedSessionEntry),
 		reportedContent:         make(map[string]time.Time),
@@ -179,6 +186,7 @@ func New(deps Dependencies) *Server {
 	}
 	s.registerRoutes()
 	go s.sessionReconcileLoop()
+	go s.runTaskReportWorker()
 	return s
 }
 

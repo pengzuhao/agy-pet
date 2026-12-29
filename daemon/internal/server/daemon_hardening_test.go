@@ -130,7 +130,7 @@ func TestTaskReportContentHashDedupLongWindowEmptyConvAndExternalAgent(t *testin
 	}
 }
 
-func TestBackgroundTaskReportDoesNotPreemptActiveOrRecentVoiceTurn(t *testing.T) {
+func TestTaskReportsQueueSequentiallyWithoutPreemptingActiveVoice(t *testing.T) {
 	h := newTestHarness(t, nil)
 
 	rCfg, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"taskReportMode":"all"}`))
@@ -142,69 +142,96 @@ func TestBackgroundTaskReportDoesNotPreemptActiveOrRecentVoiceTurn(t *testing.T)
 	sseCh, unsub := h.hub.Subscribe()
 	defer unsub()
 
-	// 1. Active voice turn in progress -> non-dispatched (wasDispatched=false) task_report MUST NOT cancel it.
+	// Seed session cwds so resolveTaskReportSource picks up project names.
+	h.machine.UpsertSessionWithAgent("bg-conv-nginx", "agy", "Antigravity", "", "/tmp/ws/nginx-model", "run_command", "巡检 dev", "working")
+	h.machine.UpsertSessionWithAgent("disp-conv-agypet", "agy", "Antigravity", "", "/tmp/ws/agy-pet", "edit_file", "修气泡误报", "working")
+
+	// 1. Active voice turn in progress -> incoming task reports MUST NOT cancel it or emit audio_play yet.
 	activeCtx, activeGen := h.srv.beginVoiceTurn()
 	h.machine.SetState(model.StateSpeaking, "我正在回答主人刚才的问题呢", model.EmotionHappy, 5000, "chat", 0)
 
-	h.srv.announceTaskCompletion("bg-conv-active", "", "后台任务", "NO_TOOL_CALL", "", "后台会话已经执行完毕。")
+	h.srv.announceTaskCompletion("bg-conv-nginx", "", "巡检 dev", "NO_TOOL_CALL", "", "巡检全部通过零报错。")
+	h.srv.trackDispatchedTask("disp-conv-agypet", "修气泡误报", "dispatch_app")
+	h.srv.announceTaskCompletion("disp-conv-agypet", "", "修气泡误报", "NO_TOOL_CALL", "", "误报已经修好。")
 
 	if activeCtx.Err() != nil {
-		t.Fatal("background non-dispatched task_report MUST NOT cancel an active voice turn")
+		t.Fatal("queued task reports MUST NOT cancel an active voice turn")
 	}
 	if gotGen := h.srv.voiceGen.Load(); gotGen != activeGen {
-		t.Fatalf("expected voiceGen to remain %d, got %d", activeGen, gotGen)
+		t.Fatalf("expected voiceGen to remain %d while active turn runs, got %d", activeGen, gotGen)
 	}
 
-	gotQuietBubble := false
-	checkDeadline := time.After(200 * time.Millisecond)
+	preDeadline := time.After(220 * time.Millisecond)
 	for {
 		select {
 		case ev := <-sseCh:
 			if ev.Type == "audio_play" {
-				t.Fatalf("background task_report during active voice turn must NOT emit audio_play: %s", string(ev.Data))
+				t.Fatalf("queued task report must NOT preempt active voice turn with audio_play: %s", string(ev.Data))
 			}
-			if ev.Type == "bubble" {
-				var b model.Bubble
-				_ = json.Unmarshal(ev.Data, &b)
-				if b.Kind == "report" && strings.Contains(b.Text, "后台会话已经执行完毕") {
-					gotQuietBubble = true
-				}
-			}
-		case <-checkDeadline:
+		case <-preDeadline:
 			goto afterActiveCheck
 		}
 	}
 afterActiveCheck:
-	if !gotQuietBubble {
-		t.Fatal("expected quiet report bubble when background task_report skipped voice due to active voice turn")
-	}
 
-	// 2. Just-finished voice turn (within quiet cooldown) -> non-dispatched task_report also skips voice.
+	// 2. Finish active voice turn -> both reports MUST play sequentially in strict FIFO order
+	// with Interrupt=false and originating ProjectName metadata.
 	h.srv.finishVoiceTurn(activeGen)
-	genBeforeRecent := h.srv.voiceGen.Load()
-	h.srv.announceTaskCompletion("bg-conv-recent", "", "后台任务2", "NO_TOOL_CALL", "", "第二个后台会话也结束了。")
-	if h.srv.voiceGen.Load() != genBeforeRecent {
-		t.Fatalf("background task_report during recent-voice cooldown must not start a new voiceGen (before=%d after=%d)", genBeforeRecent, h.srv.voiceGen.Load())
-	}
 
-	// 3. Dispatched task (wasDispatched=true) IS explicitly requested by user and still speaks!
-	h.srv.trackDispatchedTask("dispatched-conv-1", "帮我跑单测", "dispatch_app")
-	go h.srv.announceTaskCompletion("dispatched-conv-1", "", "帮我跑单测", "NO_TOOL_CALL", "", "派发任务全部执行通过。")
-
-	dispDeadline := time.After(2 * time.Second)
-	for {
+	var played []model.AudioPlayEvent
+	fifoDeadline := time.After(4 * time.Second)
+	for len(played) < 2 {
 		select {
 		case ev := <-sseCh:
 			if ev.Type == "audio_play" {
 				var ap model.AudioPlayEvent
-				_ = json.Unmarshal(ev.Data, &ap)
-				if strings.HasPrefix(ap.URL, "/audio/tts-") && strings.Contains(ap.Text, "派发任务全部执行通过") && ap.Gen > 0 {
-					return
+				if err := json.Unmarshal(ev.Data, &ap); err != nil {
+					t.Fatalf("decode audio_play failed: %v", err)
+				}
+				if strings.HasPrefix(ap.URL, "/audio/tts-") {
+					played = append(played, ap)
 				}
 			}
-		case <-dispDeadline:
-			t.Fatal("timed out waiting for dispatched task_report audio_play")
+		case <-fifoDeadline:
+			t.Fatalf("timed out waiting for 2 sequential task_report audio_play events, got %d: %+v", len(played), played)
 		}
+	}
+
+	if played[0].ProjectName != "nginx-model" || played[1].ProjectName != "agy-pet" {
+		t.Fatalf("expected FIFO order [nginx-model, agy-pet], got [%q, %q]", played[0].ProjectName, played[1].ProjectName)
+	}
+	for i, ap := range played {
+		if ap.Interrupt {
+			t.Fatalf("task report #%d (%s) must have Interrupt=false to avoid cutting previous audio", i, ap.ProjectName)
+		}
+		if !strings.Contains(ap.Text, ap.ProjectName) {
+			t.Fatalf("task report #%d text %q should mention project %q", i, ap.Text, ap.ProjectName)
+		}
+	}
+}
+
+func TestCancelVoiceTurnClearsQueuedTaskReports(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	activeCtx, _ := h.srv.beginVoiceTurn()
+	h.srv.enqueueTaskReport(queuedTaskReport{
+		agentName:          "Antigravity",
+		fallbackReportText: "nginx-model那边，排队测试。",
+		emotion:            model.EmotionHappy,
+		source:             model.BubbleSource{ProjectName: "nginx-model", ConversationID: "q-1"},
+	})
+	if !h.srv.hasPendingTaskReports() {
+		t.Fatal("expected queued task report to be pending while voice turn is active")
+	}
+
+	if !h.srv.cancelVoiceTurn() {
+		t.Fatal("expected cancelVoiceTurn to return true for active voice turn")
+	}
+	if activeCtx.Err() == nil {
+		t.Fatal("expected activeCtx to be canceled")
+	}
+	if h.srv.hasPendingTaskReports() {
+		t.Fatal("expected cancelVoiceTurn to clear pending queued task reports")
 	}
 }
 

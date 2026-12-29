@@ -27,9 +27,14 @@ struct BubblePayload: Codable, Equatable {
     let category: String?
     let actions: [String]?
     let richActions: [BubbleAction]?
+    let projectName: String?
+    let sessionTitle: String?
+    let agentName: String?
+    let conversationId: String?
 
     enum CodingKeys: String, CodingKey {
         case id, text, emotion, ttlMs, kind, category, actions
+        case projectName, sessionTitle, agentName, conversationId
     }
 
     init(
@@ -40,7 +45,11 @@ struct BubblePayload: Codable, Equatable {
         kind: String = "status",
         category: String? = nil,
         actions: [String]? = nil,
-        richActions: [BubbleAction]? = nil
+        richActions: [BubbleAction]? = nil,
+        projectName: String? = nil,
+        sessionTitle: String? = nil,
+        agentName: String? = nil,
+        conversationId: String? = nil
     ) {
         self.id = id
         self.text = text
@@ -50,6 +59,10 @@ struct BubblePayload: Codable, Equatable {
         self.category = category
         self.actions = actions
         self.richActions = richActions
+        self.projectName = projectName
+        self.sessionTitle = sessionTitle
+        self.agentName = agentName
+        self.conversationId = conversationId
     }
 
     init(from decoder: Decoder) throws {
@@ -60,6 +73,10 @@ struct BubblePayload: Codable, Equatable {
         self.ttlMs = (try? c.decode(Int.self, forKey: .ttlMs)) ?? 5000
         self.kind = (try? c.decode(String.self, forKey: .kind)) ?? "status"
         self.category = try? c.decode(String.self, forKey: .category)
+        self.projectName = try? c.decodeIfPresent(String.self, forKey: .projectName)
+        self.sessionTitle = try? c.decodeIfPresent(String.self, forKey: .sessionTitle)
+        self.agentName = try? c.decodeIfPresent(String.self, forKey: .agentName)
+        self.conversationId = try? c.decodeIfPresent(String.self, forKey: .conversationId)
 
         if let strActions = try? c.decode([String].self, forKey: .actions) {
             self.actions = strActions
@@ -82,6 +99,10 @@ struct BubblePayload: Codable, Equatable {
         try c.encode(kind, forKey: .kind)
         try c.encodeIfPresent(category, forKey: .category)
         try c.encodeIfPresent(actions, forKey: .actions)
+        try c.encodeIfPresent(projectName, forKey: .projectName)
+        try c.encodeIfPresent(sessionTitle, forKey: .sessionTitle)
+        try c.encodeIfPresent(agentName, forKey: .agentName)
+        try c.encodeIfPresent(conversationId, forKey: .conversationId)
     }
 }
 
@@ -94,6 +115,10 @@ struct AudioPlayEvent: Codable, Equatable {
     let kind: String?
     let interrupt: Bool
     let gen: Int64?
+    let projectName: String?
+    let sessionTitle: String?
+    let agentName: String?
+    let conversationId: String?
 
     init(
         id: String = UUID().uuidString,
@@ -103,7 +128,11 @@ struct AudioPlayEvent: Codable, Equatable {
         emotion: String? = nil,
         kind: String? = nil,
         interrupt: Bool = false,
-        gen: Int64? = nil
+        gen: Int64? = nil,
+        projectName: String? = nil,
+        sessionTitle: String? = nil,
+        agentName: String? = nil,
+        conversationId: String? = nil
     ) {
         self.id = id
         self.url = url
@@ -113,6 +142,10 @@ struct AudioPlayEvent: Codable, Equatable {
         self.kind = kind
         self.interrupt = interrupt
         self.gen = gen
+        self.projectName = projectName
+        self.sessionTitle = sessionTitle
+        self.agentName = agentName
+        self.conversationId = conversationId
     }
 
     init(from decoder: Decoder) throws {
@@ -125,6 +158,10 @@ struct AudioPlayEvent: Codable, Equatable {
         self.kind = try? c.decode(String.self, forKey: .kind)
         self.interrupt = (try? c.decode(Bool.self, forKey: .interrupt)) ?? false
         self.gen = try? c.decode(Int64.self, forKey: .gen)
+        self.projectName = try? c.decodeIfPresent(String.self, forKey: .projectName)
+        self.sessionTitle = try? c.decodeIfPresent(String.self, forKey: .sessionTitle)
+        self.agentName = try? c.decodeIfPresent(String.self, forKey: .agentName)
+        self.conversationId = try? c.decodeIfPresent(String.self, forKey: .conversationId)
     }
 }
 

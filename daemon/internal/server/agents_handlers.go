@@ -130,7 +130,8 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		reportLine := tagPrefix + p.FormatTaskReportForUser(ev.IsError, false, shortSummary, cfg.UserNickname)
+		src := s.resolveTaskReportSource(ev.ConversationID, ev.Cwd, ev.AgentName, ev.Prompt)
+		reportLine := prependProjectToReportFallback(src.ProjectName, tagPrefix+p.FormatTaskReportForUser(ev.IsError, false, shortSummary, cfg.UserNickname))
 		nextState := model.StateHappy
 		em := p.EmotionForState(model.StateHappy)
 		if ev.IsError {
@@ -145,11 +146,22 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 				finalState = model.StateWorking
 				finalFallback = 0
 			}
-			go s.speakTaskReport(ev.AgentName, ev.IsError, false, preparedSummary, ev.Prompt, reportLine, em, finalState, finalFallback)
-		} else if remaining > 0 {
-			s.deps.Machine.ShowBubble(reportLine, em, 5200, "report")
+			s.enqueueTaskReport(queuedTaskReport{
+				agentName:          ev.AgentName,
+				isErr:              ev.IsError,
+				wasDispatched:      false,
+				rawForSummary:      preparedSummary,
+				taskPrompt:         ev.Prompt,
+				fallbackReportText: reportLine,
+				emotion:            em,
+				finalState:         finalState,
+				finalFallback:      finalFallback,
+				source:             src,
+			})
+		} else if remaining > 0 || s.isReportSpeaking() || s.hasActiveVoiceTurn() {
+			s.deps.Machine.ShowBubbleWithSource(reportLine, em, 5200, "report", src)
 		} else {
-			s.deps.Machine.SetStateFromHook(nextState, reportLine, em, 5600, "report", 5*time.Second)
+			s.deps.Machine.SetStateFromHookWithSource(nextState, reportLine, em, 5600, "report", 5*time.Second, src)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
@@ -255,7 +267,8 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 			s.deps.Machine.CompleteSessionWithAgent(cid, agentID, firstNonEmpty(res.AgentName, agents.DisplayName(agentID)), "", fmt.Sprintf("[%s] %s", res.AgentName, shortSummary), status)
 			curCfg := s.deps.ConfigStore.Get()
 			curP := personas.MustGet(curCfg.PersonaID)
-			line := fmt.Sprintf("[%s] %s", res.AgentName, curP.FormatTaskReportForUser(isErr, true, shortSummary, curCfg.UserNickname))
+			src := s.resolveTaskReportSource(cid, "", firstNonEmpty(res.AgentName, agents.DisplayName(agentID)), prompt)
+			line := prependProjectToReportFallback(src.ProjectName, fmt.Sprintf("[%s] %s", res.AgentName, curP.FormatTaskReportForUser(isErr, true, shortSummary, curCfg.UserNickname)))
 			em := curP.EmotionForState(model.StateHappy)
 			st := model.StateHappy
 			if isErr {
@@ -263,10 +276,24 @@ func (s *Server) dispatchVoiceTaskMultiAgent(
 				st = model.StateError
 			}
 			if curCfg.TTSEnabled && curCfg.TaskReportMode != model.TaskReportOff && curCfg.TaskReportMode != model.TaskReportBubbleOnly {
-				s.deps.Machine.SetState(st, "", em, 0, "status", 5*time.Second)
-				s.speakTaskReport(res.AgentName, isErr, true, agy.PrepareTextForSummary(rawSummary, 2000), prompt, line, em, st, 5*time.Second)
+				s.enqueueTaskReport(queuedTaskReport{
+					agentName:          src.AgentName,
+					isErr:              isErr,
+					wasDispatched:      true,
+					rawForSummary:      agy.PrepareTextForSummary(rawSummary, 2000),
+					taskPrompt:         prompt,
+					fallbackReportText: line,
+					emotion:            em,
+					finalState:         st,
+					finalFallback:      5 * time.Second,
+					source:             src,
+				})
 			} else if curCfg.TaskReportMode != model.TaskReportOff {
-				s.deps.Machine.SetState(st, line, em, 6200, "report", 5*time.Second)
+				if s.isReportSpeaking() || s.hasActiveVoiceTurn() {
+					s.deps.Machine.ShowBubbleWithSource(line, em, 6200, "report", src)
+				} else {
+					s.deps.Machine.SetStateWithSource(st, line, em, 6200, "report", 5*time.Second, src)
+				}
 			}
 			log.Printf("multi-agent headless dispatch finished: agent=%s convID=%s err=%v", agentID, cid, runErr)
 		}(chosen, convID, text)

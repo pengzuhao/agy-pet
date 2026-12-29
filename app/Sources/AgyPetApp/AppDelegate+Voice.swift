@@ -69,7 +69,11 @@ extension AppDelegate {
                     text: text,
                     emotion: event.emotion ?? "neutral",
                     ttlMs: dynamicTTL,
-                    kind: resolvedKind
+                    kind: resolvedKind,
+                    projectName: event.projectName,
+                    sessionTitle: event.sessionTitle,
+                    agentName: event.agentName,
+                    conversationId: event.conversationId
                 ), audioID: event.id)
                 let turnGen = UInt64(max(0, event.gen ?? 0))
                 self.recordAssistantTranscriptChunk(gen: turnGen, text: text, level: nil)

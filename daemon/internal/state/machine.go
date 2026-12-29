@@ -304,17 +304,27 @@ func (m *Machine) isBusyLocked() bool {
 // SetState transitions the pet state, optionally sets a bubble, and broadcasts SSE.
 // If fallbackToIdle > 0, schedules an automatic return to idle (or active state if busy).
 func (m *Machine) SetState(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration) {
-	m.setStateInternal(st, bubbleText, emotion, ttlMs, kind, fallbackToIdle, false)
+	m.setStateInternal(st, bubbleText, emotion, ttlMs, kind, fallbackToIdle, false, model.BubbleSource{})
+}
+
+// SetStateWithSource transitions the pet state and attaches originating session metadata to the bubble.
+func (m *Machine) SetStateWithSource(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration, src model.BubbleSource) {
+	m.setStateInternal(st, bubbleText, emotion, ttlMs, kind, fallbackToIdle, false, src)
 }
 
 // SetStateFromHook transitions the pet state for background IDE lifecycle hooks.
 // If the user explicitly started an expression/motion showcase, hook transitions
 // are deferred so background IDE activity never cuts the showcase short.
 func (m *Machine) SetStateFromHook(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration) {
-	m.setStateInternal(st, bubbleText, emotion, ttlMs, kind, fallbackToIdle, true)
+	m.setStateInternal(st, bubbleText, emotion, ttlMs, kind, fallbackToIdle, true, model.BubbleSource{})
 }
 
-func (m *Machine) setStateInternal(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration, preserveShowcase bool) {
+// SetStateFromHookWithSource transitions the pet state from a background hook with bubble source metadata.
+func (m *Machine) SetStateFromHookWithSource(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration, src model.BubbleSource) {
+	m.setStateInternal(st, bubbleText, emotion, ttlMs, kind, fallbackToIdle, true, src)
+}
+
+func (m *Machine) setStateInternal(st model.PetState, bubbleText string, emotion model.Emotion, ttlMs int, kind string, fallbackToIdle time.Duration, preserveShowcase bool, src model.BubbleSource) {
 	m.mu.Lock()
 	if preserveShowcase && m.showcaseActive {
 		snap := m.snapshotLocked()
@@ -335,7 +345,7 @@ func (m *Machine) setStateInternal(st model.PetState, bubbleText string, emotion
 		if kind == "" {
 			kind = "status"
 		}
-		m.bubble = m.newBubbleLocked(bubbleText, emotion, ttlMs, kind)
+		m.bubble = m.newBubbleWithSourceLocked(bubbleText, emotion, ttlMs, kind, src)
 	}
 	if fallbackToIdle > 0 {
 		m.scheduleFallbackLocked(fallbackToIdle, st)
@@ -359,6 +369,11 @@ func (m *Machine) setStateInternal(st model.PetState, bubbleText string, emotion
 
 // ShowBubble updates only the bubble text and broadcasts "bubble" + "state".
 func (m *Machine) ShowBubble(text string, emotion model.Emotion, ttlMs int, kind string) model.Bubble {
+	return m.ShowBubbleWithSource(text, emotion, ttlMs, kind, model.BubbleSource{})
+}
+
+// ShowBubbleWithSource updates only the bubble text with originating session metadata and broadcasts "bubble" + "state".
+func (m *Machine) ShowBubbleWithSource(text string, emotion model.Emotion, ttlMs int, kind string, src model.BubbleSource) model.Bubble {
 	m.mu.Lock()
 	if emotion == "" {
 		p := personas.MustGet(m.cfgStore.Get().PersonaID)
@@ -370,7 +385,7 @@ func (m *Machine) ShowBubble(text string, emotion model.Emotion, ttlMs int, kind
 	if kind == "" {
 		kind = "status"
 	}
-	b := m.newBubbleLocked(text, emotion, ttlMs, kind)
+	b := m.newBubbleWithSourceLocked(text, emotion, ttlMs, kind, src)
 	m.bubble = b
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
@@ -1079,12 +1094,20 @@ func (m *Machine) BroadcastConfig(cfg model.Config) {
 }
 
 func (m *Machine) newBubbleLocked(text string, emotion model.Emotion, ttlMs int, kind string) *model.Bubble {
+	return m.newBubbleWithSourceLocked(text, emotion, ttlMs, kind, model.BubbleSource{})
+}
+
+func (m *Machine) newBubbleWithSourceLocked(text string, emotion model.Emotion, ttlMs int, kind string, src model.BubbleSource) *model.Bubble {
 	return &model.Bubble{
-		ID:      fmt.Sprintf("b-%d", m.bubbleSeq.Add(1)),
-		Text:    text,
-		Emotion: emotion,
-		TTLMs:   ttlMs,
-		Kind:    kind,
+		ID:             fmt.Sprintf("b-%d", m.bubbleSeq.Add(1)),
+		Text:           text,
+		Emotion:        emotion,
+		TTLMs:          ttlMs,
+		Kind:           kind,
+		ProjectName:    strings.TrimSpace(src.ProjectName),
+		SessionTitle:   strings.TrimSpace(src.SessionTitle),
+		AgentName:      strings.TrimSpace(src.AgentName),
+		ConversationID: strings.TrimSpace(src.ConversationID),
 	}
 }
 

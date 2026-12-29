@@ -588,27 +588,43 @@ func DefaultConfig() Config {
 	}
 }
 
+// BubbleSource identifies the originating workspace/session/agent for a bubble or speech chunk.
+type BubbleSource struct {
+	ProjectName    string `json:"projectName,omitempty"`
+	SessionTitle   string `json:"sessionTitle,omitempty"`
+	AgentName      string `json:"agentName,omitempty"`
+	ConversationID string `json:"conversationId,omitempty"`
+}
+
 // Bubble represents the current pet speech/status bubble.
 type Bubble struct {
-	ID       string   `json:"id"`
-	Text     string   `json:"text"`
-	Emotion  Emotion  `json:"emotion"`
-	TTLMs    int      `json:"ttlMs"`
-	Kind     string   `json:"kind"` // status | chat | error | interact | report | speech_sync
-	Category string   `json:"category,omitempty"`
-	Actions  []string `json:"actions,omitempty"`
+	ID             string   `json:"id"`
+	Text           string   `json:"text"`
+	Emotion        Emotion  `json:"emotion"`
+	TTLMs          int      `json:"ttlMs"`
+	Kind           string   `json:"kind"` // status | chat | error | interact | report | speech_sync
+	Category       string   `json:"category,omitempty"`
+	Actions        []string `json:"actions,omitempty"`
+	ProjectName    string   `json:"projectName,omitempty"`
+	SessionTitle   string   `json:"sessionTitle,omitempty"`
+	AgentName      string   `json:"agentName,omitempty"`
+	ConversationID string   `json:"conversationId,omitempty"`
 }
 
 // AudioPlayEvent is broadcast via SSE to play synthesized TTS or a short cue WAV.
 type AudioPlayEvent struct {
-	ID        string  `json:"id"`
-	Gen       int64   `json:"gen,omitempty"`
-	URL       string  `json:"url"`
-	Cue       string  `json:"cue"`
-	Text      string  `json:"text"`
-	Emotion   Emotion `json:"emotion"`
-	Kind      string  `json:"kind,omitempty"`
-	Interrupt bool    `json:"interrupt"`
+	ID             string  `json:"id"`
+	Gen            int64   `json:"gen,omitempty"`
+	URL            string  `json:"url"`
+	Cue            string  `json:"cue"`
+	Text           string  `json:"text"`
+	Emotion        Emotion `json:"emotion"`
+	Kind           string  `json:"kind,omitempty"`
+	Interrupt      bool    `json:"interrupt"`
+	ProjectName    string  `json:"projectName,omitempty"`
+	SessionTitle   string  `json:"sessionTitle,omitempty"`
+	AgentName      string  `json:"agentName,omitempty"`
+	ConversationID string  `json:"conversationId,omitempty"`
 }
 
 // AudioStopEvent is broadcast via SSE to halt playback immediately.

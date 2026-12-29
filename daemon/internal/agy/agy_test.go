@@ -742,6 +742,8 @@ func TestCompanionBrainSummarizeTaskReportAndSanitize(t *testing.T) {
 		PersonaName:   "傲娇吃醋猫娘",
 		PersonaTraits: "嘴硬心软",
 		UserNickname:  "主人",
+		ProjectName:   "agy-pet",
+		SessionTitle:  "语音汇报优化",
 		UserPrompt:    "优化语音汇报逻辑",
 		RawOutput:     "### 改动说明\n重构了 server.go。\n```go\nfunc foo() {}\n```\n结论：go test 全部通过。",
 		WasDispatched: true,
@@ -752,7 +754,7 @@ func TestCompanionBrainSummarizeTaskReportAndSanitize(t *testing.T) {
 	if got != "语音汇报优化搞定啦，现在会先总结再念出来，单测也都过了~" {
 		t.Fatalf("unexpected sanitized summary: %q", got)
 	}
-	for _, want := range []string{CompanionPromptMarker, TaskReportSummaryMarker, "Gemini 娘", "主人", "优化语音汇报逻辑", "go test 全部通过"} {
+	for _, want := range []string{CompanionPromptMarker, TaskReportSummaryMarker, "Gemini 娘", "主人", "所属项目/仓库：agy-pet", "会话主题：语音汇报优化", "第一句开头自然点出项目名或主题名", "优化语音汇报逻辑", "go test 全部通过"} {
 		if !strings.Contains(cap.lastPrompt, want) {
 			t.Errorf("summary prompt missing %q:\n%s", want, cap.lastPrompt)
 		}

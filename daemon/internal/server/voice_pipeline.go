@@ -50,6 +50,21 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 	finalFallback time.Duration,
 	bubbleKind string,
 ) {
+	s.consumeSpeechQueueWithSource(ctx, gen, sentences, voiceID, emotion, showcaseFlag, finalState, finalFallback, bubbleKind, model.BubbleSource{})
+}
+
+func (s *Server) consumeSpeechQueueWithSource(
+	ctx context.Context,
+	gen uint64,
+	sentences <-chan string,
+	voiceID string,
+	emotion model.Emotion,
+	showcaseFlag *atomic.Bool,
+	finalState model.PetState,
+	finalFallback time.Duration,
+	bubbleKind string,
+	src model.BubbleSource,
+) {
 	if strings.TrimSpace(bubbleKind) == "" {
 		bubbleKind = "chat"
 	}
@@ -117,28 +132,32 @@ func (s *Server) consumeSpeechQueueWithFinalState(
 			if sr.wavDur > 0 {
 				recordHold(sr.wavDur + 200*time.Millisecond)
 			}
-			s.deps.Machine.ShowBubble(sentence, emotion, 7000, "speech_sync")
+			s.deps.Machine.ShowBubbleWithSource(sentence, emotion, 7000, "speech_sync", src)
 			log.Printf("voice tts_cached: gen=%d kind=%s voice=%s emotion=%s id=%s durMs=%d text=%q", gen, bubbleKind, voiceID, emotion, sr.id, sr.wavDur.Milliseconds(), sentence)
 			s.broadcastAudioPlay(model.AudioPlayEvent{
-				ID:        sr.id,
-				Gen:       int64(gen),
-				URL:       "/audio/" + sr.id + ".wav",
-				Cue:       "",
-				Text:      sentence,
-				Emotion:   emotion,
-				Kind:      bubbleKind,
-				Interrupt: first,
+				ID:             sr.id,
+				Gen:            int64(gen),
+				URL:            "/audio/" + sr.id + ".wav",
+				Cue:            "",
+				Text:           sentence,
+				Emotion:        emotion,
+				Kind:           bubbleKind,
+				Interrupt:      first && bubbleKind != "report",
+				ProjectName:    src.ProjectName,
+				SessionTitle:   src.SessionTitle,
+				AgentName:      src.AgentName,
+				ConversationID: src.ConversationID,
 			})
 			emittedAudio = true
 			first = false
 			continue
 		}
-		s.deps.Machine.ShowBubble(sentence, emotion, 7500, bubbleKind)
+		s.deps.Machine.ShowBubbleWithSource(sentence, emotion, 7500, bubbleKind, src)
 		if cfg.TTSEnabled && first {
 			if cueDur := s.cuePlaybackDuration(model.CuePet, voiceID); cueDur > 0 {
 				recordHold(cueDur + 150*time.Millisecond)
 			}
-			s.emitCueForVoiceWithGen(model.CuePet, voiceID, "", emotion, true, int64(gen))
+			s.emitCueForVoiceWithGen(model.CuePet, voiceID, "", emotion, bubbleKind != "report", int64(gen))
 			emittedAudio = true
 			first = false
 		}
@@ -455,7 +474,157 @@ const (
 	ttsCancelSyncTimeout           = 150 * time.Millisecond
 	reportMaxClauseRunes           = 90
 	reportTTSTimeout               = 60 * time.Second
+	reportQueueMaxLen              = 32
+	reportQueueGap                 = 350 * time.Millisecond
 )
+
+type queuedTaskReport struct {
+	agentName          string
+	isErr              bool
+	wasDispatched      bool
+	rawForSummary      string
+	taskPrompt         string
+	fallbackReportText string
+	emotion            model.Emotion
+	finalState         model.PetState
+	finalFallback      time.Duration
+	source             model.BubbleSource
+}
+
+func (s *Server) notifyVoiceDone() {
+	if s.voiceDoneWake == nil {
+		return
+	}
+	select {
+	case s.voiceDoneWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) hasPendingTaskReports() bool {
+	s.reportQueueMu.Lock()
+	n := len(s.reportQueue)
+	s.reportQueueMu.Unlock()
+	return n > 0
+}
+
+func (s *Server) clearPendingTaskReports() {
+	s.reportQueueMu.Lock()
+	s.reportQueue = nil
+	s.reportQueueMu.Unlock()
+}
+
+func (s *Server) enqueueTaskReport(item queuedTaskReport) {
+	if s.closeCtx != nil && s.closeCtx.Err() != nil {
+		return
+	}
+	s.reportQueueMu.Lock()
+	if len(s.reportQueue) >= reportQueueMaxLen {
+		s.reportQueue = append([]queuedTaskReport(nil), s.reportQueue[1:]...)
+	}
+	s.reportQueue = append(s.reportQueue, item)
+	qLen := len(s.reportQueue)
+	s.reportQueueMu.Unlock()
+
+	if qLen > 1 || s.hasActiveVoiceTurn() {
+		log.Printf("voice task_report queued: agent=%s project=%q queueLen=%d", item.agentName, item.source.ProjectName, qLen)
+	}
+	if s.reportQueueWake != nil {
+		select {
+		case s.reportQueueWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *Server) popTaskReport() (queuedTaskReport, bool) {
+	s.reportQueueMu.Lock()
+	defer s.reportQueueMu.Unlock()
+	if len(s.reportQueue) == 0 {
+		return queuedTaskReport{}, false
+	}
+	item := s.reportQueue[0]
+	s.reportQueue = s.reportQueue[1:]
+	if len(s.reportQueue) == 0 {
+		s.reportQueue = nil
+	}
+	return item, true
+}
+
+func (s *Server) runTaskReportWorker() {
+	for {
+		item, ok := s.popTaskReport()
+		if !ok {
+			if s.closeCtx == nil {
+				return
+			}
+			select {
+			case <-s.closeCtx.Done():
+				return
+			case <-s.reportQueueWake:
+				continue
+			}
+		}
+		if s.closeCtx != nil && s.closeCtx.Err() != nil {
+			return
+		}
+		s.executeQueuedTaskReport(item)
+		if s.hasPendingTaskReports() && (s.closeCtx == nil || s.closeCtx.Err() == nil) {
+			gapTimer := time.NewTimer(reportQueueGap)
+			if s.closeCtx != nil {
+				select {
+				case <-s.closeCtx.Done():
+					gapTimer.Stop()
+					return
+				case <-gapTimer.C:
+				}
+			} else {
+				<-gapTimer.C
+			}
+		}
+	}
+}
+
+// claimSequentialReportTurn waits for any active voice turn to finish naturally without
+// interrupting or canceling it, then claims the next turn generation atomically.
+func (s *Server) claimSequentialReportTurn() (context.Context, uint64, bool) {
+	for {
+		if s.closeCtx != nil && s.closeCtx.Err() != nil {
+			return nil, 0, false
+		}
+		s.voiceMu.Lock()
+		if s.voiceCancel == nil {
+			baseCtx := context.Background()
+			if s.closeCtx != nil {
+				baseCtx = s.closeCtx
+			}
+			gen := s.voiceGen.Add(1)
+			ctx, cancel := context.WithCancel(baseCtx)
+			s.voiceCancel = cancel
+			s.voiceMu.Unlock()
+			return ctx, gen, true
+		}
+		s.voiceMu.Unlock()
+
+		waitTimer := time.NewTimer(100 * time.Millisecond)
+		if s.closeCtx != nil {
+			select {
+			case <-s.closeCtx.Done():
+				waitTimer.Stop()
+				return nil, 0, false
+			case <-s.voiceDoneWake:
+				waitTimer.Stop()
+			case <-waitTimer.C:
+			}
+		} else {
+			select {
+			case <-s.voiceDoneWake:
+				waitTimer.Stop()
+			case <-waitTimer.C:
+			}
+		}
+	}
+}
 
 func (s *Server) hasActiveVoiceTurn() bool {
 	s.voiceMu.Lock()
@@ -516,14 +685,20 @@ func (s *Server) tryBeginBackgroundVoiceTurn() (ctx context.Context, gen uint64,
 
 func (s *Server) finishVoiceTurn(gen uint64) {
 	s.voiceMu.Lock()
+	finished := false
 	if s.voiceGen.Load() == gen && s.voiceCancel != nil {
 		s.voiceCancel = nil
 		s.voiceLastFinishedAt = time.Now()
+		finished = true
 	}
 	s.voiceMu.Unlock()
+	if finished {
+		s.notifyVoiceDone()
+	}
 }
 
 func (s *Server) cancelVoiceTurn() bool {
+	s.clearPendingTaskReports()
 	s.voiceMu.Lock()
 	wasActive := s.voiceCancel != nil
 	if s.voiceCancel != nil {
@@ -538,6 +713,7 @@ func (s *Server) cancelVoiceTurn() bool {
 		if s.deps.Hub != nil {
 			s.deps.Hub.Broadcast("audio_stop", model.AudioStopEvent{Reason: "canceled"})
 		}
+		s.notifyVoiceDone()
 	}
 	return wasActive
 }
@@ -555,35 +731,24 @@ func (s *Server) speakTaskReport(
 	finalState model.PetState,
 	finalFallback time.Duration,
 ) {
-	var (
-		turnCtx context.Context
-		turnGen uint64
-	)
-	if !wasDispatched {
-		var (
-			ok         bool
-			skipReason string
-		)
-		turnCtx, turnGen, ok, skipReason = s.tryBeginBackgroundVoiceTurn()
-		if !ok {
-			log.Printf("voice task_report skipped: agent=%s wasDispatched=%v skipped_reason=%s text=%q",
-				agentName, wasDispatched, skipReason, fallbackReportText)
-			if skipReason == "active_voice_turn" {
-				s.deps.Machine.ShowBubble(fallbackReportText, emotion, 7000, "report")
-			} else if finalState != "" {
-				snap := s.deps.Machine.Snapshot()
-				if snap.State != model.StateSpeaking {
-					s.deps.Machine.SetStateFromHook(finalState, fallbackReportText, emotion, 7000, "report", finalFallback)
-				} else {
-					s.deps.Machine.ShowBubble(fallbackReportText, emotion, 7000, "report")
-				}
-			} else {
-				s.deps.Machine.ShowBubble(fallbackReportText, emotion, 7000, "report")
-			}
-			return
-		}
-	} else {
-		turnCtx, turnGen = s.beginVoiceTurn()
+	s.enqueueTaskReport(queuedTaskReport{
+		agentName:          agentName,
+		isErr:              isErr,
+		wasDispatched:      wasDispatched,
+		rawForSummary:      rawForSummary,
+		taskPrompt:         taskPrompt,
+		fallbackReportText: fallbackReportText,
+		emotion:            emotion,
+		finalState:         finalState,
+		finalFallback:      finalFallback,
+		source:             model.BubbleSource{AgentName: agentName},
+	})
+}
+
+func (s *Server) executeQueuedTaskReport(item queuedTaskReport) {
+	turnCtx, turnGen, ok := s.claimSequentialReportTurn()
+	if !ok {
+		return
 	}
 	s.reportGen.Store(turnGen)
 	defer func() {
@@ -593,10 +758,15 @@ func (s *Server) speakTaskReport(
 
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
-	reportText := fallbackReportText
+	reportText := item.fallbackReportText
 	summarizedOK := false
 
-	if cfg.CompanionEnabled && s.deps.Companion != nil && strings.TrimSpace(rawForSummary) != "" {
+	if !cfg.TTSEnabled {
+		s.deps.Machine.ShowBubbleWithSource(reportText, item.emotion, 9000, "report", item.source)
+		return
+	}
+
+	if cfg.CompanionEnabled && s.deps.Companion != nil && strings.TrimSpace(item.rawForSummary) != "" {
 		packSelfName := ""
 		if s.deps.PackLoader != nil {
 			if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok {
@@ -609,18 +779,20 @@ func (s *Server) speakTaskReport(
 			PersonaName:   p.Name,
 			PersonaTraits: p.CoreTraits,
 			UserNickname:  cfg.UserNickname,
-			AgentName:     agentName,
-			UserPrompt:    taskPrompt,
-			RawOutput:     rawForSummary,
-			IsError:       isErr,
-			WasDispatched: wasDispatched,
+			AgentName:     item.agentName,
+			ProjectName:   item.source.ProjectName,
+			SessionTitle:  item.source.SessionTitle,
+			UserPrompt:    item.taskPrompt,
+			RawOutput:     item.rawForSummary,
+			IsError:       item.isErr,
+			WasDispatched: item.wasDispatched,
 		})
 		sumCancel()
 		if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
 			return
 		}
 		if err == nil && strings.TrimSpace(summarized) != "" {
-			reportText = summarized
+			reportText = prependProjectToReportFallback(item.source.ProjectName, summarized)
 			summarizedOK = true
 		} else if err != nil {
 			log.Printf("task report summarization failed (falling back): %v", err)
@@ -631,17 +803,17 @@ func (s *Server) speakTaskReport(
 		return
 	}
 
-	rawPreview := strings.TrimSpace(rawForSummary)
+	rawPreview := strings.TrimSpace(item.rawForSummary)
 	if runes := []rune(rawPreview); len(runes) > 100 {
 		rawPreview = string(runes[:100]) + "..."
 	}
-	log.Printf("voice task_report: gen=%d agent=%s wasDispatched=%v isErr=%v summarized=%v pack=%s voice=%s text=%q rawPreview=%q",
-		turnGen, agentName, wasDispatched, isErr, summarizedOK, cfg.PackID, cfg.VoiceID, reportText, rawPreview)
+	log.Printf("voice task_report: gen=%d agent=%s project=%q wasDispatched=%v isErr=%v summarized=%v pack=%s voice=%s text=%q rawPreview=%q",
+		turnGen, item.agentName, item.source.ProjectName, item.wasDispatched, item.isErr, summarizedOK, cfg.PackID, cfg.VoiceID, reportText, rawPreview)
 
 	ttsCtx, cancel := context.WithTimeout(turnCtx, reportTTSTimeout)
 	defer cancel()
 
-	s.deps.Machine.SetState(model.StateSpeaking, "", emotion, 0, "", 0)
+	s.deps.Machine.SetState(model.StateSpeaking, "", item.emotion, 0, "", 0)
 
 	clauses := agy.SplitSpeechClauses(reportText, reportMaxClauseRunes)
 	if len(clauses) == 0 {
@@ -653,5 +825,12 @@ func (s *Server) speakTaskReport(
 	}
 	close(sentCh)
 
-	s.consumeSpeechQueueWithFinalState(ttsCtx, turnGen, sentCh, cfg.VoiceID, emotion, nil, finalState, finalFallback, "report")
+	finalStateForItem := item.finalState
+	finalFallbackForItem := item.finalFallback
+	if s.hasPendingTaskReports() {
+		finalStateForItem = ""
+		finalFallbackForItem = 0
+	}
+
+	s.consumeSpeechQueueWithSource(ttsCtx, turnGen, sentCh, cfg.VoiceID, item.emotion, nil, finalStateForItem, finalFallbackForItem, "report", item.source)
 }
