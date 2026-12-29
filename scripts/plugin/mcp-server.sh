@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# DeskPaw Companion MCP server launcher.
+# AGY Pet MCP server launcher.
 # Resolves a locally installed agy-petd binary or downloads the matching
 # GitHub Release binary on demand into ${PLUGIN_DATA}/bin/agy-petd, then
 # execs `agy-petd --mcp`. All log messages go to stderr to keep stdio clean.
@@ -8,10 +8,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="${PLUGIN_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
-DATA_DIR="${PLUGIN_DATA:-${HOME}/.local/share/desk-paw}"
-DAEMON_URL="${DESK_PAW_DAEMON_URL:-${AGY_PET_DAEMON_URL:-http://127.0.0.1:17388}}"
-RELEASE_REPO="${DESK_PAW_RELEASE_REPO:-pengzuhao/agy-pet}"
-RELEASE_VERSION="${DESK_PAW_VERSION:-latest}"
+DATA_DIR="${PLUGIN_DATA:-${HOME}/.local/share/agy-pet}"
+DAEMON_URL="${AGY_PET_DAEMON_URL:-http://127.0.0.1:17388}"
+RELEASE_REPO="${AGY_PET_RELEASE_REPO:-pengzuhao/agy-pet}"
+RELEASE_VERSION="${AGY_PET_VERSION:-latest}"
+RELEASE_MIRROR="${AGY_PET_RELEASE_MIRROR:-}"
 
 # Parse --data-dir if passed in args so we do not duplicate flags.
 PASS_ARGS=()
@@ -35,12 +36,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 log() {
-  printf '[desk-paw] %s\n' "$*" >&2
+  printf '[agy-pet] %s\n' "$*" >&2
 }
 
 find_existing_binary() {
   local candidates=(
-    "${DESK_PAW_DAEMON_BIN:-}"
+    "${AGY_PET_DAEMON_BIN:-}"
     "${AGY_PETD_BIN:-}"
     "$(command -v agy-petd 2>/dev/null || true)"
     "$(command -v agy-petd.exe 2>/dev/null || true)"
@@ -238,51 +239,71 @@ download_binary() {
     return 0
   fi
 
-  local base_url
+  local primary_base_url
   if [[ "${RELEASE_VERSION}" == "latest" ]]; then
-    base_url="https://github.com/${RELEASE_REPO}/releases/latest/download"
+    primary_base_url="https://github.com/${RELEASE_REPO}/releases/latest/download"
   else
-    base_url="https://github.com/${RELEASE_REPO}/releases/download/${RELEASE_VERSION}"
+    primary_base_url="https://github.com/${RELEASE_REPO}/releases/download/${RELEASE_VERSION}"
   fi
 
-  local checksums_manifest=""
-  if [[ "${AGYPET_ALLOW_UNVERIFIED_DOWNLOAD:-0}" != "1" ]]; then
-    DOWNLOAD_TMP_CHECKSUMS="${dest_dir}/.SHA256SUMS.tmp.$$"
-    local manifest_name
-    for manifest_name in "SHA256SUMS.txt" "checksums.txt"; do
-      if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 -o "${DOWNLOAD_TMP_CHECKSUMS}" "${base_url}/${manifest_name}" 2>/dev/null; then
-        if [[ -s "${DOWNLOAD_TMP_CHECKSUMS}" ]]; then
-          checksums_manifest="${DOWNLOAD_TMP_CHECKSUMS}"
-          break
-        fi
+  local base_urls=("${primary_base_url}")
+  if [[ -n "${RELEASE_MIRROR}" ]]; then
+    local raw_mirrors="${RELEASE_MIRROR//,/ }"
+    local mirror_url
+    for mirror_url in ${raw_mirrors}; do
+      mirror_url="${mirror_url%/}"
+      if [[ "${mirror_url}" == https://* ]]; then
+        base_urls+=("${mirror_url}")
+      else
+        log "ignoring non-HTTPS mirror URL: ${mirror_url}"
       fi
-      rm -f "${DOWNLOAD_TMP_CHECKSUMS}" 2>/dev/null || true
     done
   fi
 
-  local asset
-  for asset in "${asset_names[@]}"; do
-    url="${base_url}/${asset}"
-    tmp_bin="${dest_dir}/.agy-petd.tmp.$$"
-    log "downloading ${asset} from ${url}..."
-    if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 -o "${tmp_bin}" "${url}" >&2; then
-      if [[ -s "${tmp_bin}" ]]; then
-        if verify_downloaded_sha256 "${asset}" "${tmp_bin}" "${base_url}" "${checksums_manifest}"; then
-          chmod 0755 "${tmp_bin}"
-          mv -f "${tmp_bin}" "${dest_bin}"
-          cleanup_download_lock
-          log "installed agy-petd to ${dest_bin}"
-          printf '%s\n' "${dest_bin}"
-          return 0
+  local base_url checksums_manifest asset
+  for base_url in "${base_urls[@]}"; do
+    checksums_manifest=""
+    if [[ "${AGYPET_ALLOW_UNVERIFIED_DOWNLOAD:-0}" != "1" ]]; then
+      DOWNLOAD_TMP_CHECKSUMS="${dest_dir}/.SHA256SUMS.tmp.$$"
+      local manifest_name
+      for manifest_name in "SHA256SUMS.txt" "checksums.txt"; do
+        if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 -o "${DOWNLOAD_TMP_CHECKSUMS}" "${base_url}/${manifest_name}" 2>/dev/null; then
+          if [[ -s "${DOWNLOAD_TMP_CHECKSUMS}" ]]; then
+            checksums_manifest="${DOWNLOAD_TMP_CHECKSUMS}"
+            break
+          fi
+        fi
+        rm -f "${DOWNLOAD_TMP_CHECKSUMS}" 2>/dev/null || true
+      done
+    fi
+
+    for asset in "${asset_names[@]}"; do
+      url="${base_url}/${asset}"
+      tmp_bin="${dest_dir}/.agy-petd.tmp.$$"
+      log "downloading ${asset} from ${url}..."
+      if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 -o "${tmp_bin}" "${url}" >&2; then
+        if [[ -s "${tmp_bin}" ]]; then
+          if verify_downloaded_sha256 "${asset}" "${tmp_bin}" "${base_url}" "${checksums_manifest}"; then
+            chmod 0755 "${tmp_bin}"
+            mv -f "${tmp_bin}" "${dest_bin}"
+            cleanup_download_lock
+            log "installed agy-petd to ${dest_bin}"
+            printf '%s\n' "${dest_bin}"
+            return 0
+          fi
         fi
       fi
+      rm -f "${tmp_bin}" 2>/dev/null || true
+    done
+    if [[ -n "${DOWNLOAD_TMP_CHECKSUMS}" ]]; then
+      rm -f "${DOWNLOAD_TMP_CHECKSUMS}" 2>/dev/null || true
+      DOWNLOAD_TMP_CHECKSUMS=""
     fi
-    rm -f "${tmp_bin}" 2>/dev/null || true
   done
 
   cleanup_download_lock
   log "failed to download agy-petd from https://github.com/${RELEASE_REPO}/releases"
-  log "install locally via https://github.com/${RELEASE_REPO} or set DESK_PAW_DAEMON_BIN"
+  log "install locally via https://github.com/${RELEASE_REPO} or set AGY_PET_DAEMON_BIN (or AGY_PET_RELEASE_MIRROR)"
   return 1
 }
 
@@ -291,7 +312,7 @@ if [[ -z "${DAEMON_BIN}" ]]; then
   DAEMON_BIN="$(download_binary)"
 fi
 
-REPO_ROOT="${DESK_PAW_REPO_ROOT:-}"
+REPO_ROOT="${AGY_PET_REPO_ROOT:-}"
 if [[ -z "${REPO_ROOT}" ]]; then
   if [[ -d "${HOME}/.agy-pet/packs" ]]; then
     REPO_ROOT="${HOME}/.agy-pet"

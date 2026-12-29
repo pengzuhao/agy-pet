@@ -9,7 +9,11 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 APP_BUNDLE="${REPO_ROOT}/app/dist/AgyPet.app"
 OUT_DIR="${REPO_ROOT}/dist"
-VERSION="${VERSION:-${APP_VERSION:-0.2.0}}"
+DEFAULT_VERSION="0.2.1"
+if [[ -f "${REPO_ROOT}/VERSION" ]]; then
+  DEFAULT_VERSION="$(tr -d '[:space:]' < "${REPO_ROOT}/VERSION")"
+fi
+VERSION="${VERSION:-${APP_VERSION:-${DEFAULT_VERSION}}}"
 VOLUME_NAME=""
 
 usage() {
@@ -17,7 +21,7 @@ usage() {
 Usage: scripts/build-dmg.sh [options]
 
 Options:
-  --version <ver>   Release version (e.g. 0.2.0 or v0.2.0; default: $VERSION or 0.2.0)
+  --version <ver>   Release version (e.g. 0.2.1 or v0.2.1; default: VERSION file or $VERSION)
   --app <path>      Path to AgyPet.app bundle (default: app/dist/AgyPet.app)
   --out-dir <dir>   Output directory (default: dist)
   --volname <name>  Mounted DMG volume name (default: "AGY-Pet v<version>")

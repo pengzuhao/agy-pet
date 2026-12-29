@@ -1178,7 +1178,7 @@ def _parse_hotwords_str(raw: str) -> list[str] | None:
 
 
 def create_app(engine: VoiceEngine, shutdown_callback: Any | None = None, auth_token: str | None = None) -> FastAPI:
-    app = FastAPI(title="AGY-Pet Voice Engine", version="2.1.0")
+    app = FastAPI(title="AGY-Pet Voice Engine", version="0.2.1")
     expected_token = (auth_token if auth_token is not None else os.environ.get("AGYPET_VOICE_TOKEN", "")).strip()
     if not expected_token and os.environ.get("AGYPET_VOICE_ALLOW_NO_AUTH", "").strip() != "1":
         logger.warning("AGYPET_VOICE_TOKEN is empty; voice-engine HTTP Bearer auth is disabled.")

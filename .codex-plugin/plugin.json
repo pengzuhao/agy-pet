@@ -1,6 +1,6 @@
 {
   "name": "agy-pet",
-  "version": "2.1.0",
+  "version": "0.2.1",
   "description": "Local-first macOS desktop companion for OpenAI Codex with animated character packs, skills, and MCP pet controls.",
   "author": {
     "name": "pengzuhao",

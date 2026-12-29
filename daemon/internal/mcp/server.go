@@ -79,6 +79,8 @@ type Options struct {
 	HTTPClient       *http.Client
 	GOOS             string
 	RunScript        func(ctx context.Context, scriptPath string) (string, error)
+	FindAppBundle    func() string
+	OpenApp          func(ctx context.Context, appPath string) error
 	OnRequestRestart func()
 	OnLifecycle      func(ctx context.Context, action, reason string) (map[string]any, error)
 	Logger           *log.Logger
@@ -100,6 +102,8 @@ type Server struct {
 	cfgStore         *config.Store
 	packLoader       *packs.Loader
 	runScript        func(ctx context.Context, scriptPath string) (string, error)
+	findAppBundle    func() string
+	openApp          func(ctx context.Context, appPath string) error
 	onRequestRestart func()
 	lifecycleMu      sync.RWMutex
 	onLifecycle      func(ctx context.Context, action, reason string) (map[string]any, error)
@@ -184,12 +188,20 @@ func New(opts Options) (*Server, error) {
 		cfgStore:         cfgStore,
 		packLoader:       packLoader,
 		runScript:        opts.RunScript,
+		findAppBundle:    opts.FindAppBundle,
+		openApp:          opts.OpenApp,
 		onRequestRestart: opts.OnRequestRestart,
 		onLifecycle:      opts.OnLifecycle,
 		logger:           logger,
 	}
 	if s.runScript == nil {
 		s.runScript = s.defaultRunScript
+	}
+	if s.findAppBundle == nil {
+		s.findAppBundle = s.defaultFindAppBundle
+	}
+	if s.openApp == nil {
+		s.openApp = s.defaultOpenApp
 	}
 	return s, nil
 }
@@ -1341,8 +1353,14 @@ func (s *Server) toolLaunchDesktop(ctx context.Context, rawArgs json.RawMessage)
 		)
 	}
 
+	fileExists := func(p string) bool {
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir()
+	}
+
 	startScript := filepath.Join(s.repoRoot, "scripts", "start.sh")
 	stopScript := filepath.Join(s.repoRoot, "scripts", "stop.sh")
+	appBundle := strings.TrimSpace(s.findAppBundle())
 
 	var outputs []string
 	runOne := func(script string) error {
@@ -1353,19 +1371,102 @@ func (s *Server) toolLaunchDesktop(ctx context.Context, rawArgs json.RawMessage)
 		return err
 	}
 
+	tryLifecycle := func(lcAction string) (bool, error) {
+		if fn := s.getLifecycleHandler(); fn != nil {
+			_, err := fn(ctx, lcAction, "mcp_launch_desktop")
+			return true, err
+		}
+		var resp map[string]any
+		status, err := s.postJSON(ctx, "/api/lifecycle", map[string]string{
+			"action": lcAction,
+			"reason": "mcp_launch_desktop",
+		}, &resp)
+		if err != nil {
+			return false, nil
+		}
+		if status >= 200 && status < 300 {
+			return true, nil
+		}
+		msg := fmt.Sprintf("HTTP %d", status)
+		if e, ok := resp["error"].(string); ok && strings.TrimSpace(e) != "" {
+			msg = e
+		}
+		return true, errors.New(msg)
+	}
+
 	switch action {
 	case "start":
-		if err := runOne(startScript); err != nil {
-			return errResult("启动桌面悬浮宠失败: "+err.Error(), map[string]any{"output": strings.Join(outputs, "\n")})
+		// 1. If daemon is already running, reveal the pet window via in-process / HTTP lifecycle.
+		if handled, err := tryLifecycle("show_pet"); handled {
+			if err != nil {
+				return errResult("唤出桌面悬浮宠失败: "+err.Error(), nil)
+			}
+			break
 		}
+		// 2. Standalone native macOS launch (zero dependency on scripts/start.sh).
+		if appBundle != "" {
+			if err := s.openApp(ctx, appBundle); err != nil {
+				return errResult("启动 AgyPet.app 失败: "+err.Error(), map[string]any{"appBundle": appBundle})
+			}
+			break
+		}
+		// 3. Dev source checkout fallback (only when no .app bundle exists and start.sh is present).
+		if fileExists(startScript) {
+			if err := runOne(startScript); err != nil {
+				return errResult("启动桌面悬浮宠失败: "+err.Error(), map[string]any{"output": strings.Join(outputs, "\n")})
+			}
+			break
+		}
+		// 4. Last resort: let macOS LaunchServices locate AgyPet by name.
+		if err := s.openApp(ctx, ""); err != nil {
+			return errResult("未找到 AgyPet.app（请将 AgyPet.app 拖入「应用程序」后重试）: "+err.Error(), nil)
+		}
+
 	case "stop":
-		if err := runOne(stopScript); err != nil {
-			return errResult("停止桌面悬浮宠失败: "+err.Error(), map[string]any{"output": strings.Join(outputs, "\n")})
+		// 1. Prefer graceful lifecycle stop (in-process or HTTP).
+		if handled, err := tryLifecycle("stop"); handled {
+			if err != nil {
+				return errResult("停止桌面悬浮宠失败: "+err.Error(), nil)
+			}
+			break
 		}
+		// 2. Dev source checkout fallback when stop.sh exists.
+		if fileExists(stopScript) {
+			if err := runOne(stopScript); err != nil {
+				return errResult("停止桌面悬浮宠失败: "+err.Error(), map[string]any{"output": strings.Join(outputs, "\n")})
+			}
+			break
+		}
+		// Already offline with no dev script required.
+		outputs = append(outputs, "daemon already stopped")
+
 	case "restart":
-		_ = runOne(stopScript)
-		if err := runOne(startScript); err != nil {
-			return errResult("重启桌面悬浮宠失败: "+err.Error(), map[string]any{"output": strings.Join(outputs, "\n")})
+		// 1. Prefer graceful lifecycle restart when daemon is running.
+		if handled, err := tryLifecycle("restart"); handled {
+			if err != nil {
+				return errResult("重启桌面悬浮宠失败: "+err.Error(), nil)
+			}
+			break
+		}
+		// 2. Standalone .app relaunch.
+		if appBundle != "" {
+			if err := s.openApp(ctx, appBundle); err != nil {
+				return errResult("重启 AgyPet.app 失败: "+err.Error(), map[string]any{"appBundle": appBundle})
+			}
+			break
+		}
+		// 3. Dev source checkout fallback.
+		if fileExists(startScript) {
+			if fileExists(stopScript) {
+				_ = runOne(stopScript)
+			}
+			if err := runOne(startScript); err != nil {
+				return errResult("重启桌面悬浮宠失败: "+err.Error(), map[string]any{"output": strings.Join(outputs, "\n")})
+			}
+			break
+		}
+		if err := s.openApp(ctx, ""); err != nil {
+			return errResult("未找到 AgyPet.app（请将 AgyPet.app 拖入「应用程序」后重试）: "+err.Error(), nil)
 		}
 	}
 
@@ -1916,6 +2017,74 @@ func (s *Server) postJSON(ctx context.Context, path string, body any, dst any) (
 		_ = json.Unmarshal(respBytes, dst)
 	}
 	return resp.StatusCode, nil
+}
+
+func (s *Server) defaultFindAppBundle() string {
+	isAppDir := func(p string) bool {
+		if !strings.HasSuffix(p, ".app") {
+			return false
+		}
+		info, err := os.Stat(p)
+		return err == nil && info.IsDir()
+	}
+	// 1. Enclosing .app when agy-petd runs from Contents/Helpers/agy-petd.
+	if exe, err := os.Executable(); err == nil {
+		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
+			exe = resolved
+		}
+		cur := filepath.Dir(exe)
+		for i := 0; i < 4; i++ {
+			if isAppDir(cur) {
+				return cur
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
+	}
+	// 2. Repo root pointing inside *.app/Contents/Resources.
+	if cleaned := filepath.Clean(s.repoRoot); strings.HasSuffix(cleaned, filepath.Join("Contents", "Resources")) {
+		cand := filepath.Dir(filepath.Dir(cleaned))
+		if isAppDir(cand) {
+			return cand
+		}
+	}
+	// 3. Standard macOS install locations & repo build output.
+	candidates := []string{
+		"/Applications/AgyPet.app",
+		filepath.Join(s.repoRoot, "app", "dist", "AgyPet.app"),
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, filepath.Join(home, "Applications", "AgyPet.app"))
+	}
+	for _, cand := range candidates {
+		if isAppDir(cand) {
+			return cand
+		}
+	}
+	return ""
+}
+
+func (s *Server) defaultOpenApp(ctx context.Context, appPath string) error {
+	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var cmd *exec.Cmd
+	if strings.TrimSpace(appPath) != "" {
+		cmd = exec.CommandContext(runCtx, "open", appPath)
+	} else {
+		cmd = exec.CommandContext(runCtx, "open", "-a", "AgyPet")
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Server) defaultRunScript(ctx context.Context, scriptPath string) (string, error) {

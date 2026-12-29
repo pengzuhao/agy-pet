@@ -33,7 +33,7 @@ Native Swift 6 Metal + SwiftUI/AppKit transparent overlay + local Go daemon (`12
 
 ### Option 1: macOS `.dmg` (Recommended — Zero Toolchain Required)
 
-1. Download **`AgyPet-v0.2.0-macos.dmg`** from [GitHub Releases](https://github.com/pengzuhao/agy-pet/releases).
+1. Download **`AgyPet-v0.2.1-macos.dmg`** from [GitHub Releases](https://github.com/pengzuhao/agy-pet/releases).
 2. Open the `.dmg` and drag **`AgyPet.app`** to **`/Applications`**.
 3. Launch **`AgyPet.app`** — `agy-petd` and the flagship **Gemini 大小姐 (`gemini-chan`)** pack are embedded inside the app bundle, so it runs standalone with zero repo clone.
 
@@ -170,10 +170,10 @@ go -C daemon test -race -count=1 ./...
 go -C daemon build -o bin/agy-petd ./cmd/agy-petd
 
 # 2. Build standalone macOS AgyPet.app (embeds agy-petd + packs/gemini-chan + packs/catalog.json + lightweight voice-engine source)
-APP_VERSION=0.2.0 ./app/bundle.sh
+APP_VERSION=0.2.1 ./app/bundle.sh
 
 # 3. Create macOS .dmg installer (uses native hdiutil)
-./scripts/build-dmg.sh --version 0.2.0
+./scripts/build-dmg.sh --version 0.2.1
 
 # 4. Package plugin archive & optional character pack tarballs
 ./scripts/package-plugin.sh

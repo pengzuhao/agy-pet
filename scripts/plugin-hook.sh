@@ -7,11 +7,11 @@ AGENT="${1:-generic}"
 EVENT="${2:-Stop}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-DATA_DIR="${PLUGIN_DATA:-${HOME}/.local/share/desk-paw}"
+DATA_DIR="${PLUGIN_DATA:-${HOME}/.local/share/agy-pet}"
 
 find_bin() {
   local candidates=(
-    "${DESK_PAW_DAEMON_BIN:-}"
+    "${AGY_PET_DAEMON_BIN:-}"
     "${AGY_PETD_BIN:-}"
     "${REPO_ROOT}/daemon/bin/agy-petd"
     "${REPO_ROOT}/daemon/bin/agy-petd.exe"

@@ -1,6 +1,9 @@
 cask "agy-pet" do
-  version "0.2.0"
-  sha256 :no_check # Update with the release SHA256 from SHA256SUMS.txt when publishing to a tap
+  version "0.2.1"
+  # Automatically stamped with the real DMG SHA-256 from SHA256SUMS.txt by
+  # scripts/stamp-homebrew-cask.sh during .github/workflows/release.yml.
+  # Never ship :no_check or a fabricated digest; run the stamping script before publishing.
+  sha256 "REPLACE_WITH_RELEASE_DMG_SHA256"
 
   url "https://github.com/pengzuhao/agy-pet/releases/download/v#{version}/AgyPet-v#{version}-macos.dmg"
   name "AGY-Pet"

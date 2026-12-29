@@ -68,13 +68,19 @@ final class AgyPetSchemeHandler: NSObject, WKURLSchemeHandler {
     private var pendingBodyStreamTasks: [ObjectIdentifier: WKURLSchemeTask] = [:]
     private let bodyReadQueue = DispatchQueue(label: "com.agypet.webview.bodyread", qos: .userInitiated)
 
-    init(daemonBaseURL: URL = URL(string: "http://127.0.0.1:17388")!) {
+    init(
+        daemonBaseURL: URL = URL(string: "http://127.0.0.1:17388")!,
+        sessionConfiguration: URLSessionConfiguration? = nil
+    ) {
         self.daemonBaseURL = daemonBaseURL
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 60
-        cfg.timeoutIntervalForResource = 300
-        cfg.waitsForConnectivity = false
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let cfg = sessionConfiguration ?? {
+            let c = URLSessionConfiguration.ephemeral
+            c.timeoutIntervalForRequest = 60
+            c.timeoutIntervalForResource = 300
+            c.waitsForConnectivity = false
+            c.requestCachePolicy = .reloadIgnoringLocalCacheData
+            return c
+        }()
         self.proxySession = URLSession(configuration: cfg)
         super.init()
     }

@@ -58,6 +58,7 @@ type CatalogEntry struct {
 	RecommendedVoiceID   string   `json:"recommendedVoiceId,omitempty"`
 	PreviewURL           string   `json:"previewUrl,omitempty"`
 	DownloadURL          string   `json:"downloadUrl,omitempty"`
+	MirrorURLs           []string `json:"mirrorUrls,omitempty"`
 	SHA256               string   `json:"sha256,omitempty"`
 	Aliases              []string `json:"aliases,omitempty"`
 	Installed            bool     `json:"installed"`
@@ -291,34 +292,67 @@ func (l *Loader) InstallFromCatalog(ctx context.Context, packID string) (model.P
 	if rawURL == "" {
 		return model.PackManifest{}, fmt.Errorf("%w: %s", ErrCatalogMissingDownload, targetID)
 	}
-	parsedURL, err := url.Parse(rawURL)
-	if err != nil || !strings.EqualFold(parsedURL.Scheme, "https") || parsedURL.Host == "" || parsedURL.User != nil {
-		return model.PackManifest{}, ErrCatalogInvalidURL
-	}
 
 	wantSHA := strings.ToLower(strings.TrimSpace(entry.SHA256))
 	if !isValidSHA256Hex(wantSHA) {
 		return model.PackManifest{}, fmt.Errorf("%w: %w (%s)", ErrInstallChecksumFailed, ErrCatalogMissingSHA256, targetID)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return model.PackManifest{}, fmt.Errorf("create download request: %w", err)
+	// Build validated HTTPS candidate list: primary downloadUrl followed by optional mirrorUrls.
+	seenURL := make(map[string]bool)
+	var candidateURLs []string
+	addCandidate := func(u string) error {
+		u = strings.TrimSpace(u)
+		if u == "" || seenURL[u] {
+			return nil
+		}
+		parsed, pErr := url.Parse(u)
+		if pErr != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" || parsed.User != nil {
+			return ErrCatalogInvalidURL
+		}
+		seenURL[u] = true
+		candidateURLs = append(candidateURLs, u)
+		return nil
 	}
-	resp, err := l.getHTTPClient().Do(req)
-	if err != nil {
-		return model.PackManifest{}, fmt.Errorf("download pack archive: %w", err)
+	if err := addCandidate(rawURL); err != nil {
+		return model.PackManifest{}, err
+	}
+	for _, m := range entry.MirrorURLs {
+		if err := addCandidate(m); err != nil {
+			return model.PackManifest{}, err
+		}
+	}
+
+	var resp *http.Response
+	var lastErr error
+	for _, candURL := range candidateURLs {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, candURL, nil)
+		if rErr != nil {
+			lastErr = fmt.Errorf("create download request: %w", rErr)
+			continue
+		}
+		r, doErr := l.getHTTPClient().Do(req)
+		if doErr != nil {
+			lastErr = fmt.Errorf("download pack archive: %w", doErr)
+			continue
+		}
+		// Reject any HTTP redirect downgrade away from HTTPS.
+		if r.Request != nil && r.Request.URL != nil && !strings.EqualFold(r.Request.URL.Scheme, "https") {
+			_ = r.Body.Close()
+			return model.PackManifest{}, ErrCatalogInvalidURL
+		}
+		if r.StatusCode >= 200 && r.StatusCode < 300 {
+			resp = r
+			break
+		}
+		_ = r.Body.Close()
+		lastErr = fmt.Errorf("download pack archive: HTTP %d", r.StatusCode)
+	}
+	if resp == nil {
+		return model.PackManifest{}, lastErr
 	}
 	defer resp.Body.Close()
 
-	// Reject any HTTP redirect downgrade away from HTTPS.
-	if resp.Request != nil && resp.Request.URL != nil && !strings.EqualFold(resp.Request.URL.Scheme, "https") {
-		return model.PackManifest{}, ErrCatalogInvalidURL
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return model.PackManifest{}, fmt.Errorf("download pack archive: HTTP %d", resp.StatusCode)
-	}
 	if resp.ContentLength > MaxInstallArchiveBytes {
 		return model.PackManifest{}, ErrInstallArchiveTooLarge
 	}

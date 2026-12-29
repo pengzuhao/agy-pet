@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to package (without leading v, e.g. 0.2.0)'
+        description: 'Version to package (without leading v, e.g. 0.2.1)'
         required: false
-        default: '0.2.0'
+        default: '0.2.1'
 
 permissions:
   contents: write
@@ -34,7 +34,9 @@ jobs:
             TAG_NAME="${GITHUB_REF_NAME}"
             VERSION="${TAG_NAME#v}"
           else
-            VERSION="${{ github.event.inputs.version || '0.2.0' }}"
+            DEFAULT_VER="$(tr -d '[:space:]' < VERSION)"
+            VERSION="${{ github.event.inputs.version || '' }}"
+            VERSION="${VERSION:-${DEFAULT_VER}}"
             VERSION="${VERSION#v}"
             TAG_NAME="v${VERSION}"
           fi
@@ -95,7 +97,10 @@ jobs:
           ./scripts/build-dmg.sh --version "${APP_VERSION}" --app app/dist/AgyPet.app --out-dir dist
           test -f "dist/AgyPet-${TAG_NAME}-macos.dmg"
 
-      - name: Validate and package desk-paw-plugin.zip
+      - name: Validate version consistency
+        run: ./scripts/check-version.sh
+
+      - name: Validate and package agy-pet-plugin.zip
         run: |
           set -euo pipefail
           ./scripts/package-plugin.sh dist
@@ -112,7 +117,7 @@ jobs:
             dist/agy-petd-linux-arm64
             dist/AgyPet.app.zip
             dist/AgyPet-${{ steps.meta.outputs.tag_name }}-macos.dmg
-            dist/desk-paw-plugin.zip
+            dist/agy-pet-plugin.zip
           retention-days: 14
 
   build-windows:
@@ -133,7 +138,7 @@ jobs:
             $version = $tagName.TrimStart('v')
           } else {
             $raw = "${{ github.event.inputs.version }}"
-            if ([string]::IsNullOrWhiteSpace($raw)) { $raw = "0.2.0" }
+            if ([string]::IsNullOrWhiteSpace($raw)) { $raw = (Get-Content -Raw VERSION).Trim() }
             $version = $raw.TrimStart('v')
             $tagName = "v$version"
           }
@@ -223,9 +228,13 @@ jobs:
           name: agy-pet-windows-assets
           path: dist
 
-      - name: Generate unified SHA256 checksums
+      - name: Checkout repository for cask template
+        uses: actions/checkout@v4
+
+      - name: Generate unified SHA256 checksums & stamp Homebrew cask
         env:
           TAG_NAME: ${{ needs.build-macos.outputs.tag_name }}
+          APP_VERSION: ${{ needs.build-macos.outputs.version }}
         run: |
           set -euo pipefail
           (
@@ -240,9 +249,13 @@ jobs:
               AgyPet.app.zip \
               "AgyPet-${TAG_NAME}-macos.dmg" \
               "AgyPet-${TAG_NAME}-win-x64.zip" \
-              desk-paw-plugin.zip \
+              agy-pet-plugin.zip \
               > SHA256SUMS.txt
           )
+          ./scripts/stamp-homebrew-cask.sh \
+            --version "${APP_VERSION}" \
+            --checksums dist/SHA256SUMS.txt \
+            --out dist/agy-pet.rb
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -270,7 +283,8 @@ jobs:
             dist/AgyPet.app.zip
             "dist/AgyPet-${TAG_NAME}-macos.dmg"
             "dist/AgyPet-${TAG_NAME}-win-x64.zip"
-            dist/desk-paw-plugin.zip
+            dist/agy-pet-plugin.zip
+            dist/agy-pet.rb
             dist/SHA256SUMS.txt
           )
 

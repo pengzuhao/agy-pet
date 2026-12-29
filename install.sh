@@ -49,7 +49,7 @@ AGY Pet 一键安装脚本 (macOS)
                          lite  非聊天版：不下载 voice-engine / 模型 / 声音素材（免装 uv/Python），默认以「极简模式」启动
   --lite, --no-chat    等同于 --edition lite
   --from-source        跳过预编译 GitHub Release，强制从源码编译构建
-  --version <tag>      指定要下载的 GitHub Release 版本（默认 latest，如 v0.2.0）
+  --version <tag>      指定要下载的 GitHub Release 版本（默认 latest，如 v0.2.1）
   --dir <path>         指定源码安装目录（默认 ~/.agy-pet；仓库内运行默认当前仓库）
   --voice <mode>       全量版语音模型模式 (auto|mlx|lite|none|skip)
   --with-stt           下载本地 Qwen3-ASR-0.6B-8bit (~700MB) 高精度中英语音识别（Apple Silicon 全量版默认开启）
@@ -75,7 +75,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --version)
       shift
-      [[ $# -gt 0 ]] || { echo "[agy-pet] 错误: --version 需要版本标签 (如 v0.2.0)" >&2; exit 2; }
+      [[ $# -gt 0 ]] || { echo "[agy-pet] 错误: --version 需要版本标签 (如 v0.2.1)" >&2; exit 2; }
       RELEASE_VERSION="$1"
       ;;
     --dir)
@@ -342,30 +342,125 @@ EOF
   info "已安装快捷命令: ${cli_path}"
 }
 
+compute_file_sha256() {
+  local file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${file}" | awk '{print tolower($1)}'
+    return 0
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${file}" | awk '{print tolower($1)}'
+    return 0
+  fi
+  if command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "${file}" | awk '{print tolower($NF)}'
+    return 0
+  fi
+  return 1
+}
+
+lookup_release_sha256() {
+  local checksums_file="$1"
+  local asset="$2"
+  awk -v target="${asset}" '
+    {
+      h = tolower($1)
+      if (h !~ /^[0-9a-f]{64}$/) next
+      if (NF == 1) { print h; exit }
+      f = $2
+      sub(/^\*/, "", f)
+      sub(/^\.\//, "", f)
+      if (f == target) { print h; exit }
+    }
+  ' "${checksums_file}"
+}
+
+verify_release_asset_sha256() {
+  local asset="$1"
+  local file_path="$2"
+  local checksums_file="$3"
+  local base_url="$4"
+
+  local expected_sha=""
+  if [[ -n "${checksums_file}" && -s "${checksums_file}" ]]; then
+    expected_sha="$(lookup_release_sha256 "${checksums_file}" "${asset}" || true)"
+  fi
+  if [[ -z "${expected_sha}" ]]; then
+    local per_asset_sha="${file_path}.sha256"
+    if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 -o "${per_asset_sha}" "${base_url}/${asset}.sha256" 2>/dev/null && [[ -s "${per_asset_sha}" ]]; then
+      expected_sha="$(lookup_release_sha256 "${per_asset_sha}" "${asset}" || true)"
+    fi
+    rm -f "${per_asset_sha}" 2>/dev/null || true
+  fi
+  if [[ ! "${expected_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+    warn "拒绝安装 ${asset}：未能获取有效的 SHA256SUMS.txt 校验值 (fail closed)"
+    return 1
+  fi
+  local actual_sha=""
+  if ! actual_sha="$(compute_file_sha256 "${file_path}")" || [[ ! "${actual_sha}" =~ ^[0-9a-f]{64}$ ]]; then
+    warn "拒绝安装 ${asset}：未找到 sha256sum/shasum/openssl 校验工具 (fail closed)"
+    return 1
+  fi
+  if [[ "${actual_sha}" != "${expected_sha}" ]]; then
+    warn "拒绝安装 ${asset}：SHA-256 校验不匹配 (expected=${expected_sha}, got=${actual_sha})"
+    return 1
+  fi
+  info "SHA-256 校验通过: ${asset} (${actual_sha:0:12}…)"
+  return 0
+}
+
 try_prebuilt_install() {
   if ! command -v curl >/dev/null 2>&1 || ! command -v ditto >/dev/null 2>&1; then
     return 1
   fi
 
-  local base_url
+  local primary_base_url
   if [[ "${RELEASE_VERSION}" == "latest" ]]; then
-    base_url="https://github.com/${RELEASE_REPO}/releases/latest/download"
+    primary_base_url="https://github.com/${RELEASE_REPO}/releases/latest/download"
   else
-    base_url="https://github.com/${RELEASE_REPO}/releases/download/${RELEASE_VERSION}"
+    primary_base_url="https://github.com/${RELEASE_REPO}/releases/download/${RELEASE_VERSION}"
+  fi
+
+  local base_urls=("${primary_base_url}")
+  if [[ -n "${AGY_PET_RELEASE_MIRROR:-}" ]]; then
+    local raw_mirrors="${AGY_PET_RELEASE_MIRROR//,/ }"
+    local m_url
+    for m_url in ${raw_mirrors}; do
+      m_url="${m_url%/}"
+      if [[ "${m_url}" == https://* ]]; then
+        base_urls+=("${m_url}")
+      else
+        warn "忽略非 HTTPS 镜像地址: ${m_url}"
+      fi
+    done
   fi
 
   local tmp_dir
   tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/agy-pet-release.XXXXXX")"
   local app_zip="${tmp_dir}/AgyPet.app.zip"
-  local app_url="${base_url}/AgyPet.app.zip"
+  local checksums_file="${tmp_dir}/SHA256SUMS.txt"
+  local chosen_base_url=""
 
-  info "尝试下载预编译独立版 AgyPet.app (${app_url})..."
-  if ! curl -fsSL --connect-timeout 10 --max-time 180 -o "${app_zip}" "${app_url}" 2>/dev/null; then
-    rm -rf "${tmp_dir}"
-    return 1
-  fi
+  local base_url
+  for base_url in "${base_urls[@]}"; do
+    rm -f "${app_zip}" "${checksums_file}"
+    local app_url="${base_url}/AgyPet.app.zip"
+    info "尝试下载预编译独立版 AgyPet.app (${app_url})..."
+    if ! curl -fsSL --proto '=https' --connect-timeout 10 --max-time 180 -o "${app_zip}" "${app_url}" 2>/dev/null; then
+      continue
+    fi
+    if [[ ! -s "${app_zip}" ]]; then
+      continue
+    fi
+    # Mandatory SHA-256 verification (fail closed — never install unverified archives)
+    curl -fsSL --proto '=https' --connect-timeout 10 --max-time 30 -o "${checksums_file}" "${base_url}/SHA256SUMS.txt" 2>/dev/null || rm -f "${checksums_file}"
+    if verify_release_asset_sha256 "AgyPet.app.zip" "${app_zip}" "${checksums_file}" "${base_url}"; then
+      chosen_base_url="${base_url}"
+      break
+    fi
+  done
 
-  if [[ ! -s "${app_zip}" ]]; then
+  if [[ -z "${chosen_base_url}" || ! -s "${app_zip}" ]]; then
     rm -rf "${tmp_dir}"
     return 1
   fi
@@ -389,17 +484,22 @@ try_prebuilt_install() {
   ditto "${unpack_dir}/AgyPet.app" "${installed_app}"
   xattr -dr com.apple.quarantine "${installed_app}" 2>/dev/null || true
 
-  # Ensure agy-petd binary is available (prefer embedded helper; fall back to release binary)
+  # Ensure agy-petd binary is available (prefer embedded helper; fall back to verified release binary)
   local daemon_bin="${installed_app}/Contents/Helpers/agy-petd"
   if [[ ! -x "${daemon_bin}" ]]; then
     local arch_tag="arm64"
     [[ "${ARCH}" == "x86_64" ]] && arch_tag="amd64"
     mkdir -p "${installed_app}/Contents/Helpers"
-    local d_asset
+    local d_asset d_tmp
     for d_asset in "agy-petd-darwin-${arch_tag}" "agy-petd-darwin-universal"; do
-      if curl -fsSL --connect-timeout 10 --max-time 120 -o "${daemon_bin}" "${base_url}/${d_asset}" 2>/dev/null && [[ -s "${daemon_bin}" ]]; then
-        chmod 0755 "${daemon_bin}"
-        break
+      d_tmp="${tmp_dir}/${d_asset}"
+      if curl -fsSL --proto '=https' --connect-timeout 10 --max-time 120 -o "${d_tmp}" "${chosen_base_url}/${d_asset}" 2>/dev/null && [[ -s "${d_tmp}" ]]; then
+        if verify_release_asset_sha256 "${d_asset}" "${d_tmp}" "${checksums_file}" "${chosen_base_url}"; then
+          mv -f "${d_tmp}" "${daemon_bin}"
+          chmod 0755 "${daemon_bin}"
+          break
+        fi
+        rm -f "${d_tmp}"
       fi
     done
   fi

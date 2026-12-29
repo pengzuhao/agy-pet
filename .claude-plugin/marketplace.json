@@ -9,7 +9,7 @@
     {
       "name": "agy-pet",
       "description": "Local-first macOS AI desktop companion with animated character packs, lifecycle hooks, voice task reports, and MCP pet controls.",
-      "version": "2.1.0",
+      "version": "0.2.1",
       "source": "./"
     }
   ]

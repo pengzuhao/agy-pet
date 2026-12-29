@@ -103,6 +103,26 @@ final class DictationInjector {
         return AXIsProcessTrusted()
     }
 
+    /// Pure sensitivity check shared by `inspectForegroundContext()` and unit tests.
+    static func evaluateSensitivity(
+        bundleID: String,
+        appName: String,
+        focusedRole: String = "",
+        focusedSubrole: String = ""
+    ) -> (blocked: Bool, reason: String?) {
+        let lowerBundle = bundleID.lowercased()
+        if !lowerBundle.isEmpty && sensitiveBundlePrefixes.contains(where: { lowerBundle.hasPrefix($0) }) {
+            return (
+                true,
+                "检测到敏感安全应用「\(appName.isEmpty ? bundleID : appName)」，已自动禁用语音上屏"
+            )
+        }
+        if focusedRole == "AXSecureTextField" || focusedSubrole == "AXSecureTextField" {
+            return (true, "检测到密码输入框（AXSecureTextField），已跳过语音上屏")
+        }
+        return (false, nil)
+    }
+
     /// Inspects the current frontmost application, window title, and AX focused element.
     func inspectForegroundContext() -> DictationContext {
         let frontApp = NSWorkspace.shared.frontmostApplication
@@ -112,7 +132,8 @@ final class DictationInjector {
         let trusted = Self.isAccessibilityTrusted(promptIfNeeded: false)
 
         // 1. Strict bundle-level sensitive app blacklist (1Password / Keychain / Passwords / etc.)
-        if !lowerBundle.isEmpty && Self.sensitiveBundlePrefixes.contains(where: { lowerBundle.hasPrefix($0) }) {
+        let appCheck = Self.evaluateSensitivity(bundleID: bundleID, appName: appName)
+        if appCheck.blocked {
             return DictationContext(
                 activeAppName: appName,
                 activeAppBundleID: bundleID,
@@ -121,7 +142,7 @@ final class DictationInjector {
                 focusedSubrole: "",
                 hasEditableFocus: false,
                 isBlockedSensitiveContext: true,
-                blockedReason: "检测到敏感安全应用「\(appName.isEmpty ? bundleID : appName)」，已自动禁用语音上屏",
+                blockedReason: appCheck.reason,
                 accessibilityTrusted: trusted
             )
         }
@@ -138,7 +159,13 @@ final class DictationInjector {
                 focusedSubrole = copyAXString(focusedEl, attribute: kAXSubroleAttribute as CFString) ?? ""
 
                 // 2. Strict password field guard (AXSecureTextField)
-                if focusedRole == "AXSecureTextField" || focusedSubrole == "AXSecureTextField" {
+                let fieldCheck = Self.evaluateSensitivity(
+                    bundleID: bundleID,
+                    appName: appName,
+                    focusedRole: focusedRole,
+                    focusedSubrole: focusedSubrole
+                )
+                if fieldCheck.blocked {
                     return DictationContext(
                         activeAppName: appName,
                         activeAppBundleID: bundleID,
@@ -147,7 +174,7 @@ final class DictationInjector {
                         focusedSubrole: focusedSubrole,
                         hasEditableFocus: false,
                         isBlockedSensitiveContext: true,
-                        blockedReason: "检测到密码输入框（AXSecureTextField），已跳过语音上屏",
+                        blockedReason: fieldCheck.reason,
                         accessibilityTrusted: true
                     )
                 }

@@ -10,7 +10,7 @@ import (
 	"github.com/pengzuhao/agy-pet/daemon/internal/voice"
 )
 
-const Version = "2.1.0"
+const Version = "0.2.1"
 
 // PetState enumerates the 7 active pet states.
 type PetState string

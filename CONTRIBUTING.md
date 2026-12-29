@@ -43,11 +43,11 @@ go -C daemon build -o bin/agy-petd ./cmd/agy-petd
 
 ```bash
 # Build standalone AgyPet.app (embeds daemon/bin/agy-petd + packs/gemini-chan + packs/catalog.json)
-APP_VERSION=0.2.0 ./app/bundle.sh
+APP_VERSION=0.2.1 ./app/bundle.sh
 codesign --verify --deep --strict app/dist/AgyPet.app
 
 # Build macOS DMG installer (optional)
-./scripts/build-dmg.sh --version 0.2.0
+./scripts/build-dmg.sh --version 0.2.1
 
 # Validate shell scripts, pack catalog & plugin bundle
 bash -n install.sh app/bundle.sh scripts/build-dmg.sh scripts/package-packs.sh scripts/package-plugin.sh

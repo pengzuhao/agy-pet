@@ -471,3 +471,101 @@ func TestInstallFromCatalogAndTarSecurity(t *testing.T) {
 		t.Fatalf("expected backslash path rejection, got %v", err)
 	}
 }
+
+func TestInstallFromCatalogMirrorFallbackAndTamperRejection(t *testing.T) {
+	repoRoot := t.TempDir()
+	userPacks := t.TempDir()
+	packsDir := filepath.Join(repoRoot, "packs")
+	if err := os.MkdirAll(packsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	validArchive := buildTarGz(t, []tarItem{
+		{name: "pack.json", body: []byte(`{"id":"mirror-bot","name":"Mirror Bot","engine":"video","videos":{"idle":"videos/idle.mp4"}}`)},
+		{name: "videos/idle.mp4", body: []byte("valid-video-bytes")},
+	})
+	sum := sha256.Sum256(validArchive)
+	validSHA := hex.EncodeToString(sum[:])
+
+	tamperedArchive := buildTarGz(t, []tarItem{
+		{name: "pack.json", body: []byte(`{"id":"tampered-bot","name":"Tampered Bot","engine":"video","videos":{"idle":"videos/idle.mp4"}}`)},
+		{name: "videos/idle.mp4", body: []byte("tampered-video-bytes")},
+	})
+
+	var requestedURLs []string
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedURLs = append(requestedURLs, r.URL.String())
+		switch r.URL.Path {
+		case "/primary/pack-mirror-bot.tar.gz":
+			w.WriteHeader(http.StatusForbidden)
+		case "/mirror1/pack-mirror-bot.tar.gz":
+			w.WriteHeader(http.StatusNotFound)
+		case "/mirror2/pack-mirror-bot.tar.gz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(validArchive)
+		case "/primary/pack-tampered-bot.tar.gz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(tamperedArchive)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	catalog := map[string]any{
+		"version": 1,
+		"packs": []map[string]any{
+			{
+				"id":          "mirror-bot",
+				"name":        "Mirror Bot",
+				"engine":      "video",
+				"downloadUrl": "https://example.test/primary/pack-mirror-bot.tar.gz",
+				"mirrorUrls": []string{
+					"https://example.test/mirror1/pack-mirror-bot.tar.gz",
+					"https://example.test/mirror2/pack-mirror-bot.tar.gz",
+				},
+				"sha256": validSHA,
+			},
+			{
+				"id":          "tampered-bot",
+				"name":        "Tampered Bot",
+				"engine":      "video",
+				"downloadUrl": "https://example.test/primary/pack-tampered-bot.tar.gz",
+				"mirrorUrls": []string{
+					"https://example.test/mirror2/pack-mirror-bot.tar.gz",
+				},
+				"sha256": validSHA,
+			},
+		},
+	}
+	rawCatalog, _ := json.Marshal(catalog)
+	if err := os.WriteFile(filepath.Join(packsDir, "catalog.json"), rawCatalog, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loader := NewLoaderWithOptions(LoaderOptions{
+		ExtraPacksDir: packsDir,
+		UserPacksDir:  userPacks,
+		HTTPClient:    inMemHTTPClient(handler),
+	})
+
+	ctx := context.Background()
+	// 1. Primary 403 -> mirror1 404 -> mirror2 200 succeeds with valid SHA-256.
+	manifest, err := loader.InstallFromCatalog(ctx, "mirror-bot")
+	if err != nil {
+		t.Fatalf("InstallFromCatalog(mirror-bot) failed: %v", err)
+	}
+	if manifest.ID != "mirror-bot" {
+		t.Fatalf("unexpected manifest ID: %q", manifest.ID)
+	}
+	if len(requestedURLs) != 3 {
+		t.Fatalf("expected 3 download attempts across primary+mirrors, got %v", requestedURLs)
+	}
+
+	// 2. Tampered payload fails closed immediately with ErrInstallChecksumFailed.
+	if _, err := loader.InstallFromCatalog(ctx, "tampered-bot"); !errors.Is(err, ErrInstallChecksumFailed) {
+		t.Fatalf("expected ErrInstallChecksumFailed for tampered archive, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(userPacks, "tampered-bot")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected no directory left behind for tampered pack")
+	}
+}

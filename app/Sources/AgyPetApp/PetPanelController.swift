@@ -99,7 +99,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     private let baseCanvasSize: CGFloat = 220.0 // Clean pure-transparent desktop pet canvas
     private(set) var scale: Double = 1.0
-    private(set) var packId: String = "dafeiyu"
+    private(set) var packId: String = "gemini-chan"
     private(set) var activeEngine: String = "video"
     private(set) var archetype: String = "moe" // ojou | moe | genki
     private(set) var currentState: PetState = .idle

@@ -503,11 +503,17 @@ func TestOfflineFallbackAndLaunchDesktop(t *testing.T) {
 	dataDir := t.TempDir()
 
 	var invokedScripts []string
+	var openedApps []string
 	srvDarwin, err := New(Options{
-		RepoRoot:  repo,
-		DataDir:   dataDir,
-		DaemonURL: "http://127.0.0.1:1", // unreachable
-		GOOS:      "darwin",
+		RepoRoot:      repo,
+		DataDir:       dataDir,
+		DaemonURL:     "http://127.0.0.1:1", // unreachable
+		GOOS:          "darwin",
+		FindAppBundle: func() string { return "" },
+		OpenApp: func(_ context.Context, appPath string) error {
+			openedApps = append(openedApps, appPath)
+			return nil
+		},
 		RunScript: func(_ context.Context, scriptPath string) (string, error) {
 			invokedScripts = append(invokedScripts, filepath.Base(scriptPath))
 			return "ok", nil
@@ -516,6 +522,13 @@ func TestOfflineFallbackAndLaunchDesktop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// Ensure dev-repo fallback triggers only when scripts/start.sh exists and no .app bundle is found.
+	scriptsDir := filepath.Join(repo, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(scriptsDir, "start.sh"), []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(scriptsDir, "stop.sh"), []byte("#!/bin/sh\n"), 0o755)
 	ctx := context.Background()
 
 	// Offline pet_status reads local packs & config and includes ls_reconnect_hint
@@ -572,6 +585,69 @@ func TestOfflineFallbackAndLaunchDesktop(t *testing.T) {
 	txt := linuxRes["content"].([]any)[0].(map[string]any)["text"].(string)
 	if !strings.Contains(txt, "macOS") {
 		t.Fatalf("expected friendly macOS note, got %q", txt)
+	}
+}
+
+func TestLaunchDesktopStandaloneNoScripts(t *testing.T) {
+	// Standalone .app Resources dir has NO scripts/start.sh or scripts/stop.sh
+	standaloneRes := t.TempDir()
+	var opened []string
+	var scripts []string
+	var lifecycleActions []string
+
+	srv, err := New(Options{
+		RepoRoot:      standaloneRes,
+		DataDir:       t.TempDir(),
+		DaemonURL:     "http://127.0.0.1:1",
+		GOOS:          "darwin",
+		FindAppBundle: func() string { return "/Applications/AgyPet.app" },
+		OpenApp: func(_ context.Context, appPath string) error {
+			opened = append(opened, appPath)
+			return nil
+		},
+		RunScript: func(_ context.Context, scriptPath string) (string, error) {
+			scripts = append(scripts, scriptPath)
+			return "", fmt.Errorf("script should never be invoked: %s", scriptPath)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New standalone: %v", err)
+	}
+	ctx := context.Background()
+
+	// Offline start launches .app bundle directly without touching scripts/start.sh.
+	rawStart := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"pet_launch_desktop","arguments":{"action":"start"}}}`))
+	if decodeRPC(t, rawStart)["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("standalone start failed: %s", string(rawStart))
+	}
+	if len(opened) != 1 || opened[0] != "/Applications/AgyPet.app" {
+		t.Fatalf("expected OpenApp(/Applications/AgyPet.app), got %v", opened)
+	}
+	if len(scripts) != 0 {
+		t.Fatalf("expected zero script invocations, got %v", scripts)
+	}
+
+	// Offline stop with no daemon and no scripts returns ok cleanly.
+	rawStop := srv.HandleRaw(ctx, []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pet_launch_desktop","arguments":{"action":"stop"}}}`))
+	if decodeRPC(t, rawStop)["result"].(map[string]any)["isError"] == true {
+		t.Fatalf("standalone offline stop failed: %s", string(rawStop))
+	}
+
+	// With in-process lifecycle handler wired (running daemon), start/restart/stop route in-process.
+	srv.SetLifecycleHandler(func(_ context.Context, action, _ string) (map[string]any, error) {
+		lifecycleActions = append(lifecycleActions, action)
+		return map[string]any{"ok": true, "action": action}, nil
+	})
+	for idx, act := range []string{"start", "restart", "stop"} {
+		req := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"pet_launch_desktop","arguments":{"action":%q}}}`, 10+idx, act)
+		raw := srv.HandleRaw(ctx, []byte(req))
+		if decodeRPC(t, raw)["result"].(map[string]any)["isError"] == true {
+			t.Fatalf("in-process %s failed: %s", act, string(raw))
+		}
+	}
+	want := "show_pet,restart,stop"
+	if got := strings.Join(lifecycleActions, ","); got != want {
+		t.Fatalf("lifecycleActions=%q, want %q", got, want)
 	}
 }
 

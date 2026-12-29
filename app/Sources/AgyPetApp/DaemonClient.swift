@@ -69,6 +69,7 @@ final class DaemonClient: @unchecked Sendable {
     let baseURL: URL
     private let session: URLSession
     private let sseSession: URLSession
+    private let injectedSessionConfig: URLSessionConfiguration?
     private let stateLock = NSLock()
     private var _sseTask: Task<Void, Never>?
     private var _isStopped = false
@@ -143,6 +144,7 @@ final class DaemonClient: @unchecked Sendable {
             c.waitsForConnectivity = false
             return c
         }()
+        self.injectedSessionConfig = sessionConfiguration
         self.session = URLSession(configuration: cfg)
 
         let sseCfg = URLSessionConfiguration.default
@@ -381,7 +383,7 @@ final class DaemonClient: @unchecked Sendable {
         req.httpMethod = "POST"
         req.timeoutInterval = timeoutSec
         DaemonAuthTokenStore.shared.applyAuth(to: &req, forceReload: true)
-        let cfg = URLSessionConfiguration.ephemeral
+        let cfg = (injectedSessionConfig?.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = timeoutSec
         cfg.timeoutIntervalForResource = timeoutSec
         let tmpSession = URLSession(configuration: cfg)

@@ -96,26 +96,28 @@ type CommandRunnerFunc func(ctx context.Context, dir string, env []string, name 
 
 // RuntimeManagerOptions configures a RuntimeManager instance.
 type RuntimeManagerOptions struct {
-	DataDir          string
-	RepoRoot         string
-	ExecutablePath   string
-	HTTPClient       *http.Client
-	UVDownloadBase   string
-	ExpectedUVSHA256 string
-	CommandRunner    CommandRunnerFunc
-	LookPath         func(file string) (string, error)
-	MirrorProber     func(ctx context.Context) string
+	DataDir           string
+	RepoRoot          string
+	ExecutablePath    string
+	HTTPClient        *http.Client
+	UVDownloadBase    string
+	UVDownloadMirrors []string
+	ExpectedUVSHA256  string
+	CommandRunner     CommandRunnerFunc
+	LookPath          func(file string) (string, error)
+	MirrorProber      func(ctx context.Context) string
 }
 
 // RuntimeManager manages an isolated uv + Python 3.12 + venv + models runtime under AppDataDir().
 type RuntimeManager struct {
-	mu               sync.Mutex
-	dataDir          string
-	repoRoot         string
-	executablePath   string
-	httpClient       *http.Client
-	uvDownloadBase   string
-	expectedUVSHA256 string
+	mu                sync.Mutex
+	dataDir           string
+	repoRoot          string
+	executablePath    string
+	httpClient        *http.Client
+	uvDownloadBase    string
+	uvDownloadMirrors []string
+	expectedUVSHA256  string
 	cmdRunner        CommandRunnerFunc
 	lookPath         func(file string) (string, error)
 	mirrorProber     func(ctx context.Context) string
@@ -157,17 +159,33 @@ func NewRuntimeManager(opts RuntimeManagerOptions) *RuntimeManager {
 	if lookPath == nil {
 		lookPath = exec.LookPath
 	}
+	var uvMirrors []string
+	rawMirrors := opts.UVDownloadMirrors
+	if len(rawMirrors) == 0 {
+		if env := strings.TrimSpace(os.Getenv("AGY_PET_RELEASE_MIRROR")); env != "" {
+			for _, part := range strings.FieldsFunc(env, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+				rawMirrors = append(rawMirrors, part)
+			}
+		}
+	}
+	for _, m := range rawMirrors {
+		m = strings.TrimRight(strings.TrimSpace(m), "/")
+		if m != "" {
+			uvMirrors = append(uvMirrors, m)
+		}
+	}
 	rm := &RuntimeManager{
-		dataDir:          dataDir,
-		repoRoot:         strings.TrimSpace(opts.RepoRoot),
-		executablePath:   strings.TrimSpace(opts.ExecutablePath),
-		httpClient:       client,
-		uvDownloadBase:   uvBase,
-		expectedUVSHA256: strings.ToLower(strings.TrimSpace(opts.ExpectedUVSHA256)),
-		cmdRunner:        cmdRunner,
-		lookPath:         lookPath,
-		mirrorProber:     opts.MirrorProber,
-		state:            RuntimeStateIdle,
+		dataDir:           dataDir,
+		repoRoot:          strings.TrimSpace(opts.RepoRoot),
+		executablePath:    strings.TrimSpace(opts.ExecutablePath),
+		httpClient:        client,
+		uvDownloadBase:    uvBase,
+		uvDownloadMirrors: uvMirrors,
+		expectedUVSHA256:  strings.ToLower(strings.TrimSpace(opts.ExpectedUVSHA256)),
+		cmdRunner:         cmdRunner,
+		lookPath:          lookPath,
+		mirrorProber:      opts.MirrorProber,
+		state:             RuntimeStateIdle,
 	}
 	if rm.mirrorProber == nil {
 		rm.mirrorProber = rm.defaultProbeHFEndpoint
@@ -742,9 +760,12 @@ func (rm *RuntimeManager) ensureUV(ctx context.Context) (string, error) {
 
 	archiveName, binName, isZip, err := uvArchiveAsset(runtime.GOOS, runtime.GOARCH)
 	if err == nil {
-		downloadURL := rm.uvDownloadBase + "/" + archiveName
-		if dErr := rm.downloadAndExtractUV(ctx, downloadURL, managedUV, binName, isZip); dErr == nil {
-			return managedUV, nil
+		bases := append([]string{rm.uvDownloadBase}, rm.uvDownloadMirrors...)
+		for _, base := range bases {
+			downloadURL := strings.TrimRight(base, "/") + "/" + archiveName
+			if dErr := rm.downloadAndExtractUV(ctx, downloadURL, managedUV, binName, isZip); dErr == nil {
+				return managedUV, nil
+			}
 		}
 	}
 

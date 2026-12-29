@@ -708,3 +708,84 @@ func TestDownloadUVPinnedVersionHTTPSRedirectAndSHA256Verification(t *testing.T)
 		t.Fatal("expected objects.githubusercontent.com redirect host to be allowed")
 	}
 }
+
+func TestEnsureUVMirrorFallback(t *testing.T) {
+	archiveName, binName, isZip, err := uvArchiveAsset(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skipf("unsupported platform: %v", err)
+	}
+	payload := []byte("#!/bin/sh\necho uv-mirror-ok\n")
+	var archiveBytes []byte
+	if isZip {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		fw, _ := zw.Create("uv-pkg/" + binName)
+		_, _ = fw.Write(payload)
+		_ = zw.Close()
+		archiveBytes = buf.Bytes()
+	} else {
+		var buf bytes.Buffer
+		gzw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gzw)
+		_ = tw.WriteHeader(&tar.Header{Name: "uv-pkg/" + binName, Mode: 0o755, Size: int64(len(payload))})
+		_, _ = tw.Write(payload)
+		_ = tw.Close()
+		_ = gzw.Close()
+		archiveBytes = buf.Bytes()
+	}
+	sum := sha256.Sum256(archiveBytes)
+	digest := hex.EncodeToString(sum[:])
+
+	var seen []string
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			seen = append(seen, req.URL.String())
+			rec := httptest.NewRecorder()
+			if strings.HasPrefix(req.URL.Path, "/primary/") {
+				rec.WriteHeader(http.StatusForbidden)
+				return rec.Result(), nil
+			}
+			if strings.HasPrefix(req.URL.Path, "/mirror/") {
+				if strings.HasSuffix(req.URL.Path, ".sha256") {
+					rec.WriteHeader(http.StatusOK)
+					_, _ = rec.WriteString(digest + "  " + archiveName + "\n")
+					return rec.Result(), nil
+				}
+				if strings.HasSuffix(req.URL.Path, archiveName) {
+					rec.WriteHeader(http.StatusOK)
+					_, _ = rec.Write(archiveBytes)
+					return rec.Result(), nil
+				}
+			}
+			rec.WriteHeader(http.StatusNotFound)
+			return rec.Result(), nil
+		}),
+	}
+
+	rm := NewRuntimeManager(RuntimeManagerOptions{
+		DataDir:           t.TempDir(),
+		HTTPClient:        client,
+		UVDownloadBase:    "https://example.test/primary",
+		UVDownloadMirrors: []string{"https://example.test/mirror"},
+		LookPath:          func(string) (string, error) { return "", errors.New("not found") },
+	})
+	got, err := rm.ensureUV(context.Background())
+	if err != nil {
+		t.Fatalf("ensureUV mirror fallback failed: %v (seen=%v)", err, seen)
+	}
+	if !fileExistsRegular(got) {
+		t.Fatalf("expected downloaded uv binary at %s", got)
+	}
+	var hitPrimary, hitMirror bool
+	for _, u := range seen {
+		if strings.Contains(u, "/primary/") {
+			hitPrimary = true
+		}
+		if strings.Contains(u, "/mirror/") {
+			hitMirror = true
+		}
+	}
+	if !hitPrimary || !hitMirror {
+		t.Fatalf("expected both primary and mirror requests, got %v", seen)
+	}
+}

@@ -14,7 +14,7 @@ A clear and concise description of what went wrong.
 
 - **OS & Architecture**: (e.g., macOS 15.2 Apple Silicon arm64 / Windows 11 x64)
 - **Install Method**: (e.g., `.dmg`, Homebrew Cask, `install.sh`, `install.sh --lite`, `--from-source`)
-- **AGY-Pet Version / Commit SHA**: (e.g., `v0.2.0` or `git rev-parse --short HEAD`)
+- **AGY-Pet Version / Commit SHA**: (e.g., `v0.2.1` or `git rev-parse --short HEAD`)
 - **Runtime Mode**: (e.g., `super` / `minimal`)
 - **Connected AI Agent(s)**: (e.g., Antigravity, Claude Code, Codex, Cursor, none)
 

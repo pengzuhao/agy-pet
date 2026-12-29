@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build dist/desk-paw-plugin.zip from the repository's single source of truth:
+# Build dist/agy-pet-plugin.zip from the repository's single source of truth:
 #   - root plugin.json, hooks.json, mcp_config.json
 #   - root rules/, skills/, assets/logo.svg
-#   - scripts/plugin/mcp-server.sh & scripts/plugin/hook-bridge.sh
+#   - scripts/plugin/mcp-server.sh & scripts/hook-bridge.sh (single source of truth)
 #
 # Validates all JSON manifests (python3 -m json.tool) and shell scripts (bash -n)
 # before producing the zip archive.
@@ -12,7 +12,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${DIST_DIR:-${REPO_ROOT}/dist}"
-ARCHIVE_NAME="desk-paw-plugin.zip"
+ARCHIVE_NAME="agy-pet-plugin.zip"
 
 usage() {
   cat <<'EOF'
@@ -54,7 +54,7 @@ REQUIRED_FILES=(
   "${REPO_ROOT}/hooks.json"
   "${REPO_ROOT}/mcp_config.json"
   "${REPO_ROOT}/scripts/plugin/mcp-server.sh"
-  "${REPO_ROOT}/scripts/plugin/hook-bridge.sh"
+  "${REPO_ROOT}/scripts/hook-bridge.sh"
 )
 
 for req in "${REQUIRED_FILES[@]}"; do
@@ -71,9 +71,9 @@ python3 -m json.tool "${REPO_ROOT}/mcp_config.json" >/dev/null
 
 echo "==> Validating plugin shell scripts..."
 bash -n "${REPO_ROOT}/scripts/plugin/mcp-server.sh"
-bash -n "${REPO_ROOT}/scripts/plugin/hook-bridge.sh"
+bash -n "${REPO_ROOT}/scripts/hook-bridge.sh"
 
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/desk-paw-plugin.XXXXXX")"
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/agy-pet-plugin.XXXXXX")"
 cleanup() {
   rm -rf "${STAGE_DIR}"
 }
@@ -85,7 +85,7 @@ cp "${REPO_ROOT}/hooks.json" "${STAGE_DIR}/hooks.json"
 cp "${REPO_ROOT}/mcp_config.json" "${STAGE_DIR}/mcp_config.json"
 
 cp "${REPO_ROOT}/scripts/plugin/mcp-server.sh" "${STAGE_DIR}/scripts/mcp-server.sh"
-cp "${REPO_ROOT}/scripts/plugin/hook-bridge.sh" "${STAGE_DIR}/scripts/hook-bridge.sh"
+cp "${REPO_ROOT}/scripts/hook-bridge.sh" "${STAGE_DIR}/scripts/hook-bridge.sh"
 chmod 0755 "${STAGE_DIR}/scripts/mcp-server.sh" "${STAGE_DIR}/scripts/hook-bridge.sh"
 
 if [[ -d "${REPO_ROOT}/rules" ]]; then
