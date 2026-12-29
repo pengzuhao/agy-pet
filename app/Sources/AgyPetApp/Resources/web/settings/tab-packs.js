@@ -188,7 +188,12 @@
     return mdl.endsWith('.vrm') || mdl.endsWith('.glb') || mdl.endsWith('.fbx');
   }
 
+  const DEFAULT_VISIBLE_PACKS = 9;
+  const PACK_SEARCH_THRESHOLD = 6;
+
   let expandedMotionPackId = null; // null follows active pack on first render; '' means user explicitly closed drawer
+  let packsExpanded = false;
+  let packQuery = '';
   let lastPackGridSig = '';
   const motionSceneTabs = {}; // per-pack active editing scene row: 'idle' | 'working' | 'busy'
   const motionSpeedModeVisible = {}; // per-pack speed stepper bar toggle (off by default to keep cards clean)
@@ -495,22 +500,75 @@
     updatePackMotionUI();
   }
 
+  function getFilteredSortedPacks() {
+    const sorted = getSortedPacks();
+    const activeId = (state.config && state.config.packId) || '';
+    const q = packQuery.trim().toLowerCase();
+    let filtered = sorted;
+    if (q) {
+      filtered = sorted.filter((pk) => {
+        const hay = [pk.id, pk.name, pk.selfName, pk.tagline, pk.characterBio, ...(pk.tags || [])].filter(Boolean).join(' ').toLowerCase();
+        return hay.includes(q);
+      });
+    } else if (!packsExpanded && sorted.length > DEFAULT_VISIBLE_PACKS) {
+      const activePack = sorted.find((pk) => pk.id === activeId);
+      const picked = activePack ? [activePack] : [];
+      for (const pk of sorted) {
+        if (picked.length >= DEFAULT_VISIBLE_PACKS) break;
+        if (pk.id !== activeId) picked.push(pk);
+      }
+      filtered = picked;
+    }
+    return { sorted, filtered, q };
+  }
+
+  function parkMotionDrawerOutsideGrid() {
+    const drawer = document.getElementById('pack-motion-drawer');
+    const grid = document.getElementById('pack-grid');
+    if (drawer && grid && drawer.parentElement === grid) {
+      grid.insertAdjacentElement('afterend', drawer);
+    }
+  }
+
   function renderPacks() {
     const grid = document.getElementById('pack-grid');
     if (!grid) return;
     ensurePackGridResizeObserver(grid);
     const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
-    const sorted = getSortedPacks();
+    const { sorted, filtered, q } = getFilteredSortedPacks();
+
+    const searchEl = document.getElementById('pack-search');
+    if (searchEl) {
+      searchEl.style.display = sorted.length > PACK_SEARCH_THRESHOLD ? '' : 'none';
+    }
+    const toggleBtn = document.getElementById('btn-toggle-packs');
+    if (toggleBtn) {
+      toggleBtn.style.display = sorted.length > DEFAULT_VISIBLE_PACKS ? '' : 'none';
+      toggleBtn.textContent = packsExpanded ? '收起' : `展开全部 (${sorted.length})`;
+    }
+    const countEl = document.getElementById('pack-count');
+    if (countEl) {
+      countEl.textContent = q
+        ? `匹配 ${filtered.length} / ${sorted.length} 个角色`
+        : `${sorted.length} 个角色`;
+    }
+
     if (expandedMotionPackId === null) {
       expandedMotionPackId = state.config.packId || (sorted[0] && sorted[0].id) || '';
     } else if (expandedMotionPackId && !sorted.some((p) => p.id === expandedMotionPackId)) {
       expandedMotionPackId = '';
     }
 
-    const sig = sorted.map((p) => `${p.id}|${p.name}|${p.previewUrl || ''}|${p.engine || ''}|${(p.motionCatalog || []).length}`).join(';;');
+    const sig = filtered.length === 0
+      ? `__EMPTY__|${q}`
+      : filtered.map((p) => `${p.id}|${p.name}|${p.previewUrl || ''}|${p.engine || ''}|${(p.motionCatalog || []).length}`).join(';;');
     if (sig !== lastPackGridSig) {
       lastPackGridSig = sig;
-      grid.innerHTML = sorted.map((pack) => {
+      parkMotionDrawerOutsideGrid();
+      if (filtered.length === 0) {
+        grid.innerHTML = `<div class="pack-empty-hint">未找到匹配角色</div>`;
+      } else {
+        grid.innerHTML = filtered.map((pack) => {
         const is3D = isPack3D(pack);
         const eng = (pack.engine || 'sprite').toLowerCase();
         const isVideo = eng === 'video';
@@ -570,7 +628,8 @@
             </div>
           </div>
         `;
-      }).join('');
+        }).join('');
+      }
 
       grid.querySelectorAll('img.pack-preview-img').forEach((img) => {
         img.addEventListener('error', () => {
@@ -667,7 +726,7 @@
 
   function getDefaultClipSpeed(pack, clipId) {
     const raw = pack && pack.clipSpeeds && Number(pack.clipSpeeds[clipId]);
-    if (Number.isFinite(raw) && raw > 0) return Math.round(raw * 100) / 100;
+    if (Number.isFinite(raw) && raw > 0) return Math.round(Math.max(0.6, Math.min(2.2, raw)) * 100) / 100;
     return clipId === 'idle' || clipId === 'sleeping' ? 1.0 : 1.15;
   }
 
@@ -1504,8 +1563,13 @@
 
     const cards = Array.from(grid.querySelectorAll('.pack-card'));
     const cardIdx = cards.findIndex((c) => c.getAttribute('data-pack') === targetPack.id);
-    const resolvedTargetIdx = cardIdx >= 0 ? cardIdx : targetIdx;
-    const { cols, rowEndIdx } = resolvePackDrawerAnchor(grid, cards, resolvedTargetIdx);
+    if (cardIdx < 0) {
+      stopInlineVideoPreview();
+      if (drawer) drawer.remove();
+      lastDrawerCardsSig = '';
+      return;
+    }
+    const { cols, rowEndIdx } = resolvePackDrawerAnchor(grid, cards, cardIdx);
     if (cols > 0) lastObservedGridCols = cols;
     const anchorCard = cards[rowEndIdx];
     if (!anchorCard) return;
@@ -1635,7 +1699,7 @@
     if (speedToggleBtn) {
       speedToggleBtn.textContent = showSpeeds
         ? '倍速微调：开'
-        : (customSpeedCount > 0 ? `倍速微调 (${customSpeedCount})` : '倍速微调：关');
+        : (customSpeedCount > 0 ? `倍速微调：关 (${customSpeedCount})` : '倍速微调：关');
       speedToggleBtn.classList.toggle('active', showSpeeds);
       speedToggleBtn.onclick = () => {
         motionSpeedModeVisible[targetPack.id] = !motionSpeedModeVisible[targetPack.id];
@@ -1910,6 +1974,21 @@
     updateInlineCardButtonState();
   }
 
+  const togglePacksBtn = document.getElementById('btn-toggle-packs');
+  if (togglePacksBtn) {
+    togglePacksBtn.addEventListener('click', () => {
+      packsExpanded = !packsExpanded;
+      renderPacks();
+    });
+  }
+  const packSearchInput = document.getElementById('pack-search');
+  if (packSearchInput) {
+    packSearchInput.addEventListener('input', (ev) => {
+      packQuery = ev.target.value || '';
+      renderPacks();
+    });
+  }
+
   const refreshPacksBtn = document.getElementById('refresh-packs-btn');
   if (refreshPacksBtn) {
     refreshPacksBtn.onclick = () => {
@@ -1945,6 +2024,12 @@
   }
 
   let lastPackCatalogSig = '';
+
+  function toJsDelivrMirrorUrl(rawUrl) {
+    const m = String(rawUrl || '').match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/i);
+    if (!m) return '';
+    return `https://cdn.jsdelivr.net/gh/${m[1]}/${m[2]}@${m[3]}/${m[4]}`;
+  }
 
   function renderPackCatalog() {
     if (!packCatalogSection || !packCatalogGrid) return;
@@ -2022,6 +2107,14 @@
       const previewImg = card.querySelector('img.catalog-preview-img');
       if (previewImg) {
         previewImg.addEventListener('error', () => {
+          if (!previewImg.dataset.mirrorTried) {
+            const mirrorUrl = toJsDelivrMirrorUrl(previewImg.currentSrc || previewImg.getAttribute('src') || '');
+            if (mirrorUrl) {
+              previewImg.dataset.mirrorTried = '1';
+              previewImg.src = mirrorUrl;
+              return;
+            }
+          }
           if (previewImg.dataset.fallbackApplied) return;
           previewImg.dataset.fallbackApplied = '1';
           previewImg.style.display = 'none';

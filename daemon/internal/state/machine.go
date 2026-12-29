@@ -1268,9 +1268,6 @@ func (m *Machine) StartShowcase(opts ShowcaseOptions) ShowcaseResult {
 
 	firstSpec := steps[0]
 	bub := m.applyShowcaseStepLocked(firstSpec, 1, len(steps), interval)
-	m.showcaseTimer = time.AfterFunc(interval, func() {
-		m.advanceShowcase(gen, 1, steps, interval)
-	})
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
 
@@ -1285,6 +1282,14 @@ func (m *Machine) StartShowcase(opts ShowcaseOptions) ShowcaseResult {
 			"packId": firstSpec.PackID,
 		})
 	}
+
+	m.mu.Lock()
+	if !m.closed && m.showcaseActive && m.showcaseGen == gen {
+		m.showcaseTimer = time.AfterFunc(interval, func() {
+			m.advanceShowcase(gen, 1, steps, interval)
+		})
+	}
+	m.mu.Unlock()
 
 	return ShowcaseResult{
 		OK:             true,
@@ -1326,18 +1331,18 @@ func (m *Machine) advanceShowcase(gen uint64, idx int, steps []showcaseStepSpec,
 		m.mu.Unlock()
 		return
 	}
+	m.showcaseTimer = nil
 
 	var bub *model.Bubble
 	var curSpec showcaseStepSpec
+	scheduleNext := false
 	if idx >= len(steps) {
 		bub = m.finishShowcaseLocked()
 	} else {
 		curSpec = steps[idx]
 		m.showcaseStep = idx + 1
 		bub = m.applyShowcaseStepLocked(curSpec, idx+1, len(steps), interval)
-		m.showcaseTimer = time.AfterFunc(interval, func() {
-			m.advanceShowcase(gen, idx+1, steps, interval)
-		})
+		scheduleNext = true
 	}
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
@@ -1352,6 +1357,16 @@ func (m *Machine) advanceShowcase(gen uint64, idx int, steps []showcaseStepSpec,
 			"label":  curSpec.Title,
 			"packId": curSpec.PackID,
 		})
+	}
+
+	if scheduleNext {
+		m.mu.Lock()
+		if !m.closed && m.showcaseActive && m.showcaseGen == gen {
+			m.showcaseTimer = time.AfterFunc(interval, func() {
+				m.advanceShowcase(gen, idx+1, steps, interval)
+			})
+		}
+		m.mu.Unlock()
 	}
 }
 

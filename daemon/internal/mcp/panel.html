@@ -234,18 +234,15 @@
   .ls-hint.show { display: block; }
 
   .toast {
-    position: fixed; left: 12px; right: 12px; top: 10px; z-index: 999;
-    display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+    display: none; align-items: flex-start; justify-content: space-between; gap: 8px;
+    width: 100%;
     background: var(--bg-surface); color: var(--text-main);
     border: 1px solid var(--border-strong); border-left: 3px solid var(--accent);
     padding: 8px 11px; border-radius: var(--radius-md); font-size: 12px;
-    box-shadow: var(--shadow-toast);
-    opacity: 0; pointer-events: none; transform: translateY(-6px);
-    transition: opacity .18s ease, transform .18s ease;
-    max-width: 680px; margin: 0 auto;
+    box-shadow: var(--shadow-card);
   }
   .toast.error { border-left-color: var(--danger); }
-  .toast.show { opacity: 1; pointer-events: auto; transform: translateY(0); }
+  .toast.show { display: flex; }
   .toast-msg { flex: 1; min-width: 0; word-break: break-word; line-height: 1.4; }
   .toast-close {
     flex-shrink: 0; padding: 0 5px; font-size: 14px; line-height: 1.2;
@@ -327,19 +324,19 @@
     font-size: 30px;
   }
   .pack-thumb img {
-    width: 100%; height: 100%; object-fit: cover; display: block;
+    width: 100%; height: 100%; object-fit: contain; display: block;
   }
   .pack-thumb-badge {
     position: absolute;
-    left: 3px; right: 3px; bottom: 3px;
-    text-align: center;
+    right: 3px; bottom: 3px;
     font-size: 9.5px; font-weight: 600;
-    line-height: 1.3;
-    padding: 1px 3px;
-    border-radius: 5px;
-    background: rgba(15, 20, 32, 0.72);
-    color: #fff;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    line-height: 1.2;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    white-space: nowrap;
   }
   .pack-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
   .pack-title-row {
@@ -402,6 +399,7 @@
 
   /* Inline Motion & Speed Studio Drawer */
   .motion-drawer-card {
+    grid-column: 1 / -1;
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-lg);
@@ -431,6 +429,11 @@
   }
   .drawer-sub { margin-top: 3px; font-size: 11.5px; color: var(--text-secondary); }
   .drawer-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .drawer-actions button { white-space: nowrap; }
+  @media (max-width: 520px) {
+    .drawer-actions { width: 100%; gap: 4px; }
+    .drawer-actions button.btn-sm { padding: 4px 7px; font-size: 11px; }
+  }
 
   /* 3-Phase Trigger Strategy Table */
   .motion-strategy-wrap {
@@ -676,7 +679,7 @@
     padding: 14px;
     box-shadow: var(--shadow-card);
     display: flex; flex-direction: column; gap: 12px;
-    max-width: 760px;
+    width: 100%;
   }
   .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   @media (max-width: 480px) { .kv-grid { grid-template-columns: 1fr; } }
@@ -692,11 +695,6 @@
 </style>
 </head>
 <body>
-<div id="toast" class="toast" role="status" aria-live="polite">
-  <span id="toast-msg" class="toast-msg"></span>
-  <button id="toast-close" class="toast-close" type="button" aria-label="关闭通知">×</button>
-</div>
-
 <div class="shell">
   <!-- Init Error Banner -->
   <div id="init-error-banner" class="banner" role="alert">
@@ -729,6 +727,11 @@
       </div>
     </div>
   </header>
+
+  <div id="toast" class="toast" role="status" aria-live="polite">
+    <span id="toast-msg" class="toast-msg"></span>
+    <button id="toast-close" class="toast-close" type="button" aria-label="关闭通知">×</button>
+  </div>
 
   <div id="ls-hint" class="ls-hint"></div>
 
@@ -834,7 +837,7 @@
     packQuery: '',
     motionQuery: '',
     sceneByPack: {},
-    speedVisibleByPack: {}, // defaults to true (开) per pack when undefined
+    speedVisibleByPack: {}, // defaults to false (关) per pack when undefined
     lastDrawerCardsSig: '',
     inlinePreview: {
       packId: '',
@@ -958,7 +961,8 @@
 
   function getDefaultClipSpeed(pack, clipId) {
     const raw = pack && pack.clipSpeeds && Number(pack.clipSpeeds[clipId]);
-    return Number.isFinite(raw) && raw > 0 ? Math.max(0.6, Math.min(2.2, raw)) : 1.0;
+    if (Number.isFinite(raw) && raw > 0) return Math.round(Math.max(0.6, Math.min(2.2, raw)) * 100) / 100;
+    return clipId === 'idle' || clipId === 'sleeping' ? 1.0 : 1.15;
   }
 
   function getCustomClipSpeed(packId, clipId) {
@@ -1223,7 +1227,7 @@
     }
   }
 
-  async function saveSceneClips(pack, sceneKey, nextClips) {
+  async function saveSceneClips(pack, sceneKey, nextClips, opts) {
     const clean = Array.from(new Set(nextClips.filter(Boolean)));
     if (sceneKey === 'idle') {
       const mode = clean.length === 0 ? 'default' : (clean.length === 1 ? 'pinned' : 'carousel');
@@ -1236,7 +1240,7 @@
     } else if (sceneKey === 'busy') {
       const pol = getPolicy(pack.id);
       const patch = { packBusyMotions: { [pack.id]: clean } };
-      if (pol.busyFollowWork && clean.length > 0) {
+      if (pol.busyFollowWork && (clean.length > 0 || (opts && opts.clearFollow))) {
         patch.packMotionPolicies = { [pack.id]: { ...pol, busyFollowWork: false } };
       }
       await patchConfig(patch);
@@ -1302,10 +1306,127 @@
     $('view-settings').style.display = isPacks ? 'none' : 'block';
   }
 
+  // --- Inline Drawer Row Anchoring (mirrors App tab-packs.js) ---
+
+  let packGridResizeObserver = null;
+  let observedPackGridEl = null;
+  let lastObservedGridWidth = 0;
+  let lastObservedGridCols = 0;
+  let drawerReanchorTimer = 0;
+
+  function getPackGridColumnCount(grid) {
+    if (!grid) return 0;
+    try {
+      const raw = (window.getComputedStyle(grid).gridTemplateColumns || '').trim();
+      if (raw && raw !== 'none' && !raw.includes('(')) {
+        const tracks = raw.split(/\s+/).filter(Boolean);
+        if (tracks.length > 0 && tracks.some((t) => parseFloat(t) > 0)) {
+          return tracks.length;
+        }
+      }
+    } catch (_) {}
+    return 0;
+  }
+
+  function resolvePackDrawerAnchor(grid, cards, targetIdx) {
+    if (!cards || cards.length === 0 || targetIdx < 0 || targetIdx >= cards.length) {
+      return { cols: 0, rowEndIdx: -1 };
+    }
+    const cols = getPackGridColumnCount(grid);
+    if (cols > 0) {
+      const rowEndIdx = Math.min(cards.length - 1, Math.floor(targetIdx / cols) * cols + cols - 1);
+      return { cols, rowEndIdx };
+    }
+    if (cards[targetIdx].offsetWidth > 0) {
+      const targetTop = cards[targetIdx].offsetTop;
+      let rowStartIdx = targetIdx;
+      while (rowStartIdx > 0 && Math.abs(cards[rowStartIdx - 1].offsetTop - targetTop) <= 4) {
+        rowStartIdx--;
+      }
+      let rowEndIdx = targetIdx;
+      while (rowEndIdx + 1 < cards.length && Math.abs(cards[rowEndIdx + 1].offsetTop - targetTop) <= 4) {
+        rowEndIdx++;
+      }
+      return { cols: rowEndIdx - rowStartIdx + 1, rowEndIdx };
+    }
+    return { cols: 1, rowEndIdx: targetIdx };
+  }
+
+  function moveDrawerAfterAnchor(anchorCard, drawer) {
+    if (!anchorCard || !drawer) return false;
+    if (anchorCard.nextElementSibling === drawer) return false;
+    anchorCard.insertAdjacentElement('afterend', drawer);
+    if (state.inlinePreview.renderer && !state.inlinePreview.paused && typeof state.inlinePreview.renderer.requestRedraw === 'function') {
+      state.inlinePreview.renderer.requestRedraw();
+    }
+    return true;
+  }
+
+  function parkDrawerOutsideGrid(drawer) {
+    const viewPacks = $('view-packs');
+    if (drawer && viewPacks && drawer.parentElement !== viewPacks) {
+      viewPacks.appendChild(drawer);
+    }
+  }
+
+  function reanchorMotionDrawer() {
+    const grid = $('pack-grid');
+    const drawer = $('pack-motion-drawer');
+    if (!grid || !drawer || !state.expandedPackId || drawer.style.display === 'none') return false;
+    const cards = Array.from(grid.querySelectorAll('.pack-card'));
+    if (cards.length === 0) return false;
+    const targetIdx = cards.findIndex((c) => c.getAttribute('data-pack') === state.expandedPackId);
+    if (targetIdx < 0) return false;
+    const { cols, rowEndIdx } = resolvePackDrawerAnchor(grid, cards, targetIdx);
+    if (cols > 0) lastObservedGridCols = cols;
+    const anchorCard = cards[rowEndIdx];
+    return moveDrawerAfterAnchor(anchorCard, drawer);
+  }
+
+  function scheduleDrawerReanchor() {
+    if (drawerReanchorTimer) clearTimeout(drawerReanchorTimer);
+    drawerReanchorTimer = setTimeout(() => {
+      drawerReanchorTimer = 0;
+      reanchorMotionDrawer();
+    }, 50);
+  }
+
+  function ensurePackGridResizeObserver(grid) {
+    if (!grid || observedPackGridEl === grid) return;
+    if (packGridResizeObserver) {
+      try { packGridResizeObserver.disconnect(); } catch (_) {}
+      packGridResizeObserver = null;
+    }
+    observedPackGridEl = grid;
+    lastObservedGridWidth = grid.clientWidth || 0;
+    lastObservedGridCols = getPackGridColumnCount(grid);
+    if (typeof ResizeObserver === 'function') {
+      packGridResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries && entries[0];
+        const nextWidth = entry && entry.contentRect ? entry.contentRect.width : (grid.clientWidth || 0);
+        const nextCols = getPackGridColumnCount(grid);
+        if (Math.abs(nextWidth - lastObservedGridWidth) >= 1 || (nextCols > 0 && nextCols !== lastObservedGridCols)) {
+          lastObservedGridWidth = nextWidth;
+          if ($('pack-motion-drawer') && state.expandedPackId) {
+            scheduleDrawerReanchor();
+          } else if (nextCols > 0) {
+            lastObservedGridCols = nextCols;
+          }
+        }
+      });
+      packGridResizeObserver.observe(grid);
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    if ($('pack-motion-drawer') && state.expandedPackId) {
+      scheduleDrawerReanchor();
+    }
+  });
+
   function renderPacks(p) {
     const packs = Array.isArray(p.packs) ? p.packs : [];
     const activeId = (p.config && p.config.packId) || '';
-    $('pack-count').textContent = packs.length + ' 个角色';
 
     const searchEl = $('pack-search');
     searchEl.style.display = packs.length > PACK_SEARCH_THRESHOLD ? '' : 'none';
@@ -1332,7 +1453,13 @@
       filtered = picked;
     }
 
+    $('pack-count').textContent = q
+      ? ('匹配 ' + filtered.length + ' / ' + packs.length + ' 个角色')
+      : (packs.length + ' 个角色');
+
     const grid = $('pack-grid');
+    ensurePackGridResizeObserver(grid);
+    parkDrawerOutsideGrid($('pack-motion-drawer'));
     grid.innerHTML = '';
     if (filtered.length === 0) {
       grid.innerHTML = '<div class="muted" style="grid-column:1/-1; padding:12px;">未找到匹配角色</div>';
@@ -1360,6 +1487,7 @@
 
       const card = document.createElement('div');
       card.className = 'pack-card' + (isActive ? ' active' : '');
+      card.setAttribute('data-pack', pk.id);
 
       const main = document.createElement('div');
       main.className = 'pack-card-main';
@@ -1475,18 +1603,31 @@
     const targetPack = packs.find((pk) => pk.id === state.expandedPackId);
     if (!targetPack || !Array.isArray(targetPack.motionCatalog) || targetPack.motionCatalog.length === 0) {
       stopInlinePreview();
+      parkDrawerOutsideGrid(drawer);
       drawer.style.display = 'none';
       state.lastDrawerCardsSig = '';
       return;
     }
 
+    const packGrid = $('pack-grid');
+    const cards = packGrid ? Array.from(packGrid.querySelectorAll('.pack-card')) : [];
+    const targetIdx = cards.findIndex((c) => c.getAttribute('data-pack') === targetPack.id);
+    if (targetIdx < 0) {
+      parkDrawerOutsideGrid(drawer);
+      drawer.style.display = 'none';
+      return;
+    }
+
     drawer.style.display = 'flex';
     drawer.setAttribute('data-drawer-pack', targetPack.id);
+    const { cols, rowEndIdx } = resolvePackDrawerAnchor(packGrid, cards, targetIdx);
+    if (cols > 0) lastObservedGridCols = cols;
+    moveDrawerAfterAnchor(cards[rowEndIdx], drawer);
 
     const ms = getPackMotionState(targetPack);
     const { catalog, scenes, activeScene, hasAnyCustom } = ms;
     const isActivePack = !!(p.config && targetPack.id === p.config.packId);
-    const showSpeeds = state.speedVisibleByPack[targetPack.id] !== false; // default ON
+    const showSpeeds = !!state.speedVisibleByPack[targetPack.id]; // default OFF
     const q = state.motionQuery.trim().toLowerCase();
     const cardsSig = targetPack.id + '|' + catalog.map((m) => m.id).join(',') + '|' + (p.daemonOnline ? '1' : '0');
 
@@ -1587,7 +1728,7 @@
     const speedBtn = drawer.querySelector('#btn-motion-speed-toggle');
     speedBtn.textContent = showSpeeds
       ? '倍速微调：开'
-      : (customSpeedCount > 0 ? ('倍速微调 (' + customSpeedCount + ')') : '倍速微调：关');
+      : (customSpeedCount > 0 ? ('倍速微调：关 (' + customSpeedCount + ')') : '倍速微调：关');
     speedBtn.classList.toggle('active', showSpeeds);
     speedBtn.onclick = () => {
       state.speedVisibleByPack[targetPack.id] = !showSpeeds;
@@ -1676,14 +1817,11 @@
           savePolicyField(targetPack.id, { busyFollowWork: true });
           return;
         }
-        if (sk === 'busy' && scenes.busy.followWorking) {
-          savePolicyField(targetPack.id, { busyFollowWork: false });
-        }
         if (val === 'default') {
-          saveSceneClips(targetPack, sk, []);
+          saveSceneClips(targetPack, sk, [], { clearFollow: true });
         } else {
           const seed = scenes[sk].customClips.length > 0 ? scenes[sk].customClips : scenes[sk].defaultClips;
-          saveSceneClips(targetPack, sk, seed.length > 0 ? seed : catalog.map((m) => m.id));
+          saveSceneClips(targetPack, sk, seed.length > 0 ? seed : catalog.map((m) => m.id), { clearFollow: true });
         }
       };
     });
@@ -1812,7 +1950,7 @@
         let next = effPool.slice();
         if (selected) {
           if (next.length <= 1) {
-            showToast('每个状态至少保留 1 个动作');
+            saveSceneClips(targetPack, activeScene, []);
             return;
           }
           next = next.filter((id) => id !== clipId);
@@ -1918,11 +2056,17 @@
 
   $('btn-toggle-packs').addEventListener('click', () => {
     state.packsExpanded = !state.packsExpanded;
-    if (state.payload) renderPacks(state.payload);
+    if (state.payload) {
+      renderPacks(state.payload);
+      renderMotionDrawer(state.payload);
+    }
   });
   $('pack-search').addEventListener('input', (ev) => {
     state.packQuery = ev.target.value || '';
-    if (state.payload) renderPacks(state.payload);
+    if (state.payload) {
+      renderPacks(state.payload);
+      renderMotionDrawer(state.payload);
+    }
   });
 
   document.querySelectorAll('#runtime-mode-group button').forEach((btn) => {
@@ -1992,7 +2136,6 @@
     } catch (e) {
       const msg = (e && e.message) ? ('连接守护进程失败：' + e.message) : '无法获取 AGY Pet 状态，请检查本地服务是否运行。';
       showInitError(msg);
-      showToast(msg, true);
     }
   }
 

@@ -511,7 +511,14 @@ func (s *Server) hasPendingTaskReports() bool {
 func (s *Server) clearPendingTaskReports() {
 	s.reportQueueMu.Lock()
 	s.reportQueue = nil
+	s.reportQueueGen.Add(1)
 	s.reportQueueMu.Unlock()
+	if s.reportQueueWake != nil {
+		select {
+		case s.reportQueueWake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (s *Server) enqueueTaskReport(item queuedTaskReport) {
@@ -537,24 +544,58 @@ func (s *Server) enqueueTaskReport(item queuedTaskReport) {
 	}
 }
 
-func (s *Server) popTaskReport() (queuedTaskReport, bool) {
+func (s *Server) popTaskReport() (queuedTaskReport, uint64, bool) {
 	s.reportQueueMu.Lock()
 	defer s.reportQueueMu.Unlock()
 	if len(s.reportQueue) == 0 {
-		return queuedTaskReport{}, false
+		return queuedTaskReport{}, s.reportQueueGen.Load(), false
 	}
 	item := s.reportQueue[0]
 	s.reportQueue = s.reportQueue[1:]
 	if len(s.reportQueue) == 0 {
 		s.reportQueue = nil
 	}
-	return item, true
+	return item, s.reportQueueGen.Load(), true
+}
+
+func (s *Server) waitVoiceIdleOrWake() (closed bool) {
+	for {
+		if s.closeCtx != nil && s.closeCtx.Err() != nil {
+			return true
+		}
+		if !s.hasActiveVoiceTurn() || !s.hasPendingTaskReports() {
+			return false
+		}
+		waitTimer := time.NewTimer(100 * time.Millisecond)
+		if s.closeCtx != nil {
+			select {
+			case <-s.closeCtx.Done():
+				waitTimer.Stop()
+				return true
+			case <-s.voiceDoneWake:
+				waitTimer.Stop()
+			case <-s.reportQueueWake:
+				waitTimer.Stop()
+			case <-waitTimer.C:
+			}
+		} else {
+			select {
+			case <-s.voiceDoneWake:
+				waitTimer.Stop()
+			case <-s.reportQueueWake:
+				waitTimer.Stop()
+			case <-waitTimer.C:
+			}
+		}
+	}
 }
 
 func (s *Server) runTaskReportWorker() {
 	for {
-		item, ok := s.popTaskReport()
-		if !ok {
+		if s.closeCtx != nil && s.closeCtx.Err() != nil {
+			return
+		}
+		if !s.hasPendingTaskReports() {
 			if s.closeCtx == nil {
 				return
 			}
@@ -565,10 +606,20 @@ func (s *Server) runTaskReportWorker() {
 				continue
 			}
 		}
+		if s.waitVoiceIdleOrWake() {
+			return
+		}
+		if s.hasActiveVoiceTurn() {
+			continue
+		}
+		item, queueGen, ok := s.popTaskReport()
+		if !ok {
+			continue
+		}
 		if s.closeCtx != nil && s.closeCtx.Err() != nil {
 			return
 		}
-		s.executeQueuedTaskReport(item)
+		s.executeQueuedTaskReport(item, queueGen)
 		if s.hasPendingTaskReports() && (s.closeCtx == nil || s.closeCtx.Err() == nil) {
 			gapTimer := time.NewTimer(reportQueueGap)
 			if s.closeCtx != nil {
@@ -587,12 +638,19 @@ func (s *Server) runTaskReportWorker() {
 
 // claimSequentialReportTurn waits for any active voice turn to finish naturally without
 // interrupting or canceling it, then claims the next turn generation atomically.
-func (s *Server) claimSequentialReportTurn() (context.Context, uint64, bool) {
+func (s *Server) claimSequentialReportTurn(queueGen uint64) (context.Context, uint64, bool) {
 	for {
 		if s.closeCtx != nil && s.closeCtx.Err() != nil {
 			return nil, 0, false
 		}
+		if s.reportQueueGen.Load() != queueGen {
+			return nil, 0, false
+		}
 		s.voiceMu.Lock()
+		if s.reportQueueGen.Load() != queueGen {
+			s.voiceMu.Unlock()
+			return nil, 0, false
+		}
 		if s.voiceCancel == nil {
 			baseCtx := context.Background()
 			if s.closeCtx != nil {
@@ -745,8 +803,8 @@ func (s *Server) speakTaskReport(
 	})
 }
 
-func (s *Server) executeQueuedTaskReport(item queuedTaskReport) {
-	turnCtx, turnGen, ok := s.claimSequentialReportTurn()
+func (s *Server) executeQueuedTaskReport(item queuedTaskReport, queueGen uint64) {
+	turnCtx, turnGen, ok := s.claimSequentialReportTurn(queueGen)
 	if !ok {
 		return
 	}
@@ -755,6 +813,9 @@ func (s *Server) executeQueuedTaskReport(item queuedTaskReport) {
 		s.reportGen.CompareAndSwap(turnGen, 0)
 		s.finishVoiceTurn(turnGen)
 	}()
+	if s.reportQueueGen.Load() != queueGen {
+		return
+	}
 
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)

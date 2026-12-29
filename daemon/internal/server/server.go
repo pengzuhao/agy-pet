@@ -81,6 +81,7 @@ type Server struct {
 
 	reportQueueMu   sync.Mutex
 	reportQueue     []queuedTaskReport
+	reportQueueGen  atomic.Uint64
 	reportQueueWake chan struct{}
 	voiceDoneWake   chan struct{}
 
