@@ -986,7 +986,7 @@ func (m *Machine) Interact(action, _ string, count int) InteractResult {
 			m.cancelSleepTimerLocked()
 		}
 		text := p.PickLineForUser("pet", cfg.UserNickname)
-		b := m.newBubbleLocked(text, p.EmotionForState(model.StateHappy), 5000, "interact")
+		b := m.newBubbleLocked(text, p.EmotionForState(model.StateHappy), 8500, "interact")
 		m.bubble = b
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
@@ -1037,7 +1037,7 @@ func (m *Machine) Interact(action, _ string, count int) InteractResult {
 			m.scheduleFallbackLocked(m.opts.IdleFallbackDelay, nextState)
 			m.cancelSleepTimerLocked()
 		}
-		b := m.newBubbleLocked(text, emotion, 4500, "interact")
+		b := m.newBubbleLocked(text, emotion, 8500, "interact")
 		m.bubble = b
 		snap := m.snapshotLocked()
 		m.mu.Unlock()
@@ -1067,7 +1067,7 @@ func (m *Machine) Interact(action, _ string, count int) InteractResult {
 			m.scheduleFallbackLocked(m.opts.IdleFallbackDelay, model.StateHappy)
 			m.cancelSleepTimerLocked()
 		}
-		b := m.newBubbleLocked(text, p.EmotionForState(model.StateHappy), 5000, "interact")
+		b := m.newBubbleLocked(text, p.EmotionForState(model.StateHappy), 8500, "interact")
 		m.bubble = b
 		snap := m.snapshotLocked()
 		m.mu.Unlock()

@@ -139,6 +139,15 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 			em = model.EmotionWorried
 		}
 		shouldSpeak := cfg.TaskReportMode == model.TaskReportAll && cfg.TTSEnabled && rawSummary != ""
+		if shouldSpeak && !ev.IsError {
+			if suppress, reason := isRoutineWaitingOrPollingReport(preparedSummary); suppress {
+				shouldSpeak = false
+				log.Printf("voice task_report downgraded_to_bubble: agent=%s convID=%s reason=%s", ev.AgentName, ev.ConversationID, reason)
+			} else if !s.allowBackgroundVoice(ev.ConversationID) {
+				shouldSpeak = false
+				log.Printf("voice task_report downgraded_to_bubble: agent=%s convID=%s reason=session_voice_cooldown", ev.AgentName, ev.ConversationID)
+			}
+		}
 		if shouldSpeak {
 			finalState := nextState
 			finalFallback := 5 * time.Second

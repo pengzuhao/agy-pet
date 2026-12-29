@@ -331,4 +331,87 @@ final class CompanionModelTests: XCTestCase {
         XCTAssertEqual(bubble.bubbleStack[0].text, "线上节点完全没受影响。")
         XCTAssertEqual(bubble.bubbleStack[1].conversationId, "conv-2")
     }
+
+    func testDisplayAgentLabelFiltersDefaultHostVariants() {
+        XCTAssertNil(BubblePanelController.displayAgentLabel("Antigravity"))
+        XCTAssertNil(BubblePanelController.displayAgentLabel("AGY"))
+        XCTAssertNil(BubblePanelController.displayAgentLabel("Antigravity (AGY)"))
+        XCTAssertNil(BubblePanelController.displayAgentLabel("  antigravity (agy)  "))
+        XCTAssertNil(BubblePanelController.displayAgentLabel(""))
+        XCTAssertNil(BubblePanelController.displayAgentLabel(nil))
+
+        XCTAssertEqual(BubblePanelController.displayAgentLabel("Claude Code"), "Claude")
+        XCTAssertEqual(BubblePanelController.displayAgentLabel("claude-code"), "Claude")
+        XCTAssertEqual(BubblePanelController.displayAgentLabel("Cursor"), "Cursor")
+        XCTAssertEqual(BubblePanelController.displayAgentLabel("Codex"), "Codex")
+    }
+
+    @MainActor
+    func testTaskReportBubbleSchemeALayoutOrderAndNoLegacyBadge() {
+        func collectLabels(in view: NSView) -> [NSTextField] {
+            var result: [NSTextField] = []
+            if let tf = view as? NSTextField {
+                result.append(tf)
+            }
+            for sub in view.subviews {
+                result.append(contentsOf: collectLabels(in: sub))
+            }
+            return result
+        }
+
+        let bubble = BubblePanelController()
+        bubble.pushBubble(BubblePayload(
+            id: "scheme-a-1",
+            text: "正在等待重试",
+            emotion: "neutral",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "mymacs",
+            sessionTitle: "Generate 10s video with minimax h3 in Colab",
+            agentName: "Antigravity (AGY)"
+        ))
+
+        bubble.rootView.layoutSubtreeIfNeeded()
+        let labels = collectLabels(in: bubble.rootView)
+        let texts = labels.map(\.stringValue)
+
+        XCTAssertTrue(texts.contains("mymacs"))
+        XCTAssertTrue(texts.contains("正在等待重试"))
+        XCTAssertTrue(texts.contains("↳ Generate 10s video with minimax h3 in Colab"))
+        XCTAssertFalse(texts.contains("✅ 任务汇报"))
+        XCTAssertFalse(texts.contains("⚠️ 任务异常"))
+        XCTAssertFalse(texts.contains("Antigravity (AGY)"))
+
+        guard let bodyLabel = labels.first(where: { $0.stringValue == "正在等待重试" }),
+              let footerLabel = labels.first(where: { $0.stringValue == "↳ Generate 10s video with minimax h3 in Colab" }) else {
+            return XCTFail("Expected body and footer labels in Scheme A task report bubble")
+        }
+        let bodyRect = bubble.rootView.convert(bodyLabel.bounds, from: bodyLabel)
+        let footerRect = bubble.rootView.convert(footerLabel.bounds, from: footerLabel)
+        XCTAssertGreaterThan(footerRect.minY, bodyRect.minY)
+
+        bubble.pushBubble(BubblePayload(
+            id: "scheme-a-err",
+            text: "公证失败",
+            emotion: "worried",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "openDict",
+            agentName: "Antigravity (AGY)"
+        ), replaceStack: true)
+        let errTexts = collectLabels(in: bubble.rootView).map(\.stringValue)
+        XCTAssertTrue(errTexts.contains("· 异常"))
+
+        bubble.pushBubble(BubblePayload(
+            id: "scheme-a-claude",
+            text: "单测全绿",
+            emotion: "happy",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "agy-pet",
+            agentName: "Claude Code"
+        ), replaceStack: true)
+        let claudeTexts = collectLabels(in: bubble.rootView).map(\.stringValue)
+        XCTAssertTrue(claudeTexts.contains("Claude"))
+    }
 }

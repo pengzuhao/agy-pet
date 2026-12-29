@@ -12,6 +12,8 @@ import (
 func TestCachePutEvictAndCueLookup(t *testing.T) {
 	t.Setenv("AGY_PET_TTS_CACHE_DIR", "off")
 	root := t.TempDir()
+	t.Setenv("AGY_PET_DATA_DIR", root)
+	t.Setenv("AGY_PET_VOICE_DATA_DIR", "")
 	cuesDir := filepath.Join(root, "voice-engine", "cues")
 	if err := os.MkdirAll(cuesDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -140,6 +142,8 @@ func TestL1DiskCachePersistenceLatencyAndLRUEviction(t *testing.T) {
 func TestSemanticCueVariantAntiRepeatRotation(t *testing.T) {
 	t.Setenv("AGY_PET_TTS_CACHE_DIR", "off")
 	root := t.TempDir()
+	t.Setenv("AGY_PET_DATA_DIR", root)
+	t.Setenv("AGY_PET_VOICE_DATA_DIR", "")
 	voiceDir := filepath.Join(root, "voice-engine", "cues", "neko_sweet")
 	if err := os.MkdirAll(voiceDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -210,5 +214,51 @@ func TestRandomTTSAudioIDsAreUnpredictableHex(t *testing.T) {
 	ttsID := cache.PutTTS("random-key-1", []byte("RIFF-TTS"))
 	if !hexIDRe.MatchString(ttsID) {
 		t.Fatalf("expected PutTTS random 128-bit hex ID, got %q", ttsID)
+	}
+}
+
+func TestVoiceDataCuesDirOverridesMinimalBundleCuesDir(t *testing.T) {
+	t.Setenv("AGY_PET_TTS_CACHE_DIR", "off")
+	bundleRoot := t.TempDir()
+	dataDir := t.TempDir()
+	t.Setenv("AGY_PET_DATA_DIR", dataDir)
+	t.Setenv("AGY_PET_VOICE_DATA_DIR", "")
+
+	bundleCues := filepath.Join(bundleRoot, "voice-engine", "cues")
+	if err := os.MkdirAll(filepath.Join(bundleCues, "neko_sweet"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleCues, "error.wav"), []byte("RIFF-NEKO-ERROR"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleCues, "neko_sweet", "error.wav"), []byte("RIFF-NEKO-ERROR"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lazyDir := filepath.Join(dataDir, "voice-data", "cues", "lazy_oneesan")
+	if err := os.MkdirAll(lazyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(lazyDir, "error.wav"), []byte("RIFF-LAZY-ERROR"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cache := NewCache(8, bundleRoot)
+	defer cache.Close()
+
+	if url := cache.CueURLForVoice("error", "lazy_oneesan"); url != "/audio/cue-lazy_oneesan--error.wav" {
+		t.Fatalf("expected lazy_oneesan cue URL from voice-data, got %s", url)
+	}
+	got, ok := cache.Get("cue-lazy_oneesan--error.wav")
+	if !ok || string(got) != "RIFF-LAZY-ERROR" {
+		t.Fatalf("expected RIFF-LAZY-ERROR, got %q (ok=%v)", got, ok)
+	}
+
+	if url := cache.CueURLForVoice("error", "neko_sweet"); url != "/audio/cue-neko_sweet--error.wav" {
+		t.Fatalf("expected neko_sweet cue URL from bundle fallback, got %s", url)
+	}
+	gotNeko, ok := cache.Get("cue-neko_sweet--error.wav")
+	if !ok || string(gotNeko) != "RIFF-NEKO-ERROR" {
+		t.Fatalf("expected RIFF-NEKO-ERROR, got %q (ok=%v)", gotNeko, ok)
 	}
 }

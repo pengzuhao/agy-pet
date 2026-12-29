@@ -357,6 +357,7 @@ final class BubbleIconButton: NSView {
 
     private let diameter: CGFloat
     private let lightTheme: Bool
+    private let borderlessRest: Bool
     private let label: NSTextField
     private var trackingArea: NSTrackingArea?
     private var isHovered = false { didSet { updateAppearance() } }
@@ -364,9 +365,10 @@ final class BubbleIconButton: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    init(symbol: String, diameter: CGFloat, fontSize: CGFloat, lightTheme: Bool = false) {
+    init(symbol: String, diameter: CGFloat, fontSize: CGFloat, lightTheme: Bool = false, borderlessRest: Bool = false) {
         self.diameter = diameter
         self.lightTheme = lightTheme
+        self.borderlessRest = borderlessRest
         self.label = NSTextField(labelWithString: symbol)
         super.init(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
 
@@ -409,6 +411,9 @@ final class BubbleIconButton: NSView {
                 : CompanionStudioTheme.primaryTintFill
             layer?.backgroundColor = CompanionStudioTheme.cgColor(hoverBg, for: self)
             label.textColor = CompanionStudioTheme.primary
+        } else if borderlessRest {
+            layer?.backgroundColor = NSColor.clear.cgColor
+            label.textColor = NSColor.tertiaryLabelColor
         } else {
             let restBg = CompanionStudioTheme.adaptive(
                 light: NSColor.labelColor.withAlphaComponent(0.06),

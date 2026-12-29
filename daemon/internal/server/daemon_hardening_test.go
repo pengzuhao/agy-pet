@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/pengzuhao/agy-pet/daemon/internal/model"
+	"github.com/pengzuhao/agy-pet/daemon/internal/personas"
 	"github.com/pengzuhao/agy-pet/daemon/internal/tts"
+	"github.com/pengzuhao/agy-pet/daemon/internal/voices"
 )
 
 func TestTaskReportContentHashDedupLongWindowEmptyConvAndExternalAgent(t *testing.T) {
@@ -464,5 +466,364 @@ func TestVoiceTranscribeEmptyTextForcesFilteredTrue(t *testing.T) {
 				t.Fatalf("expected ok=true filtered=true text=\"\" filterReason=%q, got %+v", tc.wantReason, out)
 			}
 		})
+	}
+}
+
+func TestPostToolUseErrorDoesNotEmitVoiceCue(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	rCfg, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"taskReportMode":"all","ttsEnabled":true}`))
+	if err != nil || rCfg.StatusCode != http.StatusOK {
+		t.Fatalf("set config failed: err=%v resp=%v", err, rCfg)
+	}
+	rCfg.Body.Close()
+
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	resp, err := h.client.Post(h.baseURL+"/api/hooks/PostToolUse", "application/json",
+		strings.NewReader(`{"conversation_id":"conv-tool-err-1","tool_call":{"name":"run_command"},"error":"HTTP 503"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/hooks/PostToolUse failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	deadline := time.After(250 * time.Millisecond)
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				t.Fatalf("PostToolUse error MUST NOT emit audio_play voice cue, got %s", string(ev.Data))
+			}
+		case <-deadline:
+			return
+		}
+	}
+}
+
+func TestBackgroundWaitingAndPeriodicPollingDowngradedToSilentBubble(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	rCfg, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"taskReportMode":"all","ttsEnabled":true}`))
+	if err != nil || rCfg.StatusCode != http.StatusOK {
+		t.Fatalf("set config failed: err=%v resp=%v", err, rCfg)
+	}
+	rCfg.Body.Close()
+
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	suppressed := []struct {
+		convID string
+		text   string
+	}{
+		{"bg-wait-1", "[Waiting for H100 retry result (total attempt 15).]"},
+		{"bg-wait-2", "第 15 次尝试 H100 仍为 HTTP 503，继续等待下一次自动尝试。"},
+		{"bg-poll-1", "[巡检 4/6 · 00:02] 核心业务全部正常，ALB 全 200，零报错零重启，飞书零告警。"},
+		{"bg-wait-3", "等待 agy-hub 和 agy-memloom 完成。"},
+	}
+
+	for _, tc := range suppressed {
+		h.srv.announceTaskCompletion(tc.convID, "", "任务", "NO_TOOL_CALL", "", tc.text)
+	}
+
+	quietDeadline := time.After(250 * time.Millisecond)
+	seenBubble := 0
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				t.Fatalf("routine waiting/polling report MUST downgrade to silent bubble, got audio_play: %s", string(ev.Data))
+			}
+			if ev.Type == "bubble" {
+				seenBubble++
+			}
+		case <-quietDeadline:
+			goto checkPositive
+		}
+	}
+checkPositive:
+	if seenBubble == 0 {
+		t.Fatal("expected downgraded waiting/polling reports to emit silent bubble events")
+	}
+
+	// Positive guard 1: periodic patrol with genuine failure MUST still speak.
+	h.srv.announceTaskCompletion("bg-poll-alert", "", "巡检", "NO_TOOL_CALL", "", "[巡检 4/6 · 00:02] 发现异常：pod OOMKilled 触发飞书告警")
+	waitForTTS := func(label string) {
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-sseCh:
+				if ev.Type == "audio_play" {
+					var ap model.AudioPlayEvent
+					_ = json.Unmarshal(ev.Data, &ap)
+					if strings.HasPrefix(ap.URL, "/audio/tts-") {
+						return
+					}
+				}
+			case <-deadline:
+				t.Fatalf("expected TTS audio_play for %s", label)
+			}
+		}
+	}
+	waitForTTS("periodic patrol with genuine OOM/alert")
+
+	// Positive guard 2: user-dispatched task MUST still speak even if wording looks like waiting.
+	h.srv.trackDispatchedTask("disp-wait-ok", "蹲卡", "dispatch_app")
+	h.srv.announceTaskCompletion("disp-wait-ok", "", "蹲卡", "NO_TOOL_CALL", "", "等待下一轮结果，先汇报一声。")
+	waitForTTS("dispatched task")
+}
+
+func TestBackgroundSessionVoiceCooldownAndQueueCoalescing(t *testing.T) {
+	h := newTestHarness(t, nil)
+
+	rCfg, err := h.client.Post(h.baseURL+"/api/config", "application/json", strings.NewReader(`{"taskReportMode":"all","ttsEnabled":true}`))
+	if err != nil || rCfg.StatusCode != http.StatusOK {
+		t.Fatalf("set config failed: err=%v resp=%v", err, rCfg)
+	}
+	rCfg.Body.Close()
+
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	waitTTS := func(label string) model.AudioPlayEvent {
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-sseCh:
+				if ev.Type == "audio_play" {
+					var ap model.AudioPlayEvent
+					_ = json.Unmarshal(ev.Data, &ap)
+					if strings.HasPrefix(ap.URL, "/audio/tts-") {
+						return ap
+					}
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for TTS audio_play: %s", label)
+			}
+		}
+	}
+
+	// 1. Same convID within 90s cooldown: first normal Stop speaks, second downgrades to silent bubble.
+	h.srv.announceTaskCompletion("cool-conv-1", "", "任务一", "NO_TOOL_CALL", "", "第一轮改动已经完成，单测全部通过。")
+	first := waitTTS("first normal Stop")
+	if !strings.Contains(first.Text, "第一轮改动") {
+		t.Fatalf("unexpected first spoken report: %+v", first)
+	}
+
+	h.srv.announceTaskCompletion("cool-conv-1", "", "任务二", "NO_TOOL_CALL", "", "第二轮优化也完成了，界面已经更新。")
+	quietDeadline := time.After(250 * time.Millisecond)
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				t.Fatalf("second normal Stop on same convID within cooldown MUST NOT speak: %s", string(ev.Data))
+			}
+		case <-quietDeadline:
+			goto checkErrorBypass
+		}
+	}
+checkErrorBypass:
+
+	// 2. Error completion on the same convID bypasses session cooldown and still speaks.
+	h.srv.announceTaskCompletion("cool-conv-1", "", "任务三", "ERROR", "build failed", "构建失败请检查。")
+	errPlayed := waitTTS("error Stop bypassing cooldown")
+	if !strings.Contains(errPlayed.Text, "构建失败") && !strings.Contains(errPlayed.Text, "翻车") {
+		t.Fatalf("unexpected error spoken report: %+v", errPlayed)
+	}
+
+	// 3. Queue coalescing: while a voice turn is active, two enqueued reports for the same convID
+	// collapse into a single latest report.
+	_, activeGen := h.srv.beginVoiceTurn()
+	h.srv.enqueueTaskReport(queuedTaskReport{
+		agentName:          "Antigravity",
+		fallbackReportText: "旧版本进度汇报",
+		emotion:            model.EmotionHappy,
+		source:             model.BubbleSource{ConversationID: "coalesce-1", ProjectName: "agy-pet"},
+	})
+	h.srv.enqueueTaskReport(queuedTaskReport{
+		agentName:          "Antigravity",
+		fallbackReportText: "最新终态汇报",
+		emotion:            model.EmotionHappy,
+		source:             model.BubbleSource{ConversationID: "coalesce-1", ProjectName: "agy-pet"},
+	})
+
+	h.srv.reportQueueMu.Lock()
+	qLen := len(h.srv.reportQueue)
+	h.srv.reportQueueMu.Unlock()
+	if qLen != 1 {
+		t.Fatalf("expected same-convID queued reports to coalesce into 1 item, got %d", qLen)
+	}
+
+	h.srv.finishVoiceTurn(activeGen)
+	latest := waitTTS("coalesced latest report")
+	if !strings.Contains(latest.Text, "最新终态汇报") {
+		t.Fatalf("expected coalesced report to speak latest text, got %q", latest.Text)
+	}
+
+	postDeadline := time.After(450 * time.Millisecond)
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				t.Fatalf("expected no duplicate audio_play after coalesced report, got %s", string(ev.Data))
+			}
+		case <-postDeadline:
+			return
+		}
+	}
+}
+
+func TestInteractDoesNotInterruptActiveVoiceTurnAndHoldsPlaybackWindow(t *testing.T) {
+	h := newTestHarness(t, nil)
+	wav := buildValidPCMWav(300 * time.Millisecond)
+	h.ttsMgr.Close()
+	h.ttsMgr = tts.NewManager(tts.Options{
+		BaseURL: "http://mock-interact-hold.local",
+		HTTPClient: inMemClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/health":
+				_, _ = w.Write([]byte(`{"ok":true,"modelLoaded":true}`))
+			case "/synthesize":
+				w.Header().Set("Content-Type", "audio/wav")
+				_, _ = w.Write(wav)
+			case "/cancel":
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			default:
+				http.NotFound(w, r)
+			}
+		})),
+		DisableSpawn: true,
+	})
+	h.srv.deps.TTS = h.ttsMgr
+	if err := h.ttsMgr.Warmup(context.Background()); err != nil {
+		t.Fatalf("Warmup failed: %v", err)
+	}
+
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	resp1, err := h.client.Post(h.baseURL+"/api/interact", "application/json", strings.NewReader(`{"action":"poke"}`))
+	if err != nil || resp1.StatusCode != http.StatusOK {
+		t.Fatalf("first interact failed: err=%v resp=%v", err, resp1)
+	}
+	resp1.Body.Close()
+
+	// Wait for first TTS audio_play and verify voice turn stays active during playback window.
+	firstDeadline := time.After(2 * time.Second)
+	gotFirst := false
+	for !gotFirst {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				var ap model.AudioPlayEvent
+				_ = json.Unmarshal(ev.Data, &ap)
+				if !strings.HasPrefix(ap.URL, "/audio/tts-") || !ap.Interrupt {
+					t.Fatalf("expected first interact to emit interrupting /audio/tts-*, got %+v", ap)
+				}
+				gotFirst = true
+			}
+		case <-firstDeadline:
+			t.Fatal("timed out waiting for first interact audio_play")
+		}
+	}
+	if !h.srv.hasActiveVoiceTurn() {
+		t.Fatal("expected handleInteract to hold active voice turn for wav playback duration")
+	}
+
+	// Second click during playback MUST NOT emit audio_stop or interrupt the first sentence.
+	resp2, err := h.client.Post(h.baseURL+"/api/interact", "application/json", strings.NewReader(`{"action":"pet"}`))
+	if err != nil || resp2.StatusCode != http.StatusOK {
+		t.Fatalf("second interact failed: err=%v resp=%v", err, resp2)
+	}
+	resp2.Body.Close()
+
+	gotSecond := false
+	secondDeadline := time.After(1 * time.Second)
+	for !gotSecond {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_stop" {
+				t.Fatalf("second interact must NOT emit audio_stop while first speech plays: %s", string(ev.Data))
+			}
+			if ev.Type == "audio_play" {
+				var ap model.AudioPlayEvent
+				_ = json.Unmarshal(ev.Data, &ap)
+				if ap.Interrupt {
+					t.Fatalf("second interact during active voice turn must set Interrupt=false, got %+v", ap)
+				}
+				gotSecond = true
+			}
+		case <-secondDeadline:
+			t.Fatal("timed out waiting for non-interrupting second interact audio_play")
+		}
+	}
+
+	// After the 300ms + 150ms hold window expires, active voice turn must be released cleanly.
+	releaseDeadline := time.Now().Add(1200 * time.Millisecond)
+	for time.Now().Before(releaseDeadline) && h.srv.hasActiveVoiceTurn() {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if h.srv.hasActiveVoiceTurn() {
+		t.Fatal("expected handleInteract to release active voice turn after playback window")
+	}
+}
+
+func TestInteractUsesCachedFullTTSWhileSleeping(t *testing.T) {
+	h := newTestHarness(t, nil)
+	cfg := h.srv.deps.ConfigStore.Get()
+	p := personas.MustGet(cfg.PersonaID)
+	voiceID := voices.ResolveVoiceID(cfg.VoiceID)
+	spd := voiceSpeed(voiceID)
+	em := p.EmotionForState(model.StateHappy)
+
+	// Pre-populate cache for all pet lines of the current persona so whichever line PickLineForUser chooses hits L0/L1.
+	wav := buildValidPCMWav(200 * time.Millisecond)
+	for i := 0; i < 16; i++ {
+		line := p.PickLineForUser("pet", cfg.UserNickname)
+		_, spoken, providerID, key, ok := h.srv.resolveTTSSpokenAndKey(line, voiceID, em, spd)
+		if !ok || spoken == "" || providerID == "" {
+			t.Fatalf("expected valid TTS cache key for line %q", line)
+		}
+		h.srv.deps.AudioCache.PutTTS(key, wav)
+	}
+
+	// Ensure TTS engine is sleeping.
+	if h.srv.deps.TTS.Status() != tts.StatusSleeping {
+		h.srv.deps.TTS.Shutdown(context.Background())
+	}
+
+	sseCh, unsub := h.hub.Subscribe()
+	defer unsub()
+
+	resp, err := h.client.Post(h.baseURL+"/api/interact", "application/json", strings.NewReader(`{"action":"pet","count":1}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("sleeping cached interact failed: err=%v resp=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "audio_play" {
+				var ap model.AudioPlayEvent
+				_ = json.Unmarshal(ev.Data, &ap)
+				if !strings.HasPrefix(ap.URL, "/audio/tts-") {
+					t.Fatalf("expected cached full TTS URL (/audio/tts-*) while sleeping, got %+v", ap)
+				}
+				if ap.Text != "" {
+					t.Fatalf("expected empty AudioPlayEvent.Text to avoid duplicate bubble, got %+v", ap)
+				}
+				// Wait for playback hold window to release cleanly.
+				rel := time.Now().Add(900 * time.Millisecond)
+				for time.Now().Before(rel) && h.srv.hasActiveVoiceTurn() {
+					time.Sleep(15 * time.Millisecond)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for cached TTS audio_play while sleeping")
+		}
 	}
 }

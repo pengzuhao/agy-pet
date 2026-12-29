@@ -44,7 +44,7 @@ type Cache struct {
 	order          []string
 	items          map[string][]byte
 	ttsKeys        map[string]string
-	cuesDir        string
+	cuesDirs       []string
 	diskDir        string
 	diskMaxBytes   int64
 	lastCueVariant map[string]string
@@ -75,27 +75,30 @@ func DefaultDiskCacheDir() string {
 	return filepath.Join(home, ".cache", "agy-pet", "tts")
 }
 
-func resolveDefaultCuesDir(repoRoot string) string {
-	repoCues := ""
-	if repoRoot != "" {
-		repoCues = filepath.Join(repoRoot, "voice-engine", "cues")
-		if info, err := os.Stat(repoCues); err == nil && info.IsDir() {
-			return repoCues
-		}
-	}
+func resolveDefaultCuesDirs(repoRoot string) []string {
+	var candidates []string
 	if voiceData := strings.TrimSpace(os.Getenv("AGY_PET_VOICE_DATA_DIR")); voiceData != "" {
-		cand := filepath.Join(voiceData, "cues")
-		if info, err := os.Stat(cand); err == nil && info.IsDir() {
-			return cand
-		}
+		candidates = append(candidates, filepath.Join(voiceData, "cues"))
 	}
 	if dataDir := defaultManagedDataDir(); dataDir != "" {
-		cand := filepath.Join(dataDir, "voice-data", "cues")
-		if info, err := os.Stat(cand); err == nil && info.IsDir() {
-			return cand
+		candidates = append(candidates, filepath.Join(dataDir, "voice-data", "cues"))
+	}
+	if repoRoot != "" {
+		candidates = append(candidates, filepath.Join(repoRoot, "voice-engine", "cues"))
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	var out []string
+	for _, cand := range candidates {
+		cleaned := filepath.Clean(cand)
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		if info, err := os.Stat(cleaned); err == nil && info.IsDir() {
+			seen[cleaned] = struct{}{}
+			out = append(out, cleaned)
 		}
 	}
-	return repoCues
+	return out
 }
 
 func defaultManagedDataDir() string {
@@ -128,12 +131,12 @@ func NewCache(maxSize int, repoRoot string) *Cache {
 	if maxSize <= 0 {
 		maxSize = 64
 	}
-	cuesDir := resolveDefaultCuesDir(repoRoot)
+	cuesDirs := resolveDefaultCuesDirs(repoRoot)
 	return &Cache{
 		maxSize:        maxSize,
 		items:          make(map[string][]byte, maxSize),
 		ttsKeys:        make(map[string]string, maxSize),
-		cuesDir:        cuesDir,
+		cuesDirs:       cuesDirs,
 		diskDir:        DefaultDiskCacheDir(),
 		diskMaxBytes:   DefaultDiskCacheMaxBytes,
 		lastCueVariant: make(map[string]string),
@@ -334,16 +337,18 @@ func (c *Cache) Get(rawID string) ([]byte, bool) {
 	}
 	c.mu.RUnlock()
 
-	if c.cuesDir == "" {
+	if len(c.cuesDirs) == 0 {
 		return nil, false
 	}
 	cueName := strings.TrimPrefix(id, "cue-")
 	if voiceID, name, ok := strings.Cut(cueName, "--"); ok && strings.HasPrefix(id, "cue-") {
 		if safeIDPattern.MatchString(voiceID) && safeIDPattern.MatchString(name) {
-			for _, vdir := range voiceDirCandidates(voiceID) {
-				voiceCuePath := filepath.Join(c.cuesDir, vdir, name+".wav")
-				if data, err := os.ReadFile(voiceCuePath); err == nil {
-					return data, true
+			for _, dir := range c.cuesDirs {
+				for _, vdir := range voiceDirCandidates(voiceID) {
+					voiceCuePath := filepath.Join(dir, vdir, name+".wav")
+					if data, err := os.ReadFile(voiceCuePath); err == nil {
+						return data, true
+					}
 				}
 			}
 		}
@@ -352,27 +357,30 @@ func (c *Cache) Get(rawID string) ([]byte, bool) {
 	if !safeIDPattern.MatchString(cueName) {
 		return nil, false
 	}
-	cuePath := filepath.Join(c.cuesDir, cueName+".wav")
-	data, err := os.ReadFile(cuePath)
-	if err != nil {
-		return nil, false
+	for _, dir := range c.cuesDirs {
+		cuePath := filepath.Join(dir, cueName+".wav")
+		if data, err := os.ReadFile(cuePath); err == nil {
+			return data, true
+		}
 	}
-	return data, true
+	return nil, false
 }
 
 // CueURL returns the HTTP path for a root cue if its WAV file (or variant/alias) exists, or empty string.
 func (c *Cache) CueURL(cue string) string {
-	if c.cuesDir == "" || !safeIDPattern.MatchString(cue) {
+	if len(c.cuesDirs) == 0 || !safeIDPattern.MatchString(cue) {
 		return ""
 	}
 	canonical := string(model.CanonicalCue(model.Cue(cue)))
-	for _, cand := range cueNameCandidates(cue) {
-		if variants := scanCueVariants(c.cuesDir, cand); len(variants) > 0 {
-			picked := c.pickVariant("root|"+canonical, variants)
-			return "/audio/" + picked + ".wav"
-		}
-		if _, err := os.Stat(filepath.Join(c.cuesDir, cand+".wav")); err == nil {
-			return "/audio/" + cand + ".wav"
+	for _, dir := range c.cuesDirs {
+		for _, cand := range cueNameCandidates(cue) {
+			if variants := scanCueVariants(dir, cand); len(variants) > 0 {
+				picked := c.pickVariant("root|"+canonical, variants)
+				return "/audio/" + picked + ".wav"
+			}
+			if _, err := os.Stat(filepath.Join(dir, cand+".wav")); err == nil {
+				return "/audio/" + cand + ".wav"
+			}
 		}
 	}
 	return ""
@@ -382,22 +390,24 @@ func (c *Cache) CueURL(cue string) string {
 // supporting both v2 semantic slots (pet/poke/poke_burst/jealous/happy/error/alert/listen) and v1 aliases
 // (meow->pet, hm->poke, hiss->jealous), falling back to <cue>.wav and root cues/.
 func (c *Cache) CueURLForVoice(cue, voiceID string) string {
-	if c.cuesDir == "" || !safeIDPattern.MatchString(cue) {
+	if len(c.cuesDirs) == 0 || !safeIDPattern.MatchString(cue) {
 		return ""
 	}
 	canonical := string(model.CanonicalCue(model.Cue(cue)))
 	cands := cueNameCandidates(cue)
 
 	if voiceID != "" && safeIDPattern.MatchString(voiceID) {
-		for _, vdir := range voiceDirCandidates(voiceID) {
-			dir := filepath.Join(c.cuesDir, vdir)
-			for _, cand := range cands {
-				if variants := scanCueVariants(dir, cand); len(variants) > 0 {
-					picked := c.pickVariant(vdir+"|"+canonical, variants)
-					return "/audio/cue-" + vdir + "--" + picked + ".wav"
-				}
-				if _, err := os.Stat(filepath.Join(dir, cand+".wav")); err == nil {
-					return "/audio/cue-" + vdir + "--" + cand + ".wav"
+		for _, dir := range c.cuesDirs {
+			for _, vdir := range voiceDirCandidates(voiceID) {
+				vpath := filepath.Join(dir, vdir)
+				for _, cand := range cands {
+					if variants := scanCueVariants(vpath, cand); len(variants) > 0 {
+						picked := c.pickVariant(vdir+"|"+canonical, variants)
+						return "/audio/cue-" + vdir + "--" + picked + ".wav"
+					}
+					if _, err := os.Stat(filepath.Join(vpath, cand+".wav")); err == nil {
+						return "/audio/cue-" + vdir + "--" + cand + ".wav"
+					}
 				}
 			}
 		}

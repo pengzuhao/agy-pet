@@ -73,6 +73,7 @@ type Server struct {
 	voiceCancel             context.CancelFunc
 	voiceLastFinishedAt     time.Time
 	taskReportQuietCooldown time.Duration
+	bgSessionVoiceCooldown  time.Duration
 	voiceGen                atomic.Uint64
 	reportGen               atomic.Uint64
 	audioSeq                atomic.Uint64
@@ -91,6 +92,7 @@ type Server struct {
 	reportedContent map[string]time.Time
 	reportedOrder   []string
 	reportedAnyHash map[string]time.Time
+	bgVoiceSpokenAt map[string]time.Time
 
 	watchPollInterval time.Duration
 	watchStopGrace    time.Duration
@@ -142,12 +144,14 @@ func New(deps Dependencies) *Server {
 		closeCtx:                closeCtx,
 		closeCancel:             closeCancel,
 		taskReportQuietCooldown: defaultTaskReportQuietCooldown,
+		bgSessionVoiceCooldown:  defaultBgSessionVoiceCooldown,
 		reportQueueWake:         make(chan struct{}, 1),
 		voiceDoneWake:           make(chan struct{}, 1),
 		dispatched:              make(map[string]dispatchedTask),
 		reported:                make(map[string]reportedSessionEntry),
 		reportedContent:         make(map[string]time.Time),
 		reportedAnyHash:         make(map[string]time.Time),
+		bgVoiceSpokenAt:         make(map[string]time.Time),
 		watchPollInterval:       3 * time.Second,
 		watchStopGrace:          1500 * time.Millisecond,
 		authToken:               authToken,
@@ -855,18 +859,33 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 			em = res.Bubble.Emotion
 			bubbleText = strings.TrimSpace(res.Bubble.Text)
 		}
-		// Do not interrupt an active task completion voice report on casual clicks.
-		interrupt := !s.isReportSpeaking()
-		if interrupt && cfg.TTSEnabled && bubbleText != "" && s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady {
+		// Do not interrupt an active task report or in-progress voice playback on casual clicks.
+		interrupt := !s.isReportSpeaking() && !s.hasActiveVoiceTurn()
+		voiceID := voices.ResolveVoiceID(cfg.VoiceID)
+		spd := voiceSpeed(voiceID)
+		cachedID, cachedDur, hasCached := "", time.Duration(0), false
+		if interrupt && cfg.TTSEnabled && bubbleText != "" {
+			cachedID, cachedDur, hasCached = s.lookupCachedTTS(bubbleText, voiceID, em, spd)
+		}
+		if interrupt && cfg.TTSEnabled && bubbleText != "" && (hasCached || (s.deps.TTS != nil && s.deps.TTS.Status() == tts.StatusReady)) {
 			turnCtx, turnGen := s.beginVoiceTurn()
-			voiceID := voices.ResolveVoiceID(cfg.VoiceID)
 			fallbackCue := res.Cue
 			go func() {
 				defer s.finishVoiceTurn(turnGen)
-				if id, _, ok := s.synthesizeCached(turnCtx, bubbleText, voiceID, em, voiceSpeed(voiceID)); ok {
+				var id string
+				var wavDur time.Duration
+				var ok bool
+				if hasCached {
+					id, wavDur, ok = cachedID, cachedDur, true
+				} else {
+					id, wavDur, ok = s.synthesizeCached(turnCtx, bubbleText, voiceID, em, spd)
+				}
+				if ok {
 					if turnCtx.Err() != nil || s.voiceGen.Load() != turnGen {
 						return
 					}
+					log.Printf("voice interact_tts: gen=%d action=%s voice=%s emotion=%s id=%s durMs=%d cached=%v text=%q",
+						turnGen, action, voiceID, em, id, wavDur.Milliseconds(), hasCached, bubbleText)
 					// Keep Text empty: Machine.Interact() already broadcast res.Bubble, avoiding duplicate bubbles.
 					s.broadcastAudioPlay(model.AudioPlayEvent{
 						ID:        id,
@@ -877,6 +896,9 @@ func (s *Server) handleInteract(w http.ResponseWriter, r *http.Request) {
 						Emotion:   em,
 						Interrupt: true,
 					})
+					if wavDur > 0 {
+						s.waitForAudioDone(turnCtx, turnGen, time.Now().Add(wavDur+150*time.Millisecond), 15*time.Second)
+					}
 					return
 				}
 				if turnCtx.Err() == nil && s.voiceGen.Load() == turnGen {

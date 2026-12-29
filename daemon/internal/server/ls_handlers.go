@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -729,13 +730,12 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 		}
 		s.deps.Machine.UpsertSessionWithAgent(payload.ConversationID, agents.AgentAGY, agyName, payload.ModelName, payload.Cwd, toolName, effectiveInput, "working")
 		if payload.Error != "" {
-			errBubble := ""
-			if !isSubagent {
-				errBubble = p.PickLineForUser("error", cfg.UserNickname)
-			}
-			s.deps.Machine.SetStateFromHook(model.StateError, errBubble, p.EmotionForState(model.StateError), 5000, "error", 6*time.Second)
-			if !isSubagent {
-				s.emitCue(model.CueError, "", model.EmotionWorried, false)
+			if !s.isReportSpeaking() && !s.hasActiveVoiceTurn() {
+				errBubble := ""
+				if !isSubagent {
+					errBubble = p.PickLineForUser("error", cfg.UserNickname)
+				}
+				s.deps.Machine.SetStateFromHook(model.StateError, errBubble, p.EmotionForState(model.StateError), 5000, "error", 6*time.Second)
 			}
 		} else {
 			s.deps.Machine.SetStateFromHook(model.StateWorking, "", p.EmotionForState(model.StateWorking), 3000, "status", 0)
@@ -965,10 +965,118 @@ func (s *Server) watchDispatchedAppTask(convID, prompt string) {
 }
 
 const (
-	reportContentDedupTTL     = 24 * time.Hour
-	reportContentDedupMaxSize = 512
-	reportEmptyConvCooldown   = 30 * time.Second
+	reportContentDedupTTL         = 24 * time.Hour
+	reportContentDedupMaxSize     = 512
+	reportEmptyConvCooldown       = 30 * time.Second
+	defaultBgSessionVoiceCooldown = 90 * time.Second
 )
+
+var (
+	reRoutineCheckProgress = regexp.MustCompile(`\[巡检\s*\d+\s*/\s*\d+`)
+	reRoutineAttemptN      = regexp.MustCompile(`第\s*\d+\s*(?:次|轮)(?:定时)?(?:重试|尝试|探测|巡检)`)
+	reRoutineProbeWait     = regexp.MustCompile(`当前探测.*(?:仍为|继续等待)`)
+	reRoutineCronLoop      = regexp.MustCompile(`(?:每\s*\d+\s*分钟|定时(?:任务|抢卡|巡检|重试)).*(?:继续|自动恢复|自动续排|正在执行|下一次|汇报)`)
+)
+
+var routineNegatedErrorTerms = []string{
+	"零报错",
+	"无报错",
+	"0 报错",
+	"零告警",
+	"无告警",
+	"没有告警",
+	"没有相关告警",
+	"零重启",
+	"无重启",
+	"零异常",
+	"无异常",
+	"0 异常",
+	"零影响",
+	"因服务重启中断",
+}
+
+var routineRealAlertTerms = []string{
+	"异常",
+	"告警",
+	"报警",
+	"失败",
+	"报错",
+	"崩溃",
+	"故障",
+	"oom",
+	"crashloop",
+	"不可用",
+}
+
+func isRoutineWaitingOrPollingReport(raw string) (bool, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false, ""
+	}
+	lower := strings.ToLower(trimmed)
+
+	// Rule A: intermediate waiting / rescheduling / retry-pending turns.
+	if strings.HasPrefix(lower, "[waiting for ") || strings.HasPrefix(lower, "waiting for ") {
+		return true, "intermediate_wait"
+	}
+	if len([]rune(trimmed)) <= 180 &&
+		(strings.HasPrefix(trimmed, "等待") || strings.HasPrefix(trimmed, "正在等待") || strings.HasPrefix(trimmed, "继续等待")) {
+		return true, "intermediate_wait"
+	}
+	for _, phrase := range []string{
+		"继续等待下一次",
+		"等待下一次自动",
+		"等待下一轮",
+		"正在执行当前探测",
+		"已自动续排",
+		"已自动恢复每",
+	} {
+		if strings.Contains(trimmed, phrase) {
+			return true, "intermediate_wait"
+		}
+	}
+
+	// Rule B: periodic polling heartbeats without any genuine alert/failure keyword.
+	cleaned := lower
+	for _, neg := range routineNegatedErrorTerms {
+		cleaned = strings.ReplaceAll(cleaned, neg, "")
+	}
+	for _, alert := range routineRealAlertTerms {
+		if strings.Contains(cleaned, alert) {
+			return false, ""
+		}
+	}
+	if reRoutineCheckProgress.MatchString(trimmed) ||
+		reRoutineAttemptN.MatchString(trimmed) ||
+		reRoutineProbeWait.MatchString(trimmed) ||
+		reRoutineCronLoop.MatchString(trimmed) {
+		return true, "periodic_polling_heartbeat"
+	}
+	return false, ""
+}
+
+func (s *Server) allowBackgroundVoice(convID string) bool {
+	convID = strings.TrimSpace(convID)
+	if convID == "" || s.bgSessionVoiceCooldown <= 0 {
+		return true
+	}
+	now := time.Now()
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	if s.bgVoiceSpokenAt == nil {
+		s.bgVoiceSpokenAt = make(map[string]time.Time)
+	}
+	for id, ts := range s.bgVoiceSpokenAt {
+		if now.Sub(ts) > reportContentDedupTTL {
+			delete(s.bgVoiceSpokenAt, id)
+		}
+	}
+	if last, ok := s.bgVoiceSpokenAt[convID]; ok && now.Sub(last) < s.bgSessionVoiceCooldown {
+		return false
+	}
+	s.bgVoiceSpokenAt[convID] = now
+	return true
+}
 
 func normalizeReportContentHash(raw string) string {
 	norm := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(raw)), " "))
@@ -1203,6 +1311,25 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 		shouldSpeak = false
 	}
 
+	if shouldSpeak && cfg.TTSEnabled && !wasDispatched && !isErr {
+		if convID != "" {
+			if tail := s.inspectTranscript(convID); tail.Found && tail.IsPassiveWait {
+				shouldSpeak = false
+				log.Printf("voice task_report downgraded_to_bubble: convID=%s reason=passive_wait", convID)
+			}
+		}
+		if shouldSpeak {
+			if suppress, reason := isRoutineWaitingOrPollingReport(rawForSummary); suppress {
+				shouldSpeak = false
+				log.Printf("voice task_report downgraded_to_bubble: convID=%s reason=%s", convID, reason)
+			}
+		}
+		if shouldSpeak && !s.allowBackgroundVoice(convID) {
+			shouldSpeak = false
+			log.Printf("voice task_report downgraded_to_bubble: convID=%s reason=session_voice_cooldown", convID)
+		}
+	}
+
 	maxSummaryRunes := 60
 	if shouldSpeak && cfg.TTSEnabled {
 		maxSummaryRunes = 80
@@ -1226,7 +1353,11 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 	// Non-speaking mode (normal IDE task under default "dispatched" mode, "bubble_only", or TTS muted):
 	// show a single concise silent bubble immediately with zero LLM/TTS call or queue blocking.
 	if !shouldSpeak || !cfg.TTSEnabled || (!wasDispatched && rawSummary == "" && !isErr) {
-		s.deps.Machine.SetStateWithSource(st, fallbackReportText, emotion, 9000, "report", 9*time.Second, src)
+		if s.isReportSpeaking() || s.hasActiveVoiceTurn() {
+			s.deps.Machine.ShowBubbleWithSource(fallbackReportText, emotion, 9000, "report", src)
+		} else {
+			s.deps.Machine.SetStateWithSource(st, fallbackReportText, emotion, 9000, "report", 9*time.Second, src)
+		}
 		return
 	}
 

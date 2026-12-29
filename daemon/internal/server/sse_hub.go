@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -104,6 +105,10 @@ func (s *Server) emitCueForVoiceWithGen(cue model.Cue, voiceID, text string, emo
 		return
 	}
 	audioURL := s.deps.AudioCache.CueURLForVoice(string(cue), voiceID)
+	if audioURL == "" && strings.TrimSpace(text) == "" {
+		return
+	}
+	log.Printf("voice cue: gen=%d cue=%s voice=%s url=%s interrupt=%v", gen, cue, voiceID, audioURL, interrupt)
 	s.broadcastAudioPlay(model.AudioPlayEvent{
 		ID:        fmt.Sprintf("cue-%d", s.audioSeq.Add(1)),
 		Gen:       gen,

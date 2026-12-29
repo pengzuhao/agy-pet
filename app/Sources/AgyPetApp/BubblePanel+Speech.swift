@@ -48,12 +48,17 @@ extension BubblePanelController {
         NSColor(srgbRed: 0.024, green: 0.714, blue: 0.831, alpha: 1.0)  // #06B6D4
     ]
 
-    private static func displayAgentLabel(_ raw: String?) -> String? {
+    nonisolated static func displayAgentLabel(_ raw: String?) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
             return nil
         }
         let lower = trimmed.lowercased()
-        if lower == "antigravity" || lower == "agy" {
+        if lower == "antigravity"
+            || lower == "agy"
+            || lower == "antigravity (agy)"
+            || lower == "antigravity(agy)"
+            || lower.hasPrefix("antigravity ")
+            || lower.hasPrefix("antigravity(") {
             return nil
         }
         if lower == "claude code" || lower == "claude-code" {
@@ -370,14 +375,11 @@ extension BubblePanelController {
         stackView.translatesAutoresizingMaskIntoConstraints = false
 
         let cardWidth = (330.0 * s).rounded()
-        let padH = (13.0 * s).rounded()
-        let padV = (10.5 * s).rounded()
+        let padH = (14.0 * s).rounded()
         let closeSize = (20.0 * s).rounded()
-        let barWidth: CGFloat = 3.5
-        let barInset: CGFloat = (9.0 * s).rounded()
-        let contentLeading = padH + barWidth + 7.0
-        let textMaxWidth = max(100, cardWidth - contentLeading - padH)
-        let font = NSFont.systemFont(ofSize: 13.0 * s, weight: .regular)
+        let dotSize = max(6.5, (7.5 * s).rounded())
+        let textMaxWidth = max(120, cardWidth - padH * 2)
+        let font = NSFont.systemFont(ofSize: 13.5 * s, weight: .regular)
 
         var cards: [GlassCardView] = []
 
@@ -395,35 +397,66 @@ extension BubblePanelController {
             } else if !isLast {
                 cardStyle = .older
             } else {
-                cardStyle = isError ? .reportError : .reportSuccess
+                cardStyle = isError ? .reportError : .normal
             }
 
-            let card = GlassCardView(style: cardStyle, cornerRadius: (14.0 * s).rounded())
+            let card = GlassCardView(style: cardStyle, cornerRadius: (16.0 * s).rounded())
             card.translatesAutoresizingMaskIntoConstraints = false
             card.widthAnchor.constraint(equalToConstant: cardWidth).isActive = true
 
-            let accentBar = GradientFillView()
-            accentBar.wantsLayer = true
-            accentBar.layer?.cornerRadius = barWidth / 2.0
-            accentBar.layer?.masksToBounds = true
-            accentBar.setColors(
-                isError
-                    ? [BubblePalette.rose.cgColor, BubblePalette.amber.cgColor]
-                    : [BubblePalette.emerald.cgColor, CompanionStudioTheme.primary.cgColor]
-            )
-            accentBar.translatesAutoresizingMaskIntoConstraints = false
-
-            let badge = BubbleBadgeView(
-                text: isError ? "⚠️ 任务异常" : "✅ 任务汇报",
-                style: isError ? .worried : .report,
-                scale: s
-            )
-            var leftHeaderViews: [NSView] = [badge]
             let cleanProject = item.projectName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let dot = NSView()
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = dotSize / 2.0
+            let dotColor: NSColor
             if !cleanProject.isEmpty {
-                let chip = makeProjectPillView(name: cleanProject, scale: s)
-                leftHeaderViews.append(chip)
+                let colorIdx = Self.projectColorIndex(for: cleanProject, paletteCount: Self.projectDotPalette.count)
+                dotColor = Self.projectDotPalette[colorIdx]
+            } else {
+                dotColor = isError ? BubblePalette.rose : BubblePalette.emerald
             }
+            dot.layer?.backgroundColor = dotColor.cgColor
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                dot.widthAnchor.constraint(equalToConstant: dotSize),
+                dot.heightAnchor.constraint(equalToConstant: dotSize)
+            ])
+
+            let projectText = !cleanProject.isEmpty ? cleanProject : (isError ? "任务异常" : "任务播报")
+            let projectLabel = NSTextField(labelWithString: projectText)
+            projectLabel.font = NSFont.systemFont(ofSize: 12.5 * s, weight: .semibold)
+            projectLabel.textColor = BubblePalette.textMain
+            projectLabel.lineBreakMode = .byTruncatingTail
+            projectLabel.maximumNumberOfLines = 1
+            projectLabel.usesSingleLineMode = true
+            projectLabel.translatesAutoresizingMaskIntoConstraints = false
+            projectLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            var leftHeaderViews: [NSView] = [dot, projectLabel]
+            if isError && !cleanProject.isEmpty {
+                let errorLabel = NSTextField(labelWithString: "· 异常")
+                errorLabel.font = NSFont.systemFont(ofSize: 11.0 * s, weight: .semibold)
+                errorLabel.textColor = BubblePalette.rose
+                errorLabel.usesSingleLineMode = true
+                errorLabel.translatesAutoresizingMaskIntoConstraints = false
+                errorLabel.setContentHuggingPriority(.required, for: .horizontal)
+                errorLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+                leftHeaderViews.append(errorLabel)
+            }
+            if item.isSpeaking {
+                let bars = TaskReportSpeakingBarsView(scale: s)
+                leftHeaderViews.append(bars)
+            } else if item.isPaused {
+                let pausedLabel = NSTextField(labelWithString: "· 已暂停")
+                pausedLabel.font = NSFont.systemFont(ofSize: 11.0 * s, weight: .medium)
+                pausedLabel.textColor = BubblePalette.amber
+                pausedLabel.usesSingleLineMode = true
+                pausedLabel.translatesAutoresizingMaskIntoConstraints = false
+                pausedLabel.setContentHuggingPriority(.required, for: .horizontal)
+                pausedLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+                leftHeaderViews.append(pausedLabel)
+            }
+
             let leftHeader = NSStackView(views: leftHeaderViews)
             leftHeader.orientation = .horizontal
             leftHeader.alignment = .centerY
@@ -432,35 +465,45 @@ extension BubblePanelController {
 
             var rightHeaderViews: [NSView] = []
             if let agentText = Self.displayAgentLabel(item.agentName) {
-                let agentTag = makeAgentTagView(name: agentText, scale: s)
-                rightHeaderViews.append(agentTag)
+                let agentLabel = NSTextField(labelWithString: agentText)
+                agentLabel.font = NSFont.systemFont(ofSize: 11.0 * s, weight: .medium)
+                agentLabel.textColor = BubblePalette.textMuted
+                agentLabel.usesSingleLineMode = true
+                agentLabel.translatesAutoresizingMaskIntoConstraints = false
+                agentLabel.setContentHuggingPriority(.required, for: .horizontal)
+                agentLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+                rightHeaderViews.append(agentLabel)
             }
-            let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s))
+            let closeBtn = BubbleIconButton(symbol: "×", diameter: closeSize, fontSize: max(11, 12.5 * s), borderlessRest: true)
             closeBtn.toolTip = "关闭并停止播报"
             let targetID = item.id
             closeBtn.onClick = { [weak self] in
                 self?.dismissBubble(id: targetID)
             }
             rightHeaderViews.append(closeBtn)
+
             let rightHeader = NSStackView(views: rightHeaderViews)
             rightHeader.orientation = .horizontal
             rightHeader.alignment = .centerY
             rightHeader.spacing = 5
             rightHeader.translatesAutoresizingMaskIntoConstraints = false
+            rightHeader.setContentHuggingPriority(.required, for: .horizontal)
+            rightHeader.setContentCompressionResistancePriority(.required, for: .horizontal)
 
             let headerRow = NSStackView(views: [leftHeader, makeSpacer(), rightHeader])
             headerRow.orientation = .horizontal
             headerRow.alignment = .centerY
-            headerRow.spacing = 6
+            headerRow.spacing = 8
             headerRow.translatesAutoresizingMaskIntoConstraints = false
 
             let label = WrappingLabel(text: item.text, font: font, color: BubblePalette.textMain, maxWidth: textMaxWidth)
             label.translatesAutoresizingMaskIntoConstraints = false
 
-            var bodyViews: [NSView] = [headerRow]
+            var bodyViews: [NSView] = [headerRow, label]
             let cleanTitle = item.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if !cleanTitle.isEmpty && cleanTitle.caseInsensitiveCompare(cleanProject) != .orderedSame {
-                let titleLabel = NSTextField(labelWithString: cleanTitle)
+            let hasFooterTitle = !cleanTitle.isEmpty && cleanTitle.caseInsensitiveCompare(cleanProject) != .orderedSame
+            if hasFooterTitle {
+                let titleLabel = NSTextField(labelWithString: "↳ \(cleanTitle)")
                 titleLabel.font = NSFont.systemFont(ofSize: 11.5 * s, weight: .regular)
                 titleLabel.textColor = BubblePalette.textMuted
                 titleLabel.lineBreakMode = .byTruncatingTail
@@ -470,27 +513,25 @@ extension BubblePanelController {
                 titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: textMaxWidth).isActive = true
                 bodyViews.append(titleLabel)
             }
-            bodyViews.append(label)
 
             let contentStack = NSStackView(views: bodyViews)
             contentStack.orientation = .vertical
             contentStack.alignment = .leading
-            contentStack.spacing = (5.5 * s).rounded()
+            contentStack.spacing = (6.0 * s).rounded()
+            if hasFooterTitle {
+                contentStack.setCustomSpacing((8.0 * s).rounded(), after: label)
+            }
             contentStack.translatesAutoresizingMaskIntoConstraints = false
 
-            card.bodyView.addSubview(accentBar)
             card.bodyView.addSubview(contentStack)
 
+            let padTop = isLast ? (12.0 * s).rounded() : (10.0 * s).rounded()
+            let padBottom = isLast ? (13.0 * s).rounded() : (10.0 * s).rounded()
             NSLayoutConstraint.activate([
-                accentBar.leadingAnchor.constraint(equalTo: card.bodyView.leadingAnchor, constant: padH),
-                accentBar.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: barInset),
-                accentBar.bottomAnchor.constraint(equalTo: card.bodyView.bottomAnchor, constant: -barInset),
-                accentBar.widthAnchor.constraint(equalToConstant: barWidth),
-
-                contentStack.leadingAnchor.constraint(equalTo: card.bodyView.leadingAnchor, constant: contentLeading),
+                contentStack.leadingAnchor.constraint(equalTo: card.bodyView.leadingAnchor, constant: padH),
                 contentStack.trailingAnchor.constraint(equalTo: card.bodyView.trailingAnchor, constant: -padH),
-                contentStack.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: padV),
-                contentStack.bottomAnchor.constraint(equalTo: card.bodyView.bottomAnchor, constant: -padV),
+                contentStack.topAnchor.constraint(equalTo: card.bodyView.topAnchor, constant: padTop),
+                contentStack.bottomAnchor.constraint(equalTo: card.bodyView.bottomAnchor, constant: -padBottom),
 
                 headerRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor)
             ])
@@ -506,78 +547,6 @@ extension BubblePanelController {
         renderedBubbleIDs = nextIDs
         rootView.setContentView(stackView, tailEnabled: true, tailAnchorCards: cards, tailStyle: .glassTriangle)
         updateDesiredSizeFromLayout()
-    }
-
-    private func makeProjectPillView(name: String, scale s: CGFloat) -> NSView {
-        let pill = NSView()
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = (9.0 * s).rounded()
-        pill.layer?.borderWidth = 1.0
-        pill.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.subtleSurface, for: pill)
-        pill.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: pill)
-        pill.translatesAutoresizingMaskIntoConstraints = false
-
-        let dotSize = (7.0 * s).rounded()
-        let dot = NSView()
-        dot.wantsLayer = true
-        dot.layer?.cornerRadius = dotSize / 2.0
-        let colorIdx = Self.projectColorIndex(for: name, paletteCount: Self.projectDotPalette.count)
-        dot.layer?.backgroundColor = Self.projectDotPalette[colorIdx].cgColor
-        dot.translatesAutoresizingMaskIntoConstraints = false
-
-        let text = NSTextField(labelWithString: name)
-        text.font = NSFont.systemFont(ofSize: 11.0 * s, weight: .medium)
-        text.textColor = BubblePalette.textMain
-        text.lineBreakMode = .byTruncatingTail
-        text.maximumNumberOfLines = 1
-        text.usesSingleLineMode = true
-        text.translatesAutoresizingMaskIntoConstraints = false
-        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView(views: [dot, text])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 4.5
-        row.translatesAutoresizingMaskIntoConstraints = false
-        pill.addSubview(row)
-
-        NSLayoutConstraint.activate([
-            dot.widthAnchor.constraint(equalToConstant: dotSize),
-            dot.heightAnchor.constraint(equalToConstant: dotSize),
-            row.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 6.5),
-            row.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -6.5),
-            row.topAnchor.constraint(equalTo: pill.topAnchor, constant: 2.5),
-            row.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -2.5),
-            pill.widthAnchor.constraint(lessThanOrEqualToConstant: (132.0 * s).rounded())
-        ])
-        return pill
-    }
-
-    private func makeAgentTagView(name: String, scale s: CGFloat) -> NSView {
-        let pill = NSView()
-        pill.wantsLayer = true
-        pill.layer?.cornerRadius = (5.0 * s).rounded()
-        pill.layer?.borderWidth = 1.0
-        pill.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.subtleSurface, for: pill)
-        pill.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: pill)
-        pill.translatesAutoresizingMaskIntoConstraints = false
-
-        let text = NSTextField(labelWithString: name)
-        text.font = NSFont.systemFont(ofSize: 10.5 * s, weight: .medium)
-        text.textColor = BubblePalette.textMuted
-        text.lineBreakMode = .byTruncatingTail
-        text.maximumNumberOfLines = 1
-        text.usesSingleLineMode = true
-        text.translatesAutoresizingMaskIntoConstraints = false
-        pill.addSubview(text)
-
-        NSLayoutConstraint.activate([
-            text.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 5),
-            text.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -5),
-            text.topAnchor.constraint(equalTo: pill.topAnchor, constant: 1.5),
-            text.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -1.5)
-        ])
-        return pill
     }
 
     private func renderSystemGlassStack(animateNewOnly: Bool) {
@@ -961,6 +930,80 @@ final class ListeningWaveformView: NSView {
             let x = startX + CGFloat(idx) * (barWidth + barGap)
             let y = (maxH - h) / 2.0
             lyr.frame = CGRect(x: x, y: y, width: barWidth, height: h)
+        }
+        CATransaction.commit()
+    }
+}
+
+private final class TaskReportSpeakingBarsView: NSView {
+    private var barLayers: [CALayer] = []
+    private let barWidth: CGFloat
+    private let barGap: CGFloat
+    private let totalHeight: CGFloat
+    private let totalWidth: CGFloat
+
+    override var isFlipped: Bool { true }
+
+    init(scale s: CGFloat) {
+        let bw = max(2.0, (2.5 * s).rounded())
+        let gap = max(1.5, (2.0 * s).rounded())
+        let h = max(10.0, (11.0 * s).rounded())
+        let w = bw * 3.0 + gap * 2.0
+        self.barWidth = bw
+        self.barGap = gap
+        self.totalHeight = h
+        self.totalWidth = w
+        super.init(frame: NSRect(x: 0, y: 0, width: w, height: h))
+        wantsLayer = true
+        layer?.masksToBounds = false
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let baseColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.primary, for: self)
+        let now = CACurrentMediaTime()
+        let offsets: [CFTimeInterval] = [0.0, 0.16, 0.32]
+
+        for (idx, offset) in offsets.enumerated() {
+            let bar = CALayer()
+            bar.backgroundColor = baseColor
+            bar.cornerRadius = bw / 2.0
+            bar.anchorPoint = CGPoint(x: 0.5, y: 1.0)
+            let x = CGFloat(idx) * (bw + gap) + bw / 2.0
+            bar.bounds = CGRect(x: 0, y: 0, width: bw, height: h)
+            bar.position = CGPoint(x: x, y: h)
+
+            let anim = CABasicAnimation(keyPath: "transform.scale.y")
+            anim.fromValue = 0.35
+            anim.toValue = 1.0
+            anim.duration = 0.45
+            anim.autoreverses = true
+            anim.repeatCount = .infinity
+            anim.beginTime = now + offset
+            anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            bar.add(anim, forKey: "eqPulse")
+
+            layer?.addSublayer(bar)
+            barLayers.append(bar)
+        }
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: w),
+            heightAnchor.constraint(equalToConstant: h)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let color = CompanionStudioTheme.cgColor(CompanionStudioTheme.primary, for: self)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for bar in barLayers {
+            bar.backgroundColor = color
         }
         CATransaction.commit()
     }

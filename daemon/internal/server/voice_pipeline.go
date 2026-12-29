@@ -291,23 +291,50 @@ func ttsCacheKey(voiceID string, emotion model.Emotion, speed float64, text stri
 	return buildTTSCacheKey(voiceID, emotion, speed, model.VoiceProviderLocal, text)
 }
 
-func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {
-	voiceID = voices.ResolveVoiceID(voiceID)
-	spoken := voice.NormalizeForSpeech(text)
+func (s *Server) resolveTTSSpokenAndKey(text, voiceID string, emotion model.Emotion, speed float64) (resolvedVoiceID, spoken, providerID, cacheKey string, ok bool) {
+	resolvedVoiceID = voices.ResolveVoiceID(voiceID)
+	spoken = voice.NormalizeForSpeech(text)
 	if spoken == "" {
 		spoken = strings.TrimSpace(text)
 	}
 	if spoken == "" {
-		return "", 0, false
+		return resolvedVoiceID, "", "", "", false
 	}
-	providerID := model.VoiceProviderLocal
+	providerID = model.VoiceProviderLocal
 	if s.deps.ConfigStore != nil {
 		vp := s.deps.ConfigStore.Get().VoiceProviders
 		if vp.CloudEnabled && vp.TTSProvider != "" {
 			providerID = vp.TTSProvider
 		}
 	}
-	cacheKey := buildTTSCacheKey(voiceID, emotion, speed, providerID, spoken)
+	cacheKey = buildTTSCacheKey(resolvedVoiceID, emotion, speed, providerID, spoken)
+	return resolvedVoiceID, spoken, providerID, cacheKey, true
+}
+
+func (s *Server) lookupCachedTTS(text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {
+	if s.deps.AudioCache == nil {
+		return "", 0, false
+	}
+	_, _, _, cacheKey, ok := s.resolveTTSSpokenAndKey(text, voiceID, emotion, speed)
+	if !ok {
+		return "", 0, false
+	}
+	id, hit := s.deps.AudioCache.GetTTS(cacheKey)
+	if !hit {
+		return "", 0, false
+	}
+	var dur time.Duration
+	if wav, exists := s.deps.AudioCache.Get(id); exists {
+		dur = wavPlaybackDuration(wav)
+	}
+	return id, dur, true
+}
+
+func (s *Server) synthesizeCached(ctx context.Context, text, voiceID string, emotion model.Emotion, speed float64) (string, time.Duration, bool) {
+	voiceID, spoken, providerID, cacheKey, ok := s.resolveTTSSpokenAndKey(text, voiceID, emotion, speed)
+	if !ok {
+		return "", 0, false
+	}
 	if id, ok := s.deps.AudioCache.GetTTS(cacheKey); ok {
 		var dur time.Duration
 		if wav, exists := s.deps.AudioCache.Get(id); exists {
@@ -475,6 +502,7 @@ const (
 	reportMaxClauseRunes           = 90
 	reportTTSTimeout               = 60 * time.Second
 	reportQueueMaxLen              = 32
+	reportQueueMaxBgLen            = 3
 	reportQueueGap                 = 350 * time.Millisecond
 )
 
@@ -526,14 +554,52 @@ func (s *Server) enqueueTaskReport(item queuedTaskReport) {
 		return
 	}
 	s.reportQueueMu.Lock()
-	if len(s.reportQueue) >= reportQueueMaxLen {
-		s.reportQueue = append([]queuedTaskReport(nil), s.reportQueue[1:]...)
+	coalesced := false
+	if convID := strings.TrimSpace(item.source.ConversationID); convID != "" {
+		for i, existing := range s.reportQueue {
+			if strings.TrimSpace(existing.source.ConversationID) == convID {
+				item.wasDispatched = existing.wasDispatched || item.wasDispatched
+				item.isErr = existing.isErr || item.isErr
+				s.reportQueue[i] = item
+				coalesced = true
+				break
+			}
+		}
 	}
-	s.reportQueue = append(s.reportQueue, item)
+	if !coalesced {
+		if !item.wasDispatched && !item.isErr {
+			bgCount := 0
+			for _, existing := range s.reportQueue {
+				if !existing.wasDispatched && !existing.isErr {
+					bgCount++
+				}
+			}
+			for bgCount >= reportQueueMaxBgLen {
+				evicted := false
+				for i, existing := range s.reportQueue {
+					if !existing.wasDispatched && !existing.isErr {
+						s.reportQueue = append(s.reportQueue[:i], s.reportQueue[i+1:]...)
+						bgCount--
+						evicted = true
+						break
+					}
+				}
+				if !evicted {
+					break
+				}
+			}
+		}
+		if len(s.reportQueue) >= reportQueueMaxLen {
+			s.reportQueue = append([]queuedTaskReport(nil), s.reportQueue[1:]...)
+		}
+		s.reportQueue = append(s.reportQueue, item)
+	}
 	qLen := len(s.reportQueue)
 	s.reportQueueMu.Unlock()
 
-	if qLen > 1 || s.hasActiveVoiceTurn() {
+	if coalesced {
+		log.Printf("voice task_report coalesced: convID=%s project=%q queueLen=%d", item.source.ConversationID, item.source.ProjectName, qLen)
+	} else if qLen > 1 || s.hasActiveVoiceTurn() {
 		log.Printf("voice task_report queued: agent=%s project=%q queueLen=%d", item.agentName, item.source.ProjectName, qLen)
 	}
 	if s.reportQueueWake != nil {

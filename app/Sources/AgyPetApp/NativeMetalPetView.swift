@@ -1350,10 +1350,10 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             return
         }
 
-        // Single vs double click separation (220ms), upper 45% = pet, lower 55% = poke
+        // Single vs double click separation (240ms), upper 45% = pet, lower 55% = poke
         let now = ProcessInfo.processInfo.systemUptime
         let relYFromTop = 1.0 - (loc.y / max(1, bounds.height))
-        if event.clickCount >= 2 || (now - lastMouseDownAt) < 0.25 {
+        if event.clickCount >= 2 || (singleClickTimer != nil && (now - lastMouseDownAt) < 0.24) {
             lastMouseDownAt = 0
             singleClickTimer?.invalidate()
             singleClickTimer = nil
@@ -1363,10 +1363,11 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             lastMouseDownAt = now
             let action = (relYFromTop < 0.45) ? "pet" : "poke"
             singleClickTimer?.invalidate()
-            singleClickTimer = Timer.scheduledTimer(withTimeInterval: 0.22, repeats: false) { [weak self] _ in
+            singleClickTimer = Timer.scheduledTimer(withTimeInterval: 0.24, repeats: false) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self = self else { return }
                     self.singleClickTimer = nil
+                    self.lastMouseDownAt = 0
                     self.triggerBurstEffect(action == "poke" ? "poke" : "pet", at: loc)
                     self.onInteract?(action, 1)
                 }
