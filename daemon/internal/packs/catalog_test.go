@@ -569,3 +569,80 @@ func TestInstallFromCatalogMirrorFallbackAndTamperRejection(t *testing.T) {
 		t.Fatalf("expected no directory left behind for tampered pack")
 	}
 }
+
+func TestInstallFromCatalogEnvMirrorFallbackAndTamperRejection(t *testing.T) {
+	validArchive := buildTarGz(t, []tarItem{
+		{name: "pack.json", body: []byte(`{"id":"env-mirror-bot","name":"Env Mirror Bot","engine":"video","videos":{"idle":"videos/idle.mp4"}}`)},
+		{name: "videos/idle.mp4", body: []byte("valid-video-bytes")},
+	})
+	sum := sha256.Sum256(validArchive)
+	validSHA := hex.EncodeToString(sum[:])
+	tamperedArchive := buildTarGz(t, []tarItem{
+		{name: "pack.json", body: []byte(`{"id":"env-tampered-bot","name":"Env Tampered Bot","engine":"video","videos":{"idle":"videos/idle.mp4"}}`)},
+		{name: "videos/idle.mp4", body: []byte("tampered-video-bytes")},
+	})
+	var requested []string
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = append(requested, r.URL.String())
+		switch r.URL.String() {
+		case "https://example.test/primary/pack-env-mirror-bot.tar.gz":
+			w.WriteHeader(http.StatusForbidden)
+		case "https://mirror-env.test/releases/pack-env-mirror-bot.tar.gz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(validArchive)
+		case "https://example.test/primary/pack-env-tampered.tar.gz":
+			w.WriteHeader(http.StatusForbidden)
+		case "https://mirror-env.test/releases/pack-env-tampered.tar.gz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(tamperedArchive)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	packsDir := t.TempDir()
+	userPacks := t.TempDir()
+	catalog := map[string]any{
+		"version": 1,
+		"packs": []map[string]any{
+			{
+				"id":          "env-mirror-bot",
+				"name":        "Env Mirror Bot",
+				"engine":      "video",
+				"downloadUrl": "https://example.test/primary/pack-env-mirror-bot.tar.gz",
+				"sha256":      validSHA,
+			},
+			{
+				"id":          "env-tampered-bot",
+				"name":        "Env Tampered Bot",
+				"engine":      "video",
+				"downloadUrl": "https://example.test/primary/pack-env-tampered.tar.gz",
+				"sha256":      validSHA,
+			},
+		},
+	}
+	rawCatalog, _ := json.Marshal(catalog)
+	if err := os.WriteFile(filepath.Join(packsDir, "catalog.json"), rawCatalog, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("AGY_PET_RELEASE_MIRROR", "http://insecure.invalid, https://mirror-env.test/releases/")
+	loader := NewLoaderWithOptions(LoaderOptions{
+		ExtraPacksDir: packsDir,
+		UserPacksDir:  userPacks,
+		HTTPClient:    inMemHTTPClient(handler),
+	})
+
+	manifest, err := loader.InstallFromCatalog(context.Background(), "env-mirror-bot")
+	if err != nil {
+		t.Fatalf("InstallFromCatalog(env-mirror-bot) failed: %v", err)
+	}
+	if manifest.ID != "env-mirror-bot" || len(requested) != 2 {
+		t.Fatalf("expected fallback via env mirror, id=%q requested=%v", manifest.ID, requested)
+	}
+
+	if _, err := loader.InstallFromCatalog(context.Background(), "env-tampered-bot"); !errors.Is(err, ErrInstallChecksumFailed) {
+		t.Fatalf("expected ErrInstallChecksumFailed for tampered env mirror payload, got %v", err)
+	}
+}

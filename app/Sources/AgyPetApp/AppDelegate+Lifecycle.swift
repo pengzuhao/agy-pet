@@ -803,6 +803,9 @@ extension AppDelegate {
         if forceAll || packIdChanged || announceMotionPolicy || prevConfig.motionPolicy(for: oldPackId) != nextMotionPolicy {
             petController.setMotionPolicy(nextMotionPolicy, packId: newConfig.packId, announce: announceMotionPolicy)
         }
+        if forceAll || prevConfig.topPillMode != newConfig.topPillMode {
+            petController.setTopPillMode(newConfig.topPillMode)
+        }
         if forceAll || prevConfig.manualMood != newConfig.manualMood {
             petController.setManualMood(newConfig.manualMood)
         }
@@ -1125,6 +1128,9 @@ extension AppDelegate {
         }
 
         var motionPolicyChangedForActivePack = false
+        if let rawTopPill = patch["topPillMode"] as? String {
+            next.topPillMode = AppConfig.normalizeTopPillMode(rawTopPill)
+        }
         if let rawPolicies = patch["packMotionPolicies"] as? [String: Any] {
             var updatedPolicies = next.packMotionPolicies
             for (pid, val) in rawPolicies {

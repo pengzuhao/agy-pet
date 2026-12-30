@@ -22,7 +22,7 @@ private final class StageFXPanel: NSPanel {
 private final class StageFXCanvasView: NSView {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true; layer?.backgroundColor = NSColor.clear.cgColor; layer?.masksToBounds = true
+        wantsLayer = true; layer?.backgroundColor = NSColor.clear.cgColor; layer?.masksToBounds = true; layer?.drawsAsynchronously = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
@@ -152,7 +152,9 @@ final class ScreenFXOverlayController {
     private func prepareOverlay(_ screen: NSScreen, petWindowNumber: Int, orderBelowPet: Bool) {
         activeScreenFrame = screen.frame
         panel.applyAntiScreenshare(antiScreenshareEnabled)
-        panel.setFrame(screen.frame, display: false)
+        if panel.frame != screen.frame {
+            panel.setFrame(screen.frame, display: false)
+        }
         canvasView.frame = NSRect(origin: .zero, size: screen.frame.size)
         if let root = canvasView.layer { CATransaction.begin(); CATransaction.setDisableActions(true); root.frame = canvasView.bounds; CATransaction.commit() }
         if petWindowNumber > 0 { panel.order(orderBelowPet ? .below : .above, relativeTo: petWindowNumber) } else { panel.orderFrontRegardless() }

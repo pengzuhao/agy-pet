@@ -90,7 +90,6 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     func buildContextMenu() -> NSMenu {
         let context = NSMenu()
         context.autoenablesItems = false
-        context.delegate = self
         populate(menu: context)
         return context
     }
@@ -372,16 +371,30 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         return parent
     }
 
+    static let curatedPackOrder: [String] = [
+        "gemini-chan", "gemini-violet", "claude-ojou", "gpt-dragon",
+        "qwen-chan", "grok-chan", "doubao-hanpi", "doujie-heisi"
+    ]
+
+    static func sortedPacks(_ packs: [PackInfo]) -> [PackInfo] {
+        func rank(_ p: PackInfo) -> Int {
+            let id = p.id
+            if id.hasPrefix("custom-") || id.hasPrefix("custom_") { return -1 }
+            return curatedPackOrder.firstIndex(of: id) ?? curatedPackOrder.count
+        }
+        return packs.sorted { a, b in
+            let ra = rank(a), rb = rank(b)
+            if ra != rb { return ra < rb }
+            return a.id < b.id
+        }
+    }
+
     private func buildSwitchPackSubmenu(activeLabel: String) -> NSMenuItem {
         let parent = makeItem(title: "切换角色（\(activeLabel)）", symbol: "person.crop.circle")
         let sub = NSMenu()
         sub.autoenablesItems = false
 
-        let sortedPacks = packs.sorted { a, b in
-            if a.id == "gemini-chan" && b.id != "gemini-chan" { return true }
-            if b.id == "gemini-chan" && a.id != "gemini-chan" { return false }
-            return a.id < b.id
-        }
+        let sortedPacks = Self.sortedPacks(packs)
 
         for pk in sortedPacks {
             let suffix = pk.is3DModel ? "（3D）" : ""

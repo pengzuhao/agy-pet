@@ -459,4 +459,104 @@ final class CompanionModelTests: XCTestCase {
         let legacy = try JSONBridge.decoder.decode(PersonaPreset.self, from: Data(legacyJSON.utf8))
         XCTAssertTrue(legacy.resolvedIdleThoughts(userNickname: "").isEmpty)
     }
+
+    // MARK: - 11. StageFX Cooldown & Context Menu Routing
+
+    func testStageFXCooldownPolicy() {
+        XCTAssertTrue(StageFXCooldownPolicy.shouldTrigger(now: 100.0, lastTriggeredAt: nil, fxLevel: "minimal", bypassCooldown: false))
+        XCTAssertTrue(StageFXCooldownPolicy.shouldTrigger(now: 130.0, lastTriggeredAt: 100.0, fxLevel: "minimal", bypassCooldown: false))
+        XCTAssertTrue(StageFXCooldownPolicy.shouldTrigger(now: 115.0, lastTriggeredAt: 100.0, fxLevel: "ambient", bypassCooldown: false))
+        XCTAssertTrue(StageFXCooldownPolicy.shouldTrigger(now: 102.0, lastTriggeredAt: 100.0, fxLevel: "minimal", bypassCooldown: true))
+
+        XCTAssertFalse(StageFXCooldownPolicy.shouldTrigger(now: 108.0, lastTriggeredAt: 100.0, fxLevel: "minimal", bypassCooldown: false))
+        XCTAssertFalse(StageFXCooldownPolicy.shouldTrigger(now: 108.0, lastTriggeredAt: 100.0, fxLevel: "ambient", bypassCooldown: false))
+        XCTAssertFalse(StageFXCooldownPolicy.shouldTrigger(now: 200.0, lastTriggeredAt: nil, fxLevel: "off", bypassCooldown: true))
+    }
+
+    @MainActor
+    func testNativeMetalPetViewMenuForRoutingAndContextMenuNoDuplicateDelegate() {
+        let view = NativeMetalPetView(frame: NSRect(x: 0, y: 0, width: 220, height: 220))
+        defer { view.shutdown() }
+        let event = NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: NSPoint(x: 110, y: 110),
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1.0
+        )!
+
+        // Negative: unset handler returns nil
+        XCTAssertNil(view.menu(for: event))
+
+        // Positive: invokes willOpen hook and returns provided menu
+        var willOpenCount = 0
+        let controller = StatusBarController()
+        let expectedMenu = controller.buildContextMenu()
+        XCTAssertNil(expectedMenu.delegate)
+        view.onContextMenuWillOpen = { willOpenCount += 1 }
+        view.onContextMenuRequested = { _ in expectedMenu }
+
+        let returned = view.menu(for: event)
+        XCTAssertEqual(willOpenCount, 1)
+        XCTAssertTrue(returned === expectedMenu)
+    }
+
+    // MARK: - 12. FlashChip Lifecycle, topPillMode & Canonical Pack Ordering
+
+    @MainActor
+    func testFlashChipLifecycleTopSlotAndPauseDismissal() throws {
+        let view = NativeMetalPetView(frame: NSRect(x: 0, y: 0, width: 220, height: 220))
+        defer { view.shutdown() }
+        let session = try JSONBridge.decoder.decode(
+            ActiveSessionInfo.self,
+            from: Data(#"{"conversationId":"s1","lastTool":"bash","lastUserInput":"test","status":"running"}"#.utf8)
+        )
+        view.setTopPillMode("abnormal")
+        view.setTasksState(active: [session], completed: [])
+        XCTAssertTrue(view.isTaskBadgeVisible)
+
+        view.showFlashChip("闪亮登场✨")
+        XCTAssertTrue(view.isFlashChipVisible)
+        XCTAssertFalse(view.isTaskBadgeVisible, "flashChip must hold exclusive top slot and hide taskBadgeBtn")
+        XCTAssertGreaterThanOrEqual(view.flashChipFrame.maxY, 210, "flashChip must stay pinned at top edge, not over face")
+
+        view.setRenderPaused(true)
+        XCTAssertFalse(view.isFlashChipVisible, "setRenderPaused(true) must clear flashChip immediately to prevent permanent stick")
+    }
+
+    @MainActor
+    func testTopPillModeDecodingAndGating() throws {
+        let decodedHidden = try JSONBridge.decoder.decode(AppConfig.self, from: Data(#"{"topPillMode":"hidden"}"#.utf8))
+        XCTAssertEqual(decodedHidden.topPillMode, "hidden")
+
+        let decodedBogus = try JSONBridge.decoder.decode(AppConfig.self, from: Data(#"{"topPillMode":"bogus"}"#.utf8))
+        XCTAssertEqual(decodedBogus.topPillMode, "abnormal")
+
+        let view = NativeMetalPetView(frame: NSRect(x: 0, y: 0, width: 220, height: 220))
+        defer { view.shutdown() }
+        let session = try JSONBridge.decoder.decode(
+            ActiveSessionInfo.self,
+            from: Data(#"{"conversationId":"s1","lastTool":"bash","lastUserInput":"test","status":"running"}"#.utf8)
+        )
+        view.setTasksState(
+            active: [session],
+            completed: [CompletedTaskInfo(conversationId: "c1", summary: "done", status: "ok", completedAt: nil, durationSec: nil)]
+        )
+        view.setTopPillMode("hidden")
+        XCTAssertFalse(view.isTaskBadgeVisible)
+        view.setTopPillMode("abnormal")
+        XCTAssertTrue(view.isTaskBadgeVisible)
+    }
+
+    @MainActor
+    func testStatusBarCanonicalPackSorting() throws {
+        let raw = Data(#"[{"id":"zeta-pack","name":"Zeta","engine":"video"},{"id":"dafeiyu","name":"Dafeiyu","engine":"video"},{"id":"doubao-hanpi","name":"Hanpi","engine":"video"},{"id":"claude-ojou","name":"Claude","engine":"video"},{"id":"gemini-violet","name":"Violet","engine":"video"},{"id":"gemini-chan","name":"Chan","engine":"video"},{"id":"custom-mine","name":"Mine","engine":"video"}]"#.utf8)
+        let packs = try JSONBridge.decoder.decode([PackInfo].self, from: raw)
+        let sortedIds = StatusBarController.sortedPacks(packs).map(\.id)
+        XCTAssertEqual(sortedIds, ["custom-mine", "gemini-chan", "gemini-violet", "claude-ojou", "doubao-hanpi", "dafeiyu", "zeta-pack"])
+    }
 }

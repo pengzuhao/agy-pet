@@ -226,6 +226,10 @@ private final class PassThroughMTKView: MTKView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+private final class PassThroughPillButton: NSButton {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 // MARK: - Hold-to-Talk & Hover-Aware Native Pill Buttons
 
 private final class HoldMicButton: NSButton {
@@ -330,6 +334,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     var onCommandScrollZoom: ((CGFloat) -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
     var onContextMenuRequested: ((NSEvent) -> NSMenu?)?
+    var onContextMenuWillOpen: (() -> Void)?
 
     var onInteract: ((String, Int) -> Void)?
     var onVoicePress: ((VoiceHotkeyMode) -> Void)?
@@ -470,6 +475,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var oneShotFallbackTimer: Timer?
     private var previewActive: Bool = false
     private var manualPreviewLocked: Bool = false
+    var isManualPreviewActive: Bool { manualPreviewLocked || previewActive }
     private var manualPreviewPaused: Bool = false
     private var manualPreviewClip: String = ""
     private var autonomousThoughtTimer: Timer?
@@ -497,9 +503,16 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private let edgeGuideTrackLayer = CALayer()
     private let edgeGuideFillLayer = CAGradientLayer()
 
-    private let moodPillBtn = NSButton()
+    private let moodPillBtn = PassThroughPillButton()
     private let taskBadgeBtn = NSButton()
+    private let flashChipBox = NSView()
     private let flashChipLabel = NSTextField(labelWithString: "")
+    private var flashChipSeq: UInt64 = 0
+    private var topPillMode: String = "abnormal"
+
+    var isFlashChipVisible: Bool { !flashChipBox.isHidden }
+    var isTaskBadgeVisible: Bool { !taskBadgeBtn.isHidden }
+    var flashChipFrame: NSRect { flashChipBox.frame }
     private let dwellChipLabel = NSTextField(labelWithString: "")
     private let hoverDock = NSView()
     private let dockChatBtn = NSButton()
@@ -559,8 +572,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         autonomousThoughtTimer = nil
         ambientFxTimer?.invalidate()
         ambientFxTimer = nil
-        flashHideTimer?.invalidate()
-        flashHideTimer = nil
+        dismissFlashChipImmediately()
         singleClickTimer?.invalidate()
         singleClickTimer = nil
         hoverStayTimer?.invalidate()
@@ -589,8 +601,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             autonomousThoughtTimer = nil
             ambientFxTimer?.invalidate()
             ambientFxTimer = nil
-            flashHideTimer?.invalidate()
-            flashHideTimer = nil
+            dismissFlashChipImmediately()
             singleClickTimer?.invalidate()
             singleClickTimer = nil
             hoverStayTimer?.invalidate()
@@ -858,10 +869,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         dwellChipLabel.isHidden = true
         addSubview(dwellChipLabel)
 
-        // 1. Top Mood / System Status Micro-Pill
+        // 1. Top Mood / System Status Micro-Pill (non-interactive pass-through)
         configurePillButton(moodPillBtn, fontSize: 10.5)
-        moodPillBtn.target = self
-        moodPillBtn.action = #selector(handleMoodPillClick)
         moodPillBtn.isHidden = true
         addSubview(moodPillBtn)
 
@@ -872,15 +881,25 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         taskBadgeBtn.isHidden = true
         addSubview(taskBadgeBtn)
 
-        // 3. Brief Flash Chip (pack switch / idle mode change)
-        flashChipLabel.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-        flashChipLabel.textColor = .labelColor
+        // 3. Brief Flash Chip (pack switch / idle mode change — exclusive top slot, centered inside container)
+        flashChipBox.wantsLayer = true
+        flashChipBox.layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.10, blue: 0.17, alpha: 0.90).cgColor
+        flashChipBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        flashChipBox.layer?.borderWidth = 1
+        flashChipBox.layer?.cornerRadius = 11
+        flashChipBox.alphaValue = 0
+        flashChipBox.isHidden = true
+
+        flashChipLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        flashChipLabel.textColor = NSColor.white.withAlphaComponent(0.96)
         flashChipLabel.alignment = .center
-        flashChipLabel.wantsLayer = true
-        flashChipLabel.layer?.borderWidth = 1
-        flashChipLabel.layer?.cornerRadius = 9
-        flashChipLabel.isHidden = true
-        addSubview(flashChipLabel)
+        flashChipLabel.backgroundColor = .clear
+        flashChipLabel.isBezeled = false
+        flashChipLabel.isEditable = false
+        flashChipLabel.drawsBackground = false
+        flashChipLabel.lineBreakMode = .byTruncatingTail
+        flashChipBox.addSubview(flashChipLabel)
+        addSubview(flashChipBox)
 
         // 4. Compact Bottom Hover Dock
         hoverDock.wantsLayer = true
@@ -953,13 +972,13 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     private func refreshOverlayThemeColors() {
-        hoverDock.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardSurface, for: self)
-        hoverDock.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: self)
-        flashChipLabel.textColor = .labelColor
-        flashChipLabel.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardSurface, for: self)
-        flashChipLabel.layer?.borderColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: self)
+        hoverDock.layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.10, blue: 0.17, alpha: 0.88).cgColor
+        hoverDock.layer?.borderColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        flashChipLabel.textColor = NSColor.white.withAlphaComponent(0.96)
+        flashChipBox.layer?.backgroundColor = NSColor(srgbRed: 0.11, green: 0.10, blue: 0.17, alpha: 0.90).cgColor
+        flashChipBox.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         dockQuotaBtn.layer?.backgroundColor = isQuotaButtonHighlighted
-            ? CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintFill, for: self)
+            ? NSColor(srgbRed: 0.49, green: 0.36, blue: 0.96, alpha: 0.42).cgColor
             : NSColor.clear.cgColor
         updateDockButtonTitles(fontSize: currentDockIconFontSize)
     }
@@ -977,7 +996,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             (dockMoreBtn, "⋯")
         ]
         for (btn, glyph) in buttons {
-            setStyledTitle(btn, glyph, fontSize: fontSize, weight: .regular, color: .labelColor)
+            setStyledTitle(btn, glyph, fontSize: fontSize, weight: .regular, color: NSColor.white.withAlphaComponent(0.95))
         }
     }
 
@@ -1086,21 +1105,25 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             }
         }
 
-        // Brief Flash Chip (stacks neatly below top mood/task pills so nothing overlaps)
-        if !flashChipLabel.isHidden {
-            flashChipLabel.sizeToFit()
-            let fw = min(w - 16, flashChipLabel.frame.width + 18)
-            let fh: CGFloat = 20
-            let fy = min((h - fh - 28).rounded(), (topStackCursorY - fh).rounded())
-            flashChipLabel.frame = NSRect(x: ((w - fw) * 0.5).rounded(), y: max(42, fy), width: fw.rounded(), height: fh)
+        // Brief Flash Chip (exclusive top edge slot — never stacks below task badge or covers face)
+        if !flashChipBox.isHidden {
+            let textSize = flashChipLabel.fittingSize
+            let padX: CGFloat = 10
+            let fh: CGFloat = 22
+            let fw = min(w - 12, ceil(textSize.width) + padX * 2)
+            let fy = (h - fh - 4).rounded()
+            flashChipBox.layer?.cornerRadius = fh * 0.5
+            flashChipBox.frame = NSRect(x: ((w - fw) * 0.5).rounded(), y: max(4, fy), width: fw.rounded(), height: fh)
+            let th = min(fh - 2, ceil(textSize.height))
+            flashChipLabel.frame = NSRect(x: padX, y: ((fh - th) * 0.5).rounded(), width: max(10, fw - padX * 2), height: th)
         }
 
         // Compact Bottom Hover Dock (proportionally shrinks on small scales like 0.6x so buttons never clip)
         let visibleBtns = [dockChatBtn, dockMicBtn, dockStopBtn, dockQuotaBtn, dockSettingsBtn, dockMoreBtn].filter { !$0.isHidden }
-        let baseBtnSize: CGFloat = 24
+        let baseBtnSize: CGFloat = 22
         let baseGap: CGFloat = 3
         let basePadX: CGFloat = 7
-        let baseDockH: CGFloat = 30
+        let baseDockH: CGFloat = 26
         let rawDockW = CGFloat(visibleBtns.count) * baseBtnSize + CGFloat(max(0, visibleBtns.count - 1)) * baseGap + basePadX * 2
         let maxAllowedW = max(44, w - 8)
         let dockScale: CGFloat = (rawDockW > maxAllowedW) ? max(0.55, maxAllowedW / max(1, rawDockW)) : 1.0
@@ -1111,9 +1134,9 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         let fittedBtnSize = ((maxAllowedW - padX * 2 - CGFloat(max(0, visibleBtns.count - 1)) * gap) / countF).rounded(.down)
         let btnSize = min(baseBtnSize, max(14, (dockScale < 1.0) ? fittedBtnSize : baseBtnSize))
         let dockW = min(maxAllowedW, CGFloat(visibleBtns.count) * btnSize + CGFloat(max(0, visibleBtns.count - 1)) * gap + padX * 2)
-        let dockH = max(22, (baseDockH * dockScale).rounded())
+        let dockH = max(20, (baseDockH * dockScale).rounded())
         hoverDock.layer?.cornerRadius = dockH * 0.5
-        hoverDock.frame = NSRect(x: max(4, ((w - dockW) * 0.5).rounded()), y: 6, width: dockW, height: dockH)
+        hoverDock.frame = NSRect(x: max(4, ((w - dockW) * 0.5).rounded()), y: 2, width: dockW, height: dockH)
 
         let targetFontSize = max(9.5, (13.0 * dockScale).rounded())
         if abs(targetFontSize - currentDockIconFontSize) >= 0.5 {
@@ -1129,7 +1152,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     // MARK: - Dock & Pill Actions
 
-    @objc private func handleMoodPillClick() { }
     @objc private func handleTaskBadgeClick() {
         if !completedTasks.isEmpty {
             completedTasks = []
@@ -1255,12 +1277,42 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         scheduleHoverExit()
     }
 
-    override func rightMouseDown(with event: NSEvent) {
-        if let menu = onContextMenuRequested?(event) {
-            NSMenu.popUpContextMenu(menu, with: event, for: self)
-        } else {
-            super.rightMouseDown(with: event)
+    static func fallbackContextEvent(in window: NSWindow?, localPoint: NSPoint) -> NSEvent? {
+        NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: localPoint,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window?.windowNumber ?? 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1.0
+        )
+    }
+
+    func presentContextMenu(at localPoint: NSPoint, event: NSEvent?) {
+        singleClickTimer?.invalidate()
+        singleClickTimer = nil
+        lastMouseDownAt = 0
+        didMoveBeyondDragThreshold = false
+        isDragging = false
+        onContextMenuWillOpen?()
+        guard let resolvedEvent = event ?? NSApp.currentEvent ?? Self.fallbackContextEvent(in: window, localPoint: localPoint),
+              let menu = onContextMenuRequested?(resolvedEvent) else {
+            return
         }
+        menu.popUp(positioning: nil, at: localPoint, in: self)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        let loc = convert(event.locationInWindow, from: nil)
+        presentContextMenu(at: loc, event: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        onContextMenuWillOpen?()
+        return onContextMenuRequested?(event)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -1289,11 +1341,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            let loc = convert(event.locationInWindow, from: nil)
+            presentContextMenu(at: loc, event: event)
+            return
+        }
         ignoreDragUntilMouseUp = false
         let loc = convert(event.locationInWindow, from: nil)
         // Let native buttons handle their own clicks cleanly
         if (!hoverDock.isHidden && hoverDock.frame.contains(loc)) ||
-           (!moodPillBtn.isHidden && moodPillBtn.frame.contains(loc)) ||
            (!taskBadgeBtn.isHidden && taskBadgeBtn.frame.contains(loc)) {
             super.mouseDown(with: event)
             return
@@ -1346,7 +1402,6 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
         let loc = convert(event.locationInWindow, from: nil)
         if (!hoverDock.isHidden && hoverDock.frame.contains(loc)) ||
-           (!moodPillBtn.isHidden && moodPillBtn.frame.contains(loc)) ||
            (!taskBadgeBtn.isHidden && taskBadgeBtn.frame.contains(loc)) {
             super.mouseUp(with: event)
             return
@@ -1793,8 +1848,13 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     func setQuotaButtonActive(_ active: Bool) {
         isQuotaButtonHighlighted = active
         dockQuotaBtn.layer?.backgroundColor = active
-            ? CompanionStudioTheme.cgColor(CompanionStudioTheme.primaryTintFill, for: self)
+            ? NSColor(srgbRed: 0.49, green: 0.36, blue: 0.96, alpha: 0.42).cgColor
             : NSColor.clear.cgColor
+    }
+
+    func setTopPillMode(_ mode: String) {
+        topPillMode = AppConfig.normalizeTopPillMode(mode)
+        updateTaskBadge()
     }
 
     func setSceneOptions(sceneBackground: Bool, autonomousLife: Bool) {
@@ -2296,6 +2356,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         hoverAnimSeq &+= 1
         let seq = hoverAnimSeq
         updateMoodPill()
+        updateTaskBadge()
         syncSleepEnergyThrottle()
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16
@@ -2321,7 +2382,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func updateMoodPill() {
         let wasHidden = moodPillBtn.isHidden
-        guard !manualMood.isEmpty, manualMood != "off", let info = Self.moodCatalog[manualMood],
+        guard flashChipBox.isHidden,
+              !manualMood.isEmpty, manualMood != "off", let info = Self.moodCatalog[manualMood],
               !isDragging, currentBehavior != .peekLeft, currentBehavior != .peekRight else {
             moodPillBtn.isHidden = true
             if !wasHidden { layoutOverlays() }
@@ -2336,6 +2398,12 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func updateTaskBadge() {
         taskBadgeBtn.alphaValue = 1.0
+        if !flashChipBox.isHidden || topPillMode == "hidden" || (topPillMode == "hover" && !isHovering) {
+            let wasHidden = taskBadgeBtn.isHidden
+            taskBadgeBtn.isHidden = true
+            if !wasHidden { layoutOverlays() }
+            return
+        }
 
         let runningCount = activeTasks.count
         let successDoneCount = completedTasks.filter { $0.status != "error" }.count
@@ -2432,23 +2500,62 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         return String(text.prefix(maxLength - 1)) + "…"
     }
 
-    private func flashChip(_ text: String) {
-        flashChipLabel.stringValue = "  \(text)  "
-        flashChipLabel.isHidden = false
-        flashChipLabel.alphaValue = 0.95
-        layoutOverlays()
+    func dismissFlashChipImmediately() {
+        flashChipSeq &+= 1
         flashHideTimer?.invalidate()
-        flashHideTimer = Timer.scheduledTimer(withTimeInterval: 2.4, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
+        flashHideTimer = nil
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            flashChipBox.animator().alphaValue = 0.0
+        }
+        flashChipBox.alphaValue = 0.0
+        flashChipBox.isHidden = true
+        updateTaskBadge()
+        updateMoodPill()
+    }
+
+    func showFlashChip(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        flashChipSeq &+= 1
+        let seq = flashChipSeq
+        flashHideTimer?.invalidate()
+        flashHideTimer = nil
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            flashChipBox.animator().alphaValue = 0.96
+        }
+        flashChipLabel.stringValue = trimmed
+        flashChipBox.isHidden = false
+        flashChipBox.alphaValue = 0.96
+        taskBadgeBtn.isHidden = true
+        moodPillBtn.isHidden = true
+        layoutOverlays()
+
+        let timer = Timer(timeInterval: 2.2, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.flashChipSeq == seq else { return }
+                self.flashHideTimer = nil
                 NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = 0.25
-                    self.flashChipLabel.animator().alphaValue = 0.0
+                    ctx.duration = 0.22
+                    self.flashChipBox.animator().alphaValue = 0.0
                 }, completionHandler: { [weak self] in
-                    Task { @MainActor [weak self] in self?.flashChipLabel.isHidden = true }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.flashChipSeq == seq else { return }
+                        self.flashChipBox.isHidden = true
+                        self.updateTaskBadge()
+                        self.updateMoodPill()
+                    }
                 })
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
+        flashHideTimer = timer
+    }
+
+    private func flashChip(_ text: String) {
+        showFlashChip(text)
     }
 
     // MARK: - CoreAnimation Cinema Bokeh & Hairline Ripple FX (Zero CPU Polling!)

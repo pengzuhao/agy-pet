@@ -5,7 +5,38 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
+
+func TestLoaderCanonicalPackOrdering(t *testing.T) {
+	root := t.TempDir()
+	ids := []string{"zeta-pack", "dafeiyu", "doubao-hanpi", "claude-ojou", "gemini-chan", "custom-demo"}
+	for _, id := range ids {
+		dir := filepath.Join(root, "packs", id, "sprites")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "idle.png"), []byte("PNG"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		manifest := `{"id":"` + id + `","name":"` + id + `","engine":"sprite","states":{"idle":"sprites/idle.png"}}`
+		if err := os.WriteFile(filepath.Join(root, "packs", id, "pack.json"), []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loader := NewLoader(root)
+	list := loader.List()
+	want := []string{"custom-demo", "gemini-chan", "claude-ojou", "doubao-hanpi", "dafeiyu", "zeta-pack"}
+	if len(list) != len(want) {
+		t.Fatalf("expected %d packs, got %d", len(want), len(list))
+	}
+	for i, w := range want {
+		if list[i].ID != w {
+			t.Fatalf("index %d: want %q, got %q", i, w, list[i].ID)
+		}
+	}
+}
 
 func TestLoaderListAndAntiTraversal(t *testing.T) {
 	root := t.TempDir()
@@ -127,10 +158,16 @@ func TestLoaderMultiFrameAndPriorityFallback(t *testing.T) {
 		t.Fatalf("expected 2 valid packs (broken-pack excluded), got %d: %+v", len(list), list)
 	}
 
-	// Sorted alphabetically: dafeiyu, doubao-hanpi
-	df := list[0]
-	if df.ID != "dafeiyu" || df.Archetype != "moe" {
-		t.Fatalf("expected dafeiyu with archetype moe, got %+v", df)
+	// Canonical ordering: curated pack (doubao-hanpi) before non-curated pack (dafeiyu)
+	var df *model.PackManifest
+	for i := range list {
+		if list[i].ID == "dafeiyu" {
+			df = &list[i]
+			break
+		}
+	}
+	if df == nil || df.Archetype != "moe" {
+		t.Fatalf("expected dafeiyu with archetype moe in list, got %+v", list)
 	}
 	if df.States["idle"].Blink != "sprites/idle_blink.png" {
 		t.Fatalf("blink field not parsed: %+v", df.States["idle"])

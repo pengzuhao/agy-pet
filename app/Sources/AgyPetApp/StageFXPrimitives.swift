@@ -166,6 +166,31 @@ enum StageFXPresetRegistry {
     }
 }
 
+// MARK: - StageFX Cooldown Policy
+
+enum StageFXCooldownPolicy {
+    static func cooldownSeconds(for fxLevel: String) -> TimeInterval {
+        switch fxLevel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "off": return .infinity
+        case "ambient": return 15.0
+        default: return 30.0 // "minimal" and default
+        }
+    }
+
+    static func shouldTrigger(
+        now: TimeInterval,
+        lastTriggeredAt: TimeInterval?,
+        fxLevel: String,
+        bypassCooldown: Bool
+    ) -> Bool {
+        let normalized = fxLevel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normalized != "off" else { return false }
+        if bypassCooldown { return true }
+        guard let last = lastTriggeredAt else { return true }
+        return (now - last) >= cooldownSeconds(for: normalized)
+    }
+}
+
 // MARK: - Render Context & Live Session
 
 struct StageFXRenderContext {
@@ -194,15 +219,16 @@ final class StageFXSession {
 
     func startTimer(fps: Double, duration: Double, tick: @escaping @MainActor (Double) -> Void) {
         timer?.invalidate(); let start = CACurrentMediaTime(); tick(0)
-        let t = Timer(timeInterval: 1.0 / max(1, fps), repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+        let clampedFPS = min(30.0, max(1.0, fps))
+        let t = Timer(timeInterval: 1.0 / clampedFPS, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
                 guard let self, !self.cancelled else { return }
                 let elapsed = CACurrentMediaTime() - start
                 if elapsed > duration + 0.05 { self.timer?.invalidate(); self.timer = nil; return }
                 tick(elapsed)
             }
         }
-        RunLoop.main.add(t, forMode: .common); timer = t
+        RunLoop.main.add(t, forMode: .default); timer = t
     }
 
     func cancel() {
@@ -455,9 +481,9 @@ enum StageFXPrimitiveEngine {
         k.basic(sigil, key: "transform.rotation.z", from: 0.0, to: Double.pi * 2 * Double(dir), duration: 1.6, timing: .linear, repeatCount: .infinity)
         k.fade(sigil, duration: dur, in: 0.12, out: 0.28, peak: 0.90)
 
-        let mist = k.stroke(color: p.withAlphaComponent(0.26), width: 52, glow: p, glowR: 24)
-        let ribA = k.stroke(color: p.withAlphaComponent(0.92), width: 10.5, glow: p, glowR: 14)
-        let ribB = k.stroke(color: s.withAlphaComponent(0.88), width: 6.5, glow: p, glowR: 10)
+        let mist = k.stroke(color: p.withAlphaComponent(0.26), width: 52, glow: nil)
+        let ribA = k.stroke(color: p.withAlphaComponent(0.92), width: 10.5, glow: nil)
+        let ribB = k.stroke(color: s.withAlphaComponent(0.88), width: 6.5, glow: nil)
         [mist, ribA, ribB].forEach { ctx.root.addSublayer($0) }
 
         let em = k.emitter(at: CGPoint(x: (origin.x + tip.x) * 0.5, y: (origin.y + tip.y) * 0.5), size: CGSize(width: abs(tip.x - origin.x) * 0.85, height: 34), shape: .rectangle, cells: [
@@ -468,8 +494,8 @@ enum StageFXPrimitiveEngine {
 
         let dx = tip.x - origin.x, dy = tip.y - origin.y, len = max(1, hypot(dx, dy)), nx = -dy / len, ny = dx / len
         var phase: CGFloat = 0
-        session.startTimer(fps: 60, duration: dur) { elapsed in
-            phase += 0.24; let prog = max(0, min(1, elapsed / max(0.1, dur))), ext = CGFloat(min(1, elapsed / 0.24))
+        session.startTimer(fps: 24, duration: dur) { elapsed in
+            phase += 0.60; let prog = max(0, min(1, elapsed / max(0.1, dur))), ext = CGFloat(min(1, elapsed / 0.24))
             let op = Float(prog > 0.78 ? max(0, 1 - (prog - 0.78) / 0.22) : 1)
             let pA = CGMutablePath(), pB = CGMutablePath(), pM = CGMutablePath()
             for i in 0...36 {
@@ -651,9 +677,11 @@ enum StageFXPrimitiveEngine {
         fan.startPoint = CGPoint(x: 0.5, y: 0.5); fan.endPoint = CGPoint(x: 1, y: 1)
         fan.colors = [s.withAlphaComponent(0.36).cgColor, p.withAlphaComponent(0.24).cgColor, p.withAlphaComponent(0.09).cgColor, NSColor.clear.cgColor]; fan.locations = [0, 0.24, 0.72, 1]
         let mask = CAShapeLayer(); mask.fillColor = NSColor.white.cgColor; fan.mask = mask; ctx.root.addSublayer(fan)
-        let arcs = k.stroke(color: p.withAlphaComponent(0.52), width: 1.4, glow: p, glowR: 6); arcs.lineDashPattern = [7, 6]
-        let hair = k.stroke(color: p.withAlphaComponent(0.72), width: 1.25, glow: p, glowR: 6), edge = k.stroke(color: s.withAlphaComponent(0.94), width: 2.4, glow: p, glowR: 11)
-        [arcs, hair, edge].forEach { ctx.root.addSublayer($0) }
+        let arcs = k.stroke(color: p.withAlphaComponent(0.52), width: 1.4, glow: nil); arcs.lineDashPattern = [7, 6]
+        let hair = k.stroke(color: p.withAlphaComponent(0.72), width: 1.25, glow: nil)
+        let edgeGlow = k.stroke(color: p.withAlphaComponent(0.28), width: 6.5, glow: nil)
+        let edge = k.stroke(color: s.withAlphaComponent(0.94), width: 2.4, glow: nil)
+        [arcs, hair, edgeGlow, edge].forEach { ctx.root.addSublayer($0) }
         let lens = k.glow(at: origin, r: 14, inner: s.withAlphaComponent(0.98), mid: p.withAlphaComponent(0.75))
         ctx.root.addSublayer(lens); k.fade(lens, duration: dur, in: 0.06, out: 0.26)
         k.basic(lens, key: "transform.scale", from: 0.82, to: 1.18, duration: 0.20, timing: .easeInEaseOut, autoreverse: true, repeatCount: Float(dur / 0.20))
@@ -663,7 +691,7 @@ enum StageFXPrimitiveEngine {
             CATransaction.begin(); CATransaction.setDisableActions(true); lens.position = origin; fan.frame = CGRect(x: origin.x - ray, y: origin.y - ray, width: ray * 2, height: ray * 2); CATransaction.commit()
         }
         let half: CGFloat = .pi / 12.0 // strict 30° cone
-        session.startTimer(fps: 60, duration: dur) { elapsed in
+        session.startTimer(fps: 24, duration: dur) { elapsed in
             let t = max(0, min(1, elapsed / max(0.2, dur))), alpha = Float(min(1, elapsed / 0.08) * (t > 0.85 ? max(0, 1 - (t - 0.85) / 0.15) : 1))
             let midA = aStart + (aEnd - aStart) * (0.5 - 0.5 * cos(CGFloat(t) * .pi * 2.5)), lA = midA - half, rA = midA + half
             let mc = CGPoint(x: ray, y: ray), mP = CGMutablePath(); mP.move(to: mc); mP.addArc(center: mc, radius: ray, startAngle: lA, endAngle: rA, clockwise: false); mP.closeSubpath()
@@ -676,7 +704,7 @@ enum StageFXPrimitiveEngine {
             let hP = CGMutablePath(); hP.move(to: origin); hP.addLine(to: CGPoint(x: origin.x + cos(hA) * ray * 0.96, y: origin.y + sin(hA) * ray * 0.96))
             let bP = CGMutablePath(); bP.move(to: origin); bP.addLine(to: CGPoint(x: origin.x + cos(lA) * ray, y: origin.y + sin(lA) * ray)); bP.move(to: origin); bP.addLine(to: CGPoint(x: origin.x + cos(rA) * ray, y: origin.y + sin(rA) * ray))
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            mask.path = mP; arcs.path = aP; hair.path = hP; edge.path = bP; fan.opacity = alpha; arcs.opacity = alpha * 0.85; hair.opacity = alpha * 0.80; edge.opacity = alpha
+            mask.path = mP; arcs.path = aP; hair.path = hP; edgeGlow.path = bP; edge.path = bP; fan.opacity = alpha; arcs.opacity = alpha * 0.85; hair.opacity = alpha * 0.80; edgeGlow.opacity = alpha; edge.opacity = alpha
             CATransaction.commit()
         }
     }

@@ -565,7 +565,7 @@
         <!-- 3.1 Interaction Preferences -->
         <div class="group-heading" id="sec-persona-group">
           <span>互动偏好与输出量</span>
-          <span class="value-pill">ChatterLevel ≠ VoiceVerbosity</span>
+          <span class="value-pill">搭话频率与回复篇幅独立</span>
         </div>
         <div class="panel voice-studio-card">
           <div class="voice-pref-top-grid">
@@ -607,13 +607,13 @@
             <div class="voice-subcard">
               <div class="persona-pref-head">
                 <span class="sw-title">待机主动搭话频率</span>
-                <span class="value-pill voice-pill-accent" id="chatter-pill">适中 · 22–38s</span>
+                <span class="value-pill voice-pill-accent" id="chatter-pill">适中 · 45–75s</span>
               </div>
               <div class="sw-sub">仅控制空闲时桌宠主动冒泡碎碎念的间隔，不影响问答回复篇幅。</div>
               <div class="capsule-group" id="chatter-capsules">
-                <button type="button" class="capsule-btn" data-chatter="quiet">安静（55–80s）</button>
-                <button type="button" class="capsule-btn active" data-chatter="normal">适中（22–38s）</button>
-                <button type="button" class="capsule-btn" data-chatter="lively">活跃（12–22s）</button>
+                <button type="button" class="capsule-btn" data-chatter="quiet">安静（90–150s）</button>
+                <button type="button" class="capsule-btn active" data-chatter="normal">适中（45–75s）</button>
+                <button type="button" class="capsule-btn" data-chatter="lively">活跃（20–35s）</button>
               </div>
             </div>
 
@@ -648,8 +648,8 @@
               <div class="sw-sub">播报走纯单向 AudioManager，待机与播报绝不触碰麦克风；按键松手立即销毁录音管线。</div>
             </div>
             <div class="voice-stack-chips">
-              <span class="voice-stack-chip" id="voice-local-stt-chip">STT · Qwen3-ASR（静音修剪 + 300s 保活）</span>
-              <span class="voice-stack-chip" id="voice-local-tts-chip">TTS · Qwen3-TTS（单向音频播报）</span>
+              <span class="voice-stack-chip" id="voice-local-stt-chip">语音识别 · Qwen3-ASR（本地离线 · 空闲自动释放）</span>
+              <span class="voice-stack-chip" id="voice-local-tts-chip">语音播报 · Qwen3-TTS（纯单向播报 · 不占麦克风）</span>
             </div>
           </div>
 

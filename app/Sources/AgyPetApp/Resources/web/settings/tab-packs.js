@@ -1409,6 +1409,7 @@
   }
 
   let lastDrawerCardsSig = '';
+  let motionSearchQuery = '';
   let observedPackGridEl = null;
   let packGridResizeObserver = null;
   let lastObservedGridWidth = 0;
@@ -1584,6 +1585,7 @@
     if (cardsSig !== lastDrawerCardsSig || !drawer.querySelector('#motion-preview-grid')) {
       stopInlineVideoPreview({ notifyDesktop: true });
       lastDrawerCardsSig = cardsSig;
+      motionSearchQuery = '';
       drawer.innerHTML = `
         <div class="pack-drawer-head">
           <div class="pack-drawer-meta" style="min-width:0; flex:1;">
@@ -1621,6 +1623,9 @@
             <button type="button" class="secondary-btn" id="btn-preview-toggle" style="padding:3.5px 9px; font-size:11px;">⏸ 暂停</button>
             <button type="button" class="secondary-btn" id="btn-preview-exit" style="padding:3.5px 9px; font-size:11px;">退出预览 · 恢复自动</button>
           </div>
+        </div>
+        <div class="motion-search-bar" id="motion-search-bar" style="display:none; margin:6px 0 8px;">
+          <input type="search" id="motion-search" class="pack-search-input" placeholder="筛选动作名称或关键词…" autocomplete="off" style="width:100%; max-width:280px;" />
         </div>
         <div class="motion-thumb-grid" id="motion-preview-grid">
           ${catalog.map((m) => {
@@ -1872,6 +1877,32 @@
       if (edReset) edReset.onclick = () => saveSceneCustomClips(targetPack, activeScene, []);
     }
 
+    const motionSearchBar = drawer.querySelector('#motion-search-bar');
+    const motionSearchInput = drawer.querySelector('#motion-search');
+    if (motionSearchBar) {
+      motionSearchBar.style.display = catalog.length > 8 ? '' : 'none';
+    }
+    const applyMotionSearch = () => {
+      const q = motionSearchQuery.trim().toLowerCase();
+      drawer.querySelectorAll('.motion-chip-btn').forEach((card) => {
+        if (!q) {
+          card.style.display = '';
+          return;
+        }
+        const hay = `${card.getAttribute('data-clip') || ''} ${card.getAttribute('data-label') || ''}`.toLowerCase();
+        card.style.display = hay.includes(q) ? '' : 'none';
+      });
+    };
+    if (motionSearchInput) {
+      if (motionSearchInput.value !== motionSearchQuery) {
+        motionSearchInput.value = motionSearchQuery;
+      }
+      motionSearchInput.oninput = (ev) => {
+        motionSearchQuery = (ev.target && ev.target.value) || '';
+        applyMotionSearch();
+      };
+    }
+
     // --- Update Each Motion Card ---
     drawer.querySelectorAll('.motion-chip-btn').forEach((btn) => {
       const clip = btn.getAttribute('data-clip');
@@ -1956,6 +1987,7 @@
         }
       };
     });
+    applyMotionSearch();
     updateInlineCardButtonState();
   }
 

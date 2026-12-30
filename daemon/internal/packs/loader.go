@@ -342,6 +342,10 @@ func (l *Loader) List() []model.PackManifest {
 		out = append(out, m)
 	}
 	sort.Slice(out, func(i, j int) bool {
+		ri, rj := canonicalPackRank(out[i].ID), canonicalPackRank(out[j].ID)
+		if ri != rj {
+			return ri < rj
+		}
 		return out[i].ID < out[j].ID
 	})
 
@@ -355,6 +359,23 @@ func (l *Loader) List() []model.PackManifest {
 	l.cacheMu.Unlock()
 
 	return out
+}
+
+var curatedPackOrder = []string{
+	"gemini-chan", "gemini-violet", "claude-ojou", "gpt-dragon",
+	"qwen-chan", "grok-chan", "doubao-hanpi", "doujie-heisi",
+}
+
+func canonicalPackRank(id string) int {
+	if strings.HasPrefix(id, "custom-") || strings.HasPrefix(id, "custom_") {
+		return -1
+	}
+	for idx, curated := range curatedPackOrder {
+		if id == curated {
+			return idx
+		}
+	}
+	return len(curatedPackOrder)
 }
 
 func normalizeEngine(engine, modelRel string) string {

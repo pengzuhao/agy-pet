@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -320,6 +321,27 @@ func (l *Loader) InstallFromCatalog(ctx context.Context, packID string) (model.P
 	for _, m := range entry.MirrorURLs {
 		if err := addCandidate(m); err != nil {
 			return model.PackManifest{}, err
+		}
+	}
+	// Optional env-configured HTTPS release mirrors (comma/whitespace-separated base URLs).
+	if envMirrors := strings.TrimSpace(os.Getenv("AGY_PET_RELEASE_MIRROR")); envMirrors != "" {
+		if primaryParsed, pErr := url.Parse(rawURL); pErr == nil {
+			archiveName := path.Base(primaryParsed.Path)
+			if archiveName != "" && archiveName != "." && archiveName != "/" {
+				for _, field := range strings.FieldsFunc(envMirrors, func(r rune) bool {
+					return r == ',' || r == ' ' || r == '\t' || r == '\n'
+				}) {
+					base := strings.TrimRight(strings.TrimSpace(field), "/")
+					if base == "" {
+						continue
+					}
+					parsedBase, bErr := url.Parse(base)
+					if bErr != nil || !strings.EqualFold(parsedBase.Scheme, "https") || parsedBase.Host == "" || parsedBase.User != nil {
+						continue
+					}
+					_ = addCandidate(base + "/" + archiveName)
+				}
+			}
 		}
 	}
 

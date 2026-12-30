@@ -113,6 +113,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var packSelfName: String = "Gemini 娘"
     private var packIdleThoughts: [PackIdleThought] = []
     private var personaIdleThoughts: [String: [PackIdleThought]] = [:]
+    private var lastTopPillMode: String = "abnormal"
     private var lastManualMood: String = ""
     private var lastFxLevel: String = "minimal"
     private var lastMotionSpeed: String = "lively"
@@ -189,6 +190,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private var stageTrajectoryLastTick: TimeInterval = 0
     private var stageTrajectoryFacing: Int = 1
     private var stageTrajectoryPhaseFired: Set<Int> = []
+    private var lastStageFXTriggeredAt: [String: TimeInterval] = [:]
 
     // Patrol & Dodge kinematics (smooth trapezoidal ease-in/ease-out)
     private var patrolTargetX: CGFloat = 0
@@ -476,6 +478,9 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.onContextMenuRequested = { [weak self] event in
             return self?.onContextMenuRequested?(event)
         }
+        metalView.onContextMenuWillOpen = { [weak self] in
+            self?.stageFXController.cancelAll()
+        }
         metalView.onDragBegan = { [weak self] in self?.handleDragBegan() }
         metalView.onDragMoved = { [weak self] origin in self?.handleDragMoved(origin) }
         metalView.onDragEnded = { [weak self] in self?.handleDragEnded() }
@@ -582,6 +587,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         metalView.setWorkMotionsOverride(lastWorkMotionsOverride, packId: lastWorkMotionsPackId.isEmpty ? packId : lastWorkMotionsPackId, announce: false)
         metalView.setBusyMotionsOverride(lastBusyMotionsOverride, packId: lastBusyMotionsPackId.isEmpty ? packId : lastBusyMotionsPackId, announce: false)
         metalView.setMotionPolicy(lastMotionPolicy, packId: lastMotionPolicyPackId.isEmpty ? packId : lastMotionPolicyPackId, announce: false)
+        metalView.setTopPillMode(lastTopPillMode)
         metalView.setManualMood(lastManualMood)
         metalView.setFxLevel(lastFxLevel)
         metalView.setMotionSpeed(lastMotionSpeed)
@@ -1449,6 +1455,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
 
     func setPack(packId: String, archetype: String? = nil, daemonBaseURL: String = "http://127.0.0.1:17388") {
         cancelStageFXAndTrajectory(restoreOrigin: true)
+        lastStageFXTriggeredAt.removeAll()
         self.packId = packId
         self.lastDaemonBaseURL = daemonBaseURL
         if let arch = archetype, !arch.isEmpty {
@@ -1488,6 +1495,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
         pausePatrol()
         cancelStageFXAndTrajectory(restoreOrigin: true)
+        lastStageFXTriggeredAt.removeAll()
         patrolScheduleTimer?.invalidate()
         patrolScheduleTimer = nil
 
@@ -1687,6 +1695,14 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
+    func setTopPillMode(_ mode: String) {
+        let norm = AppConfig.normalizeTopPillMode(mode)
+        self.lastTopPillMode = norm
+        if isUsingMetal {
+            metalView.setTopPillMode(norm)
+        }
+    }
+
     func setManualMood(_ manualMood: String) {
         self.lastManualMood = manualMood
         if isUsingMetal {
@@ -1850,9 +1866,19 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     func popMoreContextMenu() {
-        guard let event = NSApp.currentEvent, let menu = onContextMenuRequested?(event) else { return }
+        stageFXController.cancelAll()
         let targetView: NSView = isUsingMetal ? metalView : (webView ?? metalView)
-        NSMenu.popUpContextMenu(menu, with: event, for: targetView)
+        let screenPoint = NSEvent.mouseLocation
+        let windowPoint = panel.convertPoint(fromScreen: screenPoint)
+        let rawLocal = targetView.convert(windowPoint, from: nil)
+        let b = targetView.bounds
+        let anchorPoint = NSPoint(
+            x: min(max(rawLocal.x, b.minX + 4), max(b.minX + 4, b.maxX - 4)),
+            y: min(max(rawLocal.y, b.minY + 4), max(b.minY + 4, b.maxY - 4))
+        )
+        let event = NSApp.currentEvent ?? NativeMetalPetView.fallbackContextEvent(in: panel, localPoint: anchorPoint)
+        guard let event, let menu = onContextMenuRequested?(event) else { return }
+        menu.popUp(positioning: nil, at: anchorPoint, in: targetView)
     }
 
     func setPeripherals(headphones: Bool, externalDisplay: Bool) {
@@ -2279,13 +2305,25 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     }
 
     private func handleStageFXTriggered(clipName: String, spec: StageFXSpec) {
-        _ = clipName
         guard isVisible, !isDragging, !isPeekingHidden, lastFxLevel != "off" else { return }
         guard let screen = screenContaining(frame: panel.frame) ?? NSScreen.main else { return }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let fxCooldownKey = "\(packId):\(clipName)"
+        let bypassCooldown = isShowcaseActive || metalView.isManualPreviewActive
+        guard StageFXCooldownPolicy.shouldTrigger(
+            now: now,
+            lastTriggeredAt: lastStageFXTriggeredAt[fxCooldownKey],
+            fxLevel: lastFxLevel,
+            bypassCooldown: bypassCooldown
+        ) else {
+            return
+        }
 
         let effectKey = (spec.effectKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let moveKey = (spec.move ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard spec.hasVisualEffect || !moveKey.isEmpty else { return }
+        lastStageFXTriggeredAt[fxCooldownKey] = now
 
         // Cancel any previous stage FX cleanly; if already mid-trajectory, snap cleanly back to origin before relaunching
         if isStageTrajectoryActive {

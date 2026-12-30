@@ -490,6 +490,7 @@ struct AppConfig: Codable, Equatable {
     var sceneBackground: Bool
     var autonomousLife: Bool
     var patrolEnabled: Bool
+    var topPillMode: String
     var manualMood: String
     var bubblePosition: String
     var fxLevel: String
@@ -617,6 +618,14 @@ struct AppConfig: Codable, Equatable {
         case "calm": return "calm"
         case "fast": return "fast"
         default: return "lively"
+        }
+    }
+
+    static func normalizeTopPillMode(_ raw: String?) -> String {
+        switch (raw ?? "abnormal").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "hidden", "off", "none": return "hidden"
+        case "hover": return "hover"
+        default: return "abnormal"
         }
     }
 
@@ -894,6 +903,7 @@ struct AppConfig: Codable, Equatable {
         sceneBackground: false,
         autonomousLife: true,
         patrolEnabled: true,
+        topPillMode: "abnormal",
         manualMood: "",
         bubblePosition: "smart_vertical",
         fxLevel: "minimal",
@@ -936,6 +946,7 @@ struct AppConfig: Codable, Equatable {
         sceneBackground: Bool = false,
         autonomousLife: Bool = true,
         patrolEnabled: Bool = true,
+        topPillMode: String = "abnormal",
         manualMood: String = "",
         bubblePosition: String = "smart_vertical",
         fxLevel: String = "minimal",
@@ -976,6 +987,7 @@ struct AppConfig: Codable, Equatable {
         self.sceneBackground = sceneBackground
         self.autonomousLife = autonomousLife
         self.patrolEnabled = patrolEnabled
+        self.topPillMode = Self.normalizeTopPillMode(topPillMode)
         self.manualMood = manualMood
         self.bubblePosition = Self.normalizeBubblePosition(bubblePosition)
         self.fxLevel = Self.normalizeFxLevel(fxLevel)
@@ -1048,6 +1060,7 @@ struct AppConfig: Codable, Equatable {
         self.sceneBackground = (try? c.decode(Bool.self, forKey: .sceneBackground)) ?? d.sceneBackground
         self.autonomousLife = (try? c.decode(Bool.self, forKey: .autonomousLife)) ?? d.autonomousLife
         self.patrolEnabled = (try? c.decode(Bool.self, forKey: .patrolEnabled)) ?? d.patrolEnabled
+        self.topPillMode = Self.normalizeTopPillMode(try? c.decode(String.self, forKey: .topPillMode))
         self.manualMood = (try? c.decode(String.self, forKey: .manualMood)) ?? d.manualMood
         self.bubblePosition = Self.normalizeBubblePosition(try? c.decode(String.self, forKey: .bubblePosition))
         self.fxLevel = Self.normalizeFxLevel(try? c.decode(String.self, forKey: .fxLevel))

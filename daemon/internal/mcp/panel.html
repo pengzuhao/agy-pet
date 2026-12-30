@@ -723,7 +723,7 @@
         <div class="brand-title">AGY Pet</div>
         <div class="status-line">
           <span class="pill"><span id="dot-daemon" class="dot"></span><span id="txt-daemon">守护进程</span></span>
-          <span class="pill"><span id="dot-ls" class="dot"></span><span id="txt-ls">LS</span></span>
+          <span class="pill"><span id="dot-ls" class="dot"></span><span id="txt-ls">侧边栏</span></span>
           <span id="status-sub">正在连接本地守护进程…</span>
         </div>
       </div>
@@ -737,7 +737,7 @@
       <div class="btn-group">
         <button id="btn-primary-pet" class="primary btn-sm" type="button">启动桌面宠</button>
         <button id="btn-lifecycle-restart" class="btn-sm" type="button">重启</button>
-        <button id="btn-lifecycle-stop" class="danger btn-sm" type="button">停止</button>
+        <button id="btn-lifecycle-stop" class="danger btn-sm" type="button" title="停止本地守护进程与桌面悬浮宠">退出服务</button>
       </div>
     </div>
   </header>
@@ -770,7 +770,10 @@
     <div class="settings-card">
       <div class="section-bar">
         <span class="section-label">运行模式</span>
-        <span id="realtime-pill" class="pill" style="display:none;"></span>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <span id="runtime-custom-pill" class="pill" style="display:none;">🎛️ 自定义组合</span>
+          <span id="realtime-pill" class="pill" style="display:none;"></span>
+        </div>
       </div>
       <div class="btn-group" id="runtime-mode-group">
         <button data-rt="eco" type="button">极省模式</button>
@@ -1980,6 +1983,10 @@
     document.querySelectorAll('#runtime-mode-group button').forEach((b) => {
       b.classList.toggle('active', b.dataset.rt === rt);
     });
+    const rtCustomPill = $('runtime-custom-pill');
+    if (rtCustomPill) {
+      rtCustomPill.style.display = rt === 'custom' ? '' : 'none';
+    }
     const gs = cfg.motionSpeed || 'lively';
     document.querySelectorAll('#global-speed-group button').forEach((b) => {
       b.classList.toggle('active', b.dataset.gspeed === gs);
@@ -2031,7 +2038,7 @@
     $('dot-daemon').className = 'dot ' + (p.daemonOnline ? 'ok' : 'err');
     $('txt-daemon').textContent = p.daemonOnline ? '服务在线' : '服务离线';
     $('dot-ls').className = 'dot ' + (p.lsConnected ? 'ok' : 'warn');
-    $('txt-ls').textContent = p.lsConnected ? 'LS 已连接' : 'LS 未同步';
+    $('txt-ls').textContent = p.lsConnected ? '侧边栏已连' : '侧边栏未连';
     $('status-sub').textContent =
       '进行中 ' + (p.runningTasks || 0) + ' · 待查看 ' + (p.completedTasks || 0) +
       ' · 播报 ' + localizeVoiceStatus(p.ttsStatus) + ' · 听写 ' + localizeVoiceStatus(p.sttStatus);
