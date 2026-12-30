@@ -146,6 +146,76 @@ func TestInstallAGYUsesOfficialSchemaAndTracksLSConnected(t *testing.T) {
 	}
 }
 
+func TestInstallAGYSkipsGlobalMCPWhenPluginInstalled(t *testing.T) {
+	fakeHome := t.TempDir()
+	fakeBin := filepath.Join(fakeHome, "bin", "agy-petd")
+
+	pluginMCPPath := filepath.Join(fakeHome, ".gemini", "config", "plugins", "agy-pet", "mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(pluginMCPPath), 0o755); err != nil {
+		t.Fatalf("mkdir plugin dir: %v", err)
+	}
+	pluginMCP := `{"mcpServers":{"agy-pet":{"serverUrl":"http://127.0.0.1:17388/mcp"}}}`
+	if err := os.WriteFile(pluginMCPPath, []byte(pluginMCP), 0o644); err != nil {
+		t.Fatalf("write plugin mcp_config.json: %v", err)
+	}
+
+	// Case 1: pre-existing duplicate global agy-pet entry should be removed while keeping other MCP servers.
+	globalMCPPath := filepath.Join(fakeHome, ".gemini", "config", "mcp_config.json")
+	globalMCP := `{"mcpServers":{"agy-pet":{"url":"http://127.0.0.1:17388/mcp"},"other-mcp":{"url":"http://127.0.0.1:9999/mcp"}}}`
+	if err := os.WriteFile(globalMCPPath, []byte(globalMCP), 0o644); err != nil {
+		t.Fatalf("write global mcp_config.json: %v", err)
+	}
+
+	res, err := Install(AgentAGY, fakeBin, fakeHome, fakeHome)
+	if err != nil || !res.OK {
+		t.Fatalf("Install(agy) failed: err=%v res=%+v", err, res)
+	}
+
+	gotBytes, err := os.ReadFile(globalMCPPath)
+	if err != nil {
+		t.Fatalf("read global mcp_config.json: %v", err)
+	}
+	var gotObj map[string]any
+	if err := json.Unmarshal(gotBytes, &gotObj); err != nil {
+		t.Fatalf("unmarshal global mcp_config.json: %v", err)
+	}
+	servers, _ := gotObj["mcpServers"].(map[string]any)
+	if _, exists := servers["agy-pet"]; exists {
+		t.Fatalf("expected duplicate global agy-pet MCP entry to be removed, got: %s", string(gotBytes))
+	}
+	if _, exists := servers["other-mcp"]; !exists {
+		t.Fatalf("expected unrelated other-mcp entry to be preserved, got: %s", string(gotBytes))
+	}
+
+	if _, err := os.Stat(filepath.Join(fakeHome, ".gemini", "config", "hooks.json")); err != nil {
+		t.Fatalf("expected hooks.json to exist: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fakeHome, ".gemini", "config", "skills", "pet-connect", "SKILL.md")); err != nil {
+		t.Fatalf("expected /pet-connect SKILL.md to exist: %v", err)
+	}
+	st := DetectAll(fakeHome, false, nil)[0]
+	if st.ID != AgentAGY || !st.HookInstalled || !st.MCPInstalled {
+		t.Fatalf("expected HookInstalled=true MCPInstalled=true via plugin, got %+v", st)
+	}
+
+	// Case 2: fresh install with plugin present and no global mcp_config.json should not create one.
+	freshHome := t.TempDir()
+	freshPluginMCP := filepath.Join(freshHome, ".gemini", "config", "plugins", "agy-pet", "mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(freshPluginMCP), 0o755); err != nil {
+		t.Fatalf("mkdir fresh plugin dir: %v", err)
+	}
+	if err := os.WriteFile(freshPluginMCP, []byte(pluginMCP), 0o644); err != nil {
+		t.Fatalf("write fresh plugin mcp_config.json: %v", err)
+	}
+	freshRes, err := Install(AgentAGY, fakeBin, freshHome, freshHome)
+	if err != nil || !freshRes.OK {
+		t.Fatalf("Install(agy) fresh failed: err=%v res=%+v", err, freshRes)
+	}
+	if _, err := os.Stat(filepath.Join(freshHome, ".gemini", "config", "mcp_config.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected global mcp_config.json not to be created when plugin is installed, err=%v", err)
+	}
+}
+
 func TestBoundedBufferCapsOutputWithoutError(t *testing.T) {
 	b := &boundedBuffer{max: 16}
 	n, err := b.Write([]byte("0123456789abcdefXYZ"))

@@ -204,20 +204,32 @@ func installAGY(home, daemonBin string) (InstallResult, error) {
 	}
 
 	mcpPath := filepath.Join(home, ".gemini", "config", "mcp_config.json")
-	if err := upsertMCPServerURLJSON(mcpPath, "http://127.0.0.1:17388/mcp"); err != nil {
-		return InstallResult{}, err
+	pluginMCPPath := filepath.Join(home, ".gemini", "config", "plugins", "agy-pet", "mcp_config.json")
+	modifiedFiles := []string{hooksPath}
+	message := "已配置 Antigravity Hooks、MCP Server 与 /pet-connect 侧边栏接通指令"
+	if fileContainsMarker(pluginMCPPath, "agy-pet") {
+		if removeMCPServerJSON(mcpPath) {
+			modifiedFiles = append(modifiedFiles, mcpPath)
+		}
+		message = "已配置 Antigravity Hooks 与 /pet-connect 侧边栏接通指令（检测到插件版 MCP，已跳过全局重复注册）"
+	} else {
+		if err := upsertMCPServerURLJSON(mcpPath, "http://127.0.0.1:17388/mcp"); err != nil {
+			return InstallResult{}, err
+		}
+		modifiedFiles = append(modifiedFiles, mcpPath)
 	}
 
 	skillPath := filepath.Join(home, ".gemini", "config", "skills", "pet-connect", "SKILL.md")
 	if err := writeAGYConnectSkill(skillPath, daemonBin); err != nil {
 		return InstallResult{}, err
 	}
+	modifiedFiles = append(modifiedFiles, skillPath)
 
 	return InstallResult{
 		AgentID:       AgentAGY,
 		OK:            true,
-		ModifiedFiles: []string{hooksPath, mcpPath, skillPath},
-		Message:       "已配置 Antigravity Hooks、MCP Server 与 /pet-connect 侧边栏接通指令",
+		ModifiedFiles: modifiedFiles,
+		Message:       message,
 	}, nil
 }
 
