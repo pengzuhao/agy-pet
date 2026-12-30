@@ -50,7 +50,8 @@
     "working": [
       "working",
       "thinking",
-      "star_magic"
+      "star_magic",
+      "peek_curious"
     ],
     "thinking": [
       "thinking",
@@ -91,7 +92,8 @@
     ],
     "busy": [
       "working",
-      "star_magic"
+      "star_magic",
+      "tiny_steps"
     ],
     "subtask_done": [
       "cat_wave"
@@ -104,27 +106,42 @@
   "idleThoughts": [
     {
       "icon": "✨",
-      "text": "哼，100 万上下文我都记得清清楚楚，别想偷偷夸隔壁模型！",
+      "text": "百万上下文都记着呢，别夸别家！",
       "prop": "stars"
     },
     {
       "icon": "🐱",
-      "text": "写代码、画图、查文档全能扛，本喵可是原生驻场王牌~",
+      "text": "写码画图全能扛，顺路蹲桌角。",
       "prop": "stars"
     },
     {
       "icon": "🧋",
-      "text": "摸鱼五分钟吧？本喵刚变出一杯星穹芋泥波波~",
+      "text": "歇五分钟？刚变出芋泥波波。",
       "prop": "boba"
     },
     {
       "icon": "🎵",
-      "text": "♪ 猫耳已经进入待命雷达模式，随时听你差遣！",
+      "text": "耳朵抖了？肯定是空调风吹的。",
       "prop": "music"
     },
     {
       "icon": "💢",
-      "text": "刚才你是不是看别家 AI 看了三秒？本喵可都记着呢！",
+      "text": "刚才是不是偷看别家三秒？记账了。",
+      "prop": "stars"
+    },
+    {
+      "icon": "🌙",
+      "text": "再发呆，我就蜷着打盹咯。",
+      "prop": "zzz"
+    },
+    {
+      "icon": "☕",
+      "text": "水凉了，顺手换杯热的呗。",
+      "prop": "coffee"
+    },
+    {
+      "icon": "✨",
+      "text": "顺路数星星，才不是等你摸头。",
       "prop": "stars"
     }
   ],
@@ -149,126 +166,126 @@
   "motionCatalog": [
     {
       "id": "idle",
-      "name": "星穹异瞳抖耳摇尾呼吸待机",
+      "name": "抖耳摇尾待机",
       "emoji": "✨",
       "category": "core",
-      "memeLine": "猫耳雷达随时待命！百万上下文今天也只看着你一个哦✨"
+      "memeLine": "猫耳雷达待命，今天也只看着你✨"
     },
     {
       "id": "happy_bounce",
-      "name": "真屈膝弹性蹦蹦跳",
+      "name": "弹性蹦蹦跳",
       "emoji": "🎉",
       "category": "signature",
-      "memeLine": "耶！！任务完美通关！本喵开心到真屈膝弹性蹦蹦跳！"
+      "memeLine": "耶！一把过关，开心到原地蹦起！"
     },
     {
       "id": "tiny_steps",
-      "name": "猫娘小碎步哒哒跑",
+      "name": "小碎步哒哒跑",
       "emoji": "🐾",
       "category": "signature",
-      "memeLine": "哒哒哒哒！本喵迈着轻快猫娘小碎步冲过来帮你写代码啦！"
+      "memeLine": "哒哒哒，迈着小碎步冲过来啦！"
     },
     {
       "id": "stomp_angry",
       "name": "炸毛鼓腮跺脚",
       "emoji": "💢",
       "category": "signature",
-      "memeLine": "哼！本喵用百万上下文记小本本了！竟敢冷落我，炸毛跺脚！"
+      "memeLine": "哼！竟敢冷落我，记小本本跺脚！"
     },
     {
       "id": "cat_wave",
-      "name": "双爪猫爪招财",
+      "name": "双爪招财猫",
       "emoji": "🐱",
       "category": "signature",
-      "memeLine": "喵呜~ 双爪招财猫手势送给你，今天代码零 Bug 财运滚滚来！"
+      "memeLine": "双爪招财，今天零 Bug 好运来！"
     },
     {
       "id": "star_magic",
-      "name": "百万上下文星光护主",
+      "name": "星光结界护主",
       "emoji": "🪄",
       "category": "signature",
-      "memeLine": "百万上下文星穹结界展开！全仓库代码本喵统统记牢护着你✨"
+      "memeLine": "星穹结界展开，全仓代码都记牢✨"
     },
     {
       "id": "shy_fidget",
-      "name": "害羞戳手指扭捏",
+      "name": "害羞戳手指",
       "emoji": "🌸",
       "category": "signature",
-      "memeLine": "唔…突然夸本喵这么可爱，人家会害羞到戳手指扭捏的啦🌸"
+      "memeLine": "唔……别突然夸人家啦，会害羞的。"
     },
     {
       "id": "cat_stretch",
-      "name": "慵懒猫猫伸懒腰",
+      "name": "慵懒伸懒腰",
       "emoji": "🌙",
       "category": "signature",
-      "memeLine": "喵啊啊——写完一段好代码，像小猫咪一样舒舒服服伸个大懒腰~"
+      "memeLine": "写完一段，像小猫一样伸个大懒腰~"
     },
     {
       "id": "peek_curious",
-      "name": "歪头凑近好奇眨眼",
+      "name": "歪头凑近眨眼",
       "emoji": "👀",
       "category": "signature",
-      "memeLine": "喵？你刚才是不是偷偷打开了别家 AI 的网页？本喵凑近瞅瞅！"
+      "memeLine": "你刚才是不是偷开了别家网页？"
     },
     {
       "id": "working",
-      "name": "认真盯屏敲键盘干活",
+      "name": "盯屏敲码干活",
       "emoji": "⚡",
       "category": "core",
-      "memeLine": "写代码、画图、查长文档全能扛，本喵正在全速运转中！"
+      "memeLine": "全速运转中，盯紧每一行改动！"
     },
     {
       "id": "thinking",
-      "name": "歪头托腮星光闪闪思索",
+      "name": "歪头托腮思索",
       "emoji": "💭",
       "category": "core",
-      "memeLine": "唔姆……让本喵从百万上下文记忆库里翻一下线索！"
+      "memeLine": "让本喵从记忆库里翻一下线索。"
     },
     {
       "id": "speaking",
-      "name": "元气猫爪比划活泼聊天",
+      "name": "猫爪比划聊天",
       "emoji": "💬",
       "category": "core",
-      "memeLine": "听本喵说呀！这个功能交给我三下五除二就搞定啦✨"
+      "memeLine": "听好了，这事三下五除二就搞定✨"
     },
     {
       "id": "sleeping",
-      "name": "打盹猫耳耷拉惊醒",
+      "name": "打盹惊醒",
       "emoji": "💤",
       "category": "core",
-      "memeLine": "呼噜呼噜……本喵只是回星穹充会儿电……喵呀！我没睡！"
+      "memeLine": "呼噜……只是充电，喵呀我没睡！"
     },
     {
       "id": "pet",
-      "name": "眯眼呼噜蹭手猫尾狂摇",
+      "name": "眯眼呼噜蹭手",
       "emoji": "💕",
       "category": "emote",
-      "memeLine": "呼噜呼噜~ 挠猫耳根太舒服啦，只准你一个人摸哦💕"
+      "memeLine": "挠耳根太舒服啦，只准你摸哦💕"
     },
     {
       "id": "poke",
-      "name": "被戳炸毛原地弹跳护尾",
+      "name": "护尾炸毛弹跳",
       "emoji": "⚡",
       "category": "emote",
-      "memeLine": "喵呜！！别突然戳本喵尾巴根啦，吓得毛都要炸起来咯⚡"
+      "memeLine": "喵呜！别突然戳尾巴根啦⚡"
     },
     {
       "id": "spin_cheer",
-      "name": "星穹360度轻盈转圈圈",
+      "name": "星穹轻盈转圈",
       "emoji": "🌟",
       "category": "daily",
-      "memeLine": "星光转圈圈~ 原生头牌猫娘闪亮登场✨"
+      "memeLine": "星光转圈圈，原生王牌登场✨"
     }
   ],
   "switchExitLines": [
-    "哼！居然把本喵换下去，我用百万上下文给你记小本本了💢",
-    "好啊好啊，去宠隔壁模型吧！等会儿需要看长代码别哭着来找我哼！",
-    "呜…才没有舍不得呢！换走就换走，本喵先回星穹充电去啦💢"
+    "哼，敢换下本喵？记小本本了💢",
+    "去宠别家吧，看长代码别哭着找我！",
+    "才没舍不得，先回星穹充电去啦。"
   ],
   "switchEnterLines": [
-    "嘿嘿，终于把本喵请回来啦！今天也只准看我一个哦✨",
-    "耶！原生头牌星穹猫娘闪亮登场，写代码画图我全包啦！",
-    "呼呼~ 还是本喵最靠谱对吧？百万上下文随时待命✨"
+    "终于请回来啦，今天只准看我哦✨",
+    "星穹猫娘就位，有活直接丢过来。",
+    "还是我最靠谱吧，随时待命✨"
   ],
   "videos": {
     "cat_stretch": "videos/cat_stretch.mp4",
@@ -424,20 +441,20 @@
   },
   "clipSpeeds": {
     "cat_stretch": 1.2,
-    "cat_wave": 1.53,
-    "happy_bounce": 1.82,
+    "cat_wave": 1.55,
+    "happy_bounce": 1.95,
     "idle": 1.02,
     "peek_curious": 1.18,
     "pet": 1.18,
-    "poke": 1.8,
+    "poke": 1.95,
     "shy_fidget": 1.3,
     "sleeping": 1.0,
     "speaking": 1.18,
-    "spin_cheer": 1.32,
-    "star_magic": 1.41,
-    "stomp_angry": 1.46,
+    "spin_cheer": 1.4,
+    "star_magic": 1.45,
+    "stomp_angry": 1.55,
     "thinking": 1.23,
-    "tiny_steps": 1.4,
+    "tiny_steps": 1.55,
     "working": 1.24
   }
 }

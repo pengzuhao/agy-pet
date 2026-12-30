@@ -188,15 +188,13 @@
     return mdl.endsWith('.vrm') || mdl.endsWith('.glb') || mdl.endsWith('.fbx');
   }
 
-  const DEFAULT_VISIBLE_PACKS = 9;
   const PACK_SEARCH_THRESHOLD = 6;
 
   let expandedMotionPackId = null; // null follows active pack on first render; '' means user explicitly closed drawer
-  let packsExpanded = false;
   let packQuery = '';
   let lastPackGridSig = '';
   const motionSceneTabs = {}; // per-pack active editing scene row: 'idle' | 'working' | 'busy'
-  const motionSpeedModeVisible = {}; // per-pack speed stepper bar toggle (off by default to keep cards clean)
+  const motionSpeedModeVisible = {}; // per-pack speed stepper bar toggle (ON by default)
 
   const MOTION_SCENES = [
     { key: 'idle',    label: '待机',   sub: '0 个任务' },
@@ -223,9 +221,9 @@
     return {
       idleOrder: normOrd(raw.idleOrder, 'srswor'),
       idlePace: raw.idlePace === 'relaxed' ? 'relaxed' : 'once',
-      workOrder: normOrd(raw.workOrder, 'seq'),
+      workOrder: normOrd(raw.workOrder, 'srswor'),
       workPace: raw.workPace === 'relaxed' ? 'relaxed' : 'once',
-      busyOrder: normOrd(raw.busyOrder, 'seq'),
+      busyOrder: normOrd(raw.busyOrder, 'srswor'),
       busyPace: raw.busyPace === 'relaxed' ? 'relaxed' : 'once',
       busyFollowWork: !!raw.busyFollowWork
     };
@@ -234,9 +232,9 @@
   function isDefaultPackMotionPolicy(pol) {
     return pol.idleOrder === 'srswor'
       && pol.idlePace === 'once'
-      && pol.workOrder === 'seq'
+      && pol.workOrder === 'srswor'
       && pol.workPace === 'once'
-      && pol.busyOrder === 'seq'
+      && pol.busyOrder === 'srswor'
       && pol.busyPace === 'once'
       && !pol.busyFollowWork;
   }
@@ -261,11 +259,12 @@
   function getSortedPacks() {
     const order = ['gemini-chan', 'gemini-violet', 'claude-ojou', 'gpt-dragon', 'qwen-chan', 'grok-chan', 'doubao-hanpi', 'doujie-heisi'];
     const rank = (p) => {
-      if (String(p.id || '').startsWith('custom-')) return -1;
-      const idx = order.indexOf(p.id);
+      const id = String((p && p.id) || '');
+      if (id.startsWith('custom-') || id.startsWith('custom_')) return -1;
+      const idx = order.indexOf(id);
       return idx >= 0 ? idx : order.length;
     };
-    return [...state.packs].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+    return [...state.packs].sort((a, b) => rank(a) - rank(b) || String(a.id || '').localeCompare(String(b.id || '')));
   }
 
   function getDefaultPhasePool(pack, phase) {
@@ -502,7 +501,6 @@
 
   function getFilteredSortedPacks() {
     const sorted = getSortedPacks();
-    const activeId = (state.config && state.config.packId) || '';
     const q = packQuery.trim().toLowerCase();
     let filtered = sorted;
     if (q) {
@@ -510,14 +508,6 @@
         const hay = [pk.id, pk.name, pk.selfName, pk.tagline, pk.characterBio, ...(pk.tags || [])].filter(Boolean).join(' ').toLowerCase();
         return hay.includes(q);
       });
-    } else if (!packsExpanded && sorted.length > DEFAULT_VISIBLE_PACKS) {
-      const activePack = sorted.find((pk) => pk.id === activeId);
-      const picked = activePack ? [activePack] : [];
-      for (const pk of sorted) {
-        if (picked.length >= DEFAULT_VISIBLE_PACKS) break;
-        if (pk.id !== activeId) picked.push(pk);
-      }
-      filtered = picked;
     }
     return { sorted, filtered, q };
   }
@@ -541,16 +531,11 @@
     if (searchEl) {
       searchEl.style.display = sorted.length > PACK_SEARCH_THRESHOLD ? '' : 'none';
     }
-    const toggleBtn = document.getElementById('btn-toggle-packs');
-    if (toggleBtn) {
-      toggleBtn.style.display = sorted.length > DEFAULT_VISIBLE_PACKS ? '' : 'none';
-      toggleBtn.textContent = packsExpanded ? '收起' : `展开全部 (${sorted.length})`;
-    }
     const countEl = document.getElementById('pack-count');
     if (countEl) {
       countEl.textContent = q
-        ? `匹配 ${filtered.length} / ${sorted.length} 个角色`
-        : `${sorted.length} 个角色`;
+        ? `匹配 ${filtered.length} / ${sorted.length} 个已安装角色`
+        : `已安装 ${sorted.length} 个角色`;
     }
 
     if (expandedMotionPackId === null) {
@@ -1590,7 +1575,7 @@
     } = ms;
     const isCurrentActivePack = targetPack.id === state.config.packId;
     const base = (state.baseUrl || 'http://127.0.0.1:17388').replace(/\/$/, '');
-    const showSpeeds = !!motionSpeedModeVisible[targetPack.id];
+    const showSpeeds = motionSpeedModeVisible[targetPack.id] !== false;
 
     const cardsSig = `${targetPack.id}|${catalog.map((m) => m.id).join(',')}`;
     drawer.setAttribute('data-drawer-pack', targetPack.id);
@@ -1702,7 +1687,7 @@
         : (customSpeedCount > 0 ? `倍速微调：关 (${customSpeedCount})` : '倍速微调：关');
       speedToggleBtn.classList.toggle('active', showSpeeds);
       speedToggleBtn.onclick = () => {
-        motionSpeedModeVisible[targetPack.id] = !motionSpeedModeVisible[targetPack.id];
+        motionSpeedModeVisible[targetPack.id] = !showSpeeds;
         updatePackMotionUI();
       };
     }
@@ -1974,13 +1959,6 @@
     updateInlineCardButtonState();
   }
 
-  const togglePacksBtn = document.getElementById('btn-toggle-packs');
-  if (togglePacksBtn) {
-    togglePacksBtn.addEventListener('click', () => {
-      packsExpanded = !packsExpanded;
-      renderPacks();
-    });
-  }
   const packSearchInput = document.getElementById('pack-search');
   if (packSearchInput) {
     packSearchInput.addEventListener('input', (ev) => {
@@ -2052,18 +2030,35 @@
       const previewSrc = rawPreview ? sanitizePreviewUrl(rawPreview, base) : '';
       return { entry, matched, installed, previewSrc };
     });
+    const downloadable = resolved.filter((r) => !r.installed);
+    const hasStatusMsg = !!(packCatalogStatus && packCatalogStatus.textContent && packCatalogStatus.textContent.trim());
 
-    const sig = resolved.map((r) => `${r.entry.id}|${r.installed ? 1 : 0}|${installingCatalogIds.has(r.entry.id) ? 1 : 0}|${r.previewSrc}`).join(';');
+    const sig = downloadable.length === 0
+      ? `__NONE__|${hasStatusMsg ? packCatalogStatus.textContent.trim() : ''}`
+      : downloadable.map((r) => `${r.entry.id}|${installingCatalogIds.has(r.entry.id) ? 1 : 0}|${r.previewSrc}`).join(';');
     if (sig === lastPackCatalogSig) return;
     lastPackCatalogSig = sig;
 
+    if (downloadable.length === 0) {
+      packCatalogGrid.innerHTML = '';
+      if (hasStatusMsg) {
+        packCatalogSection.style.display = '';
+        if (packCatalogCount) {
+          packCatalogCount.textContent = '全部已安装';
+        }
+      } else {
+        packCatalogSection.style.display = 'none';
+      }
+      return;
+    }
+
     packCatalogSection.style.display = '';
     if (packCatalogCount) {
-      packCatalogCount.textContent = `${entries.length} 个`;
+      packCatalogCount.textContent = `${downloadable.length} 个可下载`;
     }
 
     packCatalogGrid.innerHTML = '';
-    resolved.forEach(({ entry, matched, installed, previewSrc }) => {
+    downloadable.forEach(({ entry, matched, installed, previewSrc }) => {
       const isInstalling = installingCatalogIds.has(entry.id);
       const card = document.createElement('div');
       card.className = 'catalog-card';
@@ -2257,8 +2252,6 @@
       }
       renderPacks();
       renderPackCatalog();
-      const mp = document.getElementById('pack-motion-drawer');
-      if (mp) setTimeout(() => mp.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
     },
     onImport3DProgress({ busy, message }) {
       import3DBusy = !!busy;

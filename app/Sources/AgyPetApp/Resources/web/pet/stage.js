@@ -28,14 +28,13 @@
 
   // Default fallback autonomous idle thoughts (used if pack.json lacks idleThoughts)
   const DEFAULT_IDLE_THOUGHTS = [
-    { icon: '🍜', text: '写累了记得补充能量，热拉面最治愈✨', prop: 'ramen' },
-    { icon: '🧋', text: '三分糖去冰奶茶，续命快乐水到位~', prop: 'boba' },
-    { icon: '🎧', text: '♪ 配着 Lo-fi 写代码最舒服啦', prop: 'music' },
-    { icon: '✨', text: '许个愿：今天代码一遍过零告警✨', prop: 'stars' },
-    { icon: '☕', text: '先喝口热咖啡，活动一下肩膀吧', prop: 'coffee' },
-    { icon: '📖', text: '在琢磨一个超优雅的架构灵感…', prop: 'book' },
-    { icon: '🍚', text: '锅里热气腾腾的，等会儿一起干饭~', prop: 'steam' },
-    { icon: '🌙', text: '有点犯困的话，眯三分钟也好哦', prop: 'zzz' }
+    { icon: '🍜', text: '到饭点了，别硬扛着不吃。', prop: 'ramen' },
+    { icon: '🧋', text: '三点了，来杯冰的续一口？', prop: 'boba' },
+    { icon: '🎧', text: '耳机戴上，世界清净一半。', prop: 'music' },
+    { icon: '✨', text: '许个愿，今天一遍全绿。', prop: 'stars' },
+    { icon: '☕', text: '水凉了，顺手换杯温的。', prop: 'coffee' },
+    { icon: '📖', text: '偶尔发两分钟呆，不算偷懒。', prop: 'book' },
+    { icon: '🌙', text: '眼皮打架的话，眯一会儿也好。', prop: 'zzz' }
   ];
 
   // --- Shared Runtime State ---
@@ -43,6 +42,8 @@
   let currentPack = null;
   let packMetaSelfName = '';
   let packMetaIdleThoughts = [];
+  let personaIdleThoughtsMap = {};
+  let thoughtShuffleBags = {};
   let activeEngine = 'none'; // vrm | sprite
   let currentState = 'idle';
   let currentEmotion = 'neutral';
@@ -175,14 +176,49 @@
     return DEFAULT_IDLE_THOUGHTS;
   }
 
+  function idleThoughtPeriod() {
+    const h = new Date().getHours();
+    if (h >= 5 && h <= 10) return 'morning';
+    if (h >= 11 && h <= 13) return 'noon';
+    if (h >= 14 && h <= 17) return 'afternoon';
+    if (h >= 18 && h <= 20) return 'evening';
+    return 'late_night';
+  }
+
+  function drawThoughtFromBag(bagKey, pool) {
+    if (!pool.length) return null;
+    if (pool.length === 1) return pool[0];
+    const sig = pool.map((x) => x.text).join('\x1f');
+    let bag = thoughtShuffleBags[bagKey];
+    if (!bag || bag.sig !== sig) {
+      bag = { sig, queue: [], lastText: lastThoughtText };
+      thoughtShuffleBags[bagKey] = bag;
+    }
+    if (!bag.queue.length) {
+      const idx = pool.map((_, i) => i);
+      for (let i = idx.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = idx[i]; idx[i] = idx[j]; idx[j] = tmp;
+      }
+      if (lastThoughtText && idx.length > 1 && pool[idx[0]].text === lastThoughtText) {
+        const sw = 1 + Math.floor(Math.random() * (idx.length - 1));
+        const tmp = idx[0]; idx[0] = idx[sw]; idx[sw] = tmp;
+      }
+      bag.queue = idx;
+    }
+    const chosen = pool[bag.queue.shift()];
+    bag.lastText = chosen.text;
+    return chosen;
+  }
+
   function chatterIntervalRangeMs(isInitial = false) {
     if (chatterLevel === 'quiet') {
-      return isInitial ? [24000, 38000] : [55000, 80000];
+      return isInitial ? [35000, 55000] : [90000, 150000];
     }
     if (chatterLevel === 'lively') {
-      return isInitial ? [5500, 10000] : [12000, 22000];
+      return isInitial ? [9000, 15000] : [20000, 35000];
     }
-    return isInitial ? [10000, 16000] : [22000, 38000];
+    return isInitial ? [18000, 28000] : [45000, 75000];
   }
 
   function scheduleAutonomousLife(isInitial = false) {
@@ -207,11 +243,25 @@
   }
 
   function triggerAutonomousThought(isManual = false) {
-    const pool = getIdleThoughtPool();
-    if (!pool.length) return;
-    let candidates = pool.filter((item) => item.text !== lastThoughtText);
-    if (!candidates.length) candidates = pool;
-    const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+    const packPool = getIdleThoughtPool();
+    const period = idleThoughtPeriod();
+    const periodItems = Array.isArray(personaIdleThoughtsMap[period]) ? personaIdleThoughtsMap[period] : [];
+    const anyItems = Array.isArray(personaIdleThoughtsMap.any) ? personaIdleThoughtsMap.any : [];
+    const personaPool = periodItems.concat(anyItems).filter((t) => t && t.text);
+
+    let chosen = null;
+    if (packPool.length && personaPool.length) {
+      if (Math.random() < 0.40) {
+        chosen = drawThoughtFromBag(`pack:${currentPack ? currentPack.id : ''}`, packPool);
+      } else {
+        chosen = drawThoughtFromBag(`persona:${period}`, personaPool);
+      }
+    } else if (personaPool.length) {
+      chosen = drawThoughtFromBag(`persona:${period}`, personaPool);
+    } else if (packPool.length) {
+      chosen = drawThoughtFromBag(`pack:${currentPack ? currentPack.id : ''}`, packPool);
+    }
+    if (!chosen) return;
     lastThoughtText = chosen.text;
 
     const durationMs = isManual ? 5200 : 5400;
@@ -2164,13 +2214,19 @@
         scheduleAutonomousLife(false);
       }
     },
-    setPackMeta({ selfName, idleThoughts } = {}) {
+    setPackMeta({ selfName, idleThoughts, personaIdleThoughts } = {}) {
       if (typeof selfName === 'string' && selfName.trim()) {
         packMetaSelfName = selfName.trim();
       }
       if (Array.isArray(idleThoughts) && idleThoughts.length > 0) {
         packMetaIdleThoughts = idleThoughts;
       }
+      if (personaIdleThoughts && typeof personaIdleThoughts === 'object') {
+        personaIdleThoughtsMap = personaIdleThoughts;
+      }
+    },
+    resetThoughtTimer() {
+      scheduleAutonomousLife(false);
     },
     nextScene() {
       nextThoughtManual();

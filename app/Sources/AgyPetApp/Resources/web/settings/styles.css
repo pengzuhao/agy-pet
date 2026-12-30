@@ -1521,59 +1521,70 @@
     min-height: 28px;
   }
 
-  /* Plan 1: Inline Speed Stepper Bar */
+  /* Plan 1: Inline Speed Stepper Bar (compact & subtle when shown by default) */
   .motion-speed-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 3px;
-    padding-top: 5px;
+    gap: 2px;
+    padding-top: 3px;
     margin-top: auto;
     border-top: 1px solid var(--divider);
   }
 
   .motion-speed-btn {
-    width: 21px;
-    height: 21px;
+    width: 19px;
+    height: 18px;
     padding: 0;
-    border-radius: 5px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
-    color: var(--text-main);
-    font-size: 12px;
-    font-weight: 700;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
     line-height: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: border-color 0.1s ease, background-color 0.1s ease;
+    transition: border-color 0.1s ease, background-color 0.1s ease, color 0.1s ease;
+  }
+
+  .motion-thumb-card:hover .motion-speed-btn,
+  .motion-thumb-card.has-custom-speed .motion-speed-btn {
+    border-color: var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--text-main);
   }
 
   .motion-speed-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+    border-color: var(--accent) !important;
+    color: var(--accent) !important;
   }
 
   .motion-speed-val {
     flex: 1;
     min-width: 0;
-    height: 21px;
+    height: 18px;
     padding: 0 2px;
     border: none;
-    border-radius: 5px;
+    border-radius: 4px;
     background: transparent;
-    color: var(--text-secondary);
+    color: var(--text-muted);
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     text-align: center;
     cursor: pointer;
   }
 
-  .motion-speed-val:hover {
+  .motion-thumb-card:hover .motion-speed-val {
     background: var(--bg-surface);
+    color: var(--text-secondary);
+  }
+
+  .motion-speed-val:hover {
     color: var(--text-main);
   }
 

@@ -17,12 +17,12 @@ AGY Pet 刻意将「外观」「性格」「声线」「实时上下文」解耦
 
 | 性格 ID | 名称 | 默认声线 | 特点 |
 |---|---|---|---|
-| `tsundere_cat` | 傲娇吃醋猫娘 | `neko_sweet` | 嘴硬心软超护短、经典傲娇反差萌 |
-| `genki_helper` | 元气软萌小伙伴 | `mochi_moe` | 元气满满、真诚夸夸、头号应援团 |
-| `gentle_sister` | 温柔慵懒大姐姐 | `lazy_oneesan` | 轻声细语、提醒别熬夜、稳情绪 |
-| `sarcastic_buddy` | 毒舌吐槽搭子 | `genki_girl` | 精准极客梗吐槽、刀子嘴豆腐心 |
-| `kuudere_senpai` | 高冷反差学姐 | `cool_queen` | 高冷克制、逻辑极强、偶尔破防反差萌 |
-| `silly_goof` | 傻憨呆瓜 | `hanpi_doubao` | 慢半拍呆萌搞笑、轻松解压搭子 |
+| `tsundere_cat` | 傲娇嘴硬派 | `neko_sweet` | 嘴硬心软超护短、经典傲娇反差萌 |
+| `genki_helper` | 松弛热乎搭子 | `mochi_moe` | 松弛热乎、爱干饭接梗、零客服腔 |
+| `gentle_sister` | 从容松弛派 | `lazy_oneesan` | 情绪极稳、提醒歇口气、托底不爹味 |
+| `sarcastic_buddy` | 毒舌冷幽默损友 | `genki_girl` | 精准极客梗吐槽、刀子嘴豆腐心 |
+| `kuudere_senpai` | 清冷克制派 | `cool_queen` | 寡言冷静、切中要害、偶露笨拙反差 |
+| `silly_goof` | 呆萌慢半拍 | `hanpi_doubao` | 清澈愚蠢慢半拍、轻松解压不串戏 |
 
 ---
 
@@ -44,7 +44,8 @@ AGY Pet 刻意将「外观」「性格」「声线」「实时上下文」解耦
 | `coreTraits` | 否 | `string` | 核心性格关键词摘要 |
 | `sampleLine` | 否 | `string` | 卡片展示的示例台词 |
 | `stateEmotions` | 否 | `object` | 各状态（`idle`/`thinking`/`working`/`speaking`/`happy`/`error`/`sleeping`）映射的情绪 |
-| `lines` | 否 | `object` | 各事件台词池（`pet` / `poke` / `double_click` / `happy` / `error` / `report_success` / `report_error`），内置 avoid-last 防连续重复 |
+| `lines` | 否 | `object` | 各事件台词池（`pet` / `poke` / `double_click` / `happy` / `error` / `report_success` / `report_error`），内置 Shuffle-Bag 一轮零重复 |
+| `idleThoughts` | 否 | `object` | 可选分时段待机碎碎念池（`morning`/`noon`/`afternoon`/`evening`/`late_night`/`any`），每项 `{icon, text, prop}` |
 
 ### 昵称占位符语法
 

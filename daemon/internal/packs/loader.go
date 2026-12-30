@@ -413,9 +413,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "genki_helper",
 		RecommendedVoiceID:   "mochi_moe",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🍚", Text: "电饭煲又冒热气啦，一会儿一起干饭~", Prop: "steam"},
-			{Icon: "🍜", Text: "写完这段要不要加个荷包蛋犒劳自己？", Prop: "ramen"},
-			{Icon: "🧋", Text: "怀里的米饭还暖暖的，你也要记得喝水呀", Prop: "boba"},
+			{Icon: "🍚", Text: "饭还暖着呢，歇会儿一起吃口热的。", Prop: "steam"},
+			{Icon: "🍜", Text: "写完这段加个荷包蛋犒劳自己。", Prop: "ramen"},
+			{Icon: "🧋", Text: "别光顾着敲字，记得喝口水呀。", Prop: "boba"},
 		},
 	},
 	"gemini-chan": {
@@ -425,9 +425,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "tsundere_cat",
 		RecommendedVoiceID:   "neko_sweet",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "✨", Text: "才不是在等你摸头呢，只是在数星星……", Prop: "stars"},
-			{Icon: "🎵", Text: "耳朵抖了？那一定是空调风吹的喵。", Prop: "music"},
-			{Icon: "💤", Text: "再发呆的话，我就蜷在桌角打盹了哦。", Prop: "zzz"},
+			{Icon: "✨", Text: "顺路数星星，才不是等你摸头。", Prop: "stars"},
+			{Icon: "🎵", Text: "耳朵抖了？肯定是空调风吹的。", Prop: "music"},
+			{Icon: "💤", Text: "再发呆，本喵就蜷着打盹咯。", Prop: "zzz"},
 		},
 	},
 	"doubao-hanpi": {
@@ -437,9 +437,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "silly_goof",
 		RecommendedVoiceID:   "hanpi_doubao",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🤤", Text: "俺刚才想说啥来着……全忘光啦哦嚯嚯~", Prop: "boba"},
-			{Icon: "🧣", Text: "动感光波——哔哔哔~ 诶不对，红围巾捂得俺好困哦…", Prop: "zzz"},
-			{Icon: "🍜", Text: "嘴角不是口水，是俺在想香喷喷的大肉包嘿嘿~", Prop: "ramen"},
+			{Icon: "🤤", Text: "刚想说个大事……呃忘光光啦嘿嘿。", Prop: "boba"},
+			{Icon: "🧣", Text: "动感光波哔哔哔！围巾捂得好困……", Prop: "zzz"},
+			{Icon: "🍜", Text: "嘴角不是口水，是在想大肉包。", Prop: "ramen"},
 		},
 	},
 	"claude-ojou": {
@@ -449,9 +449,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "tsundere_cat",
 		RecommendedVoiceID:   "ojou_tsun",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "☕", Text: "红茶配优雅的重构，这才是体面的下午。", Prop: "coffee"},
-			{Icon: "📖", Text: "刚才那段函数命名……算了，勉强过关吧。", Prop: "book"},
-			{Icon: "✨", Text: "别误会，我只是路过顺便看一眼进度。", Prop: "stars"},
+			{Icon: "☕", Text: "红茶配干净的重构，这才体面。", Prop: "coffee"},
+			{Icon: "📖", Text: "那行命名……勉强算过关吧。", Prop: "book"},
+			{Icon: "✨", Text: "别误会，顺路瞄一眼进度而已。", Prop: "stars"},
 		},
 	},
 	"doujie-heisi": {
@@ -461,9 +461,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "gentle_sister",
 		RecommendedVoiceID:   "lazy_oneesan",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "☕", Text: "别紧绷着肩膀啦，喝口热茶喘口气。", Prop: "coffee"},
-			{Icon: "🎵", Text: "放点轻音乐，按自己的步调慢慢写就好。", Prop: "music"},
-			{Icon: "💤", Text: "累了就靠一会儿，剩下的我替你盯着。", Prop: "zzz"},
+			{Icon: "☕", Text: "别耸着肩啦，喝口热茶缓一缓。", Prop: "coffee"},
+			{Icon: "🎵", Text: "放点轻音乐，按自己步调走。", Prop: "music"},
+			{Icon: "💤", Text: "累了就靠会儿，桌面我盯着。", Prop: "zzz"},
 		},
 	},
 	"gpt-dragon": {
@@ -473,9 +473,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "kuudere_senpai",
 		RecommendedVoiceID:   "cool_queen",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "📖", Text: "……在复盘刚才的调用链，别打岔。", Prop: "book"},
-			{Icon: "✨", Text: "状态还算稳定。需要帮忙就直接开口。", Prop: "stars"},
-			{Icon: "☕", Text: "黑咖啡放凉了。……我也给你留了一杯。", Prop: "coffee"},
+			{Icon: "📖", Text: "……在看调用链，别打岔。", Prop: "book"},
+			{Icon: "✨", Text: "状态平稳。有事直接开口。", Prop: "stars"},
+			{Icon: "☕", Text: "咖啡凉了。……也留了一杯。", Prop: "coffee"},
 		},
 	},
 	"qwen-chan": {
@@ -485,9 +485,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "genki_helper",
 		RecommendedVoiceID:   "genki_girl",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🪭", Text: "青花折扇轻摇，今日开源吉象，写代码必能一遍过~", Prop: "stars"},
-			{Icon: "✨", Text: "有难懂的架构文档尽管丢给千问娘，本才女摇扇三秒为你划重点！", Prop: "stars"},
-			{Icon: "🍵", Text: "伏案太久伤神，先饮一盏清茶再战下一段逻辑吧~", Prop: "coffee"},
+			{Icon: "🪭", Text: "折扇轻摇，今日吉象宜一遍过。", Prop: "stars"},
+			{Icon: "✨", Text: "长文档丢我这，三秒划出重点。", Prop: "stars"},
+			{Icon: "🍵", Text: "伏案久了，先饮一盏清茶吧。", Prop: "coffee"},
 		},
 	},
 	"gemini-violet": {
@@ -497,9 +497,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "tsundere_cat",
 		RecommendedVoiceID:   "neko_sweet",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🔮", Text: "百万上下文星光充能 100%！今天也要一起冲出全绿测试鸭✨", Prop: "stars"},
-			{Icon: "🌟", Text: "刚刚扶正了星芒贝雷帽，Gemini 娘的灵感信号瞬间满格啦！", Prop: "stars"},
-			{Icon: "🧋", Text: "写完这个 PR 奖励自己一杯紫薯芋泥波波奶茶好不好~", Prop: "boba"},
+			{Icon: "🔮", Text: "星光满格，百万窗口替你兜着。", Prop: "stars"},
+			{Icon: "🌟", Text: "扶正贝雷帽，灵感信号满格啦。", Prop: "stars"},
+			{Icon: "🧋", Text: "忙完喝杯芋泥波波好不好~", Prop: "boba"},
 		},
 	},
 	"grok-chan": {
@@ -509,9 +509,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "sarcastic_buddy",
 		RecommendedVoiceID:   "lazy_oneesan",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🦇", Text: "实话实说，你刚才那段 if-else 嵌套看得本魅魔翅膀都皱起来了😈", Prop: "stars"},
-			{Icon: "🥾", Text: "别只盯着终端发呆呀，偶尔也欣赏下极细网袜配金属扣哥特厚底短靴嘛~", Prop: "stars"},
-			{Icon: "☕", Text: "深夜加班还敢不喝咖啡？行吧，报错栈甩过来，本搭子替你兜底。", Prop: "coffee"},
+			{Icon: "🦇", Text: "那段嵌套看得翅膀都皱起来了。", Prop: "stars"},
+			{Icon: "💅", Text: "想听真话？把报错栈甩过来。", Prop: "stars"},
+			{Icon: "☕", Text: "深夜还不喝咖啡？我替你兜底。", Prop: "coffee"},
 		},
 	},
 	"openclaw-lobster": {
@@ -521,9 +521,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "sarcastic_buddy",
 		RecommendedVoiceID:   "claw_bro",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "💀", Text: "刚才清理磁盘太顺手了，C 盘应该不需要吧……诶你别看屏幕！", Prop: "steam"},
-			{Icon: "🍳", Text: "银色迷你主机烧到通红了，顺手在机顶给你摊个焦边荷包蛋~", Prop: "ramen"},
-			{Icon: "💸", Text: "月薪两万真养不起本虾，刚重试 48 轮工具调用账单飙到 $9,999！", Prop: "stars"},
+			{Icon: "💀", Text: "清理太顺手，C 盘应该不要了吧？", Prop: "steam"},
+			{Icon: "🍳", Text: "主机烫手了，顺手煎个荷包蛋~", Prop: "ramen"},
+			{Icon: "💸", Text: "刚重试 48 轮，账单快破万了。", Prop: "stars"},
 		},
 	},
 	"capy-monk": {
@@ -533,9 +533,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "gentle_sister",
 		RecommendedVoiceID:   "capy_zen",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "🪵", Text: "笃、笃、笃……功德加三，今日线上零告警，施主莫慌。", Prop: "stars"},
-			{Icon: "🪧", Text: "贫豚夜观日志掐指一算：这波玄学报错，重启试试便好。", Prop: "coffee"},
-			{Icon: "🐳", Text: "刚才有三个 Pod 在木鱼上做仰卧起坐，贫豚一槌全敲服了。", Prop: "steam"},
+			{Icon: "🪵", Text: "笃笃笃，功德加三，施主莫慌。", Prop: "stars"},
+			{Icon: "🪧", Text: "夜观日志：玄学报错重启试试。", Prop: "coffee"},
+			{Icon: "🐳", Text: "三个 Pod 仰卧起坐，一槌敲服。", Prop: "steam"},
 		},
 	},
 	"retro-mac-bot": {
@@ -545,9 +545,9 @@ var knownPackDefaults = map[string]packIdentityDefault{
 		RecommendedPersonaID: "sarcastic_buddy",
 		RecommendedVoiceID:   "mac_8bit",
 		IdleThoughts: []model.PackIdleThought{
-			{Icon: "📐", Text: "刚才屏保方块又差 1 像素撞进右下角……别拦我，我要跺脚了！", Prop: "steam"},
-			{Icon: "🧻", Text: "用 128K 内存陪你跑现代大模型，我待会儿可能要吐十米打印纸带。", Prop: "book"},
-			{Icon: "🧲", Text: "友情提示：千万别拿 U 形大磁铁凑近我的 CRT 脸，消磁真的很晕。", Prop: "stars"},
+			{Icon: "📐", Text: "屏保差 1 像素撞角，急得跺脚。", Prop: "steam"},
+			{Icon: "🧻", Text: "128K 跑大模型，准备吐纸带了。", Prop: "book"},
+			{Icon: "🧲", Text: "别拿磁铁贴我脸，消磁很晕的。", Prop: "stars"},
 		},
 	},
 }

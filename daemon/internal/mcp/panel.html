@@ -646,27 +646,41 @@
   }
 
   .motion-speed-bar {
-    display: flex; align-items: center; justify-content: space-between; gap: 3px;
-    padding: 2px;
-    border-radius: 7px;
+    display: flex; align-items: center; justify-content: space-between; gap: 2px;
+    padding: 1px 2px;
+    border-radius: 6px;
+    background: transparent;
+    border: 1px solid transparent;
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+  }
+  .motion-thumb-card:hover .motion-speed-bar,
+  .motion-thumb-card.has-custom-speed .motion-speed-bar {
     background: var(--bg-surface);
-    border: 1px solid var(--border);
+    border-color: var(--border);
   }
   .motion-thumb-grid.hide-speeds .motion-speed-bar { display: none; }
   .motion-speed-btn {
-    width: 22px; height: 20px; padding: 0;
+    width: 20px; height: 18px; padding: 0;
     display: inline-flex; align-items: center; justify-content: center;
-    border-radius: 5px; font-size: 12px; font-weight: 700;
-    background: var(--bg-subtle); border: 1px solid var(--border);
+    border-radius: 4px; font-size: 11px; font-weight: 600;
+    background: transparent; border: 1px solid transparent;
+    color: var(--text-muted);
+  }
+  .motion-thumb-card:hover .motion-speed-btn,
+  .motion-thumb-card.has-custom-speed .motion-speed-btn {
+    background: var(--bg-subtle); border-color: var(--border);
     color: var(--text-main);
   }
-  .motion-speed-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .motion-speed-btn:hover { border-color: var(--accent) !important; color: var(--accent) !important; }
   .motion-speed-val {
-    flex: 1; min-width: 0; height: 20px; padding: 0 2px;
+    flex: 1; min-width: 0; height: 18px; padding: 0 2px;
     border: none; background: transparent;
-    font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums;
-    color: var(--text-secondary);
+    font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
     border-radius: 4px;
+  }
+  .motion-thumb-card.has-custom-speed .motion-speed-val {
+    color: var(--accent);
   }
   .motion-speed-val:hover { background: var(--bg-subtle); color: var(--text-main); }
   .motion-thumb-card.has-custom-speed .motion-speed-val { color: var(--accent); }
@@ -741,7 +755,6 @@
       <div class="section-bar-left">
         <span class="section-label">角色外观</span>
         <span id="pack-count" class="muted">0 个角色</span>
-        <button id="btn-toggle-packs" class="link-btn" type="button" style="display:none;">展开全部</button>
       </div>
       <input id="pack-search" class="search-input" type="search" placeholder="搜索角色名称或 ID…" autocomplete="off" style="display:none;" />
     </div>
@@ -801,7 +814,6 @@
 </script>
 <script>
 (function () {
-  const DEFAULT_VISIBLE_PACKS = 9;
   const PACK_SEARCH_THRESHOLD = 6;
   const MOTION_SEARCH_THRESHOLD = 8;
 
@@ -833,7 +845,6 @@
     activeTab: 'packs',
     expandedPackId: '',
     drawerClosedByUser: false,
-    packsExpanded: false,
     packQuery: '',
     motionQuery: '',
     sceneByPack: {},
@@ -988,9 +999,9 @@
     return {
       idleOrder: ord(raw.idleOrder, 'srswor'),
       idlePace: pace(raw.idlePace),
-      workOrder: ord(raw.workOrder, 'seq'),
+      workOrder: ord(raw.workOrder, 'srswor'),
       workPace: pace(raw.workPace),
-      busyOrder: ord(raw.busyOrder, 'seq'),
+      busyOrder: ord(raw.busyOrder, 'srswor'),
       busyPace: pace(raw.busyPace),
       busyFollowWork: !!raw.busyFollowWork,
     };
@@ -1281,8 +1292,8 @@
   async function resetPackAll(pack) {
     const defaultPol = {
       idleOrder: 'srswor', idlePace: 'once',
-      workOrder: 'seq', workPace: 'once',
-      busyOrder: 'seq', busyPace: 'once',
+      workOrder: 'srswor', workPace: 'once',
+      busyOrder: 'srswor', busyPace: 'once',
       busyFollowWork: false,
     };
     await patchConfig({
@@ -1424,38 +1435,37 @@
     }
   });
 
+  function getSortedPacks(packs) {
+    const order = ['gemini-chan', 'gemini-violet', 'claude-ojou', 'gpt-dragon', 'qwen-chan', 'grok-chan', 'doubao-hanpi', 'doujie-heisi'];
+    const rank = (p) => {
+      const id = String((p && p.id) || '');
+      if (id.startsWith('custom-') || id.startsWith('custom_')) return -1;
+      const idx = order.indexOf(id);
+      return idx >= 0 ? idx : order.length;
+    };
+    return [...packs].sort((a, b) => rank(a) - rank(b) || String(a.id || '').localeCompare(String(b.id || '')));
+  }
+
   function renderPacks(p) {
     const packs = Array.isArray(p.packs) ? p.packs : [];
+    const sorted = getSortedPacks(packs);
     const activeId = (p.config && p.config.packId) || '';
 
     const searchEl = $('pack-search');
-    searchEl.style.display = packs.length > PACK_SEARCH_THRESHOLD ? '' : 'none';
+    searchEl.style.display = sorted.length > PACK_SEARCH_THRESHOLD ? '' : 'none';
 
     const q = state.packQuery.trim().toLowerCase();
-    const showAll = state.packsExpanded || q.length > 0;
-    const toggleBtn = $('btn-toggle-packs');
-    toggleBtn.style.display = packs.length > DEFAULT_VISIBLE_PACKS ? '' : 'none';
-    toggleBtn.textContent = state.packsExpanded ? '收起' : ('展开全部 (' + packs.length + ')');
-
-    let filtered = packs;
+    let filtered = sorted;
     if (q) {
-      filtered = packs.filter((pk) => {
+      filtered = sorted.filter((pk) => {
         const hay = [pk.id, pk.name, pk.selfName, pk.tagline, pk.characterBio, ...(pk.tags || [])].filter(Boolean).join(' ').toLowerCase();
         return hay.includes(q);
       });
-    } else if (!showAll) {
-      const activePack = packs.find((pk) => pk.id === activeId);
-      const picked = activePack ? [activePack] : [];
-      for (const pk of packs) {
-        if (picked.length >= DEFAULT_VISIBLE_PACKS) break;
-        if (pk.id !== activeId) picked.push(pk);
-      }
-      filtered = picked;
     }
 
     $('pack-count').textContent = q
-      ? ('匹配 ' + filtered.length + ' / ' + packs.length + ' 个角色')
-      : (packs.length + ' 个角色');
+      ? ('匹配 ' + filtered.length + ' / ' + sorted.length + ' 个已安装角色')
+      : ('已安装 ' + sorted.length + ' 个角色');
 
     const grid = $('pack-grid');
     ensurePackGridResizeObserver(grid);
@@ -1627,7 +1637,7 @@
     const ms = getPackMotionState(targetPack);
     const { catalog, scenes, activeScene, hasAnyCustom } = ms;
     const isActivePack = !!(p.config && targetPack.id === p.config.packId);
-    const showSpeeds = !!state.speedVisibleByPack[targetPack.id]; // default OFF
+    const showSpeeds = state.speedVisibleByPack[targetPack.id] !== false; // default ON
     const q = state.motionQuery.trim().toLowerCase();
     const cardsSig = targetPack.id + '|' + catalog.map((m) => m.id).join(',') + '|' + (p.daemonOnline ? '1' : '0');
 
@@ -2054,13 +2064,6 @@
   $('tab-btn-packs').addEventListener('click', () => { state.activeTab = 'packs'; renderTabs(); });
   $('tab-btn-settings').addEventListener('click', () => { state.activeTab = 'settings'; renderTabs(); });
 
-  $('btn-toggle-packs').addEventListener('click', () => {
-    state.packsExpanded = !state.packsExpanded;
-    if (state.payload) {
-      renderPacks(state.payload);
-      renderMotionDrawer(state.payload);
-    }
-  });
   $('pack-search').addEventListener('input', (ev) => {
     state.packQuery = ev.target.value || '';
     if (state.payload) {

@@ -812,9 +812,9 @@ func normalizeMotionPolicy(raw model.PackMotionPolicy) model.PackMotionPolicy {
 	return model.PackMotionPolicy{
 		IdleOrder:      normalizeMotionOrder(raw.IdleOrder, "srswor"),
 		IdlePace:       normalizeMotionPace(raw.IdlePace),
-		WorkOrder:      normalizeMotionOrder(raw.WorkOrder, "seq"),
+		WorkOrder:      normalizeMotionOrder(raw.WorkOrder, "srswor"),
 		WorkPace:       normalizeMotionPace(raw.WorkPace),
-		BusyOrder:      normalizeMotionOrder(raw.BusyOrder, "seq"),
+		BusyOrder:      normalizeMotionOrder(raw.BusyOrder, "srswor"),
 		BusyPace:       normalizeMotionPace(raw.BusyPace),
 		BusyFollowWork: raw.BusyFollowWork,
 	}
@@ -823,9 +823,9 @@ func normalizeMotionPolicy(raw model.PackMotionPolicy) model.PackMotionPolicy {
 func isDefaultMotionPolicy(p model.PackMotionPolicy) bool {
 	return p.IdleOrder == "srswor" &&
 		p.IdlePace == "once" &&
-		p.WorkOrder == "seq" &&
+		p.WorkOrder == "srswor" &&
 		p.WorkPace == "once" &&
-		p.BusyOrder == "seq" &&
+		p.BusyOrder == "srswor" &&
 		p.BusyPace == "once" &&
 		!p.BusyFollowWork
 }

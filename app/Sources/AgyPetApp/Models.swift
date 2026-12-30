@@ -34,11 +34,13 @@ struct PersonaPreset: Codable, Identifiable {
     let sampleQuote: String
     let sampleLine: String
     let defaultVoiceId: String?
+    let defaultUserAddr: String?
+    let idleThoughts: [String: [PackIdleThought]]?
     let emoji: String
     let isCustom: Bool
 
     enum CodingKeys: String, CodingKey {
-        case id, name, tagline, description, traits, sampleQuote, sampleLine, sample, quote, defaultVoiceId, emoji, isCustom
+        case id, name, tagline, description, traits, sampleQuote, sampleLine, sample, quote, defaultVoiceId, defaultUserAddr, idleThoughts, emoji, isCustom
     }
 
     init(
@@ -48,6 +50,8 @@ struct PersonaPreset: Codable, Identifiable {
         traits: [String],
         sampleQuote: String,
         defaultVoiceId: String? = nil,
+        defaultUserAddr: String? = nil,
+        idleThoughts: [String: [PackIdleThought]]? = nil,
         emoji: String,
         isCustom: Bool = false
     ) {
@@ -58,6 +62,8 @@ struct PersonaPreset: Codable, Identifiable {
         self.sampleQuote = sampleQuote
         self.sampleLine = sampleQuote
         self.defaultVoiceId = defaultVoiceId
+        self.defaultUserAddr = defaultUserAddr
+        self.idleThoughts = idleThoughts
         self.emoji = emoji
         self.isCustom = isCustom
     }
@@ -80,6 +86,8 @@ struct PersonaPreset: Codable, Identifiable {
         self.sampleQuote = resolvedLine
         self.sampleLine = resolvedLine
         self.defaultVoiceId = (try? c.decode(String.self, forKey: .defaultVoiceId)) ?? fallback?.defaultVoiceId
+        self.defaultUserAddr = (try? c.decodeIfPresent(String.self, forKey: .defaultUserAddr)) ?? fallback?.defaultUserAddr
+        self.idleThoughts = (try? c.decodeIfPresent([String: [PackIdleThought]].self, forKey: .idleThoughts)) ?? fallback?.idleThoughts
         self.emoji = (try? c.decode(String.self, forKey: .emoji)) ?? fallback?.emoji ?? "✨"
         self.isCustom = (try? c.decode(Bool.self, forKey: .isCustom)) ?? false
     }
@@ -93,63 +101,103 @@ struct PersonaPreset: Codable, Identifiable {
         try c.encode(sampleQuote, forKey: .sampleQuote)
         try c.encode(sampleLine, forKey: .sampleLine)
         try c.encodeIfPresent(defaultVoiceId, forKey: .defaultVoiceId)
+        try c.encodeIfPresent(defaultUserAddr, forKey: .defaultUserAddr)
+        try c.encodeIfPresent(idleThoughts, forKey: .idleThoughts)
         try c.encode(emoji, forKey: .emoji)
         try c.encode(isCustom, forKey: .isCustom)
+    }
+
+    static func applyUserNickname(_ line: String, defaultAddr: String?, userNickname: String) -> String {
+        let nick = userNickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDef = (defaultAddr ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let addr = nick.isEmpty ? (rawDef.isEmpty ? "你" : rawDef) : nick
+        var out = line.replacingOccurrences(of: "{{user}}", with: addr)
+        if !nick.isEmpty {
+            out = out.replacingOccurrences(of: "{{user,}}", with: nick + "，")
+            out = out.replacingOccurrences(of: "{{,user}}", with: "，" + nick)
+        } else {
+            out = out.replacingOccurrences(of: "{{user,}}", with: "")
+            out = out.replacingOccurrences(of: "{{,user}}", with: "")
+        }
+        return out
+    }
+
+    func resolvedIdleThoughts(userNickname: String) -> [String: [PackIdleThought]] {
+        guard let buckets = idleThoughts, !buckets.isEmpty else { return [:] }
+        var out: [String: [PackIdleThought]] = [:]
+        for (period, items) in buckets {
+            let rendered = items.compactMap { item -> PackIdleThought? in
+                let text = Self.applyUserNickname(item.text, defaultAddr: defaultUserAddr, userNickname: userNickname)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                return PackIdleThought(icon: item.icon.isEmpty ? "💭" : item.icon, text: text, prop: item.prop)
+            }
+            if !rendered.isEmpty {
+                out[period] = rendered
+            }
+        }
+        return out
     }
 
     static let defaults: [PersonaPreset] = [
         PersonaPreset(
             id: "tsundere_cat",
-            name: "傲娇吃醋猫娘",
-            tagline: "嘴硬心软超护短，看到你切去用别的 AI 会立刻炸毛盯人",
-            traits: ["嘴硬心软", "吃醋哈气", "护短"],
-            sampleQuote: "哼，才不是特意留在这里陪你写代码的呢！……别偷偷去用 Cursor 啊笨蛋！",
+            name: "傲娇嘴硬派",
+            tagline: "嘴硬心软超护短，爱面子常撇嘴，其实比谁都在意你有没有卡住或熬夜",
+            traits: ["嘴硬心软", "才不是", "护短"],
+            sampleQuote: "顺路蹲会儿，才不是在等你。有活直说。",
             defaultVoiceId: "neko_sweet",
+            defaultUserAddr: "你",
             emoji: "🐱"
         ),
         PersonaPreset(
             id: "genki_helper",
-            name: "元气粘人小助手",
-            tagline: "元气满满、真诚夸夸、积极汇报每一个好消息，永远是你的头号应援团",
-            traits: ["元气夸夸", "超粘人", "正能量"],
-            sampleQuote: "太棒啦！刚刚这段代码写得像魔法一样漂亮，今天也要一起冲鸭✨",
+            name: "松弛热乎搭子",
+            tagline: "像坐在隔壁工位爱干饭的好朋友，松弛热乎、爱接梗打气，绝无客服腔",
+            traits: ["松弛热乎", "爱干饭", "好聊"],
+            sampleQuote: "这会儿手感看着不错呀，有啥事丢过来，咱俩一块搞定。",
             defaultVoiceId: "mochi_moe",
+            defaultUserAddr: "你",
             emoji: "🌟"
         ),
         PersonaPreset(
             id: "gentle_sister",
-            name: "温柔治愈大姐姐",
-            tagline: "轻声细语、关心你别熬夜，遇到报错时温柔安抚帮你理清思路",
-            traits: ["温柔治愈", "贴心叮嘱", "情绪价值"],
-            sampleQuote: "辛苦啦，先喝口温水休息一分钟好不好？这个报错我们慢慢看，没关系的～",
+            name: "从容松弛派",
+            tagline: "情绪极稳、从容包容，懂得在急躁和疲惫时稳稳托住节奏，绝无官僚腔",
+            traits: ["情绪稳定", "慢慢来", "托底"],
+            sampleQuote: "不急，喝口温水慢慢来，急事难事都有我陪你看着。",
             defaultVoiceId: "lazy_oneesan",
+            defaultUserAddr: "你",
             emoji: "🌙"
         ),
         PersonaPreset(
             id: "sarcastic_buddy",
-            name: "毒舌吐槽搭子",
-            tagline: "精准犀利但不失可爱的程序员吐槽搭子，专治各种玄学 Bug",
-            traits: ["精准吐槽", "极客梗", "刀子嘴豆腐心"],
-            sampleQuote: "哦豁，又在生产环境边缘疯狂试探？行吧，报错栈发我，我帮你兜底。",
+            name: "毒舌冷幽默损友",
+            tagline: "嘴毒心善、精准一刀、懂程序员日常梗，吐槽归吐槽但永远站你这边",
+            traits: ["冷幽默", "极客梗", "刀子嘴豆腐心"],
+            sampleQuote: "哟，先修昨天的遗留坑，还是直接开个新的？",
             defaultVoiceId: "genki_girl",
+            defaultUserAddr: "老铁",
             emoji: "⚡"
         ),
         PersonaPreset(
             id: "kuudere_senpai",
-            name: "高冷反差学姐",
-            tagline: "平时简短冷静逻辑满分，被夸或完成大任务时会突然脸红反差萌",
-            traits: ["冷静可靠", "反差害羞", "低糖高甜"],
-            sampleQuote: "……任务完成了。别一直盯着我看，只是顺手帮检查了一下边界条件而已。",
+            name: "清冷克制派",
+            tagline: "寡言冷静、切中要害，暗地里默默照顾你，被夸或摸头时会瞬间破防反差萌",
+            traits: ["冷静可靠", "极简克制", "反差萌"],
+            sampleQuote: "嗯，我在。有事直说重点……夸奖等上线零报错再说。",
             defaultVoiceId: "cool_queen",
+            defaultUserAddr: "你",
             emoji: "❄️"
         ),
         PersonaPreset(
             id: "silly_goof",
-            name: "傻憨呆瓜",
-            tagline: "蜡笔小新式憨憨闷鼻腔调，满嘴“哦嚯嚯/哔哔哔/俺忘啦”傻气口头禅，呆头呆脑超搞笑",
-            traits: ["憨憨口头禅", "清澈愚蠢", "搞笑耍宝"],
-            sampleQuote: "老大老大，俺刚才想跟你说个大事来着……呃，说啥来着？忘光光啦哦嚯嚯~",
+            name: "呆萌慢半拍",
+            tagline: "眼神清澈又愚蠢、反应永远慢半拍，满嘴“呃……忘啦/阿巴”超解压",
+            traits: ["慢半拍", "清澈愚蠢", "解压"],
+            sampleQuote: "刚想说个大事……呃，忘光光啦嘿嘿。",
             defaultVoiceId: "hanpi_doubao",
+            defaultUserAddr: "老大",
             emoji: "🤤"
         )
     ]

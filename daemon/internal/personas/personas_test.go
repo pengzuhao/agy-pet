@@ -31,6 +31,7 @@ func TestAllContractedPersonasVoiceBindingsAndNoHardcodedGeminiChan(t *testing.T
 		"dispatch", "report_success", "report_error", "switch",
 	}
 
+	forbidden := []string{"Gemini 娘", "姐姐", "学姐", "红围巾", "傻豆包", "憨批豆包", "9 种", "9种", "clues"}
 	for id, wantVoice := range expectedVoices {
 		p, ok := Get(id)
 		if !ok {
@@ -42,8 +43,10 @@ func TestAllContractedPersonasVoiceBindingsAndNoHardcodedGeminiChan(t *testing.T
 		if !voices.Valid(p.DefaultVoiceID) {
 			t.Errorf("persona %q has invalid defaultVoiceId %q", id, p.DefaultVoiceID)
 		}
-		if strings.Contains(p.SystemPrompt, "Gemini 娘") || strings.Contains(p.CoreTraits, "Gemini 娘") {
-			t.Errorf("persona %q still hardcodes Gemini 娘!", id)
+		for _, bad := range forbidden {
+			if strings.Contains(p.SystemPrompt, bad) || strings.Contains(p.CoreTraits, bad) || strings.Contains(p.SampleLine, bad) {
+				t.Errorf("persona %q metadata contains forbidden token %q", id, bad)
+			}
 		}
 		for _, ev := range events {
 			pool := p.Lines[ev]
@@ -51,12 +54,30 @@ func TestAllContractedPersonasVoiceBindingsAndNoHardcodedGeminiChan(t *testing.T
 				t.Errorf("persona %q event %q has only %d lines (want >= 4)", id, ev, len(pool))
 			}
 			for _, line := range pool {
-				if strings.Contains(line, "Gemini 娘") {
-					t.Errorf("persona %q event %q line hardcodes Gemini 娘: %q", id, ev, line)
+				for _, bad := range forbidden {
+					if strings.Contains(line, bad) {
+						t.Errorf("persona %q event %q line contains forbidden token %q: %q", id, ev, bad, line)
+					}
 				}
 			}
 			if line := p.PickLine(ev); line == "" {
 				t.Errorf("persona %q returned empty line for event %q", id, ev)
+			}
+		}
+		for _, period := range []string{"morning", "noon", "afternoon", "evening", "late_night", "any"} {
+			pool := p.IdleThoughts[period]
+			if len(pool) < 3 {
+				t.Errorf("persona %q idleThoughts[%q] has only %d items (want >= 3)", id, period, len(pool))
+			}
+			for _, it := range pool {
+				if strings.TrimSpace(it.Text) == "" {
+					t.Errorf("persona %q idleThoughts[%q] contains empty text", id, period)
+				}
+				for _, bad := range forbidden {
+					if strings.Contains(it.Text, bad) {
+						t.Errorf("persona %q idleThoughts[%q] contains forbidden token %q: %q", id, period, bad, it.Text)
+					}
+				}
 			}
 		}
 		if rep := p.FormatTaskReport(false, true, "单测全绿"); !strings.Contains(rep, "单测全绿") {
@@ -68,6 +89,59 @@ func TestAllContractedPersonasVoiceBindingsAndNoHardcodedGeminiChan(t *testing.T
 		if em := p.EmotionForState(model.StateHappy); em == "" {
 			t.Errorf("persona %q missing emotion for happy state", id)
 		}
+	}
+}
+
+func TestPickLineShuffleBagAndIdleThoughtsByPeriod(t *testing.T) {
+	ResetPickHistory()
+	p := MustGet("tsundere_cat")
+	poolLen := len(p.Lines["pet"])
+
+	// Complete first cycle must draw EVERY element exactly once (zero repeats within a bag).
+	seen := make(map[string]bool, poolLen)
+	prev := ""
+	for i := 0; i < poolLen; i++ {
+		cur := p.PickLine("pet")
+		if cur == prev {
+			t.Fatalf("iteration %d repeated immediately: %q", i, cur)
+		}
+		if seen[cur] {
+			t.Fatalf("iteration %d repeated within same shuffle bag cycle: %q", i, cur)
+		}
+		seen[cur] = true
+		prev = cur
+	}
+	// Cross-cycle boundary must never repeat the last element of the previous bag.
+	for i := 0; i < 20; i++ {
+		cur := p.PickLine("pet")
+		if cur == prev {
+			t.Fatalf("cross-cycle iteration %d repeated previous line: %q", i, cur)
+		}
+		prev = cur
+	}
+
+	// Period-aware idle thoughts hit period bucket or "any" bucket, with nickname substitution.
+	morning := time.Date(2026, 12, 30, 8, 30, 0, 0, time.Local)
+	late := time.Date(2026, 12, 30, 23, 30, 0, 0, time.Local)
+	allowedLate := make(map[string]bool)
+	for _, it := range append(append([]IdleThought{}, p.IdleThoughts["late_night"]...), p.IdleThoughts["any"]...) {
+		allowedLate[ApplyUserNickname(it.Text, p.DefaultUserAddr, "老板")] = true
+	}
+	for i := 0; i < len(allowedLate); i++ {
+		got := p.PickIdleThought(late, "老板")
+		if !allowedLate[got.Text] {
+			t.Fatalf("late_night thought %q not from late_night/any buckets", got.Text)
+		}
+	}
+	if IdleThoughtPeriod(morning) != "morning" || IdleThoughtPeriod(late) != "late_night" {
+		t.Fatalf("unexpected IdleThoughtPeriod results")
+	}
+
+	// Negative fallback: persona with empty IdleThoughts falls back cleanly to SampleLine without panic.
+	emptyPersona := Persona{ID: "empty_test", SampleLine: "你好{{,user}}", DefaultUserAddr: "你"}
+	fb := emptyPersona.PickIdleThought(morning, "")
+	if fb.Text != "你好" || fb.Icon == "" {
+		t.Fatalf("unexpected empty IdleThoughts fallback: %+v", fb)
 	}
 }
 
@@ -119,10 +193,10 @@ func TestBuildSystemPromptFourLayers(t *testing.T) {
 	mustContain := []string{
 		"大肥鱼",
 		"抱着巨无霸电饭煲的软萌团子",
-		"高冷反差学姐",
+		"清冷克制派",
 		"指挥官",
-		"爱唠嗑",
-		"心情超好",
+		"口癖锚点",
+		"严禁出现“好的没问题”",
 		"深夜 23:45",
 		"CPU 91%",
 		"严重过热",

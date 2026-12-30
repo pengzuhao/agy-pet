@@ -455,9 +455,27 @@ assert.strictEqual(rafQueue.size, 1, 'wake must restart rAF');
 flushOneRaf(16);
 flushOneRaf(250);
 const workingSlot = ctrl.renderer.slots[ctrl.renderer.activeSlot];
-assert.strictEqual(workingSlot.clip, 'working', 'should be playing working clip after wake');
+assert.ok(workingSlot.clip === 'working' || workingSlot.clip === 'working_alt', 'should be playing a working-phase clip after wake, got ' + workingSlot.clip);
 assert.strictEqual(workingSlot.video.paused, false, 'working clip must be playing');
 assert.strictEqual(rafQueue.size, 1, 'working state must keep rAF running');
+
+// 5b) Single-task thinking routes to working phase (no hidden split)
+assert.strictEqual(ctrl._resolveWorkPhase('thinking'), 'working', 'single-task thinking must route to working phase');
+ctrl.activeTaskCount = 2;
+assert.strictEqual(ctrl._resolveWorkPhase('thinking'), 'busy', 'multi-task thinking must route to busy phase');
+ctrl.activeTaskCount = 0;
+
+// 5c) Shuffle-bag draws every clip without replacement and avoids cross-cycle repeat
+const bagSeen = new Set();
+let lastBagPick = '';
+for (let i = 0; i < 3; i++) {
+  const p = ctrl._drawFromShuffleBag('test_bag', ['a', 'b', 'c'], lastBagPick);
+  assert.ok(!bagSeen.has(p), 'duplicate within shuffle cycle: ' + p);
+  bagSeen.add(p);
+  lastBagPick = p;
+}
+const nextCycleFirst = ctrl._drawFromShuffleBag('test_bag', ['a', 'b', 'c'], lastBagPick);
+assert.notStrictEqual(nextCycleFirst, lastBagPick, 'cross-cycle first pick must avoid last pick');
 
 // 6) Transition working -> sleeping (non-looping multi-clip work phase): must NOT deadlock before ended
 ctrl.setState({ state: 'sleeping' });
@@ -501,6 +519,8 @@ func TestPanelHTMLUsesRealStageControllerContract(t *testing.T) {
 		"packMotionPolicies",
 		"/thumbs/",
 		"倍速微调",
+		"state.speedVisibleByPack[targetPack.id] !== false",
+		"getSortedPacks",
 	} {
 		if !strings.Contains(html, required) {
 			t.Fatalf("panel.html missing required App-parity token %q", required)
@@ -510,9 +530,10 @@ func TestPanelHTMLUsesRealStageControllerContract(t *testing.T) {
 	for _, forbidden := range []string{
 		".loadPack(",
 		".setPaused(",
+		"DEFAULT_VISIBLE_PACKS",
 	} {
 		if strings.Contains(html, forbidden) {
-			t.Fatalf("panel.html must not call non-existent stage API %q", forbidden)
+			t.Fatalf("panel.html must not contain forbidden/regressed token %q", forbidden)
 		}
 	}
 }

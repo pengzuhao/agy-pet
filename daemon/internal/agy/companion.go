@@ -950,7 +950,7 @@ func (c *CompanionBrain) SummarizeTaskReport(ctx context.Context, req TaskReport
 			"2. 当提供了所属项目/仓库（或会话主题）时，必须在第一句开头自然点出项目名或主题名（如「nginx-model 那边已经测完了」「agy-pet 刚修好误报」），让听众光听声音就能分辨是哪个窗口的任务；绝不念完整路径、UUID 或生硬的“项目名：”前缀。\n"+
 			"3. 严禁直接照搬截断原文，严禁念出 Markdown 标题/符号、文件路径、URL、代码块、命令片段或逐项罗列清单。\n"+
 			"4. 重点讲清楚“做成了什么 / 核心结论是什么 / 测试或验证情况”；如果失败，讲清楚“大致卡在哪类原因、下一步建议看哪”。\n"+
-			"5. 自然融入你的角色口吻，但不要啰嗦抢戏，不要加引号、前缀标签（如 [CHAT]、[DISPATCH]、[SHOWCASE]）或任何解释。",
+			"5. 自然融入你的角色口癖，禁用客服播报腔（如“为您汇报”“任务已成功执行完毕”“已妥善处理”），也不要啰嗦抢戏、加引号、前缀标签（如 [CHAT]、[DISPATCH]、[SHOWCASE]）或任何解释。",
 		CompanionPromptMarker,
 		TaskReportSummaryMarker,
 		selfName,

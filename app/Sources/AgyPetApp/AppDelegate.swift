@@ -94,11 +94,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func syncActivePackIdentity() {
         let pack = activePack
         let selfName = pack?.resolvedSelfName ?? "Gemini 娘"
+        let activePersona = personas.first(where: { $0.id == config.personaId })
+            ?? PersonaPreset.defaults.first(where: { $0.id == config.personaId })
+        let personaThoughts = activePersona?.resolvedIdleThoughts(userNickname: config.userNickname) ?? [:]
         bubbleController.setCharacterIdentity(selfName: selfName, emoji: pack?.emoji)
         voiceCapsuleController.setCharacterIdentity(selfName: selfName, emoji: pack?.emoji)
         detailCardController.setCharacterIdentity(selfName: selfName)
         transcriptDrawerController.setCharacterIdentity(selfName: selfName)
-        petController.setPackMeta(selfName: selfName, idleThoughts: pack?.idleThoughts)
+        petController.setPackMeta(selfName: selfName, idleThoughts: pack?.idleThoughts, personaIdleThoughts: personaThoughts)
     }
 
     var scaleDebounceTask: Task<Void, Never>?

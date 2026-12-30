@@ -494,18 +494,18 @@ extension AppDelegate {
         if daemonConnected {
             await syncAllFromDaemon()
             bubbleController.showBubble(BubblePayload(
-                text: "\(activeSelfName)上线啦！按住 ⌥Space 或悬停点我身上的 🎙️ 就能跟我聊天哦✨",
+                text: "\(activeSelfName)已就位，按住 ⌥Space 或点 🎙️ 随时聊。",
                 emotion: "happy",
-                ttlMs: 6500,
+                ttlMs: 5800,
                 kind: "status"
             ))
         } else {
             syncActivePackIdentity()
             pushSettingsData()
             bubbleController.showBubble(BubblePayload(
-                text: "嗨，我是\(activeSelfName)！正在等待本地伴侣核心连接，也可以先摸摸我或打开设置中心哦✨",
+                text: "\(activeSelfName)在等本地服务连上，先随便点点我呗。",
                 emotion: "happy",
-                ttlMs: 5200,
+                ttlMs: 4800,
                 kind: "status"
             ))
         }
@@ -780,6 +780,9 @@ extension AppDelegate {
         }
         if forceAll || prevConfig.chatterLevel != newConfig.chatterLevel {
             petController.setChatterLevel(newConfig.chatterLevel)
+        }
+        if forceAll || packIdChanged || prevConfig.personaId != newConfig.personaId || prevConfig.userNickname != newConfig.userNickname {
+            syncActivePackIdentity()
         }
         if forceAll || prevConfig.patrolEnabled != newConfig.patrolEnabled {
             petController.setPatrolEnabled(newConfig.patrolEnabled)

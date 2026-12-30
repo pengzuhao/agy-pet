@@ -219,7 +219,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 	p := personas.MustGet(cfg.PersonaID)
 
 	if mode == "auto" && stoppedShowcase && agy.IsStopShowcaseIntent(text) {
-		msg := "好嘛，已经把表情动作演示停下来啦~"
+		msg := "好，演示先停下来了~"
 		em := p.EmotionForState(model.StateIdle)
 		s.deps.Machine.SetState(model.StateIdle, msg, em, 3200, "status", 0)
 		s.emitCueForVoiceWithGen(model.CuePoke, cfg.VoiceID, "", em, true, int64(turnGen))
@@ -378,7 +378,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 			log.Printf("companion brain turn failed (falling back): %v", err)
 			if agy.IsStopShowcaseIntent(text) {
 				reportRoute("chat", "")
-				s.enqueueSentence(turnCtx, turnGen, sentCh, "好嘛，那我就先停下表情演示啦~", emotion)
+				s.enqueueSentence(turnCtx, turnGen, sentCh, "好，演示先停下来了~", emotion)
 				return
 			}
 			if agy.IsShowcaseIntent(text) {
@@ -403,7 +403,7 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			reportRoute("chat", "")
-			fallback := "唔…我刚刚大脑信号闪断了一下，没处理到你的问题，可以再跟我说一遍吗？"
+			fallback := "唔，刚才闪断了一下，没听清，再说一遍？"
 			s.enqueueSentence(turnCtx, turnGen, sentCh, fallback, model.EmotionWorried)
 			return
 		}

@@ -1,6 +1,7 @@
 package voices
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,5 +79,39 @@ func TestInitLocalOverlay(t *testing.T) {
 	}
 	if IsBuiltin("local_demo_voice") {
 		t.Fatal("local overlay voice must not be reported as builtin")
+	}
+}
+
+func TestBuiltinVoiceSampleTextMatchesVoiceEngineJSON(t *testing.T) {
+	jsonPath := filepath.Join("..", "..", "..", "voice-engine", "voices.json")
+	raw, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatalf("read voices.json: %v", err)
+	}
+	var payload struct {
+		Voices []struct {
+			ID         string `json:"id"`
+			SampleText string `json:"sampleText"`
+		} `json:"voices"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("parse voices.json: %v", err)
+	}
+	byID := make(map[string]string, len(payload.Voices))
+	for _, v := range payload.Voices {
+		byID[v.ID] = v.SampleText
+	}
+	if len(byID) != len(BuiltinVoices) {
+		t.Fatalf("voices count mismatch: voices.json=%d BuiltinVoices=%d", len(byID), len(BuiltinVoices))
+	}
+	for _, v := range BuiltinVoices {
+		want, ok := byID[v.ID]
+		if !ok {
+			t.Errorf("voice %q missing in voices.json", v.ID)
+			continue
+		}
+		if v.SampleText != want {
+			t.Errorf("voice %q sampleText drift:\n  go:   %q\n  json: %q", v.ID, v.SampleText, want)
+		}
 	}
 }

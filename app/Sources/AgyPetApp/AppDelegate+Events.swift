@@ -43,6 +43,7 @@ extension AppDelegate {
         petController.onInteract = { [weak self] action, count in
             guard let self = self else { return }
             self.stopLocalShowcase()
+            self.petController.resetAutonomousThoughtTimer()
             Task {
                 await self.daemon.sendInteract(action: action, count: count)
                 if !self.daemonConnected {
@@ -302,6 +303,7 @@ extension AppDelegate {
             if done.gen > 0 && done.gen > self.lastCompletedVoiceTurnGen {
                 self.lastCompletedVoiceTurnGen = done.gen
             }
+            self.petController.resetAutonomousThoughtTimer()
         }
 
         daemon.onQuota = { [weak self] quota in
@@ -371,7 +373,7 @@ extension AppDelegate {
         case "poke":
             petController.setState(.thinking, emotion: "tsundere")
             bubbleController.showBubble(BubblePayload(
-                text: count >= 4 ? "呜哇别一直戳人家啦！代码写完了吗💢" : "喂！戳我干嘛，代码写完了吗~",
+                text: count >= 4 ? "停手啦，连点器成精了吗！" : "戳我干嘛，有事直说就行。",
                 emotion: "tsundere",
                 ttlMs: 3600,
                 kind: "interact"
@@ -381,7 +383,7 @@ extension AppDelegate {
         default:
             petController.setState(.happy, emotion: "shy")
             bubbleController.showBubble(BubblePayload(
-                text: "摸摸头什么的……才、才没有很开心呢♥",
+                text: "嗯……行吧，准你多摸两秒。",
                 emotion: "shy",
                 ttlMs: 3600,
                 kind: "interact"

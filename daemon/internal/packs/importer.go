@@ -438,13 +438,13 @@ func buildImportedV3Manifest(packID, name, selfName, archetype, modelRelPath str
 		accent = []string{"#C084FC", "#F472B6"}
 		bio = fmt.Sprintf("从容优雅、温柔可靠的 3D 桌面伴侣「%s」，既懂代码节奏也懂在深夜替你稳住心情。", selfName)
 		idleThoughts = []model.PackIdleThought{
-			{Icon: "☕", Text: "先喝口热咖啡，别把肩膀绷得太紧啦~", Prop: "coffee"},
-			{Icon: "📖", Text: "我在旁边静静帮你看着这段逻辑呢。", Prop: "book"},
-			{Icon: "🎵", Text: "放首舒缓的曲子，按自己的节奏慢慢写就好♪", Prop: "music"},
-			{Icon: "✨", Text: "今天的状态很稳，难题也会迎刃而解的。", Prop: "stars"},
-			{Icon: "🧋", Text: "忙完这一阵，奖励自己一杯三分糖热奶茶吧。", Prop: "boba"},
-			{Icon: "🍵", Text: "热茶刚泡好，喘口气再继续敲键盘吧。", Prop: "steam"},
-			{Icon: "💤", Text: "累了就靠着椅背眯一会儿，桌面有我守着。", Prop: "zzz"},
+			{Icon: "☕", Text: "先喝口热的，别耸着肩膀。", Prop: "coffee"},
+			{Icon: "📖", Text: "我在旁边静静看着这段逻辑。", Prop: "book"},
+			{Icon: "🎵", Text: "放首舒缓的曲子，不急慢慢来。", Prop: "music"},
+			{Icon: "✨", Text: "状态挺稳，难题都能解开。", Prop: "stars"},
+			{Icon: "🧋", Text: "忙完喝杯热奶茶犒劳一下。", Prop: "boba"},
+			{Icon: "🍵", Text: "茶泡好了，歇口气再继续。", Prop: "steam"},
+			{Icon: "💤", Text: "累了靠椅背眯会儿，我守着。", Prop: "zzz"},
 		}
 		animations = map[string][]string{
 			"idle":     {"/packs/_animations/vrma/relax.vrma", "/packs/_animations/vrma/model_pose.vrma", "/packs/_animations/vrma/lookaround.vrma"},
@@ -466,13 +466,13 @@ func buildImportedV3Manifest(packID, name, selfName, archetype, modelRelPath str
 		accent = []string{"#F59E0B", "#FB7185"}
 		bio = fmt.Sprintf("元气爆棚、接梗飞快的 3D 桌面搭子「%s」，吐槽精准、排查 Bug 干劲十足。", selfName)
 		idleThoughts = []model.PackIdleThought{
-			{Icon: "☕", Text: "冰美式续命到位，下午继续跟需求大战三百回合！", Prop: "coffee"},
-			{Icon: "🧋", Text: "加冰波霸奶茶走起，写代码手速直接翻倍！", Prop: "boba"},
-			{Icon: "🍜", Text: "搞定这个模块今晚必须加个溏心蛋拉面！", Prop: "ramen"},
-			{Icon: "🎵", Text: "BGM 一响，今天争取零报错一把过♪", Prop: "music"},
-			{Icon: "📖", Text: "让我瞄一眼这是谁留下的神秘祖传逻辑……", Prop: "book"},
-			{Icon: "✨", Text: "手感火热！感觉今天能把积压的任务全清了！", Prop: "stars"},
-			{Icon: "💤", Text: "原地待机省电两分钟，来活随时摇我！", Prop: "zzz"},
+			{Icon: "☕", Text: "冰美式续命到位，走起！", Prop: "coffee"},
+			{Icon: "🧋", Text: "来杯冰奶茶，精神直接拉满。", Prop: "boba"},
+			{Icon: "🍜", Text: "搞定这段，今晚加个溏心蛋。", Prop: "ramen"},
+			{Icon: "🎵", Text: "BGM 一响，争取一遍全绿。", Prop: "music"},
+			{Icon: "📖", Text: "瞄一眼这是谁留的祖传逻辑……", Prop: "book"},
+			{Icon: "✨", Text: "好家伙，今天手感火热啊。", Prop: "stars"},
+			{Icon: "💤", Text: "省电两分钟，来活随时摇我。", Prop: "zzz"},
 		}
 		animations = map[string][]string{
 			"idle":     {"/packs/_animations/bvh/neutral_idle.bvh", "/packs/_animations/vrma/motion_pose.vrma", "/packs/_animations/vrma/hello.vrma"},
@@ -495,13 +495,13 @@ func buildImportedV3Manifest(packID, name, selfName, archetype, modelRelPath str
 		accent = []string{"#60A5FA", "#F472B6"}
 		bio = fmt.Sprintf("软萌治愈、乖巧贴心的 3D 桌面小伙伴「%s」，最喜欢守在桌角陪你干饭和写代码。", selfName)
 		idleThoughts = []model.PackIdleThought{
-			{Icon: "✨", Text: "悄悄许个愿：今天写的代码一遍全绿零报错✨", Prop: "stars"},
-			{Icon: "🧋", Text: "写累了要不要喝口甜甜的珍珠奶茶充充电呀~", Prop: "boba"},
-			{Icon: "🍜", Text: "热乎乎的汤面最治愈啦，忙完记得按时吃饭哦！", Prop: "ramen"},
-			{Icon: "🍚", Text: "暖呼呼的热气飘起来啦，闻着心情都变好咯~", Prop: "steam"},
-			{Icon: "🎵", Text: "哼着小歌陪你守着终端，今天也要开开心心♪", Prop: "music"},
-			{Icon: "📖", Text: "偷偷探头瞄一眼屏幕，你认真的样子超厉害！", Prop: "book"},
-			{Icon: "💤", Text: "趴在桌角打个小瞌睡…呼呼…叫我马上醒哦…", Prop: "zzz"},
+			{Icon: "✨", Text: "许个愿，今天一遍全绿。", Prop: "stars"},
+			{Icon: "🧋", Text: "累了喝口甜的充充电呀。", Prop: "boba"},
+			{Icon: "🍜", Text: "忙完记得吃口热乎饭哦。", Prop: "ramen"},
+			{Icon: "🍚", Text: "暖呼呼的热气，心情都变好了。", Prop: "steam"},
+			{Icon: "🎵", Text: "哼着小调陪你蹲桌角。", Prop: "music"},
+			{Icon: "📖", Text: "探头瞄一眼，认真样子真稳。", Prop: "book"},
+			{Icon: "💤", Text: "趴桌角打个小盹，叫我就醒。", Prop: "zzz"},
 		}
 		animations = map[string][]string{
 			"idle":     {"/packs/_animations/vrma/relax.vrma", "/packs/_animations/vrma/peace_sign.vrma", "/packs/_animations/vrma/blush.vrma"},

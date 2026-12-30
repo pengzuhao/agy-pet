@@ -897,8 +897,11 @@ void main() {
 
       this.idleTimer = null;
       this.idleBag = [];
+      this._lastIdleClip = '';
       this.workPhase = '';
       this.workPhaseIdx = 0;
+      this._phaseBags = {};
+      this._phaseLastClip = {};
       this.pendingStateTransition = false;
       this._clipAlignCache = new Map();
     }
@@ -975,11 +978,8 @@ void main() {
     }
 
     _resolveWorkPhase(st) {
-      if (st === 'working') return this.activeTaskCount >= 2 ? 'busy' : 'working';
-      if (st === 'thinking') {
-        if (this.activeTaskCount >= 2) return 'busy';
-        if (this._customPhaseClips('packWorkMotions').length > 0) return 'working';
-        return 'thinking';
+      if (st === 'working' || st === 'thinking') {
+        return this.activeTaskCount >= 2 ? 'busy' : 'working';
       }
       if (st === 'error') return st;
       return '';
@@ -993,9 +993,9 @@ void main() {
       return {
         idleOrder: normOrd(raw && raw.idleOrder, 'srswor'),
         idlePace: (raw && raw.idlePace === 'relaxed') ? 'relaxed' : 'once',
-        workOrder: normOrd(raw && raw.workOrder, 'seq'),
+        workOrder: normOrd(raw && raw.workOrder, 'srswor'),
         workPace: (raw && raw.workPace === 'relaxed') ? 'relaxed' : 'once',
-        busyOrder: normOrd(raw && raw.busyOrder, 'seq'),
+        busyOrder: normOrd(raw && raw.busyOrder, 'srswor'),
         busyPace: (raw && raw.busyPace === 'relaxed') ? 'relaxed' : 'once',
         busyFollowWork: !!(raw && raw.busyFollowWork)
       };
@@ -1038,6 +1038,45 @@ void main() {
       return 'idle';
     }
 
+    _drawFromShuffleBag(bagKey, pool, avoidFirst) {
+      const unique = [];
+      const seen = new Set();
+      for (const c of pool) {
+        if (c && !seen.has(c)) {
+          seen.add(c);
+          unique.push(c);
+        }
+      }
+      if (unique.length === 0) return 'idle';
+      if (unique.length === 1) return unique[0];
+      const sig = unique.slice().sort().join('|');
+      let bag = this._phaseBags[bagKey];
+      if (!bag || bag.sig !== sig) {
+        bag = { sig, queue: [], last: avoidFirst || '' };
+        this._phaseBags[bagKey] = bag;
+      }
+      if (bag.queue.length === 0) {
+        const arr = unique.slice();
+        for (let i = arr.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          const tmp = arr[i];
+          arr[i] = arr[j];
+          arr[j] = tmp;
+        }
+        const avoid = avoidFirst || bag.last || '';
+        if (avoid && arr.length > 1 && arr[0] === avoid) {
+          const swapIdx = 1 + Math.floor(Math.random() * (arr.length - 1));
+          const tmp = arr[0];
+          arr[0] = arr[swapIdx];
+          arr[swapIdx] = tmp;
+        }
+        bag.queue = arr;
+      }
+      const picked = bag.queue.shift();
+      bag.last = picked;
+      return picked;
+    }
+
     _pickNextIdleClip() {
       if (!this.currentPack) return 'idle';
       const videos = this.currentPack.videos || {};
@@ -1058,28 +1097,25 @@ void main() {
         if (Array.isArray(sigSrc) && sigSrc.length > 0) {
           const f = sigSrc.filter((c) => videos[c]);
           if (f.length > 0) pool = Array.from(new Set(f));
+        } else if (Array.isArray(this.currentPack.motionCatalog) && this.currentPack.motionCatalog.length > 0) {
+          const f = this.currentPack.motionCatalog.map((m) => m && m.id).filter((c) => c && videos[c]);
+          if (f.length > 0) pool = Array.from(new Set(f));
         }
       }
 
       const order = this._getMotionPolicy().idleOrder;
+      let picked = 'idle';
       if (order === 'seq') {
         const idx = (this._idleSeqIdx || 0) % pool.length;
         this._idleSeqIdx = (idx + 1) % pool.length;
-        return pool[idx] || 'idle';
+        picked = pool[idx] || 'idle';
+      } else if (order === 'srswr') {
+        picked = pool[Math.floor(Math.random() * pool.length)] || 'idle';
+      } else {
+        picked = this._drawFromShuffleBag(`${this.currentPack.id}:idle`, pool, this._lastIdleClip);
       }
-      if (order === 'srswr') {
-        return pool[Math.floor(Math.random() * pool.length)] || 'idle';
-      }
-      if (this.idleBag.length === 0) {
-        this.idleBag = pool.slice();
-        for (let i = this.idleBag.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          const tmp = this.idleBag[i];
-          this.idleBag[i] = this.idleBag[j];
-          this.idleBag[j] = tmp;
-        }
-      }
-      return this.idleBag.pop() || 'idle';
+      this._lastIdleClip = picked;
+      return picked;
     }
 
     _resolveStateTargetClip(st) {
@@ -1152,8 +1188,24 @@ void main() {
         this._playClip(list[0], { loop: true });
         return;
       }
-      const idx = this.workPhaseIdx % list.length;
-      const clip = list[idx];
+      const pol = this._getMotionPolicy();
+      const order = phase === 'busy'
+        ? (pol.busyFollowWork ? pol.workOrder : pol.busyOrder)
+        : (phase === 'working' ? pol.workOrder : 'seq');
+      let clip = list[0];
+      let nextSeqIdx = this.workPhaseIdx;
+      if (order === 'seq') {
+        const idx = this.workPhaseIdx % list.length;
+        clip = list[idx];
+        nextSeqIdx = (idx + 1) % list.length;
+      } else if (order === 'srswr') {
+        clip = list[Math.floor(Math.random() * list.length)] || list[0];
+      } else {
+        const bagKey = `${this.currentPack ? this.currentPack.id : ''}:phase_${phase}`;
+        const avoid = this._phaseLastClip[bagKey] || curClip;
+        clip = this._drawFromShuffleBag(bagKey, list, avoid);
+        this._phaseLastClip[bagKey] = clip;
+      }
       this._playClip(clip, {
         loop: false,
         forceReplay: true,
@@ -1177,7 +1229,7 @@ void main() {
             this._resumeFromCurrentState();
             return;
           }
-          this.workPhaseIdx = (idx + 1) % latest.length;
+          this.workPhaseIdx = nextSeqIdx % latest.length;
           this._playWorkPhaseLoop(phase);
         }
       });
@@ -1259,6 +1311,9 @@ void main() {
           const curSlot = this.renderer.getActiveOrPendingSlot();
           if (packChanged || !curSlot || !curSlot.ready) {
             this.idleBag = [];
+            this._lastIdleClip = '';
+            this._phaseBags = {};
+            this._phaseLastClip = {};
             this.workPhase = '';
             this.workPhaseIdx = 0;
             this._resumeFromCurrentState();

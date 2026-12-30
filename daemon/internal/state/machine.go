@@ -1315,7 +1315,7 @@ func (m *Machine) StopShowcase() (model.StateSnapshot, bool) {
 		m.petState = model.StateIdle
 		m.resetSleepTimerLocked()
 	}
-	bub := m.newBubbleLocked("表情动作演示已停止~", model.EmotionNeutral, 2600, "status")
+	bub := m.newBubbleLocked("好，演示收工~", model.EmotionNeutral, 2600, "status")
 	m.bubble = bub
 	snap := m.snapshotLocked()
 	m.mu.Unlock()
@@ -1429,7 +1429,7 @@ func (m *Machine) finishShowcaseLocked() *model.Bubble {
 	var bub *model.Bubble
 	if len(m.sessions) > 0 {
 		m.petState = model.StateWorking
-		bub = m.newBubbleLocked("✨ 全套表情动作演示完毕，继续帮你盯着任务进度中~", p.EmotionForState(model.StateWorking), 4200, "status")
+		bub = m.newBubbleLocked("演示收工，继续帮你盯着任务~", p.EmotionForState(model.StateWorking), 4200, "status")
 	} else {
 		m.petState = model.StateIdle
 		m.resetSleepTimerLocked()

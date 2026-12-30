@@ -368,7 +368,7 @@ func TestStorePackIDValidation(t *testing.T) {
 		t.Fatalf("Update PackMotionPolicies failed: %v", err)
 	}
 	gotPol := withPol.PackMotionPolicies["dafeiyu"]
-	if gotPol.IdleOrder != "seq" || gotPol.IdlePace != "relaxed" || gotPol.WorkOrder != "srswr" || gotPol.WorkPace != "once" || gotPol.BusyOrder != "seq" || !gotPol.BusyFollowWork {
+	if gotPol.IdleOrder != "seq" || gotPol.IdlePace != "relaxed" || gotPol.WorkOrder != "srswr" || gotPol.WorkPace != "once" || gotPol.BusyOrder != "srswor" || !gotPol.BusyFollowWork {
 		t.Fatalf("unexpected normalized PackMotionPolicy: %+v", gotPol)
 	}
 	// Reset back to default removes the entry cleanly

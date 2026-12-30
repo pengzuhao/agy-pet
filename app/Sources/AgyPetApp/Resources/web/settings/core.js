@@ -86,12 +86,12 @@
   };
 
   const emotionSamples = {
-    tsundere: '哼，才不是特意来陪你写代码的呢~',
-    happy: '耶！测试全部通过啦，主人超厉害的✨',
-    shy: '呜…别、别突然摸头啦，笨蛋主人♥',
-    neutral: '主人，随时按住 Option 加空格就可以叫我哦~',
-    worried: '这个改动看起来要小心一点，记得先跑一遍测试哦~',
-    sleepy: '哈欠…有点困了呢，主人写完这行也早点休息哦…'
+    tsundere: '顺路蹲会儿，才不是特意等你。',
+    happy: '一把过关，今天手感挺顺呀。',
+    shy: '喂，别突然摸头……准你多揉两秒。',
+    neutral: '按住 Option 加空格，随时叫我。',
+    worried: '这儿有点玄，先看第一行报错吧。',
+    sleepy: '有点困了……写完这段早点歇着。'
   };
 
   function escapeHtml(str) {

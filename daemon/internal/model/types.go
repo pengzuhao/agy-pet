@@ -441,9 +441,9 @@ type PackIdleMotionConfig struct {
 type PackMotionPolicy struct {
 	IdleOrder      string `json:"idleOrder,omitempty"`      // "seq" | "srswor" | "srswr" (default: "srswor")
 	IdlePace       string `json:"idlePace,omitempty"`       // "once" | "relaxed" (default: "once")
-	WorkOrder      string `json:"workOrder,omitempty"`      // "seq" | "srswor" | "srswr" (default: "seq")
+	WorkOrder      string `json:"workOrder,omitempty"`      // "seq" | "srswor" | "srswr" (default: "srswor")
 	WorkPace       string `json:"workPace,omitempty"`       // "once" | "relaxed" (default: "once")
-	BusyOrder      string `json:"busyOrder,omitempty"`      // "seq" | "srswor" | "srswr" (default: "seq")
+	BusyOrder      string `json:"busyOrder,omitempty"`      // "seq" | "srswor" | "srswr" (default: "srswor")
 	BusyPace       string `json:"busyPace,omitempty"`       // "once" | "relaxed" (default: "once")
 	BusyFollowWork bool   `json:"busyFollowWork,omitempty"` // reuse working clips/order/pace when busy
 }

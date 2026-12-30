@@ -44,6 +44,7 @@ type CustomPersonaInput struct {
 	SampleLine      string                           `json:"sampleLine,omitempty"`
 	StateEmotions   map[model.PetState]model.Emotion `json:"stateEmotions,omitempty"`
 	Lines           map[string][]string              `json:"lines,omitempty"`
+	IdleThoughts    map[string][]IdleThought         `json:"idleThoughts,omitempty"`
 }
 
 var (
@@ -173,7 +174,7 @@ func buildPersonaFromInput(in CustomPersonaInput, forcedID string) (Persona, err
 	}
 	sample := strings.TrimSpace(in.SampleLine)
 	if sample == "" {
-		sample = fmt.Sprintf("你好呀{{,user}}，我是按你的偏好定制的新性格「%s」，今天也一起开工吧~", name)
+		sample = fmt.Sprintf("{{user,}}我按你的习惯调好口吻啦，今天也一起推进吧。")
 	}
 
 	stateEmotions := map[model.PetState]model.Emotion{
@@ -192,12 +193,12 @@ func buildPersonaFromInput(in CustomPersonaInput, forcedID string) (Persona, err
 	}
 
 	lines := map[string][]string{
-		"pet":            {sample, "嘿嘿，被{{user}}顺毛的感觉真不错~"},
-		"poke":           {"戳我干嘛呀{{,user}}，写代码呢别分心啦~"},
-		"double_click":   {"我在呢{{,user}}！有啥需求直接吩咐~"},
-		"happy":          {"搞定啦{{,user}}！干得漂亮~"},
-		"error":          {"哎呀这边出了点小状况，我们一起看看报错吧{{,user}}。"},
-		"report_success": {"任务完成啦：%s"},
+		"pet":            {sample, "嘿嘿，顺毛两下挺舒服的。"},
+		"poke":           {"戳我干嘛呀{{,user}}，有事直说就行。"},
+		"double_click":   {"我在呢{{,user}}，啥安排直接说。"},
+		"happy":          {"搞定啦{{,user}}，漂亮收工。"},
+		"error":          {"这边出了点小状况，一起看报错吧{{,user}}。"},
+		"report_success": {"跑完啦：%s"},
 		"report_error":   {"这边报错了：%s"},
 	}
 	for k, pool := range in.Lines {
@@ -209,6 +210,36 @@ func buildPersonaFromInput(in CustomPersonaInput, forcedID string) (Persona, err
 		}
 		if len(cleaned) > 0 {
 			lines[k] = cleaned
+		}
+	}
+
+	var idleThoughts map[string][]IdleThought
+	if len(in.IdleThoughts) > 0 {
+		idleThoughts = make(map[string][]IdleThought, len(in.IdleThoughts))
+		for period, pool := range in.IdleThoughts {
+			key := strings.TrimSpace(period)
+			if key == "" {
+				continue
+			}
+			cleaned := make([]IdleThought, 0, len(pool))
+			for _, it := range pool {
+				txt := strings.TrimSpace(it.Text)
+				if txt == "" {
+					continue
+				}
+				icon := strings.TrimSpace(it.Icon)
+				if icon == "" {
+					icon = "💭"
+				}
+				cleaned = append(cleaned, IdleThought{
+					Icon: icon,
+					Text: txt,
+					Prop: strings.TrimSpace(it.Prop),
+				})
+			}
+			if len(cleaned) > 0 {
+				idleThoughts[key] = cleaned
+			}
 		}
 	}
 
@@ -224,6 +255,7 @@ func buildPersonaFromInput(in CustomPersonaInput, forcedID string) (Persona, err
 		SystemPrompt:    prompt,
 		StateEmotions:   stateEmotions,
 		Lines:           lines,
+		IdleThoughts:    idleThoughts,
 		IsCustom:        true,
 	}, nil
 }
@@ -262,6 +294,7 @@ func ImportCustom(rawJSON []byte) (PublicInfo, error) {
 		SampleLine:      p.SampleLine,
 		StateEmotions:   p.StateEmotions,
 		Lines:           p.Lines,
+		IdleThoughts:    p.IdleThoughts,
 	}
 	encoded, err := json.MarshalIndent(toPersist, "", "  ")
 	if err != nil {
@@ -334,13 +367,17 @@ func TemplateJSON() []byte {
 		DefaultUserAddr: "搭子",
 		CoreTraits:      "松弛感、情绪稳定、冷幽默、不焦虑",
 		SystemPrompt:    "你是一位极具松弛感的程序员摸鱼搭子，说话简短口语化，喜欢带一点冷幽默。遇到报错先稳住对方心态，再用 1-2 句直指要害，绝不说教。",
-		SampleLine:      "别急{{,user}}，先喝口冰美式，这个 Bug 跑不掉的，咱慢慢收拾它~",
+		SampleLine:      "别急{{,user}}，先喝口冰美式，问题不大。",
 		Lines: map[string][]string{
-			"pet":          {"摸头加 1 点摸鱼能量，继续稳稳推进~", "不错不错{{,user}}，今天心情稳得像 99.99% SLA。"},
-			"poke":         {"戳我也没法帮你自动改需求哦{{,user}}，不过我可以帮你盯日志~"},
-			"double_click": {"在的在的{{,user}}，随时听候调遣，顺便记得伸个懒腰。"},
-			"happy":        {"丝滑收工{{,user}}！这波可以安心摸五分钟鱼了~"},
-			"error":        {"稳住{{,user}}，报错只是电脑在求关注，咱看看栈顶那一行。"},
+			"pet":          {"摸头加 1 点松弛值，继续稳稳走。", "不错不错{{,user}}，心态稳如老狗。"},
+			"poke":         {"戳我也改不了需求哦{{,user}}，不过我帮你盯着。"},
+			"double_click": {"在呢{{,user}}，随时叫我。"},
+			"happy":        {"丝滑收工{{,user}}，安心歇五分钟。"},
+			"error":        {"稳住{{,user}}，报错只是电脑求关注，看栈顶那行。"},
+		},
+		IdleThoughts: map[string][]IdleThought{
+			"afternoon": {{Icon: "☕", Text: "三点了，冰美式续上没？", Prop: "coffee"}},
+			"any":       {{Icon: "✨", Text: "不急{{,user}}，问题不大。", Prop: "stars"}},
 		},
 	}
 	data, _ := json.MarshalIndent(tpl, "", "  ")

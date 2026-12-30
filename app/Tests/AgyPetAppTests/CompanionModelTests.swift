@@ -414,4 +414,49 @@ final class CompanionModelTests: XCTestCase {
         let claudeTexts = collectLabels(in: bubble.rootView).map(\.stringValue)
         XCTAssertTrue(claudeTexts.contains("Claude"))
     }
+
+    // MARK: - 6. Motion Policy Defaults & Persona IdleThoughts / Nickname Tests
+
+    func testPackMotionPolicyDefaultsToShuffleWithoutReplacement() throws {
+        let def = PackMotionPolicy.default
+        XCTAssertEqual(def.idleOrder, "srswor")
+        XCTAssertEqual(def.workOrder, "srswor")
+        XCTAssertEqual(def.busyOrder, "srswor")
+        XCTAssertTrue(def.isDefault)
+
+        let decodedEmpty = try JSONBridge.decoder.decode(PackMotionPolicy.self, from: Data("{}".utf8))
+        XCTAssertEqual(decodedEmpty, def)
+        XCTAssertTrue(decodedEmpty.isDefault)
+
+        let seqOverride = PackMotionPolicy(workOrder: "seq")
+        XCTAssertFalse(seqOverride.isDefault)
+    }
+
+    func testPersonaPresetIdleThoughtsDecodeAndNicknameSubstitution() throws {
+        let richJSON = """
+        {
+          "id": "custom_test",
+          "name": "测试性格",
+          "description": "desc",
+          "defaultUserAddr": "搭子",
+          "idleThoughts": {
+            "morning": [{"icon": "☕", "text": "早呀{{,user}}，喝口热的。"}],
+            "any": [{"icon": "✨", "text": "{{user,}}慢慢来{{user}}。"}]
+          }
+        }
+        """
+        let rich = try JSONBridge.decoder.decode(PersonaPreset.self, from: Data(richJSON.utf8))
+        let withNick = rich.resolvedIdleThoughts(userNickname: "老彭")
+        XCTAssertEqual(withNick["morning"]?.first?.text, "早呀，老彭，喝口热的。")
+        XCTAssertEqual(withNick["any"]?.first?.text, "老彭，慢慢来老彭。")
+
+        let withoutNick = rich.resolvedIdleThoughts(userNickname: "")
+        XCTAssertEqual(withoutNick["morning"]?.first?.text, "早呀，喝口热的。")
+        XCTAssertEqual(withoutNick["any"]?.first?.text, "慢慢来搭子。")
+
+        // Negative compatibility: legacy persona JSON without idleThoughts/defaultUserAddr decodes cleanly
+        let legacyJSON = #"{"id":"custom_legacy","name":"旧性格","description":"desc"}"#
+        let legacy = try JSONBridge.decoder.decode(PersonaPreset.self, from: Data(legacyJSON.utf8))
+        XCTAssertTrue(legacy.resolvedIdleThoughts(userNickname: "").isEmpty)
+    }
 }

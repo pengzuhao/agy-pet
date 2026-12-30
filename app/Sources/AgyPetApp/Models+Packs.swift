@@ -46,9 +46,9 @@ struct PackMotionPolicy: Codable, Equatable {
     static let `default` = PackMotionPolicy(
         idleOrder: "srswor",
         idlePace: "once",
-        workOrder: "seq",
+        workOrder: "srswor",
         workPace: "once",
-        busyOrder: "seq",
+        busyOrder: "srswor",
         busyPace: "once",
         busyFollowWork: false
     )
@@ -72,17 +72,17 @@ struct PackMotionPolicy: Codable, Equatable {
     init(
         idleOrder: String = "srswor",
         idlePace: String = "once",
-        workOrder: String = "seq",
+        workOrder: String = "srswor",
         workPace: String = "once",
-        busyOrder: String = "seq",
+        busyOrder: String = "srswor",
         busyPace: String = "once",
         busyFollowWork: Bool = false
     ) {
         self.idleOrder = Self.normalizeOrder(idleOrder, fallback: "srswor")
         self.idlePace = Self.normalizePace(idlePace)
-        self.workOrder = Self.normalizeOrder(workOrder, fallback: "seq")
+        self.workOrder = Self.normalizeOrder(workOrder, fallback: "srswor")
         self.workPace = Self.normalizePace(workPace)
-        self.busyOrder = Self.normalizeOrder(busyOrder, fallback: "seq")
+        self.busyOrder = Self.normalizeOrder(busyOrder, fallback: "srswor")
         self.busyPace = Self.normalizePace(busyPace)
         self.busyFollowWork = busyFollowWork
     }
@@ -91,9 +91,9 @@ struct PackMotionPolicy: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.idleOrder = Self.normalizeOrder(try? c.decode(String.self, forKey: .idleOrder), fallback: "srswor")
         self.idlePace = Self.normalizePace(try? c.decode(String.self, forKey: .idlePace))
-        self.workOrder = Self.normalizeOrder(try? c.decode(String.self, forKey: .workOrder), fallback: "seq")
+        self.workOrder = Self.normalizeOrder(try? c.decode(String.self, forKey: .workOrder), fallback: "srswor")
         self.workPace = Self.normalizePace(try? c.decode(String.self, forKey: .workPace))
-        self.busyOrder = Self.normalizeOrder(try? c.decode(String.self, forKey: .busyOrder), fallback: "seq")
+        self.busyOrder = Self.normalizeOrder(try? c.decode(String.self, forKey: .busyOrder), fallback: "srswor")
         self.busyPace = Self.normalizePace(try? c.decode(String.self, forKey: .busyPace))
         self.busyFollowWork = (try? c.decode(Bool.self, forKey: .busyFollowWork)) ?? false
     }
@@ -101,9 +101,9 @@ struct PackMotionPolicy: Codable, Equatable {
     var isDefault: Bool {
         idleOrder == "srswor" &&
         idlePace == "once" &&
-        workOrder == "seq" &&
+        workOrder == "srswor" &&
         workPace == "once" &&
-        busyOrder == "seq" &&
+        busyOrder == "srswor" &&
         busyPace == "once" &&
         !busyFollowWork
     }
@@ -600,9 +600,9 @@ struct PackInfo: Codable, Identifiable {
         recommendedPersonaId: "tsundere_cat",
         recommendedVoiceId: "neko_sweet",
         idleThoughts: [
-            PackIdleThought(icon: "✨", text: "许个愿：今天代码一遍过零报错✨", prop: "stars"),
-            PackIdleThought(icon: "🧋", text: "哼，才不是想和你一起喝奶茶呢", prop: "boba"),
-            PackIdleThought(icon: "🎧", text: "听着 Lo-fi 陪你守着终端哦♡", prop: "music")
+            PackIdleThought(icon: "✨", text: "顺路许个愿，今天一遍全绿。", prop: "stars"),
+            PackIdleThought(icon: "🧋", text: "才不是想和你喝奶茶呢。", prop: "boba"),
+            PackIdleThought(icon: "🎧", text: "放首轻音乐，陪你守着终端。", prop: "music")
         ],
         tagline: "默认内置 3D VRM 星穹猫娘：轻盈 3D 骨骼动作与贴心语音陪伴",
         emoji: "✨",

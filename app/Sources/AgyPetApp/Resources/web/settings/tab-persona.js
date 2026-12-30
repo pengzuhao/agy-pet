@@ -25,9 +25,9 @@
   const swAutoMatchPack = document.getElementById('sw-auto-match-pack');
 
   const CHATTER_LABELS = {
-    quiet: '安静 · 55–80s',
-    normal: '适中 · 22–38s',
-    lively: '活跃 · 12–22s'
+    quiet: '安静 · 90–150s',
+    normal: '适中 · 45–75s',
+    lively: '活跃 · 20–35s'
   };
 
   const VERBOSITY_LABELS = {
@@ -471,7 +471,7 @@
   if (auditionBtn) {
     auditionBtn.addEventListener('click', () => {
       const auditionInput = document.getElementById('audition-text');
-      const text = (auditionInput ? auditionInput.value.trim() : '') || '主人，随时可以叫我哦~';
+      const text = (auditionInput ? auditionInput.value.trim() : '') || '顺路蹲会儿，有事直说就行。';
       auditionBtn.disabled = true;
       if (auditionMsg) auditionMsg.textContent = '✨ 正在请求本地语音引擎合成试听…';
       postNative({

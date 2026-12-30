@@ -112,6 +112,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
     private(set) var chatterLevel: String = "normal"
     private var packSelfName: String = "Gemini 娘"
     private var packIdleThoughts: [PackIdleThought] = []
+    private var personaIdleThoughts: [String: [PackIdleThought]] = [:]
     private var lastManualMood: String = ""
     private var lastFxLevel: String = "minimal"
     private var lastMotionSpeed: String = "lively"
@@ -576,7 +577,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         // Sync cached state into NativeMetalPetView
         metalView.setSceneOptions(sceneBackground: sceneBackgroundEnabled, autonomousLife: autonomousLifeEnabled)
         metalView.setChatterLevel(chatterLevel)
-        metalView.setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts)
+        metalView.setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts, personaIdleThoughts: personaIdleThoughts)
         metalView.setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
         metalView.setWorkMotionsOverride(lastWorkMotionsOverride, packId: lastWorkMotionsPackId.isEmpty ? packId : lastWorkMotionsPackId, announce: false)
         metalView.setBusyMotionsOverride(lastBusyMotionsOverride, packId: lastBusyMotionsPackId.isEmpty ? packId : lastBusyMotionsPackId, announce: false)
@@ -1609,7 +1610,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         }
     }
 
-    func setPackMeta(selfName: String, idleThoughts: [PackIdleThought]?) {
+    func setPackMeta(selfName: String, idleThoughts: [PackIdleThought]?, personaIdleThoughts: [String: [PackIdleThought]]? = nil) {
         let trimmed = selfName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             self.packSelfName = trimmed
@@ -1617,8 +1618,11 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         if let thoughts = idleThoughts {
             self.packIdleThoughts = thoughts
         }
+        if let pThoughts = personaIdleThoughts {
+            self.personaIdleThoughts = pThoughts
+        }
         if isUsingMetal {
-            metalView.setPackMeta(selfName: self.packSelfName, idleThoughts: self.packIdleThoughts)
+            metalView.setPackMeta(selfName: self.packSelfName, idleThoughts: self.packIdleThoughts, personaIdleThoughts: self.personaIdleThoughts)
             return
         }
         var dict: [String: Any] = ["selfName": self.packSelfName]
@@ -1626,8 +1630,20 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
            let arr = try? JSONSerialization.jsonObject(with: data) {
             dict["idleThoughts"] = arr
         }
+        if let pData = try? JSONBridge.encoder.encode(self.personaIdleThoughts),
+           let pObj = try? JSONSerialization.jsonObject(with: pData) {
+            dict["personaIdleThoughts"] = pObj
+        }
         if let payload = JSONBridge.dictToJSONString(dict) {
             callPetMethodJSON("setPackMeta", jsonString: payload)
+        }
+    }
+
+    func resetAutonomousThoughtTimer() {
+        if isUsingMetal {
+            metalView.resetAutonomousThoughtTimer()
+        } else {
+            callPetMethod("resetThoughtTimer")
         }
     }
 
@@ -2853,7 +2869,7 @@ final class PetPanelController: NSObject, WKNavigationDelegate {
         callPetMethod("setScale", args: [scale])
         setSceneOptions(sceneBackground: sceneBackgroundEnabled, autonomousLife: autonomousLifeEnabled)
         setChatterLevel(chatterLevel)
-        setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts)
+        setPackMeta(selfName: packSelfName, idleThoughts: packIdleThoughts, personaIdleThoughts: personaIdleThoughts)
         setIdleMotionConfig(lastIdleMotionConfig, packId: lastIdleMotionPackId.isEmpty ? packId : lastIdleMotionPackId, announce: false)
         if let payload = JSONBridge.dictToJSONString(["packId": packId, "baseUrl": AgyPetSchemeHandler.origin]) {
             callPetMethodJSON("loadPack", jsonString: payload)

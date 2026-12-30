@@ -428,6 +428,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private var tasksHydrated: Bool = false
     private var seenCompletedIds: Set<String> = []
     private var packIdleThoughts: [PackIdleThought] = []
+    private var personaIdleThoughts: [String: [PackIdleThought]] = [:]
+    private var thoughtShuffleBags: [String: (sig: String, queue: [Int], lastText: String)] = [:]
 
     // Idle/Work/Busy Motion, Shuffle-Bag & Work Phase Director
     private var idleMotionPackId: String = ""
@@ -1812,9 +1814,15 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         scheduleAutonomousThought(isInitial: false)
     }
 
-    func setPackMeta(selfName: String, idleThoughts: [PackIdleThought]?) {
+    func setPackMeta(selfName: String, idleThoughts: [PackIdleThought]?, personaIdleThoughts: [String: [PackIdleThought]]? = nil) {
         _ = selfName
         if let t = idleThoughts, !t.isEmpty { packIdleThoughts = t }
+        if let pt = personaIdleThoughts { self.personaIdleThoughts = pt }
+    }
+
+    func resetAutonomousThoughtTimer() {
+        guard autonomousLifeEnabled, !isRenderPausedByVisibility else { return }
+        scheduleAutonomousThought(isInitial: false)
     }
 
     func setFxLevel(_ level: String) {
@@ -2553,15 +2561,26 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     // MARK: - Autonomous Idle Thoughts
 
+    private static func idleThoughtPeriod(date: Date = Date()) -> String {
+        let h = Calendar.current.component(.hour, from: date)
+        switch h {
+        case 5...10: return "morning"
+        case 11...13: return "noon"
+        case 14...17: return "afternoon"
+        case 18...20: return "evening"
+        default: return "late_night"
+        }
+    }
+
     private func scheduleAutonomousThought(isInitial: Bool) {
         autonomousThoughtTimer?.invalidate()
         autonomousThoughtTimer = nil
         guard autonomousLifeEnabled, !isRenderPausedByVisibility else { return }
         let range: ClosedRange<Double>
         switch chatterLevel {
-        case "quiet": range = isInitial ? 24.0...38.0 : 55.0...80.0
-        case "lively": range = isInitial ? 6.0...11.0 : 14.0...24.0
-        default: range = isInitial ? 12.0...18.0 : 26.0...42.0
+        case "quiet": range = isInitial ? 35.0...55.0 : 90.0...150.0
+        case "lively": range = isInitial ? 9.0...15.0 : 20.0...35.0
+        default: range = isInitial ? 18.0...28.0 : 45.0...75.0
         }
         autonomousThoughtTimer = Timer.scheduledTimer(withTimeInterval: Double.random(in: range), repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -2574,11 +2593,51 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
         }
     }
 
+    private func drawThoughtFromBag(bagKey: String, pool: [PackIdleThought]) -> PackIdleThought {
+        guard pool.count > 1 else { return pool[0] }
+        let sig = pool.map(\.text).joined(separator: "\u{1F}")
+        var state = thoughtShuffleBags[bagKey]
+        if state == nil || state?.sig != sig {
+            state = (sig: sig, queue: [], lastText: lastThoughtText)
+        }
+        var queue = state!.queue
+        if queue.isEmpty {
+            var indices = Array(0..<pool.count)
+            indices.shuffle()
+            if !lastThoughtText.isEmpty && indices.count > 1 && pool[indices[0]].text == lastThoughtText {
+                let swapIdx = Int.random(in: 1..<indices.count)
+                indices.swapAt(0, swapIdx)
+            }
+            queue = indices
+        }
+        let pickedIdx = queue.removeFirst()
+        let chosen = pool[pickedIdx]
+        thoughtShuffleBags[bagKey] = (sig: sig, queue: queue, lastText: chosen.text)
+        return chosen
+    }
+
     private func triggerAutonomousThought(isManual: Bool) {
-        let pool = packIdleThoughts.filter { !$0.text.isEmpty }
-        guard !pool.isEmpty else { return }
-        let candidates = pool.filter { $0.text != lastThoughtText }
-        let chosen = (candidates.isEmpty ? pool : candidates).randomElement() ?? pool[0]
+        let packPool = packIdleThoughts.filter { !$0.text.isEmpty }
+        let period = Self.idleThoughtPeriod()
+        let periodPool = (personaIdleThoughts[period] ?? []).filter { !$0.text.isEmpty }
+        let anyPool = (personaIdleThoughts["any"] ?? []).filter { !$0.text.isEmpty }
+        let personaPool = periodPool + anyPool
+
+        let chosen: PackIdleThought
+        if !packPool.isEmpty && !personaPool.isEmpty {
+            // 40% pack-specific flavor / 60% time-aware persona thought
+            if Double.random(in: 0..<1) < 0.40 {
+                chosen = drawThoughtFromBag(bagKey: "pack:\(packId)", pool: packPool)
+            } else {
+                chosen = drawThoughtFromBag(bagKey: "persona:\(period)", pool: personaPool)
+            }
+        } else if !personaPool.isEmpty {
+            chosen = drawThoughtFromBag(bagKey: "persona:\(period)", pool: personaPool)
+        } else if !packPool.isEmpty {
+            chosen = drawThoughtFromBag(bagKey: "pack:\(packId)", pool: packPool)
+        } else {
+            return
+        }
         lastThoughtText = chosen.text
         onAutonomousThought?(chosen.icon, chosen.text, isManual ? 5200 : 5400)
         if isManual { triggerBurstEffect("sparkle") }
@@ -2660,10 +2719,17 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
             let valid = custom.filter { videosMap[$0] != nil }
             if !valid.isEmpty { return valid }
         }
-        let raw = (manifest?.dailyIdlePool ?? []).filter { videosMap[$0] != nil }
-        if !raw.isEmpty { return raw }
-        let catalogAll = (manifest?.motionCatalog ?? []).map { $0.id }.filter { videosMap[$0] != nil }
-        if !catalogAll.isEmpty { return catalogAll }
+        var merged: [String] = []
+        var seen = Set<String>()
+        for c in (manifest?.dailyIdlePool ?? []) where videosMap[c] != nil && !seen.contains(c) {
+            seen.insert(c)
+            merged.append(c)
+        }
+        for item in (manifest?.motionCatalog ?? []) where videosMap[item.id] != nil && !seen.contains(item.id) {
+            seen.insert(item.id)
+            merged.append(item.id)
+        }
+        if !merged.isEmpty { return merged }
         return videosMap.keys.sorted()
     }
 
@@ -2807,12 +2873,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func resolveWorkPhase(_ state: PetState) -> String {
         switch state {
-        case .working:
+        case .working, .thinking:
             return activeTasks.count >= 2 ? "busy" : "working"
-        case .thinking:
-            if activeTasks.count >= 2 { return "busy" }
-            if !customWorkClips().isEmpty { return "working" }
-            return "thinking"
         case .error:
             return "error"
         default:
