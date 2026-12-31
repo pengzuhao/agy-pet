@@ -547,9 +547,12 @@ final class CompanionModelTests: XCTestCase {
             completed: [CompletedTaskInfo(conversationId: "c1", summary: "done", status: "ok", completedAt: nil, durationSec: nil)]
         )
         view.setTopPillMode("hidden")
-        XCTAssertFalse(view.isTaskBadgeVisible)
+        XCTAssertTrue(view.isTaskBadgeVisible, "topPillMode == hidden must never hide taskBadgeBtn")
+        view.setManualMood("coding")
+        XCTAssertFalse(view.isMoodPillVisible, "topPillMode == hidden must hide moodPillBtn")
         view.setTopPillMode("abnormal")
         XCTAssertTrue(view.isTaskBadgeVisible)
+        XCTAssertTrue(view.isMoodPillVisible, "topPillMode == abnormal must show moodPillBtn when manualMood is set")
     }
 
     @MainActor

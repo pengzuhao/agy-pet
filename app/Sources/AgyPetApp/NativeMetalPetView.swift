@@ -512,6 +512,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     var isFlashChipVisible: Bool { !flashChipBox.isHidden }
     var isTaskBadgeVisible: Bool { !taskBadgeBtn.isHidden }
+    var isMoodPillVisible: Bool { !moodPillBtn.isHidden }
     var flashChipFrame: NSRect { flashChipBox.frame }
     private let dwellChipLabel = NSTextField(labelWithString: "")
     private let hoverDock = NSView()
@@ -1854,7 +1855,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     func setTopPillMode(_ mode: String) {
         topPillMode = AppConfig.normalizeTopPillMode(mode)
-        updateTaskBadge()
+        updateMoodPill()
     }
 
     func setSceneOptions(sceneBackground: Bool, autonomousLife: Bool) {
@@ -2383,6 +2384,8 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
     private func updateMoodPill() {
         let wasHidden = moodPillBtn.isHidden
         guard flashChipBox.isHidden,
+              topPillMode != "hidden",
+              (topPillMode != "hover" || isHovering),
               !manualMood.isEmpty, manualMood != "off", let info = Self.moodCatalog[manualMood],
               !isDragging, currentBehavior != .peekLeft, currentBehavior != .peekRight else {
             moodPillBtn.isHidden = true
@@ -2398,7 +2401,7 @@ final class NativeMetalPetView: NSView, MTKViewDelegate {
 
     private func updateTaskBadge() {
         taskBadgeBtn.alphaValue = 1.0
-        if !flashChipBox.isHidden || topPillMode == "hidden" || (topPillMode == "hover" && !isHovering) {
+        if !flashChipBox.isHidden {
             let wasHidden = taskBadgeBtn.isHidden
             taskBadgeBtn.isHidden = true
             if !wasHidden { layoutOverlays() }
