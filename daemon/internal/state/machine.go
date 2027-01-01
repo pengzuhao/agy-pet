@@ -422,6 +422,32 @@ func (m *Machine) SessionCwd(convID string) string {
 	return strings.TrimSpace(m.sessionCwds[convID])
 }
 
+// SessionTitleHint returns the last known user input or non-generic summary for convID.
+func (m *Machine) SessionTitleHint(convID string) string {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.sessions[convID]; ok {
+		if hint := strings.TrimSpace(s.LastUserInput); hint != "" && hint != "子任务" {
+			return hint
+		}
+	}
+	for i := len(m.completedTasks) - 1; i >= 0; i-- {
+		ct := m.completedTasks[i]
+		if ct.ConversationID != convID {
+			continue
+		}
+		hint := strings.TrimSpace(ct.Summary)
+		if hint != "" && hint != "已完成任务" && hint != "子任务" {
+			return hint
+		}
+	}
+	return ""
+}
+
 func inferAgentIdentityFromConvID(convID string) (string, string) {
 	id := strings.TrimSpace(convID)
 	if id == "" {

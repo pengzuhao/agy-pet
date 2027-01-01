@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -529,15 +530,13 @@ func (s *Server) reconcileSessionsOnce() {
 
 	// Pre-compute own-conversation and orphan-terminal maps BEFORE acquiring Machine.mu
 	// so ReconcileSessionsDetailed performs strictly O(1) in-memory lookups with zero sqlite3/disk I/O.
-	var ownConv map[string]bool
-	if s.deps.Companion != nil {
-		ownConv = make(map[string]bool)
-		for id, st := range lsMap {
-			if st.RunState == "RUN_STATE_RUNNING" {
-				if s.deps.Companion.IsOwnHook(id, "", "") {
-					ownConv[id] = true
-				}
-			}
+	ownConv := make(map[string]bool)
+	for id, st := range lsMap {
+		if st.RunState != "RUN_STATE_RUNNING" {
+			continue
+		}
+		if s.isIgnoredProbeConv(id) || (s.deps.Companion != nil && s.deps.Companion.IsOwnHook(id, "", "")) {
+			ownConv[id] = true
 		}
 	}
 	orphanTerminal := make(map[string]bool)
@@ -669,6 +668,23 @@ func (s *Server) handleHook(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(payload.Cwd) == "" && len(payload.WorkspacePaths) > 0 {
 		payload.Cwd = strings.TrimSpace(payload.WorkspacePaths[0])
+	}
+
+	// Ignore ephemeral /tmp and workspace-less antigravity-cli probe hooks so other sessions'
+	// CLI self-tests do not pollute activeSessions, completedTasks, bubbles, or TTS reports.
+	// IMPORTANT: PreToolUse MUST still return {"decision":"allow"}.
+	// Always let swarm_wait PreToolUse proceed to its cleanup branch so an already-tracked session can park cleanly.
+	isSwarmWaitPreTool := event == "PreToolUse" && payload.ToolCall != nil && strings.EqualFold(strings.TrimSpace(payload.ToolCall.Name), "swarm_wait")
+	if !isSwarmWaitPreTool && s.shouldIgnoreEphemeralProbe(payload.ConversationID, payload.Cwd, payload.TranscriptPath) {
+		if event == "Stop" {
+			log.Printf("hook ignored ephemeral probe: event=%s convID=%s cwd=%q", event, payload.ConversationID, payload.Cwd)
+		}
+		if event == "PreToolUse" {
+			writeJSON(w, http.StatusOK, map[string]any{"decision": "allow"})
+		} else {
+			writeJSON(w, http.StatusOK, map[string]any{})
+		}
+		return
 	}
 
 	cfg := s.deps.ConfigStore.Get()
@@ -1205,6 +1221,170 @@ func (s *Server) markReported(convID, content string) (alreadyReported bool, was
 	return false, false, dispatchedTask{}, ""
 }
 
+const (
+	ignoredProbeConvTTL     = 2 * time.Hour
+	ignoredProbeConvMaxSize = 256
+	fallbackTitleMaxRunes   = 80
+	localTitleMaxRunes      = 120
+)
+
+func normalizeTmpPath(p string) string {
+	clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(p)))
+	if strings.HasPrefix(clean, "/private/") {
+		clean = strings.TrimPrefix(clean, "/private")
+	}
+	return clean
+}
+
+func isTempProbeDir(cwd string) bool {
+	trimmed := strings.TrimSpace(cwd)
+	if trimmed == "" {
+		return false
+	}
+	target := normalizeTmpPath(trimmed)
+	roots := []string{"/tmp", "/var/tmp"}
+	if td := strings.TrimSpace(os.TempDir()); td != "" {
+		roots = append(roots, td)
+	}
+	for _, root := range roots {
+		if target == normalizeTmpPath(root) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) isDispatchedConv(convID string) bool {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return false
+	}
+	s.dispatchMu.Lock()
+	_, ok := s.dispatched[convID]
+	s.dispatchMu.Unlock()
+	return ok
+}
+
+func (s *Server) markIgnoredProbeConv(convID string) {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return
+	}
+	now := time.Now()
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	if s.ignoredProbeConvs == nil {
+		s.ignoredProbeConvs = make(map[string]time.Time)
+	}
+	for id, ts := range s.ignoredProbeConvs {
+		if now.Sub(ts) > ignoredProbeConvTTL {
+			delete(s.ignoredProbeConvs, id)
+		}
+	}
+	s.ignoredProbeConvs[convID] = now
+	if len(s.ignoredProbeConvs) > ignoredProbeConvMaxSize {
+		var oldestKey string
+		var oldestTime time.Time
+		for id, ts := range s.ignoredProbeConvs {
+			if oldestKey == "" || ts.Before(oldestTime) {
+				oldestKey = id
+				oldestTime = ts
+			}
+		}
+		if oldestKey != "" {
+			delete(s.ignoredProbeConvs, oldestKey)
+		}
+	}
+}
+
+func (s *Server) isIgnoredProbeConv(convID string) bool {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return false
+	}
+	now := time.Now()
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	ts, ok := s.ignoredProbeConvs[convID]
+	if !ok {
+		return false
+	}
+	if now.Sub(ts) > ignoredProbeConvTTL {
+		delete(s.ignoredProbeConvs, convID)
+		return false
+	}
+	return true
+}
+
+func (s *Server) shouldIgnoreEphemeralProbe(convID, cwd, transcriptPath string) bool {
+	convID = strings.TrimSpace(convID)
+	cwd = strings.TrimSpace(cwd)
+	transcriptPath = strings.TrimSpace(transcriptPath)
+
+	if convID != "" && s.isDispatchedConv(convID) {
+		return false
+	}
+	if convID != "" && s.isIgnoredProbeConv(convID) {
+		return true
+	}
+	effectiveCwd := cwd
+	if effectiveCwd == "" && convID != "" && s.deps.Machine != nil {
+		effectiveCwd = strings.TrimSpace(s.deps.Machine.SessionCwd(convID))
+	}
+	if isTempProbeDir(effectiveCwd) {
+		s.markIgnoredProbeConv(convID)
+		return true
+	}
+	if strings.Contains(filepath.ToSlash(transcriptPath), "antigravity-cli/") && effectiveCwd == "" {
+		s.markIgnoredProbeConv(convID)
+		return true
+	}
+	return false
+}
+
+func isLeadingPathToken(tok string) bool {
+	return strings.HasPrefix(tok, "/") || strings.HasPrefix(tok, "~/") || strings.HasPrefix(tok, "./")
+}
+
+func formatFallbackSessionTitle(raw string) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(raw)), " ")
+	if clean == "" {
+		return ""
+	}
+	// Strip leading filesystem path token(s) only when meaningful text remains.
+	tokens := strings.Split(clean, " ")
+	idx := 0
+	for idx < len(tokens) && isLeadingPathToken(tokens[idx]) {
+		idx++
+	}
+	if idx > 0 && idx < len(tokens) {
+		clean = strings.Join(tokens[idx:], " ")
+	}
+	// Strip leading markdown/list noise only when meaningful text remains.
+	trimmedNoise := strings.TrimSpace(strings.TrimLeft(clean, "#>-*`"))
+	if trimmedNoise != "" {
+		clean = trimmedNoise
+	}
+	runes := []rune(clean)
+	if len(runes) <= fallbackTitleMaxRunes {
+		return clean
+	}
+	bestCut := -1
+	for i := fallbackTitleMaxRunes - 1; i >= 56; i-- {
+		switch runes[i] {
+		case '。', '！', '？', '!', '?', '；', ';', '，', ',', '、', ' ':
+			bestCut = i
+		}
+		if bestCut >= 0 {
+			break
+		}
+	}
+	if bestCut > 0 {
+		return strings.TrimSpace(string(runes[:bestCut])) + "…"
+	}
+	return strings.TrimSpace(string(runes[:fallbackTitleMaxRunes-1])) + "…"
+}
+
 func (s *Server) resolveTaskReportSource(convID, cwd, agentName, lastUserInput string) model.BubbleSource {
 	convID = strings.TrimSpace(convID)
 	resolvedCwd := strings.TrimSpace(cwd)
@@ -1221,15 +1401,19 @@ func (s *Server) resolveTaskReportSource(convID, cwd, agentName, lastUserInput s
 	sessionTitle := ""
 	if convID != "" {
 		if loc, ok := s.inspectLocalConversation(convID); ok {
-			sessionTitle = strings.TrimSpace(loc.Title)
+			t := strings.Join(strings.Fields(strings.TrimSpace(loc.Title)), " ")
+			if runes := []rune(t); len(runes) > localTitleMaxRunes {
+				t = strings.TrimSpace(string(runes[:localTitleMaxRunes-1])) + "…"
+			}
+			sessionTitle = t
 		}
 	}
 	if sessionTitle == "" {
-		cleanInput := strings.Join(strings.Fields(strings.TrimSpace(lastUserInput)), " ")
-		if runes := []rune(cleanInput); len(runes) > 24 {
-			cleanInput = string(runes[:23]) + "…"
+		candidate := lastUserInput
+		if strings.TrimSpace(candidate) == "" && convID != "" && s.deps.Machine != nil {
+			candidate = s.deps.Machine.SessionTitleHint(convID)
 		}
-		sessionTitle = cleanInput
+		sessionTitle = formatFallbackSessionTitle(candidate)
 	}
 	if projectName != "" && strings.EqualFold(sessionTitle, projectName) {
 		sessionTitle = ""
@@ -1293,6 +1477,11 @@ func (s *Server) announceTaskCompletion(convID, transcriptPath, lastUserInput, t
 	rawForSummary := rawSummary
 	if isErr && rawForSummary == "" && errText != "" {
 		rawForSummary = agy.PrepareTextForSummary(errText, 2000)
+	}
+
+	if !s.isDispatchedConv(convID) && s.shouldIgnoreEphemeralProbe(convID, "", transcriptPath) {
+		log.Printf("voice task_report skipped: convID=%s skipped_reason=temp_dir_probe", convID)
+		return
 	}
 
 	already, wasDispatched, _, skipReason := s.markReported(convID, rawForSummary)

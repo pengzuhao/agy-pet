@@ -86,6 +86,14 @@ func (s *Server) handleAgentHook(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	s.notifyReconcileActivity()
 	ev := agents.NormalizeHookPayload(canonAgent, rawEvent, body)
+	if s.shouldIgnoreEphemeralProbe(ev.ConversationID, ev.Cwd, "") {
+		if ev.Event == "PreToolUse" {
+			writeJSON(w, http.StatusOK, agents.FormatApprovalResponse(ev.AgentID, "allow", ""))
+		} else {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ignored": true})
+		}
+		return
+	}
 	cfg := s.deps.ConfigStore.Get()
 	p := personas.MustGet(cfg.PersonaID)
 	tagPrefix := fmt.Sprintf("[%s] ", ev.AgentName)

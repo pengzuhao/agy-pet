@@ -140,6 +140,13 @@ extension BubblePanelController {
             existingIdx = nil
         }
 
+        func nonEmpty(_ value: String?) -> String? {
+            guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+
         if let idx = existingIdx {
             let prev = bubbleStack[idx]
             bubbleStack[idx] = StackedBubbleItem(
@@ -150,9 +157,9 @@ extension BubblePanelController {
                 audioId: audioID ?? prev.audioId,
                 isSpeaking: isCurSpeaking,
                 isPaused: isCurPaused,
-                projectName: bubble.projectName ?? prev.projectName,
-                sessionTitle: bubble.sessionTitle ?? prev.sessionTitle,
-                agentName: bubble.agentName ?? prev.agentName,
+                projectName: nonEmpty(bubble.projectName) ?? prev.projectName,
+                sessionTitle: nonEmpty(bubble.sessionTitle) ?? prev.sessionTitle,
+                agentName: nonEmpty(bubble.agentName) ?? prev.agentName,
                 conversationId: cleanConvID ?? prev.conversationId
             )
         } else {
@@ -424,6 +431,7 @@ extension BubblePanelController {
 
             let projectText = !cleanProject.isEmpty ? cleanProject : (isError ? "任务异常" : "任务播报")
             let projectLabel = NSTextField(labelWithString: projectText)
+            projectLabel.toolTip = projectText
             projectLabel.font = NSFont.systemFont(ofSize: 12.5 * s, weight: .semibold)
             projectLabel.textColor = BubblePalette.textMain
             projectLabel.lineBreakMode = .byTruncatingTail
@@ -503,14 +511,15 @@ extension BubblePanelController {
             let cleanTitle = item.sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let hasFooterTitle = !cleanTitle.isEmpty && cleanTitle.caseInsensitiveCompare(cleanProject) != .orderedSame
             if hasFooterTitle {
-                let titleLabel = NSTextField(labelWithString: "↳ \(cleanTitle)")
-                titleLabel.font = NSFont.systemFont(ofSize: 11.5 * s, weight: .regular)
-                titleLabel.textColor = BubblePalette.textMuted
-                titleLabel.lineBreakMode = .byTruncatingTail
-                titleLabel.maximumNumberOfLines = 1
-                titleLabel.usesSingleLineMode = true
+                let titleLabel = WrappingLabel(
+                    text: "↳ \(cleanTitle)",
+                    font: NSFont.systemFont(ofSize: 11.5 * s, weight: .regular),
+                    color: BubblePalette.textSub,
+                    maxWidth: textMaxWidth,
+                    maxLines: 3
+                )
+                titleLabel.toolTip = cleanTitle
                 titleLabel.translatesAutoresizingMaskIntoConstraints = false
-                titleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: textMaxWidth).isActive = true
                 bodyViews.append(titleLabel)
             }
 

@@ -89,13 +89,14 @@ type Server struct {
 	reportQueueWake chan struct{}
 	voiceDoneWake   chan struct{}
 
-	dispatchMu      sync.Mutex
-	dispatched      map[string]dispatchedTask
-	reported        map[string]reportedSessionEntry
-	reportedContent map[string]time.Time
-	reportedOrder   []string
-	reportedAnyHash map[string]time.Time
-	bgVoiceSpokenAt map[string]time.Time
+	dispatchMu        sync.Mutex
+	dispatched        map[string]dispatchedTask
+	reported          map[string]reportedSessionEntry
+	reportedContent   map[string]time.Time
+	reportedOrder     []string
+	reportedAnyHash   map[string]time.Time
+	bgVoiceSpokenAt   map[string]time.Time
+	ignoredProbeConvs map[string]time.Time
 
 	watchPollInterval time.Duration
 	watchStopGrace    time.Duration
@@ -155,6 +156,7 @@ func New(deps Dependencies) *Server {
 		reportedContent:         make(map[string]time.Time),
 		reportedAnyHash:         make(map[string]time.Time),
 		bgVoiceSpokenAt:         make(map[string]time.Time),
+		ignoredProbeConvs:       make(map[string]time.Time),
 		watchPollInterval:       3 * time.Second,
 		watchStopGrace:          1500 * time.Millisecond,
 		authToken:               authToken,

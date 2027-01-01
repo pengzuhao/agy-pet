@@ -1774,9 +1774,11 @@ final class GlassCardView: NSView {
 
 final class WrappingLabel: NSTextField {
     private let fixedMaxWidth: CGFloat
+    private let maxLines: Int
 
-    init(text: String, font: NSFont, color: NSColor, maxWidth: CGFloat) {
+    init(text: String, font: NSFont, color: NSColor, maxWidth: CGFloat, maxLines: Int = 0) {
         self.fixedMaxWidth = max(40, maxWidth)
+        self.maxLines = max(0, maxLines)
         super.init(frame: .zero)
         self.stringValue = text
         self.font = font
@@ -1787,10 +1789,13 @@ final class WrappingLabel: NSTextField {
         self.isEditable = false
         self.isSelectable = false
         self.usesSingleLineMode = false
-        self.maximumNumberOfLines = 0
+        self.maximumNumberOfLines = self.maxLines
         self.lineBreakMode = .byWordWrapping
         self.cell?.wraps = true
         self.cell?.isScrollable = false
+        if self.maxLines > 0 {
+            self.cell?.truncatesLastVisibleLine = true
+        }
         self.preferredMaxLayoutWidth = self.fixedMaxWidth
     }
 
@@ -1801,7 +1806,15 @@ final class WrappingLabel: NSTextField {
     override var intrinsicContentSize: NSSize {
         guard let cell = self.cell else { return super.intrinsicContentSize }
         let measured = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: fixedMaxWidth, height: .greatestFiniteMagnitude))
-        return NSSize(width: min(fixedMaxWidth, ceil(measured.width) + 2), height: ceil(measured.height) + 2)
+        var height = ceil(measured.height) + 2
+        if maxLines > 0 {
+            let activeFont = self.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+            let lm = NSLayoutManager()
+            let lineHeight = max(ceil(lm.defaultLineHeight(for: activeFont)), ceil(activeFont.pointSize * 1.25))
+            let maxAllowedHeight = ceil(lineHeight * CGFloat(maxLines)) + 4
+            height = min(height, maxAllowedHeight)
+        }
+        return NSSize(width: min(fixedMaxWidth, ceil(measured.width) + 2), height: height)
     }
 }
 

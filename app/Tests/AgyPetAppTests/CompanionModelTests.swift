@@ -415,6 +415,77 @@ final class CompanionModelTests: XCTestCase {
         XCTAssertTrue(claudeTexts.contains("Claude"))
     }
 
+    @MainActor
+    func testTaskReportBubbleFooterTitleWrapsMultilineWithTooltip() {
+        func collectLabels(in view: NSView) -> [NSTextField] {
+            var result: [NSTextField] = []
+            if let tf = view as? NSTextField {
+                result.append(tf)
+            }
+            for sub in view.subviews {
+                result.append(contentsOf: collectLabels(in: sub))
+            }
+            return result
+        }
+
+        let bubble = BubblePanelController()
+
+        let shortTitle = "修气泡"
+        bubble.pushBubble(BubblePayload(
+            id: "wrap-short",
+            text: "处理完成",
+            emotion: "happy",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "agy-pet",
+            sessionTitle: shortTitle,
+            agentName: "Antigravity (AGY)"
+        ), replaceStack: true)
+        bubble.rootView.layoutSubtreeIfNeeded()
+        guard let shortFooter = collectLabels(in: bubble.rootView).first(where: { $0.stringValue == "↳ \(shortTitle)" }) else {
+            return XCTFail("Expected short footer label")
+        }
+        let shortHeight = shortFooter.intrinsicContentSize.height
+
+        let longTitle = "我需要宠物能使用摄像头或截取当前屏幕截图，分析图片回答问题，使用摄像头拍一张照片就行"
+        bubble.pushBubble(BubblePayload(
+            id: "wrap-long",
+            text: "处理完成",
+            emotion: "happy",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "agy-pet",
+            sessionTitle: longTitle,
+            agentName: "Antigravity (AGY)"
+        ), replaceStack: true)
+        bubble.rootView.layoutSubtreeIfNeeded()
+        guard let longFooter = collectLabels(in: bubble.rootView).first(where: { $0.stringValue == "↳ \(longTitle)" }) else {
+            return XCTFail("Expected long footer label")
+        }
+        XCTAssertFalse(longFooter.usesSingleLineMode)
+        XCTAssertEqual(longFooter.maximumNumberOfLines, 3)
+        XCTAssertEqual(longFooter.toolTip, longTitle)
+        XCTAssertGreaterThan(longFooter.intrinsicContentSize.height, shortHeight)
+
+        let hugeTitle = String(repeating: "排查多屏截图坐标偏移并修复气泡底部标题说明截断问题，", count: 12)
+        bubble.pushBubble(BubblePayload(
+            id: "wrap-huge",
+            text: "处理完成",
+            emotion: "happy",
+            ttlMs: 9000,
+            kind: "report",
+            projectName: "agy-pet",
+            sessionTitle: hugeTitle,
+            agentName: "Antigravity (AGY)"
+        ), replaceStack: true)
+        bubble.rootView.layoutSubtreeIfNeeded()
+        guard let hugeFooter = collectLabels(in: bubble.rootView).first(where: { $0.stringValue == "↳ \(hugeTitle)" }) else {
+            return XCTFail("Expected huge footer label")
+        }
+        XCTAssertEqual(hugeFooter.toolTip, hugeTitle)
+        XCTAssertLessThanOrEqual(hugeFooter.intrinsicContentSize.height, 68.0)
+    }
+
     // MARK: - 6. Motion Policy Defaults & Persona IdleThoughts / Nickname Tests
 
     func testPackMotionPolicyDefaultsToShuffleWithoutReplacement() throws {
