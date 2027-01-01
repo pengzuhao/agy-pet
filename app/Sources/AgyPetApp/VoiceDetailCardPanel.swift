@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import QuartzCore
+import UniformTypeIdentifiers
 
 // MARK: - L3 Audio-Visual Separation Detail Card Panel (Scheme B)
 
@@ -8,7 +9,7 @@ import QuartzCore
 /// Never displaced by regular bubbles (`maxVisibleBubbles = 2`), adapts to macOS Light/Dark appearance,
 /// and provides 4 live-wired toolbar buttons: Copy, Pin, Read Aloud, and inline Follow-Up.
 @MainActor
-final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
+final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate, NSWindowDelegate {
     let panel: OverlayPanel
     private let cardContainer = NSView()
     private let effectView = NSVisualEffectView()
@@ -20,10 +21,17 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
     private let levelBadge = StudioBadgePillView(text: "L3", tone: .primary)
     private let titleLabel = NSTextField(labelWithString: "详细卡片")
     private let pinStatusBadge = StudioBadgePillView(text: "已 Pin 常驻", tone: .amber)
+    private let maximizeButton = StudioPillButton(title: "⤢ 全屏", tone: .subtle, fontSize: 11.5, horizontalPadding: 8, verticalPadding: 3)
     private let closeButton = StudioPillButton(title: "×", tone: .subtle, fontSize: 13.0, horizontalPadding: 8, verticalPadding: 2)
+    private let resizeGrip = CardResizeGripView()
 
-    // 4 Real-Wired Toolbar Buttons
+    // 5 Real-Wired Toolbar Buttons (Markdown mode) + Worksheet Controls (Annotated Image mode)
     private let copyButton = StudioPillButton(title: "一键复制", tone: .subtle, fontSize: 11.5, horizontalPadding: 9, verticalPadding: 4)
+    private let toggleAnswersButton = StudioPillButton(title: "隐藏答案", tone: .subtle, fontSize: 11.5, horizontalPadding: 9, verticalPadding: 4)
+    private let inkToggleButton = StudioPillButton(title: "红笔", tone: .coral, fontSize: 11.5, horizontalPadding: 9, verticalPadding: 4)
+    private let zoomToggleButton = StudioPillButton(title: "原尺寸 1:1", tone: .subtle, fontSize: 11.5, horizontalPadding: 9, verticalPadding: 4)
+    private let viewModeToggleButton = StudioPillButton(title: "文字解析", tone: .subtle, fontSize: 11.5, horizontalPadding: 9, verticalPadding: 4)
+    private let saveButton = StudioPillButton(title: "保存 ▾", tone: .subtle, fontSize: 11.5, horizontalPadding: 9, verticalPadding: 4)
     private let pinButton = StudioPillButton(title: "Pin 常驻", tone: .subtle, fontSize: 11.5, horizontalPadding: 9, verticalPadding: 4)
     private let readAllButton = StudioPillButton(title: "朗读全文", tone: .subtle, fontSize: 11.5, horizontalPadding: 9, verticalPadding: 4)
     private let followUpButton = StudioPillButton(title: "追问", tone: .primary, fontSize: 11.5, horizontalPadding: 10, verticalPadding: 4)
@@ -31,6 +39,12 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
     // Scrollable markdown / code content
     private let scrollView = NSScrollView()
     private let documentStack = NSStackView()
+
+    // Original-image handwritten worksheet overlay canvas
+    private let worksheetCanvas = AnnotatedWorksheetCanvasView()
+    private let worksheetNoteBar = NSTextField(labelWithString: "拖动答案标签可微调位置 · 悬停查看解题提示")
+    private(set) var isShowingAnnotatedImage = false
+    private var currentBaseImage: NSImage?
 
     // Inline follow-up input bar (revealed when clicking 追问)
     private let followUpBar = NSView()
@@ -53,11 +67,19 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
     private var isFollowUpExpanded = false
     private var isHovering = false
     private var hasUserDragged = false
+    private var hasUserResized = false
+    private(set) var isMaximized = false
+    private var frameBeforeMaximize: NSRect?
+    private var isProgrammaticResize = false
+    private var lastReflowWidth: CGFloat = 0
+    private var currentPanelWidth: CGFloat = 500
     private var petAnchorFrame: NSRect = .zero
     private var characterSelfName: String = "桌面伴侣"
 
     nonisolated(unsafe) private var autoFadeTimer: Timer?
     nonisolated(unsafe) private var copyFlashTimer: Timer?
+    nonisolated(unsafe) private var saveFlashTimer: Timer?
+    nonisolated(unsafe) private var reflowDebounceTimer: Timer?
     nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
     nonisolated(unsafe) private var screenParamsObserver: NSObjectProtocol?
     let spaceReassertScheduler = SpaceReassertScheduler()
@@ -68,6 +90,10 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         let initialRect = NSRect(x: 0, y: 0, width: 472, height: 320)
         self.panel = OverlayPanel(contentRect: initialRect)
         super.init()
+        panel.styleMask.insert(.resizable)
+        panel.minSize = NSSize(width: 420, height: 240)
+        panel.maxSize = NSSize(width: 2400, height: 1800)
+        panel.delegate = self
         panel.allowsKeyWindow = false
         panel.level = .floating
         panel.alphaValue = 0.0
@@ -107,6 +133,8 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         }
         autoFadeTimer?.invalidate()
         copyFlashTimer?.invalidate()
+        saveFlashTimer?.invalidate()
+        reflowDebounceTimer?.invalidate()
     }
 
     func applyAntiScreenshare(_ enabled: Bool) {
@@ -198,8 +226,9 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         readAllButton.tone = reading ? .coral : .subtle
     }
 
-    func show(card: VoiceDetailCard, keepPinState: Bool = false) {
+    func show(card: VoiceDetailCard, keepPinState: Bool = false, baseImage: NSImage? = nil) {
         currentCard = card
+        currentBaseImage = baseImage
         if !keepPinState {
             isPinned = false
         }
@@ -210,21 +239,68 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
 
         updateLevelBadge(for: card)
         let resolvedTitle = card.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        titleLabel.stringValue = resolvedTitle.isEmpty ? "结构化详情卡" : resolvedTitle
 
-        renderCardBody(card)
-        refreshThemeColors()
+        let canAnnotate = (card.renderMode == "annotated_image") && (baseImage != nil) && !card.annotations.isEmpty
+        if canAnnotate, let img = baseImage {
+            titleLabel.stringValue = resolvedTitle.isEmpty ? "原图手写批改" : resolvedTitle
+            worksheetCanvas.configure(image: img, annotations: card.annotations, ink: .crimson, showAnswers: true)
+            let hasGrading = Self.hasGradingAnnotations(card.annotations)
+            toggleAnswersButton.setTitle(hasGrading ? "隐藏批改" : "隐藏答案")
+            toggleAnswersButton.tone = .subtle
+            inkToggleButton.setTitle("红笔")
+            inkToggleButton.tone = .coral
+            zoomToggleButton.setTitle("原尺寸 1:1")
+            worksheetNoteBar.stringValue = Self.worksheetSummaryText(for: card.annotations)
+            setAnnotatedModeActive(true, hasMarkdown: !card.markdownBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if !card.markdownBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                renderCardBody(card, keepCurrentWidth: true)
+            }
+            refreshThemeColors()
 
-        let dynamicHeight = computeDynamicPanelHeight()
-        if !hasUserDragged {
-            positionNearPet(heightOverride: dynamicHeight)
+            if isMaximized {
+                if let screen = currentPanelScreen() {
+                    applyPanelFrameProgrammatically(screen.visibleFrame.insetBy(dx: 8, dy: 8))
+                }
+            } else if hasUserResized {
+                clampFrameToVisibleScreen()
+            } else {
+                let screen = currentPanelScreen() ?? NSScreen.main
+                let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+                let frame = CaptureGeometry.centeredStageFrame(
+                    preferredSize: NSSize(width: 860, height: 660),
+                    in: vf,
+                    maxRatio: 0.86,
+                    margin: 24
+                )
+                currentPanelWidth = frame.width
+                applyPanelFrameProgrammatically(frame)
+            }
         } else {
-            var f = panel.frame
-            let topY = f.maxY
-            f.size.height = dynamicHeight
-            f.origin.y = (topY - dynamicHeight).rounded()
-            panel.setFrame(f, display: true)
-            clampFrameToVisibleScreen()
+            titleLabel.stringValue = resolvedTitle.isEmpty ? "结构化详情卡" : resolvedTitle
+            setAnnotatedModeActive(false, hasMarkdown: true)
+            renderCardBody(card, keepCurrentWidth: isMaximized || hasUserResized)
+            refreshThemeColors()
+
+            if isMaximized {
+                if let screen = currentPanelScreen() {
+                    applyPanelFrameProgrammatically(screen.visibleFrame.insetBy(dx: 8, dy: 8))
+                }
+            } else if hasUserResized {
+                clampFrameToVisibleScreen()
+            } else {
+                let dynamicHeight = computeDynamicPanelHeight()
+                if !hasUserDragged {
+                    positionNearPet(heightOverride: dynamicHeight)
+                } else {
+                    var f = panel.frame
+                    let topY = f.maxY
+                    f.size.width = currentPanelWidth
+                    f.size.height = dynamicHeight
+                    f.origin.y = (topY - dynamicHeight).rounded()
+                    applyPanelFrameProgrammatically(f)
+                    clampFrameToVisibleScreen()
+                }
+            }
         }
 
         visibilityAnimSeq &+= 1
@@ -275,11 +351,18 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
 
     func hide() {
         spaceReassertScheduler.cancel()
+        reflowDebounceTimer?.invalidate()
+        reflowDebounceTimer = nil
         visibilityAnimSeq &+= 1
         let seq = visibilityAnimSeq
         autoFadeTimer?.invalidate()
         autoFadeTimer = nil
         panel.allowsKeyWindow = false
+        if isMaximized {
+            isMaximized = false
+            frameBeforeMaximize = nil
+            syncMaximizeUI()
+        }
         if isFollowUpExpanded {
             setFollowUpExpanded(false)
         }
@@ -355,10 +438,18 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         headerBar.onDragDelta = { [weak self] dx, dy in
             guard let self = self else { return }
             self.hasUserDragged = true
+            if self.isMaximized {
+                self.isMaximized = false
+                self.frameBeforeMaximize = nil
+                self.syncMaximizeUI()
+            }
             var f = self.panel.frame
             f.origin.x += dx
             f.origin.y += dy
             self.panel.setFrameOrigin(f.origin)
+        }
+        headerBar.onDoubleClick = { [weak self] in
+            self?.toggleMaximize()
         }
 
         titleLabel.font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
@@ -372,13 +463,25 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         let titleRowSpacer = NSView()
         titleRowSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let titleRow = NSStackView(views: [levelBadge, titleLabel, pinStatusBadge, titleRowSpacer, closeButton])
+        let titleRow = NSStackView(views: [levelBadge, titleLabel, pinStatusBadge, titleRowSpacer, maximizeButton, closeButton])
         titleRow.orientation = .horizontal
         titleRow.alignment = .centerY
         titleRow.spacing = 7
         titleRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let toolbarRow = NSStackView(views: [copyButton, pinButton, readAllButton, followUpButton])
+        for btn in [copyButton, toggleAnswersButton, inkToggleButton, zoomToggleButton, viewModeToggleButton, saveButton, pinButton, readAllButton, followUpButton] {
+            btn.setContentHuggingPriority(.required, for: .horizontal)
+        }
+        toggleAnswersButton.isHidden = true
+        inkToggleButton.isHidden = true
+        zoomToggleButton.isHidden = true
+        viewModeToggleButton.isHidden = true
+
+        let toolbarSpacer = NSView()
+        toolbarSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        toolbarSpacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let toolbarRow = NSStackView(views: [copyButton, toggleAnswersButton, inkToggleButton, zoomToggleButton, viewModeToggleButton, saveButton, pinButton, readAllButton, followUpButton, toolbarSpacer])
         toolbarRow.orientation = .horizontal
         toolbarRow.alignment = .centerY
         toolbarRow.spacing = 6
@@ -436,12 +539,38 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         followRow.translatesAutoresizingMaskIntoConstraints = false
         followUpBar.addSubview(followRow)
 
-        let mainVStack = NSStackView(views: [headerBar, headerDivider, scrollView, footerDivider, followUpBar])
+        let mainVStack = NSStackView(views: [headerBar, headerDivider, worksheetCanvas, worksheetNoteBar, scrollView, footerDivider, followUpBar])
+        worksheetCanvas.translatesAutoresizingMaskIntoConstraints = false
+        worksheetCanvas.isHidden = true
+        worksheetCanvas.onHoverNoteChanged = { [weak self] note in
+            guard let self = self else { return }
+            if let note = note, !note.isEmpty {
+                self.worksheetNoteBar.stringValue = note
+            } else {
+                self.worksheetNoteBar.stringValue = Self.worksheetSummaryText(for: self.worksheetCanvas.currentAnnotations)
+            }
+        }
+        worksheetNoteBar.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        worksheetNoteBar.textColor = .secondaryLabelColor
+        worksheetNoteBar.alignment = .center
+        worksheetNoteBar.lineBreakMode = .byTruncatingTail
+        worksheetNoteBar.translatesAutoresizingMaskIntoConstraints = false
+        worksheetNoteBar.isHidden = true
         mainVStack.orientation = .vertical
         mainVStack.alignment = .leading
         mainVStack.spacing = 0
         mainVStack.translatesAutoresizingMaskIntoConstraints = false
         cardContainer.addSubview(mainVStack)
+
+        resizeGrip.translatesAutoresizingMaskIntoConstraints = false
+        resizeGrip.onResizeDelta = { [weak self] dx, dy in
+            self?.handleGripResize(dx: dx, dy: dy)
+        }
+        resizeGrip.onResizeEnd = { [weak self] in
+            guard let self = self else { return }
+            self.reflowBodyForPanelWidth(self.panel.frame.width, force: true)
+        }
+        cardContainer.addSubview(resizeGrip)
 
         NSLayoutConstraint.activate([
             shadowHost.leadingAnchor.constraint(equalTo: hoverContainer.leadingAnchor, constant: 16),
@@ -482,6 +611,11 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             scrollView.widthAnchor.constraint(equalTo: mainVStack.widthAnchor),
             scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 80),
 
+            worksheetCanvas.widthAnchor.constraint(equalTo: mainVStack.widthAnchor),
+            worksheetCanvas.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
+            worksheetNoteBar.widthAnchor.constraint(equalTo: mainVStack.widthAnchor, constant: -24),
+            worksheetNoteBar.heightAnchor.constraint(equalToConstant: 24),
+
             flippedClip.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
             documentStack.leadingAnchor.constraint(equalTo: flippedClip.leadingAnchor, constant: 16),
             documentStack.trailingAnchor.constraint(equalTo: flippedClip.trailingAnchor, constant: -16),
@@ -495,7 +629,14 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             followRow.leadingAnchor.constraint(equalTo: followUpBar.leadingAnchor, constant: 14),
             followRow.trailingAnchor.constraint(equalTo: followUpBar.trailingAnchor, constant: -14),
             followRow.topAnchor.constraint(equalTo: followUpBar.topAnchor, constant: 10),
-            followRow.bottomAnchor.constraint(equalTo: followUpBar.bottomAnchor, constant: -10)
+            followRow.bottomAnchor.constraint(equalTo: followUpBar.bottomAnchor, constant: -10),
+
+            toolbarRow.widthAnchor.constraint(equalTo: headerStack.widthAnchor),
+
+            resizeGrip.trailingAnchor.constraint(equalTo: cardContainer.trailingAnchor, constant: -3),
+            resizeGrip.bottomAnchor.constraint(equalTo: cardContainer.bottomAnchor, constant: -3),
+            resizeGrip.widthAnchor.constraint(equalToConstant: 18),
+            resizeGrip.heightAnchor.constraint(equalToConstant: 18)
         ])
 
         refreshThemeColors()
@@ -525,8 +666,50 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             self?.hide()
         }
 
+        maximizeButton.onClick = { [weak self] in
+            self?.toggleMaximize()
+        }
+
         copyButton.onClick = { [weak self] in
             self?.handleCopyAll()
+        }
+
+        toggleAnswersButton.onClick = { [weak self] in
+            guard let self = self else { return }
+            let next = !self.worksheetCanvas.showAnswers
+            self.worksheetCanvas.setShowAnswers(next)
+            let hasGrading = Self.hasGradingAnnotations(self.worksheetCanvas.currentAnnotations)
+            if hasGrading {
+                self.toggleAnswersButton.setTitle(next ? "隐藏批改" : "显示批改")
+            } else {
+                self.toggleAnswersButton.setTitle(next ? "隐藏答案" : "显示答案")
+            }
+            self.toggleAnswersButton.tone = next ? .subtle : .amber
+        }
+
+        inkToggleButton.onClick = { [weak self] in
+            guard let self = self else { return }
+            let next = self.worksheetCanvas.inkColor.toggled()
+            self.worksheetCanvas.setInkColor(next)
+            self.inkToggleButton.setTitle(next.displayLabel)
+            self.inkToggleButton.tone = (next == .crimson) ? .coral : .primary
+        }
+
+        zoomToggleButton.onClick = { [weak self] in
+            guard let self = self else { return }
+            let next = !self.worksheetCanvas.isActualSize
+            self.worksheetCanvas.setActualSize(next)
+            self.zoomToggleButton.setTitle(next ? "适应窗口" : "原尺寸 1:1")
+        }
+
+        viewModeToggleButton.onClick = { [weak self] in
+            guard let self = self, let card = self.currentCard else { return }
+            let hasMD = !card.markdownBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            self.setAnnotatedModeActive(!self.isShowingAnnotatedImage, hasMarkdown: hasMD)
+        }
+
+        saveButton.onClick = { [weak self] in
+            self?.presentSaveMenu()
         }
 
         pinButton.onClick = { [weak self] in
@@ -559,6 +742,173 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
 
         followUpSendButton.onClick = { [weak self] in
             self?.submitFollowUp()
+        }
+    }
+
+    static func hasGradingAnnotations(_ annotations: [VisionCardAnnotation]) -> Bool {
+        annotations.contains {
+            let k = $0.kind.lowercased()
+            return k == "correct" || k == "wrong"
+        }
+    }
+
+    static func worksheetSummaryText(for annotations: [VisionCardAnnotation]) -> String {
+        var correctCount = 0
+        var wrongCount = 0
+        var answerCount = 0
+        var unclearCount = 0
+        for ann in annotations {
+            switch ann.kind.lowercased() {
+            case "correct": correctCount += 1
+            case "wrong": wrongCount += 1
+            case "unclear": unclearCount += 1
+            default: answerCount += 1
+            }
+        }
+        if correctCount > 0 || wrongCount > 0 {
+            var parts: [String] = []
+            if correctCount > 0 { parts.append("对 \(correctCount)") }
+            if wrongCount > 0 { parts.append("错 \(wrongCount)") }
+            if answerCount > 0 { parts.append("待填 \(answerCount)") }
+            if unclearCount > 0 { parts.append("看不清 \(unclearCount)") }
+            return "批改：\(parts.joined(separator: " · ")) · 拖动可微调 · 悬停看解析"
+        }
+        if unclearCount > 0 {
+            return "共标注 \(annotations.count) 处（含 \(unclearCount) 处看不清） · 拖动标签可微调位置 · 悬停查看提示"
+        }
+        return "共标注 \(annotations.count) 处 · 拖动标签可微调位置 · 悬停查看提示"
+    }
+
+    var currentWorksheetSummaryText: String {
+        worksheetNoteBar.stringValue
+    }
+
+    private func setAnnotatedModeActive(_ active: Bool, hasMarkdown: Bool) {
+        let canUseAnnotated = active && (currentBaseImage != nil) && !(currentCard?.annotations.isEmpty ?? true)
+        isShowingAnnotatedImage = canUseAnnotated
+        worksheetCanvas.isHidden = !canUseAnnotated
+        worksheetNoteBar.isHidden = !canUseAnnotated
+        scrollView.isHidden = canUseAnnotated
+
+        copyButton.isHidden = canUseAnnotated
+        toggleAnswersButton.isHidden = !canUseAnnotated
+        inkToggleButton.isHidden = !canUseAnnotated
+        zoomToggleButton.isHidden = !canUseAnnotated
+        if let card = currentCard, (card.renderMode == "annotated_image") && (currentBaseImage != nil) && !card.annotations.isEmpty {
+            viewModeToggleButton.isHidden = !hasMarkdown
+            viewModeToggleButton.setTitle(canUseAnnotated ? "文字解析" : "返回原图")
+        } else {
+            viewModeToggleButton.isHidden = true
+        }
+    }
+
+    private func presentSaveMenu() {
+        guard currentCard != nil else { return }
+        let menu = NSMenu()
+        let isAnn = isShowingAnnotatedImage && (currentBaseImage != nil)
+        let items: [(String, VoiceDetailCardExporter.Format)] = isAnn
+            ? [
+                ("保存批改后的原图（PNG）", .png),
+                ("保存批改后的原图（PDF）", .pdf),
+                ("保存文字解析（HTML）", .html),
+                ("保存文字解析（.md）", .markdown)
+            ]
+            : [
+                ("保存为完整长图（PNG）", .png),
+                ("保存为可打印文档（PDF）", .pdf),
+                ("保存为富文本文档（HTML）", .html),
+                ("保存为 Markdown（.md）", .markdown)
+            ]
+        for (title, fmt) in items {
+            let item = NSMenuItem(title: title, action: #selector(handleExportMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = fmt.rawValue
+            menu.addItem(item)
+        }
+        autoFadeTimer?.invalidate()
+        autoFadeTimer = nil
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: saveButton.bounds.height + 4), in: saveButton)
+        scheduleAutoFadeIfNeeded()
+    }
+
+    @objc private func handleExportMenuItem(_ sender: NSMenuItem) {
+        guard let card = currentCard,
+              let raw = sender.representedObject as? String,
+              let format = VoiceDetailCardExporter.Format(rawValue: raw) else {
+            return
+        }
+        autoFadeTimer?.invalidate()
+        autoFadeTimer = nil
+
+        let savePanel = NSSavePanel()
+        savePanel.canCreateDirectories = true
+        savePanel.isExtensionHidden = false
+        savePanel.nameFieldStringValue = VoiceDetailCardExporter.suggestedFilename(title: card.title, ext: format.rawValue)
+        if let contentType = UTType(filenameExtension: format.rawValue) {
+            savePanel.allowedContentTypes = [contentType]
+        }
+        savePanel.level = NSWindow.Level(rawValue: panel.level.rawValue + 1)
+
+        NSApp.activate(ignoringOtherApps: true)
+        let response = savePanel.runModal()
+        defer { scheduleAutoFadeIfNeeded() }
+        guard response == .OK, let destURL = savePanel.url else { return }
+
+        let data: Data?
+        let useAnnotatedExport = isShowingAnnotatedImage && (currentBaseImage != nil)
+        switch format {
+        case .png:
+            if useAnnotatedExport, let img = currentBaseImage {
+                data = AnnotatedWorksheetRenderer.exportAnnotatedPNG(
+                    baseImage: img,
+                    annotations: worksheetCanvas.currentAnnotations,
+                    ink: worksheetCanvas.inkColor,
+                    showAnswers: worksheetCanvas.showAnswers
+                )
+            } else {
+                data = VoiceDetailCardExporter.exportPNG(card: card, characterName: characterSelfName, width: 780)
+            }
+        case .pdf:
+            if useAnnotatedExport, let img = currentBaseImage {
+                data = AnnotatedWorksheetRenderer.exportAnnotatedPDF(
+                    baseImage: img,
+                    annotations: worksheetCanvas.currentAnnotations,
+                    ink: worksheetCanvas.inkColor,
+                    showAnswers: worksheetCanvas.showAnswers
+                )
+            } else {
+                data = VoiceDetailCardExporter.exportPDF(card: card, characterName: characterSelfName, width: 780)
+            }
+        case .html:
+            data = VoiceDetailCardExporter.exportHTML(card: card)
+        case .markdown:
+            data = VoiceDetailCardExporter.exportMarkdown(card: card)
+        }
+
+        guard let outData = data else {
+            saveButton.setTitle("导出失败")
+            saveButton.tone = .coral
+            flashSaveButtonReset()
+            return
+        }
+        do {
+            try outData.write(to: destURL, options: .atomic)
+            saveButton.setTitle("已保存 ✓")
+            saveButton.tone = .emerald
+        } catch {
+            saveButton.setTitle("保存失败")
+            saveButton.tone = .coral
+        }
+        flashSaveButtonReset()
+    }
+
+    private func flashSaveButtonReset() {
+        saveFlashTimer?.invalidate()
+        saveFlashTimer = Timer.scheduledTimer(withTimeInterval: 1.8, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.saveButton.setTitle("保存 ▾")
+                self?.saveButton.tone = .subtle
+            }
         }
     }
 
@@ -648,7 +998,119 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         levelBadge.setText("\(characterSelfName)笔记 · \(tag)")
     }
 
-    private func renderCardBody(_ card: VoiceDetailCard) {
+    func toggleMaximize() {
+        guard let screen = currentPanelScreen() else { return }
+        if isMaximized {
+            isMaximized = false
+            let target = frameBeforeMaximize ?? {
+                let h = computeDynamicPanelHeight()
+                return NSRect(
+                    x: (screen.visibleFrame.midX - currentPanelWidth * 0.5).rounded(),
+                    y: (screen.visibleFrame.midY - h * 0.5).rounded(),
+                    width: currentPanelWidth,
+                    height: h
+                )
+            }()
+            frameBeforeMaximize = nil
+            syncMaximizeUI()
+            applyPanelFrameProgrammatically(target)
+            clampFrameToVisibleScreen()
+            reflowBodyForPanelWidth(panel.frame.width, force: true)
+            scheduleAutoFadeIfNeeded()
+        } else {
+            frameBeforeMaximize = panel.frame
+            isMaximized = true
+            hasUserDragged = true
+            autoFadeTimer?.invalidate()
+            autoFadeTimer = nil
+            syncMaximizeUI()
+            let target = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+            applyPanelFrameProgrammatically(target)
+            reflowBodyForPanelWidth(panel.frame.width, force: true)
+        }
+    }
+
+    private func syncMaximizeUI() {
+        maximizeButton.setTitle(isMaximized ? "⤡ 还原" : "⤢ 全屏")
+        maximizeButton.tone = isMaximized ? .primary : .subtle
+    }
+
+    private func currentPanelScreen() -> NSScreen? {
+        let center = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+        return NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? NSScreen.screens.first(where: { $0.visibleFrame.intersects(panel.frame) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
+    private func applyPanelFrameProgrammatically(_ rect: NSRect) {
+        isProgrammaticResize = true
+        panel.setFrame(rect, display: true)
+        isProgrammaticResize = false
+    }
+
+    private func handleGripResize(dx: CGFloat, dy: CGFloat) {
+        guard let screen = currentPanelScreen() else { return }
+        let vf = screen.visibleFrame
+        hasUserResized = true
+        hasUserDragged = true
+        if isMaximized {
+            isMaximized = false
+            frameBeforeMaximize = nil
+            syncMaximizeUI()
+        }
+
+        var f = panel.frame
+        let topY = f.maxY
+        let newW = max(panel.minSize.width, min(vf.width - 16, f.width + dx))
+        // Screen Y increases upward: dragging bottom-right downward yields negative dy -> increase height.
+        let newH = max(panel.minSize.height, min(vf.height - 16, f.height - dy))
+        f.size.width = newW.rounded()
+        f.size.height = newH.rounded()
+        f.origin.y = (topY - f.size.height).rounded()
+        applyPanelFrameProgrammatically(f)
+        if abs(f.width - lastReflowWidth) >= 24 {
+            reflowBodyForPanelWidth(f.width, force: false)
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard !isProgrammaticResize, isVisible else { return }
+        hasUserResized = true
+        if isMaximized {
+            isMaximized = false
+            frameBeforeMaximize = nil
+            syncMaximizeUI()
+        }
+        let w = panel.frame.width
+        reflowDebounceTimer?.invalidate()
+        reflowDebounceTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.isVisible else { return }
+                self.reflowBodyForPanelWidth(w, force: false)
+            }
+        }
+    }
+
+    private func reflowBodyForPanelWidth(_ panelWidth: CGFloat, force: Bool) {
+        if isShowingAnnotatedImage { return }
+        guard let card = currentCard else { return }
+        guard force || abs(panelWidth - lastReflowWidth) >= 16 else { return }
+
+        let clip = scrollView.contentView
+        let oldDocH = max(1.0, (scrollView.documentView?.bounds.height ?? 1.0) - clip.bounds.height)
+        let ratio = min(1.0, max(0.0, clip.bounds.origin.y / oldDocH))
+
+        currentPanelWidth = max(panel.minSize.width, panelWidth)
+        renderCardBody(card, keepCurrentWidth: true)
+        scrollView.documentView?.layoutSubtreeIfNeeded()
+
+        let newDocH = max(0.0, (scrollView.documentView?.bounds.height ?? 0.0) - clip.bounds.height)
+        clip.scroll(to: NSPoint(x: 0, y: (newDocH * ratio).rounded()))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    private func renderCardBody(_ card: VoiceDetailCard, keepCurrentWidth: Bool = false) {
         for sub in documentStack.arrangedSubviews {
             documentStack.removeArrangedSubview(sub)
             sub.removeFromSuperview()
@@ -656,90 +1118,165 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
 
         let summary = card.voiceSummary.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = card.markdownBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = body.isEmpty ? summary : body
+        let blocks = VoiceDetailCardRenderer.parseBlocks(source)
+
+        if !keepCurrentWidth {
+            // Automatically widen card for multi-column / table layouts so original sheet structure reads cleanly.
+            let desiredWidth: CGFloat = VoiceDetailCardRenderer.hasWideLayout(blocks) ? 680 : 500
+            let screenVF = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            currentPanelWidth = min(desiredWidth, max(440, screenVF.width - 48))
+        }
+        lastReflowWidth = currentPanelWidth
+        let contentWidth = max(280, currentPanelWidth - 64) // outer shadow 32 + doc padding 32
 
         if !summary.isEmpty && summary != body {
-            let leadView = makeSummaryLeadView(summary)
+            let leadView = makeSummaryLeadView(summary, maxWidth: contentWidth)
             documentStack.addArrangedSubview(leadView)
             leadView.widthAnchor.constraint(equalTo: documentStack.widthAnchor).isActive = true
         }
 
-        let source = body.isEmpty ? summary : body
-        let blocks = Self.parseMarkdownBlocks(source)
-        for block in blocks {
-            switch block {
-            case let .code(language, code):
-                let codeBox = makeCodeBlockView(language: language, code: code)
-                documentStack.addArrangedSubview(codeBox)
-                codeBox.widthAnchor.constraint(equalTo: documentStack.widthAnchor).isActive = true
-            case let .prose(text):
-                let proseField = makeProseTextView(text)
-                documentStack.addArrangedSubview(proseField)
-                proseField.widthAnchor.constraint(equalTo: documentStack.widthAnchor).isActive = true
-            }
-        }
-
+        appendRenderedBlocks(blocks, into: documentStack, width: contentWidth)
         scrollView.contentView.scroll(to: .zero)
     }
 
-    private enum MarkdownBlock {
-        case prose(String)
-        case code(language: String, content: String)
-    }
+    private func appendRenderedBlocks(_ blocks: [CardContentBlock], into stack: NSStackView, width: CGFloat) {
+        for block in blocks {
+            switch block {
+            case let .code(language, code):
+                let codeBox = makeCodeBlockView(language: language, code: code, maxWidth: width)
+                stack.addArrangedSubview(codeBox)
+                codeBox.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            case let .prose(text):
+                let proseField = makeProseTextView(text, maxWidth: width)
+                stack.addArrangedSubview(proseField)
+                proseField.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            case .divider:
+                let rule = NSView()
+                rule.wantsLayer = true
+                rule.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.cardBorder, for: rule)
+                rule.translatesAutoresizingMaskIntoConstraints = false
+                stack.addArrangedSubview(rule)
+                rule.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                rule.heightAnchor.constraint(equalToConstant: 1.0).isActive = true
+            case let .table(headers, rows):
+                let tableView = makeTableView(headers: headers, rows: rows, width: width)
+                stack.addArrangedSubview(tableView)
+                tableView.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            case let .columns(cols):
+                guard !cols.isEmpty else { continue }
+                let row = NSStackView()
+                row.orientation = .horizontal
+                row.alignment = .top
+                row.distribution = .fillEqually
+                row.spacing = 12
+                row.translatesAutoresizingMaskIntoConstraints = false
 
-    private static func parseMarkdownBlocks(_ markdown: String) -> [MarkdownBlock] {
-        let lines = markdown.components(separatedBy: .newlines)
-        var blocks: [MarkdownBlock] = []
-        var proseLines: [String] = []
-        var codeLines: [String] = []
-        var inCode = false
-        var codeLang = ""
+                let colOuterW = max(140, floor((width - 12 * CGFloat(cols.count - 1)) / CGFloat(cols.count)))
+                let colInnerW = max(116, colOuterW - 22)
 
-        func flushProse() {
-            let joined = proseLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty {
-                blocks.append(.prose(joined))
-            }
-            proseLines.removeAll()
-        }
+                for col in cols {
+                    let colBox = AdaptiveSurfaceBox(
+                        fill: CompanionStudioTheme.subtleSurface,
+                        border: CompanionStudioTheme.cardBorder,
+                        radius: 10.0
+                    )
+                    let colStack = NSStackView()
+                    colStack.orientation = .vertical
+                    colStack.alignment = .leading
+                    colStack.spacing = 8
+                    colStack.translatesAutoresizingMaskIntoConstraints = false
 
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if !inCode {
-                    flushProse()
-                    inCode = true
-                    codeLang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    codeLines.removeAll()
-                } else {
-                    inCode = false
-                    let codeText = codeLines.joined(separator: "\n")
-                    if !codeText.isEmpty {
-                        blocks.append(.code(language: codeLang, content: codeText))
+                    if !col.title.isEmpty {
+                        let badge = StudioBadgePillView(text: col.title, tone: .primary, fontSize: 11.5)
+                        colStack.addArrangedSubview(badge)
                     }
-                    codeLines.removeAll()
-                    codeLang = ""
+                    appendRenderedBlocks(col.blocks, into: colStack, width: colInnerW)
+                    colBox.addSubview(colStack)
+                    NSLayoutConstraint.activate([
+                        colStack.leadingAnchor.constraint(equalTo: colBox.leadingAnchor, constant: 11),
+                        colStack.trailingAnchor.constraint(equalTo: colBox.trailingAnchor, constant: -11),
+                        colStack.topAnchor.constraint(equalTo: colBox.topAnchor, constant: 10),
+                        colStack.bottomAnchor.constraint(equalTo: colBox.bottomAnchor, constant: -10)
+                    ])
+                    row.addArrangedSubview(colBox)
                 }
-            } else if inCode {
-                codeLines.append(line)
-            } else {
-                proseLines.append(line)
+                stack.addArrangedSubview(row)
+                row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             }
         }
-        if inCode && !codeLines.isEmpty {
-            blocks.append(.code(language: codeLang, content: codeLines.joined(separator: "\n")))
-        } else {
-            flushProse()
-        }
-        return blocks
     }
 
-    private func makeSummaryLeadView(_ summary: String) -> NSView {
+    private func makeTableView(headers: [String], rows: [[String]], width: CGFloat) -> NSView {
+        let colCount = max(1, headers.count)
+        let cellW = max(60, floor(width / CGFloat(colCount)))
+        let container = AdaptiveSurfaceBox(fill: CompanionStudioTheme.cardSurface, border: CompanionStudioTheme.cardBorder, radius: 8.0)
+        let vStack = NSStackView()
+        vStack.orientation = .vertical
+        vStack.alignment = .leading
+        vStack.spacing = 0
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+
+        func makeRow(_ cells: [String], isHeader: Bool) -> NSView {
+            let row = NSStackView()
+            row.orientation = .horizontal
+            row.alignment = .top
+            row.spacing = 0
+            row.wantsLayer = true
+            if isHeader {
+                row.layer?.backgroundColor = CompanionStudioTheme.cgColor(CompanionStudioTheme.subtleSurface, for: row)
+            }
+            for cIdx in 0..<colCount {
+                let raw = cIdx < cells.count ? cells[cIdx] : ""
+                let tf = NSTextField(wrappingLabelWithString: "")
+                let attr = VoiceDetailCardRenderer.styledProseAttributedString(raw)
+                if isHeader {
+                    let boldAttr = NSMutableAttributedString(attributedString: attr)
+                    boldAttr.addAttribute(.font, value: NSFont.systemFont(ofSize: 12.2, weight: .semibold), range: NSRange(location: 0, length: boldAttr.length))
+                    tf.attributedStringValue = boldAttr
+                } else {
+                    tf.attributedStringValue = attr
+                }
+                tf.isSelectable = true
+                tf.preferredMaxLayoutWidth = max(48, cellW - 14)
+                tf.translatesAutoresizingMaskIntoConstraints = false
+
+                let cellBox = NSView()
+                cellBox.translatesAutoresizingMaskIntoConstraints = false
+                cellBox.addSubview(tf)
+                NSLayoutConstraint.activate([
+                    tf.leadingAnchor.constraint(equalTo: cellBox.leadingAnchor, constant: 7),
+                    tf.trailingAnchor.constraint(equalTo: cellBox.trailingAnchor, constant: -7),
+                    tf.topAnchor.constraint(equalTo: cellBox.topAnchor, constant: 6),
+                    tf.bottomAnchor.constraint(equalTo: cellBox.bottomAnchor, constant: -6),
+                    cellBox.widthAnchor.constraint(equalToConstant: cellW)
+                ])
+                row.addArrangedSubview(cellBox)
+            }
+            return row
+        }
+
+        vStack.addArrangedSubview(makeRow(headers, isHeader: true))
+        for r in rows {
+            vStack.addArrangedSubview(makeRow(r, isHeader: false))
+        }
+        container.addSubview(vStack)
+        NSLayoutConstraint.activate([
+            vStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            vStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            vStack.topAnchor.constraint(equalTo: container.topAnchor),
+            vStack.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        return container
+    }
+
+    private func makeSummaryLeadView(_ summary: String, maxWidth: CGFloat) -> NSView {
         let box = AdaptiveSurfaceBox(fill: CompanionStudioTheme.primaryTintFill, border: CompanionStudioTheme.primaryTintBorder, radius: 12.0)
         let label = NSTextField(wrappingLabelWithString: "🎙️ 语音摘要：\(summary)")
         label.font = NSFont.systemFont(ofSize: 12.0, weight: .medium)
         label.textColor = .labelColor
         label.isSelectable = true
-        label.preferredMaxLayoutWidth = 382
+        label.preferredMaxLayoutWidth = max(120, maxWidth - 22)
         label.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(label)
         NSLayoutConstraint.activate([
@@ -751,86 +1288,17 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         return box
     }
 
-    private func makeProseTextView(_ prose: String) -> NSTextField {
+    private func makeProseTextView(_ prose: String, maxWidth: CGFloat) -> NSTextField {
         let field = NSTextField(wrappingLabelWithString: "")
-        field.attributedStringValue = Self.styledProseAttributedString(prose)
+        field.attributedStringValue = VoiceDetailCardRenderer.styledProseAttributedString(prose)
         field.isSelectable = true
         field.allowsEditingTextAttributes = false
-        field.preferredMaxLayoutWidth = 404
+        field.preferredMaxLayoutWidth = max(120, maxWidth)
         field.translatesAutoresizingMaskIntoConstraints = false
         return field
     }
 
-    private static func styledProseAttributedString(_ text: String) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 4.0
-        para.paragraphSpacing = 4.0
-
-        let lines = text.components(separatedBy: .newlines)
-        for (idx, rawLine) in lines.enumerated() {
-            var line = rawLine
-            var baseFont = NSFont.systemFont(ofSize: 12.8, weight: .regular)
-            if line.hasPrefix("### ") {
-                line = String(line.dropFirst(4))
-                baseFont = NSFont.systemFont(ofSize: 13.2, weight: .semibold)
-            } else if line.hasPrefix("## ") {
-                line = String(line.dropFirst(3))
-                baseFont = NSFont.systemFont(ofSize: 13.8, weight: .bold)
-            } else if line.hasPrefix("# ") {
-                line = String(line.dropFirst(2))
-                baseFont = NSFont.systemFont(ofSize: 14.5, weight: .bold)
-            }
-
-            let lineAttr = NSMutableAttributedString(
-                string: line,
-                attributes: [
-                    .font: baseFont,
-                    .foregroundColor: NSColor.labelColor,
-                    .paragraphStyle: para
-                ]
-            )
-
-            // Style inline `code`
-            if let codeRx = try? NSRegularExpression(pattern: #"`([^`]+)`"#) {
-                let matches = codeRx.matches(in: lineAttr.string, range: NSRange(location: 0, length: lineAttr.length)).reversed()
-                for m in matches {
-                    let innerRange = m.range(at: 1)
-                    let innerText = (lineAttr.string as NSString).substring(with: innerRange)
-                    let replacement = NSAttributedString(string: " \(innerText) ", attributes: [
-                        .font: NSFont.monospacedSystemFont(ofSize: 11.8, weight: .medium),
-                        .foregroundColor: CompanionStudioTheme.primary,
-                        .backgroundColor: CompanionStudioTheme.codeSurface,
-                        .paragraphStyle: para
-                    ])
-                    lineAttr.replaceCharacters(in: m.range, with: replacement)
-                }
-            }
-
-            // Style **bold**
-            if let boldRx = try? NSRegularExpression(pattern: #"\*\*([^*]+)\*\*"#) {
-                let matches = boldRx.matches(in: lineAttr.string, range: NSRange(location: 0, length: lineAttr.length)).reversed()
-                for m in matches {
-                    let innerRange = m.range(at: 1)
-                    let innerText = (lineAttr.string as NSString).substring(with: innerRange)
-                    let replacement = NSAttributedString(string: innerText, attributes: [
-                        .font: NSFont.systemFont(ofSize: baseFont.pointSize, weight: .semibold),
-                        .foregroundColor: NSColor.labelColor,
-                        .paragraphStyle: para
-                    ])
-                    lineAttr.replaceCharacters(in: m.range, with: replacement)
-                }
-            }
-
-            result.append(lineAttr)
-            if idx < lines.count - 1 {
-                result.append(NSAttributedString(string: "\n"))
-            }
-        }
-        return result
-    }
-
-    private func makeCodeBlockView(language: String, code: String) -> NSView {
+    private func makeCodeBlockView(language: String, code: String, maxWidth: CGFloat) -> NSView {
         let box = AdaptiveSurfaceBox(fill: CompanionStudioTheme.codeSurface, border: CompanionStudioTheme.cardBorder, radius: 12.0)
 
         let langLabel = NSTextField(labelWithString: language.isEmpty ? "CODE" : language.uppercased())
@@ -860,9 +1328,9 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         topBar.translatesAutoresizingMaskIntoConstraints = false
 
         let codeLabel = NSTextField(wrappingLabelWithString: "")
-        codeLabel.attributedStringValue = Self.highlightedCodeAttributedString(code)
+        codeLabel.attributedStringValue = VoiceDetailCardRenderer.highlightedCodeAttributedString(code)
         codeLabel.isSelectable = true
-        codeLabel.preferredMaxLayoutWidth = 382
+        codeLabel.preferredMaxLayoutWidth = max(120, maxWidth - 24)
         codeLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = NSStackView(views: [topBar, codeLabel])
@@ -881,48 +1349,6 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
             codeLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
         return box
-    }
-
-    private static func highlightedCodeAttributedString(_ code: String) -> NSAttributedString {
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 3.5
-        let baseFont = NSFont.monospacedSystemFont(ofSize: 12.0, weight: .regular)
-        let attr = NSMutableAttributedString(string: code, attributes: [
-            .font: baseFont,
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: para
-        ])
-        let fullRange = NSRange(location: 0, length: attr.length)
-
-        // Numbers
-        if let numRx = try? NSRegularExpression(pattern: #"\b\d+(?:\.\d+)?\b"#) {
-            for m in numRx.matches(in: code, range: fullRange) {
-                attr.addAttribute(.foregroundColor, value: CompanionStudioTheme.amber, range: m.range)
-            }
-        }
-        // Keywords / CLI tools
-        let kwPattern = #"\b(?:func|let|var|struct|class|enum|return|if|else|for|while|guard|async|await|import|def|const|export|from|SELECT|FROM|WHERE|kubectl|redis-cli|docker|git|curl|grep|awk|sed|go|swift|python3)\b"#
-        if let kwRx = try? NSRegularExpression(pattern: kwPattern) {
-            for m in kwRx.matches(in: code, range: fullRange) {
-                attr.addAttributes([
-                    .foregroundColor: CompanionStudioTheme.primary,
-                    .font: NSFont.monospacedSystemFont(ofSize: 12.0, weight: .semibold)
-                ], range: m.range)
-            }
-        }
-        // Quoted strings
-        if let strRx = try? NSRegularExpression(pattern: #""[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'"#) {
-            for m in strRx.matches(in: code, range: fullRange) {
-                attr.addAttribute(.foregroundColor, value: CompanionStudioTheme.emerald, range: m.range)
-            }
-        }
-        // Comments (# ... or // ...)
-        if let cmRx = try? NSRegularExpression(pattern: #"(?:^|\s)(?:#|//).*$"#, options: .anchorsMatchLines) {
-            for m in cmRx.matches(in: code, range: fullRange) {
-                attr.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: m.range)
-            }
-        }
-        return attr
     }
 
     private func makeFollowUpConfirmationView(question: String) -> NSView {
@@ -972,7 +1398,7 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
         let followH: CGFloat = isFollowUpExpanded ? max(44.0, ceil(followUpBar.fittingSize.height)) + 1.0 : 0.0
         let outerShadowPadding: CGFloat = 32.0 // top 14 + bottom 18
         let total = headerH + 1.0 + docH + followH + outerShadowPadding
-        return min(460.0, max(220.0, total.rounded(.up)))
+        return min(620.0, max(220.0, total.rounded(.up)))
     }
 
     private func clampFrameToVisibleScreen() {
@@ -994,7 +1420,7 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
     }
 
     private func positionNearPet(heightOverride: CGFloat? = nil) {
-        let width: CGFloat = 472
+        let width: CGFloat = currentPanelWidth
         let height: CGFloat = heightOverride ?? computeDynamicPanelHeight()
         let center = petAnchorFrame.width > 0
             ? NSPoint(x: petAnchorFrame.midX, y: petAnchorFrame.midY)
@@ -1071,10 +1497,10 @@ final class VoiceDetailCardPanelController: NSObject, NSTextFieldDelegate {
     private func scheduleAutoFadeIfNeeded() {
         autoFadeTimer?.invalidate()
         autoFadeTimer = nil
-        guard isVisible, !isPinned, !isHovering, !isFollowUpExpanded else { return }
+        guard isVisible, !isPinned, !isMaximized, !isHovering, !isFollowUpExpanded else { return }
         autoFadeTimer = Timer.scheduledTimer(withTimeInterval: 45.0, repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, !self.isPinned, !self.isHovering, !self.isFollowUpExpanded else { return }
+                guard let self = self, !self.isPinned, !self.isMaximized, !self.isHovering, !self.isFollowUpExpanded else { return }
                 self.hide()
             }
         }
@@ -1211,11 +1637,17 @@ final class FlippedDocumentHostView: NSView {
 @MainActor
 final class DraggableHeaderBarView: NSView {
     var onDragDelta: ((CGFloat, CGFloat) -> Void)?
+    var onDoubleClick: (() -> Void)?
     private var lastDragScreenPoint: NSPoint?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            lastDragScreenPoint = nil
+            onDoubleClick?()
+            return
+        }
         lastDragScreenPoint = NSEvent.mouseLocation
     }
 
@@ -1228,6 +1660,48 @@ final class DraggableHeaderBarView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         lastDragScreenPoint = nil
+    }
+}
+
+@MainActor
+final class CardResizeGripView: NSView {
+    var onResizeDelta: ((CGFloat, CGFloat) -> Void)?
+    var onResizeEnd: (() -> Void)?
+    private var lastScreenPoint: NSPoint?
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        let color = NSColor.secondaryLabelColor.withAlphaComponent(0.55)
+        color.setStroke()
+        let path = NSBezierPath()
+        path.lineWidth = 1.25
+        path.lineCapStyle = .round
+        let maxX = bounds.maxX - 3
+        let minY = bounds.minY + 3
+        for offset in [0.0, 4.5, 9.0] as [CGFloat] {
+            path.move(to: NSPoint(x: maxX - offset - 3.5, y: minY))
+            path.line(to: NSPoint(x: maxX, y: minY + offset + 3.5))
+        }
+        path.stroke()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        lastScreenPoint = NSEvent.mouseLocation
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let prev = lastScreenPoint else { return }
+        let cur = NSEvent.mouseLocation
+        lastScreenPoint = cur
+        onResizeDelta?(cur.x - prev.x, cur.y - prev.y)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        lastScreenPoint = nil
+        onResizeEnd?()
     }
 }
 

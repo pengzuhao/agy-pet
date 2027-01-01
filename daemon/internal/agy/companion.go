@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/pengzuhao/agy-pet/daemon/internal/model"
 )
 
 // CompanionPromptMarker is embedded in companion brain user messages so hooks
@@ -41,34 +43,42 @@ type TaskReportSummaryRequest struct {
 
 // CompanionReply represents the outcome of one companion brain turn.
 type CompanionReply struct {
-	IsDispatch     bool
-	IsShowcase     bool
-	DispatchPrompt string
-	SpokenText     string
-	Level          string // L0 | L1 | L2 | L3
-	CardTitle      string
-	CardMarkdown   string
-	HasCard        bool
-	TextOnly       bool
+	IsDispatch        bool
+	IsShowcase        bool
+	DispatchPrompt    string
+	CaptureMode       string // "" | camera | screen | ask
+	CaptureTargetHint string // "" | active_window | focused_screen | ambiguous
+	CaptureFramingTip string
+	SpokenText        string
+	Level             string // L0 | L1 | L2 | L3
+	CardTitle         string
+	CardMarkdown      string
+	RenderMode        string
+	Annotations       []model.VisionCardAnnotation
+	HasCard           bool
+	TextOnly          bool
 }
 
 // CompanionContext carries dynamic pack identity, verbosity settings, active sessions, and clock context into CompanionBrain.
 type CompanionContext struct {
-	PackSelfName      string
-	PackBio           string
-	SessionsSummary   string
-	VoiceVerbosity    string // auto | concise | balanced | text_only
-	VerbosityOverride string // L0 | L1 | L2 | L3 (optional per-turn voice command override)
-	ForceTextOnly     bool
-	Now               time.Time
+	PackSelfName          string
+	PackBio               string
+	SessionsSummary       string
+	VoiceVerbosity        string // auto | concise | balanced | text_only
+	VerbosityOverride     string // L0 | L1 | L2 | L3 (optional per-turn voice command override)
+	ForceTextOnly         bool
+	DisableCaptureRouting bool
+	Now                   time.Time
 }
 
-// DualTrackReply represents the parsed L0-L3 voice + optional detail card output.
+// DualTrackReply represents the parsed L0-L3 voice + optional detail card / annotated image output.
 type DualTrackReply struct {
 	Level        string
 	VoiceText    string
 	CardTitle    string
 	CardMarkdown string
+	RenderMode   string
+	Annotations  []model.VisionCardAnnotation
 	HasCard      bool
 }
 
@@ -139,14 +149,43 @@ func ParseDualTrackReply(raw string) DualTrackReply {
 
 	voicePart := rest
 	cardPart := ""
+	annotationsPart := ""
 	hasCard := false
 
+	// Split out [CARD] and [ANNOTATIONS] in whichever order the model emitted them.
 	upperRest := strings.ToUpper(rest)
 	cardIdx := strings.Index(upperRest, "[CARD]")
-	if cardIdx >= 0 {
+	annIdx := strings.Index(upperRest, "[ANNOTATIONS]")
+
+	if cardIdx >= 0 && annIdx >= 0 {
+		if annIdx < cardIdx {
+			voicePart = strings.TrimSpace(rest[:annIdx])
+			annotationsPart = strings.TrimSpace(rest[annIdx+len("[ANNOTATIONS]"):cardIdx])
+			cardPart = strings.TrimSpace(rest[cardIdx+len("[CARD]"):])
+		} else {
+			voicePart = strings.TrimSpace(rest[:cardIdx])
+			cardPart = strings.TrimSpace(rest[cardIdx+len("[CARD]"):annIdx])
+			annotationsPart = strings.TrimSpace(rest[annIdx+len("[ANNOTATIONS]"):])
+		}
+		hasCard = cardPart != ""
+	} else if cardIdx >= 0 {
 		voicePart = strings.TrimSpace(rest[:cardIdx])
 		cardPart = strings.TrimSpace(rest[cardIdx+len("[CARD]"):])
 		hasCard = cardPart != ""
+	} else if annIdx >= 0 {
+		voicePart = strings.TrimSpace(rest[:annIdx])
+		annotationsPart = strings.TrimSpace(rest[annIdx+len("[ANNOTATIONS]"):])
+	}
+
+	var parsedAnns []model.VisionCardAnnotation
+	annTitle := ""
+	renderMode := ""
+	if annotationsPart != "" {
+		annTitle, parsedAnns = parseAnnotationsBlock(annotationsPart)
+		if len(parsedAnns) > 0 {
+			renderMode = "annotated_image"
+			hasCard = true
+		}
 	}
 
 	upperVoice := strings.ToUpper(voicePart)
@@ -188,7 +227,13 @@ func ParseDualTrackReply(raw string) DualTrackReply {
 
 	cardTitle := ""
 	if hasCard {
-		cardTitle = extractMarkdownTitle(cardPart)
+		if annTitle != "" {
+			cardTitle = annTitle
+		} else if cardPart != "" {
+			cardTitle = extractMarkdownTitle(cardPart)
+		} else if len(parsedAnns) > 0 {
+			cardTitle = "原图手写批改"
+		}
 	}
 
 	return DualTrackReply{
@@ -196,8 +241,161 @@ func ParseDualTrackReply(raw string) DualTrackReply {
 		VoiceText:    strings.TrimSpace(voicePart),
 		CardTitle:    cardTitle,
 		CardMarkdown: cardPart,
+		RenderMode:   renderMode,
+		Annotations:  parsedAnns,
 		HasCard:      hasCard,
 	}
+}
+
+func parseAnnotationsBlock(raw string) (title string, out []model.VisionCardAnnotation) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "", nil
+	}
+	if strings.HasPrefix(cleaned, "```") {
+		if nl := strings.Index(cleaned, "\n"); nl >= 0 {
+			cleaned = cleaned[nl+1:]
+		}
+		if end := strings.LastIndex(cleaned, "```"); end >= 0 {
+			cleaned = cleaned[:end]
+		}
+		cleaned = strings.TrimSpace(cleaned)
+	}
+	startObj := strings.Index(cleaned, "{")
+	startArr := strings.Index(cleaned, "[")
+	if startObj >= 0 && (startArr < 0 || startObj < startArr) {
+		if endObj := strings.LastIndex(cleaned, "}"); endObj > startObj {
+			cleaned = cleaned[startObj : endObj+1]
+		}
+	} else if startArr >= 0 {
+		if endArr := strings.LastIndex(cleaned, "]"); endArr > startArr {
+			cleaned = cleaned[startArr : endArr+1]
+		}
+	}
+
+	type rawAnnotation struct {
+		ID              string `json:"id"`
+		Kind            string `json:"kind"`
+		Text            string `json:"text"`
+		Ans             string `json:"ans"`
+		Label           string `json:"label"`
+		Note            string `json:"note"`
+		Q               string `json:"q"`
+		Box2D           []int  `json:"box_2d"`
+		Box             []int  `json:"box2d"`
+		CorrectionBox2D []int  `json:"correction_box_2d"`
+		CorrectionBox   []int  `json:"correctionBox2d"`
+	}
+	type rawWrapper struct {
+		Title       string          `json:"title"`
+		Annotations []rawAnnotation `json:"annotations"`
+		Items       []rawAnnotation `json:"items"`
+	}
+
+	var items []rawAnnotation
+	if strings.HasPrefix(cleaned, "[") {
+		if err := json.Unmarshal([]byte(cleaned), &items); err != nil {
+			return "", nil
+		}
+	} else {
+		var w rawWrapper
+		if err := json.Unmarshal([]byte(cleaned), &w); err != nil {
+			return "", nil
+		}
+		title = strings.TrimSpace(w.Title)
+		if len(w.Annotations) > 0 {
+			items = w.Annotations
+		} else {
+			items = w.Items
+		}
+	}
+
+	clamp := func(v int) int {
+		if v < 0 {
+			return 0
+		}
+		if v > 1000 {
+			return 1000
+		}
+		return v
+	}
+
+	parseBox := func(coords []int) ([4]int, bool) {
+		if len(coords) != 4 {
+			return [4]int{}, false
+		}
+		ymin, xmin, ymax, xmax := clamp(coords[0]), clamp(coords[1]), clamp(coords[2]), clamp(coords[3])
+		if ymin >= ymax || xmin >= xmax {
+			return [4]int{}, false
+		}
+		return [4]int{ymin, xmin, ymax, xmax}, true
+	}
+
+	out = make([]model.VisionCardAnnotation, 0, len(items))
+	for idx, it := range items {
+		coords := it.Box2D
+		if len(coords) != 4 {
+			coords = it.Box
+		}
+		box, ok := parseBox(coords)
+		if !ok {
+			continue
+		}
+		text := strings.TrimSpace(it.Text)
+		if text == "" {
+			text = strings.TrimSpace(it.Ans)
+		}
+		if text == "" {
+			text = strings.TrimSpace(it.Label)
+		}
+		kind := strings.ToLower(strings.TrimSpace(it.Kind))
+		switch kind {
+		case "answer", "unclear", "note":
+		case "correct", "right", "check":
+			kind = "correct"
+		case "wrong", "incorrect", "error":
+			kind = "wrong"
+		default:
+			if strings.Contains(text, "看不清") {
+				kind = "unclear"
+			} else {
+				kind = "answer"
+			}
+		}
+		if text == "" {
+			if kind == "correct" {
+				text = "✓"
+			} else {
+				continue
+			}
+		}
+		var corrBoxPtr *[4]int
+		corrCoords := it.CorrectionBox2D
+		if len(corrCoords) != 4 {
+			corrCoords = it.CorrectionBox
+		}
+		if cb, ok := parseBox(corrCoords); ok {
+			cbCopy := cb
+			corrBoxPtr = &cbCopy
+		}
+		note := strings.TrimSpace(it.Note)
+		if note == "" {
+			note = strings.TrimSpace(it.Q)
+		}
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			id = fmt.Sprintf("ann-%d", idx+1)
+		}
+		out = append(out, model.VisionCardAnnotation{
+			ID:              id,
+			Kind:            kind,
+			Text:            text,
+			Box2D:           box,
+			CorrectionBox2D: corrBoxPtr,
+			Note:            note,
+		})
+	}
+	return title, out
 }
 
 func extractMarkdownTitle(md string) string {
@@ -238,6 +436,7 @@ type CompanionBrain struct {
 	agyBin             string
 	preferredModel     string
 	backend            CompanionBackend
+	visionBackend      CompanionBackend
 	directLLM          *DirectLLMBackend
 	ownConvIDs         map[string]struct{}
 	ownConvOrder       []string
@@ -294,6 +493,7 @@ func NewCompanionBrain(agyBin string, idleTimeout time.Duration) *CompanionBrain
 		idleTimeout: idleTimeout,
 	}
 	cb.backend = newPersistentAGYProcess(agyBin, cb.RegisterOwnConversation)
+	cb.visionBackend = newPersistentAGYProcessWithCandidates(agyBin, visionModelCandidates, cb.RegisterOwnConversation)
 	return cb
 }
 
@@ -314,8 +514,12 @@ func (c *CompanionBrain) SetPreferredModel(modelID string) {
 	c.mu.Lock()
 	c.preferredModel = modelID
 	backend := c.backend
+	visionBackend := c.visionBackend
 	c.mu.Unlock()
 	if setter, ok := backend.(interface{ SetPreferredModel(string) }); ok {
+		setter.SetPreferredModel(modelID)
+	}
+	if setter, ok := visionBackend.(interface{ SetPreferredModel(string) }); ok {
 		setter.SetPreferredModel(modelID)
 	}
 }
@@ -597,33 +801,41 @@ func (c *CompanionBrain) ChatWithContext(
 		}
 	}
 
+	captureRoutingDesc := ""
+	if !rtCtx.DisableCaptureRouting {
+		captureRoutingDesc = "- 如果对方想让你通过摄像头拍照看实物，请第一行严格输出 `[CAPTURE:CAMERA|<一句贴合语境的构图提示>]`，不要编造画面内容。\n" +
+			"- 如果对方想让你截屏看屏幕、窗口或报错，请第一行严格输出 `[CAPTURE:SCREEN|<active_window或focused_screen或ambiguous>|<一句提示>]`，不要编造画面内容。\n" +
+			"- 如果对方说“帮我看看这个”等模糊表述、不确定要拍照还是截屏，请第一行严格输出 `[CAPTURE_ASK:BOTH|<一句简短确认提示>]`。\n"
+	}
+
 	fullPrompt := fmt.Sprintf(
 		"%s\n[角色设定]\n%s%s\n[自身运行与权限能力]\n"+
 			"- 你是深度集成在 Google Antigravity 里的原生桌面伴侣，支持按键问答与 `[DISPATCH]` 语音派活。\n"+
 			"%s\n"+
 			"- 当对方问简单问题时，请直接用简短自然的口语回复；当对方派发改代码、修 Bug、跑测试、复杂分析等任务时，请第一行严格输出 `[DISPATCH] <清晰完整的任务指令>`，换行后再用人设口吻简短确认收到。\n"+
-			"- 如果对方让你演示、展示或轮播你的桌面宠物所有表情和动作，请第一行严格输出 `[SHOWCASE]`，换行后再用人设口吻简短说一句开演台词（不要用 `[DISPATCH]` 派发）。\n\n"+
+			"- 如果对方让你演示、展示或轮播你的桌面宠物所有表情和动作，请第一行严格输出 `[SHOWCASE]`，换行后再用人设口吻简短说一句开演台词（不要用 `[DISPATCH]` 派发）。\n"+
+			"%s\n"+
 			"[当前时间]\n- %s\n\n"+
 			"[当前 AGY 任务状态]\n%s\n\n[对方刚才说]\n%s\n",
 		CompanionPromptMarker,
 		strings.TrimSpace(personaPrompt),
 		packIdentityBlock,
 		dispatchChannelDesc,
+		captureRoutingDesc,
 		timeLine,
 		sessionsSummary,
 		strings.TrimSpace(userText),
 	)
 
 	var (
-		prefixBuf      strings.Builder
-		routeDecided   bool
-		isDispatch     bool
-		isShowcase     bool
-		dispatchPrompt string
-		rawBody        strings.Builder
-		voiceStreamBuf strings.Builder
-		inCardSection  bool
-		spokenAll      strings.Builder
+		prefixBuf         strings.Builder
+		routeDecided      bool
+		isDispatch        bool
+		isShowcase        bool
+		dispatchPrompt    string
+		captureMode       string
+		captureTargetHint string
+		captureFramingTip string
 	)
 
 	textOnly := rtCtx.ForceTextOnly || strings.EqualFold(strings.TrimSpace(rtCtx.VoiceVerbosity), "text_only")
@@ -631,96 +843,13 @@ func (c *CompanionBrain) ChatWithContext(
 		textOnly = true
 	}
 
-	// flushVoiceStream filters [LEVEL:Lx], [VOICE], and stops emitting to onTextDelta once [CARD] begins.
-	flushVoiceStream := func(final bool) {
-		if inCardSection {
-			voiceStreamBuf.Reset()
-			return
-		}
-		cur := voiceStreamBuf.String()
-		if cur == "" {
-			return
-		}
-
-		// Strip leading [LEVEL:Lx] / [VOICE] tags cleanly.
-		for {
-			trimmed := strings.TrimLeft(cur, " \t\r\n")
-			upper := strings.ToUpper(trimmed)
-			matchedTag := false
-			for _, tag := range []string{"[LEVEL:L0]", "[LEVEL:L1]", "[LEVEL:L2]", "[LEVEL:L3]", "[VOICE]"} {
-				if strings.HasPrefix(upper, tag) {
-					cur = strings.TrimLeft(trimmed[len(tag):], " \t\r\n")
-					matchedTag = true
-					break
-				}
-			}
-			if matchedTag {
-				continue
-			}
-			// If buffer starts with a partial prefix of a known leading tag and isn't final yet, hold briefly.
-			if !final && strings.HasPrefix(trimmed, "[") && len(trimmed) < len("[LEVEL:L3]") {
-				if strings.HasPrefix("[LEVEL:L0]", upper) ||
-					strings.HasPrefix("[LEVEL:L1]", upper) ||
-					strings.HasPrefix("[LEVEL:L2]", upper) ||
-					strings.HasPrefix("[LEVEL:L3]", upper) ||
-					strings.HasPrefix("[VOICE]", upper) ||
-					strings.HasPrefix("[CARD]", upper) {
-					voiceStreamBuf.Reset()
-					voiceStreamBuf.WriteString(cur)
-					return
-				}
-			}
-			break
-		}
-
-		// Detect [CARD] boundary anywhere in the stream so card Markdown is NEVER sent to TTS!
-		upper := strings.ToUpper(cur)
-		if idx := strings.Index(upper, "[CARD]"); idx >= 0 {
-			before := strings.TrimRight(cur[:idx], " \t\r\n")
-			if before != "" {
-				spokenAll.WriteString(before)
-				if !textOnly && onTextDelta != nil {
-					onTextDelta(before)
-				}
-			}
-			inCardSection = true
-			voiceStreamBuf.Reset()
-			return
-		}
-
-		// Hold trailing partial "[CARD" prefix across chunk boundaries until confirmed.
-		emitEnd := len(cur)
-		if !final {
-			if lastBracket := strings.LastIndex(cur, "["); lastBracket >= 0 && len(cur)-lastBracket < len("[CARD]") {
-				tailUpper := strings.ToUpper(cur[lastBracket:])
-				if strings.HasPrefix("[CARD]", tailUpper) || strings.HasPrefix("[VOICE]", tailUpper) || strings.HasPrefix("[LEVEL:", tailUpper) {
-					emitEnd = lastBracket
-				}
-			}
-		}
-
-		toEmit := cur[:emitEnd]
-		rem := cur[emitEnd:]
-		voiceStreamBuf.Reset()
-		voiceStreamBuf.WriteString(rem)
-
-		if toEmit != "" {
-			spokenAll.WriteString(toEmit)
-			if !textOnly && onTextDelta != nil {
-				onTextDelta(toEmit)
-			}
-		}
-	}
+	streamer := newDualTrackStreamer(textOnly, onTextDelta)
 
 	emitBody := func(s string) {
-		if s == "" {
+		if captureMode != "" {
 			return
 		}
-		rawBody.WriteString(s)
-		if !inCardSection {
-			voiceStreamBuf.WriteString(s)
-			flushVoiceStream(false)
-		}
+		streamer.Emit(s)
 	}
 
 	decideRoute := func(buf string, final bool) {
@@ -739,11 +868,18 @@ func (c *CompanionBrain) ChatWithContext(
 		}
 		upperTrimmed := strings.ToUpper(trimmed)
 
-		// Wait until we can decide whether it starts with [DISPATCH], [SHOWCASE], or [CHAT]
+		// Wait until we can decide whether it starts with [DISPATCH], [SHOWCASE], [CHAT], or [CAPTURE...].
 		if strings.HasPrefix(upperTrimmed, "[") && !strings.Contains(trimmed, "\n") && !final {
 			if strings.HasPrefix(upperTrimmed, "[DISPATCH]") {
-				// Wait for newline to get full dispatch prompt line.
 				return
+			}
+			if !rtCtx.DisableCaptureRouting {
+				if (strings.HasPrefix(upperTrimmed, "[CAPTURE") && !strings.Contains(trimmed, "]")) ||
+					strings.HasPrefix("[CAPTURE:CAMERA]", upperTrimmed) ||
+					strings.HasPrefix("[CAPTURE:SCREEN]", upperTrimmed) ||
+					strings.HasPrefix("[CAPTURE_ASK:BOTH]", upperTrimmed) {
+					return
+				}
 			}
 			if len(upperTrimmed) < len("[SHOWCASE]") &&
 				(strings.HasPrefix("[DISPATCH]", upperTrimmed) ||
@@ -754,6 +890,23 @@ func (c *CompanionBrain) ChatWithContext(
 		}
 
 		routeDecided = true
+
+		if !rtCtx.DisableCaptureRouting {
+			if mode, hint, tip, ok := parseCaptureTag(trimmed); ok {
+				captureMode = mode
+				captureTargetHint = hint
+				captureFramingTip = tip
+				routeName := "capture_" + mode
+				payload := tip
+				if mode == CaptureModeScreen {
+					payload = hint + "|" + tip
+				}
+				if onRouteDecided != nil {
+					onRouteDecided(routeName, payload)
+				}
+				return
+			}
+		}
 
 		if strings.HasPrefix(upperTrimmed, "[DISPATCH]") {
 			isDispatch = true
@@ -812,30 +965,28 @@ func (c *CompanionBrain) ChatWithContext(
 	if !routeDecided {
 		decideRoute(prefixBuf.String(), true)
 	}
-	flushVoiceStream(true)
 
-	parsed := ParseDualTrackReply(rawBody.String())
-	spokenFinal := strings.TrimSpace(parsed.VoiceText)
-	if spokenFinal == "" {
-		spokenFinal = strings.TrimSpace(spokenAll.String())
-	}
-	if textOnly && !parsed.HasCard && spokenFinal != "" {
-		parsed.HasCard = true
-		parsed.CardMarkdown = spokenFinal
-		parsed.CardTitle = extractMarkdownTitle(spokenFinal)
-		parsed.Level = "L3"
-	}
-
-	reply := CompanionReply{
-		IsDispatch:     isDispatch,
-		IsShowcase:     isShowcase,
-		DispatchPrompt: dispatchPrompt,
-		SpokenText:     spokenFinal,
-		Level:          parsed.Level,
-		CardTitle:      parsed.CardTitle,
-		CardMarkdown:   parsed.CardMarkdown,
-		HasCard:        parsed.HasCard,
-		TextOnly:       textOnly,
+	var reply CompanionReply
+	if captureMode != "" {
+		reply = CompanionReply{
+			CaptureMode:       captureMode,
+			CaptureTargetHint: captureTargetHint,
+			CaptureFramingTip: captureFramingTip,
+			TextOnly:          textOnly,
+		}
+	} else {
+		parsed, spokenFinal := streamer.Finalize()
+		reply = CompanionReply{
+			IsDispatch:     isDispatch,
+			IsShowcase:     isShowcase,
+			DispatchPrompt: dispatchPrompt,
+			SpokenText:     spokenFinal,
+			Level:          parsed.Level,
+			CardTitle:      parsed.CardTitle,
+			CardMarkdown:   parsed.CardMarkdown,
+			HasCard:        parsed.HasCard,
+			TextOnly:       textOnly,
+		}
 	}
 	if err != nil {
 		return reply, err
@@ -844,6 +995,360 @@ func (c *CompanionBrain) ChatWithContext(
 		return reply, ctx.Err()
 	}
 	return reply, nil
+}
+
+// ChatWithImages runs a multimodal companion turn with attached JPEG/PNG images.
+// Prefers DirectLLMBackend (pure in-memory base64, zero disk writes); on non-canceled failure
+// (including HTTP 400 / unsupported vision model), invokes onDegraded and falls back to the
+// persistent agy CLI backend's SendVisionTurn (0600 temp file + read_file + strict defer cleanup).
+func (c *CompanionBrain) ChatWithImages(
+	ctx context.Context,
+	personaPrompt string,
+	rtCtx CompanionContext,
+	userText string,
+	images []ImageAttachment,
+	onDegraded func(reason string),
+	onTextDelta func(delta string),
+) (CompanionReply, error) {
+	if len(images) == 0 {
+		rtCtx.DisableCaptureRouting = true
+		return c.ChatWithContext(ctx, personaPrompt, rtCtx, userText, nil, onTextDelta)
+	}
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return CompanionReply{}, errors.New("companion brain closed")
+	}
+	c.activeTurns++
+	if c.idleTimer != nil {
+		c.idleTimer.Stop()
+	}
+	direct := c.directLLM
+	fallbackBackend := c.visionBackend
+	if fallbackBackend == nil {
+		fallbackBackend = c.backend
+	}
+	now := rtCtx.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	c.mu.Unlock()
+
+	agyTurnActive := false
+	defer func() {
+		c.mu.Lock()
+		c.activeTurns--
+		if agyTurnActive {
+			if c.activeAGYTurns > 0 {
+				c.activeAGYTurns--
+			}
+			c.lastAGYTurnEndedAt = time.Now()
+		}
+		if c.activeTurns == 0 && !c.closed && c.idleTimeout > 0 {
+			c.armMainIdleTimerLocked()
+		}
+		c.mu.Unlock()
+	}()
+
+	timePeriod := companionTimePeriod(now)
+	timeLine := fmt.Sprintf("现在是%s %02d:%02d（%04d-%02d-%02d）", timePeriod, now.Hour(), now.Minute(), now.Year(), now.Month(), now.Day())
+	sessionsSummary := strings.TrimSpace(rtCtx.SessionsSummary)
+	if sessionsSummary == "" {
+		sessionsSummary = "当前没有正在运行的 AGY 任务，处于空闲状态。"
+	}
+	packIdentityBlock := ""
+	if strings.TrimSpace(rtCtx.PackSelfName) != "" {
+		bio := strings.TrimSpace(rtCtx.PackBio)
+		if bio != "" {
+			packIdentityBlock = fmt.Sprintf("\n[当前激活角色形象]\n你是「%s」——%s\n", strings.TrimSpace(rtCtx.PackSelfName), bio)
+		} else {
+			packIdentityBlock = fmt.Sprintf("\n[当前激活角色形象]\n你是「%s」\n", strings.TrimSpace(rtCtx.PackSelfName))
+		}
+	}
+
+	fullPrompt := fmt.Sprintf(
+		"%s\n[角色设定]\n%s%s\n[看图回答要求]\n"+
+			"- 对方刚刚为你拍了照片或截取了屏幕画面，请结合图片真实内容直接回答。\n"+
+			"- 严禁输出 [CAPTURE:...]、[CAPTURE_ASK:...]、[DISPATCH] 或 [SHOWCASE] 控制标签。\n"+
+			"- **如果图片是试卷、作业、练习题、填表或含插图作答的页面**：请保留原图原样，不要用 Markdown 重抄整张试卷！改为输出 `[VOICE]`（1-2句口语总结，包含批改/解答概况）后紧接 `[ANNOTATIONS]`，给出紧凑合法 JSON：\n"+
+			"  [ANNOTATIONS]\n"+
+			"  {\"title\":\"试卷标题\",\"annotations\":[{\"kind\":\"answer\",\"text\":\"15\",\"box_2d\":[363,361,382,374],\"note\":\"9+6=15\"},{\"kind\":\"correct\",\"text\":\"✓\",\"box_2d\":[510,560,535,595],\"correction_box_2d\":[508,600,536,632],\"note\":\"6+8=14 答对了\"},{\"kind\":\"wrong\",\"text\":\"16\",\"box_2d\":[540,560,565,595],\"correction_box_2d\":[538,602,566,645],\"note\":\"写成15了，7+9=16\"},{\"kind\":\"unclear\",\"text\":\"看不清：铅笔支数\",\"box_2d\":[720,600,820,900],\"note\":\"右边铅笔太小较模糊，建议拉近重拍确认\"}]}\n"+
+			"  坐标与批改规则（请忽略画面四周的桌面、人脸或杂物，所有坐标为相对整张原图的 0-1000 归一化整数 `[ymin, xmin, ymax, xmax]`）：\n"+
+			"  1) **空白未作答**：`kind:\"answer\"`，`text` 仅写要填的简短答案，`box_2d` 必须严丝合缝套在印刷的空白方框 `□`、括号 `(  )`、横线或等号右侧空白内部，绝不能偏到上方标题、题干或插图上！\n"+
+			"  2) **小朋友已手写作答且答对**：`kind:\"correct\"`，`text:\"✓\"`，`box_2d` 框住小朋友写的正确答案，`correction_box_2d` 框住紧挨其右侧或右上角的空白处（不要盖住孩子笔迹）。\n"+
+			"  3) **小朋友已手写作答但答错**：`kind:\"wrong\"`，`text` 写正确答案，`box_2d` 框住小朋友写错的内容（画浅红叉），`correction_box_2d` 框住紧挨其右侧或上方的空白处（不要盖住孩子笔迹，用来写订正答案），`note` 写明原答案与正确答案。\n"+
+			"  4) **模糊/反光/遮挡/数不清**：严禁瞎猜！必须用 `kind:\"unclear\"` 框住实际模糊区域，`text` 保持简短（<=10字，如 `看不清：铅笔支数`），完整原因和重拍建议写进 `note`。\n"+
+			"  每空一条独立标注；如有需要可在 `[ANNOTATIONS]` 后附简短 `[CARD]` 解题要点。\n"+
+			"- **如果图片是普通代码报错、终端日志或纯文字截图（无空白填答）**：按 `[VOICE]` + `[CARD]` 输出；如果原图是左右双栏/多栏排版且需文字整理，可用 `:::columns` / `:::col 标题` / `:::end`，答案用 `==答案内容==` 包裹，模糊处用 `[[看不清：原因]]` 标注。\n\n"+
+			"[当前时间]\n- %s\n\n"+
+			"[当前 AGY 任务状态]\n%s\n\n[对方刚才说]\n%s\n",
+		CompanionPromptMarker,
+		strings.TrimSpace(personaPrompt),
+		packIdentityBlock,
+		timeLine,
+		sessionsSummary,
+		strings.TrimSpace(userText),
+	)
+
+	textOnly := rtCtx.ForceTextOnly || strings.EqualFold(strings.TrimSpace(rtCtx.VoiceVerbosity), "text_only")
+	if _, cmdTextOnly := DetectVerbosityCommand(userText); cmdTextOnly {
+		textOnly = true
+	}
+
+	runVisionWithBackend := func(vb VisionCompanionBackend) (CompanionReply, error) {
+		streamer := newDualTrackStreamer(textOnly, onTextDelta)
+		convID, err := vb.SendVisionTurn(ctx, fullPrompt, images, streamer.Emit)
+		if convID != "" {
+			c.RegisterOwnConversation(convID)
+		}
+		parsed, spokenFinal := streamer.Finalize()
+		reply := CompanionReply{
+			SpokenText:   spokenFinal,
+			Level:        parsed.Level,
+			CardTitle:    parsed.CardTitle,
+			CardMarkdown: parsed.CardMarkdown,
+			RenderMode:   parsed.RenderMode,
+			Annotations:  parsed.Annotations,
+			HasCard:      parsed.HasCard,
+			TextOnly:     textOnly,
+		}
+		if err != nil {
+			return reply, err
+		}
+		if ctx.Err() != nil {
+			return reply, ctx.Err()
+		}
+		return reply, nil
+	}
+
+	if direct != nil && direct.Enabled() {
+		reply, err := runVisionWithBackend(direct)
+		if err == nil {
+			return reply, nil
+		}
+		if ctx.Err() != nil {
+			return reply, ctx.Err()
+		}
+		vb, ok := fallbackBackend.(VisionCompanionBackend)
+		if !ok {
+			return reply, err
+		}
+		if onDegraded != nil {
+			reason := "direct_llm_vision_failed"
+			if strings.Contains(err.Error(), "HTTP 400") {
+				reason = "direct_llm_vision_http_400"
+			}
+			onDegraded(reason)
+		}
+		c.mu.Lock()
+		c.activeAGYTurns++
+		agyTurnActive = true
+		c.mu.Unlock()
+		return runVisionWithBackend(vb)
+	}
+
+	vb, ok := fallbackBackend.(VisionCompanionBackend)
+	if !ok {
+		return CompanionReply{}, errors.New("companion backend does not support vision turns")
+	}
+	c.mu.Lock()
+	c.activeAGYTurns++
+	agyTurnActive = true
+	c.mu.Unlock()
+	return runVisionWithBackend(vb)
+}
+
+type dualTrackStreamer struct {
+	textOnly       bool
+	onTextDelta    func(delta string)
+	rawBody        strings.Builder
+	voiceStreamBuf strings.Builder
+	inCardSection  bool
+	spokenAll      strings.Builder
+}
+
+func newDualTrackStreamer(textOnly bool, onTextDelta func(delta string)) *dualTrackStreamer {
+	return &dualTrackStreamer{
+		textOnly:    textOnly,
+		onTextDelta: onTextDelta,
+	}
+}
+
+func (ds *dualTrackStreamer) Emit(s string) {
+	if s == "" {
+		return
+	}
+	ds.rawBody.WriteString(s)
+	if !ds.inCardSection {
+		ds.voiceStreamBuf.WriteString(s)
+		ds.flush(false)
+	}
+}
+
+func (ds *dualTrackStreamer) flush(final bool) {
+	if ds.inCardSection {
+		ds.voiceStreamBuf.Reset()
+		return
+	}
+	cur := ds.voiceStreamBuf.String()
+	if cur == "" {
+		return
+	}
+
+	for {
+		trimmed := strings.TrimLeft(cur, " \t\r\n")
+		upper := strings.ToUpper(trimmed)
+		matchedTag := false
+		for _, tag := range []string{"[LEVEL:L0]", "[LEVEL:L1]", "[LEVEL:L2]", "[LEVEL:L3]", "[VOICE]"} {
+			if strings.HasPrefix(upper, tag) {
+				cur = strings.TrimLeft(trimmed[len(tag):], " \t\r\n")
+				matchedTag = true
+				break
+			}
+		}
+		if matchedTag {
+			continue
+		}
+		if !final && strings.HasPrefix(trimmed, "[") && len(trimmed) < len("[ANNOTATIONS]") {
+			if strings.HasPrefix("[LEVEL:L0]", upper) ||
+				strings.HasPrefix("[LEVEL:L1]", upper) ||
+				strings.HasPrefix("[LEVEL:L2]", upper) ||
+				strings.HasPrefix("[LEVEL:L3]", upper) ||
+				strings.HasPrefix("[VOICE]", upper) ||
+				strings.HasPrefix("[CARD]", upper) ||
+				strings.HasPrefix("[ANNOTATIONS]", upper) {
+				ds.voiceStreamBuf.Reset()
+				ds.voiceStreamBuf.WriteString(cur)
+				return
+			}
+		}
+		break
+	}
+
+	upper := strings.ToUpper(cur)
+	cutIdx := -1
+	if idx := strings.Index(upper, "[CARD]"); idx >= 0 {
+		cutIdx = idx
+	}
+	if aIdx := strings.Index(upper, "[ANNOTATIONS]"); aIdx >= 0 && (cutIdx < 0 || aIdx < cutIdx) {
+		cutIdx = aIdx
+	}
+	if cutIdx >= 0 {
+		before := strings.TrimRight(cur[:cutIdx], " \t\r\n")
+		if before != "" {
+			ds.spokenAll.WriteString(before)
+			if !ds.textOnly && ds.onTextDelta != nil {
+				ds.onTextDelta(before)
+			}
+		}
+		ds.inCardSection = true
+		ds.voiceStreamBuf.Reset()
+		return
+	}
+
+	emitEnd := len(cur)
+	if !final {
+		if lastBracket := strings.LastIndex(cur, "["); lastBracket >= 0 && len(cur)-lastBracket < len("[ANNOTATIONS]") {
+			tailUpper := strings.ToUpper(cur[lastBracket:])
+			if strings.HasPrefix("[CARD]", tailUpper) ||
+				strings.HasPrefix("[ANNOTATIONS]", tailUpper) ||
+				strings.HasPrefix("[VOICE]", tailUpper) ||
+				strings.HasPrefix("[LEVEL:", tailUpper) {
+				emitEnd = lastBracket
+			}
+		}
+	}
+
+	toEmit := cur[:emitEnd]
+	rem := cur[emitEnd:]
+	ds.voiceStreamBuf.Reset()
+	ds.voiceStreamBuf.WriteString(rem)
+
+	if toEmit != "" {
+		ds.spokenAll.WriteString(toEmit)
+		if !ds.textOnly && ds.onTextDelta != nil {
+			ds.onTextDelta(toEmit)
+		}
+	}
+}
+
+func (ds *dualTrackStreamer) Finalize() (DualTrackReply, string) {
+	ds.flush(true)
+	parsed := ParseDualTrackReply(ds.rawBody.String())
+	spokenFinal := strings.TrimSpace(parsed.VoiceText)
+	if spokenFinal == "" {
+		spokenFinal = strings.TrimSpace(ds.spokenAll.String())
+	}
+	if ds.textOnly && !parsed.HasCard && spokenFinal != "" {
+		parsed.HasCard = true
+		parsed.CardMarkdown = spokenFinal
+		parsed.CardTitle = extractMarkdownTitle(spokenFinal)
+		parsed.Level = "L3"
+	}
+	return parsed, spokenFinal
+}
+
+func parseCaptureTag(trimmed string) (mode, targetHint, framingTip string, ok bool) {
+	upper := strings.ToUpper(trimmed)
+	if !strings.HasPrefix(upper, "[CAPTURE") {
+		return "", "", "", false
+	}
+	endIdx := strings.Index(trimmed, "]")
+	if endIdx < 0 {
+		return "", "", "", false
+	}
+	inner := strings.TrimSpace(trimmed[1:endIdx])
+	innerUpper := strings.ToUpper(inner)
+
+	if strings.HasPrefix(innerUpper, "CAPTURE_ASK") {
+		parts := strings.SplitN(inner, "|", 2)
+		tip := ""
+		if len(parts) == 2 {
+			tip = strings.TrimSpace(parts[1])
+		}
+		if tip == "" {
+			tip = "要我拍照看实物，还是截屏看当前屏幕？"
+		}
+		return CaptureModeAsk, CaptureTargetAmbiguous, tip, true
+	}
+
+	if strings.HasPrefix(innerUpper, "CAPTURE:CAMERA") {
+		parts := strings.SplitN(inner, "|", 2)
+		tip := ""
+		if len(parts) == 2 {
+			tip = strings.TrimSpace(parts[1])
+		}
+		if tip == "" {
+			tip = "请把物体放在画面中央，保持光线充足、避免逆光"
+		}
+		return CaptureModeCamera, "", tip, true
+	}
+
+	if strings.HasPrefix(innerUpper, "CAPTURE:SCREEN") {
+		parts := strings.SplitN(inner, "|", 3)
+		hint := CaptureTargetFocusedScreen
+		tip := ""
+		if len(parts) >= 2 {
+			switch strings.ToLower(strings.TrimSpace(parts[1])) {
+			case CaptureTargetActiveWindow:
+				hint = CaptureTargetActiveWindow
+			case CaptureTargetAmbiguous:
+				hint = CaptureTargetAmbiguous
+			case CaptureTargetFocusedScreen:
+				hint = CaptureTargetFocusedScreen
+			}
+		}
+		if len(parts) >= 3 {
+			tip = strings.TrimSpace(parts[2])
+		}
+		if tip == "" {
+			tip = screenFramingTipForHint("", hint)
+		}
+		return CaptureModeScreen, hint, tip, true
+	}
+
+	return "", "", "", false
 }
 
 // SummarizeTaskReport converts a raw completed/failed agent reply into a short,
@@ -1014,6 +1519,9 @@ func (c *CompanionBrain) armMainIdleTimerLocked() {
 			if proc, ok := c.backend.(*persistentAGYProcess); ok {
 				proc.stopLocked()
 			}
+			if vproc, ok := c.visionBackend.(*persistentAGYProcess); ok {
+				vproc.stopLocked()
+			}
 		}
 		c.mu.Unlock()
 	})
@@ -1051,9 +1559,13 @@ func (c *CompanionBrain) Close() {
 		c.idleTimer = nil
 	}
 	backend := c.backend
+	visionBackend := c.visionBackend
 	c.mu.Unlock()
 	if backend != nil {
 		backend.Close()
+	}
+	if visionBackend != nil {
+		visionBackend.Close()
 	}
 }
 
@@ -1067,9 +1579,13 @@ func (c *CompanionBrain) Shutdown() {
 		c.idleTimer = nil
 	}
 	backend := c.backend
+	visionBackend := c.visionBackend
 	c.mu.Unlock()
 	if backend != nil {
 		backend.Close()
+	}
+	if visionBackend != nil {
+		visionBackend.Close()
 	}
 }
 
@@ -1255,6 +1771,15 @@ var companionModelCandidates = []string{
 	"",
 }
 
+// visionModelCandidates prioritizes Gemini 4 Neon (Low) for multimodal spatial localization
+// (empirically 14/14 accurate inside dense worksheet blanks), falling back cleanly if unavailable.
+var visionModelCandidates = []string{
+	"gemini-4-neon-low",
+	"gemini-helium-medium",
+	"gemini-4-neon-medium",
+	"",
+}
+
 func buildCompanionAGYArgs(modelID string) []string {
 	args := []string{
 		"-p=",
@@ -1276,14 +1801,15 @@ const defaultMaxPersistentTurns = 8
 
 // persistentAGYProcess manages a long-lived `agy --input-format stream-json --output-format stream-json`.
 type persistentAGYProcess struct {
-	mu             sync.Mutex
-	turnMu         sync.Mutex
-	agyBin         string
-	onConv         func(string)
-	preferredModel string
-	modelIdx       int
-	maxTurns       int
-	turnsSent      int
+	mu                sync.Mutex
+	turnMu            sync.Mutex
+	agyBin            string
+	onConv            func(string)
+	defaultCandidates []string
+	preferredModel    string
+	modelIdx          int
+	maxTurns          int
+	turnsSent         int
 
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
@@ -1297,24 +1823,37 @@ type streamLine struct {
 }
 
 func newPersistentAGYProcess(agyBin string, onConv func(string)) *persistentAGYProcess {
+	return newPersistentAGYProcessWithCandidates(agyBin, nil, onConv)
+}
+
+func newPersistentAGYProcessWithCandidates(agyBin string, candidates []string, onConv func(string)) *persistentAGYProcess {
 	if agyBin == "" {
 		agyBin = "agy"
 	}
+	var copied []string
+	if len(candidates) > 0 {
+		copied = append([]string(nil), candidates...)
+	}
 	return &persistentAGYProcess{
-		agyBin:   agyBin,
-		onConv:   onConv,
-		maxTurns: defaultMaxPersistentTurns,
+		agyBin:            agyBin,
+		onConv:            onConv,
+		defaultCandidates: copied,
+		maxTurns:          defaultMaxPersistentTurns,
 	}
 }
 
 func (p *persistentAGYProcess) candidateModelsLocked() []string {
+	base := p.defaultCandidates
+	if len(base) == 0 {
+		base = companionModelCandidates
+	}
 	pref := strings.TrimSpace(p.preferredModel)
 	if pref == "" {
-		return companionModelCandidates
+		return base
 	}
-	out := make([]string, 0, 1+len(companionModelCandidates))
+	out := make([]string, 0, 1+len(base))
 	out = append(out, pref)
-	for _, cand := range companionModelCandidates {
+	for _, cand := range base {
 		if cand != pref {
 			out = append(out, cand)
 		}
@@ -1516,7 +2055,7 @@ func (p *persistentAGYProcess) SendTurn(ctx context.Context, prompt string, onDe
 	defer p.turnMu.Unlock()
 
 	for {
-		convID, err := p.sendTurnOnce(ctx, prompt, onDelta)
+		convID, err := p.sendTurnOnce(ctx, prompt, onDelta, false)
 		if err != nil && isInvalidModelSelectionErr(err) && ctx.Err() == nil {
 			p.stopLocked()
 			if p.advanceModelCandidate() {
@@ -1527,7 +2066,68 @@ func (p *persistentAGYProcess) SendTurn(ctx context.Context, prompt string, onDe
 	}
 }
 
-func (p *persistentAGYProcess) sendTurnOnce(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
+// SendVisionTurn persists images to 0600 temp files strictly for the duration of this turn,
+// instructs `agy` CLI to inspect them via `read_file`, and removes all temp files strictly
+// after SendTurn finishes or ctx cancellation + synchronous killAGYProcessGroup completes.
+func (p *persistentAGYProcess) SendVisionTurn(ctx context.Context, prompt string, images []ImageAttachment, onDelta func(delta string)) (string, error) {
+	paths := make([]string, 0, len(images))
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			for _, path := range paths {
+				_ = os.Remove(path)
+			}
+		})
+	}
+	defer cleanup()
+
+	var fullPrompt strings.Builder
+	fullPrompt.WriteString(strings.TrimSpace(prompt))
+	if len(images) > 0 {
+		fullPrompt.WriteString("\n\n[附带图片文件]\n")
+		for i, img := range images {
+			_, ext, ok := NormalizeImageMIME(img.MIMEType, img.Data)
+			if !ok {
+				return "", fmt.Errorf("invalid image attachment %d mime=%q", i+1, img.MIMEType)
+			}
+			tmp, err := os.CreateTemp("", captureTempPrefix+"*"+ext)
+			if err != nil {
+				return "", fmt.Errorf("create temp capture file: %w", err)
+			}
+			path := tmp.Name()
+			paths = append(paths, path)
+			if err := tmp.Chmod(0o600); err != nil {
+				_ = tmp.Close()
+				return "", fmt.Errorf("chmod temp capture file: %w", err)
+			}
+			if _, err := tmp.Write(img.Data); err != nil {
+				_ = tmp.Close()
+				return "", fmt.Errorf("write temp capture file: %w", err)
+			}
+			if err := tmp.Close(); err != nil {
+				return "", fmt.Errorf("close temp capture file: %w", err)
+			}
+			fmt.Fprintf(&fullPrompt, "- 图片 %d: %s\n", i+1, path)
+		}
+		fullPrompt.WriteString("请先调用 read_file 读取上述图片绝对路径后再回答用户问题；严禁在回复中输出临时文件路径。")
+	}
+
+	p.turnMu.Lock()
+	defer p.turnMu.Unlock()
+
+	for {
+		convID, err := p.sendTurnOnce(ctx, fullPrompt.String(), onDelta, len(images) > 0)
+		if err != nil && isInvalidModelSelectionErr(err) && ctx.Err() == nil {
+			p.stopLocked()
+			if p.advanceModelCandidate() {
+				continue
+			}
+		}
+		return convID, err
+	}
+}
+
+func (p *persistentAGYProcess) sendTurnOnce(ctx context.Context, prompt string, onDelta func(delta string), syncKillOnCancel bool) (string, error) {
 	if err := p.ensureStarted(); err != nil {
 		return "", err
 	}
@@ -1576,8 +2176,13 @@ func (p *persistentAGYProcess) sendTurnOnce(ctx context.Context, prompt string, 
 	for {
 		select {
 		case <-ctx.Done():
-			// Detach and asynchronously reclaim process on barge-in cancellation so next turn starts immediately.
-			p.detachAndKillAsync()
+			if syncKillOnCancel {
+				// Vision turns synchronously kill the subprocess group before defer removes 0600 temp images.
+				p.stopLocked()
+			} else {
+				// Detach and asynchronously reclaim process on barge-in cancellation so next turn starts immediately.
+				p.detachAndKillAsync()
+			}
 			return convID, ctx.Err()
 		case sl, ok := <-linesCh:
 			if !ok {

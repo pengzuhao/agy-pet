@@ -80,6 +80,9 @@ type Server struct {
 	cardSeq                 atomic.Uint64
 	lastLSConn              atomic.Bool
 
+	captureMu      sync.Mutex
+	pendingCapture *pendingCaptureSession
+
 	reportQueueMu   sync.Mutex
 	reportQueue     []queuedTaskReport
 	reportQueueGen  atomic.Uint64
@@ -189,6 +192,7 @@ func New(deps Dependencies) *Server {
 			return lsOK, pref, resolved
 		})
 	}
+	agy.CleanupStaleCaptureTempFiles()
 	s.registerRoutes()
 	go s.sessionReconcileLoop()
 	go s.runTaskReportWorker()
@@ -208,7 +212,9 @@ func (s *Server) AuthTokenPath() string {
 // Close cancels any in-flight voice/synthesis and background watcher goroutines cleanly during shutdown.
 func (s *Server) Close() {
 	s.closeCancel()
+	s.cancelPendingCapture("shutdown")
 	s.cancelVoiceTurn()
+	agy.CleanupStaleCaptureTempFiles()
 	if s.deps.AudioCache != nil {
 		s.deps.AudioCache.Close()
 	}
@@ -325,6 +331,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/voice/unload", s.handleVoiceUnload)
 	s.mux.HandleFunc("POST /api/voice/uninstall", s.handleVoiceUninstall)
 	s.mux.HandleFunc("POST /api/voice/input", s.handleVoiceInput)
+	s.mux.HandleFunc("POST /api/voice/capture-extend", s.handleVoiceCaptureExtend)
+	s.mux.HandleFunc("POST /api/voice/capture-result", s.handleVoiceCaptureResult)
 	s.mux.HandleFunc("POST /api/voice/transcribe", s.handleVoiceTranscribe)
 	s.mux.HandleFunc("POST /api/voice/dictation", s.handleVoiceDictation)
 	s.mux.HandleFunc("POST /api/voice/realtime/session", s.handleVoiceRealtimeSession)

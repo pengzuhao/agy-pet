@@ -47,17 +47,21 @@ final class HotkeyManager {
     /// Optional query telling `HotkeyManager` whether any voice capture/dictation is currently recording
     /// so `Esc` can cleanly cancel active captures.
     var isRecordingActiveProvider: (() -> Bool)?
+    /// Optional query telling `HotkeyManager` whether the Plan A capture overlay is active
+    /// so transient capture hotkeys (`Esc`, `Space`, `R`, `1`-`9`, `Tab`) take precedence.
+    var isCaptureOverlayActiveProvider: (() -> Bool)?
 
     // Voice callbacks
     var onPress: ((VoiceHotkeyMode) -> Void)?
     var onRelease: ((VoiceHotkeyMode) -> Void)?
     var onRealtimeVoiceEntry: (() -> Void)?
 
-    // Dictation & Escape callbacks
+    // Dictation, Capture Overlay & Escape callbacks
     var onDictationStart: ((_ locked: Bool) -> Void)?
     var onDictationStop: (() -> Void)?
     var onDictationCancel: (() -> Void)?
     var onDictationCycleTarget: (() -> Void)?
+    var onCaptureKeyDown: ((NSEvent) -> Bool)?
     var onEscapeCancel: (() -> Void)?
 
     private static let signature: OSType = 0x41475950 // 'AGYP'
@@ -460,6 +464,11 @@ final class HotkeyManager {
         if isRightOptionDown && !isDictationHoldActive && !isDictationLocked {
             cancelPendingDictationHold()
             rightOptionChordedWithOtherKey = true
+        }
+
+        // Plan A capture overlay transient hotkeys take precedence over dictation/voice Esc handling
+        if isCaptureOverlayActiveProvider?() == true, onCaptureKeyDown?(event) == true {
+            return true
         }
 
         let keyCode = Int(event.keyCode)

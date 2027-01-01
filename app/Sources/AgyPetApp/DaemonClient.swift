@@ -119,6 +119,8 @@ final class DaemonClient: @unchecked Sendable {
     var onLifecycleEvent: ((String) -> Void)?
     var onVoiceDetailCard: ((VoiceDetailCard) -> Void)?
     var onVoiceDegraded: ((VoiceDegradedEvent) -> Void)?
+    var onCaptureRequest: ((CaptureRequestEvent) -> Void)?
+    var onCaptureCancel: ((CaptureCancelEvent) -> Void)?
 
     private static let fallbackBaseURL: URL = {
         var comps = URLComponents()
@@ -788,6 +790,14 @@ final class DaemonClient: @unchecked Sendable {
             if let deg = try? decoder.decode(VoiceDegradedEvent.self, from: jsonData) {
                 await MainActor.run { self.onVoiceDegraded?(deg) }
             }
+        case "capture_request":
+            if let req = try? decoder.decode(CaptureRequestEvent.self, from: jsonData) {
+                await MainActor.run { self.onCaptureRequest?(req) }
+            }
+        case "capture_cancel":
+            if let cancel = try? decoder.decode(CaptureCancelEvent.self, from: jsonData) {
+                await MainActor.run { self.onCaptureCancel?(cancel) }
+            }
         case "quota":
             if let quota = try? decoder.decode(QuotaData.self, from: jsonData) {
                 await MainActor.run { self.onQuota?(quota) }
@@ -1222,6 +1232,51 @@ final class DaemonClient: @unchecked Sendable {
         }
         guard let data = await postJSON(path: "api/voice/input", body: body, timeout: 20) else { return nil }
         return try? JSONBridge.decoder.decode(VoiceInputResponse.self, from: data)
+    }
+
+    /// Uploads a Plan A native capture result (or cancel/denied/text_only status) to `/api/voice/capture-result`.
+    /// Returns the HTTP status code, or `0` on encoding/network error.
+    @discardableResult
+    func sendCaptureResult(_ payload: CaptureResultPayload) async -> Int {
+        guard let jsonData = try? JSONBridge.encoder.encode(payload) else {
+            return 0
+        }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/voice/capture-result"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+        do {
+            let (_, resp) = try await performDataRequest(req)
+            return (resp as? HTTPURLResponse)?.statusCode ?? 0
+        } catch {
+            return 0
+        }
+    }
+
+    /// Extends the daemon's pending capture deadline when transitioning between interactive stages
+    /// (e.g. ask -> camera countdown, TCC permission prompt, freeze-crop, or retake).
+    @discardableResult
+    func extendCaptureDeadline(gen: UInt64, stage: String, extendMs: Int) async -> Int {
+        let body: [String: Any] = [
+            "gen": gen,
+            "stage": stage,
+            "extendMs": extendMs
+        ]
+        guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else {
+            return 0
+        }
+        var req = URLRequest(url: baseURL.appendingPathComponent("api/voice/capture-extend"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 5
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = jsonData
+        do {
+            let (_, resp) = try await performDataRequest(req)
+            return (resp as? HTTPURLResponse)?.statusCode ?? 0
+        } catch {
+            return 0
+        }
     }
 
     /// Queries the reserved future realtime voice session endpoint (`POST /api/voice/realtime/session`).

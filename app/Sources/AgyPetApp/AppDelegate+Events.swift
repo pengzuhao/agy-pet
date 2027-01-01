@@ -10,6 +10,7 @@ extension AppDelegate {
             self.bubbleController.updateAnchor(petFrame: frame, bubbleOffsetY: self.petController.bubbleOffsetY)
             self.voiceCapsuleController.updateAnchor(petFrame: frame)
             self.detailCardController.updateAnchor(petFrame: frame)
+            self.captureCoordinator.updatePetAnchor(petFrame: frame)
         }
 
         petController.onScaleChangedByGesture = { [weak self] newScale in
@@ -181,6 +182,7 @@ extension AppDelegate {
                 self.syncShowcaseUI()
                 self.activeVoiceTurnGen = 0
                 self.lastCompletedVoiceTurnGen = 0
+                self.captureCoordinator.cancel(reason: "disconnect", notifyDaemon: false)
             }
             self.statusBarController.updateIcon(state: self.petController.currentState, connected: connected)
             if connected {
@@ -296,6 +298,19 @@ extension AppDelegate {
             guard let self = self else { return }
             let msg = evt.message.isEmpty ? "本地语音引擎已降级" : evt.message
             self.onVoiceDegraded?(true, msg)
+        }
+
+        daemon.onCaptureRequest = { [weak self] req in
+            guard let self = self else { return }
+            let prevActiveGen = self.activeVoiceTurnGen
+            self.captureCoordinator.handleCaptureRequest(req)
+            if self.captureCoordinator.activeGen == req.gen && req.gen > prevActiveGen {
+                self.activeVoiceTurnGen = req.gen
+            }
+        }
+
+        daemon.onCaptureCancel = { [weak self] cancel in
+            self?.captureCoordinator.handleCaptureCancel(cancel)
         }
 
         daemon.onVoiceTurnDone = { [weak self] done in

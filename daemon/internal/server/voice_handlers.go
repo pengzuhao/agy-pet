@@ -268,12 +268,24 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// mode == "auto": fast-path explicit showcase requests, otherwise consult slimmed CompanionBrain.
+	// mode == "auto": fast-path explicit showcase & high/medium-confidence vision capture intents,
+	// otherwise consult slimmed CompanionBrain.
 	if agy.IsShowcaseIntent(text) {
 		go s.runVoiceShowcase(turnCtx, turnGen, cfg, p)
 		writeJSON(w, http.StatusOK, voiceInputResponse{
 			OK:    true,
 			Route: "showcase",
+			Gen:   turnGen,
+		})
+		return
+	}
+
+	visIntent := agy.DetectVisionIntent(text)
+	if visIntent.NeedCapture {
+		ev := s.startPendingCapture(turnCtx, turnGen, cfg, p, target, visIntent.Mode, visIntent.TargetHint, visIntent.FramingTip, text)
+		writeJSON(w, http.StatusOK, voiceInputResponse{
+			OK:    true,
+			Route: "capture_" + ev.Mode,
 			Gen:   turnGen,
 		})
 		return
@@ -293,44 +305,15 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	verbosityOverride, cmdTextOnly := agy.DetectVerbosityCommand(text)
-	forceTextOnly := cmdTextOnly || strings.EqualFold(cfg.VoiceVerbosity, model.VoiceVerbosityTextOnly)
-	maxSpokenRunes := maxSpokenRunesForVerbosity(cfg.VoiceVerbosity, verbosityOverride)
+	dynamicPrompt, compCtx, forceTextOnly, maxSpokenRunes := s.buildCompanionPromptInputs(cfg, p, text, visIntent.SuppressCapture)
 
 	sentCh := make(chan string, 32)
 	splitter := agy.NewNaturalSentenceSplitter(10, maxSpokenRunes)
 	emotion := p.EmotionForState(model.StateSpeaking)
 	var showcaseRequested atomic.Bool
+	var captureRequested atomic.Bool
 
-	go s.consumeSpeechQueue(turnCtx, turnGen, sentCh, cfg.VoiceID, emotion, &showcaseRequested)
-
-	var activePack *model.PackManifest
-	var packSelfName, packBio string
-	if s.deps.PackLoader != nil {
-		if pk, ok := s.deps.PackLoader.Get(cfg.PackID); ok {
-			activePack = &pk
-			packSelfName = pk.SelfName
-			packBio = pk.CharacterBio
-		}
-	}
-	now := time.Now()
-	rtCtx := personas.RuntimeContext{
-		Now:               now,
-		MoodScore:         s.deps.Machine.MoodScore(),
-		SessionsSummary:   s.deps.Machine.SessionsSummary(),
-		VerbosityOverride: verbosityOverride,
-		ForceTextOnly:     forceTextOnly,
-	}
-	dynamicPrompt := personas.BuildSystemPrompt(p, activePack, cfg, rtCtx)
-	compCtx := agy.CompanionContext{
-		PackSelfName:      packSelfName,
-		PackBio:           packBio,
-		SessionsSummary:   rtCtx.SessionsSummary,
-		VoiceVerbosity:    cfg.VoiceVerbosity,
-		VerbosityOverride: verbosityOverride,
-		ForceTextOnly:     forceTextOnly,
-		Now:               now,
-	}
+	go s.consumeSpeechQueueFull(turnCtx, turnGen, sentCh, cfg.VoiceID, emotion, &showcaseRequested, &captureRequested, "", 0, "chat", model.BubbleSource{})
 
 	go func() {
 		defer close(sentCh)
@@ -342,6 +325,19 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 			text,
 			func(route string, dispatchPrompt string) {
 				switch route {
+				case "capture_camera":
+					captureRequested.Store(true)
+					s.startPendingCapture(turnCtx, turnGen, cfg, p, target, agy.CaptureModeCamera, "", dispatchPrompt, text)
+					reportRoute("capture_camera", "")
+				case "capture_screen":
+					captureRequested.Store(true)
+					hint, tip, _ := strings.Cut(dispatchPrompt, "|")
+					s.startPendingCapture(turnCtx, turnGen, cfg, p, target, agy.CaptureModeScreen, hint, tip, text)
+					reportRoute("capture_screen", "")
+				case "capture_ask":
+					captureRequested.Store(true)
+					s.startPendingCapture(turnCtx, turnGen, cfg, p, target, agy.CaptureModeAsk, agy.CaptureTargetAmbiguous, dispatchPrompt, text)
+					reportRoute("capture_ask", "")
 				case "dispatch":
 					rName, convID, dErr := s.dispatchVoiceTaskMultiAgent(turnCtx, cfg, p, dispatchPrompt, target, turnCtx, turnGen)
 					s.broadcastLSStatusIfChanged()
@@ -374,6 +370,10 @@ func (s *Server) handleVoiceInput(w http.ResponseWriter, r *http.Request) {
 				}
 			},
 		)
+		if captureRequested.Load() {
+			reportRoute("capture_"+reply.CaptureMode, "")
+			return
+		}
 		if err != nil && turnCtx.Err() == nil && s.voiceGen.Load() == turnGen {
 			log.Printf("companion brain turn failed (falling back): %v", err)
 			if agy.IsStopShowcaseIntent(text) {

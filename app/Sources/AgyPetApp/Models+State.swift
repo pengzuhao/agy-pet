@@ -539,6 +539,66 @@ enum VoiceVerbosity: String, Codable, CaseIterable, Sendable {
     }
 }
 
+struct VisionCardAnnotation: Codable, Equatable, Identifiable, Sendable {
+    let id: String
+    let kind: String          // answer | correct | wrong | unclear | note
+    let text: String
+    var box2d: [Int]          // [ymin, xmin, ymax, xmax] normalized 0..1000
+    var correctionBox2d: [Int]? // optional adjacent target for ✓ or corrected answer
+    let note: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, kind, text, note
+        case box2d
+        case box_2d
+        case correctionBox2d
+        case correction_box_2d
+    }
+
+    init(
+        id: String = UUID().uuidString,
+        kind: String = "answer",
+        text: String,
+        box2d: [Int],
+        correctionBox2d: [Int]? = nil,
+        note: String = ""
+    ) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.box2d = box2d
+        self.correctionBox2d = correctionBox2d
+        self.note = note
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? c.decode(String.self, forKey: .id)) ?? UUID().uuidString
+        self.kind = (try? c.decode(String.self, forKey: .kind)) ?? "answer"
+        self.text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        self.box2d = (try? c.decode([Int].self, forKey: .box2d))
+            ?? (try? c.decode([Int].self, forKey: .box_2d)) ?? []
+        let corr = (try? c.decodeIfPresent([Int].self, forKey: .correctionBox2d))
+            ?? (try? c.decodeIfPresent([Int].self, forKey: .correction_box_2d))
+        self.correctionBox2d = (corr?.count == 4) ? corr : nil
+        self.note = (try? c.decode(String.self, forKey: .note)) ?? ""
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(text, forKey: .text)
+        try c.encode(box2d, forKey: .box2d)
+        if let corr = correctionBox2d, corr.count == 4 {
+            try c.encode(corr, forKey: .correctionBox2d)
+        }
+        if !note.isEmpty {
+            try c.encode(note, forKey: .note)
+        }
+    }
+}
+
 struct VoiceDetailCard: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let gen: UInt64
@@ -546,12 +606,16 @@ struct VoiceDetailCard: Codable, Equatable, Identifiable, Sendable {
     let title: String
     let voiceSummary: String
     let markdownBody: String
+    let renderMode: String?     // nil | "annotated_image"
+    let annotations: [VisionCardAnnotation]
     let timestamp: String
 
     enum CodingKeys: String, CodingKey {
         case id, gen, level, title
         case voiceSummary, voice_summary
         case markdownBody, markdown_body
+        case renderMode, render_mode
+        case annotations
         case timestamp
     }
 
@@ -562,6 +626,8 @@ struct VoiceDetailCard: Codable, Equatable, Identifiable, Sendable {
         title: String = "",
         voiceSummary: String = "",
         markdownBody: String = "",
+        renderMode: String? = nil,
+        annotations: [VisionCardAnnotation] = [],
         timestamp: String = ""
     ) {
         self.id = id
@@ -570,6 +636,8 @@ struct VoiceDetailCard: Codable, Equatable, Identifiable, Sendable {
         self.title = title
         self.voiceSummary = voiceSummary
         self.markdownBody = markdownBody
+        self.renderMode = renderMode
+        self.annotations = annotations
         self.timestamp = timestamp
     }
 
@@ -583,6 +651,9 @@ struct VoiceDetailCard: Codable, Equatable, Identifiable, Sendable {
             ?? (try? c.decode(String.self, forKey: .voice_summary)) ?? ""
         self.markdownBody = (try? c.decode(String.self, forKey: .markdownBody))
             ?? (try? c.decode(String.self, forKey: .markdown_body)) ?? ""
+        self.renderMode = (try? c.decodeIfPresent(String.self, forKey: .renderMode))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .render_mode))
+        self.annotations = (try? c.decode([VisionCardAnnotation].self, forKey: .annotations)) ?? []
         self.timestamp = (try? c.decode(String.self, forKey: .timestamp)) ?? ""
     }
 
@@ -594,6 +665,10 @@ struct VoiceDetailCard: Codable, Equatable, Identifiable, Sendable {
         try c.encode(title, forKey: .title)
         try c.encode(voiceSummary, forKey: .voiceSummary)
         try c.encode(markdownBody, forKey: .markdownBody)
+        try c.encodeIfPresent(renderMode, forKey: .renderMode)
+        if !annotations.isEmpty {
+            try c.encode(annotations, forKey: .annotations)
+        }
         try c.encode(timestamp, forKey: .timestamp)
     }
 }

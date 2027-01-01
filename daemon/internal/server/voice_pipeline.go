@@ -65,10 +65,30 @@ func (s *Server) consumeSpeechQueueWithSource(
 	bubbleKind string,
 	src model.BubbleSource,
 ) {
+	s.consumeSpeechQueueFull(ctx, gen, sentences, voiceID, emotion, showcaseFlag, nil, finalState, finalFallback, bubbleKind, src)
+}
+
+func (s *Server) consumeSpeechQueueFull(
+	ctx context.Context,
+	gen uint64,
+	sentences <-chan string,
+	voiceID string,
+	emotion model.Emotion,
+	showcaseFlag *atomic.Bool,
+	captureFlag *atomic.Bool,
+	finalState model.PetState,
+	finalFallback time.Duration,
+	bubbleKind string,
+	src model.BubbleSource,
+) {
 	if strings.TrimSpace(bubbleKind) == "" {
 		bubbleKind = "chat"
 	}
-	defer s.finishVoiceTurn(gen)
+	defer func() {
+		if captureFlag == nil || !captureFlag.Load() {
+			s.finishVoiceTurn(gen)
+		}
+	}()
 	first := true
 	emittedAudio := false
 	voiceID = voices.ResolveVoiceID(voiceID)
@@ -161,6 +181,10 @@ func (s *Server) consumeSpeechQueueWithSource(
 			emittedAudio = true
 			first = false
 		}
+	}
+
+	if captureFlag != nil && captureFlag.Load() {
+		return
 	}
 
 	if showcaseFlag != nil && showcaseFlag.Load() {
@@ -767,6 +791,7 @@ func (s *Server) cancelTTSOnlySync(ttsMgr *tts.Manager) {
 }
 
 func (s *Server) beginVoiceTurn() (context.Context, uint64) {
+	s.cancelPendingCapture("barge_in")
 	s.voiceMu.Lock()
 	hadActive := s.voiceCancel != nil
 	if s.voiceCancel != nil {
@@ -823,6 +848,7 @@ func (s *Server) finishVoiceTurn(gen uint64) {
 
 func (s *Server) cancelVoiceTurn() bool {
 	s.clearPendingTaskReports()
+	s.cancelPendingCapture("stop")
 	s.voiceMu.Lock()
 	wasActive := s.voiceCancel != nil
 	if s.voiceCancel != nil {

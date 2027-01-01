@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,6 +116,44 @@ func (d *DirectLLMBackend) Enabled() bool {
 
 // SendTurn streams chat completion deltas via SSE and stops immediately on ctx.Cancel().
 func (d *DirectLLMBackend) SendTurn(ctx context.Context, prompt string, onDelta func(delta string)) (string, error) {
+	return d.sendChatCompletions(ctx, []any{
+		map[string]string{"role": "user", "content": prompt},
+	}, onDelta)
+}
+
+// SendVisionTurn streams multimodal OpenAI Vision chat completion deltas via SSE using
+// pure in-memory base64 data URLs (zero disk writes) and stops immediately on ctx.Cancel().
+func (d *DirectLLMBackend) SendVisionTurn(ctx context.Context, prompt string, images []ImageAttachment, onDelta func(delta string)) (string, error) {
+	if len(images) == 0 {
+		return d.SendTurn(ctx, prompt, onDelta)
+	}
+	content := make([]map[string]any, 0, 1+len(images))
+	content = append(content, map[string]any{
+		"type": "text",
+		"text": prompt,
+	})
+	for _, img := range images {
+		mime, _, ok := NormalizeImageMIME(img.MIMEType, img.Data)
+		if !ok {
+			return "", fmt.Errorf("invalid image attachment mime=%q", img.MIMEType)
+		}
+		dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
+		content = append(content, map[string]any{
+			"type": "image_url",
+			"image_url": map[string]any{
+				"url": dataURL,
+			},
+		})
+	}
+	return d.sendChatCompletions(ctx, []any{
+		map[string]any{
+			"role":    "user",
+			"content": content,
+		},
+	}, onDelta)
+}
+
+func (d *DirectLLMBackend) sendChatCompletions(ctx context.Context, messages []any, onDelta func(delta string)) (string, error) {
 	if d == nil || d.cfgFn == nil {
 		return "", errors.New("direct streaming llm disabled")
 	}
@@ -131,11 +170,9 @@ func (d *DirectLLMBackend) SendTurn(ctx context.Context, prompt string, onDelta 
 		mdl = "gpt-4o-mini"
 	}
 	body, err := json.Marshal(map[string]any{
-		"model":  mdl,
-		"stream": true,
-		"messages": []map[string]string{
-			{"role": "user", "content": prompt},
-		},
+		"model":    mdl,
+		"stream":   true,
+		"messages": messages,
 	})
 	if err != nil {
 		return "", err

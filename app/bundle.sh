@@ -418,6 +418,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
   <string>AGY Pet 需要访问麦克风以支持按住快捷键与桌面伴侣语音对话和派发任务。</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>AGY Pet 使用 macOS 离线语音识别将你的中文语音实时转换为对话与指令。</string>
+  <key>NSCameraUsageDescription</key>
+  <string>AGY Pet 仅在你通过语音请求宠物拍照看图时使用摄像头，绝不后台静默开启，也不会保存照片到本地。</string>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>

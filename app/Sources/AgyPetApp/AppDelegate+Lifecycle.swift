@@ -50,6 +50,7 @@ extension AppDelegate {
         bubbleController.updateAnchor(petFrame: petController.panel.frame, bubbleOffsetY: petController.bubbleOffsetY)
         voiceCapsuleController.updateAnchor(petFrame: petController.panel.frame)
         detailCardController.updateAnchor(petFrame: petController.panel.frame)
+        captureCoordinator.updatePetAnchor(petFrame: petController.panel.frame)
         applyConfigLocally(config, updatePack: true, forceAll: true)
         if config.petWindowEnabled {
             petController.show()
@@ -85,6 +86,9 @@ extension AppDelegate {
         petController.stopMouseTracking()
         stopLocalShowcase()
         hotkeyManager.unregister()
+        captureCoordinator.shutdown()
+        capturedVisionImagesByGen.removeAll()
+        capturedVisionImageOrder.removeAll()
         voiceRecognizer.cancel()
         audioManager.bargeIn()
         if !isRelaunching {
@@ -771,6 +775,7 @@ extension AppDelegate {
             voiceCapsuleController.applyAntiScreenshare(newConfig.antiScreenshare)
             detailCardController.applyAntiScreenshare(newConfig.antiScreenshare)
             transcriptDrawerController.applyAntiScreenshare(newConfig.antiScreenshare)
+            captureCoordinator.applyAntiScreenshare(newConfig.antiScreenshare)
         }
         if forceAll || abs(prevConfig.scale - newConfig.scale) >= 0.0001 {
             petController.setScale(newConfig.scale)

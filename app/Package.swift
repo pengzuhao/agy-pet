@@ -30,7 +30,8 @@ let package = Package(
                 .linkedFramework("IOKit"),
                 .linkedFramework("Network"),
                 .linkedFramework("CoreAudio"),
-                .linkedFramework("CoreMediaIO")
+                .linkedFramework("CoreMediaIO"),
+                .linkedFramework("ScreenCaptureKit")
             ]
         ),
         .testTarget(

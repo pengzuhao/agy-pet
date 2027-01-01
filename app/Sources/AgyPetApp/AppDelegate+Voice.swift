@@ -164,6 +164,45 @@ extension AppDelegate {
             return self.activeVoiceMode != nil || self.isDictationRecording || self.voiceRecognizer.isListening
         }
 
+        hotkeyManager.isCaptureOverlayActiveProvider = { [weak self] in
+            self?.captureCoordinator.isOverlayActive ?? false
+        }
+
+        hotkeyManager.onCaptureKeyDown = { [weak self] event in
+            self?.captureCoordinator.handleKeyDown(event) ?? false
+        }
+
+        captureCoordinator.sendCaptureResult = { [weak self] payload in
+            await self?.daemon.sendCaptureResult(payload) ?? 0
+        }
+
+        captureCoordinator.extendCaptureDeadline = { [weak self] gen, stage, extendMs in
+            await self?.daemon.extendCaptureDeadline(gen: gen, stage: stage, extendMs: extendMs) ?? 0
+        }
+
+        captureCoordinator.onImageCommitted = { [weak self] gen, data in
+            guard let self = self, gen > 0 else { return }
+            self.capturedVisionImagesByGen[gen] = data
+            self.capturedVisionImageOrder.removeAll(where: { $0 == gen })
+            self.capturedVisionImageOrder.append(gen)
+            while self.capturedVisionImageOrder.count > Self.maxVisionImageCacheCount {
+                let oldest = self.capturedVisionImageOrder.removeFirst()
+                self.capturedVisionImagesByGen.removeValue(forKey: oldest)
+            }
+        }
+
+        captureCoordinator.showToast = { [weak self] text, dur in
+            self?.bubbleController.showToast(text, duration: dur, forceShow: true)
+        }
+
+        captureCoordinator.activeTurnGenProvider = { [weak self] in
+            self?.activeVoiceTurnGen ?? 0
+        }
+
+        captureCoordinator.lastCompletedTurnGenProvider = { [weak self] in
+            self?.lastCompletedVoiceTurnGen ?? 0
+        }
+
         hotkeyManager.onPress = { [weak self] mode in
             self?.beginVoiceCapture(mode: mode)
         }
@@ -207,6 +246,7 @@ extension AppDelegate {
     // MARK: - Stop One-Way TTS Playback (AudioManager only)
 
     func stopAllSpeech(clearBubbles: Bool) {
+        captureCoordinator.cancel(reason: "barge_in", notifyDaemon: false)
         if activeVoiceTurnGen > lastCompletedVoiceTurnGen {
             lastCompletedVoiceTurnGen = activeVoiceTurnGen
         }
@@ -269,6 +309,7 @@ extension AppDelegate {
         if isDictationRecording {
             cancelDictationCapture()
         }
+        captureCoordinator.cancel(reason: "barge_in", notifyDaemon: false)
 
         stopLocalShowcase()
         clickCaptureSilenceTimer?.invalidate()
@@ -646,6 +687,7 @@ extension AppDelegate {
         if activeVoiceMode != nil {
             cancelVoiceCapture()
         }
+        captureCoordinator.cancel(reason: "barge_in", notifyDaemon: false)
         if audioManager.isBusy {
             stopAllSpeech(clearBubbles: false)
         }
@@ -1021,7 +1063,8 @@ extension AppDelegate {
             guard let self = self else { return }
             if let card = self.detailCardCache[cardId] ?? (self.latestDetailCard?.id == cardId ? self.latestDetailCard : nil) {
                 self.detailCardController.updateAnchor(petFrame: self.petController.panel.frame)
-                self.detailCardController.show(card: card, keepPinState: true)
+                let baseImg = self.capturedVisionImagesByGen[card.gen].flatMap { NSImage(data: $0) }
+                self.detailCardController.show(card: card, keepPinState: true, baseImage: baseImg)
             } else {
                 self.bubbleController.showToast("该轮次的详情卡缓存已过期", duration: 2.0)
             }
@@ -1039,7 +1082,8 @@ extension AppDelegate {
             guard let self = self else { return }
             self.cacheDetailCard(card)
             self.detailCardController.updateAnchor(petFrame: self.petController.panel.frame)
-            self.detailCardController.show(card: card)
+            let baseImg = self.capturedVisionImagesByGen[card.gen].flatMap { NSImage(data: $0) }
+            self.detailCardController.show(card: card, baseImage: baseImg)
         }
 
         onVoiceTranscriptUpdated = { [weak self] entries in

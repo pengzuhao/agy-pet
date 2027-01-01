@@ -78,6 +78,21 @@ func (s *Server) emitVoiceTurnDoneEvent(gen uint64, hasAudio bool, route string)
 	})
 }
 
+func (s *Server) emitCaptureRequest(ev model.CaptureRequestEvent) {
+	if strings.TrimSpace(ev.EventID) == "" {
+		ev.EventID = nextVoiceEventID("cap")
+	}
+	s.broadcastEvent("capture_request", ev)
+}
+
+func (s *Server) emitCaptureCancel(gen uint64, reason string) {
+	s.broadcastEvent("capture_cancel", model.CaptureCancelEvent{
+		EventID: nextVoiceEventID("capcancel"),
+		Gen:     gen,
+		Reason:  reason,
+	})
+}
+
 func (s *Server) broadcastLSStatusIfChanged() {
 	if s.deps.Dispatcher == nil || s.deps.Hub == nil {
 		return

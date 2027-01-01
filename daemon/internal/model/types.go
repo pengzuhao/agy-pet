@@ -644,16 +644,49 @@ type VoiceTurnDoneEvent struct {
 	Degraded bool   `json:"degraded,omitempty"`
 }
 
+// VisionCardAnnotation describes one normalized [ymin, xmin, ymax, xmax] (0..1000) overlay
+// drawn directly on top of the original captured worksheet/photo image.
+type VisionCardAnnotation struct {
+	ID              string  `json:"id"`
+	Kind            string  `json:"kind"` // answer | correct | wrong | unclear | note
+	Text            string  `json:"text"`
+	Box2D           [4]int  `json:"box2d"`
+	CorrectionBox2D *[4]int `json:"correctionBox2d,omitempty"`
+	Note            string  `json:"note,omitempty"`
+}
+
 // VoiceDetailCardEvent is broadcast via SSE ("voice_detail_card") and WS ("detail_card")
-// for L3 / text_only dual-track replies so the UI displays full Markdown while speech stays concise.
+// for L3 / text_only dual-track replies so the UI displays full Markdown or an annotated original image.
 type VoiceDetailCardEvent struct {
-	ID           string `json:"id"`
+	ID           string                 `json:"id"`
+	Gen          uint64                 `json:"gen"`
+	Level        string                 `json:"level"`
+	Title        string                 `json:"title"`
+	VoiceSummary string                 `json:"voice_summary"`
+	MarkdownBody string                 `json:"markdown_body"`
+	RenderMode   string                 `json:"render_mode,omitempty"`
+	Annotations  []VisionCardAnnotation `json:"annotations,omitempty"`
+	Timestamp    string                 `json:"timestamp"`
+}
+
+// CaptureRequestEvent is broadcast via SSE ("capture_request") when the companion
+// needs the native app to capture a camera frame, capture a screen/window, or show a confirmation bar.
+type CaptureRequestEvent struct {
+	EventID      string `json:"eventId"`
 	Gen          uint64 `json:"gen"`
-	Level        string `json:"level"`
-	Title        string `json:"title"`
-	VoiceSummary string `json:"voice_summary"`
-	MarkdownBody string `json:"markdown_body"`
-	Timestamp    string `json:"timestamp"`
+	Mode         string `json:"mode"`                 // camera | screen | ask
+	TargetHint   string `json:"targetHint,omitempty"` // active_window | focused_screen | ambiguous
+	FramingTip   string `json:"framingTip,omitempty"`
+	OriginalText string `json:"originalText,omitempty"`
+	ExpiresInMs  int    `json:"expiresInMs"`
+}
+
+// CaptureCancelEvent is broadcast via SSE ("capture_cancel") to tear down any active
+// capture overlay/camera session immediately on barge-in, timeout, stop, or shutdown.
+type CaptureCancelEvent struct {
+	EventID string `json:"eventId"`
+	Gen     uint64 `json:"gen"`
+	Reason  string `json:"reason"` // barge_in | timeout | stop | shutdown
 }
 
 // QuotaItem represents one quota bucket.

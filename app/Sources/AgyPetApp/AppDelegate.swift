@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let voiceRecognizer = VoiceRecognizer(localeIdentifier: "zh-CN")
     let dictationInjector = DictationInjector()
     let hotkeyManager = HotkeyManager()
+    let captureCoordinator = CaptureCoordinator()
     var realtimeVoiceSession: any RealtimeVoiceSession = UnconfiguredRealtimeVoiceSession()
 
     let petController = PetPanelController()
@@ -70,10 +71,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Transcript history, L3 Detail Card & Provider status
     static let maxDetailCardCacheCount = 40
+    static let maxVisionImageCacheCount = 6
     var voiceTranscriptHistory: [VoiceTranscriptEntry] = []
     var latestDetailCard: VoiceDetailCard?
     var detailCardCache: [String: VoiceDetailCard] = [:]
     var detailCardCacheOrder: [String] = []
+    var capturedVisionImagesByGen: [UInt64: Data] = [:]
+    var capturedVisionImageOrder: [UInt64] = []
     var voiceProviderStatus: VoiceProviderStatus?
 
     // UI callbacks for Voice panels
