@@ -429,8 +429,48 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> Applying stable ad-hoc code signature (${BUNDLE_ID})..."
-codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+LOCAL_CERT_NAME="${AGY_PET_LOCAL_CERT_NAME:-AgyPet Local Signing}"
+SIGN_IDENTITY=""
+SIGN_MODE=""
+
+if [[ -n "${AGY_PET_SIGN_IDENTITY:-}" ]]; then
+  SIGN_IDENTITY="${AGY_PET_SIGN_IDENTITY}"
+  SIGN_MODE="explicit"
+elif [[ -z "${CI:-}" ]]; then
+  LOGIN_KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
+  SIGN_IDENTITY="$(
+    { security find-identity -v -p codesigning "$LOGIN_KEYCHAIN" 2>/dev/null \
+      || security find-identity -v -p codesigning 2>/dev/null \
+      || true; } \
+      | awk -v pat="\"${LOCAL_CERT_NAME}\"" 'index($0, pat) { print $2; exit }'
+  )"
+  if [[ -n "$SIGN_IDENTITY" ]]; then
+    SIGN_MODE="local-cert"
+  fi
+fi
+
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY="-"
+  SIGN_MODE="ad-hoc"
+fi
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "==> Applying ad-hoc code signature (${BUNDLE_ID})..."
+  if [[ -z "${CI:-}" ]]; then
+    echo "    Tip: run ./scripts/setup-local-signing.sh once to keep macOS TCC permissions across rebuilds."
+  fi
+  codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+else
+  echo "==> Applying stable code signature (${BUNDLE_ID}, identity=${SIGN_IDENTITY}, mode=${SIGN_MODE})..."
+  if [[ "$SIGN_MODE" == "explicit" && "$SIGN_IDENTITY" == *"Developer ID"* ]]; then
+    codesign --force --deep --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+  else
+    codesign --force --deep --sign "$SIGN_IDENTITY" --timestamp=none --identifier "$BUNDLE_ID" "$APP_BUNDLE"
+  fi
+fi
+
+echo "==> Verifying code signature..."
+codesign --verify --deep --strict "$APP_BUNDLE"
 
 INSTALLED_APP="/Applications/${APP_NAME}.app"
 if [[ -z "${CI:-}" && "${AGY_PET_SKIP_APPLICATIONS_SYNC:-0}" != "1" && -w "/Applications" ]]; then
