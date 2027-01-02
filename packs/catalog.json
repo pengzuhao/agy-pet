@@ -3,6 +3,36 @@
   "releaseTag": "packs-v1",
   "packs": [
     {
+      "id": "grok-v3",
+      "name": "Grok 娘 v3 · 暗夜傲娇大小姐",
+      "emoji": "🦇",
+      "tagline": "超清 2D 番剧 v3：1280×2560 透明 24fps（300% 点对点锐利）· 360° 红裙旋身 + 皇冠歪扶正 + 背身冷战偷瞄 + 对称双爱心袜带",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 221,
+      "recommendedPersonaId": "sarcastic_buddy",
+      "recommendedVoiceId": "lazy_oneesan",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/grok-v3.png",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-grok-v3.tar.gz",
+      "sha256": "e098cee4daa156aa9c4df3520575e9c80c6f46ef86fa509183ff1519f464d5a2",
+      "aliases": []
+    },
+    {
+      "id": "gemini-v3",
+      "name": "Gemini 娘 v3 · 星穹大尾猫娘",
+      "emoji": "✨",
+      "tagline": "超清 2D 番剧 v3：1280×2560 透明 24fps（300% 点对点锐利）· 大尾螺旋 360° + 追尾转晕 + 露背小坏猫 Wink + 飞机耳炸毛",
+      "motionCount": 16,
+      "defaultBuiltIn": false,
+      "sizeMB": 217,
+      "recommendedPersonaId": "tsundere_cat",
+      "recommendedVoiceId": "neko_sweet",
+      "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/gemini-v3.png",
+      "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-gemini-v3.tar.gz",
+      "sha256": "5ed8040b5e152e443a3ca1a6e7151d805e233468feb43baaec87ce7a8a8d9ca3",
+      "aliases": []
+    },
+    {
       "id": "dafeiyu",
       "name": "大肥鱼 · 干饭 DeepSeek",
       "emoji": "🐋",

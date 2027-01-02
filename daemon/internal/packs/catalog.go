@@ -23,10 +23,10 @@ import (
 )
 
 const (
-	// MaxInstallArchiveBytes caps online pack .tar.gz downloads at 100 MiB.
-	MaxInstallArchiveBytes int64 = 100 << 20
+	// MaxInstallArchiveBytes caps online pack .tar.gz downloads at 500 MiB.
+	MaxInstallArchiveBytes int64 = 500 << 20
 	// MaxInstallUnpackedBytes caps unpacked pack size to guard against gzip/tar bombs.
-	MaxInstallUnpackedBytes int64 = 250 << 20
+	MaxInstallUnpackedBytes int64 = 800 << 20
 	maxInstallFiles               = 500
 )
 
@@ -35,7 +35,7 @@ var (
 	ErrCatalogMissingDownload = errors.New("catalog entry has no downloadUrl")
 	ErrCatalogInvalidURL      = errors.New("catalog downloadUrl must use https")
 	ErrCatalogMissingSHA256   = errors.New("catalog entry missing valid sha256 checksum")
-	ErrInstallArchiveTooLarge = errors.New("pack archive exceeds 100MB limit")
+	ErrInstallArchiveTooLarge = errors.New("pack archive exceeds 500MB limit")
 	ErrInstallChecksumFailed  = errors.New("pack archive sha256 checksum mismatch")
 	ErrInstallUnsafeArchive   = errors.New("unsafe path or entry in pack archive")
 )
@@ -379,7 +379,7 @@ func (l *Loader) InstallFromCatalog(ctx context.Context, packID string) (model.P
 		return model.PackManifest{}, ErrInstallArchiveTooLarge
 	}
 
-	// Stream into a bounded temporary file so we enforce the 100 MiB compressed limit
+	// Stream into a bounded temporary file so we enforce the 500 MiB compressed limit
 	// and verify mandatory SHA-256 before touching the packs directory.
 	tmpArchive, err := os.CreateTemp("", "agypet-download-*.tar.gz")
 	if err != nil {

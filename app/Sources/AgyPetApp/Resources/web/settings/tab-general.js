@@ -13,13 +13,19 @@
   function clampScaleVal(v) {
     const n = Number(v);
     if (!Number.isFinite(n) || n <= 0) return 1.0;
+    return Math.round(Math.min(3.0, Math.max(0.6, n)) * 100) / 100;
+  }
+
+  function clampBubbleScaleVal(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return 1.0;
     return Math.round(Math.min(2.0, Math.max(0.6, n)) * 100) / 100;
   }
 
   function clampRatioVal(r) {
     const n = Number(r);
     if (!Number.isFinite(n) || n <= 0) return 1.0;
-    return Math.round(Math.min(3.35, Math.max(0.30, n)) * 1000) / 1000;
+    return Math.round(Math.min(3.35, Math.max(0.20, n)) * 1000) / 1000;
   }
 
   function isBubbleScaleLinked() {
@@ -30,7 +36,7 @@
     const raw = Number(state.config.bubbleScaleRatio);
     if (Number.isFinite(raw) && raw > 0) return clampRatioVal(raw);
     const sc = clampScaleVal(state.config.scale);
-    const bs = clampScaleVal(state.config.bubbleScale);
+    const bs = clampBubbleScaleVal(state.config.bubbleScale);
     return clampRatioVal(bs / sc);
   }
 
@@ -38,7 +44,7 @@
     const scaleVal = clampScaleVal(state.config.scale);
     const linked = isBubbleScaleLinked();
     const ratio = getBubbleScaleRatio();
-    const bubbleVal = clampScaleVal(state.config.bubbleScale);
+    const bubbleVal = clampBubbleScaleVal(state.config.bubbleScale);
 
     const pct = Math.round(scaleVal * 100);
     const pt = Math.round(220 * scaleVal);
@@ -97,7 +103,7 @@
       if (isBubbleScaleLinked()) {
         const ratio = getBubbleScaleRatio();
         state.config.bubbleScaleRatio = ratio;
-        state.config.bubbleScale = clampScaleVal(val * ratio);
+        state.config.bubbleScale = clampBubbleScaleVal(val * ratio);
       }
       syncScaleUI();
       pendingScalePreviewVal = val;
@@ -119,7 +125,7 @@
       const patch = { scale: val };
       if (isBubbleScaleLinked()) {
         const ratio = getBubbleScaleRatio();
-        const nextBubble = clampScaleVal(val * ratio);
+        const nextBubble = clampBubbleScaleVal(val * ratio);
         state.config.bubbleScaleRatio = ratio;
         state.config.bubbleScale = nextBubble;
         patch.bubbleScale = nextBubble;
@@ -137,7 +143,7 @@
       const patch = { scale: val };
       if (isBubbleScaleLinked()) {
         const ratio = getBubbleScaleRatio();
-        const nextBubble = clampScaleVal(val * ratio);
+        const nextBubble = clampBubbleScaleVal(val * ratio);
         state.config.bubbleScaleRatio = ratio;
         state.config.bubbleScale = nextBubble;
         patch.bubbleScale = nextBubble;
@@ -150,7 +156,7 @@
 
   if (bubbleSlider) {
     bubbleSlider.addEventListener('input', () => {
-      const val = clampScaleVal(Number(bubbleSlider.value) / 100);
+      const val = clampBubbleScaleVal(Number(bubbleSlider.value) / 100);
       const ratio = clampRatioVal(val / clampScaleVal(state.config.scale));
       state.config.bubbleScale = val;
       state.config.bubbleScaleRatio = ratio;
@@ -169,7 +175,7 @@
     });
 
     bubbleSlider.addEventListener('change', () => {
-      const val = clampScaleVal(Number(bubbleSlider.value) / 100);
+      const val = clampBubbleScaleVal(Number(bubbleSlider.value) / 100);
       const ratio = clampRatioVal(val / clampScaleVal(state.config.scale));
       state.config.bubbleScale = val;
       state.config.bubbleScaleRatio = ratio;
@@ -180,7 +186,7 @@
 
   document.querySelectorAll('#bubble-scale-presets .preset-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const val = clampScaleVal(parseFloat(btn.getAttribute('data-bubble-scale')));
+      const val = clampBubbleScaleVal(parseFloat(btn.getAttribute('data-bubble-scale')));
       const ratio = clampRatioVal(val / clampScaleVal(state.config.scale));
       state.config.bubbleScale = val;
       state.config.bubbleScaleRatio = ratio;
@@ -195,7 +201,7 @@
       state.config.bubbleScaleLinked = wantLinked;
       const patch = { bubbleScaleLinked: wantLinked };
       if (wantLinked) {
-        const ratio = clampRatioVal(clampScaleVal(state.config.bubbleScale) / clampScaleVal(state.config.scale));
+        const ratio = clampRatioVal(clampBubbleScaleVal(state.config.bubbleScale) / clampScaleVal(state.config.scale));
         state.config.bubbleScaleRatio = ratio;
         patch.bubbleScaleRatio = ratio;
       }
@@ -206,7 +212,7 @@
 
   if (btnBubbleRatioReset) {
     btnBubbleRatioReset.addEventListener('click', () => {
-      const target = clampScaleVal(state.config.scale);
+      const target = clampBubbleScaleVal(state.config.scale);
       state.config.bubbleScale = target;
       state.config.bubbleScaleRatio = 1.0;
       state.config.bubbleScaleLinked = true;

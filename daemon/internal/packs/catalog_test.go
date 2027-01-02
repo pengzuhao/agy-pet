@@ -377,7 +377,7 @@ func TestInstallFromCatalogAndTarSecurity(t *testing.T) {
 		case "/bad-abs.tar.gz":
 			_, _ = w.Write(absPathArchive)
 		case "/bad-big.tar.gz":
-			w.Header().Set("Content-Length", "105906176") // > 100 MiB
+			w.Header().Set("Content-Length", "525336576") // > 500 MiB
 			w.WriteHeader(http.StatusOK)
 		default:
 			http.NotFound(w, r)
@@ -419,7 +419,7 @@ func TestInstallFromCatalogAndTarSecurity(t *testing.T) {
 		t.Fatalf("InstallFromCatalog(qwen-chan) failed: err=%v pack=%+v", err, qwen)
 	}
 
-	// 3. Security rejections: path traversal, symlink, absolute path, >100MB archive,
+	// 3. Security rejections: path traversal, symlink, absolute path, >500MB archive,
 	// bad SHA256, plaintext http:// URL, missing/malformed SHA256, unknown pack.
 	secCases := []struct {
 		id      string

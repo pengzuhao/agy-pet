@@ -1020,7 +1020,7 @@ final class DaemonClient: @unchecked Sendable {
         }
         var req = URLRequest(url: baseURL.appendingPathComponent("api/packs/install"))
         req.httpMethod = "POST"
-        req.timeoutInterval = 120
+        req.timeoutInterval = 600
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = jsonData
 

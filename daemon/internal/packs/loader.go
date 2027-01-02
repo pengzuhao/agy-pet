@@ -220,7 +220,7 @@ func (l *Loader) getHTTPClient() *http.Client {
 	if c != nil {
 		return c
 	}
-	return &http.Client{Timeout: 5 * time.Minute}
+	return &http.Client{Timeout: 10 * time.Minute}
 }
 
 // SearchDirs returns a copy of the ordered pack search directories (lowest -> highest priority).

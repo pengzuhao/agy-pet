@@ -63,8 +63,8 @@ func TestStorePartialMergeAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("clamp update failed: %v", err)
 	}
-	if clamped.Scale != 2.0 || clamped.STTSilenceTimeoutSec != 8.0 || clamped.STTFinalizeTimeoutSec != 0.4 {
-		t.Fatalf("expected clamped scale=2.0 sttSilence=8.0 sttFinalize=0.4, got %+v", clamped)
+	if clamped.Scale != 3.0 || clamped.STTSilenceTimeoutSec != 8.0 || clamped.STTFinalizeTimeoutSec != 0.4 {
+		t.Fatalf("expected clamped scale=3.0 sttSilence=8.0 sttFinalize=0.4, got %+v", clamped)
 	}
 
 	badPersona := "nonexistent"
@@ -476,6 +476,14 @@ func TestBubbleScaleLinkedDefaultAndFreeMode(t *testing.T) {
 	cfg, err = store.Update(model.ConfigPatch{BubbleScaleLinked: &linked, BubbleScaleRatio: &oneToOne})
 	if err != nil || !cfg.BubbleScaleLinked || cfg.BubbleScaleRatio != 1.0 || cfg.BubbleScale != 0.80 {
 		t.Fatalf("expected explicit 1:1 reset to bubbleScale=0.80, got %+v err=%v", cfg, err)
+	}
+
+	// Pet scale supports up to 3.0 (300%) while bubbleScale remains capped at 2.0 (200%) with ratio 0.20 preserved.
+	scMax := 3.00
+	bsMin := 0.60
+	cfg, err = store.Update(model.ConfigPatch{Scale: &scMax, BubbleScale: &bsMin})
+	if err != nil || cfg.Scale != 3.00 || cfg.BubbleScale != 0.60 || cfg.BubbleScaleRatio != 0.2 {
+		t.Fatalf("expected scale=3.00 bubbleScale=0.60 ratio=0.2, got %+v err=%v", cfg, err)
 	}
 }
 

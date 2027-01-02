@@ -19,17 +19,17 @@ import (
 )
 
 const (
-	// MaxImportPackZipBytes caps uploaded .zip character packs (200 MiB).
-	MaxImportPackZipBytes int64 = 200 << 20
-	// MaxImportPackUnpackedBytes caps unpacked total bytes to prevent zip bombs (400 MiB).
-	MaxImportPackUnpackedBytes int64 = 400 << 20
+	// MaxImportPackZipBytes caps uploaded .zip character packs (500 MiB).
+	MaxImportPackZipBytes int64 = 500 << 20
+	// MaxImportPackUnpackedBytes caps unpacked total bytes to prevent zip bombs (800 MiB).
+	MaxImportPackUnpackedBytes int64 = 800 << 20
 	// MaxImportPackMP4Bytes caps single stacked-alpha .mp4 imports (50 MiB).
 	MaxImportPackMP4Bytes int64 = 50 << 20
 	maxImportPackFiles          = 250
 )
 
 var (
-	ErrPackArchiveTooLarge = errors.New("素材包体积超过限制（ZIP 上限 200MB，单条 MP4 上限 50MB）")
+	ErrPackArchiveTooLarge = errors.New("素材包体积超过限制（ZIP 上限 500MB，单条 MP4 上限 50MB）")
 	ErrPackUnsupportedKind = errors.New("仅支持 .zip 素材包、包含 pack.json 的本地文件夹或单个 .mp4 透明视频")
 	ErrPackInvalidMP4      = errors.New("无效的 MP4 文件（缺少 ISO ftyp 文件头）")
 	ErrPackMissingManifest = errors.New("素材包内未找到有效的 pack.json，且缺少可用的视频文件")

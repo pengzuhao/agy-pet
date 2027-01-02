@@ -65,7 +65,7 @@ curl -fsSL https://raw.githubusercontent.com/pengzuhao/agy-pet/main/install.sh |
 
 **AGY Pet** is built specifically for **macOS 13+ (Apple Silicon & Intel)** with a lean, zero-Electron native stack:
 
-- **Metal + SwiftUI / AppKit (`AgyPet.app`)**: Hardware-accelerated Metal NV12 stacked-alpha 24fps transparent video rendering, dual `NSPanel` zero-obstruction floating overlay, edge-docking, full-screen IDE visibility, screen-share hiding (`sharingType = .none`), and native menu bar / settings controls.
+- **Metal + SwiftUI / AppKit (`AgyPet.app`)**: Hardware-accelerated Metal NV12 stacked-alpha 24fps transparent video rendering with **`60%–300%` (`S`–`3XL`) Retina scaling**, dual `NSPanel` zero-obstruction floating overlay, edge-docking, full-screen IDE visibility, screen-share hiding (`sharingType = .none`), and native menu bar / settings controls.
 - **Local Go Daemon (`agy-petd` on `127.0.0.1:17388`)**: State machine, SSE event stream, multi-agent lifecycle hook ingestion, native stdio MCP server + MCP App UI panel, character pack & persona/voice management, and lazy voice-engine supervision.
 - **Lazy Local Python TTS/STT (`voice-engine` on `127.0.0.1:17389`)**: 100% optional, runs in an isolated managed `uv` + Python 3.12 runtime under `~/Library/Application Support/AgyPet/`, starts only on demand, and automatically unloads models when idle (0 MB while sleeping).
 
@@ -118,6 +118,37 @@ To keep the repository lean and fast to clone, **AGY Pet** bundles **1 flagship 
       <img src="./docs/assets/motions/gemini-chan-bounce.gif" alt="Gemini 大小姐 · 开心蹦跳" width="170" /><br/>
       <b>开心蹦跳 (`happy_bounce`)</b><br/>
       <sub>Petting, poking & task-complete reactions</sub>
+    </td>
+  </tr>
+</table>
+
+### 2D 番剧超清 v3 Public Packs (`1280×2560` · 300% Retina Sharp)
+
+Install either v3 pack in one click from **Settings Center → Character Packs** (downloaded from GitHub Release [`packs-v1`](https://github.com/pengzuhao/agy-pet/releases/tag/packs-v1) with SHA-256 verification). Both packs stay crisp up to **`3XL · 300%`** Retina scale:
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="./docs/assets/previews/grok-v3.png" alt="Grok 娘 v3 · 暗夜傲娇大小姐" height="160" /><br/>
+      <b>🦇 Grok 娘 v3</b><br/>
+      <code>grok-v3</code> · ~221 MB<br/>
+      <sub>16 × 1280×2560 · 24fps</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/grok-v3-twirl.gif" alt="Grok 娘 v3 · 360° 红裙旋身" width="160" /><br/>
+      <b>360° 红裙旋身</b><br/>
+      <sub><code>subtask_crimson_twirl</code></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/previews/gemini-v3.png" alt="Gemini 娘 v3 · 星穹大尾猫娘" height="160" /><br/>
+      <b>✨ Gemini 娘 v3</b><br/>
+      <code>gemini-v3</code> · ~217 MB<br/>
+      <sub>16 × 1280×2560 · 24fps</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="./docs/assets/motions/gemini-v3-twirl.gif" alt="Gemini 娘 v3 · 星穹偶像 360° 转圈" width="160" /><br/>
+      <b>星穹 360° 转圈</b><br/>
+      <sub><code>all_done_star_twirl_hop</code></sub>
     </td>
   </tr>
 </table>

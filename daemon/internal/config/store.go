@@ -369,7 +369,7 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 		}
 	}
 	prevScale := clampScale(cfg.Scale)
-	prevBubble := clampScale(cfg.BubbleScale)
+	prevBubble := clampBubbleScale(cfg.BubbleScale)
 	prevLinked := cfg.BubbleScaleLinked
 	if cfg.BubbleScaleRatio <= 0 || math.IsNaN(cfg.BubbleScaleRatio) || math.IsInf(cfg.BubbleScaleRatio, 0) {
 		cfg.BubbleScaleRatio = clampBubbleScaleRatio(prevBubble / prevScale)
@@ -384,7 +384,7 @@ func applyPatch(cfg *model.Config, p model.ConfigPatch) {
 		cfg.Scale = clampScale(*p.Scale)
 	}
 	if p.BubbleScale != nil {
-		cfg.BubbleScale = clampScale(*p.BubbleScale)
+		cfg.BubbleScale = clampBubbleScale(*p.BubbleScale)
 		if p.BubbleScaleRatio == nil {
 			cfg.BubbleScaleRatio = clampBubbleScaleRatio(cfg.BubbleScale / clampScale(cfg.Scale))
 		}
@@ -593,7 +593,7 @@ func validateAndNormalize(cfg *model.Config) error {
 		return fmt.Errorf("invalid taskReportMode %q", cfg.TaskReportMode)
 	}
 	cfg.Scale = clampScale(cfg.Scale)
-	cfg.BubbleScale = clampScale(cfg.BubbleScale)
+	cfg.BubbleScale = clampBubbleScale(cfg.BubbleScale)
 	if cfg.BubbleScaleRatio <= 0 || math.IsNaN(cfg.BubbleScaleRatio) || math.IsInf(cfg.BubbleScaleRatio, 0) {
 		cfg.BubbleScaleRatio = clampBubbleScaleRatio(cfg.BubbleScale / cfg.Scale)
 	} else {
@@ -958,6 +958,19 @@ func clampScale(v float64) float64 {
 	if v < 0.6 {
 		v = 0.6
 	}
+	if v > 3.0 {
+		v = 3.0
+	}
+	return math.Round(v*100) / 100
+}
+
+func clampBubbleScale(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 1.0
+	}
+	if v < 0.6 {
+		v = 0.6
+	}
 	if v > 2.0 {
 		v = 2.0
 	}
@@ -968,8 +981,8 @@ func clampBubbleScaleRatio(r float64) float64 {
 	if math.IsNaN(r) || math.IsInf(r, 0) || r <= 0 {
 		return 1.0
 	}
-	if r < 0.30 {
-		r = 0.30
+	if r < 0.20 {
+		r = 0.20
 	}
 	if r > 3.35 {
 		r = 3.35
@@ -978,7 +991,7 @@ func clampBubbleScaleRatio(r float64) float64 {
 }
 
 func scaleBubbleByRatio(scale, ratio float64) float64 {
-	return clampScale(clampScale(scale) * clampBubbleScaleRatio(ratio))
+	return clampBubbleScale(clampScale(scale) * clampBubbleScaleRatio(ratio))
 }
 
 func applyClipListPatch(dst map[string][]string, patch map[string][]string) {

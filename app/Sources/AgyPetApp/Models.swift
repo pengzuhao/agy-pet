@@ -379,11 +379,13 @@ struct ScalePreset {
         ScalePreset(key: "S", label: "S (75%)", value: 0.75),
         ScalePreset(key: "M", label: "M (100%)", value: 1.00),
         ScalePreset(key: "L", label: "L (135%)", value: 1.35),
-        ScalePreset(key: "XL", label: "XL (170%)", value: 1.70)
+        ScalePreset(key: "XL", label: "XL (170%)", value: 1.70),
+        ScalePreset(key: "2XL", label: "2XL (240%)", value: 2.40),
+        ScalePreset(key: "3XL", label: "3XL (300%)", value: 3.00)
     ]
 
     static func clamp(_ scale: Double) -> Double {
-        return min(2.0, max(0.6, (scale * 100).rounded() / 100))
+        return min(3.0, max(0.6, (scale * 100).rounded() / 100))
     }
 
     static func clampBubble(_ scale: Double) -> Double {
@@ -392,7 +394,7 @@ struct ScalePreset {
 
     static func clampRatio(_ ratio: Double) -> Double {
         guard ratio.isFinite, ratio > 0 else { return 1.0 }
-        return min(3.35, max(0.30, (ratio * 1000).rounded() / 1000))
+        return min(3.35, max(0.20, (ratio * 1000).rounded() / 1000))
     }
 
     static func scaledBubble(scale: Double, ratio: Double) -> Double {

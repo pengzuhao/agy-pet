@@ -587,8 +587,8 @@ func TestConfigStoreHealsInvalidFieldsWithoutSkippingNormalization(t *testing.T)
 	if got.PersonaID != model.DefaultConfig().PersonaID {
 		t.Fatalf("expected healed PersonaID, got %q", got.PersonaID)
 	}
-	if got.Scale != 2.0 {
-		t.Fatalf("expected downstream Scale normalization (clamped to 2.0), got %v", got.Scale)
+	if got.Scale != 3.0 {
+		t.Fatalf("expected downstream Scale normalization (clamped to 3.0), got %v", got.Scale)
 	}
 	if got.TopPillMode != "abnormal" {
 		t.Fatalf("expected downstream TopPillMode normalization to abnormal, got %q", got.TopPillMode)
