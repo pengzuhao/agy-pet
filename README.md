@@ -153,6 +153,36 @@ Install either v3 pack in one click from **Settings Center → Character Packs**
   </tr>
 </table>
 
+### Classic HD Upgraded Packs (`1280×2560` · 300% Retina Sharp)
+
+Install in one click from **Settings Center → Character Packs** ([`packs-v1`](https://github.com/pengzuhao/agy-pet/releases/tag/packs-v1), SHA-256 verified):
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/assets/previews/retro-mac-bot.png" alt="小麦机 1984 · 复古终端精灵" height="140" />
+      <img src="./docs/assets/motions/retro-mac-bot-oom.gif" alt="小麦机 1984 · 128K OOM" width="140" /><br/>
+      <b>🖥️ 小麦机 1984</b><br/>
+      <code>retro-mac-bot</code> · ~60 MB<br/>
+      <sub>13 × 1280×2560 · 24fps</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/assets/previews/openclaw-lobster.png" alt="阿虾 · 暴走龙虾精" height="140" />
+      <img src="./docs/assets/motions/openclaw-lobster-delc.gif" alt="阿虾 · 崩裂 C 盘" width="140" /><br/>
+      <b>🦞 阿虾 · 暴走龙虾精</b><br/>
+      <code>openclaw-lobster</code> · ~88 MB<br/>
+      <sub>12 × 1280×2560 · 24fps</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/assets/previews/capy-monk.png" alt="禅豚大师 · 佛系运维水豚" height="140" />
+      <img src="./docs/assets/motions/capy-monk-p0.gif" alt="禅豚大师 · P0 红警敲木鱼" width="140" /><br/>
+      <b>🍊 禅豚大师</b><br/>
+      <code>capy-monk</code> · ~58 MB<br/>
+      <sub>11 × 1280×2560 · 24fps</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## 🎙️ Optional Local Voice & Personas
