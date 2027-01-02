@@ -174,6 +174,14 @@ Install either v3 pack in one click from **Settings Center → Character Packs**
       <sub>16 × 1280×2560 · 24fps</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/assets/previews/qwen-chan.png" alt="千问娘 · 国风青花" height="140" />
+      <img src="./docs/assets/motions/qwen-chan-twirl.gif" alt="千问娘 · 青花旋舞" width="140" /><br/>
+      <b>🪭 千问娘 v3</b> · <code>qwen-chan</code> · ~113 MB<br/>
+      <sub>16 × 1280×2560 · 24fps</sub>
+    </td>
+  </tr>
 </table>
 
 ### Classic HD Upgraded Packs (`1280×2560` · 300% Retina Sharp)

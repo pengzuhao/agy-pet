@@ -143,15 +143,15 @@
       "id": "qwen-chan",
       "name": "千问娘 · 国风青花",
       "emoji": "🪭",
-      "tagline": "青花白裙国风少女，金纹广袖披风执青白折扇，16 条 24fps 透明动作视频",
+      "tagline": "2D 番剧超清 v3：1280×2560 透明 24fps（300% 点对点锐利）· 青花白裙国风少女 + 金纹深蓝广袖披风执青白折扇 + 16 段灵动日常",
       "motionCount": 16,
       "defaultBuiltIn": false,
-      "sizeMB": 20,
+      "sizeMB": 113,
       "recommendedPersonaId": "genki_helper",
       "recommendedVoiceId": "genki_girl",
       "previewUrl": "https://raw.githubusercontent.com/pengzuhao/agy-pet/main/docs/assets/previews/qwen-chan.png",
       "downloadUrl": "https://github.com/pengzuhao/agy-pet/releases/download/packs-v1/pack-qwen-chan.tar.gz",
-      "sha256": "80ab8362e7daae531fa6178686deb6acec68a109c51a92aafb1fbf1c512e1d38",
+      "sha256": "243178f9222837cfaff9a941dd79c648c8453f893100783311060a26e42849b5",
       "aliases": []
     },
     {
