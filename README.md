@@ -183,6 +183,41 @@ Install in one click from **Settings Center → Character Packs** ([`packs-v1`](
   </tr>
 </table>
 
+<table>
+  <tr>
+    <td align="center" width="20%">
+      <img src="./docs/assets/previews/dafeiyu.png" alt="大肥鱼 · 干饭 DeepSeek" height="120" /><br/>
+      <b>🐋 大肥鱼</b><br/>
+      <code>dafeiyu</code> · ~95 MB<br/>
+      <sub>16 × 1280×2560 · 原版超分</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="./docs/assets/previews/claude-ojou.png" alt="Claude 大小姐" height="120" /><br/>
+      <b>🌻 Claude 大小姐</b><br/>
+      <code>claude-ojou</code> · ~80 MB<br/>
+      <sub>16 × 1280×2560 · 原版超分</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="./docs/assets/previews/gpt-dragon.png" alt="GPT 大小姐 · 白龙女王" height="120" /><br/>
+      <b>🐉 白龙女王</b><br/>
+      <code>gpt-dragon</code> · ~76 MB<br/>
+      <sub>16 × 1280×2560 · 原版超分</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="./docs/assets/previews/qwen-chan.png" alt="千问娘 · 国风青花" height="120" /><br/>
+      <b>🪭 千问娘</b><br/>
+      <code>qwen-chan</code> · ~77 MB<br/>
+      <sub>16 × 1280×2560 · 原版超分</sub>
+    </td>
+    <td align="center" width="20%">
+      <img src="./docs/assets/previews/doubao-hanpi.png" alt="憨批豆包" height="120" /><br/>
+      <b>🤤 憨批豆包</b><br/>
+      <code>doubao-hanpi</code> · ~58 MB<br/>
+      <sub>17 × 1280×2560 · 原版超分</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## 🎙️ Optional Local Voice & Personas
