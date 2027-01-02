@@ -153,6 +153,29 @@ Install either v3 pack in one click from **Settings Center → Character Packs**
   </tr>
 </table>
 
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/assets/previews/dafeiyu.png" alt="大肥鱼 · 干饭 DeepSeek" height="140" />
+      <img src="./docs/assets/motions/dafeiyu-eat.gif" alt="大肥鱼 · 狂炫干饭" width="140" /><br/>
+      <b>🐋 大肥鱼 v3</b> · <code>dafeiyu</code> · ~116 MB<br/>
+      <sub>16 × 1280×2560 · 24fps</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/assets/previews/claude-ojou.png" alt="Claude 大小姐" height="140" />
+      <img src="./docs/assets/motions/claude-ojou-curtsy.gif" alt="Claude 大小姐 · 提裙礼" width="140" /><br/>
+      <b>🌻 Claude 大小姐 v3</b> · <code>claude-ojou</code> · ~122 MB<br/>
+      <sub>16 × 1280×2560 · 24fps</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/assets/previews/gpt-dragon.png" alt="GPT 大小姐 · 白龙女王" height="140" />
+      <img src="./docs/assets/motions/gpt-dragon-wing.gif" alt="GPT 大小姐 · 展翼悬停" width="140" /><br/>
+      <b>🐉 白龙女王 v3</b> · <code>gpt-dragon</code> · ~178 MB<br/>
+      <sub>16 × 1280×2560 · 24fps</sub>
+    </td>
+  </tr>
+</table>
+
 ### Classic HD Upgraded Packs (`1280×2560` · 300% Retina Sharp)
 
 Install in one click from **Settings Center → Character Packs** ([`packs-v1`](https://github.com/pengzuhao/agy-pet/releases/tag/packs-v1), SHA-256 verified):
